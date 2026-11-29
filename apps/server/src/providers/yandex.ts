@@ -78,7 +78,6 @@ export class YandexProvider implements Provider {
   private reactionAccounts = new Map<string, Promise<string>>();
   private reactionSnapshot: { key: string; expiresAt: number; values: Map<string, ReactionValue> } | null = null;
   private reactionRead: { key: string; promise: Promise<Map<string, ReactionValue>> } | null = null;
-  private lastWaveSession: { tokenKey: string; seedsKey: string; sessionId: string; batchId: string | null; queue: string[]; at: number } | null = null;
   /** iPhone imports metadata; native downloads the audio. */
   metadataOnlyImport = false;
   localReactionFor?: (externalId: string) => ReactionValue | undefined;
@@ -283,7 +282,6 @@ export class YandexProvider implements Provider {
     this.store.save(this.id, {}, { token }, true);
     this.cache.reset();
     this.catalog.clear();
-    this.lastWaveSession = null;
     this.resetReactionConnection();
   }
 
@@ -291,7 +289,6 @@ export class YandexProvider implements Provider {
     this.store.clear(this.id);
     this.cache.reset();
     this.catalog.clear();
-    this.lastWaveSession = null;
     this.resetReactionConnection();
   }
 
@@ -343,9 +340,7 @@ export class YandexProvider implements Provider {
     return items;
   }
 
-  resetWaveSession(): void {
-    this.lastWaveSession = null;
-  }
+  resetWaveSession(): void {}
 
   /** «Моя волна» Яндекса, сопоставленная с вашей медиатекой. */
   async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
@@ -355,8 +350,6 @@ export class YandexProvider implements Provider {
     const count = Math.max(1, Math.min(4, Math.trunc(options?.count ?? 2)));
     const excluded = new Set((options?.exclude ?? []).map((id) => id.split(':')[0]));
     const seeds = options?.primarySeed ? [options.primarySeed] : ['user:onyourwave', ...(options?.seeds ?? [])];
-    const seedsKey = seeds.join('|');
-    const tokenKey = this.reactionKey() ?? '';
     const filterSequence = (sequence: { track: YTrack }[]) => {
       const seen = new Set<string>();
       return sequence.slice(0, 100).map((s) => this.item(s.track, m)).filter((item) => {
@@ -400,49 +393,33 @@ export class YandexProvider implements Provider {
       return { sequence, batchId };
     };
 
-    const resumable = !sessionId && !options?.fresh && this.lastWaveSession
-      && this.lastWaveSession.tokenKey === tokenKey
-      && this.lastWaveSession.seedsKey === seedsKey
-      && Date.now() - this.lastWaveSession.at < 4 * 3600 * 1000
-      ? this.lastWaveSession
-      : null;
-    const activeSessionId = sessionId || resumable?.sessionId || null;
-    const activeBatchId = options?.batchId ?? resumable?.batchId ?? null;
-    const effectiveQueue = resumable ? [...new Set([...resumable.queue, ...queue])].slice(-80) : queue;
+    const activeSessionId = !options?.fresh && sessionId ? sessionId : null;
+    const activeBatchId = options?.batchId ?? null;
 
     if (activeSessionId) {
       const r = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>(
         'POST',
         `/rotor/session/${encodeURIComponent(activeSessionId)}/tracks`,
-        { queue: effectiveQueue, ...(activeBatchId ? { batchId: activeBatchId } : {}) },
+        { queue, ...(activeBatchId ? { batchId: activeBatchId } : {}) },
         undefined,
         false,
         signal,
       );
       if (!r.unknownSession) {
-        const initialSeq = r.sequence ?? [];
-        const resolved = await fetchMoreTracks(activeSessionId, initialSeq, r.batchId ?? activeBatchId, effectiveQueue, 2);
-        const updatedQueue = [...new Set([...effectiveQueue, ...extractIds(resolved.sequence)])].slice(-80);
-        this.lastWaveSession = { tokenKey, seedsKey, sessionId: activeSessionId, batchId: resolved.batchId, queue: updatedQueue, at: Date.now() };
+        const resolved = await fetchMoreTracks(activeSessionId, r.sequence ?? [], r.batchId ?? activeBatchId, queue, 2);
         return { sessionId: activeSessionId, batchId: resolved.batchId, items: await prepare(resolved.sequence) };
       }
-      if (this.lastWaveSession?.sessionId === activeSessionId) this.lastWaveSession = null;
       // Sessions expire server-side; preserve exclusions when opening a replacement.
     }
-    const seedQueue = [...new Set([...queue, ...(options?.exclude ?? []).slice(0, 25)])].slice(-40);
     const r = await this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[] }>('POST', '/rotor/session/new', {
       seeds,
       includeTracksInResponse: true,
       interactive: true,
-      ...(seedQueue.length ? { queue: seedQueue } : {}),
+      ...(queue.length ? { queue } : {}),
     }, undefined, false, signal);
     const resolved = r.radioSessionId
-      ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, seedQueue, 3)
+      ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)
       : { sequence: r.sequence ?? [], batchId: r.batchId ?? null };
-    if (r.radioSessionId) {
-      const updatedQueue = [...new Set([...seedQueue, ...extractIds(resolved.sequence)])].slice(-80);
-      this.lastWaveSession = { tokenKey, seedsKey, sessionId: r.radioSessionId, batchId: resolved.batchId, queue: updatedQueue, at: Date.now() };
-    }
     return { sessionId: r.radioSessionId, batchId: resolved.batchId, items: await prepare(resolved.sequence) };
   }
 
@@ -478,7 +455,6 @@ export class YandexProvider implements Provider {
     try {
       const [trackId, albumId] = rawTrackId.split(':');
       if (!trackId) return;
-      const uid = await this.reactionSession()?.account().catch(() => null);
       const played = Math.max(0, Math.round(playedSeconds));
       const payload: Record<string, string> = {
         'track-id': trackId,
@@ -490,7 +466,6 @@ export class YandexProvider implements Provider {
         'end-position-seconds': String(played),
       };
       if (albumId) payload['album-id'] = albumId;
-      if (uid) payload.uid = uid;
       const knownDuration = this.lib.tracksBySource(this.id, rawTrackId)[0]?.duration;
       if (knownDuration && Number.isFinite(knownDuration) && knownDuration > 0) {
         payload['track-length-seconds'] = String(Math.round(knownDuration));

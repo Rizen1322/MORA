@@ -29,6 +29,8 @@ import Foundation
 
     private static let recentHistoryKey = "mora.recentPlayedTracks.v1"
     private static let yandexQueueKey = "mora.yandexWaveQueue.v1"
+    private static let yandexSessionKey = "mora.yandexWaveSession.v1"
+    private static let yandexBatchKey = "mora.yandexWaveBatch.v1"
 
     private(set) var entries: [Entry] = []
     private var originalOrder: [String]?
@@ -76,6 +78,8 @@ import Foundation
             recentHistory = Array(decoded.prefix(6))
         }
         yandexQueueIds = Array((UserDefaults.standard.stringArray(forKey: Self.yandexQueueKey) ?? []).suffix(60))
+        yandexSessionId = UserDefaults.standard.string(forKey: Self.yandexSessionKey)
+        yandexBatchId = UserDefaults.standard.string(forKey: Self.yandexBatchKey)
     }
 
     var currentEntry: Entry? { entries.indices.contains(index) ? entries[index] : nil }
@@ -428,11 +432,16 @@ import Foundation
 
         if chosen == "yandex" {
             do {
-                let res = try await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: [
+                var startBody: [String: Any] = [
                     "count": 4,
                     "queue": Array(yandexQueueIds.suffix(40)),
                     "fresh": yandexWaveNeedsFresh,
-                ])
+                ]
+                if !yandexWaveNeedsFresh, let yandexSessionId, !yandexSessionId.isEmpty {
+                    startBody["session"] = yandexSessionId
+                    if let yandexBatchId, !yandexBatchId.isEmpty { startBody["batchId"] = yandexBatchId }
+                }
+                let res = try await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: startBody)
                 yandexWaveNeedsFresh = false
                 let sid = (res["sessionId"] as? String) ?? (res["session"] as? String)
                 let batchId = res["batchId"] as? String
@@ -446,6 +455,8 @@ import Foundation
                 }
                 yandexSessionId = sid
                 yandexBatchId = batchId
+                UserDefaults.standard.set(sid, forKey: Self.yandexSessionKey)
+                UserDefaults.standard.set(batchId, forKey: Self.yandexBatchKey)
                 rememberYandexEntries(waveEntries)
                 waveSource = "yandex"
                 waveOfflineOnly = false
@@ -765,6 +776,8 @@ import Foundation
         yandexWaveNeedsFresh = true
         yandexStationSeed = nil
         artistStationName = nil
+        UserDefaults.standard.removeObject(forKey: Self.yandexSessionKey)
+        UserDefaults.standard.removeObject(forKey: Self.yandexBatchKey)
         waveError = nil
         waveLoading = false
         restoredPosition = 0
@@ -1079,8 +1092,14 @@ import Foundation
                     guard isCurrent() else { return }
                     let newEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: existing)
                     guard isCurrent() else { return }
-                    if let s = (res["sessionId"] as? String) ?? (res["session"] as? String) { yandexSessionId = s }
-                    if let b = res["batchId"] as? String { yandexBatchId = b }
+                    if let s = (res["sessionId"] as? String) ?? (res["session"] as? String) {
+                        yandexSessionId = s
+                        if yandexStationSeed == nil { UserDefaults.standard.set(s, forKey: Self.yandexSessionKey) }
+                    }
+                    if let b = res["batchId"] as? String {
+                        yandexBatchId = b
+                        if yandexStationSeed == nil { UserDefaults.standard.set(b, forKey: Self.yandexBatchKey) }
+                    }
                     rememberYandexEntries(newEntries)
                     if !newEntries.isEmpty {
                         waveFallbackActive = false
