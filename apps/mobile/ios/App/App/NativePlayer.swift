@@ -8,11 +8,51 @@ import UIKit
 /// so it keeps working while WebContent is suspended or reloading.
 final class NativePlayerHostingController: UIHostingController<NativePlayerView> {
     fileprivate var transitionController: NativePlayerTransitionController?
+    fileprivate var dismissGesture: NativePlayerDismissGesture?
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {
             rootView.model.finish()
+        }
+    }
+}
+
+/// Swipe-down for the zoom-presented player. UIKit arms its own sheet dismissal only once the zoom
+/// transition settles, which can take seconds; this recognizer closes the player as soon as the
+/// gesture ends, so an early swipe never feels stuck.
+private final class NativePlayerDismissGesture: NSObject, UIGestureRecognizerDelegate {
+    private weak var controller: UIViewController?
+
+    init(controller: UIViewController) {
+        self.controller = controller
+        super.init()
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        controller.view.addGestureRecognizer(pan)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let controller, !controller.isBeingPresented, !controller.isBeingDismissed,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
+        let velocity = pan.velocity(in: view)
+        guard velocity.y > 0, velocity.y > abs(velocity.x) * 1.2 else { return false }
+        var cursor: UIView? = view.hitTest(pan.location(in: view), with: nil)
+        while let current = cursor, current !== view {
+            if current is UISlider { return false }
+            if let scroll = current as? UIScrollView, scroll.contentOffset.y > -scroll.adjustedContentInset.top + 2 { return false }
+            cursor = current.superview
+        }
+        return true
+    }
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard let controller, let view = pan.view else { return }
+        let dy = pan.translation(in: view).y
+        let vy = pan.velocity(in: view).y
+        if pan.state == .ended, dy > 80 || vy > 600 {
+            controller.dismiss(animated: true)
         }
     }
 }
@@ -202,6 +242,7 @@ enum NativePlayerSheet {
             controller.preferredTransition = .zoom(options: options) { [weak parent, weak resolvedSource] _ in
                 resolvedSource ?? (parent as? MoraRootViewController)?.miniPlayerSourceView
             }
+            controller.dismissGesture = NativePlayerDismissGesture(controller: controller)
         } else if let resolvedSource {
             let delegate = NativePlayerTransitionController(sourceView: resolvedSource)
             controller.transitionController = delegate
@@ -1769,40 +1810,9 @@ private struct NativeQueueContent: View {
     @ObservedObject var model: NativePlayerModel
     var body: some View {
         let upcoming = model.state.upcoming
-        let recent = NativeShellStore.shared?.sharedLibrary == true ? NativeQueueController.shared.recentPreviousTracks(limit: 5) : []
         List {
             Group {
                 NativeQueueModes(model: model).padding(.top, 16)
-                if !recent.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Недавно играли").font(.headline)
-                            .foregroundStyle(.white.opacity(0.85))
-                        VStack(spacing: 4) {
-                            ForEach(recent) { row in
-                                Button {
-                                    Task {
-                                        try? await NativeQueueController.shared.playRecentTrack(row.trackId)
-                                        model.refresh()
-                                    }
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        NativeCover(url: row.cover ?? NativeShellStore.shared?.byId[row.trackId]?.cover, size: 42, radius: 7, monogram: row.title)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(row.title).font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(1)
-                                            Text(row.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                        Spacer(minLength: 0)
-                                        Image(systemName: "play.fill").font(.caption).foregroundStyle(Color.moraMint)
-                                    }
-                                    .padding(.vertical, 4)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Продолжение").font(.title2.bold())
                     if let label = NativeShellStore.shared?.ui.now?.label, !label.isEmpty {

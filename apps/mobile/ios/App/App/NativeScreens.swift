@@ -958,47 +958,6 @@ struct NativeWaveHero: View {
                 (Text("Моя волна") + Text(".").foregroundColor(.moraMint)).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 Text("Знакомое, любимое и то, что ещё предстоит открыть.").font(.subheadline).foregroundStyle(.white.opacity(0.72))
             }
-            if isThisWaveActive, let now = store.ui.now, !now.title.isEmpty {
-                Button { store.openPlayer() } label: {
-                    HStack(spacing: 10) {
-                        NativeCover(
-                            url: store.nativePlaying ? nil : now.cover,
-                            size: 36,
-                            radius: 8,
-                            image: store.nativePlaying ? store.artwork : nil,
-                            monogram: now.title
-                        )
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(now.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            if !now.artist.isEmpty {
-                                Text(now.artist)
-                                    .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.6))
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        if isPlaying {
-                            NativePlayingIndicator(playing: true)
-                        } else {
-                            Text("Пауза")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(Color.moraGold)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.moraGold.opacity(0.16), in: Capsule())
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.1), lineWidth: 0.75))
-                }
-                .buttonStyle(MoraPressStyle())
-            }
             Picker("Источник волны", selection: Binding(get: { selected }, set: { store.waveSource = $0 })) {
                 ForEach(wave.sources, id: \.self) { s in
                     Text(s == .own ? "Коллекция" : s == .online ? "Радио" : "Яндекс").tag(s)
