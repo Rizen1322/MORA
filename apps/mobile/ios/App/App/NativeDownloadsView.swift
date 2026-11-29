@@ -3,6 +3,7 @@ import SwiftUI
 struct NativeDownloadsView: View {
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var downloads = NativeDownloadsState()
     @State private var error: String?
     @State private var actionError: String?
@@ -109,7 +110,8 @@ struct NativeDownloadsView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: error)
         .accessibilityIdentifier("native-downloads-screen")
         .refreshable { await refresh() }
-        .task(id: pollEpoch) {
+        .task(id: "\(pollEpoch)|\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await refresh()
                 if downloads.active.isEmpty { break }

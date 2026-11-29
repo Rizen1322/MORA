@@ -25,9 +25,13 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     description: { text: '<p>Fixture artist biography</p>' },
     counts: { tracks: 12, directAlbums: 3, alsoAlbums: 1 },
   });
-  const album = (id = 10) => ({
+  const album = (id = 10, likesCount = 0) => ({
     id, title: `Fixture Album ${id}`, artists: [artist()], year: 2024, type: 'single',
-    trackCount: 3, available: true, coverUri: `${base}/images/album/${id}/%%`,
+    trackCount: 3, likesCount, available: true, coverUri: `${base}/images/album/${id}/%%`,
+  });
+  const playlist = (uid = 42, kind = 1001, likesCount = 500) => ({
+    uid, kind, title: `Community Pack ${kind}`, owner: { uid, name: 'Curator', login: 'curator' },
+    trackCount: 2, likesCount, cover: { uri: `${base}/images/playlist/${kind}/%%` },
   });
   const track = (id: number, albumId = 10, position?: number, volume?: number) => ({
     id, title: id === 101 ? 'Fixture song' : `Fixture song ${id}`,
@@ -87,15 +91,22 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
         const type = url.searchParams.get('type') ?? 'all';
         const page = Number(url.searchParams.get('page') ?? 0);
         const tracks = page === 0 ? [track(100), track(101), track(100, 11), track(102)] : [track(105)];
-        const resultType = text === 'best-artist' ? 'artist' : text === 'best-album' ? 'album' : 'track';
-        const bestResult = resultType === 'artist' ? artist() : resultType === 'album' ? album() : tracks[0];
+        const resultType = text === 'best-artist' ? 'artist' : text === 'best-album' ? 'album' : text === 'best-playlist' ? 'playlist' : 'track';
+        const bestResult = resultType === 'artist' ? artist() : resultType === 'album' ? album() : resultType === 'playlist' ? playlist(42, 1002, 50) : tracks[0];
         return json(res, {
-          text, best: { type: resultType, result: bestResult },
+          text,
+          ...(type === 'all' || type === resultType ? { best: { type: resultType, result: bestResult } } : {}),
           ...(type === 'all' || type === 'track' ? { tracks: { page, perPage: 4, total: 5, results: tracks } } : {}),
           ...(type === 'all' || type === 'artist' ? { artists: { page, perPage: 1, total: 1, results: page === 0 ? [artist()] : [] } } : {}),
-          ...(type === 'all' || type === 'album' ? { albums: { page, perPage: 1, total: 1, results: page === 0 ? [album()] : [] } } : {}),
+          ...(type === 'all' || type === 'album' ? { albums: { page, perPage: 1, total: 1, results: page === 0 ? [album(10, 5), album(11, 200)] : [] } } : {}),
+          ...(type === 'all' || type === 'playlist' ? { playlists: { page, perPage: 2, total: 2, results: page === 0 ? [playlist(42, 1002, 50), playlist(42, 1001, 500)] : [] } } : {}),
         });
       }
+      if (url.pathname === '/users/42/playlists/1001') return json(res, {
+        ...playlist(42, 1001, 500),
+        description: '<p>Curated pack description</p>',
+        tracks: [{ id: 100, albumId: 10, track: track(100) }, { id: 101, albumId: 10 }],
+      });
       if (url.pathname === '/artists/7/brief-info') return json(res, {
         artist: artist(), albums: [album()], popularTracks: [track(100), track(101)], similarArtists: [artist(8)],
         stats: { lastMonthListeners: 123456 },
@@ -150,7 +161,9 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     expect(data.tracks[2].externalId).toBe('100:11');
     expect(data.tracks[3]).toMatchObject({ playable: false, coverUrl: null });
     expect(data.artists[0]).toMatchObject({ id: '7', name: 'Fixture Artist', genres: ['electronic'], description: 'Fixture artist biography', listeners: null });
-    expect(data.albums[0]).toMatchObject({ id: '10', title: 'Fixture Album 10', year: 2024, type: 'single', trackCount: 3, available: true });
+    expect(data.albums.map((item: { id: string }) => item.id)).toEqual(['11', '10']);
+    expect(data.albums[1]).toMatchObject({ id: '10', title: 'Fixture Album 10', year: 2024, type: 'single', trackCount: 3, available: true });
+    expect(data.playlists.map((item: { id: string; likesCount: number }) => [item.id, item.likesCount])).toEqual([['42:1001', 500], ['42:1002', 50]]);
     expect(countTracks()).toBe(before);
     expect(seen.some((request) => /\/download-info|\/tracks(?:\?|$)|get-mp3/.test(request.path))).toBe(false);
     expect(response.body).not.toContain(TOKEN);
@@ -297,10 +310,26 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     } finally { now.mockRestore(); }
   });
 
+  it('searches community playlists sorted by likes and loads playlist page tracks without importing audio', async () => {
+    const before = countTracks();
+    const res = await search('community-packs', '&type=playlist');
+    expect(res.statusCode, res.body).toBe(200);
+    const data = res.json();
+    expect(data.playlists.map((item: { id: string }) => item.id)).toEqual(['42:1001', '42:1002']);
+    expect(data.tracks).toEqual([]);
+    const pageRes = await a.app.inject(`${CATALOG}/playlists/42/1001`);
+    expect(pageRes.statusCode, pageRes.body).toBe(200);
+    const pageData = pageRes.json();
+    expect(pageData.playlist).toMatchObject({ id: '42:1001', uid: '42', kind: '1001', title: 'Community Pack 1001', ownerName: 'Curator', likesCount: 500 });
+    expect(pageData.description).toBe('Curated pack description');
+    expect(pageData.tracks.map((item: { externalId: string }) => item.externalId)).toEqual(['100:10', '101:10']);
+    expect(countTracks()).toBe(before);
+  });
+
   it.each([
     '/search?q=', '/search?q=%20%20', '/search?q=fixture&page=-1', '/search?q=fixture&page=1.5',
-    '/search?q=fixture&page=abc', '/search?q=fixture&type=playlist', '/artists/nope', '/albums/10x',
-    '/artists/..%2F7', '/albums/..%2F10', '/artists/7?page=-1',
+    '/search?q=fixture&page=abc', '/search?q=fixture&type=podcast', '/artists/nope', '/albums/10x',
+    '/artists/..%2F7', '/albums/..%2F10', '/artists/7?page=-1', '/playlists/nope/1', '/playlists/42/nope',
   ])('rejects invalid catalog input %s before calling the upstream API', async (route) => {
     const before = seen.length;
     const response = await a.app.inject(`${CATALOG}${route}`);

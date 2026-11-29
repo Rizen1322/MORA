@@ -219,6 +219,7 @@ enum NativePlayerSheet {
 final class NativePlayerModel: ObservableObject {
     @Published var state = NativePlayerState()
     @Published private(set) var artwork: UIImage?
+    @Published private(set) var blurredArtwork: UIImage?
     @Published private(set) var artists: [NativeCatalogLink] = []
     @Published private(set) var albumPath: String?
     private var navigationTrack = ""
@@ -314,11 +315,27 @@ final class NativePlayerModel: ObservableObject {
         }
         guard timer == nil else { return }
         refresh()
-        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in self?.refresh() }
-        RunLoop.main.add(timer, forMode: .common)
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.refresh() }
+        RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
     }
     func stop() { timer?.invalidate(); timer = nil }
+
+    private static let backdropCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    private static func makeBlurredArtwork(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage else { return nil }
+        let ciInput = CIImage(cgImage: cg)
+        let maxDim = max(ciInput.extent.width, ciInput.extent.height)
+        let scale = maxDim > 110 ? 110.0 / maxDim : 1.0
+        let scaled = scale < 1.0 ? ciInput.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciInput
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+        filter.setValue(scaled.clampedToExtent(), forKey: kCIInputImageKey)
+        filter.setValue(18.0, forKey: kCIInputRadiusKey)
+        guard let out = filter.outputImage,
+              let cgOut = backdropCIContext.createCGImage(out, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgOut)
+    }
 
     func refresh(then: (() -> Void)? = nil) {
         host.playerState { [weak self] result in
@@ -341,20 +358,46 @@ final class NativePlayerModel: ObservableObject {
                     return NativePlayerRow(id: entry.entryId, trackId: track.id, title: track.title, artist: track.artist, automix: false, cover: track.cover, artwork: nil)
                 } + next.upcoming.filter { !known.contains($0.id) }
             }
-            self.reaction = NativeShellStore.shared?.reaction(next.trackId) ?? 0
+            let nextReaction = NativeShellStore.shared?.reaction(next.trackId) ?? 0
+            if nextReaction != self.reaction { self.reaction = nextReaction }
             if !next.active { self.stop(); self.close("close"); return }
             if next.entryId != self.state.entryId { self.scrub = nil }
-            self.receivedAt = Date()
-            if next != self.state { self.state = next }
+            if next != self.state {
+                self.receivedAt = Date()
+                self.state = next
+            }
             if next.trackId != self.navigationTrack { self.loadNavigation(next.trackId) }
             let key = "\(next.entryId)|\(next.artworkReady)"
             if key != self.artworkKey {
                 self.artworkKey = key
-                self.artwork = (value["artwork"] as? MPMediaItemArtwork)?.image(at: CGSize(width: 600, height: 600))
-                if let cover = restored?.cover {
-                    Task { @MainActor in
-                        let image = await NativeCovers.image(cover)
-                        if self.artworkKey == key { self.artwork = image }
+                let itemArtwork = value["artwork"] as? MPMediaItemArtwork
+                let fallbackCover = restored?.cover ?? NativeShellStore.shared?.byId[next.trackId]?.cover
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let rendered = itemArtwork?.image(at: CGSize(width: 600, height: 600))
+                    if let rendered {
+                        _ = NativeCoverPalette.colors(for: rendered)
+                        let blurred = Self.makeBlurredArtwork(rendered)
+                        await MainActor.run {
+                            guard let self, self.artworkKey == key else { return }
+                            self.artwork = rendered
+                            self.blurredArtwork = blurred
+                        }
+                        return
+                    }
+                    if let fallbackCover, let img = await NativeCovers.image(fallbackCover) {
+                        _ = NativeCoverPalette.colors(for: img)
+                        let blurred = Self.makeBlurredArtwork(img)
+                        await MainActor.run {
+                            guard let self, self.artworkKey == key else { return }
+                            self.artwork = img
+                            self.blurredArtwork = blurred
+                        }
+                    } else {
+                        await MainActor.run {
+                            guard let self, self.artworkKey == key else { return }
+                            self.artwork = nil
+                            self.blurredArtwork = nil
+                        }
                     }
                 }
             }
@@ -585,8 +628,8 @@ final class NativeSleepTimer: ObservableObject {
         timer?.invalidate(); timer = nil
         guard mode != nil else { return }
         // Audio playback keeps the app running in the background, so the main run loop keeps ticking.
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(timer, forMode: .common)
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
     }
 
@@ -1232,13 +1275,12 @@ struct NativePlayerView: View {
                 }
             }
             .overlay {
-                if let image = model.artwork {
+                if let image = model.blurredArtwork ?? model.artwork {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
                         .saturation(showLyrics ? 1.2 : 1.0)
-                        .blur(radius: 64)
-                        .opacity(showLyrics ? 0.36 : 0.28)
+                        .opacity(showLyrics ? 0.34 : 0.26)
                         .id(ObjectIdentifier(image))
                         .transition(.opacity)
                         .allowsHitTesting(false)
@@ -1429,7 +1471,7 @@ private struct NativeLyricsView: View {
                             TimelineView(.periodic(from: .now, by: model.state.playing ? 0.15 : 60)) { _ in
                                 let now = clock()
                                 let active = lines.lastIndex { $0.time <= now } ?? -1
-                                VStack(alignment: .leading, spacing: 24) {
+                                LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
                                         lyricRow(lines[index], index: index, active: active, now: now)
                                     }
@@ -1614,8 +1656,6 @@ private struct NativeLyricsView: View {
     private func lyricRow(_ line: NativeLyricLine, index: Int, active: Int, now: Double) -> some View {
         let isActive = index == active
         let distance = active < 0 ? 0 : abs(index - active)
-        let depthActive = follow && active >= 0 && !reduceMotion && !reduceTransparency
-        let blurRadius: CGFloat = !isActive && depthActive && distance <= 5 ? min(4.2, CGFloat(distance) * 1.4) : 0
         let opacityValue: Double = {
             if isActive { return 1.0 }
             if !follow || active < 0 { return index < active ? 0.40 : 0.62 }
@@ -1653,7 +1693,6 @@ private struct NativeLyricsView: View {
             .multilineTextAlignment(.leading)
             .shadow(color: isActive ? Color.moraMint.opacity(0.32) : .clear, radius: isActive ? 14 : 0, y: 2)
             .opacity(opacityValue)
-            .blur(radius: blurRadius)
             .scaleEffect(scaleValue, anchor: .leading)
         }
         .buttonStyle(.plain)
@@ -1730,9 +1769,40 @@ private struct NativeQueueContent: View {
     @ObservedObject var model: NativePlayerModel
     var body: some View {
         let upcoming = model.state.upcoming
+        let recent = NativeShellStore.shared?.sharedLibrary == true ? NativeQueueController.shared.recentPreviousTracks(limit: 5) : []
         List {
             Group {
                 NativeQueueModes(model: model).padding(.top, 16)
+                if !recent.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Недавно играли").font(.headline)
+                            .foregroundStyle(.white.opacity(0.85))
+                        VStack(spacing: 4) {
+                            ForEach(recent) { row in
+                                Button {
+                                    Task {
+                                        try? await NativeQueueController.shared.playRecentTrack(row.trackId)
+                                        model.refresh()
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        NativeCover(url: row.cover ?? NativeShellStore.shared?.byId[row.trackId]?.cover, size: 42, radius: 7, monogram: row.title)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(row.title).font(.subheadline.weight(.medium)).foregroundStyle(.white).lineLimit(1)
+                                            Text(row.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                        Image(systemName: "play.fill").font(.caption).foregroundStyle(Color.moraMint)
+                                    }
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Продолжение").font(.title2.bold())
                     if let label = NativeShellStore.shared?.ui.now?.label, !label.isEmpty {
@@ -1845,7 +1915,7 @@ private struct NativeScrubber: View {
     var body: some View {
         let duration = max(state.duration, 1)
         let isDragging = drag != nil
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !state.playing || isDragging || pending != nil)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || isDragging || pending != nil)) { context in
             let live = min(state.duration, state.position + (state.playing ? max(0, context.date.timeIntervalSince(receivedAt)) : 0))
             let shown = drag ?? pending ?? live
             let inMixZone = state.blending || (state.mixStart.map { shown >= $0 } ?? false)

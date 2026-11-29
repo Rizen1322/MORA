@@ -1,4 +1,6 @@
 import Combine
+import CoreImage
+import ImageIO
 import MediaPlayer
 import Network
 import SwiftUI
@@ -28,6 +30,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     private var content: UIViewController?
     private var bar: UIViewController?
     private var observer: AnyCancellable?
+    private var barTargetHidden = true
     private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int)?
     /// The web layer may be the only thing on screen (web mode, or a route the page owns): native must keep a way back.
     private lazy var webExit: UIButton = {
@@ -111,6 +114,9 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
             bar.view.bottomAnchor.constraint(equalTo: tabs.tabBar.topAnchor, constant: -12),
         ])
         self.content = content; self.bar = bar
+        bar.view.isHidden = true
+        bar.view.alpha = 0
+        barTargetHidden = true
         shell.presenter = self
         observer = shell.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.layoutShell() } }
         layoutShell()
@@ -141,13 +147,18 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         content.view.isHidden = contentHidden
         tabsOverlay.isHidden = tabsHidden
         let animated = !UIAccessibility.isReduceMotionEnabled && view.window != nil
-        if bar.view.isHidden != barHidden {
+        if barTargetHidden != barHidden {
+            barTargetHidden = barHidden
+            bar.view.layer.removeAllAnimations()
             if !barHidden {
+                let wasHidden = bar.view.isHidden || bar.view.alpha < 0.05
                 bar.view.isHidden = false
                 if animated {
-                    bar.view.alpha = 0
-                    bar.view.transform = CGAffineTransform(translationX: 0, y: 12)
-                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.4) {
+                    if wasHidden {
+                        bar.view.alpha = 0
+                        bar.view.transform = CGAffineTransform(translationX: 0, y: 12)
+                    }
+                    UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.88, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) {
                         bar.view.alpha = 1
                         bar.view.transform = .identity
                     }
@@ -156,18 +167,18 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
                     bar.view.transform = .identity
                 }
             } else if animated {
-                UIView.animate(withDuration: 0.18, animations: {
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
                     bar.view.alpha = 0
                     bar.view.transform = CGAffineTransform(translationX: 0, y: 12)
-                }, completion: { _ in
-                    let stillHidden = !(self.shell.shown && !self.shell.ui.overlay && !NativeDeepLink.splashVisible) || self.shell.miniTitle == nil
-                    if stillHidden {
-                        bar.view.isHidden = true
-                        bar.view.transform = .identity
-                    }
+                }, completion: { [weak self] _ in
+                    guard let self, self.barTargetHidden else { return }
+                    bar.view.isHidden = true
+                    bar.view.transform = .identity
                 })
             } else {
                 bar.view.isHidden = true
+                bar.view.alpha = 0
+                bar.view.transform = .identity
             }
         }
         webExit.isHidden = !webOnly
@@ -194,7 +205,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         if !webExit.isHidden { positionWebExit() }
         tabs.view.layoutIfNeeded()
         let top = tabs.tabBar.convert(tabs.tabBar.bounds, to: view).minY
-        let barHidden = !(shell.shown && !shell.ui.overlay && !NativeDeepLink.splashVisible) || shell.miniTitle == nil
+        let barHidden = self.barTargetHidden
         let inset = tabsOverlay.isHidden ? 0 : max(0, view.safeAreaLayoutGuide.layoutFrame.maxY - top) + (barHidden ? 0 : bar.view.frame.height + 12)
         if content.additionalSafeAreaInsets.bottom != inset { content.additionalSafeAreaInsets.bottom = inset }
     }
@@ -638,6 +649,11 @@ final class NativePlaybackProgress: ObservableObject {
     var fraction: Double { duration > 0 ? min(1, max(0, position / duration)) : 0 }
 }
 
+final class NativeNowPlayingBadgeState: ObservableObject {
+    @Published var trackId: String? = nil
+    @Published var playing: Bool = false
+}
+
 struct NativeCatalogPreview: Equatable {
     let path: String
     let title: String
@@ -658,7 +674,13 @@ final class NativeShellStore: ObservableObject {
     private(set) var recentlyPlayedTracks: [NativeTrack] = []
     private(set) var favoriteArtists: [(name: String, cover: String?)] = []
     private(set) var artistStations: [NativeArtistStation] = []
+    private(set) var likedArtists: [String] = []
+    private(set) var artistCount = 0
+    private(set) var albumCount = 0
+    private(set) var playlistCoversById: [String: [String]] = [:]
+    private(set) var recentLibraryTracks: [NativeTrack] = []
     let playbackProgress = NativePlaybackProgress()
+    let nowPlaying = NativeNowPlayingBadgeState()
     let imports = NativeImportState()
     let smart = NativeSmartState()
     let wave = NativeWaveState()
@@ -677,6 +699,8 @@ final class NativeShellStore: ObservableObject {
     @Published private(set) var shown = UserDefaults.standard.object(forKey: "mora.nativeShell") as? Bool ?? true
     @Published private(set) var player = NativePlayerState()
     @Published private(set) var artwork: UIImage?
+    @Published private(set) var ambientColor: Color = .moraMint
+    @Published private(set) var artistPhotos: [String: String] = [:]
     @Published var banner: String?
     @Published var catalogPreview: NativeCatalogPreview?
     weak var webView: WKWebView?
@@ -686,6 +710,8 @@ final class NativeShellStore: ObservableObject {
     private var libraryPollTick = 0
     private var userPickedSearchSource = false
     private var artworkKey = ""
+    private var ambientKey = ""
+    private var fetchingArtistPhotos = false
     private var bannerTask: DispatchWorkItem?
     private var reactions = NativeReactionOutbox()
     private var sendingReactions = false
@@ -808,16 +834,76 @@ final class NativeShellStore: ObservableObject {
                 .sorted { $0.lastPlayedAt == $1.lastPlayedAt ? $0.id < $1.id : $0.lastPlayedAt > $1.lastPlayedAt }
                 .prefix(4)
         )
+        recentLibraryTracks = Array(library.suffix(24).reversed())
+        likedArtists = Array(Set(cachedLiked.map { NativeArtistStation.primaryArtist($0.artist).lowercased() }.filter { !$0.isEmpty }))
+        var artistSet = Set<String>()
+        var albumSet = Set<String>()
         var seen = Set<String>()
         var artists: [(name: String, cover: String?)] = []
-        for track in cachedLiked + library {
+        for track in library {
             let trimmed = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { artistSet.insert(trimmed.lowercased()) }
+            let alb = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !alb.isEmpty { albumSet.insert(alb.lowercased()) }
+        }
+        artistCount = artistSet.count
+        albumCount = albumSet.count
+        for track in cachedLiked + library {
+            let trimmed = NativeArtistStation.primaryArtist(track.artist)
             guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
             artists.append((trimmed, track.cover))
             if artists.count >= 10 { break }
         }
         favoriteArtists = artists
         artistStations = NativeArtistStation.build(Array(byId.values))
+        var coversMap: [String: [String]] = [:]
+        for p in playlists {
+            var seenCovers = Set<String>()
+            var urls: [String] = []
+            for entry in librarySnapshot?.entries[p.id] ?? [] {
+                guard let cover = byId[entry.trackId]?.cover, !cover.isEmpty, seenCovers.insert(cover).inserted else { continue }
+                urls.append(cover)
+                if urls.count >= 4 { break }
+            }
+            if urls.isEmpty, let cover = p.cover, !cover.isEmpty { urls = [cover] }
+            coversMap[p.id] = urls
+        }
+        playlistCoversById = coversMap
+        prefetchArtistPhotosIfNeeded()
+    }
+
+    private func prefetchArtistPhotosIfNeeded() {
+        guard ui.wave.yandex, !offline, !fetchingArtistPhotos, let yandex = catalog.yandex else { return }
+        var candidates: [String] = []
+        var seen = Set<String>()
+        for name in artistStations.map(\.artist) + favoriteArtists.map(\.name) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, artistPhotos[trimmed] == nil, seen.insert(trimmed.lowercased()).inserted else { continue }
+            candidates.append(trimmed)
+            if candidates.count >= 8 { break }
+        }
+        guard !candidates.isEmpty else { return }
+        fetchingArtistPhotos = true
+        Task { @MainActor [weak self] in
+            defer { self?.fetchingArtistPhotos = false }
+            var found: [String: String] = [:]
+            for name in candidates {
+                guard let self, self.ui.wave.yandex, !self.offline else { break }
+                if let res = try? await yandex.search(name, page: 0, type: "artist"),
+                   let first = (res["artists"] as? [[String: Any]])?.first,
+                   let img = first["imageUrl"] as? String, !img.isEmpty {
+                    found[name] = img
+                }
+            }
+            guard let self, !found.isEmpty else { return }
+            var updated = self.artistPhotos
+            var changed = false
+            for (k, v) in found where updated[k] != v {
+                updated[k] = v
+                changed = true
+            }
+            if changed { self.artistPhotos = updated }
+        }
     }
 
     func pickSearchSource(_ source: String) {
@@ -959,24 +1045,81 @@ final class NativeShellStore: ObservableObject {
         let qc = NativeQueueController.shared
         let playing = qc.isWave && (player.playing || host?.active == true)
         // The page's snapshot knows nothing about the Swift queue: only override what the controller owns.
-        if !qc.entries.isEmpty { self.queue = qc.entries.compactMap { NativeQueuedTrack(["entryId": $0.entryId, "trackId": $0.trackId]) } }
-        if !qc.entries.isEmpty || NativeMixHost.shared.active {
-            self.ui.playback.shuffle = qc.shuffle
-            self.ui.playback.repeatMode = qc.repeatMode
-            self.ui.playback.automix = qc.automixEnabled
-            self.ui.playback.canShuffle = qc.entries.count > 1
+        if !qc.entries.isEmpty {
+            let mapped = qc.entries.compactMap { NativeQueuedTrack(["entryId": $0.entryId, "trackId": $0.trackId]) }
+            if mapped != self.queue { self.queue = mapped }
         }
-        if sharedLibrary || qc.waveSource != nil || qc.waveLoading || qc.waveError != nil || self.ui.wave.loading {
-            self.ui.wave.loading = qc.waveLoading
-            self.ui.wave.error = qc.waveError
-            self.ui.wave.active = qc.waveSource.flatMap(NativeWaveSource.init(rawValue:))
-            self.ui.wave.playing = playing
+        var nextUi = self.ui
+        if !qc.entries.isEmpty || NativeMixHost.shared.active {
+            nextUi.playback.shuffle = qc.shuffle
+            nextUi.playback.repeatMode = qc.repeatMode
+            nextUi.playback.automix = qc.automixEnabled
+            nextUi.playback.canShuffle = qc.entries.count > 1
+        }
+        if sharedLibrary || qc.waveSource != nil || qc.waveLoading || qc.waveError != nil || nextUi.wave.loading {
+            nextUi.wave.loading = qc.waveLoading
+            nextUi.wave.error = qc.waveError
+            nextUi.wave.active = qc.waveSource.flatMap(NativeWaveSource.init(rawValue:))
+            nextUi.wave.playing = playing
         }
         if let cur = qc.currentEntry, let track = byId[cur.trackId] {
             let pos = NativeMixHost.shared.active ? player.position : (qc.restoredPosition > 0 ? qc.restoredPosition : player.position)
-            self.ui.now = NativeNow(id: track.id, title: track.title, artist: track.artist, label: qc.context.label,
-                                    cover: track.cover, playing: player.playing, entryId: cur.entryId,
-                                    position: pos, duration: track.duration)
+            nextUi.now = NativeNow(id: track.id, title: track.title, artist: track.artist, label: qc.context.label,
+                                   cover: track.cover, playing: player.playing, entryId: cur.entryId,
+                                   position: pos, duration: track.duration)
+        }
+        if nextUi != self.ui { self.ui = nextUi }
+        updateNowPlayingBadge()
+        updateAmbientColor()
+    }
+
+    @MainActor private func updateNowPlayingBadge() {
+        let currentId: String? = miniTitle == nil ? nil : (nativePlaying ? player.trackId : ui.now?.id)
+        let isPlaying = miniTitle != nil && miniPlaying
+        if nowPlaying.trackId != currentId { nowPlaying.trackId = currentId }
+        if nowPlaying.playing != isPlaying { nowPlaying.playing = isPlaying }
+    }
+
+    @MainActor private func updateAmbientColor() {
+        guard miniTitle != nil else {
+            ambientKey = ""
+            if ambientColor != .moraMint { ambientColor = .moraMint }
+            return
+        }
+        let currentId = nativePlaying ? player.trackId : ui.now?.id
+        if nativePlaying, let art = artwork {
+            let key = "img|\(currentId ?? "")|\(artworkKey)"
+            guard key != ambientKey else { return }
+            ambientKey = key
+            Task.detached(priority: .utility) { [weak self] in
+                let color = NativeCovers.dominantColor(from: art)
+                await MainActor.run {
+                    guard let self, self.ambientKey == key, self.ambientColor != color else { return }
+                    self.ambientColor = color
+                }
+            }
+            return
+        }
+        if let coverUrl = (!nativePlaying ? ui.now?.cover : nil) ?? currentId.flatMap({ byId[$0]?.cover }), !coverUrl.isEmpty {
+            let key = "url|\(coverUrl)"
+            guard key != ambientKey else { return }
+            ambientKey = key
+            if let cached = NativeCovers.cached(coverUrl) {
+                Task.detached(priority: .utility) { [weak self] in
+                    let color = NativeCovers.dominantColor(from: cached)
+                    await MainActor.run {
+                        guard let self, self.ambientKey == key, self.ambientColor != color else { return }
+                        self.ambientColor = color
+                    }
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let img = await NativeCovers.image(coverUrl) else { return }
+                    let color = await Task.detached(priority: .utility) { NativeCovers.dominantColor(from: img) }.value
+                    guard let self, self.ambientKey == key, self.ambientColor != color else { return }
+                    self.ambientColor = color
+                }
+            }
         }
     }
 
@@ -1324,17 +1467,28 @@ final class NativeShellStore: ObservableObject {
     func receive(_ value: [String: Any]) -> Bool {
         scheduleStation(value)
         if value["enable"] as? Bool == true { setShown(true, resync: false) }
+        var libraryOrAccountChanged = false
         if sharedLibrary { refreshLibrary() }
         else { // Pre-migration OPFS fallback: there is no shared SQLite file yet.
             if let rows = value["library"] as? [[String: Any]] {
-                library = rows.compactMap(NativeTrack.init)
-                byId = Dictionary(library.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                rebuildLibraryCaches()
-                DispatchQueue.main.async { NativeSpotlight.update(self.library) }
+                let nextLib = rows.compactMap(NativeTrack.init)
+                if nextLib != library {
+                    library = nextLib
+                    byId = Dictionary(library.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    rebuildLibraryCaches()
+                    DispatchQueue.main.async { NativeSpotlight.update(self.library) }
+                    libraryOrAccountChanged = true
+                }
             }
-            if let rows = value["playlists"] as? [[String: Any]] { playlists = rows.compactMap(NativePlaylist.init) }
+            if let rows = value["playlists"] as? [[String: Any]] {
+                let nextPl = rows.compactMap(NativePlaylist.init)
+                if nextPl != playlists { playlists = nextPl; libraryOrAccountChanged = true }
+            }
         }
-        if let rows = value["queue"] as? [[String: Any]] { queue = rows.compactMap(NativeQueuedTrack.init) }
+        if let rows = value["queue"] as? [[String: Any]] {
+            let nextQueue = rows.compactMap(NativeQueuedTrack.init)
+            if nextQueue != queue { queue = nextQueue }
+        }
         let next = NativeUiState(value)
         if next.loaded && !ui.loaded && (!sharedLibrary || librarySnapshot != nil) { offerBackupRestore() }
         let widgetChanged = value["library"] != nil || value["playlists"] != nil || Self.trackChanged(ui.now, next.now)
@@ -1345,11 +1499,17 @@ final class NativeShellStore: ObservableObject {
             if let source = next.searchSource { searchSource = source }
             if let scope = next.searchScope { searchScope = scope }
         }
-        if next.wave.yandex != ui.wave.yandex { catalog.clearYandex() }
-        if next != ui { ui = next }
+        if next.wave.yandex != ui.wave.yandex {
+            catalog.clearYandex()
+            libraryOrAccountChanged = true
+            prefetchArtistPhotosIfNeeded()
+        }
+        let uiChanged = next != ui
+        if uiChanged { ui = next }
         syncDefaultSearchSource(yandexLinked: next.wave.yandex)
         // Stage 4: the Swift queue controller owns playback; the page's snapshot must not reset wave/queue state.
         if sharedLibrary { Task { @MainActor in self.syncQueueControllerState() } }
+        else if uiChanged { updateNowPlayingBadge(); updateAmbientColor() }
         // A push sent before the page saw native's own navigation must not jump back.
         if let pending, pending.path != next.path, Date().timeIntervalSince(pending.at) < 2 {} else {
             pending = nil
@@ -1361,7 +1521,7 @@ final class NativeShellStore: ObservableObject {
         applyPendingReactions()
         flushReactions()
         if widgetChanged { publishWidget() }
-        revision &+= 1
+        if libraryOrAccountChanged { revision &+= 1 }
         startPolling()
         return shown
     }
@@ -1443,7 +1603,8 @@ final class NativeShellStore: ObservableObject {
         case "artistRadio":
             let artist = (args["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !artist.isEmpty else { return true }
-            try await qc.startArtistRadio(artist: artist, tracks: Array(byId.values))
+            let source = (args["source"] as? String) ?? (waveSource ?? ui.wave.preferred).rawValue
+            try await qc.startArtistRadio(artist: artist, source: source, tracks: Array(byId.values))
             return true
         case "queue":
             let ids = (args["ids"] as? [String] ?? []).filter { !$0.isEmpty }
@@ -1559,7 +1720,7 @@ final class NativeShellStore: ObservableObject {
         if let query = url?.queryItems?.first(where: { $0.name == "q" })?.value { searchQuery = String(query.prefix(200)) }
         if path.hasPrefix("/yandex") { searchSource = "yandex" }
         else if let source = url?.queryItems?.first(where: { $0.name == "src" })?.value, ["all", "local", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
-        if let scope = url?.queryItems?.first(where: { $0.name == "type" })?.value, ["all", "track", "artist", "album"].contains(scope) { searchScope = scope }
+        if let scope = url?.queryItems?.first(where: { $0.name == "type" })?.value, ["all", "track", "artist", "album", "playlist"].contains(scope) { searchScope = scope }
         let next = path.components(separatedBy: "?")[0]
         if next != catalogPreview?.path { catalogPreview = nil }
         if !next.isEmpty && next != self.path {
@@ -1704,9 +1865,9 @@ final class NativeShellStore: ObservableObject {
             guard let self else { return }
             self.refreshPlayer()
             self.libraryPollTick &+= 1
-            if self.libraryPollTick % 4 == 0 { self.refreshLibrary() }
+            if self.libraryPollTick % 6 == 0 { self.refreshLibrary() }
         }
-        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
     }
     func stopPolling() { timer?.invalidate(); timer = nil }
@@ -1727,6 +1888,8 @@ final class NativeShellStore: ObservableObject {
             if player.active {
                 player = NativePlayerState(); artwork = nil; artworkKey = ""
                 playbackProgress.position = 0; playbackProgress.duration = 0; playbackProgress.blending = false
+                updateNowPlayingBadge()
+                updateAmbientColor()
             }
             return
         }
@@ -1738,6 +1901,8 @@ final class NativeShellStore: ObservableObject {
             self.updatePlaybackProgress(next)
             if metaChanged {
                 self.player = next
+                self.updateNowPlayingBadge()
+                self.updateAmbientColor()
                 self.publishWidget()
             }
             let key = "\(next.entryId)|\(next.artworkReady)"
@@ -1749,6 +1914,7 @@ final class NativeShellStore: ObservableObject {
                     await MainActor.run {
                         guard let self, self.artworkKey == key else { return }
                         self.artwork = rendered
+                        self.updateAmbientColor()
                     }
                 }
             }
@@ -1775,6 +1941,7 @@ final class NativeShellStore: ObservableObject {
                 await MainActor.run {
                     guard let self, self.artworkKey == key else { return }
                     self.artwork = rendered
+                    self.updateAmbientColor()
                 }
             }
         }
@@ -1783,6 +1950,8 @@ final class NativeShellStore: ObservableObject {
         updatePlaybackProgress(next)
         guard metaChanged else { return }
         player = next
+        updateNowPlayingBadge()
+        updateAmbientColor()
         publishWidget()
         if sharedLibrary || next.trackId != ui.now?.id { syncQueueControllerState() }
     }
@@ -1834,17 +2003,7 @@ final class NativeShellStore: ObservableObject {
         } else { run("playerCommand", ["action": "previoustrack"]) }
     }
     func playlistCovers(for playlistId: String) -> [String] {
-        var seen = Set<String>()
-        var urls: [String] = []
-        for entry in librarySnapshot?.entries[playlistId] ?? [] {
-            guard let cover = byId[entry.trackId]?.cover, !cover.isEmpty, seen.insert(cover).inserted else { continue }
-            urls.append(cover)
-            if urls.count >= 4 { return urls }
-        }
-        if urls.isEmpty, let cover = playlists.first(where: { $0.id == playlistId })?.cover, !cover.isEmpty {
-            return [cover]
-        }
-        return urls
+        playlistCoversById[playlistId] ?? []
     }
     /// A restored track opens natively before the audio engine starts.
     func openPlayer() {
@@ -1860,7 +2019,25 @@ final class NativeShellStore: ObservableObject {
 /// Library covers come from the page (/api/... lives in its worker); remote ones over HTTPS.
 enum NativeCovers {
     static let retryNotification = Notification.Name("ru.mora.coverRetry")
-    private static let cache: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.countLimit = 400; return c }()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 280
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+    private static let blurCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 40
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+    private static let embeddedCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.urlCache = URLCache(memoryCapacity: 40 * 1024 * 1024, diskCapacity: 150 * 1024 * 1024, diskPath: "mora-covers")
@@ -1871,10 +2048,94 @@ enum NativeCovers {
         return URLSession(configuration: cfg)
     }()
     @MainActor private static var loading: [String: Task<UIImage?, Never>] = [:]
+    @MainActor private static var blurLoading: [String: Task<UIImage?, Never>] = [:]
+
+    private static func bitmapCost(_ image: UIImage) -> Int {
+        Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+    }
 
     static func cached(_ url: String?) -> UIImage? {
         guard let url else { return nil }
         return cache.object(forKey: url as NSString)
+    }
+
+    static func cachedBlur(_ url: String?) -> UIImage? {
+        guard let url else { return nil }
+        return blurCache.object(forKey: url as NSString)
+    }
+
+    static func cachedEmbedded(_ key: String?) -> UIImage? {
+        guard let key else { return nil }
+        return embeddedCache.object(forKey: key as NSString)
+    }
+
+    private static func downsample(_ data: Data, maxPixelSize: CGFloat = 480) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+
+    /// Computes a saturated accent color on a 16x16 downsample off the main thread.
+    static func dominantColor(from image: UIImage) -> Color {
+        guard let cg = image.cgImage else { return .moraMint }
+        let width = 16, height = 16
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return .moraMint }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var sumR = 0.0, sumG = 0.0, sumB = 0.0, totalW = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Double(pixels[i]) / 255.0
+            let g = Double(pixels[i + 1]) / 255.0
+            let b = Double(pixels[i + 2]) / 255.0
+            let a = Double(pixels[i + 3]) / 255.0
+            guard a > 0.25 else { continue }
+            let hi = max(r, g, b), lo = min(r, g, b)
+            let sat = hi > 0 ? (hi - lo) / hi : 0
+            if hi < 0.08 || (lo > 0.92 && sat < 0.1) { continue }
+            let weight = (0.3 + sat * 2.2) * (0.4 + hi * 0.6)
+            sumR += r * weight
+            sumG += g * weight
+            sumB += b * weight
+            totalW += weight
+        }
+        guard totalW > 0.01 else { return .moraMint }
+        let avgR = sumR / totalW, avgG = sumG / totalW, avgB = sumB / totalW
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        UIColor(red: avgR, green: avgG, blue: avgB, alpha: 1).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        let boostedSat = min(0.88, max(0.32, saturation * 1.15))
+        let boostedBright = min(0.86, max(0.46, brightness * 1.1))
+        return Color(hue: Double(hue), saturation: Double(boostedSat), brightness: Double(boostedBright))
+    }
+
+    @MainActor static func embeddedImage(id: String, b64: String) async -> UIImage? {
+        if let hit = embeddedCache.object(forKey: id as NSString) { return hit }
+        let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+            guard let cg = NativeArtworkImage.decode(b64) else { return nil }
+            return UIImage(cgImage: cg)
+        }.value
+        if let decoded {
+            embeddedCache.setObject(decoded, forKey: id as NSString, cost: bitmapCost(decoded))
+        }
+        return decoded
     }
 
     /// The page loads /api covers; the player sheet uses this without the shell's environment.
@@ -1905,17 +2166,43 @@ enum NativeCovers {
             }
             guard !Task.isCancelled, let rawData = data else { return nil }
             let image: UIImage? = await Task.detached(priority: .userInitiated) {
-                guard let full = UIImage(data: rawData), full.size.width > 0, full.size.height > 0 else { return nil }
-                let scale = min(1, 240 / max(full.size.width, full.size.height))
-                return await full.byPreparingThumbnail(ofSize: CGSize(width: full.size.width * scale, height: full.size.height * scale)) ?? full
+                downsample(rawData, maxPixelSize: 480)
             }.value
-            if let image { cache.setObject(image, forKey: url as NSString) }
+            if let image { cache.setObject(image, forKey: url as NSString, cost: bitmapCost(image)) }
             return image
         }
         loading[url] = task
         let image = await task.value
         loading[url] = nil
         return image
+    }
+
+    @MainActor static func blurredImage(_ url: String, radius: CGFloat = 22) async -> UIImage? {
+        if let hit = blurCache.object(forKey: url as NSString) { return hit }
+        if let task = blurLoading[url] { return await task.value }
+        let task = Task<UIImage?, Never> {
+            guard let base = await image(url), let cgInput = base.cgImage else { return nil }
+            let blurred: UIImage? = await Task.detached(priority: .utility) {
+                let ciInput = CIImage(cgImage: cgInput)
+                let maxDim = max(ciInput.extent.width, ciInput.extent.height)
+                let scale = maxDim > 120 ? 120.0 / maxDim : 1.0
+                let scaled = scale < 1.0 ? ciInput.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciInput
+                guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+                filter.setValue(scaled.clampedToExtent(), forKey: kCIInputImageKey)
+                filter.setValue(radius * scale * 1.4, forKey: kCIInputRadiusKey)
+                guard let out = filter.outputImage,
+                      let cgOut = ciContext.createCGImage(out, from: scaled.extent) else { return nil }
+                return UIImage(cgImage: cgOut)
+            }.value
+            if let blurred {
+                blurCache.setObject(blurred, forKey: url as NSString, cost: bitmapCost(blurred))
+            }
+            return blurred
+        }
+        blurLoading[url] = task
+        let blurred = await task.value
+        blurLoading[url] = nil
+        return blurred
     }
 }
 
@@ -1932,7 +2219,7 @@ struct NativeCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let cachedHit = image ?? NativeCovers.cached(url)
+        let cachedHit = image ?? (embedded.flatMap { NativeCovers.cachedEmbedded($0) }) ?? NativeCovers.cached(url)
         let shown = cachedHit ?? loaded
         let artwork = ZStack {
             if let shown {
@@ -1970,9 +2257,7 @@ struct NativeCover: View {
         .task(id: "\(embedded ?? url ?? "")|\(retryTick)") {
             guard image == nil else { return }
             if let embedded {
-                loaded = await Task.detached(priority: .userInitiated) {
-                    NativeArtworkImage.decode(embedded).map { UIImage(cgImage: $0) }
-                }.value
+                loaded = await NativeCovers.embeddedImage(id: embedded, b64: embedded)
             } else if let url {
                 if let hit = NativeCovers.cached(url) { loaded = hit; return }
                 loaded = await NativeCovers.image(url)
@@ -2097,13 +2382,21 @@ struct NativeShellContent: View {
         if store.screen == .web {
             Color.clear
         } else {
-            NavigationStack(path: store.navigationBinding(for: store.activeTab)) {
-                tabRootView(for: store.activeTab)
-                    .navigationDestination(for: String.self) { destination in
-                        destinationView(for: destination)
+            ZStack {
+                ForEach(NativeTab.allCases, id: \.self) { tab in
+                    let active = store.activeTab == tab
+                    NavigationStack(path: store.navigationBinding(for: tab)) {
+                        tabRootView(for: tab)
+                            .navigationDestination(for: String.self) { destination in
+                                destinationView(for: destination)
+                            }
                     }
+                    .opacity(active ? 1 : 0)
+                    .allowsHitTesting(active)
+                    .accessibilityHidden(!active)
+                    .zIndex(active ? 1 : 0)
+                }
             }
-            .id(store.activeTab)
         }
     }
     @ViewBuilder private func tabRootView(for tab: NativeTab) -> some View {

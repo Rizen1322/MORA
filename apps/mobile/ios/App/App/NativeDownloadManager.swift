@@ -217,21 +217,26 @@ import Network
         let file = root.appendingPathComponent("queue.json")
         try payload.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
-    private func encodedQueueData() throws -> Data {
+    private func snapshotJobsForDisk() -> [NativeDownloadJob] {
         var savedJobs = jobs
         #if DEBUG
         // A diagnostic row must not survive a real background callback saving the queue.
         if let id = visualFixtureId { savedJobs.removeAll { $0.id == id } }
         #endif
-        return try JSONEncoder().encode(savedJobs)
+        return savedJobs
+    }
+    private func encodedQueueData() throws -> Data {
+        try JSONEncoder().encode(snapshotJobsForDisk())
     }
     private func publish(force: Bool = false) {
         guard force || Date().timeIntervalSince(lastSave) >= 0.5 else { return }
         lastSave = .now
-        if let root = Self.root, let data = try? encodedQueueData() {
+        if let root = Self.root {
             let file = root.appendingPathComponent("queue.json")
+            let snapshot = snapshotJobsForDisk()
             io.async {
                 do {
+                    let data = try JSONEncoder().encode(snapshot)
                     try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 } catch {
                     DispatchQueue.main.async {
@@ -245,9 +250,13 @@ import Network
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         DispatchQueue.main.async {
             guard let id = downloadTask.taskDescription, self.tasks[id] === downloadTask, let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
+            let prevBytes = self.jobs[i].receivedBytes
             self.jobs[i].receivedBytes = totalBytesWritten
             if totalBytesExpectedToWrite > 0 { self.jobs[i].expectedBytes = totalBytesExpectedToWrite }
             self.jobs[i].state = .downloading
+            let expected = max(1, self.jobs[i].expectedBytes)
+            let deltaFraction = Double(totalBytesWritten - prevBytes) / Double(expected)
+            guard totalBytesWritten == expected || deltaFraction >= 0.02 || Date().timeIntervalSince(self.lastSave) >= 0.5 else { return }
             if self.jobs.filter({ $0.state != .cancelled && $0.state != .failed }).reduce(Int64(0), { $0 + $1.reservedBytes }) > self.limitBytes {
                 self.jobs[i].state = .failed; self.jobs[i].error = "Превышен лимит кэша"; self.tasks.removeValue(forKey: id)?.cancel()
             }

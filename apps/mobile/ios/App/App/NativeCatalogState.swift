@@ -16,6 +16,7 @@ final class NativeCatalogState {
         var items: [[String: Any]]
         var artists: [[String: Any]]
         var albums: [[String: Any]]
+        var playlists: [[String: Any]]
         var more: Bool
         let context: [String: Any]
     }
@@ -112,7 +113,9 @@ final class NativeCatalogState {
     static func handles(_ path: String) -> Bool {
         let parts = path.split(separator: "/").map(String.init)
         guard parts.count == 3 else { return false }
-        return ["catalog", "public", "soundcloud"].contains(parts[0]) && ["artist", "album"].contains(parts[1])
+        if parts[0] == "catalog" { return ["artist", "album", "playlist"].contains(parts[1]) }
+        if parts[0] == "public" { return ["artist", "album"].contains(parts[1]) }
+        return parts[0] == "soundcloud" && parts[1] == "artist"
     }
 
     static func supports(_ name: String) -> Bool {
@@ -149,7 +152,7 @@ final class NativeCatalogState {
     func page(_ path: String, request: Request, localLookup: LocalTrackLookup? = nil) async throws -> [String: Any] {
         if let fixture = fixtures[path] { return fixture }
         let parts = path.split(separator: "/").map(String.init)
-        guard parts.count == 3, ["artist", "album"].contains(parts[1]) else {
+        guard parts.count == 3, ["artist", "album", "playlist"].contains(parts[1]) else {
             throw NSError(domain: "NativeCatalogState", code: 1, userInfo: [NSLocalizedDescriptionKey: "Неизвестная страница каталога"])
         }
         let source = parts[0], kind = parts[1]
@@ -159,6 +162,33 @@ final class NativeCatalogState {
         let pageGen = pageGeneration
         if source == "catalog" {
             let account = yandexGeneration
+            if kind == "playlist" {
+                let key = "yandex/playlist/\(id)"
+                let data: [String: Any]
+                if let hit = cached(key) { data = hit }
+                else {
+                    guard let yandex else {
+                        throw NSError(domain: "NativeCatalogState", code: 1, userInfo: [NSLocalizedDescriptionKey: "Подключите аккаунт Яндекс Музыки"])
+                    }
+                    let loaded = try await yandex.playlistPage(id)
+                    guard yandexGeneration == account else { throw CancellationError() }
+                    if pageGen == pageGeneration { store(key, data: loaded) }
+                    data = loaded
+                }
+                let playlist = data["playlist"] as? [String: Any] ?? [:]
+                let title = playlist["title"] as? String ?? ""
+                let tracks = Self.enrichTracks(data["tracks"] as? [[String: Any]] ?? [], defaultProvider: "yandex", lookup: localLookup, pendingReactions: externalReactions)
+                let ownerName = playlist["ownerName"] as? String
+                let detail = Self.tracksWord(tracks.count)
+                var sections: [[String: Any]] = [
+                    ["rows": [Self.hero(style: "album", title: title, cover: playlist["imageUrl"] as? String, subtitle: ownerName, detail: detail, playable: !tracks.isEmpty, items: tracks, context: ["type": "playlist", "id": id, "label": title])]],
+                    ["rows": Self.trackRows(tracks, numbered: true, source: "yandex", context: ["type": "playlist", "id": id, "label": title])],
+                ]
+                if let desc = data["description"] as? String, !desc.isEmpty {
+                    sections.append(["title": "Описание", "rows": [["kind": "text", "title": desc]]])
+                }
+                return ["title": title, "style": "catalog", "sections": sections]
+            }
             if kind == "album" {
                 let key = "yandex/album/\(id)"
                 let data: [String: Any]
@@ -312,7 +342,7 @@ final class NativeCatalogState {
             recordedSearchQueries.append(cleanQuery)
             return fixture
         }
-        let validScope = ["track", "artist", "album"].contains(scope) ? scope : "all"
+        let validScope = ["track", "artist", "album", "playlist"].contains(scope) ? scope : "all"
         let previous: SearchSession?
         if more {
             guard let previousSession, let prev = searchSessions[previousSession] else {
@@ -354,19 +384,23 @@ final class NativeCatalogState {
             if (link["detail"] as? String ?? "").isEmpty { link["detail"] = "Альбом" }
             return link
         }
+        let incomingPlaylists = (found["playlists"] as? [[String: Any]] ?? []).map { raw -> [String: Any] in
+            Self.playlistLink(raw)
+        }
 
         let mergedTracks = Self.unique((previous?.items ?? []) + incomingTracks) { Self.trackId($0) }
         let mergedArtists = Self.unique((previous?.artists ?? []) + incomingArtists) { $0["id"] as? String ?? "" }
         let mergedAlbums = Self.unique((previous?.albums ?? []) + incomingAlbums) { $0["id"] as? String ?? "" }
+        let mergedPlaylists = Self.unique((previous?.playlists ?? []) + incomingPlaylists) { $0["id"] as? String ?? "" }
         let hasMoreMap = found["hasMore"] as? [String: Any] ?? [:]
-        let hasMore = (hasMoreMap["tracks"] as? Bool == true) || (hasMoreMap["artists"] as? Bool == true) || (hasMoreMap["albums"] as? Bool == true)
+        let hasMore = (hasMoreMap["tracks"] as? Bool == true) || (hasMoreMap["artists"] as? Bool == true) || (hasMoreMap["albums"] as? Bool == true) || (hasMoreMap["playlists"] as? Bool == true)
         let page = (found["page"] as? NSNumber)?.intValue ?? nextPage
 
         let token = UUID().uuidString
         let label = "Яндекс Музыка" + (cleanQuery.isEmpty ? "" : " · " + cleanQuery)
         let session = SearchSession(
             id: token, source: "yandex", query: cleanQuery, scope: validScope, page: page,
-            items: mergedTracks, artists: mergedArtists, albums: mergedAlbums, more: hasMore,
+            items: mergedTracks, artists: mergedArtists, albums: mergedAlbums, playlists: mergedPlaylists, more: hasMore,
             context: ["type": "search", "label": label]
         )
         storeSession(session)
@@ -424,6 +458,7 @@ final class NativeCatalogState {
             items: enriched,
             artists: [],
             albums: [],
+            playlists: [],
             more: false,
             context: ["type": "search", "label": label]
         )
@@ -510,6 +545,7 @@ final class NativeCatalogState {
             "more": session.more,
             "artists": session.artists,
             "albums": session.albums,
+            "playlists": session.playlists,
             "tracks": formattedTracks,
         ]
     }
@@ -633,6 +669,22 @@ final class NativeCatalogState {
             "title": title,
             "detail": year,
             "path": "/catalog/album/" + (Self.enc(id)),
+        ]
+        if let cover = raw["imageUrl"] as? String { card["cover"] = cover }
+        return card
+    }
+
+    private static func playlistLink(_ raw: [String: Any]) -> [String: Any] {
+        let id = raw["id"] as? String ?? ""
+        let title = raw["title"] as? String ?? ""
+        let count = (raw["trackCount"] as? NSNumber)?.intValue
+        let owner = raw["ownerName"] as? String
+        let detail = [owner, count.map(tracksWord)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        var card: [String: Any] = [
+            "id": id,
+            "title": title,
+            "detail": detail.isEmpty ? "Плейлист" : detail,
+            "path": "/catalog/playlist/" + (Self.enc(id)),
         ]
         if let cover = raw["imageUrl"] as? String { card["cover"] = cover }
         return card

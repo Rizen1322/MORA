@@ -5,6 +5,7 @@ import UIKit
 struct NativeSourcesView: View {
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var account: NativeSourceAccount?
     @State private var settings: NativeSettingsState?
     @State private var values: [String: String] = [:]
@@ -70,11 +71,11 @@ struct NativeSourcesView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: message)
         .refreshable { await load(force: true) }
         .task { await load() }
-        .task(id: "\(account?.linked == true)|\(importLikes)|\(likesPollEpoch)") {
-            guard account?.linked == true && importLikes else { return }
+        .task(id: "\(account?.linked == true)|\(importLikes)|\(likesPollEpoch)|\(scenePhase == .active)") {
+            guard account?.linked == true && importLikes && scenePhase == .active else { return }
             while !Task.isCancelled {
                 await loadLikes()
-                if likes?.finished == true { break }
+                if likes?.active != true { break }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }

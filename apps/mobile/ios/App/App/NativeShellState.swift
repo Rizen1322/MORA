@@ -55,15 +55,27 @@ struct NativeTrack: Equatable, Identifiable {
 }
 
 struct NativeArtistStation: Identifiable {
+    private static let splitRegex = try! NSRegularExpression(
+        pattern: #",|&| feat\.? | ft\.? | featuring "#,
+        options: [.caseInsensitive]
+    )
+
     var id: String { NativeSearchText.normalize(artist) }
     let artist: String, cover: String?
     let score: Int, lastPlayedAt: Double
 
+    static func primaryArtist(_ raw: String) -> String {
+        let range = NSRange(raw.startIndex..., in: raw)
+        let first = Self.splitRegex.firstMatch(in: raw, range: range).map {
+            String(raw[..<Range($0.range, in: raw)!.lowerBound])
+        } ?? raw
+        return first.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func build(_ tracks: [NativeTrack]) -> [NativeArtistStation] {
         var stations: [String: NativeArtistStation] = [:]
         for track in tracks.sorted(by: { $0.lastPlayedAt == $1.lastPlayedAt ? $0.id < $1.id : $0.lastPlayedAt > $1.lastPlayedAt }) where track.ok && track.reaction >= 0 && (track.playCount > 0 || track.liked) {
-            let artist = track.artist.replacingOccurrences(of: #",|&| feat\.? | ft\.? | featuring "#, with: "\n", options: [.regularExpression, .caseInsensitive])
-                .components(separatedBy: "\n")[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = primaryArtist(track.artist)
             guard !artist.isEmpty else { continue }
             let key = NativeSearchText.normalize(artist), previous = stations[key]
             stations[key] = NativeArtistStation(artist: previous?.artist ?? artist, cover: previous?.cover ?? track.cover,
@@ -188,7 +200,7 @@ struct NativeUiState: Equatable {
         preparing = value["preparing"] as? String
         let search = value["search"] as? [String: Any] ?? [:]
         if let query = search["q"] as? String { searchQuery = String(query.prefix(200)) }
-        if let scope = search["type"] as? String, ["all", "track", "artist", "album"].contains(scope) { searchScope = scope }
+        if let scope = search["type"] as? String, ["all", "track", "artist", "album", "playlist"].contains(scope) { searchScope = scope }
         if let source = search["source"] as? String, ["all", "local", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
     }
 }
@@ -212,7 +224,7 @@ enum NativeRoute {
             let parts = path.split(separator: "/")
             if parts.count == 2 && ["smart-playlist", "track-edit"].contains(parts[0]) { return .page }
             if parts.count == 3 && parts[0] == "smart-playlist" && parts[2] == "edit" { return .page }
-            if parts.count == 3 && (["catalog", "public"].contains(parts.first) && ["artist", "album"].contains(parts[1]) || parts.first == "soundcloud" && parts[1] == "artist") { return .page }
+            if parts.count == 3 && ((["catalog", "public"].contains(parts.first) && ["artist", "album"].contains(parts[1])) || (parts.first == "catalog" && parts[1] == "playlist") || (parts.first == "soundcloud" && parts[1] == "artist")) { return .page }
             if (parts.first == "album" && parts.count == 3) || (["artist", "playlist"].contains(parts.first) && parts.count == 2) { return .page }
             return .web
         }
@@ -386,8 +398,9 @@ struct NativePage {
 }
 
 enum NativeSearchText {
+    private static let ruLocale = Locale(identifier: "ru_RU")
     static func normalize(_ text: String) -> String {
-        text.lowercased(with: Locale(identifier: "ru_RU")).replacingOccurrences(of: "ё", with: "е")
+        text.lowercased(with: ruLocale).replacingOccurrences(of: "ё", with: "е")
     }
     /// Every word of the query must occur in title, artist or album (as the web search does).
     static func filter(_ tracks: [NativeTrack], _ query: String) -> [NativeTrack] {
@@ -467,14 +480,15 @@ struct NativeSearchHit: Identifiable {
     }
 }
 struct NativeSearchResults {
-    let session: String, tracks: [NativeSearchHit], artists: [NativeCatalogLink], albums: [NativeCatalogLink], more: Bool
+    let session: String, tracks: [NativeSearchHit], artists: [NativeCatalogLink], albums: [NativeCatalogLink], playlists: [NativeCatalogLink], more: Bool
     init?(_ value: Any?) {
         guard let value = value as? [String: Any], let session = value["session"] as? String, !session.isEmpty else { return nil }
         self.session = session
         tracks = (value["tracks"] as? [[String: Any]] ?? []).compactMap(NativeSearchHit.init)
         artists = (value["artists"] as? [[String: Any]] ?? []).compactMap(NativeCatalogLink.init)
         albums = (value["albums"] as? [[String: Any]] ?? []).compactMap(NativeCatalogLink.init)
+        playlists = (value["playlists"] as? [[String: Any]] ?? []).compactMap(NativeCatalogLink.init)
         more = value["more"] as? Bool == true
     }
-    var isEmpty: Bool { tracks.isEmpty && artists.isEmpty && albums.isEmpty }
+    var isEmpty: Bool { tracks.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty }
 }

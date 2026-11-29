@@ -96,18 +96,19 @@ final class NativeYandexCatalog {
               Self.controlCharRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) == nil else {
             throw Failure(statusCode: 400, message: "Введите поисковый запрос длиной до 300 символов")
         }
-        guard ["all", "track", "artist", "album"].contains(type) else {
+        guard ["all", "track", "artist", "album", "playlist"].contains(type) else {
             throw Failure(statusCode: 400, message: "Некорректный тип поиска")
         }
         guard (0...100).contains(page) else {
             throw Failure(statusCode: 400, message: "Некорректная страница каталога")
         }
         return try await cached("search:\(type):\(page):\(trimmed)") { apiBase in
-            let qs = Self.formEncode([("text", trimmed), ("type", type), ("page", String(page)), ("playlist-in-best", "false")])
+            let qs = Self.formEncode([("text", trimmed), ("type", type), ("page", String(page)), ("playlist-in-best", "true")])
             let raw = Self.object(try await self.call(method: "GET", path: "/search?\(qs)"))
             var tracks = Self.list(Self.object(raw["tracks"])["results"]).compactMap { Self.track($0, apiBase: apiBase) }
             var artists = Self.list(Self.object(raw["artists"])["results"]).compactMap { Self.artist($0, apiBase: apiBase) }
-            var albums = Self.list(Self.object(raw["albums"])["results"]).compactMap { Self.album($0, apiBase: apiBase) }
+            var albums = Self.sortedByLikes(Self.list(Self.object(raw["albums"])["results"]).compactMap { Self.album($0, apiBase: apiBase) })
+            var playlists = Self.sortedByLikes(Self.list(Self.object(raw["playlists"])["results"]).compactMap { Self.playlist($0, apiBase: apiBase) })
 
             var best: [String: Any]?
             let rawBest = Self.object(raw["best"])
@@ -115,13 +116,20 @@ final class NativeYandexCatalog {
             let bestResult = Self.object(rawBest["result"])
             if bestType == "track", let t = Self.track(bestResult, apiBase: apiBase), let tid = t["externalId"] as? String {
                 best = ["type": "track", "id": tid]
-                if !tracks.contains(where: { ($0["externalId"] as? String) == tid }) { tracks.insert(t, at: 0) }
+                tracks.removeAll { ($0["externalId"] as? String) == tid }
+                tracks.insert(t, at: 0)
             } else if bestType == "artist", let a = Self.artist(bestResult, apiBase: apiBase), let aid = a["id"] as? String {
                 best = ["type": "artist", "id": aid]
-                if !artists.contains(where: { ($0["id"] as? String) == aid }) { artists.insert(a, at: 0) }
+                artists.removeAll { ($0["id"] as? String) == aid }
+                artists.insert(a, at: 0)
             } else if bestType == "album", let al = Self.album(bestResult, apiBase: apiBase), let alid = al["id"] as? String {
                 best = ["type": "album", "id": alid]
-                if !albums.contains(where: { ($0["id"] as? String) == alid }) { albums.insert(al, at: 0) }
+                albums.removeAll { ($0["id"] as? String) == alid }
+                albums.insert(al, at: 0)
+            } else if bestType == "playlist", let pl = Self.playlist(bestResult, apiBase: apiBase), let plid = pl["id"] as? String {
+                best = ["type": "playlist", "id": plid]
+                playlists.removeAll { ($0["id"] as? String) == plid }
+                playlists.insert(pl, at: 0)
             }
 
             var out: [String: Any] = [
@@ -129,11 +137,13 @@ final class NativeYandexCatalog {
                 "tracks": tracks,
                 "artists": artists,
                 "albums": albums,
+                "playlists": playlists,
                 "page": page,
                 "hasMore": [
                     "tracks": Self.more(raw["tracks"], page: page),
                     "artists": Self.more(raw["artists"], page: page),
                     "albums": Self.more(raw["albums"], page: page),
+                    "playlists": Self.more(raw["playlists"], page: page),
                 ],
             ]
             if let best { out["best"] = best }
@@ -191,14 +201,56 @@ final class NativeYandexCatalog {
                     }
                 }
             }
+            artists = await self.enrichArtistPhotos(artists)
             return [
                 "query": "",
                 "tracks": tracks,
                 "artists": artists,
                 "albums": albums,
+                "playlists": [],
                 "page": 0,
-                "hasMore": ["tracks": false, "artists": false, "albums": false],
+                "hasMore": ["tracks": false, "artists": false, "albums": false, "playlists": false],
             ]
+        }
+    }
+
+    func artistPhotos(ids: [String]) async -> [String: String] {
+        let cleanIds = Array(Set(ids.compactMap(Self.numericId))).prefix(8)
+        guard !cleanIds.isEmpty else { return [:] }
+        return await withTaskGroup(of: (String, String?).self) { group in
+            for id in cleanIds {
+                group.addTask { [weak self] in
+                    guard let self else { return (id, nil) }
+                    guard let page = try? await self.cached("artistBriefPhoto:\(id)", work: { apiBase in
+                        let brief = Self.object(try await self.call(method: "GET", path: "/artists/\(id)/brief-info"))
+                        if let parsed = Self.artist(brief["artist"], stats: brief["stats"], apiBase: apiBase),
+                           let photo = parsed["imageUrl"] as? String, !photo.isEmpty {
+                            return ["imageUrl": photo]
+                        }
+                        return [:]
+                    }) else { return (id, nil) }
+                    return (id, page["imageUrl"] as? String)
+                }
+            }
+            var out: [String: String] = [:]
+            for await (id, photo) in group {
+                if let photo, !photo.isEmpty { out[id] = photo }
+            }
+            return out
+        }
+    }
+
+    private func enrichArtistPhotos(_ artists: [[String: Any]]) async -> [[String: Any]] {
+        let ids = artists.compactMap { $0["id"] as? String }
+        guard !ids.isEmpty else { return artists }
+        let photos = await artistPhotos(ids: ids)
+        guard !photos.isEmpty else { return artists }
+        return artists.map { artist in
+            var copy = artist
+            if let id = artist["id"] as? String, let photo = photos[id] {
+                copy["imageUrl"] = photo
+            }
+            return copy
         }
     }
 
@@ -272,6 +324,68 @@ final class NativeYandexCatalog {
             }
             var out: [String: Any] = ["album": album, "tracks": tracks]
             if let desc = Self.description(raw["description"] ?? raw["shortDescription"]) {
+                out["description"] = desc
+            }
+            return out
+        }
+    }
+
+    func playlistPage(_ ownerAndKind: String) async throws -> [String: Any] {
+        let parts = ownerAndKind.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2,
+              let uid = Self.numericId(parts[0]),
+              let kind = Self.numericId(parts[1]) else {
+            throw Failure(statusCode: 400, message: "Некорректный ID плейлиста")
+        }
+        return try await cached("playlist:\(uid):\(kind)") { apiBase in
+            let raw = Self.object(try await self.call(method: "GET", path: "/users/\(uid)/playlists/\(kind)"))
+            guard var playlist = Self.playlist(raw, apiBase: apiBase) else {
+                throw Failure(statusCode: 404, message: "Плейлист не найден")
+            }
+            let rawEntries = Self.list(raw["tracks"], limit: 150).map(Self.object)
+            var tracksById: [String: [String: Any]] = [:]
+            var orderedIds: [String] = []
+            var missingIds: [String] = []
+            for entry in rawEntries {
+                let embedded = Self.object(entry["track"])
+                if let parsed = Self.track(embedded, apiBase: apiBase), let tid = parsed["externalId"] as? String {
+                    tracksById[tid] = parsed
+                    orderedIds.append(tid)
+                } else if let baseId = Self.stringId(entry["id"]) {
+                    let albumId = Self.numericId(entry["albumId"])
+                    let fullId = albumId.map { "\(baseId):\($0)" } ?? baseId
+                    if Self.isYandexTrackId(fullId) {
+                        orderedIds.append(fullId)
+                        missingIds.append(fullId)
+                    }
+                }
+            }
+            if !missingIds.isEmpty {
+                let batch = Self.list(
+                    try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", missingIds.prefix(100).joined(separator: ","))]),
+                    limit: 100
+                )
+                for rawTrack in batch {
+                    if let parsed = Self.track(rawTrack, apiBase: apiBase),
+                       let tid = parsed["externalId"] as? String {
+                        tracksById[tid] = parsed
+                        let base = String(tid.split(separator: ":").first ?? Substring(tid))
+                        if tracksById[base] == nil { tracksById[base] = parsed }
+                    }
+                }
+            }
+            var seen = Set<String>()
+            var tracks: [[String: Any]] = []
+            for id in orderedIds {
+                let base = String(id.split(separator: ":").first ?? Substring(id))
+                guard let parsed = tracksById[id] ?? tracksById[base],
+                      let canonical = parsed["externalId"] as? String,
+                      seen.insert(canonical).inserted else { continue }
+                tracks.append(parsed)
+            }
+            if playlist["trackCount"] == nil { playlist["trackCount"] = tracks.count }
+            var out: [String: Any] = ["playlist": playlist, "tracks": tracks]
+            if let desc = Self.description(raw["description"]) {
                 out["description"] = desc
             }
             return out
@@ -489,8 +603,8 @@ final class NativeYandexCatalog {
         return numericIdRegex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil ? s : nil
     }
 
-    static func image(_ value: Any?, apiBase: String) -> String? {
-        var raw = cleanText(value, max: 2048).replacingOccurrences(of: "%%", with: "400x400")
+    static func image(_ value: Any?, size: String = "400x400", apiBase: String) -> String? {
+        var raw = cleanText(value, max: 2048).replacingOccurrences(of: "%%", with: size)
         guard !raw.isEmpty else { return nil }
         if raw.hasPrefix("//") { raw = "https:" + raw }
         else if !raw.lowercased().hasPrefix("http://") && !raw.lowercased().hasPrefix("https://") { raw = "https://" + raw }
@@ -529,13 +643,53 @@ final class NativeYandexCatalog {
         return version.isEmpty ? base : "\(base) (\(version))"
     }
 
+    private static func bestArtistImage(_ raw: [String: Any], size: String = "600x600", apiBase: String) -> String? {
+        let covers = list(raw["allCovers"], limit: 12).map(object)
+        if let customPhoto = covers.first(where: { ($0["type"] as? String) == "from-artist-photos" && ($0["custom"] as? Bool) == true }),
+           let resolved = image(customPhoto["uri"], size: size, apiBase: apiBase) {
+            return resolved
+        }
+        if let customCover = covers.first(where: { ($0["custom"] as? Bool) == true }),
+           let resolved = image(customCover["uri"], size: size, apiBase: apiBase) {
+            return resolved
+        }
+        if let artistPhoto = covers.first(where: { ($0["type"] as? String) == "from-artist-photos" }),
+           let resolved = image(artistPhoto["uri"], size: size, apiBase: apiBase) {
+            return resolved
+        }
+        let mainCover = object(raw["cover"])
+        if ((mainCover["type"] as? String) == "from-artist-photos" || (mainCover["custom"] as? Bool) == true),
+           let resolved = image(mainCover["uri"], size: size, apiBase: apiBase) {
+            return resolved
+        }
+        if let og = image(raw["ogImage"] ?? raw["opImage"], size: size, apiBase: apiBase) {
+            return og
+        }
+        if let fallbackCover = image(mainCover["uri"], size: size, apiBase: apiBase) {
+            return fallbackCover
+        }
+        for entry in covers {
+            if let resolved = image(entry["uri"], size: size, apiBase: apiBase) { return resolved }
+        }
+        return nil
+    }
+
+    private static func sortedByLikes(_ items: [[String: Any]]) -> [[String: Any]] {
+        items.enumerated().sorted { lhs, rhs in
+            let lLikes = (lhs.element["likesCount"] as? NSNumber)?.intValue ?? 0
+            let rLikes = (rhs.element["likesCount"] as? NSNumber)?.intValue ?? 0
+            if lLikes != rLikes { return lLikes > rLikes }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
     private static func artistRef(_ value: Any?, apiBase: String) -> [String: Any]? {
         let raw = object(value)
         guard let id = numericId(raw["id"]) else { return nil }
         let name = cleanText(raw["name"], max: 200)
         guard !name.isEmpty else { return nil }
         var out: [String: Any] = ["id": id, "name": name]
-        if let img = image(object(raw["cover"])["uri"] ?? raw["opImage"] ?? raw["ogImage"], apiBase: apiBase) {
+        if let img = bestArtistImage(raw, size: "600x600", apiBase: apiBase) {
             out["imageUrl"] = img
         }
         return out
@@ -577,9 +731,35 @@ final class NativeYandexCatalog {
             "type": type.isEmpty ? "album" : type,
             "available": available,
         ]
-        if let img = image(raw["coverUri"] ?? raw["ogImage"], apiBase: apiBase) { out["imageUrl"] = img }
+        if let img = image(raw["coverUri"] ?? raw["ogImage"], size: "600x600", apiBase: apiBase) { out["imageUrl"] = img }
         if let year = count(raw["year"] ?? raw["originalReleaseYear"]) { out["year"] = year }
         if let trackCount = count(raw["trackCount"]) { out["trackCount"] = trackCount }
+        if let likesCount = count(raw["likesCount"]) { out["likesCount"] = likesCount }
+        return out
+    }
+
+    private static func playlist(_ value: Any?, apiBase: String) -> [String: Any]? {
+        let raw = object(value)
+        guard raw["error"] == nil,
+              let kind = numericId(raw["kind"]),
+              let ownerUid = numericId(object(raw["owner"])["uid"] ?? raw["uid"]) else { return nil }
+        let title = cleanText(raw["title"])
+        guard !title.isEmpty else { return nil }
+        let owner = object(raw["owner"])
+        let ownerName = cleanText(owner["name"] ?? owner["login"], max: 120)
+        let coverObj = object(raw["cover"])
+        let firstItemUri = list(coverObj["itemsUri"], limit: 1).first
+        let coverCandidate = coverObj["uri"] ?? firstItemUri ?? raw["ogImage"] ?? raw["coverUri"]
+        var out: [String: Any] = [
+            "id": "\(ownerUid):\(kind)",
+            "uid": ownerUid,
+            "kind": kind,
+            "title": title,
+        ]
+        if !ownerName.isEmpty { out["ownerName"] = ownerName }
+        if let img = image(coverCandidate, size: "600x600", apiBase: apiBase) { out["imageUrl"] = img }
+        if let trackCount = count(raw["trackCount"]) { out["trackCount"] = trackCount }
+        if let likesCount = count(raw["likesCount"]) { out["likesCount"] = likesCount }
         return out
     }
 
@@ -620,7 +800,7 @@ final class NativeYandexCatalog {
             "artists": artists,
             "explicit": explicit,
         ]
-        if let cover = image(raw["coverUri"] ?? selected["coverUri"], apiBase: apiBase) { out["coverUrl"] = cover }
+        if let cover = image(raw["coverUri"] ?? selected["coverUri"], size: "600x600", apiBase: apiBase) { out["coverUrl"] = cover }
         if let albumId { out["albumId"] = albumId }
 
         let trackPos = object(raw["trackPosition"] ?? sourceAlbum?["trackPosition"] ?? selected["trackPosition"])

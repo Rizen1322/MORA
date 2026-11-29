@@ -123,6 +123,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       analysis: { onlyWhenIdle: typeof b.analysis?.onlyWhenIdle === 'boolean' ? b.analysis.onlyWhenIdle : cur.analysis.onlyWhenIdle },
     };
     kvSet(db, 'settings', { ...next, version: 2 });
+    if (b.wave?.yandexSeeds !== undefined) providers.yandex.resetWaveSession();
     analysis.setPower({ onlyWhenIdle: next.analysis.onlyWhenIdle });
     events.emit({ type: 'settings' });
     return next;
@@ -214,28 +215,38 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number } }>('/api/providers/yandex/wave', async (req, reply) => {
+  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
     const body = req.body;
+    const validSeed = body?.seed === undefined || (typeof body.seed === 'string' && /^artist:\d{1,24}$/.test(body.seed));
+    const validBatch = body?.batchId === undefined || body?.batchId === null || (typeof body.batchId === 'string' && body.batchId.length > 0 && body.batchId.length <= 256);
     if (!body || (body.session != null && (typeof body.session !== 'string' || !body.session.length || body.session.length > 256)) ||
       (body.queue !== undefined && (!Array.isArray(body.queue) || body.queue.length > 200 || body.queue.some((id) => typeof id !== 'string' || !isYandexTrackId(id)))) ||
-      (body.count !== undefined && (!Number.isInteger(body.count) || body.count < 1 || body.count > 4))) {
+      (body.count !== undefined && (!Number.isInteger(body.count) || body.count < 1 || body.count > 4)) ||
+      !validSeed || !validBatch) {
       return reply.code(400).send({ error: 'Некорректные параметры пополнения волны' });
     }
     try {
       const queue = [...new Set(body.queue ?? [])];
-      const cutoff = Date.now() - 6 * 3600 * 1000;
+      const cutoff = Date.now() - 72 * 3600 * 1000;
       const recentYandexIds = (q(db, `
         SELECT ts.external_id AS external_id
         FROM plays p
         JOIN track_sources ts ON ts.track_id = p.track_id
-        WHERE ts.provider = 'yandex' AND ts.kind = 'remote' AND p.started_at >= ?
-          AND (p.played_ms >= 15000 OR p.end_reason IN ('transition', 'finished', 'ended'))
-        ORDER BY p.id DESC LIMIT 40
+        WHERE ts.provider = 'yandex' AND ts.external_id IS NOT NULL AND p.started_at >= ?
+          AND (p.played_ms >= 3000 OR p.end_reason IN ('transition', 'finished', 'ended', 'skip'))
+        ORDER BY p.id DESC LIMIT 200
       `).all(cutoff) as { external_id: string | null }[])
         .map((row) => String(row.external_id ?? ''))
         .filter((id) => isYandexTrackId(id));
       const exclude = [...new Set([...queue, ...recentYandexIds])];
-      const wave = await providers.yandex.wave(body.session ?? null, queue, { count: body.count ?? 2, exclude, seeds: getSettings(db).wave.yandexSeeds });
+      const wave = await providers.yandex.wave(body.session ?? null, queue, {
+        count: body.count ?? 2,
+        exclude,
+        seeds: getSettings(db).wave.yandexSeeds,
+        primarySeed: body.seed,
+        batchId: body.batchId ?? null,
+        fresh: body.fresh === true,
+      });
       const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
       analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
       return wave;

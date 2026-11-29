@@ -377,9 +377,12 @@ struct NativePageView: View {
             if case .track(let id, _) = pair.element { return store.byId[id] }
             return nil
         }
+        let keyedRows: [(id: String, row: NativePageRow)] = rows.map { pair in
+            (Self.rowIdentity(pair.element, offset: pair.offset), pair.element)
+        }
         if !rows.isEmpty || section.footer != nil {
             Section {
-                ForEach(rows, id: \.offset) { _, row in rowView(row, section: section, tracks: tracks, catalog: catalog, pageTitle: pageTitle) }
+                ForEach(keyedRows, id: \.id) { entry in rowView(entry.row, section: section, tracks: tracks, catalog: catalog, pageTitle: pageTitle) }
                     .onMove(perform: section.reorder.flatMap { act -> ((IndexSet, Int) -> Void)? in
                         guard query.isEmpty else { return nil }
                         return { from, to in if let first = from.first { run(act, ["from": first, "to": to]) } }
@@ -608,10 +611,9 @@ struct NativePageView: View {
                 ZStack(alignment: .bottom) {
                     Color.clear.frame(height: 310).overlay {
                         GeometryReader { geo in
-                            NativeCover(url: cover, size: max(geo.size.width, 310), radius: 0, monogram: title)
+                            NativeBlurredCover(url: cover, monogram: title)
                                 .frame(width: geo.size.width, height: 310)
                                 .clipped()
-                                .blur(radius: 34)
                                 .opacity(0.5)
                         }
                     }
@@ -655,10 +657,9 @@ struct NativePageView: View {
                     ZStack(alignment: .bottom) {
                         Color.clear.frame(height: 320).overlay {
                             GeometryReader { geo in
-                                NativeCover(url: cover ?? collage.first, size: max(geo.size.width, 320), radius: 0, monogram: title)
+                                NativeBlurredCover(url: cover ?? collage.first, monogram: title)
                                     .frame(width: geo.size.width, height: 320)
                                     .clipped()
-                                    .blur(radius: 44)
                                     .opacity(0.38)
                             }
                         }
@@ -747,7 +748,7 @@ struct NativePageView: View {
             let isArtist = path?.hasPrefix("/artist/") == true || path?.hasPrefix("/catalog/artist/") == true || path?.hasPrefix("/public/artist/") == true || path?.hasPrefix("/soundcloud/artist/") == true
             let isAlbum = path?.hasPrefix("/album/") == true || path?.hasPrefix("/catalog/album/") == true || path?.hasPrefix("/public/album/") == true
             let isRowLoading = running && act != nil && loadingRowTitle == title
-            HStack(spacing: 12) {
+            let itemContent = HStack(spacing: 12) {
                 Button {
                     if let path {
                         if isArtist || isAlbum {
@@ -821,12 +822,16 @@ struct NativePageView: View {
                     }
                 }
             }
-            .contextMenu {
-                ForEach(Array(actions.enumerated()), id: \.offset) { _, a in
-                    Button(role: a.destructive ? .destructive : nil) { run(a.act) } label: { Label(a.title, systemImage: a.symbol) }
+            .accessibilityElement(children: .contain)
+            if actions.isEmpty {
+                itemContent
+            } else {
+                itemContent.contextMenu {
+                    ForEach(Array(actions.enumerated()), id: \.offset) { _, a in
+                        Button(role: a.destructive ? .destructive : nil) { run(a.act) } label: { Label(a.title, systemImage: a.symbol) }
+                    }
                 }
             }
-            .accessibilityElement(children: .contain)
 
         case .track(let id, let remove):
             if let track = store.byId[id] {
@@ -836,6 +841,16 @@ struct NativePageView: View {
                     store.play(tracks, at: i, type: ctx["type"] as? String ?? "library", label: ctx["label"] as? String ?? pageTitle, id: ctx["id"] as? String)
                 }, remove: remove.map { r in (r.title, r.symbol, { run(r.act) }) })
             }
+        }
+    }
+
+    private static func rowIdentity(_ row: NativePageRow, offset: Int) -> String {
+        switch row {
+        case .track(let id, _): return "t:\(id):\(offset)"
+        case .item(let title, _, _, _, _, let path, _, _, _): return "i:\(path ?? title):\(offset)"
+        case .link(_, _, _, let path): return "l:\(path):\(offset)"
+        case .hero(_, let title, _, _, _, _, _): return "h:\(title):\(offset)"
+        default: return "r:\(offset)"
         }
     }
 

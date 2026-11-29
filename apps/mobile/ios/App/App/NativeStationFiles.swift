@@ -5,6 +5,7 @@ enum NativeStationFiles {
     private static let lock = NSRecursiveLock()
     private static let playbackIO = DispatchQueue(label: "ru.mora.station-position")
     private static var lastPositionWrite = 0.0 // playbackIO only
+    private static var cachedSnapshot: NativeStationSnapshot?
     static var root: URL? {
         // Sideload signing can drop the App Group; Siri and CarPlay run in the app and restore from its own container.
         (FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.ru.mora.player")
@@ -16,8 +17,11 @@ enum NativeStationFiles {
     }
     static func load() throws -> NativeStationSnapshot {
         lock.lock(); defer { lock.unlock() }
+        if let cachedSnapshot { return cachedSnapshot }
         guard let root else { throw NativeStationSnapshot.Failure.noLocalFiles }
-        return try NativeStationSnapshot.decode(Data(contentsOf: root.appendingPathComponent("station.json")))
+        let decoded = try NativeStationSnapshot.decode(Data(contentsOf: root.appendingPathComponent("station.json")))
+        cachedSnapshot = decoded
+        return decoded
     }
     /// A hard link leases an already uploaded local source without duplicating audio bytes.
     static func retainLocal(_ item: [String: Any], folder: URL) {
@@ -49,6 +53,7 @@ enum NativeStationFiles {
         #if os(iOS)
         try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
         #endif
+        cachedSnapshot = snapshot
         let keep = Set(snapshot.tracks.compactMap(\.localFile))
         for url in try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             where url.pathExtension == "media" && !keep.contains(url.lastPathComponent) {
@@ -58,11 +63,23 @@ enum NativeStationFiles {
     static func updatePosition(entryId: String, trackId: String, position: Double) {
         playbackIO.async {
             let now = ProcessInfo.processInfo.systemUptime
-            guard now - lastPositionWrite >= 1.5 else { return }
+            guard now - lastPositionWrite >= 20 else { return }
             lock.lock(); defer { lock.unlock() }
-            guard var snapshot = try? load(), let at = snapshot.indexOfPlayingEntry(entryId, trackId: trackId) else { return }
+            guard var snapshot = try? load(), let at = snapshot.indexOfPlayingEntry(entryId, trackId: trackId),
+                  let root else { return }
             snapshot.index = at; snapshot.position = position; snapshot.updatedAt = .now
-            do { try save(snapshot); lastPositionWrite = now } catch {}
+            do {
+                try snapshot.validate()
+                let fm = FileManager.default
+                try fm.createDirectory(at: root, withIntermediateDirectories: true)
+                let file = root.appendingPathComponent("station.json")
+                try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+                #if os(iOS)
+                try fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
+                #endif
+                cachedSnapshot = snapshot
+                lastPositionWrite = now
+            } catch {}
         }
     }
     static func localURL(_ name: String) throws -> URL {

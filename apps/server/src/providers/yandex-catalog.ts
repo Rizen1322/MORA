@@ -1,6 +1,6 @@
 import type {
   CatalogAlbum, CatalogAlbumPage, CatalogArtist, CatalogArtistPage, CatalogArtistRef,
-  CatalogSearchResult, CatalogSearchType, CatalogTrack,
+  CatalogPlaylist, CatalogPlaylistPage, CatalogSearchResult, CatalogSearchType, CatalogTrack,
   ReactionValue,
 } from '@automix/core';
 import type { Library } from '../library.ts';
@@ -102,10 +102,43 @@ export class YandexCatalog {
     return version ? `${title} (${version})` : title;
   }
 
+  private bestArtistImage(raw: ObjectValue): string | null {
+    const covers = list(raw.allCovers, 12).map(object);
+    const customPhoto = covers.find((c) => c.type === 'from-artist-photos' && c.custom === true);
+    if (customPhoto) {
+      const img = this.image(customPhoto.uri);
+      if (img) return img;
+    }
+    const customCover = covers.find((c) => c.custom === true);
+    if (customCover) {
+      const img = this.image(customCover.uri);
+      if (img) return img;
+    }
+    const artistPhoto = covers.find((c) => c.type === 'from-artist-photos');
+    if (artistPhoto) {
+      const img = this.image(artistPhoto.uri);
+      if (img) return img;
+    }
+    const mainCover = object(raw.cover);
+    if (mainCover.type === 'from-artist-photos' || mainCover.custom === true) {
+      const img = this.image(mainCover.uri);
+      if (img) return img;
+    }
+    const og = this.image(raw.ogImage ?? raw.opImage);
+    if (og) return og;
+    const fallback = this.image(mainCover.uri);
+    if (fallback) return fallback;
+    for (const c of covers) {
+      const img = this.image(c.uri);
+      if (img) return img;
+    }
+    return null;
+  }
+
   private artistRef(value: unknown): CatalogArtistRef | null {
     const raw = object(value), id = numericId(raw.id), name = text(raw.name, 200);
     if (!id || !name) return null;
-    return { id, name, imageUrl: this.image(object(raw.cover).uri ?? raw.opImage ?? raw.ogImage) };
+    return { id, name, imageUrl: this.bestArtistImage(raw) };
   }
 
   private artist(value: unknown, stats?: unknown): CatalogArtist | null {
@@ -127,6 +160,35 @@ export class YandexCatalog {
       artists: compact(list(raw.artists, 20).map((artist) => this.artistRef(artist))),
       year: count(raw.year ?? raw.originalReleaseYear), type: text(raw.type, 40) || 'album', trackCount: count(raw.trackCount),
       available: raw.available !== false || raw.availableForPremiumUsers === true };
+  }
+
+  private playlist(value: unknown): CatalogPlaylist | null {
+    const raw = object(value), owner = object(raw.owner);
+    const kind = numericId(raw.kind), uid = numericId(owner.uid ?? raw.uid);
+    const title = text(raw.title);
+    if (!kind || !uid || !title || raw.error) return null;
+    const coverObj = object(raw.cover);
+    const coverCandidate = coverObj.uri ?? list(coverObj.itemsUri, 1)[0] ?? raw.ogImage ?? raw.coverUri;
+    const ownerName = text(owner.name || owner.login, 120) || null;
+    return {
+      id: `${uid}:${kind}`,
+      uid,
+      kind,
+      title,
+      ownerName,
+      imageUrl: this.image(coverCandidate),
+      trackCount: count(raw.trackCount),
+      likesCount: count(raw.likesCount),
+    };
+  }
+
+  private sortByLikes<T>(rawItems: unknown[], parse: (item: unknown) => T | null): T[] {
+    const paired = rawItems.flatMap((raw, offset) => {
+      const parsed = parse(raw);
+      return parsed ? [{ parsed, likes: count(object(raw).likesCount) ?? 0, offset }] : [];
+    });
+    paired.sort((a, b) => (b.likes - a.likes) || (a.offset - b.offset));
+    return paired.map((entry) => entry.parsed);
   }
 
   private track(value: unknown, albumContext?: ObjectValue, disc?: number, position?: number): CatalogTrack | null {
@@ -179,24 +241,48 @@ export class YandexCatalog {
 
   async search(query: string, page = 0, type: CatalogSearchType = 'all', signal?: AbortSignal): Promise<CatalogSearchResult> {
     const result = await this.cached(`search:${type}:${page}:${query}`, signal, async (upstream) => {
-      const raw = object(await this.api('GET', `/search?${new URLSearchParams({ text: query, type, page: String(page), 'playlist-in-best': 'false' })}`, undefined, false, upstream));
+      const raw = object(await this.api('GET', `/search?${new URLSearchParams({ text: query, type, page: String(page), 'playlist-in-best': 'true' })}`, undefined, false, upstream));
       const tracks = compact(list(object(raw.tracks).results).map((track) => this.track(track)));
       const artists = compact(list(object(raw.artists).results).map((artist) => this.artist(artist)));
-      const albums = compact(list(object(raw.albums).results).map((album) => this.album(album)));
+      const albums = this.sortByLikes(list(object(raw.albums).results), (album) => this.album(album));
+      const playlists = this.sortByLikes(list(object(raw.playlists).results), (pl) => this.playlist(pl));
       let best: CatalogSearchResult['best'] = null;
       const rawBest = object(raw.best), bestType = rawBest.type, bestResult = object(rawBest.result);
       if (bestType === 'track') {
         const track = this.track(bestResult);
-        if (track) { best = { type: 'track', id: track.externalId }; if (!tracks.some((item) => item.externalId === track.externalId)) tracks.unshift(track); }
+        if (track) {
+          best = { type: 'track', id: track.externalId };
+          const dup = tracks.findIndex((item) => item.externalId === track.externalId);
+          if (dup >= 0) tracks.splice(dup, 1);
+          tracks.unshift(track);
+        }
       } else if (bestType === 'artist') {
         const artist = this.artist(bestResult);
-        if (artist) { best = { type: 'artist', id: artist.id }; if (!artists.some((item) => item.id === artist.id)) artists.unshift(artist); }
+        if (artist) {
+          best = { type: 'artist', id: artist.id };
+          const dup = artists.findIndex((item) => item.id === artist.id);
+          if (dup >= 0) artists.splice(dup, 1);
+          artists.unshift(artist);
+        }
       } else if (bestType === 'album') {
         const album = this.album(bestResult);
-        if (album) { best = { type: 'album', id: album.id }; if (!albums.some((item) => item.id === album.id)) albums.unshift(album); }
+        if (album) {
+          best = { type: 'album', id: album.id };
+          const dup = albums.findIndex((item) => item.id === album.id);
+          if (dup >= 0) albums.splice(dup, 1);
+          albums.unshift(album);
+        }
+      } else if (bestType === 'playlist') {
+        const playlist = this.playlist(bestResult);
+        if (playlist) {
+          best = { type: 'playlist', id: playlist.id };
+          const dup = playlists.findIndex((item) => item.id === playlist.id);
+          if (dup >= 0) playlists.splice(dup, 1);
+          playlists.unshift(playlist);
+        }
       }
-      return { query, best, tracks, artists, albums, page,
-        hasMore: { tracks: this.more(raw.tracks, page), artists: this.more(raw.artists, page), albums: this.more(raw.albums, page) } };
+      return { query, best, tracks, artists, albums, playlists, page,
+        hasMore: { tracks: this.more(raw.tracks, page), artists: this.more(raw.artists, page), albums: this.more(raw.albums, page), playlists: this.more(raw.playlists, page) } };
     });
     return { ...result, tracks: await this.markKnown(result.tracks) };
   }
@@ -247,6 +333,61 @@ export class YandexCatalog {
       const tracks = compact(list(raw.volumes, 30).flatMap((volume, disc) => list(volume, 300).map((track, position) => this.track(track, raw, disc + 1, position + 1))));
       tracks.sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.position ?? 0) - (b.position ?? 0));
       return { album, tracks, description: this.description(raw.description ?? raw.shortDescription) };
+    });
+    return { ...result, tracks: await this.markKnown(result.tracks) };
+  }
+
+  async playlistPage(uid: string, kind: string, signal?: AbortSignal): Promise<CatalogPlaylistPage> {
+    const result = await this.cached(`playlist:${uid}:${kind}`, signal, async (upstream) => {
+      const raw = object(await this.api('GET', `/users/${uid}/playlists/${kind}`, undefined, false, upstream));
+      const playlist = this.playlist(raw);
+      if (!playlist) throw new CatalogError(404, 'Плейлист не найден');
+      const entries = list(raw.tracks, 150).map(object);
+      const tracksById = new Map<string, CatalogTrack>();
+      const orderedIds: string[] = [];
+      const missingIds: string[] = [];
+      for (const entry of entries) {
+        const embedded = object(entry.track);
+        const parsed = Object.keys(embedded).length ? this.track(embedded) : null;
+        if (parsed) {
+          tracksById.set(parsed.externalId, parsed);
+          orderedIds.push(parsed.externalId);
+        } else {
+          const baseId = numericId(entry.id) ?? (typeof entry.id === 'string' && isYandexTrackId(entry.id) ? entry.id : null);
+          if (baseId) {
+            const albumId = numericId(entry.albumId);
+            const fullId = albumId ? `${baseId}:${albumId}` : baseId;
+            if (isYandexTrackId(fullId)) {
+              orderedIds.push(fullId);
+              missingIds.push(fullId);
+            }
+          }
+        }
+      }
+      if (missingIds.length) {
+        const batch = list(await this.api('POST', '/tracks', { 'track-ids': missingIds.slice(0, 100).join(',') }, true, upstream), 100);
+        for (const rawTrack of batch) {
+          const parsed = this.track(rawTrack);
+          if (!parsed) continue;
+          tracksById.set(parsed.externalId, parsed);
+          const base = parsed.externalId.split(':')[0];
+          if (!tracksById.has(base)) tracksById.set(base, parsed);
+        }
+      }
+      const seen = new Set<string>();
+      const tracks: CatalogTrack[] = [];
+      for (const id of orderedIds) {
+        const base = id.split(':')[0];
+        const parsed = tracksById.get(id) ?? tracksById.get(base);
+        if (!parsed || seen.has(parsed.externalId)) continue;
+        seen.add(parsed.externalId);
+        tracks.push(parsed);
+      }
+      return {
+        playlist: playlist.trackCount === null ? { ...playlist, trackCount: tracks.length } : playlist,
+        tracks,
+        description: this.description(raw.description),
+      };
     });
     return { ...result, tracks: await this.markKnown(result.tracks) };
   }
