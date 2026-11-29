@@ -1073,14 +1073,14 @@ final class NativeShellStore: ObservableObject {
         updateAmbientColor()
     }
 
-    @MainActor private func updateNowPlayingBadge() {
+    private func updateNowPlayingBadge() {
         let currentId: String? = miniTitle == nil ? nil : (nativePlaying ? player.trackId : ui.now?.id)
         let isPlaying = miniTitle != nil && miniPlaying
         if nowPlaying.trackId != currentId { nowPlaying.trackId = currentId }
         if nowPlaying.playing != isPlaying { nowPlaying.playing = isPlaying }
     }
 
-    @MainActor private func updateAmbientColor() {
+    private func updateAmbientColor() {
         guard miniTitle != nil else {
             ambientKey = ""
             if ambientColor != .moraMint { ambientColor = .moraMint }

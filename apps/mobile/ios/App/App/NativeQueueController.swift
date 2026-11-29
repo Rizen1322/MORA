@@ -595,7 +595,7 @@ import Foundation
     func startArtistRadio(artist: String, source: String? = nil, tracks: [NativeTrack]) async throws {
         let chosen = (source == "yandex" || source == "online" || source == "own")
             ? source!
-            : (NativeShellStore.shared?.wave.preferred.rawValue ?? "own")
+            : (NativeShellStore.shared.map { ($0.waveSource ?? $0.ui.wave.preferred).rawValue } ?? "own")
         waveRequestId &+= 1
         let request = waveRequestId
         waveLoading = true
