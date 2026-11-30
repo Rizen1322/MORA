@@ -1,7 +1,10 @@
 use crate::{
-    dsp::{number, Echo, Isolator, Limiter, Reverb, Sweep, Tone},
+    dsp::{
+        number, BeatGater, Echo, Isolator, Limiter, MidSideVocalPocket, NoiseRiser, Reverb,
+        SidechainKickDuck, Sweep, Tone, TransitionReverb,
+    },
     playback::Playback,
-    source::{Loop, Store, Tape, CHUNK},
+    source::{Backspin, Loop, Store, Tape, CHUNK},
     vocal::{source_map, Fit, Heard, Mask},
     wsola::{round, Wsola},
 };
@@ -83,6 +86,56 @@ pub struct Lane {
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReverbOptions {
+    decay: f64,
+    highpass_hz: Option<f64>,
+    damp: Option<f64>,
+    freeze_frame: Option<f64>,
+    clear_frame: Option<f64>,
+    sidechain_duck: Option<f64>,
+}
+#[derive(Clone, Deserialize)]
+pub struct FilterQOptions {
+    #[serde(rename = "A")]
+    a: Option<f64>,
+    #[serde(rename = "B")]
+    b: Option<f64>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidechainDuckOptions {
+    depth: f64,
+    release_ms: Option<f64>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GaterOptions {
+    rate_hz: f64,
+    duty: Option<f64>,
+    auto_pan: Option<f64>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiserOptions {
+    from_hz: Option<f64>,
+    to_hz: Option<f64>,
+    q: Option<f64>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjDspOptions {
+    #[serde(rename = "filterQ")]
+    filter_q: Option<FilterQOptions>,
+    mono_bass_below_hz: Option<f64>,
+    club_crossover_hz: Option<f64>,
+    #[serde(rename = "sidechainDuckA")]
+    sidechain_duck_a: Option<SidechainDuckOptions>,
+    gater_a: Option<GaterOptions>,
+    riser: Option<RiserOptions>,
+    soft_clip_master: Option<bool>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Transition {
     plan_id: String,
     method: String,
@@ -101,13 +154,26 @@ pub struct Transition {
     #[serde(default)]
     loop_a: Option<Loop>,
     #[serde(default)]
+    loop_b: Option<Loop>,
+    #[serde(default)]
     tape_stop_a: Option<Tape>,
+    #[serde(default)]
+    backspin_a: Option<Backspin>,
     lanes: Vec<Lane>,
     echo_delay_frames: Option<f64>,
     echo_feedback: Option<f64>,
     #[serde(default)]
     echo_delay_points_frames: Points,
     echo_clear_frame: Option<f64>,
+    echo_width: Option<f64>,
+    echo_lowpass_hz: Option<f64>,
+    echo_interp: Option<String>,
+    echo_saturation: Option<f64>,
+    echo_sidechain_duck: Option<f64>,
+    #[serde(default)]
+    reverb: Option<ReverbOptions>,
+    #[serde(default)]
+    dj_dsp: Option<DjDspOptions>,
     #[serde(default)]
     vocal_a: Option<Points>,
     #[serde(default)]
@@ -134,7 +200,7 @@ impl Transition {
             || self
                 .lanes
                 .iter()
-                .any(|l| l.lane > 6 || !["A", "B"].contains(&l.deck.as_str()))
+                .any(|l| l.lane > 10 || !["A", "B"].contains(&l.deck.as_str()))
         {
             return Err("Invalid transition".into());
         }
@@ -188,7 +254,7 @@ impl Transition {
         }
         Ok(())
     }
-    fn lanes(&self, role: &str, t: f64) -> [f64; 7] {
+    fn lanes(&self, role: &str, t: f64) -> [f64; 11] {
         let mut v = unity();
         for l in &self.lanes {
             if l.deck == role {
@@ -198,8 +264,8 @@ impl Transition {
         v
     }
 }
-fn unity() -> [f64; 7] {
-    [1., 1., 1., 1., 0., 0., 0.]
+fn unity() -> [f64; 11] {
+    [1., 1., 1., 1., 0., 0., 0., 0., 0., 0., 0.]
 }
 #[derive(Clone)]
 struct Tempo {
@@ -211,13 +277,18 @@ struct Deck {
     store: Store,
     wsola: Wsola,
     iso: Isolator,
+    club_iso: Isolator,
+    club_iso_blend: f64,
+    club_iso_target: f64,
     filter: Sweep,
+    mid_pocket: MidSideVocalPocket,
+    gater: BeatGater,
     playing: bool,
     starved: bool,
     norm: f64,
     norm_target: f64,
-    lanes: [f64; 7],
-    lane_target: Option<[f64; 7]>,
+    lanes: [f64; 11],
+    lane_target: Option<[f64; 11]>,
     tempo: Option<Tempo>,
     cue: f64,
     fade: f64,
@@ -245,7 +316,12 @@ impl Deck {
             store: Store::new(sr),
             wsola: Wsola::new(sr),
             iso: Isolator::new(sr),
+            club_iso: Isolator::new_with_crossover(sr, 250.),
+            club_iso_blend: 0.,
+            club_iso_target: 0.,
             filter: Sweep::new(sr),
+            mid_pocket: MidSideVocalPocket::new(sr),
+            gater: BeatGater::new(sr),
             playing: false,
             starved: false,
             norm: 1.,
@@ -288,6 +364,14 @@ impl Deck {
         self.tail_r = 0.;
         self.tail_left = 0;
     }
+    fn reset_club_dsp(&mut self) {
+        self.filter.reset();
+        self.mid_pocket.reset();
+        self.gater.reset();
+        self.club_iso_target = 0.;
+        self.club_iso_blend = 0.;
+        self.club_iso.reset();
+    }
     fn fade_stop(&mut self, sr: f64, seconds: f64) {
         self.fade_target = 0.;
         self.fade_step = 1. / round(sr * seconds).max(1.);
@@ -328,11 +412,26 @@ impl Deck {
         let loop_ = tr
             .filter(|t| self.token.as_deref() == Some(&t.from_token))
             .and_then(|t| t.loop_a.as_ref())
+            .or_else(|| {
+                tr.filter(|t| self.token.as_deref() == Some(&t.to_token))
+                    .and_then(|t| t.loop_b.as_ref())
+            })
             .or(self.store.loop_.as_ref());
         let tape = tr
             .filter(|t| self.token.as_deref() == Some(&t.from_token))
             .and_then(|t| t.tape_stop_a.as_ref())
             .or(self.store.tape.as_ref());
+        let bs = tr
+            .filter(|t| self.token.as_deref() == Some(&t.from_token))
+            .and_then(|t| t.backspin_a.as_ref())
+            .or(self.store.backspin.as_ref());
+        if let Some(p) = bs {
+            let bs_dur = p.end - p.start;
+            let bs_from = (p.start as f64 - bs_dur as f64 * (1. + (p.max_speed - 1.) / 3.)).floor() as i64 - CHUNK as i64;
+            let bs_to = (p.start + CHUNK as i64).min(self.store.total);
+            keep.push((bs_from.max(0), bs_to));
+            missing.extend(self.store.missing(bs_from.max(0), bs_to));
+        }
         if let Some(p) = loop_ {
             keep.push((p.start - p.fade, p.end));
             missing.extend(self.store.missing(p.start - p.fade, p.end));
@@ -475,12 +574,27 @@ struct Musical {
     t: f64,
     echo: Echo,
     voice_echo: Echo,
+    transition_reverb: TransitionReverb,
+    sidechain_duck: SidechainKickDuck,
+    riser: NoiseRiser,
+    club_iso_step: f64,
+    riser_active: bool,
+    gater_active: bool,
+    soft_clip_master: bool,
     vl: [f32; 512],
     vr: [f32; 512],
     sl: [f32; 512],
     sr_side: [f32; 512],
     el: [f32; 512],
     er: [f32; 512],
+    rl_in: [f32; 512],
+    rr_in: [f32; 512],
+    dbl: [f32; 512],
+    dbr: [f32; 512],
+    kick_env: [f64; 512],
+    duck_scratch: [f64; 512],
+    ct_l: [f32; 512],
+    ct_r: [f32; 512],
     bl: [f32; 512],
     br: [f32; 512],
     events: Vec<Value>,
@@ -502,12 +616,27 @@ impl Musical {
             t: 0.,
             echo: Echo::new(sr),
             voice_echo: Echo::new(sr),
+            transition_reverb: TransitionReverb::new(sr),
+            sidechain_duck: SidechainKickDuck::new(sr),
+            riser: NoiseRiser::new(sr),
+            club_iso_step: 1. / round(sr * 0.01).max(1.),
+            riser_active: false,
+            gater_active: false,
+            soft_clip_master: false,
             vl: [0.; 512],
             vr: [0.; 512],
             sl: [0.; 512],
             sr_side: [0.; 512],
             el: [0.; 512],
             er: [0.; 512],
+            rl_in: [0.; 512],
+            rr_in: [0.; 512],
+            dbl: [0.; 512],
+            dbr: [0.; 512],
+            kick_env: [0.; 512],
+            duck_scratch: [0.; 512],
+            ct_l: [0.; 512],
+            ct_r: [0.; 512],
             bl: [0.; 512],
             br: [0.; 512],
             events: Vec::new(),
@@ -536,8 +665,14 @@ impl Musical {
         for d in &mut self.decks {
             d.store.clear_effects();
             d.clear_voice();
+            d.reset_club_dsp();
         }
+        self.gater_active = false;
+        self.riser_active = false;
+        self.soft_clip_master = false;
         self.voice_echo.fade_out(round(self.sr * 0.15));
+        self.transition_reverb
+            .limit_tail_at(self.clock + round(self.sr * 0.15), round(self.sr * 0.15));
         self.events
             .push(json!({"type":"transitionAborted","planId":id,"reason":reason}));
     }
@@ -564,6 +699,7 @@ impl Musical {
         }
         self.echo.reset();
         self.voice_echo.reset();
+        self.transition_reverb.reset();
         self.abort(reason);
     }
     fn try_start(&mut self) -> bool {
@@ -588,9 +724,17 @@ impl Musical {
             .as_ref()
             .is_none_or(|p| self.decks[a].store.covers(p.start - p.fade, p.end))
             && tr
+                .loop_b
+                .as_ref()
+                .is_none_or(|p| self.decks[b].store.covers(p.start - p.fade, p.end))
+            && tr
                 .tape_stop_a
                 .as_ref()
-                .is_none_or(|p| self.decks[a].store.covers(p.start - 2, p.end + 2));
+                .is_none_or(|p| self.decks[a].store.covers(p.start - 2, p.end + 2))
+            && tr.backspin_a.as_ref().is_none_or(|p| {
+                let bs_min = ((p.start as f64 - (p.end - p.start) as f64 * (1. + (p.max_speed - 1.) / 3.)).floor() as i64 - 4).max(0);
+                self.decks[a].store.covers(bs_min, p.start + 4)
+            });
         let vocal_ready = self.decks[a]
             .vocals_ready(tr.trigger_frame - 4096., tr.trigger_frame + need)
             && self.decks[b].vocals_ready(tr.entry_frame - 4096., tr.entry_frame + need);
@@ -615,7 +759,11 @@ impl Musical {
             tr.tempo_b = vec![[0., 1.]];
             tr.tempo_a.clear();
             tr.loop_a = None;
+            tr.loop_b = None;
             tr.tape_stop_a = None;
+            tr.backspin_a = None;
+            tr.reverb = None;
+            tr.dj_dsp = None;
             tr.vocal_a = None;
             tr.vocal_b = None;
             self.decks[a].pending_vocal = None;
@@ -657,6 +805,14 @@ impl Musical {
             self.events
                 .push(json!({"type":"fallback","planId":tr.plan_id,"reason":"invalid_tape_stop"}));
         }
+        if !self.decks[a].store.set_backspin(tr.backspin_a.clone()) {
+            self.events
+                .push(json!({"type":"fallback","planId":tr.plan_id,"reason":"invalid_backspin"}));
+        }
+        if !self.decks[b].store.set_loop(tr.loop_b.clone()) {
+            self.events
+                .push(json!({"type":"fallback","planId":tr.plan_id,"reason":"invalid_loop"}));
+        }
         let d = &mut self.decks[b];
         d.wsola.reset(tr.entry_frame);
         d.clear_tail();
@@ -686,13 +842,71 @@ impl Musical {
             });
         }
         if let Some(delay) = tr.echo_delay_frames.filter(|d| *d != 0.) {
-            self.echo.configure(delay, tr.echo_feedback.unwrap_or(0.5));
+            self.echo.configure_opts(
+                delay,
+                tr.echo_feedback.unwrap_or(0.5),
+                tr.echo_width,
+                tr.echo_lowpass_hz,
+                tr.echo_interp.as_deref() == Some("hermite"),
+                tr.echo_saturation,
+            );
         }
         if !tr.echo_delay_points_frames.is_empty() {
             self.echo.set_delay_map(tr.echo_delay_points_frames.clone(), self.clock);
         }
         if let Some(end) = tr.echo_clear_frame {
             self.echo.limit_tail_at(self.clock + end, round(self.sr * 0.05));
+        }
+        if let Some(rev) = &tr.reverb {
+            self.transition_reverb.configure(
+                rev.decay,
+                rev.highpass_hz,
+                rev.damp,
+                rev.freeze_frame.map(|f| self.clock + f),
+            );
+            if let Some(cf) = rev.clear_frame {
+                let tail_sec = if rev.freeze_frame.is_some() { 0.45 } else { 0.08 };
+                self.transition_reverb.limit_tail_at(self.clock + cf, round(self.sr * tail_sec));
+            }
+        }
+        let fq = tr.dj_dsp.as_ref().and_then(|d| d.filter_q.as_ref());
+        self.decks[a].filter.set_resonance(fq.and_then(|q| q.a).unwrap_or(0.));
+        self.decks[b].filter.set_resonance(fq.and_then(|q| q.b).unwrap_or(0.));
+        let mono_bass = tr.dj_dsp.as_ref().and_then(|d| d.mono_bass_below_hz).unwrap_or(0.);
+        self.decks[a].mid_pocket.set_mono_bass_below_hz(mono_bass);
+        self.decks[b].mid_pocket.set_mono_bass_below_hz(mono_bass);
+        if let Some(g) = tr.dj_dsp.as_ref().and_then(|d| d.gater_a.as_ref()) {
+            self.decks[a].gater.configure(g.rate_hz, g.duty.unwrap_or(0.5), g.auto_pan.unwrap_or(0.));
+            self.gater_active = true;
+        } else {
+            self.gater_active = false;
+        }
+        if let Some(r) = tr.dj_dsp.as_ref().and_then(|d| d.riser.as_ref()) {
+            self.riser.configure(r.from_hz.unwrap_or(300.), r.to_hz.unwrap_or(8000.), r.q.unwrap_or(2.5));
+            self.riser_active = true;
+        } else {
+            self.riser_active = false;
+        }
+        self.sidechain_duck.reset();
+        self.sidechain_duck.configure(
+            tr.dj_dsp
+                .as_ref()
+                .and_then(|d| d.sidechain_duck_a.as_ref())
+                .and_then(|s| s.release_ms)
+                .unwrap_or(90.),
+        );
+        self.soft_clip_master = tr.dj_dsp.as_ref().is_some_and(|d| d.soft_clip_master == Some(true));
+        if tr.dj_dsp.as_ref().and_then(|d| d.club_crossover_hz).is_some() {
+            self.decks[a].club_iso.reset();
+            self.decks[b].club_iso.reset();
+            self.decks[a].club_iso_target = 1.;
+            self.decks[b].club_iso_target = 1.;
+            self.decks[b].club_iso_blend = 1.;
+        } else {
+            self.decks[a].club_iso_target = 0.;
+            self.decks[a].club_iso_blend = 0.;
+            self.decks[b].club_iso_target = 0.;
+            self.decks[b].club_iso_blend = 0.;
         }
         let throw = tr
             .lanes
@@ -740,12 +954,19 @@ impl Musical {
             self.decks[a].store.clear_effects();
             self.decks[a].lanes = unity();
             self.decks[a].clear_voice();
+            self.decks[a].reset_club_dsp();
         }
         if let Some(b) = self.index(&tr.to_token) {
             self.decks[b].lanes = unity();
             self.decks[b].voice_expected = false;
+            self.decks[b].filter.set_resonance(0.);
+            self.decks[b].mid_pocket.set_mono_bass_below_hz(0.);
+            self.decks[b].club_iso_target = 0.;
             self.main = b;
         }
+        self.gater_active = false;
+        self.riser_active = false;
+        self.soft_clip_master = false;
         self.active = false;
         for d in &mut self.decks {
             d.pending_vocal = None;
@@ -841,6 +1062,10 @@ impl Musical {
         self.er[..n].fill(0.);
         self.vl[..n].fill(0.);
         self.vr[..n].fill(0.);
+        self.rl_in[..n].fill(0.);
+        self.rr_in[..n].fill(0.);
+        let mut sc_echo = 0f64;
+        let mut sc_rev = 0f64;
         let mut off = 0;
         while off < n {
             let mut len = n - off;
@@ -865,6 +1090,8 @@ impl Musical {
             }
             if self.active {
                 if let Some(tr) = &self.armed {
+                    sc_echo = sc_echo.max(tr.echo_sidechain_duck.unwrap_or(0.));
+                    sc_rev = sc_rev.max(tr.reverb.as_ref().and_then(|rv| rv.sidechain_duck).unwrap_or(0.));
                     let rem = tr.duration_frames + tr.gap_frames - self.t;
                     if rem > 0. && rem < len as f64 {
                         len = rem as usize;
@@ -913,236 +1140,358 @@ impl Musical {
             }
             off += len;
         }
-        self.echo.process_at(&self.el[..n], &self.er[..n], l, r, self.clock - n as f64);
+        let clock0 = self.clock - n as f64;
+        if sc_echo > 0. {
+            for i in 0..n {
+                self.duck_scratch[i] = 1. - sc_echo * self.kick_env[i];
+            }
+            self.echo.process_at_with_duck(&self.el[..n], &self.er[..n], l, r, clock0, Some(&self.duck_scratch[..n]));
+        } else {
+            self.echo.process_at(&self.el[..n], &self.er[..n], l, r, clock0);
+        }
+        if sc_rev > 0. {
+            for i in 0..n {
+                self.duck_scratch[i] = 1. - sc_rev * self.kick_env[i];
+            }
+            self.transition_reverb.process(&self.rl_in[..n], &self.rr_in[..n], l, r, clock0, Some(&self.duck_scratch[..n]));
+        } else {
+            self.transition_reverb.process(&self.rl_in[..n], &self.rr_in[..n], l, r, clock0, None);
+        }
         self.voice_echo
-            .process_at(&self.vl[..n], &self.vr[..n], l, r, self.clock - n as f64);
+            .process_at(&self.vl[..n], &self.vr[..n], l, r, clock0);
     }
     fn render_sub(&mut self, l: &mut [f32], r: &mut [f32], off: usize, len: usize) {
-        let tr = if self.active {
-            self.armed.as_ref()
-        } else {
-            None
-        };
-        for (index, d) in self.decks.iter_mut().enumerate() {
-            if !d.playing {
-                continue;
+        let tr = if self.active { self.armed.clone() } else { None };
+        let sc_depth_a = tr
+            .as_ref()
+            .and_then(|t| t.dj_dsp.as_ref())
+            .and_then(|d| d.sidechain_duck_a.as_ref())
+            .map_or(0., |s| s.depth);
+        let sc_echo = tr.as_ref().and_then(|t| t.echo_sidechain_duck).unwrap_or(0.);
+        let sc_rev = tr
+            .as_ref()
+            .and_then(|t| t.reverb.as_ref())
+            .and_then(|rv| rv.sidechain_duck)
+            .unwrap_or(0.);
+        let use_sidechain = tr.is_some() && (sc_depth_a > 0. || sc_echo > 0. || sc_rev > 0.);
+        if !use_sidechain {
+            for index in 0..2 {
+                self.render_sub_deck(index, tr.as_ref(), l, r, off, len, false, 0.);
             }
-            let role = tr.and_then(|t| {
-                if d.token.as_deref() == Some(&t.from_token) {
-                    Some("A")
-                } else if d.token.as_deref() == Some(&t.to_token) {
-                    Some("B")
-                } else {
-                    None
-                }
+        } else if let Some(ref tr_val) = tr {
+            let idx_a = self.index(&tr_val.from_token);
+            let idx_b = self.index(&tr_val.to_token);
+            let rendered_b = idx_b.is_some_and(|ib| {
+                self.render_sub_deck(ib, Some(tr_val), l, r, off, len, true, 0.)
             });
-            if role == Some("B")
-                && tr.is_some_and(|t| t.gap_frames > 0. || self.t < t.b_delay_frames)
-            {
-                continue;
+            if !rendered_b {
+                self.dbl[..len].fill(0.);
+                self.dbr[..len].fill(0.);
             }
-            let (from, to) = if let (Some(tr), Some(role)) = (tr, role) {
-                let t = if role == "B" {
-                    (self.t - tr.gap_frames - tr.b_delay_frames).max(0.)
-                } else {
-                    self.t
-                };
-                (tr.lanes(role, t), tr.lanes(role, t + len as f64))
-            } else if let Some(target) = d.lane_target {
-                let from = d.lanes;
-                let step = len as f64 / (self.sr * 0.3);
-                let to =
-                    std::array::from_fn(|i| from[i] + (target[i] - from[i]).clamp(-step, step));
-                if to == target {
-                    d.lane_target = None;
-                }
-                (from, to)
-            } else {
-                (d.lanes, d.lanes)
-            };
-            d.lanes = to;
-            let clock = self.clock;
-            let tempo = &d.tempo;
-            let pos_start = d.position();
-            let throwing = d.wsola.has_side();
-            let ratio = |k| {
-                tempo
-                    .as_ref()
-                    .map_or(1., |t| eval(&t.points, clock + k as f64 - t.origin))
-            };
-            let produced = if throwing {
-                d.wsola.render_side(
-                    &mut d.store,
-                    &mut self.bl[..len],
-                    &mut self.br[..len],
-                    ratio,
-                    &mut self.sl[..len],
-                    &mut self.sr_side[..len],
-                )
-            } else {
-                d.wsola.render(
-                    &mut d.store,
-                    &mut self.bl[..len],
-                    &mut self.br[..len],
-                    ratio,
-                )
-            };
-            if throwing && produced < len {
-                self.sl[produced..len].fill(0.);
-                self.sr_side[produced..len].fill(0.);
+            self.sidechain_duck.process_envelope(
+                &self.dbl[..len],
+                &self.dbr[..len],
+                &mut self.kick_env[off..off + len],
+            );
+            if let Some(ia) = idx_a {
+                self.render_sub_deck(ia, Some(tr_val), l, r, off, len, false, sc_depth_a);
             }
-            if produced < len {
-                self.bl[produced..len].fill(0.);
-                self.br[produced..len].fill(0.);
-                if !d.starved && d.token.is_some() {
-                    d.tail_l = if produced > 0 {
-                        self.bl[produced - 1]
-                    } else {
-                        d.last_l
-                    };
-                    d.tail_r = if produced > 0 {
-                        self.br[produced - 1]
-                    } else {
-                        d.last_r
-                    };
-                    d.tail_left = round(self.sr * 0.003).max(1.) as usize;
-                    d.starved = true;
-                    self.events.push(json!({"type":"underrun","deck":index,"token":d.token,"position":d.position()}));
-                    d.request(index, self.sr, None, self.armed.as_ref(), &mut self.events);
+            for index in 0..2 {
+                if Some(index) != idx_a && Some(index) != idx_b {
+                    self.render_sub_deck(index, Some(tr_val), l, r, off, len, false, 0.);
                 }
-                let frames = round(self.sr * 0.003).max(1.);
-                for i in produced..len {
-                    if d.tail_left == 0 {
-                        break;
+            }
+        }
+        if let Some(ref tr_val) = tr {
+            if self.riser_active {
+                let mut r_from = 0f64;
+                let mut r_to = 0f64;
+                for lane in &tr_val.lanes {
+                    if lane.lane == 10 {
+                        r_from = r_from.max(eval(&lane.points, self.t));
+                        r_to = r_to.max(eval(&lane.points, self.t + len as f64));
                     }
-                    let gain = 0.5
-                        - 0.5 * (std::f64::consts::PI * (d.tail_left - 1) as f64 / frames).cos();
-                    self.bl[i] = (d.tail_l as f64 * gain) as f32;
-                    self.br[i] = (d.tail_r as f64 * gain) as f32;
-                    d.tail_left -= 1;
                 }
-            } else if d.starved {
-                d.starved = false;
-                d.fade = 0.;
-                d.fade_target = 1.;
-                d.fade_step = 1. / round(self.sr * 0.008);
+                if r_from > 0. || r_to > 0. {
+                    self.riser
+                        .process(&mut l[off..off + len], &mut r[off..off + len], r_from, r_to);
+                }
             }
-            if produced > 0 {
-                d.last_l = self.bl[produced - 1];
-                d.last_r = self.br[produced - 1];
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn render_sub_deck(
+        &mut self,
+        index: usize,
+        tr: Option<&Transition>,
+        l: &mut [f32],
+        r: &mut [f32],
+        off: usize,
+        len: usize,
+        capture_b: bool,
+        duck_depth: f64,
+    ) -> bool {
+        let d = &mut self.decks[index];
+        if !d.playing {
+            return false;
+        }
+        let role = tr.and_then(|t| {
+            if d.token.as_deref() == Some(&t.from_token) {
+                Some("A")
+            } else if d.token.as_deref() == Some(&t.to_token) {
+                Some("B")
+            } else {
+                None
             }
-            let idle = d.lane_target.is_none()
-                && !self.armed.as_ref().is_some_and(|t| {
-                    d.token.as_deref() == Some(&t.from_token)
-                        || d.token.as_deref() == Some(&t.to_token)
-                });
-            d.iso.process(
+        });
+        if role == Some("B")
+            && tr.is_some_and(|t| t.gap_frames > 0. || self.t < t.b_delay_frames)
+        {
+            return false;
+        }
+        let (from, to) = if let (Some(tr), Some(role)) = (tr, role) {
+            let t = if role == "B" {
+                (self.t - tr.gap_frames - tr.b_delay_frames).max(0.)
+            } else {
+                self.t
+            };
+            (tr.lanes(role, t), tr.lanes(role, t + len as f64))
+        } else if let Some(target) = d.lane_target {
+            let from = d.lanes;
+            let step = len as f64 / (self.sr * 0.3);
+            let to = std::array::from_fn(|i| from[i] + (target[i] - from[i]).clamp(-step, step));
+            if to == target {
+                d.lane_target = None;
+            }
+            (from, to)
+        } else {
+            (d.lanes, d.lanes)
+        };
+        d.lanes = to;
+        let clock = self.clock;
+        let tempo = &d.tempo;
+        let pos_start = d.position();
+        let throwing = d.wsola.has_side();
+        let ratio = |k| {
+            tempo
+                .as_ref()
+                .map_or(1., |t| eval(&t.points, clock + k as f64 - t.origin))
+        };
+        let produced = if throwing {
+            d.wsola.render_side(
+                &mut d.store,
                 &mut self.bl[..len],
                 &mut self.br[..len],
-                [from[1], from[2], from[3]],
-                [to[1], to[2], to[3]],
-                idle,
-            );
-            d.filter
-                .process(&mut self.bl[..len], &mut self.br[..len], from[6], to[6]);
-            let n0 = d.norm;
-            if n0 != d.norm_target {
-                let step = len as f64 / (self.sr * 2.) * (d.norm_target - n0).abs().max(0.05);
-                d.norm = if n0 < d.norm_target {
-                    (n0 + step).min(d.norm_target)
+                ratio,
+                &mut self.sl[..len],
+                &mut self.sr_side[..len],
+            )
+        } else {
+            d.wsola.render(
+                &mut d.store,
+                &mut self.bl[..len],
+                &mut self.br[..len],
+                ratio,
+            )
+        };
+        if throwing && produced < len {
+            self.sl[produced..len].fill(0.);
+            self.sr_side[produced..len].fill(0.);
+        }
+        if produced < len {
+            self.bl[produced..len].fill(0.);
+            self.br[produced..len].fill(0.);
+            if !d.starved && d.token.is_some() {
+                d.tail_l = if produced > 0 { self.bl[produced - 1] } else { d.last_l };
+                d.tail_r = if produced > 0 { self.br[produced - 1] } else { d.last_r };
+                d.tail_left = round(self.sr * 0.003).max(1.) as usize;
+                d.starved = true;
+                self.events.push(json!({"type":"underrun","deck":index,"token":d.token,"position":d.position()}));
+                d.request(index, self.sr, None, tr, &mut self.events);
+            }
+            let frames = round(self.sr * 0.003).max(1.);
+            for i in produced..len {
+                if d.tail_left == 0 {
+                    break;
+                }
+                let gain = 0.5 - 0.5 * (std::f64::consts::PI * (d.tail_left - 1) as f64 / frames).cos();
+                self.bl[i] = (d.tail_l as f64 * gain) as f32;
+                self.br[i] = (d.tail_r as f64 * gain) as f32;
+                d.tail_left -= 1;
+            }
+        } else if d.starved {
+            d.starved = false;
+            d.fade = 0.;
+            d.fade_target = 1.;
+            d.fade_step = 1. / round(self.sr * 0.008);
+        }
+        if produced > 0 {
+            d.last_l = self.bl[produced - 1];
+            d.last_r = self.br[produced - 1];
+        }
+        let idle = d.lane_target.is_none()
+            && !tr.is_some_and(|t| {
+                d.token.as_deref() == Some(&t.from_token)
+                    || d.token.as_deref() == Some(&t.to_token)
+            });
+        if d.club_iso_blend == 0. && d.club_iso_target == 0. {
+            d.iso.process(&mut self.bl[..len], &mut self.br[..len], [from[1], from[2], from[3]], [to[1], to[2], to[3]], idle);
+        } else if d.club_iso_blend == 1. && d.club_iso_target == 1. {
+            d.club_iso.process(&mut self.bl[..len], &mut self.br[..len], [from[1], from[2], from[3]], [to[1], to[2], to[3]], idle);
+        } else {
+            if d.club_iso_blend == 1. && d.club_iso_target == 0. {
+                d.iso.reset();
+            }
+            if d.club_iso_blend == 0. && d.club_iso_target == 1. {
+                d.club_iso.reset();
+            }
+            self.ct_l[..len].copy_from_slice(&self.bl[..len]);
+            self.ct_r[..len].copy_from_slice(&self.br[..len]);
+            d.iso.process(&mut self.bl[..len], &mut self.br[..len], [from[1], from[2], from[3]], [to[1], to[2], to[3]], false);
+            d.club_iso.process(&mut self.ct_l[..len], &mut self.ct_r[..len], [from[1], from[2], from[3]], [to[1], to[2], to[3]], false);
+            let mut blend = d.club_iso_blend;
+            let target_blend = d.club_iso_target;
+            let b_step = self.club_iso_step;
+            for i in 0..len {
+                if blend != target_blend {
+                    blend = if blend < target_blend {
+                        (blend + b_step).min(target_blend)
+                    } else {
+                        (blend - b_step).max(target_blend)
+                    };
+                }
+                self.bl[i] = (self.bl[i] as f64 + (self.ct_l[i] as f64 - self.bl[i] as f64) * blend) as f32;
+                self.br[i] = (self.br[i] as f64 + (self.ct_r[i] as f64 - self.br[i] as f64) * blend) as f32;
+            }
+            d.club_iso_blend = blend;
+        }
+        d.filter.process(&mut self.bl[..len], &mut self.br[..len], from[6], to[6]);
+        if from[8] > 0. || to[8] > 0. || d.mid_pocket.mono_bass_hz > 0. {
+            d.mid_pocket.process(&mut self.bl[..len], &mut self.br[..len], from[8], to[8]);
+        }
+        if role == Some("A") && self.gater_active {
+            d.gater.process(&mut self.bl[..len], &mut self.br[..len], from[9], to[9]);
+        }
+        let n0 = d.norm;
+        if n0 != d.norm_target {
+            let step = len as f64 / (self.sr * 2.) * (d.norm_target - n0).abs().max(0.05);
+            d.norm = if n0 < d.norm_target {
+                (n0 + step).min(d.norm_target)
+            } else {
+                (n0 - step).max(d.norm_target)
+            };
+        }
+        let mut g = from[0] * n0;
+        let dg = (to[0] * d.norm - g) / len as f64;
+        let mut fade = d.fade;
+        let mut send = from[4];
+        let ds = (to[4] - from[4]) / len as f64;
+        let mut rev_send = from[7];
+        let d_rev = (to[7] - from[7]) / len as f64;
+        let sending = from[4] > 0. || to[4] > 0.;
+        let rev_sending = from[7] > 0. || to[7] > 0.;
+        let voice = d.store.voice.borrow();
+        let gate_target = if d.voice_expected {
+            if voice.mask.points.is_none() {
+                0.
+            } else {
+                let settle = self.sr * 0.045 * d.ratio(clock).max(0.25);
+                if voice.mask.max_gain(
+                    pos_start - settle - d.wsola.w as f64,
+                    d.position() + d.wsola.w as f64,
+                ) <= 1e-3
+                {
+                    1.
                 } else {
-                    (n0 - step).max(d.norm_target)
+                    0.
+                }
+            }
+        } else {
+            1.
+        };
+        drop(voice);
+        let mut gate = if sending || rev_sending { d.echo_gate } else { gate_target };
+        let gate_step = 1. / round(self.sr * 0.015).max(1.);
+        for i in 0..len {
+            if fade != d.fade_target {
+                fade = if fade < d.fade_target {
+                    (fade + d.fade_step).min(d.fade_target)
+                } else {
+                    (fade - d.fade_step).max(d.fade_target)
                 };
             }
-            let mut g = from[0] * n0;
-            let dg = (to[0] * d.norm - g) / len as f64;
-            let mut fade = d.fade;
-            let mut send = from[4];
-            let ds = (to[4] - from[4]) / len as f64;
-            let sending = from[4] > 0. || to[4] > 0.;
-            let voice = d.store.voice.borrow();
-            let gate_target = if d.voice_expected {
-                if voice.mask.points.is_none() {
-                    0.
-                } else {
-                    let settle = self.sr * 0.045 * d.ratio(clock).max(0.25);
-                    if voice.mask.max_gain(
-                        pos_start - settle - d.wsola.w as f64,
-                        d.position() + d.wsola.w as f64,
-                    ) <= 1e-3
-                    {
-                        1.
-                    } else {
-                        0.
-                    }
-                }
+            let d_gain = if duck_depth > 0. {
+                1. - duck_depth * self.kick_env[off + i]
             } else {
                 1.
             };
-            drop(voice);
-            let mut gate = if sending { d.echo_gate } else { gate_target };
-            let gate_step = 1. / round(self.sr * 0.015).max(1.);
-            for i in 0..len {
-                if fade != d.fade_target {
-                    fade = if fade < d.fade_target {
-                        (fade + d.fade_step).min(d.fade_target)
+            let k = g * fade * d_gain;
+            let dl = (self.bl[i] as f64 * k) as f32;
+            let dr = (self.br[i] as f64 * k) as f32;
+            l[off + i] = (l[off + i] as f64 + dl as f64) as f32;
+            r[off + i] = (r[off + i] as f64 + dr as f64) as f32;
+            if capture_b {
+                self.dbl[i] = dl;
+                self.dbr[i] = dr;
+            }
+            if sending || rev_sending {
+                if gate != gate_target {
+                    gate = if gate < gate_target {
+                        (gate + gate_step).min(gate_target)
                     } else {
-                        (fade - d.fade_step).max(d.fade_target)
+                        (gate - gate_step).max(gate_target)
                     };
                 }
-                let k = g * fade;
-                l[off + i] = (l[off + i] as f64 + self.bl[i] as f64 * k) as f32;
-                r[off + i] = (r[off + i] as f64 + self.br[i] as f64 * k) as f32;
                 if sending {
-                    if gate != gate_target {
-                        gate = if gate < gate_target {
-                            (gate + gate_step).min(gate_target)
-                        } else {
-                            (gate - gate_step).max(gate_target)
-                        };
-                    }
                     let pre = d.norm * fade * send * gate;
                     self.el[off + i] = (self.el[off + i] as f64 + self.bl[i] as f64 * pre) as f32;
                     self.er[off + i] = (self.er[off + i] as f64 + self.br[i] as f64 * pre) as f32;
                     send += ds;
                 }
-                g += dg;
-            }
-            if throwing && (from[5] > 0. || to[5] > 0.) {
-                let mut v = from[5] * n0;
-                let dv = (to[5] * d.norm - v) / len as f64;
-                let k0 = d.fade;
-                let dk = (fade - k0) / len as f64;
-                for i in 0..len {
-                    let k = v * (k0 + dk * i as f64);
-                    self.vl[off + i] = (self.vl[off + i] as f64 + self.sl[i] as f64 * k) as f32;
-                    self.vr[off + i] =
-                        (self.vr[off + i] as f64 + self.sr_side[i] as f64 * k) as f32;
-                    v += dv;
+                if rev_sending {
+                    let pre_rev = d.norm * fade * rev_send * gate;
+                    self.rl_in[off + i] = (self.rl_in[off + i] as f64 + self.bl[i] as f64 * pre_rev) as f32;
+                    self.rr_in[off + i] = (self.rr_in[off + i] as f64 + self.br[i] as f64 * pre_rev) as f32;
+                    rev_send += d_rev;
                 }
             }
-            d.fade = fade;
-            d.echo_gate = gate;
-            if fade == 0. && d.fade_target == 0. {
-                if let Some(target) = d.pending_seek.take() {
-                    d.store.clear_effects();
-                    d.wsola.reset(target);
-                    d.clear_tail();
-                    d.iso.reset();
-                    d.filter.reset();
-                    d.lanes = unity();
-                    d.lane_target = None;
-                    d.fade = 1.;
-                    d.fade_target = 1.;
-                } else if d.stop_silent {
-                    d.store.clear_effects();
-                    d.playing = false;
-                    d.stop_silent = false;
-                    d.fade = 1.;
-                    d.fade_target = 1.;
-                }
+            g += dg;
+        }
+        if throwing && (from[5] > 0. || to[5] > 0.) {
+            let mut v = from[5] * n0;
+            let dv = (to[5] * d.norm - v) / len as f64;
+            let k0 = d.fade;
+            let dk = (fade - k0) / len as f64;
+            for i in 0..len {
+                let k = v * (k0 + dk * i as f64);
+                self.vl[off + i] = (self.vl[off + i] as f64 + self.sl[i] as f64 * k) as f32;
+                self.vr[off + i] = (self.vr[off + i] as f64 + self.sr_side[i] as f64 * k) as f32;
+                v += dv;
             }
         }
+        d.fade = fade;
+        d.echo_gate = gate;
+        if fade == 0. && d.fade_target == 0. {
+            if let Some(target) = d.pending_seek.take() {
+                d.store.clear_effects();
+                d.wsola.reset(target);
+                d.clear_tail();
+                d.iso.reset();
+                d.reset_club_dsp();
+                d.lanes = unity();
+                d.lane_target = None;
+                d.fade = 1.;
+                d.fade_target = 1.;
+            } else if d.stop_silent {
+                d.store.clear_effects();
+                d.reset_club_dsp();
+                d.playing = false;
+                d.stop_silent = false;
+                d.fade = 1.;
+                d.fade_target = 1.;
+            }
+        }
+        true
     }
 }
 
@@ -1425,6 +1774,10 @@ impl Mixer {
                 }
                 m.echo.reset();
                 m.voice_echo.reset();
+                m.transition_reverb.reset();
+                m.gater_active = false;
+                m.riser_active = false;
+                m.soft_clip_master = false;
                 self.tone.reset();
                 self.reverb.reset();
                 self.limiter.reset();
@@ -1472,8 +1825,13 @@ impl Mixer {
                     m.main = i;
                     m.echo.reset();
                     m.voice_echo.reset();
+                    m.transition_reverb.reset();
+                    m.gater_active = false;
+                    m.riser_active = false;
+                    m.soft_clip_master = false;
                     for d in &mut m.decks {
                         d.wsola.set_side(None);
+                        d.reset_club_dsp();
                     }
                     let paused = m.paused;
                     let d = &mut m.decks[i];
@@ -1559,7 +1917,7 @@ impl Mixer {
                     let mut lanes = Vec::new();
                     for (role, index) in [("A", a), ("B", b)] {
                         if let Some(i) = index {
-                            for lane in 0..7 {
+                            for lane in 0..11 {
                                 let target = if lane >= 4 || (role == "A" && lane == 0) {
                                     0.
                                 } else {
@@ -1715,6 +2073,7 @@ impl Mixer {
         self.tick(l.len());
     }
     fn apply_master(&mut self, l: &mut [f32], r: &mut [f32]) {
+        self.limiter.soft_clip = self.musical.borrow().soft_clip_master;
         self.reverb.process(l, r);
         self.tone.process(l, r);
         let n = l.len();
@@ -1758,7 +2117,7 @@ impl Mixer {
             if !d.playing || d.token.is_none() || d.ended {
                 continue;
             }
-            if d.position() - buffered * d.ratio(m.clock) >= d.store.total as f64 {
+            if d.position() - buffered * d.ratio(m.clock) >= d.store.effective_total() as f64 {
                 let is_a = m
                     .armed
                     .as_ref()
@@ -1896,12 +2255,88 @@ mod tests {
             end: i64::MAX,
             until: i64::MAX,
             fade: 1,
-            roll: vec![]
+            roll: vec![],
+            equal_power: false,
+            release: false,
+            min_roll_frames: None,
         })));
         assert!(!store.set_tape(Some(Tape {
             start: i64::MIN,
             end: i64::MAX,
-            fade: 1
+            fade: 1,
+            curve: None,
         })));
+    }
+    #[test]
+    fn dj_lab_dsp_transitions_render_cleanly_in_rust_mixer() {
+        let sr: usize = 48000;
+        let frames: usize = sr * 8;
+        let sine_a: Vec<u8> = (0..frames)
+            .flat_map(|i| (0.4f32 * ((2. * std::f32::consts::PI * 330. * i as f32) / sr as f32).sin()).to_le_bytes())
+            .collect();
+        let sine_b: Vec<u8> = (0..frames)
+            .flat_map(|i| (0.4f32 * ((2. * std::f32::consts::PI * 440. * i as f32) / sr as f32).sin()).to_le_bytes())
+            .collect();
+        let mut m = Mixer::new(sr as u32).unwrap();
+        m.command(&json!({"cmd":"load","deck":0,"token":"A","totalFrames":frames,"gainDb":0})).unwrap();
+        m.command(&json!({"cmd":"load","deck":1,"token":"B","totalFrames":frames,"gainDb":0,"cueFrame":sr})).unwrap();
+        for c in 0..frames.div_ceil(CHUNK) {
+            let from = c * CHUNK * 4;
+            let to = (from + CHUNK * 4).min(sine_a.len());
+            m.command(&json!({"cmd":"feed","deck":0,"token":"A","chunk":c,"L":STANDARD.encode(&sine_a[from..to]),"R":STANDARD.encode(&sine_a[from..to])})).unwrap();
+            m.command(&json!({"cmd":"feed","deck":1,"token":"B","chunk":c,"L":STANDARD.encode(&sine_b[from..to]),"R":STANDARD.encode(&sine_b[from..to])})).unwrap();
+        }
+        m.command(&json!({"cmd":"start","deck":0,"token":"A","frame":0})).unwrap();
+        m.command(&json!({"cmd":"arm","transition":{
+            "planId":"djlab-rust-test",
+            "method":"echo_out",
+            "fromToken":"A",
+            "toToken":"B",
+            "triggerFrame": sr * 2,
+            "entryFrame": sr,
+            "durationFrames": sr * 3,
+            "gapFrames": 0,
+            "swapFrame": sr,
+            "bDelayFrames": sr,
+            "tempoB": [[0, 1]],
+            "backspinA": {"start": sr * 2 + 12000, "end": sr * 2 + 36000, "maxSpeed": 4.2, "fade": 1440},
+            "loopB": {"start": sr, "end": sr + 48000, "until": sr + 96000, "fade": 480, "equalPower": true, "release": true},
+            "echoDelayFrames": 18000,
+            "echoFeedback": 0.6,
+            "echoWidth": 0.8,
+            "echoLowpassHz": 5000,
+            "echoInterp": "hermite",
+            "echoSaturation": 0.25,
+            "echoSidechainDuck": 0.35,
+            "reverb": {"decay": 0.88, "highpassHz": 240, "damp": 0.24, "freezeFrame": sr, "clearFrame": sr * 3, "sidechainDuck": 0.25},
+            "djDsp": {
+                "filterQ": {"A": 2.0, "B": 1.6},
+                "monoBassBelowHz": 120,
+                "clubCrossoverHz": 250,
+                "sidechainDuckA": {"depth": 0.4, "releaseMs": 85},
+                "gaterA": {"rateHz": 8, "duty": 0.5, "autoPan": 0.7},
+                "riser": {"fromHz": 350, "toHz": 7500, "q": 2.3},
+                "softClipMaster": true
+            },
+            "lanes": [
+                {"deck":"A","lane":0,"points":[[0,1],[sr,0]]},
+                {"deck":"A","lane":4,"points":[[0,0],[sr/2,0.8],[sr,0]]},
+                {"deck":"A","lane":7,"points":[[0,0],[sr/2,0.85],[sr,0]]},
+                {"deck":"A","lane":8,"points":[[0,0],[sr,0.7]]},
+                {"deck":"A","lane":9,"points":[[0,0],[sr/2,0.9],[sr,0]]},
+                {"deck":"A","lane":10,"points":[[0,0],[sr,0.8],[sr+1,0]]},
+                {"deck":"B","lane":0,"points":[[0,0],[sr/2,1]]},
+                {"deck":"B","lane":6,"points":[[0,-0.6],[sr,0]]}
+            ]
+        }})).unwrap();
+        let (mut l, mut r) = ([0f32; 256], [0f32; 256]);
+        for _ in 0..((sr * 6) / 256) {
+            m.process(&mut l, &mut r);
+            assert!(l.iter().chain(r.iter()).all(|v| v.is_finite() && v.abs() <= 1.));
+        }
+        let events = m.take_events();
+        assert!(events.iter().any(|e| e["type"] == "transitionStart"));
+        assert!(events.iter().any(|e| e["type"] == "transitionEnd"));
+        assert!(!events.iter().any(|e| e["type"] == "fallback" || e["type"] == "transitionAborted"));
     }
 }

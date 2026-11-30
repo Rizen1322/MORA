@@ -1,4 +1,5 @@
-import { StereoIsolator } from '../dsp/crossover.ts';
+import { MID_HIGH_HZ, StereoIsolator } from '../dsp/crossover.ts';
+import { BeatGater, MidSideVocalPocket, NoiseRiser, SidechainKickDuck, TransitionReverb } from '../dsp/dj-fx.ts';
 import { Limiter } from '../dsp/limiter.ts';
 import { MasterTone, type ToneSettings } from '../dsp/tone.ts';
 import { MasterReverb } from '../dsp/reverb.ts';
@@ -7,13 +8,25 @@ import { PlaybackTransform, type PlaybackSettings } from '../dsp/playback.ts';
 import { Wsola, type PcmSource } from '../dsp/wsola.ts';
 import { CHUNK_FRAMES, ChunkStore } from './chunks.ts';
 import { VocalPcmSource, vocalSourceMap } from './vocals.ts';
-import { LoopPcmSource, type SourceLoop, type SourceTapeStop } from './loop.ts';
+import { LoopPcmSource, type SourceBackspin, type SourceLoop, type SourceTapeStop } from './loop.ts';
 
-/** Lane order: gain, low, mid, high, echo send, voice-echo send, bipolar filter. */
-export type LaneIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6;
-export const LANE_INDEX = { gain: 0, low: 1, mid: 2, high: 3, echo: 4, voiceEcho: 5, filter: 6 } as const;
-type Lanes = [number, number, number, number, number, number, number];
-const unity = (): Lanes => [1, 1, 1, 1, 0, 0, 0];
+/** Lane order: gain, low, mid, high, echo, voiceEcho, filter, reverb, midPocket, gate, riser. */
+export type LaneIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export const LANE_INDEX = {
+  gain: 0,
+  low: 1,
+  mid: 2,
+  high: 3,
+  echo: 4,
+  voiceEcho: 5,
+  filter: 6,
+  reverb: 7,
+  midPocket: 8,
+  gate: 9,
+  riser: 10,
+} as const;
+type Lanes = [number, number, number, number, number, number, number, number, number, number, number];
+const unity = (): Lanes => [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
 
 /** A transition plan converted to frames for one AudioContext sample rate. */
 export interface ArmedTransition {
@@ -38,7 +51,9 @@ export interface ArmedTransition {
   /** Optional A speed over output frames from transition start (tempo glide). */
   tempoA?: [number, number][];
   loopA?: SourceLoop;
-  tapeStopA?:SourceTapeStop;
+  loopB?: SourceLoop;
+  tapeStopA?: SourceTapeStop;
+  backspinA?: SourceBackspin;
   /** Vocal retention envelopes over output frames (1 = original, 0 = accompaniment). */
   vocalA?: [number, number][];
   vocalB?: [number, number][];
@@ -48,6 +63,28 @@ export interface ArmedTransition {
   echoFeedback?: number;
   echoDelayPointsFrames?: [number, number][];
   echoClearFrame?: number;
+  echoWidth?: number;
+  echoLowpassHz?: number;
+  echoInterp?: 'linear' | 'hermite';
+  echoSaturation?: number;
+  echoSidechainDuck?: number;
+  reverb?: {
+    decay: number;
+    highpassHz?: number;
+    damp?: number;
+    freezeFrame?: number;
+    clearFrame?: number;
+    sidechainDuck?: number;
+  };
+  djDsp?: {
+    filterQ?: { A?: number; B?: number };
+    clubCrossoverHz?: number;
+    monoBassBelowHz?: number;
+    sidechainDuckA?: { depth: number; releaseMs?: number };
+    gaterA?: { rateHz: number; duty?: number; autoPan?: number };
+    riser?: { fromHz?: number; toHz?: number; q?: number };
+    softClipMaster?: boolean;
+  };
   /** Delay/feedback of the separate echo fed only by A's audible voice (lane 5). */
   voiceEchoDelayFrames?: number;
   voiceEchoFeedback?: number;
@@ -122,6 +159,14 @@ function silent(L: Float32Array, R: Float32Array, n: number): boolean {
   return true;
 }
 
+function hermiteSample(y0: number, y1: number, y2: number, y3: number, t: number): number {
+  const c0 = y1;
+  const c1 = 0.5 * (y2 - y0);
+  const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3;
+  const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+  return ((c3 * t + c2) * t + c1) * t + c0;
+}
+
 /**
  * Tempo-synced feedback echo for DJ-style "echo out": the outgoing track's
  * last beats repeat and decay over the incoming one. The feedback path is
@@ -141,16 +186,21 @@ export class Echo {
   private lpR = 0;
   private readonly hpA: number;
   private readonly lpA: number;
+  private curLpA: number;
+  private width = 0;
+  private interp: 'linear' | 'hermite' = 'linear';
+  private saturation = 0;
   /** Consecutive ring writes that were exact zeros on both channels; at the ring length it is empty. */
   private zeros: number;
 
-  constructor(sampleRate: number) {
+  constructor(private readonly sampleRate: number) {
     const n = Math.ceil(sampleRate * 2.5);
     this.L = new Float32Array(n);
     this.R = new Float32Array(n);
     this.zeros = n;
     this.hpA = Math.exp((-2 * Math.PI * 250) / sampleRate);
     this.lpA = 1 - Math.exp((-2 * Math.PI * 6000) / sampleRate);
+    this.curLpA = this.lpA;
   }
 
   private out = 1;
@@ -181,15 +231,37 @@ export class Echo {
     this.outStep = 1 / Math.max(1, frames);
   }
 
-  configure(delayFrames: number, feedback: number): void {
+  configure(
+    delayFrames: number,
+    feedback: number,
+    opts?: { width?: number; lowpassHz?: number; interp?: 'linear' | 'hermite'; saturation?: number },
+  ): void {
     this.reset();
     this.delay = Math.max(1, Math.min(this.L.length - 1, Math.round(delayFrames)));
     // 0.85 keeps runaway away: the ring is high-passed (250 Hz) and low-passed (6 kHz) on every pass
     this.feedback = Math.max(0, Math.min(0.85, feedback));
+    if (opts) {
+      this.width = opts.width !== undefined && Number.isFinite(opts.width) ? Math.max(0, Math.min(1, opts.width)) : 0;
+      this.curLpA = opts.lowpassHz !== undefined && Number.isFinite(opts.lowpassHz)
+        ? 1 - Math.exp((-2 * Math.PI * Math.max(200, Math.min(this.sampleRate * 0.45, opts.lowpassHz))) / this.sampleRate)
+        : this.lpA;
+      this.interp = opts.interp === 'hermite' ? 'hermite' : 'linear';
+      this.saturation = opts.saturation !== undefined && Number.isFinite(opts.saturation)
+        ? Math.max(0, Math.min(1, opts.saturation))
+        : 0;
+    }
   }
 
   /** Adds the echo of `inL/inR` (send signal) into outL/outR. */
-  process(inL: Float32Array, inR: Float32Array, outL: Float32Array, outR: Float32Array, n: number, clock = 0): void {
+  process(
+    inL: Float32Array,
+    inR: Float32Array,
+    outL: Float32Array,
+    outR: Float32Array,
+    n: number,
+    clock = 0,
+    duckGain: number | Float32Array = 1,
+  ): void {
     // Keep advancing through silent input/output blocks: a delayed attack can
     // still be waiting in the ring even when this entire block is silent.
     const N = this.L.length;
@@ -199,16 +271,32 @@ export class Echo {
       this.hpL = this.hpR = this.hpXL = this.hpXR = this.lpL = this.lpR = 0;
       return;
     }
+    const useSimple =
+      this.width === 0 &&
+      this.interp === 'linear' &&
+      this.saturation === 0 &&
+      this.curLpA === this.lpA &&
+      duckGain === 1;
+    const isScalarDuck = typeof duckGain === 'number';
     for (let i = 0; i < n; i++) {
-      const tailGain = this.deadline === null ? 1 : Math.max(0, Math.min(1, (this.deadline-clock-i)/this.deadlineFadeFrames));
+      const tailGain = this.deadline === null ? 1 : Math.max(0, Math.min(1, (this.deadline - clock - i) / this.deadlineFadeFrames));
       // Keep the deadline closed until configure/reset; a surviving send can
       // never repopulate the ring and bring the outgoing singer back.
-      if(tailGain===0)return;
+      if (tailGain === 0) return;
       const delay = this.delayMap.length ? evalPoints(this.delayMap, clock + i - this.delayOrigin) : this.delay;
       const rp = (this.pos - delay + N) % N, at = Math.floor(rp), fraction = rp - at;
       const next = at + 1 === N ? 0 : at + 1;
-      const yL = this.L[at] + (this.L[next] - this.L[at]) * fraction;
-      const yR = this.R[at] + (this.R[next] - this.R[at]) * fraction;
+      let yL: number;
+      let yR: number;
+      if (useSimple || this.interp === 'linear') {
+        yL = this.L[at] + (this.L[next] - this.L[at]) * fraction;
+        yR = this.R[at] + (this.R[next] - this.R[at]) * fraction;
+      } else {
+        const i0 = at === 0 ? N - 1 : at - 1;
+        const i3 = next + 1 === N ? 0 : next + 1;
+        yL = hermiteSample(this.L[i0], this.L[at], this.L[next], this.L[i3], fraction);
+        yR = hermiteSample(this.R[i0], this.R[at], this.R[next], this.R[i3], fraction);
+      }
       if (this.outStep > 0) {
         this.out = Math.max(0, this.out - this.outStep);
         if (this.out === 0) {
@@ -216,19 +304,54 @@ export class Echo {
           return;
         }
       }
-      outL[i] += yL * this.out * tailGain;
-      outR[i] += yR * this.out * tailGain;
-      // band-limit the feedback: one-pole high-pass then low-pass
-      const hL = this.hpA * (this.hpL + yL - this.hpXL);
-      const hR = this.hpA * (this.hpR + yR - this.hpXR);
-      this.hpXL = yL;
-      this.hpXR = yR;
-      this.hpL = hL;
-      this.hpR = hR;
-      this.lpL += this.lpA * (hL - this.lpL);
-      this.lpR += this.lpA * (hR - this.lpR);
-      this.L[this.pos] = inL[i] + this.lpL * this.feedback;
-      this.R[this.pos] = inR[i] + this.lpR * this.feedback;
+      if (useSimple) {
+        outL[i] += yL * this.out * tailGain;
+        outR[i] += yR * this.out * tailGain;
+        // band-limit the feedback: one-pole high-pass then low-pass
+        const hL = this.hpA * (this.hpL + yL - this.hpXL);
+        const hR = this.hpA * (this.hpR + yR - this.hpXR);
+        this.hpXL = yL;
+        this.hpXR = yR;
+        this.hpL = hL;
+        this.hpR = hR;
+        this.lpL += this.lpA * (hL - this.lpL);
+        this.lpR += this.lpA * (hR - this.lpR);
+        this.L[this.pos] = inL[i] + this.lpL * this.feedback;
+        this.R[this.pos] = inR[i] + this.lpR * this.feedback;
+      } else {
+        const duck = isScalarDuck ? duckGain : duckGain[i];
+        outL[i] += yL * this.out * tailGain * duck;
+        outR[i] += yR * this.out * tailGain * duck;
+        const hL = this.hpA * (this.hpL + yL - this.hpXL);
+        const hR = this.hpA * (this.hpR + yR - this.hpXR);
+        this.hpXL = yL;
+        this.hpXR = yR;
+        this.hpL = hL;
+        this.hpR = hR;
+        this.lpL += this.curLpA * (hL - this.lpL);
+        this.lpR += this.curLpA * (hR - this.lpR);
+        let fbLpL = this.lpL;
+        let fbLpR = this.lpR;
+        if (this.saturation > 0) {
+          const sat = this.saturation;
+          const drive = 1 + sat * 2;
+          fbLpL = fbLpL * (1 - sat) + (Math.tanh(fbLpL * drive) / drive) * sat;
+          fbLpR = fbLpR * (1 - sat) + (Math.tanh(fbLpR * drive) / drive) * sat;
+        }
+        const w = this.width;
+        if (w > 0) {
+          const monoIn = 0.5 * (inL[i] + inR[i]);
+          const writeInL = inL[i] * (1 - w) + monoIn * Math.SQRT2 * w;
+          const writeInR = inR[i] * (1 - w);
+          const fbL = fbLpL * (1 - w) + fbLpR * w;
+          const fbR = fbLpR * (1 - w) + fbLpL * w;
+          this.L[this.pos] = writeInL + fbL * this.feedback;
+          this.R[this.pos] = writeInR + fbR * this.feedback;
+        } else {
+          this.L[this.pos] = inL[i] + fbLpL * this.feedback;
+          this.R[this.pos] = inR[i] + fbLpR * this.feedback;
+        }
+      }
       this.zeros = this.L[this.pos] === 0 && this.R[this.pos] === 0 ? this.zeros + 1 : 0;
       this.pos = this.pos + 1 === N ? 0 : this.pos + 1;
     }
@@ -244,6 +367,10 @@ export class Echo {
     this.outStep = 0;
     this.deadline = null;
     this.delayMap = [];
+    this.width = 0;
+    this.curLpA = this.lpA;
+    this.interp = 'linear';
+    this.saturation = 0;
   }
 }
 
@@ -265,7 +392,13 @@ class Deck {
   pendingVocalSource: VocalPcmSource | null = null;
   readonly wsola: Wsola;
   readonly iso: StereoIsolator;
+  clubIso: StereoIsolator | null = null;
+  clubIsoHz = 0;
+  clubIsoBlend = 0;
+  clubIsoTarget = 0;
   readonly filter: StereoSweep;
+  readonly midPocket: MidSideVocalPocket;
+  readonly gater: BeatGater;
   playing = false;
   starved = false;
   normGain = 1;
@@ -350,6 +483,17 @@ class Deck {
     this.wsola = new Wsola(sampleRate, this.loopSource);
     this.iso = new StereoIsolator(sampleRate);
     this.filter = new StereoSweep(sampleRate);
+    this.midPocket = new MidSideVocalPocket(sampleRate);
+    this.gater = new BeatGater(sampleRate);
+  }
+
+  resetClubDsp(): void {
+    this.filter.reset();
+    this.midPocket.reset();
+    this.gater.reset();
+    this.clubIsoTarget = 0;
+    this.clubIsoBlend = 0;
+    this.clubIso?.reset();
   }
 
   position(): number {
@@ -388,6 +532,20 @@ export class MixerCore {
   private readonly voiceEcho: Echo;
   private voiceInL = new Float32Array(1024);
   private voiceInR = new Float32Array(1024);
+  private readonly transitionReverb: TransitionReverb;
+  private reverbInL = new Float32Array(1024);
+  private reverbInR = new Float32Array(1024);
+  private readonly sidechainDuck: SidechainKickDuck;
+  private deckBL = new Float32Array(1024);
+  private deckBR = new Float32Array(1024);
+  private kickEnv = new Float32Array(1024);
+  private duckScratch = new Float32Array(1024);
+  private clubCrossTempL = new Float32Array(1024);
+  private clubCrossTempR = new Float32Array(1024);
+  private readonly riser: NoiseRiser;
+  private readonly clubIsoStep: number;
+  private riserActive = false;
+  private gaterActive = false;
   private sideL = new Float32Array(1024);
   private sideR = new Float32Array(1024);
   private peak = 0;
@@ -408,6 +566,10 @@ export class MixerCore {
     this.playback = new PlaybackTransform(sampleRate, (L, R, n) => this.renderMusical(L, R, n));
     this.echo = new Echo(sampleRate);
     this.voiceEcho = new Echo(sampleRate);
+    this.transitionReverb = new TransitionReverb(sampleRate);
+    this.sidechainDuck = new SidechainKickDuck(sampleRate);
+    this.riser = new NoiseRiser(sampleRate);
+    this.clubIsoStep = 1 / Math.max(1, Math.round(sampleRate * 0.015));
     this.transportStep = 1 / Math.round(sampleRate * 0.012);
     this.tickFrames = Math.round(sampleRate * 0.05);
   }
@@ -417,6 +579,7 @@ export class MixerCore {
   load(deck: number, token: string, totalFrames: number, gainDb: number, cueFrame = 0): void {
     const d = this.decks[deck];
     d.loopSource.setLoop(null);
+    d.loopSource.setBackspin(null);
     if (this.armed && (this.armed.toToken === d.token || this.armed.fromToken === d.token) && d.token !== token) {
       this.detachDeck(d, 'deck_reloaded');
     }
@@ -445,7 +608,7 @@ export class MixerCore {
     d.pendingSeek = null;
     d.requested.clear();
     d.endedNotified = false;
-    d.iso.reset(); d.filter.reset();
+    d.iso.reset(); d.resetClubDsp();
     d.wsola.reset(d.cueFrame);
     this.requestData(d);
   }
@@ -463,6 +626,8 @@ export class MixerCore {
     const d = this.decks[deck];
     this.detachDeck(d, 'deck_unloaded');
     d.loopSource.setLoop(null);
+    d.loopSource.setBackspin(null);
+    d.resetClubDsp();
     d.token = null;
     d.playing = false;
     d.store = new ChunkStore(0);
@@ -591,8 +756,15 @@ export class MixerCore {
     this.main = deck;
     this.echo.reset();
     this.voiceEcho.reset();
-    d.iso.reset(); d.filter.reset();
+    this.transitionReverb.reset();
+    this.sidechainDuck.reset();
+    this.riser.reset();
+    this.gaterActive = false;
+    this.riserActive = false;
+    this.limiter.setSoftClip(false);
+    d.iso.reset(); d.resetClubDsp();
     d.loopSource.setLoop(null);
+    d.loopSource.setBackspin(null);
     d.vocalSource.setMap(null);
     d.pendingVocalSource = null;
     d.voiceExpected = false;
@@ -618,11 +790,19 @@ export class MixerCore {
     for (const d of this.decks) {
       d.playing = false;
       d.loopSource.setLoop(null);
+      d.loopSource.setBackspin(null);
+      d.resetClubDsp();
       d.vocalSource.setMap(null);
       d.pendingVocalSource = null;
     }
     this.echo.reset();
     this.voiceEcho.reset();
+    this.transitionReverb.reset();
+    this.sidechainDuck.reset();
+    this.riser.reset();
+    this.gaterActive = false;
+    this.riserActive = false;
+    this.limiter.setSoftClip(false);
     this.tone.reset();
     this.reverb.reset();
     this.limiter.reset();
@@ -673,6 +853,12 @@ export class MixerCore {
     this.main = di;
     this.echo.reset();
     this.voiceEcho.reset();
+    this.transitionReverb.reset();
+    this.sidechainDuck.reset();
+    this.riser.reset();
+    this.gaterActive = false;
+    this.riserActive = false;
+    this.limiter.setSoftClip(false);
     const target = Math.max(0, Math.min(d.store.totalFrames - 1, Math.round(frame)));
     d.tempo = null;
     d.vocalSource.setMap(null);
@@ -683,9 +869,10 @@ export class MixerCore {
     d.stopWhenSilent = false;
     if (this.paused || !d.playing) {
       d.loopSource.setLoop(null);
+      d.loopSource.setBackspin(null);
       d.wsola.reset(target);
       d.clearTail();
-      d.iso.reset(); d.filter.reset();
+      d.iso.reset(); d.resetClubDsp();
       d.pendingSeek = null;
       d.lanes = unity();
       d.laneTarget = null;
@@ -705,7 +892,19 @@ export class MixerCore {
     // Replanning is allowed before the trigger. A controller response arriving
     // during a running blend must not reset both decks halfway through it.
     if (this.active) return;
-    for (const d of this.decks) d.loopSource.setLoop(null);
+    for (const d of this.decks) {
+      d.loopSource.setLoop(null);
+      d.loopSource.setBackspin(null);
+    }
+    const clubHz = tr.djDsp?.clubCrossoverHz;
+    if (clubHz !== undefined && Number.isFinite(clubHz) && clubHz > 0) {
+      for (const d of this.decks) {
+        if (d.clubIsoHz !== clubHz) {
+          d.clubIsoHz = clubHz;
+          d.clubIso = new StereoIsolator(this.sampleRate, clubHz, MID_HIGH_HZ);
+        }
+      }
+    }
     this.armed = tr;
     this.active = false;
     this.late = false;
@@ -731,7 +930,16 @@ export class MixerCore {
     if (this.armed && !this.active) {
       const id = this.armed.planId;
       this.armed = null;
-      for (const d of this.decks) { d.pendingVocalSource = null; d.loopSource.setLoop(null); }
+      for (const d of this.decks) {
+        d.pendingVocalSource = null;
+        d.loopSource.setLoop(null);
+        d.loopSource.setBackspin(null);
+        d.filter.setResonance(0);
+        d.midPocket.reset();
+        d.gater.reset();
+        d.clubIsoTarget = 0;
+      }
+      this.limiter.setSoftClip(false);
       this.emit({ type: 'disarmed', planId: id, reason });
     }
   }
@@ -746,7 +954,7 @@ export class MixerCore {
     const lanes: ArmedTransition['lanes'] = [];
     for (const [role, d] of [['A', a], ['B', b]] as const) {
       if (!d) continue;
-      for (let lane = 0; lane < 7; lane++) {
+      for (let lane = 0; lane < 11; lane++) {
         const target = lane >= 4 || (role === 'A' && lane === 0) ? 0 : 1;
         lanes.push({ deck: role, lane: lane as LaneIndex, points: [[0, d.lanes[lane]], [duration, target]] });
       }
@@ -846,18 +1054,30 @@ export class MixerCore {
     if (this.bufL.length < n) {
       this.bufL = new Float32Array(n);
       this.bufR = new Float32Array(n);
+      this.deckBL = new Float32Array(n);
+      this.deckBR = new Float32Array(n);
+      this.kickEnv = new Float32Array(n);
+      this.duckScratch = new Float32Array(n);
+      this.clubCrossTempL = new Float32Array(n);
+      this.clubCrossTempR = new Float32Array(n);
     }
     if (this.echoInL.length < n) {
       this.echoInL = new Float32Array(n);
       this.echoInR = new Float32Array(n);
       this.voiceInL = new Float32Array(n);
       this.voiceInR = new Float32Array(n);
+      this.reverbInL = new Float32Array(n);
+      this.reverbInR = new Float32Array(n);
     }
     this.fitVoices();
     this.echoInL.fill(0, 0, n);
     this.echoInR.fill(0, 0, n);
     this.voiceInL.fill(0, 0, n);
     this.voiceInR.fill(0, 0, n);
+    this.reverbInL.fill(0, 0, n);
+    this.reverbInR.fill(0, 0, n);
+    let scEcho = 0;
+    let scRev = 0;
     let off = 0;
     while (off < n) {
       let len = n - off;
@@ -881,6 +1101,8 @@ export class MixerCore {
       }
       if (this.active && this.armed) {
         const current = this.armed;
+        scEcho = Math.max(scEcho, current.echoSidechainDuck ?? 0);
+        scRev = Math.max(scRev, current.reverb?.sidechainDuck ?? 0);
         const end = current.durationFrames + current.gapFrames;
         const rem = end - this.t;
         if (rem > 0 && rem < len) len = rem;
@@ -913,38 +1135,105 @@ export class MixerCore {
       }
       off += len;
     }
-    this.echo.process(this.echoInL, this.echoInR, outL, outR, n, this.clock-n);
-    this.voiceEcho.process(this.voiceInL, this.voiceInR, outL, outR, n, this.clock-n);
+    if (scEcho > 0) {
+      for (let i = 0; i < n; i++) this.duckScratch[i] = 1 - scEcho * this.kickEnv[i];
+      this.echo.process(this.echoInL, this.echoInR, outL, outR, n, this.clock - n, this.duckScratch);
+    } else {
+      this.echo.process(this.echoInL, this.echoInR, outL, outR, n, this.clock - n);
+    }
+    if (scRev > 0) {
+      for (let i = 0; i < n; i++) this.duckScratch[i] = 1 - scRev * this.kickEnv[i];
+      this.transitionReverb.process(this.reverbInL, this.reverbInR, outL, outR, n, this.clock - n, this.duckScratch);
+    } else {
+      this.transitionReverb.process(this.reverbInL, this.reverbInR, outL, outR, n, this.clock - n);
+    }
+    this.voiceEcho.process(this.voiceInL, this.voiceInR, outL, outR, n, this.clock - n);
+  }
+
+  private renderSubDeck(
+    d: Deck,
+    tr: ArmedTransition | null,
+    outL: Float32Array,
+    outR: Float32Array,
+    off: number,
+    len: number,
+    captureL: Float32Array | null,
+    captureR: Float32Array | null,
+    duckEnv: Float32Array | null,
+    duckDepth: number,
+  ): boolean {
+    if (!d.playing) return false;
+    let role: 'A' | 'B' | null = null;
+    if (tr) {
+      if (d.token === tr.fromToken) role = 'A';
+      else if (d.token === tr.toToken) role = 'B';
+    }
+    // B holds at its cue (silent, not advancing) until its delayed start
+    if (role === 'B' && tr && (tr.gapFrames > 0 || this.t < (tr.bDelayFrames ?? 0))) return false;
+    let from: Lanes;
+    let to: Lanes;
+    if (tr && role) {
+      const t0 = Math.max(0, this.t - (tr.gapFrames + (tr.bDelayFrames ?? 0)) * (role === 'B' ? 1 : 0));
+      from = this.evalLanes(tr, role, role === 'B' ? t0 : this.t);
+      to = this.evalLanes(tr, role, (role === 'B' ? t0 : this.t) + len);
+      d.lanes = to;
+    } else if (d.laneTarget) {
+      from = d.lanes;
+      to = this.glide(d.lanes, d.laneTarget, len);
+      d.lanes = to;
+      if (to.every((v, i) => v === d.laneTarget![i])) d.laneTarget = null;
+    } else {
+      from = d.lanes;
+      to = d.lanes;
+    }
+    this.renderDeck(d, outL, outR, off, len, from, to, role, captureL, captureR, duckEnv, duckDepth);
+    return true;
   }
 
   private renderSub(outL: Float32Array, outR: Float32Array, off: number, len: number): void {
     const tr = this.active ? this.armed : null;
-    for (const d of this.decks) {
-      if (!d.playing) continue;
-      let role: 'A' | 'B' | null = null;
-      if (tr) {
-        if (d.token === tr.fromToken) role = 'A';
-        else if (d.token === tr.toToken) role = 'B';
+    const scDepthA = tr?.djDsp?.sidechainDuckA?.depth ?? 0;
+    const scEcho = tr?.echoSidechainDuck ?? 0;
+    const scRev = tr?.reverb?.sidechainDuck ?? 0;
+    const useSidechain = !!tr && (scDepthA > 0 || scEcho > 0 || scRev > 0);
+    if (!useSidechain) {
+      for (const d of this.decks) {
+        this.renderSubDeck(d, tr, outL, outR, off, len, null, null, null, 0);
       }
-      // B holds at its cue (silent, not advancing) until its delayed start
-      if (role === 'B' && tr && (tr.gapFrames > 0 || this.t < (tr.bDelayFrames ?? 0))) continue;
-      let from: Lanes;
-      let to: Lanes;
-      if (tr && role) {
-        const t0 = Math.max(0, this.t - (tr.gapFrames + (tr.bDelayFrames ?? 0)) * (role === 'B' ? 1 : 0));
-        from = this.evalLanes(tr, role, role === 'B' ? t0 : this.t);
-        to = this.evalLanes(tr, role, (role === 'B' ? t0 : this.t) + len);
-        d.lanes = to;
-      } else if (d.laneTarget) {
-        from = d.lanes;
-        to = this.glide(d.lanes, d.laneTarget, len);
-        d.lanes = to;
-        if (to.every((v, i) => v === d.laneTarget![i])) d.laneTarget = null;
-      } else {
-        from = d.lanes;
-        to = d.lanes;
+    } else {
+      const deckA = this.deckByToken(tr.fromToken);
+      const deckB = this.deckByToken(tr.toToken);
+      let renderedB = false;
+      if (deckB) {
+        renderedB = this.renderSubDeck(deckB, tr, outL, outR, off, len, this.deckBL, this.deckBR, null, 0);
       }
-      this.renderDeck(d, outL, outR, off, len, from, to);
+      if (!renderedB) {
+        this.deckBL.fill(0, 0, len);
+        this.deckBR.fill(0, 0, len);
+      }
+      const envSlice = this.kickEnv.subarray(off, off + len);
+      this.sidechainDuck.processEnvelope(this.deckBL, this.deckBR, envSlice, len);
+      if (deckA) {
+        this.renderSubDeck(deckA, tr, outL, outR, off, len, null, null, scDepthA > 0 ? envSlice : null, scDepthA);
+      }
+      for (const d of this.decks) {
+        if (d !== deckA && d !== deckB) {
+          this.renderSubDeck(d, tr, outL, outR, off, len, null, null, null, 0);
+        }
+      }
+    }
+    if (tr && this.riserActive) {
+      let rFrom = 0;
+      let rTo = 0;
+      for (const l of tr.lanes) {
+        if (l.lane === 10) {
+          rFrom = Math.max(rFrom, evalPoints(l.points, this.t));
+          rTo = Math.max(rTo, evalPoints(l.points, this.t + len));
+        }
+      }
+      if (rFrom > 0 || rTo > 0) {
+        this.riser.processBlock(outL.subarray(off, off + len), outR.subarray(off, off + len), len, rFrom, rTo);
+      }
     }
   }
 
@@ -956,6 +1245,11 @@ export class MixerCore {
     len: number,
     from: Lanes,
     to: Lanes,
+    role: 'A' | 'B' | null = null,
+    captureL: Float32Array | null = null,
+    captureR: Float32Array | null = null,
+    duckEnv: Float32Array | null = null,
+    duckDepth = 0,
   ): void {
     const bl = this.bufL;
     const br = this.bufR;
@@ -1000,9 +1294,43 @@ export class MixerCore {
     if (produced) { d.lastRawL = bl[produced - 1]; d.lastRawR = br[produced - 1]; }
     // An armed plan may move this deck's bands: keep the three-band chain current from then on.
     const armed = this.armed;
-    d.iso.idle = !d.laneTarget && !(armed && (armed.fromToken === d.token || armed.toToken === d.token));
-    d.iso.processBlock(bl, br, 0, len, [from[1], from[2], from[3]], [to[1], to[2], to[3]]);
+    const bandIdle = !d.laneTarget && !(armed && (armed.fromToken === d.token || armed.toToken === d.token));
+    if (!d.clubIso || (d.clubIsoBlend === 0 && d.clubIsoTarget === 0)) {
+      d.iso.idle = bandIdle;
+      d.iso.processBlock(bl, br, 0, len, [from[1], from[2], from[3]], [to[1], to[2], to[3]]);
+    } else if (d.clubIsoBlend === 1 && d.clubIsoTarget === 1) {
+      d.clubIso.idle = bandIdle;
+      d.clubIso.processBlock(bl, br, 0, len, [from[1], from[2], from[3]], [to[1], to[2], to[3]]);
+    } else {
+      if (d.clubIsoBlend === 1 && d.clubIsoTarget === 0) d.iso.reset();
+      if (d.clubIsoBlend === 0 && d.clubIsoTarget === 1) d.clubIso.reset();
+      const ctL = this.clubCrossTempL;
+      const ctR = this.clubCrossTempR;
+      ctL.set(bl.subarray(0, len));
+      ctR.set(br.subarray(0, len));
+      d.iso.idle = false;
+      d.clubIso.idle = false;
+      d.iso.processBlock(bl, br, 0, len, [from[1], from[2], from[3]], [to[1], to[2], to[3]]);
+      d.clubIso.processBlock(ctL, ctR, 0, len, [from[1], from[2], from[3]], [to[1], to[2], to[3]]);
+      let blend = d.clubIsoBlend;
+      const targetBlend = d.clubIsoTarget;
+      const bStep = this.clubIsoStep;
+      for (let i = 0; i < len; i++) {
+        if (blend !== targetBlend) {
+          blend = blend < targetBlend ? Math.min(targetBlend, blend + bStep) : Math.max(targetBlend, blend - bStep);
+        }
+        bl[i] += (ctL[i] - bl[i]) * blend;
+        br[i] += (ctR[i] - br[i]) * blend;
+      }
+      d.clubIsoBlend = blend;
+    }
     d.filter.processBlock(bl, br, len, from[6], to[6]);
+    if (from[8] > 0 || to[8] > 0 || d.midPocket.monoBassBelowHz > 0) {
+      d.midPocket.processBlock(bl, br, len, from[8], to[8]);
+    }
+    if (role === 'A' && this.gaterActive) {
+      d.gater.processBlock(bl, br, len, from[9], to[9]);
+    }
     const n0 = d.normGain;
     if (n0 !== d.normGainTarget) {
       // ~2 s linear ramp towards the new normalization gain
@@ -1017,10 +1345,15 @@ export class MixerCore {
     const target = d.fadeTarget;
     const step = d.fadeStep;
     const sending = from[4] > 0 || to[4] > 0;
+    const revSending = from[7] > 0 || to[7] > 0;
     let send = from[4];
     const ds = (to[4] - from[4]) / len;
+    let revSend = from[7];
+    const dRev = (to[7] - from[7]) / len;
     const eL = this.echoInL;
     const eR = this.echoInR;
+    const rInL = this.reverbInL;
+    const rInR = this.reverbInR;
     // Echo gate: a deck whose voice is being removed may feed the echo only
     // once its mask is zero for every source frame the stretcher can still
     // overlap (one window plus ~45 ms settling). Otherwise the feedback buffer
@@ -1033,25 +1366,38 @@ export class MixerCore {
         gateTarget = d.vocalSource.maxGain(posStart - settle - d.wsola.W, d.position() + d.wsola.W) <= 1e-3 ? 1 : 0;
       }
     }
-    let gate = sending ? d.echoGate : gateTarget;
+    let gate = sending || revSending ? d.echoGate : gateTarget;
     const gateStep = 1 / Math.max(1, Math.round(this.sampleRate * 0.015));
     for (let i = 0; i < len; i++) {
       if (fade !== target) {
         fade = fade < target ? Math.min(target, fade + step) : Math.max(target, fade - step);
       }
-      const k = g * fade;
+      const dGain = duckEnv ? 1 - duckDepth * duckEnv[i] : 1;
+      const k = g * fade * dGain;
       const l = bl[i] * k;
       const r = br[i] * k;
       outL[off + i] += l;
       outR[off + i] += r;
-      if (sending) {
+      if (captureL && captureR) {
+        captureL[i] = l;
+        captureR[i] = r;
+      }
+      if (sending || revSending) {
         if (gate !== gateTarget) gate = gate < gateTarget ? Math.min(gateTarget, gate + gateStep) : Math.max(gateTarget, gate - gateStep);
-        // the echo is fed with the signal before the gain lane, so it can
-        // keep repeating the last beats after the deck itself has faded
-        const pre = d.normGain * fade * send * gate;
-        eL[off + i] += bl[i] * pre;
-        eR[off + i] += br[i] * pre;
-        send += ds;
+        if (sending) {
+          // the echo is fed with the signal before the gain lane, so it can
+          // keep repeating the last beats after the deck itself has faded
+          const pre = d.normGain * fade * send * gate;
+          eL[off + i] += bl[i] * pre;
+          eR[off + i] += br[i] * pre;
+          send += ds;
+        }
+        if (revSending) {
+          const preRev = d.normGain * fade * revSend * gate;
+          rInL[off + i] += bl[i] * preRev;
+          rInR[off + i] += br[i] * preRev;
+          revSend += dRev;
+        }
       }
       g += dg;
     }
@@ -1073,9 +1419,10 @@ export class MixerCore {
     if (fade === 0 && target === 0) {
       if (d.pendingSeek !== null) {
         d.loopSource.setLoop(null);
+        d.loopSource.setBackspin(null);
         d.wsola.reset(d.pendingSeek);
         d.clearTail();
-        d.iso.reset(); d.filter.reset();
+        d.iso.reset(); d.resetClubDsp();
         d.pendingSeek = null;
         d.lanes = unity();
         d.laneTarget = null;
@@ -1083,6 +1430,8 @@ export class MixerCore {
         d.fadeTarget = 1;
       } else if (d.stopWhenSilent) {
         d.loopSource.setLoop(null);
+        d.loopSource.setBackspin(null);
+        d.resetClubDsp();
         d.playing = false;
         d.stopWhenSilent = false;
         d.fade = 1;
@@ -1136,9 +1485,14 @@ export class MixerCore {
     }
     const needFrames = Math.min(tr.durationFrames + this.sampleRate, this.sampleRate * 3) * 1.15 + 4096;
     const loop = tr.loopA;
-    const tape=tr.tapeStopA;
+    const loopB = tr.loopB;
+    const tape = tr.tapeStopA;
+    const bs = tr.backspinA;
+    const bsMin = bs ? Math.max(0, Math.floor(bs.start - (bs.end - bs.start) * (1 + (bs.maxSpeed - 1) / 3)) - 4) : 0;
     const loopReady = (!loop || a.store.covers(loop.start - loop.fade, loop.end))
-      &&(!tape||a.store.covers(tape.start-2,tape.end+2));
+      && (!loopB || b.store.covers(loopB.start - loopB.fade, loopB.end))
+      && (!tape || a.store.covers(tape.start - 2, tape.end + 2))
+      && (!bs || a.store.covers(bsMin, bs.start + 4));
     const ready = b.store.covers(tr.entryFrame - 4096, tr.entryFrame + needFrames) && loopReady;
     const vocalReady = this.vocalsReady(a, tr.triggerFrame - 4096, tr.triggerFrame + needFrames)
       && this.vocalsReady(b, tr.entryFrame - 4096, tr.entryFrame + needFrames);
@@ -1167,7 +1521,11 @@ export class MixerCore {
         tempoB: [[0, 1]],
         tempoA: undefined,
         loopA: undefined,
-        tapeStopA:undefined,
+        loopB: undefined,
+        tapeStopA: undefined,
+        backspinA: undefined,
+        reverb: undefined,
+        djDsp: undefined,
         vocalA: undefined,
         vocalB: undefined,
         lanes: [
@@ -1179,7 +1537,9 @@ export class MixerCore {
     }
     a.vocalSource.setMap(a.pendingVocalSource?.getMap() ?? null);
     if (!a.loopSource.setLoop(tr.loopA ?? null)) this.emit({ type: 'fallback', planId: tr.planId, reason: 'invalid_loop' });
-    if(!a.loopSource.setTapeStop(tr.tapeStopA??null))this.emit({type:'fallback',planId:tr.planId,reason:'invalid_tape_stop'});
+    if (!a.loopSource.setTapeStop(tr.tapeStopA ?? null)) this.emit({ type: 'fallback', planId: tr.planId, reason: 'invalid_tape_stop' });
+    if (!a.loopSource.setBackspin(tr.backspinA ?? null)) this.emit({ type: 'fallback', planId: tr.planId, reason: 'invalid_backspin' });
+    if (!b.loopSource.setLoop(tr.loopB ?? null)) this.emit({ type: 'fallback', planId: tr.planId, reason: 'invalid_loop' });
     b.vocalSource.setMap(b.pendingVocalSource?.getMap() ?? null);
     // frozen for the whole blend: a moving subtraction gain would modulate the bed
     a.vocalSource.scale = a.voiceScale(this.sampleRate);
@@ -1198,9 +1558,61 @@ export class MixerCore {
     b.stopWhenSilent = false;
     b.pendingSeek = null;
     b.endedNotified = false;
-    if (tr.echoDelayFrames) this.echo.configure(tr.echoDelayFrames, tr.echoFeedback ?? 0.5);
+    if (tr.echoDelayFrames) {
+      const hasEchoOpts = tr.echoWidth !== undefined || tr.echoLowpassHz !== undefined || tr.echoInterp !== undefined || tr.echoSaturation !== undefined;
+      this.echo.configure(
+        tr.echoDelayFrames,
+        tr.echoFeedback ?? 0.5,
+        hasEchoOpts ? { width: tr.echoWidth, lowpassHz: tr.echoLowpassHz, interp: tr.echoInterp, saturation: tr.echoSaturation } : undefined,
+      );
+    }
     if (tr.echoDelayPointsFrames) this.echo.setDelayMap(tr.echoDelayPointsFrames, this.clock);
     if (tr.echoClearFrame !== undefined) this.echo.limitTailAt(this.clock + tr.echoClearFrame, Math.round(this.sampleRate * 0.05));
+    if (tr.reverb) {
+      this.transitionReverb.configure({
+        decay: tr.reverb.decay,
+        highpassHz: tr.reverb.highpassHz,
+        damp: tr.reverb.damp,
+        freezeAt: tr.reverb.freezeFrame !== undefined ? this.clock + tr.reverb.freezeFrame : null,
+      });
+      if (tr.reverb.clearFrame !== undefined) {
+        const tailFadeSec = tr.reverb.freezeFrame !== undefined ? 0.45 : 0.08;
+        this.transitionReverb.limitTailAt(this.clock + tr.reverb.clearFrame, Math.round(this.sampleRate * tailFadeSec));
+      }
+    }
+    a.filter.setResonance(tr.djDsp?.filterQ?.A ?? 0);
+    b.filter.setResonance(tr.djDsp?.filterQ?.B ?? 0);
+    a.midPocket.setMonoBassBelowHz(tr.djDsp?.monoBassBelowHz ?? 0);
+    b.midPocket.setMonoBassBelowHz(tr.djDsp?.monoBassBelowHz ?? 0);
+    if (tr.djDsp?.gaterA) {
+      a.gater.configure(tr.djDsp.gaterA.rateHz, tr.djDsp.gaterA.duty, tr.djDsp.gaterA.autoPan);
+      this.gaterActive = true;
+    } else {
+      this.gaterActive = false;
+    }
+    if (tr.djDsp?.riser) {
+      this.riser.configure(tr.djDsp.riser.fromHz, tr.djDsp.riser.toHz, tr.djDsp.riser.q);
+      this.riserActive = true;
+    } else {
+      this.riserActive = false;
+    }
+    this.sidechainDuck.reset();
+    if (tr.djDsp?.sidechainDuckA?.releaseMs !== undefined) {
+      this.sidechainDuck.configure(tr.djDsp.sidechainDuckA.releaseMs);
+    } else {
+      this.sidechainDuck.configure(90);
+    }
+    this.limiter.setSoftClip(!!tr.djDsp?.softClipMaster);
+    if (tr.djDsp?.clubCrossoverHz && a.clubIso && b.clubIso) {
+      a.clubIso.reset();
+      b.clubIso.reset();
+      a.clubIsoTarget = 1;
+      b.clubIsoTarget = 1;
+      b.clubIsoBlend = 1;
+    } else {
+      a.clubIsoTarget = a.clubIsoBlend = 0;
+      b.clubIsoTarget = b.clubIsoBlend = 0;
+    }
     const throwLane = tr.lanes.some((l) => l.deck === 'A' && l.lane === 5 && l.points.some(([, v]) => v > 0));
     if (throwLane && tr.voiceEchoDelayFrames && a.vocalSource.getMap()) {
       this.voiceEcho.configure(tr.voiceEchoDelayFrames, tr.voiceEchoFeedback ?? 0.4);
@@ -1232,17 +1644,28 @@ export class MixerCore {
     if (a) {
       a.playing = false;
       a.loopSource.setLoop(null);
+      a.loopSource.setBackspin(null);
       a.lanes = unity();
       a.wsola.setSide(null);
       a.vocalSource.setMap(null);
       a.pendingVocalSource = null;
       a.voiceExpected = false;
+      a.filter.setResonance(0);
+      a.midPocket.reset();
+      a.gater.reset();
+      a.clubIsoTarget = a.clubIsoBlend = 0;
     }
     if (b) {
       b.lanes = unity();
       b.voiceExpected = false;
+      b.filter.setResonance(0);
+      b.midPocket.setMonoBassBelowHz(0);
+      b.clubIsoTarget = 0;
       this.main = b.index;
     }
+    this.gaterActive = false;
+    this.riserActive = false;
+    this.limiter.setSoftClip(false);
     this.active = false;
     this.armed = null;
     for (const d of this.decks) d.pendingVocalSource = null;
@@ -1257,11 +1680,20 @@ export class MixerCore {
     for (const d of this.decks) {
       d.pendingVocalSource = null;
       d.loopSource.setLoop(null);
+      d.loopSource.setBackspin(null);
       d.vocalSource.setMap(null);
       d.voiceExpected = false;
       d.wsola.setSide(null);
+      d.filter.setResonance(0);
+      d.midPocket.reset();
+      d.gater.reset();
+      d.clubIsoTarget = d.clubIsoBlend = 0;
     }
+    this.gaterActive = false;
+    this.riserActive = false;
+    this.limiter.setSoftClip(false);
     this.voiceEcho.fadeOut(Math.round(this.sampleRate * 0.15));
+    this.transitionReverb.limitTailAt(this.clock + Math.round(this.sampleRate * 0.15), Math.round(this.sampleRate * 0.15));
     this.emit({ type: 'transitionAborted', planId: id, reason });
   }
 
@@ -1283,6 +1715,7 @@ export class MixerCore {
     }
     this.echo.reset();
     this.voiceEcho.reset();
+    this.transitionReverb.reset();
     this.abortTransition(reason);
   }
 
@@ -1323,7 +1756,7 @@ export class MixerCore {
   private checkEnded(): void {
     for (const d of this.decks) {
       if (!d.playing || !d.token || d.endedNotified) continue;
-      if (d.position() - this.playback.bufferedMusicalFrames * this.ratioFor(d, this.clock) >= d.store.totalFrames) {
+      if (d.position() - this.playback.bufferedMusicalFrames * this.ratioFor(d, this.clock) >= d.loopSource.totalFrames) {
         const isA = this.armed && d.token === this.armed.fromToken;
         if (this.active && isA) continue;
         d.endedNotified = true;
@@ -1350,8 +1783,20 @@ export class MixerCore {
     // keep both windows, but never retain every chunk between distant cues.
     const window = (center: number): [number, number] => [center - CHUNK_FRAMES * 4, center + ahead + CHUNK_FRAMES * 2];
     const keep: [number, number][] = [window(pos)];
-    const loop = d.token === this.armed?.fromToken ? this.armed.loopA : d.loopSource.getLoop();
-    const tape=d.token===this.armed?.fromToken?this.armed.tapeStopA:d.loopSource.getTapeStop();
+    const loop = d.token === this.armed?.fromToken ? this.armed.loopA
+      : d.token === this.armed?.toToken ? (this.armed.loopB ?? d.loopSource.getLoop())
+      : d.loopSource.getLoop();
+    const tape = d.token === this.armed?.fromToken ? this.armed.tapeStopA : d.loopSource.getTapeStop();
+    const bs = d.token === this.armed?.fromToken ? this.armed.backspinA : d.loopSource.getBackspin();
+    if (bs) {
+      const bsDur = bs.end - bs.start;
+      const bsFrom = Math.max(0, Math.floor(bs.start - bsDur * (1 + (bs.maxSpeed - 1) / 3)) - CHUNK_FRAMES);
+      const bsTo = Math.min(d.store.totalFrames, bs.start + CHUNK_FRAMES);
+      keep.push([bsFrom, bsTo]);
+      for (const chunk of d.store.missing(bsFrom, bsTo)) if (!d.requested.has(chunk) && !missing.includes(chunk)) missing.push(chunk);
+      this.requestVocals(d, d.vocalSource, bsFrom, bsTo);
+      if (d.pendingVocalSource) this.requestVocals(d, d.pendingVocalSource, bsFrom, bsTo);
+    }
     if(tape){
       const from=Math.max(0,tape.start-CHUNK_FRAMES),to=Math.min(d.store.totalFrames,tape.end+CHUNK_FRAMES);
       keep.push([from,to]);

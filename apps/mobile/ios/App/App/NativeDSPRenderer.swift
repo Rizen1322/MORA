@@ -202,8 +202,8 @@ final class StereoIsolator {
     var idle = false
     private let warmFrames: Double
     private var fullWarm = Double.infinity, uniWarm = Double.infinity
-    init(_ fs: Double) {
-        l = ChannelSplitter(fs, 180, 2500); r = ChannelSplitter(fs, 180, 2500)
+    init(_ fs: Double, _ lowMidHz: Double = 180, _ midHighHz: Double = 2500) {
+        l = ChannelSplitter(fs, lowMidHz, midHighHz); r = ChannelSplitter(fs, lowMidHz, midHighHz)
         warmFrames = jsRound(fs * 0.05)
     }
     func processBlock(_ L: FBuf, _ R: FBuf, _ start: Int, _ end: Int, _ from: (Double, Double, Double), _ to: (Double, Double, Double)) {
@@ -246,36 +246,78 @@ final class StereoIsolator {
 final class StereoSweep {
     private var value = 0.0, l1 = 0.0, l2 = 0.0, r1 = 0.0, r2 = 0.0
     private var mode = 1.0, control = 0.0, a1 = 1.0, a2 = 0.0, a3 = 0.0
+    private var kCur = 2.0.squareRoot(), resonance = 0.0
     private let smoothing: Double, sampleRate: Double
     init(_ sampleRate: Double) { self.sampleRate = sampleRate; smoothing = 1 - exp(-1 / (sampleRate * 0.02)) }
-    func reset() { value = 0; l1 = 0; l2 = 0; r1 = 0; r2 = 0; control = 0; mode = 1 }
+    func setResonance(_ q: Double) { resonance = (q.isFinite && q > 0) ? min(8, q) : 0 }
+    private func clearState() { value = 0; l1 = 0; l2 = 0; r1 = 0; r2 = 0; control = 0; mode = 1; kCur = 2.0.squareRoot() }
+    func reset() { clearState(); resonance = 0 }
     func processBlock(_ L: FBuf, _ R: FBuf, _ n: Int, _ rawFrom: Double, _ rawTo: Double) {
         let from = rawFrom.isFinite ? max(-1, min(1, rawFrom)) : 0
         let to = rawTo.isFinite ? max(-1, min(1, rawTo)) : 0
-        if from == 0 && to == 0 && abs(value) < 1e-6 { reset(); return }
-        let step = (to - from) / Double(max(1, n)), k = 2.0.squareRoot()
+        if from == 0 && to == 0 && abs(value) < 1e-6 { clearState(); return }
+        let step = (to - from) / Double(max(1, n))
         var target = from
+        if resonance == 0 {
+            let k = 2.0.squareRoot()
+            for i in 0..<n {
+                value += (target - value) * smoothing
+                let amount = abs(value), m: Double = value < 0 ? -1 : 1
+                if m != mode { mode = m; l1 = 0; l2 = 0; r1 = 0; r2 = 0; control = 0 }
+                let due = control <= 0
+                control -= 1
+                if due {
+                    let upper = sampleRate * 0.45
+                    let cutoff = m > 0 ? 20 * exp(log(min(6000, upper) / 20) * amount) : upper * exp(log(180 / upper) * amount)
+                    let g = tan(Double.pi * cutoff / sampleRate)
+                    a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2; control = 15
+                }
+                let xL = Double(L[i]), xR = Double(R[i])
+                let vL = xL - l2, vR = xR - r2
+                let bL = a1 * l1 + a2 * vL, bR = a1 * r1 + a2 * vR
+                let lowL = l2 + a2 * l1 + a3 * vL, lowR = r2 + a2 * r1 + a3 * vR
+                l1 = 2 * bL - l1; r1 = 2 * bR - r1
+                l2 = 2 * lowL - l2; r2 = 2 * lowR - r2
+                let wet = min(1, amount / 0.08)
+                let filteredL = m > 0 ? xL - k * bL - lowL : lowL
+                let filteredR = m > 0 ? xR - k * bR - lowR : lowR
+                L[i] = Float(xL + (filteredL - xL) * wet); R[i] = Float(xR + (filteredR - xR) * wet)
+                target += step
+            }
+            return
+        }
+        let sqrt2 = 2.0.squareRoot(), sqrt1_2 = 0.5.squareRoot()
+        let kRes = min(sqrt2, 1 / max(sqrt1_2, resonance))
+        let upper = sampleRate * 0.45
         for i in 0..<n {
             value += (target - value) * smoothing
             let amount = abs(value), m: Double = value < 0 ? -1 : 1
-            if m != mode { mode = m; l1 = 0; l2 = 0; r1 = 0; r2 = 0; control = 0 }
+            if m != mode { mode = m; control = 0 }
             let due = control <= 0
             control -= 1
             if due {
-                let upper = sampleRate * 0.45
-                let cutoff = m > 0 ? 20 * exp(log(min(6000, upper) / 20) * amount) : upper * exp(log(180 / upper) * amount)
+                let ramp = min(1, amount / 0.15)
+                let k = sqrt2 + (kRes - sqrt2) * ramp
+                kCur = k
+                let cutoff = m > 0
+                    ? 20 * exp(log(min(10000, upper) / 20) * amount)
+                    : upper * exp(log(120 / upper) * amount)
                 let g = tan(Double.pi * cutoff / sampleRate)
                 a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2; control = 15
             }
+            let k = kCur
             let xL = Double(L[i]), xR = Double(R[i])
             let vL = xL - l2, vR = xR - r2
             let bL = a1 * l1 + a2 * vL, bR = a1 * r1 + a2 * vR
+            let bSatL = tanh(bL), bSatR = tanh(bR)
             let lowL = l2 + a2 * l1 + a3 * vL, lowR = r2 + a2 * r1 + a3 * vR
-            l1 = 2 * bL - l1; r1 = 2 * bR - r1
+            l1 = 2 * bSatL - l1; r1 = 2 * bSatR - r1
             l2 = 2 * lowL - l2; r2 = 2 * lowR - r2
             let wet = min(1, amount / 0.08)
-            let filteredL = m > 0 ? xL - k * bL - lowL : lowL
-            let filteredR = m > 0 ? xR - k * bR - lowR : lowR
+            let highL = xL - k * bSatL - lowL, highR = xR - k * bSatR - lowR
+            let hpBlend = max(0, min(1, (value + 0.04) / 0.08))
+            let filteredL = lowL + (highL - lowL) * hpBlend
+            let filteredR = lowR + (highR - lowR) * hpBlend
             L[i] = Float(xL + (filteredL - xL) * wet); R[i] = Float(xR + (filteredR - xR) * wet)
             target += step
         }
@@ -366,8 +408,9 @@ final class Limiter {
     private let win: Int, half: Int
     private let envRing: FBuf, ma1Ring: FBuf
     private var envPos = 0, ma1Pos = 0, pos = 0
-    private var ma1Sum: Double, envSum: Double, env = 1.0
-    private let relCoef: Double, threshold: Double
+    private var ma1Sum: Double, envSum: Double, env = 1.0, slowEnv = 1.0
+    private let relCoef: Double, fastRelCoef: Double, slowAtkCoef: Double, threshold: Double
+    private var softClipMaster = false
     private let dq: DBuf, dqVal: FBuf
     private var dqHead = 0, dqTail = 0, counter = 0
     private let foldP = DBuf(12, 0), foldM = DBuf(12, 0), foldH = DBuf(12, 0)
@@ -381,13 +424,24 @@ final class Limiter {
         envRing = FBuf(half, 1); envSum = Double(half)
         ma1Ring = FBuf(L - half, 1); ma1Sum = Double(L - half)
         relCoef = 1 - exp(-1 / ((sampleRate * releaseMs) / 1000))
+        fastRelCoef = 1 - exp(-1 / ((sampleRate * 45) / 1000))
+        slowAtkCoef = 1 - exp(-1 / ((sampleRate * 30) / 1000))
         dq = DBuf(L + 2, 0); dqVal = FBuf(L + 2, 0)
         for j in 0..<FOLD { foldP[j] = FOLD_P[j]; foldM[j] = FOLD_M[j]; foldH[j] = FOLD_H[j] }
     }
+    func setSoftClip(_ enabled: Bool) { softClipMaster = enabled }
     func processBlock(_ L: FBuf, _ R: FBuf, _ start: Int, _ end: Int) {
         let la = lookahead, dqN = dq.count, n2 = ma1Ring.count
+        let soft = softClipMaster, clipKnee = threshold * 0.708, clipHead = threshold * 0.5
         for i in start..<end {
-            let xl = L[i], xr = R[i]
+            var xl = L[i], xr = R[i]
+            if soft {
+                let dxl = Double(xl), dxr = Double(xr)
+                let al = abs(dxl)
+                if al > clipKnee { xl = Float((dxl < 0 ? -1.0 : 1.0) * (clipKnee + clipHead * tanh((al - clipKnee) / clipHead))) }
+                let ar = abs(dxr)
+                if ar > clipKnee { xr = Float((dxr < 0 ? -1.0 : 1.0) * (clipKnee + clipHead * tanh((ar - clipKnee) / clipHead))) }
+            }
             let tp = histPos == 0 ? TP_TAPS - 1 : histPos - 1
             histPos = tp
             histL[tp] = xl; histL[tp + TP_TAPS] = xl
@@ -427,7 +481,17 @@ final class Limiter {
             while dq[head] < Double(c - win) { head = head + 1 == dqN ? 0 : head + 1 }
             dqHead = head
             let minReq = Double(dqVal[head])
-            if minReq < env { env = minReq } else { env += (minReq - env) * relCoef }
+            if soft {
+                if minReq < slowEnv { slowEnv += (minReq - slowEnv) * slowAtkCoef }
+                else { slowEnv += (minReq - slowEnv) * relCoef }
+                if minReq < env { env = minReq }
+                else {
+                    let coef = env < min(req, slowEnv) - 0.005 ? fastRelCoef : relCoef
+                    env += (minReq - env) * coef
+                }
+            } else {
+                if minReq < env { env = minReq } else { env += (minReq - env) * relCoef }
+            }
             let p = pos
             let hp = envPos
             let e = fround(env)
@@ -459,7 +523,7 @@ final class Limiter {
         histPos = 0; prevSeg = 0; prevCL = 0; prevCR = 0
         envRing.fill(1); envSum = Double(half); envPos = 0
         ma1Ring.fill(1); ma1Sum = Double(ma1Ring.count); ma1Pos = 0
-        env = 1; dqHead = 0; dqTail = 0; counter = 0; pos = 0
+        env = 1; slowEnv = 1; softClipMaster = false; dqHead = 0; dqTail = 0; counter = 0; pos = 0
     }
 }
 
@@ -907,12 +971,29 @@ final class PlaybackTransform {
 
 // MARK: - Source loop and tape stop (engine/loop.ts)
 
-struct SourceLoop { var start: Int, end: Int, until: Int, fade: Int; var roll: [(at: Int, length: Int)]? }
-struct SourceTapeStop { var start: Int, end: Int, fade: Int }
+struct SourceLoop {
+    var start: Int, end: Int, until: Int, fade: Int
+    var roll: [(at: Int, length: Int)]?
+    var equalPower: Bool = false
+    var release: Bool = false
+    var minRollFrames: Int? = nil
+}
+struct SourceTapeStop { var start: Int, end: Int, fade: Int; var curve: String? = nil }
+struct SourceBackspin { var start: Int, end: Int, maxSpeed: Double, fade: Int }
+
+@inline(__always) private func hermite4(_ y0: Double, _ y1: Double, _ y2: Double, _ y3: Double, _ t: Double) -> Double {
+    let c0 = y1
+    let c1 = 0.5 * (y2 - y0)
+    let c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+    return ((c3 * t + c2) * t + c1) * t + c0
+}
 
 final class LoopPcmSource: PcmSource {
     private var loop: SourceLoop?
     private var tape: SourceTapeStop?
+    private var backspin: SourceBackspin?
+    private var tapeLpL = 0.0, tapeLpR = 0.0
     private let scratchL: FBuf, scratchR: FBuf
     private let source: PcmSource
     private let sampleRate: Double
@@ -920,22 +1001,35 @@ final class LoopPcmSource: PcmSource {
         self.source = source; self.sampleRate = sampleRate
         scratchL = FBuf(Int((sampleRate * 0.02).rounded(.up)), 0); scratchR = FBuf(scratchL.count, 0)
     }
-    var totalFrames: Int { max(source.totalFrames, loop?.until ?? 0) }
+    var totalFrames: Int {
+        guard let l = loop else { return source.totalFrames }
+        if l.release { return max(source.totalFrames, source.totalFrames + (l.until - l.end)) }
+        return max(source.totalFrames, l.until)
+    }
     var hasLoop: Bool { loop != nil }
     @discardableResult func setLoop(_ value: SourceLoop?) -> Bool {
-        loop = nil; tape = nil
+        loop = nil; tape = nil; backspin = nil
         guard let l = value else { return true }
         let length = l.end - l.start, sr = sampleRate
         if l.fade < 1 || l.fade > scratchL.count || l.start < l.fade || l.end > source.totalFrames
             || Double(length) < sr * 0.25 || Double(length) > sr * 8 || Double(l.fade) > Double(length) / 8
             || l.until <= l.end || l.until - l.start > length * 4 { return false }
+        let minRoll: Double
+        let maxSteps: Int
+        let minFadeRatio: Int
+        if let custom = l.minRollFrames {
+            if Double(custom) < jsRound(sr * 0.035) { return false }
+            minRoll = Double(custom); maxSteps = 5; minFadeRatio = 2
+        } else {
+            minRoll = sr * 0.1; maxSteps = 3; minFadeRatio = 8
+        }
         if let roll = l.roll {
-            if roll.count > 3 { return false }
+            if roll.count > maxSteps { return false }
             var at = l.start, previousLength = length
             for step in roll {
                 let cycles = Double(step.at - at) / Double(previousLength)
-                let valid = step.at >= at + previousLength - 1 && step.at < l.until && Double(step.length) >= sr * 0.1
-                    && abs(Double(step.length) - Double(previousLength) / 2) <= 1 && step.length >= l.fade * 8
+                let valid = step.at >= at + previousLength - 1 && step.at < l.until && Double(step.length) >= minRoll
+                    && abs(Double(step.length) - Double(previousLength) / 2) <= 1 && step.length >= l.fade * minFadeRatio
                     && abs(cycles - jsRound(cycles)) * Double(previousLength) <= 1
                 at = step.at; previousLength = step.length
                 if !valid { return false }
@@ -945,16 +1039,60 @@ final class LoopPcmSource: PcmSource {
         return true
     }
     @discardableResult func setTapeStop(_ value: SourceTapeStop?) -> Bool {
-        tape = nil
+        tape = nil; tapeLpL = 0; tapeLpR = 0
         guard let t = value else { return true }
         let d = Double(t.end - t.start)
-        if loop != nil || t.start < 0 || t.end > source.totalFrames || d < sampleRate * 0.15 || d > sampleRate * 1.5
-            || t.fade < 1 || Double(t.fade) > d / 2 { return false }
+        if loop != nil || backspin != nil || t.start < 0 || t.end > source.totalFrames || d < sampleRate * 0.15 || d > sampleRate * 1.5
+            || t.fade < 1 || Double(t.fade) > d / 2 || (t.curve != nil && t.curve != "linear" && t.curve != "exp") { return false }
         tape = t
+        return true
+    }
+    @discardableResult func setBackspin(_ value: SourceBackspin?) -> Bool {
+        backspin = nil
+        guard let bs = value else { return true }
+        let d = Double(bs.end - bs.start)
+        if loop != nil || tape != nil || !bs.maxSpeed.isFinite || bs.start < 0 || bs.start > source.totalFrames
+            || d < sampleRate * 0.1 || d > sampleRate * 3 || bs.maxSpeed < 1 || bs.maxSpeed > 32
+            || bs.fade < 1 || bs.fade > bs.end - bs.start { return false }
+        backspin = bs
         return true
     }
     private func readTape(_ tape: SourceTapeStop, _ start: Int, _ len: Int, _ L: FBuf, _ R: FBuf, _ offset: Int) -> Bool {
         let duration = Double(tape.end - tape.start)
+        if tape.curve == "exp" {
+            var i = 0
+            while i < len {
+                let p = start + i
+                if p < tape.start {
+                    let n = min(len - i, tape.start - p)
+                    if !source.read(p, n, L, R, offset + i) { return false }
+                    i += n; continue
+                }
+                if p >= tape.end { L.fill(0, offset + i, offset + len); R.fill(0, offset + i, offset + len); return true }
+                let n = min(len - i, tape.end - p, scratchL.count - 6), u = Double(p - tape.start)
+                func pos(_ t: Double) -> Double {
+                    let uNorm = min(1, max(0, t / duration))
+                    return Double(tape.start) + (duration / 2.5) * (1 - pow(1 - uNorm, 2.5))
+                }
+                let from = Int(pos(u).rounded(.down)) - 1
+                let to = Int(pos(u + Double(n - 1)).rounded(.up)) + 2
+                if !source.read(from, to - from + 1, scratchL, scratchR, 0) { return false }
+                for j in 0..<n {
+                    let input = u + Double(j), x = pos(input) - Double(from)
+                    let k = max(1, min(scratchL.count - 3, Int(x.rounded(.down)))), f = x - Double(k)
+                    let sL = hermite4(Double(scratchL[k - 1]), Double(scratchL[k]), Double(scratchL[k + 1]), Double(scratchL[k + 2]), f)
+                    let sR = hermite4(Double(scratchR[k - 1]), Double(scratchR[k]), Double(scratchR[k + 1]), Double(scratchR[k + 2]), f)
+                    let vel = pow(1 - min(1, input / duration), 1.5)
+                    let cutoff = 550 + (sampleRate * 0.42 - 550) * vel
+                    let lpA = 1 - exp((-2 * Double.pi * cutoff) / sampleRate)
+                    tapeLpL += lpA * (sL - tapeLpL); tapeLpR += lpA * (sR - tapeLpR)
+                    let gain = min(1, Double(tape.end - p - j) / Double(tape.fade))
+                    L[offset + i + j] = Float(tapeLpL * gain); R[offset + i + j] = Float(tapeLpR * gain)
+                }
+                i += n
+            }
+            return true
+        }
         var i = 0
         while i < len {
             let p = start + i
@@ -979,7 +1117,42 @@ final class LoopPcmSource: PcmSource {
         }
         return true
     }
+    private func readBackspin(_ bs: SourceBackspin, _ start: Int, _ len: Int, _ L: FBuf, _ R: FBuf, _ offset: Int) -> Bool {
+        let duration = Double(bs.end - bs.start)
+        func pos(_ u: Double) -> Double { Double(bs.start) - (u + ((bs.maxSpeed - 1) * u * u * u) / (3 * duration * duration)) }
+        let maxStep = max(1, Int(ceil(bs.maxSpeed)))
+        let maxN = max(1, (scratchL.count - 8) / maxStep)
+        var i = 0
+        while i < len {
+            let p = start + i
+            if p < bs.start {
+                let n = min(len - i, bs.start - p)
+                if !source.read(p, n, L, R, offset + i) { return false }
+                i += n; continue
+            }
+            if p >= bs.end { L.fill(0, offset + i, offset + len); R.fill(0, offset + i, offset + len); return true }
+            let u0 = Double(p - bs.start)
+            var n = min(len - i, bs.end - p, maxN)
+            var from = Int(pos(u0 + Double(n - 1)).rounded(.down)) - 1
+            let to = Int(pos(u0).rounded(.up)) + 2
+            while n > 1 && to - from + 1 > scratchL.count {
+                n = max(1, n >> 1)
+                from = Int(pos(u0 + Double(n - 1)).rounded(.down)) - 1
+            }
+            if !source.read(from, to - from + 1, scratchL, scratchR, 0) { return false }
+            for j in 0..<n {
+                let u = u0 + Double(j), x = pos(u) - Double(from)
+                let k = max(1, min(scratchL.count - 3, Int(x.rounded(.down)))), f = x - Double(k)
+                let gain = min(1, Double(bs.end - p - j) / Double(bs.fade))
+                L[offset + i + j] = Float(hermite4(Double(scratchL[k - 1]), Double(scratchL[k]), Double(scratchL[k + 1]), Double(scratchL[k + 2]), f) * gain)
+                R[offset + i + j] = Float(hermite4(Double(scratchR[k - 1]), Double(scratchR[k]), Double(scratchR[k + 1]), Double(scratchR[k + 2]), f) * gain)
+            }
+            i += n
+        }
+        return true
+    }
     func read(_ start: Int, _ len: Int, _ L: FBuf, _ R: FBuf, _ offset: Int) -> Bool {
+        if let backspin { return readBackspin(backspin, start, len, L, R, offset) }
         if let tape { return readTape(tape, start, len, L, R, offset) }
         guard let loop else { return source.read(start, len, L, R, offset) }
         var i = 0
@@ -990,7 +1163,10 @@ final class LoopPcmSource: PcmSource {
                 if !source.read(p, n, L, R, offset + i) { return false }
                 i += n; continue
             }
-            if p >= loop.until { L.fill(0, offset + i, offset + len); R.fill(0, offset + i, offset + len); return true }
+            if p >= loop.until {
+                if loop.release { return source.read(loop.end + (p - loop.until), len - i, L, R, offset + i) }
+                L.fill(0, offset + i, offset + len); R.fill(0, offset + i, offset + len); return true
+            }
             var length = loop.end - loop.start, origin = loop.start, next = loop.until
             if let roll = loop.roll {
                 for step in roll {
@@ -998,17 +1174,25 @@ final class LoopPcmSource: PcmSource {
                     origin = step.at; length = step.length
                 }
             }
+            let effFade = loop.minRollFrames != nil ? min(loop.fade, length / 2) : loop.fade
             let phase = (p - origin) % length
-            let seam = phase >= length - loop.fade
-            let n = min(len - i, next - p, (seam ? length : length - loop.fade) - phase)
+            let seam = phase >= length - effFade
+            let n = min(len - i, next - p, (seam ? length : length - effFade) - phase)
             if !source.read(loop.start + phase, n, L, R, offset + i) { return false }
             if seam {
-                let at = phase - (length - loop.fade)
-                if !source.read(loop.start - loop.fade + at, n, scratchL, scratchR, 0) { return false }
+                let at = phase - (length - effFade)
+                if !source.read(loop.start - effFade + at, n, scratchL, scratchR, 0) { return false }
                 for j in 0..<n {
-                    let x = Double(at + j + 1) / Double(loop.fade), wet = x * x * (3 - 2 * x), out = offset + i + j
-                    L[out] = Float(Double(L[out]) + (Double(scratchL[j]) - Double(L[out])) * wet)
-                    R[out] = Float(Double(R[out]) + (Double(scratchR[j]) - Double(R[out])) * wet)
+                    let x = Double(at + j + 1) / Double(effFade), out = offset + i + j
+                    if loop.equalPower {
+                        let gOut = cos(x * Double.pi * 0.5), gIn = sin(x * Double.pi * 0.5)
+                        L[out] = Float(Double(L[out]) * gOut + Double(scratchL[j]) * gIn)
+                        R[out] = Float(Double(R[out]) * gOut + Double(scratchR[j]) * gIn)
+                    } else {
+                        let wet = x * x * (3 - 2 * x)
+                        L[out] = Float(Double(L[out]) + (Double(scratchL[j]) - Double(L[out])) * wet)
+                        R[out] = Float(Double(R[out]) + (Double(scratchR[j]) - Double(R[out])) * wet)
+                    }
                 }
             }
             i += n
@@ -1023,10 +1207,11 @@ final class Echo {
     private let L: FBuf, R: FBuf
     private var pos = 0, delay = 1, feedback = 0.5
     private var hpL = 0.0, hpR = 0.0, hpXL = 0.0, hpXR = 0.0, lpL = 0.0, lpR = 0.0
-    private let hpA: Double, sampleRate: Double
-    private var lpA: Double
+    private let hpA: Double, lpA: Double, sampleRate: Double
+    private var curLpA: Double
     /// L<->R cross-feed of the repeats, 0..1 (1 = ping-pong)
     private var width = 0.0
+    private var useHermite = false, saturation = 0.0
     private var zeros: Int
     private var out = 1.0, outStep = 0.0
     private var delayMap: [LanePoint] = []
@@ -1039,12 +1224,15 @@ final class Echo {
         self.sampleRate = sampleRate
         hpA = exp((-2 * Double.pi * 250) / sampleRate)
         lpA = 1 - exp((-2 * Double.pi * 6000) / sampleRate)
+        curLpA = lpA
     }
     /// lowpassHz damps the repeats in the feedback loop (default 6 kHz); width cross-feeds them L<->R.
-    func configure(_ delayFrames: Double, _ feedback: Double, _ lowpassHz: Double = 6000, _ width: Double = 0) {
+    func configure(_ delayFrames: Double, _ feedback: Double, _ lowpassHz: Double = 6000, _ width: Double = 0, _ interp: String = "linear", _ saturation: Double = 0) {
         reset()
-        lpA = 1 - exp((-2 * Double.pi * max(200, min(16000, lowpassHz))) / sampleRate)
-        self.width = max(0, min(1, width))
+        curLpA = lowpassHz.isFinite ? 1 - exp((-2 * Double.pi * max(200, min(sampleRate * 0.45, lowpassHz))) / sampleRate) : lpA
+        self.width = width.isFinite ? max(0, min(1, width)) : 0
+        self.useHermite = interp == "hermite"
+        self.saturation = saturation.isFinite ? max(0, min(1, saturation)) : 0
         delay = max(1, min(L.count - 1, jsRoundInt(delayFrames)))
         self.feedback = max(0, min(0.85, feedback))
     }
@@ -1054,38 +1242,67 @@ final class Echo {
     func limitTailAt(_ frame: Double, _ fadeFrames: Double) {
         deadline = frame; deadlineFadeFrames = max(1, fadeFrames)
     }
-    func process(_ inL: FBuf, _ inR: FBuf, _ outL: FBuf, _ outR: FBuf, _ n: Int, _ clock: Double = 0) {
+    func process(_ inL: FBuf, _ inR: FBuf, _ outL: FBuf, _ outR: FBuf, _ n: Int, _ clock: Double = 0, _ duckGain: FBuf? = nil) {
         let N = L.count
         if zeros >= N && outStep == 0 {
             var silent = true
             for i in 0..<n where inL[i] != 0 || inR[i] != 0 { silent = false; break }
             if silent { hpL = 0; hpR = 0; hpXL = 0; hpXR = 0; lpL = 0; lpR = 0; return }
         }
+        let useSimple = width == 0 && !useHermite && saturation == 0 && curLpA == lpA && duckGain == nil
         for i in 0..<n {
             let tailGain = deadline.map { max(0, min(1, ($0 - clock - Double(i)) / deadlineFadeFrames)) } ?? 1
             if tailGain == 0 { return }
             let d = delayMap.isEmpty ? Double(delay) : evalPoints(delayMap, clock + Double(i) - delayOrigin)
             let rp = (Double(pos) - d + Double(N)).truncatingRemainder(dividingBy: Double(N))
             let at = Int(rp.rounded(.down)), fraction = rp - Double(at), next = at + 1 == N ? 0 : at + 1
-            let yL = Double(L[at]) + (Double(L[next]) - Double(L[at])) * fraction
-            let yR = Double(R[at]) + (Double(R[next]) - Double(R[at])) * fraction
+            let yL: Double, yR: Double
+            if useSimple || !useHermite {
+                yL = Double(L[at]) + (Double(L[next]) - Double(L[at])) * fraction
+                yR = Double(R[at]) + (Double(R[next]) - Double(R[at])) * fraction
+            } else {
+                let i0 = at == 0 ? N - 1 : at - 1
+                let i3 = next + 1 == N ? 0 : next + 1
+                yL = hermite4(Double(L[i0]), Double(L[at]), Double(L[next]), Double(L[i3]), fraction)
+                yR = hermite4(Double(R[i0]), Double(R[at]), Double(R[next]), Double(R[i3]), fraction)
+            }
             if outStep > 0 {
                 out = max(0, out - outStep)
                 if out == 0 { reset(); return }
             }
-            outL[i] = Float(Double(outL[i]) + yL * out * tailGain)
-            outR[i] = Float(Double(outR[i]) + yR * out * tailGain)
-            let hL = hpA * (hpL + yL - hpXL), hR = hpA * (hpR + yR - hpXR)
-            hpXL = yL; hpXR = yR; hpL = hL; hpR = hR
-            lpL += lpA * (hL - lpL); lpR += lpA * (hR - lpR)
-            if width == 0 {
+            if useSimple {
+                outL[i] = Float(Double(outL[i]) + yL * out * tailGain)
+                outR[i] = Float(Double(outR[i]) + yR * out * tailGain)
+                let hL = hpA * (hpL + yL - hpXL), hR = hpA * (hpR + yR - hpXR)
+                hpXL = yL; hpXR = yR; hpL = hL; hpR = hR
+                lpL += lpA * (hL - lpL); lpR += lpA * (hR - lpR)
                 L[pos] = Float(Double(inL[i]) + lpL * feedback)
                 R[pos] = Float(Double(inR[i]) + lpR * feedback)
             } else {
-                // ping-pong: the send leans into the left ring and each pass swaps sides by width
-                let w = width, xl = Double(inL[i]), xr = Double(inR[i]), m = (xl + xr) * 0.5
-                L[pos] = Float(xl * (1 - w) + m * w + (lpL * (1 - w) + lpR * w) * feedback)
-                R[pos] = Float(xr * (1 - w) + (lpR * (1 - w) + lpL * w) * feedback)
+                let duck = duckGain.map { Double($0[i]) } ?? 1.0
+                outL[i] = Float(Double(outL[i]) + yL * out * tailGain * duck)
+                outR[i] = Float(Double(outR[i]) + yR * out * tailGain * duck)
+                let hL = hpA * (hpL + yL - hpXL), hR = hpA * (hpR + yR - hpXR)
+                hpXL = yL; hpXR = yR; hpL = hL; hpR = hR
+                lpL += curLpA * (hL - lpL); lpR += curLpA * (hR - lpR)
+                var fbLpL = lpL, fbLpR = lpR
+                if saturation > 0 {
+                    let sat = saturation, drive = 1 + sat * 2
+                    fbLpL = fbLpL * (1 - sat) + (tanh(fbLpL * drive) / drive) * sat
+                    fbLpR = fbLpR * (1 - sat) + (tanh(fbLpR * drive) / drive) * sat
+                }
+                if width > 0 {
+                    let w = width, xl = Double(inL[i]), xr = Double(inR[i]), monoIn = (xl + xr) * 0.5
+                    let writeInL = xl * (1 - w) + monoIn * 2.0.squareRoot() * w
+                    let writeInR = xr * (1 - w)
+                    let fbL = fbLpL * (1 - w) + fbLpR * w
+                    let fbR = fbLpR * (1 - w) + fbLpL * w
+                    L[pos] = Float(writeInL + fbL * feedback)
+                    R[pos] = Float(writeInR + fbR * feedback)
+                } else {
+                    L[pos] = Float(Double(inL[i]) + fbLpL * feedback)
+                    R[pos] = Float(Double(inR[i]) + fbLpR * feedback)
+                }
             }
             zeros = L[pos] == 0 && R[pos] == 0 ? zeros + 1 : 0
             pos = pos + 1 == N ? 0 : pos + 1
@@ -1096,6 +1313,280 @@ final class Echo {
         hpL = 0; hpR = 0; hpXL = 0; hpXR = 0; lpL = 0; lpR = 0
         out = 1; outStep = 0
         deadline = nil; delayMap = []
+        width = 0; curLpA = lpA; useHermite = false; saturation = 0
+    }
+}
+
+// MARK: - Club DJ FX (dsp/dj-fx.ts)
+
+final class TransitionReverb {
+    private let sampleRate: Double
+    private let delL: [FBuf], delR: [FBuf]
+    private var posL = [0, 0, 0, 0], posR = [0, 0, 0, 0]
+    private var lpL = [0.0, 0.0, 0.0, 0.0], lpR = [0.0, 0.0, 0.0, 0.0]
+    private let maxDelay: Int
+    private var decay = 0.78, damp = 0.35, inputNorm = 0.4
+    private var hpA: Double
+    private var hpL = 0.0, hpR = 0.0, hpXL = 0.0, hpXR = 0.0
+    private var freezeAt: Double? = nil, frozen = false
+    private var deadline: Double? = nil, deadlineFadeFrames = 1.0
+    private var zeros: Int
+
+    init(_ sampleRate: Double) {
+        self.sampleRate = sampleRate
+        let lMs = [31.1, 43.3, 59.7, 73.1]
+        let rMs = [31.7, 43.9, 60.1, 73.9]
+        delL = lMs.map { FBuf(max(8, jsRoundInt((sampleRate * $0) / 1000)), 0) }
+        delR = rMs.map { FBuf(max(8, jsRoundInt((sampleRate * $0) / 1000)), 0) }
+        maxDelay = max(delL.map(\.count).max() ?? 8, delR.map(\.count).max() ?? 8)
+        zeros = maxDelay
+        hpA = exp((-2 * Double.pi * 300) / sampleRate)
+    }
+    func configure(_ decay: Double, _ highpassHz: Double?, _ damp: Double?, _ freezeAt: Double?) {
+        reset()
+        self.decay = decay.isFinite ? max(0.3, min(0.96, decay)) : 0.78
+        self.inputNorm = sqrt(max(0.08, 1 - self.decay * self.decay)) * 0.65
+        let hpHz = (highpassHz?.isFinite == true) ? max(20, min(sampleRate * 0.45, highpassHz!)) : 300
+        self.hpA = exp((-2 * Double.pi * hpHz) / sampleRate)
+        self.damp = (damp?.isFinite == true) ? max(0, min(0.95, damp!)) : 0.35
+        self.freezeAt = (freezeAt?.isFinite == true) ? freezeAt : nil
+    }
+    func limitTailAt(_ frame: Double, _ fadeFrames: Double) {
+        deadline = frame; deadlineFadeFrames = max(1, fadeFrames)
+    }
+    func reset() {
+        for k in 0..<4 {
+            delL[k].fill(0); delR[k].fill(0)
+            posL[k] = 0; posR[k] = 0; lpL[k] = 0; lpR[k] = 0
+        }
+        hpL = 0; hpR = 0; hpXL = 0; hpXR = 0
+        freezeAt = nil; frozen = false; deadline = nil; deadlineFadeFrames = 1; zeros = maxDelay
+    }
+    func process(_ inL: FBuf, _ inR: FBuf, _ outL: FBuf, _ outR: FBuf, _ n: Int, _ clock: Double = 0, _ duckGain: FBuf? = nil) {
+        if n <= 0 { return }
+        if zeros >= maxDelay {
+            var silent = true
+            for i in 0..<n where inL[i] != 0 || inR[i] != 0 { silent = false; break }
+            if silent {
+                hpL = 0; hpR = 0; hpXL = 0; hpXR = 0
+                for k in 0..<4 { lpL[k] = 0; lpR[k] = 0 }
+                return
+            }
+        }
+        for i in 0..<n {
+            let sampleClock = clock + Double(i)
+            let tailGain = deadline.map { max(0, min(1, ($0 - sampleClock) / deadlineFadeFrames)) } ?? 1
+            if tailGain == 0 { return }
+            if let fAt = freezeAt, sampleClock >= fAt { frozen = true }
+            let drySend = frozen ? 0.0 : 1.0
+            let fb = frozen ? 0.982 : decay
+            let effDamp = frozen ? damp * 0.12 : damp
+            let oneMinusDamp = 1 - effDamp
+            let xL = Double(inL[i]) * drySend, xR = Double(inR[i]) * drySend
+            let hL = hpA * (hpL + xL - hpXL), hR = hpA * (hpR + xR - hpXR)
+            hpXL = xL; hpXR = xR; hpL = hL; hpR = hR
+            let rL0 = Double(delL[0][posL[0]]), rL1 = Double(delL[1][posL[1]]), rL2 = Double(delL[2][posL[2]]), rL3 = Double(delL[3][posL[3]])
+            lpL[0] += oneMinusDamp * (rL0 - lpL[0]); lpL[1] += oneMinusDamp * (rL1 - lpL[1])
+            lpL[2] += oneMinusDamp * (rL2 - lpL[2]); lpL[3] += oneMinusDamp * (rL3 - lpL[3])
+            let rR0 = Double(delR[0][posR[0]]), rR1 = Double(delR[1][posR[1]]), rR2 = Double(delR[2][posR[2]]), rR3 = Double(delR[3][posR[3]])
+            lpR[0] += oneMinusDamp * (rR0 - lpR[0]); lpR[1] += oneMinusDamp * (rR1 - lpR[1])
+            lpR[2] += oneMinusDamp * (rR2 - lpR[2]); lpR[3] += oneMinusDamp * (rR3 - lpR[3])
+            let sL0 = lpL[0] + lpL[1], sL1 = lpL[0] - lpL[1], sL2 = lpL[2] + lpL[3], sL3 = lpL[2] - lpL[3]
+            let mL0 = 0.5 * (sL0 + sL2), mL1 = 0.5 * (sL1 + sL3), mL2 = 0.5 * (sL0 - sL2), mL3 = 0.5 * (sL1 - sL3)
+            let sR0 = lpR[0] + lpR[1], sR1 = lpR[0] - lpR[1], sR2 = lpR[2] + lpR[3], sR3 = lpR[2] - lpR[3]
+            let mR0 = 0.5 * (sR0 + sR2), mR1 = 0.5 * (sR1 + sR3), mR2 = 0.5 * (sR0 - sR2), mR3 = 0.5 * (sR1 - sR3)
+            let duck = duckGain.map { Double($0[i]) } ?? 1.0
+            let wetGain = 0.42 * tailGain * duck
+            outL[i] = Float(Double(outL[i]) + (rL0 + rL1 + rL2 + rL3) * wetGain)
+            outR[i] = Float(Double(outR[i]) + (rR0 + rR1 + rR2 + rR3) * wetGain)
+            let sendL = (0.8 * hL + 0.2 * hR) * inputNorm
+            let sendR = (0.8 * hR + 0.2 * hL) * inputNorm
+            func satWrite(_ v: Double) -> Float { Float(abs(v) > 0.65 ? 0.95 * tanh(v / 0.95) : v) }
+            let wL0 = satWrite(sendL + mL0 * fb), wL1 = satWrite(sendL + mL1 * fb), wL2 = satWrite(-sendL + mL2 * fb), wL3 = satWrite(sendL + mL3 * fb)
+            delL[0][posL[0]] = wL0; delL[1][posL[1]] = wL1; delL[2][posL[2]] = wL2; delL[3][posL[3]] = wL3
+            let wR0 = satWrite(sendR + mR0 * fb), wR1 = satWrite(-sendR + mR1 * fb), wR2 = satWrite(sendR + mR2 * fb), wR3 = satWrite(sendR + mR3 * fb)
+            delR[0][posR[0]] = wR0; delR[1][posR[1]] = wR1; delR[2][posR[2]] = wR2; delR[3][posR[3]] = wR3
+            let allZero = wL0 == 0 && wL1 == 0 && wL2 == 0 && wL3 == 0 && wR0 == 0 && wR1 == 0 && wR2 == 0 && wR3 == 0
+            zeros = allZero ? zeros + 1 : 0
+            for k in 0..<4 {
+                posL[k] = posL[k] + 1 == delL[k].count ? 0 : posL[k] + 1
+                posR[k] = posR[k] + 1 == delR[k].count ? 0 : posR[k] + 1
+            }
+        }
+    }
+}
+
+final class MidSideVocalPocket {
+    private let sampleRate: Double
+    private let midEq: Biquad
+    private var lpS = 0.0, lpSA = 0.0
+    private(set) var monoBassBelowHz = 0.0
+    init(_ sampleRate: Double) {
+        self.sampleRate = sampleRate
+        midEq = Biquad(peaking(sampleRate, 1200, -10, 0.65))
+    }
+    func setMonoBassBelowHz(_ hz: Double) {
+        if hz.isFinite && hz > 0 {
+            monoBassBelowHz = min(hz, sampleRate * 0.4)
+            lpSA = 1 - exp((-2 * Double.pi * monoBassBelowHz) / sampleRate)
+        } else {
+            monoBassBelowHz = 0; lpSA = 0; lpS = 0
+        }
+    }
+    func reset() { midEq.reset(); lpS = 0; lpSA = 0; monoBassBelowHz = 0 }
+    func processBlock(_ L: FBuf, _ R: FBuf, _ n: Int, _ fromPocket: Double, _ toPocket: Double) {
+        if n <= 0 { return }
+        let f = fromPocket.isFinite ? max(0, min(1, fromPocket)) : 0
+        let t = toPocket.isFinite ? max(0, min(1, toPocket)) : 0
+        let usePocket = f > 0 || t > 0
+        if !usePocket && lpSA == 0 { return }
+        let step = (t - f) / Double(n)
+        var depth = f
+        for i in 0..<n {
+            var m = 0.5 * (Double(L[i]) + Double(R[i]))
+            var s = 0.5 * (Double(L[i]) - Double(R[i]))
+            if usePocket {
+                let mCut = midEq.process(m)
+                m += (mCut - m) * depth
+                depth += step
+            }
+            if lpSA > 0 {
+                lpS += lpSA * (s - lpS)
+                s -= lpS
+            }
+            L[i] = Float(m + s); R[i] = Float(m - s)
+        }
+    }
+}
+
+final class SidechainKickDuck {
+    private let sampleRate: Double, lpA: Double, atkCoef: Double
+    private var relCoef: Double, lp = 0.0, env = 0.0
+    init(_ sampleRate: Double, _ releaseMs: Double = 90) {
+        self.sampleRate = sampleRate
+        lpA = 1 - exp((-2 * Double.pi * 150) / sampleRate)
+        atkCoef = 1 - exp(-1 / (sampleRate * 0.003))
+        relCoef = 1 - exp(-1 / (sampleRate * (max(10, releaseMs) / 1000)))
+    }
+    func configure(_ releaseMs: Double = 90) {
+        let ms = releaseMs.isFinite ? max(10, min(1000, releaseMs)) : 90
+        relCoef = 1 - exp(-1 / (sampleRate * (ms / 1000)))
+    }
+    func reset() { lp = 0; env = 0 }
+    func processEnvelope(_ bL: FBuf, _ bR: FBuf, _ outEnv: FBuf, _ off: Int, _ n: Int) {
+        for i in 0..<n {
+            let mono = 0.5 * (Double(bL[i]) + Double(bR[i]))
+            lp += lpA * (mono - lp)
+            let rect = abs(lp)
+            env += (rect - env) * (rect > env ? atkCoef : relCoef)
+            let scaled = env * 2.5
+            outEnv[off + i] = Float(scaled > 1 ? 1 : scaled)
+        }
+    }
+}
+
+final class BeatGater {
+    private let sampleRate: Double, rampStep: Double
+    private var rateHz = 4.0, duty = 0.5, autoPan = 0.0
+    private var phase = 0.0, parity = 0, gateRamp = 1.0, panRampL = 1.0, panRampR = 1.0
+    init(_ sampleRate: Double) {
+        self.sampleRate = sampleRate
+        rampStep = 1 / max(1, jsRound(sampleRate * 0.004))
+    }
+    func configure(_ rateHz: Double, _ duty: Double = 0.5, _ autoPan: Double = 0) {
+        reset()
+        self.rateHz = (rateHz.isFinite && rateHz > 0) ? min(32, rateHz) : 4
+        self.duty = duty.isFinite ? max(0.05, min(0.95, duty)) : 0.5
+        self.autoPan = autoPan.isFinite ? max(0, min(1, autoPan)) : 0
+    }
+    func reset() { phase = 0; parity = 0; gateRamp = 1; panRampL = 1; panRampR = 1 }
+    func processBlock(_ L: FBuf, _ R: FBuf, _ n: Int, _ fromWet: Double, _ toWet: Double) {
+        if n <= 0 { return }
+        let f = fromWet.isFinite ? max(0, min(1, fromWet)) : 0
+        let t = toWet.isFinite ? max(0, min(1, toWet)) : 0
+        let inc = rateHz / sampleRate, step = (t - f) / Double(n)
+        var wet = f
+        for i in 0..<n {
+            let targetOpen = phase < duty ? 1.0 : 0.0
+            if gateRamp != targetOpen {
+                gateRamp = gateRamp < targetOpen ? min(targetOpen, gateRamp + rampStep) : max(targetOpen, gateRamp - rampStep)
+            }
+            let targetL = parity == 0 ? 1.0 : 1.0 - autoPan
+            let targetR = parity == 0 ? 1.0 - autoPan : 1.0
+            if panRampL != targetL {
+                panRampL = panRampL < targetL ? min(targetL, panRampL + rampStep) : max(targetL, panRampL - rampStep)
+            }
+            if panRampR != targetR {
+                panRampR = panRampR < targetR ? min(targetR, panRampR + rampStep) : max(targetR, panRampR - rampStep)
+            }
+            if wet > 0 {
+                let open = 0.5 - 0.5 * cos(Double.pi * gateRamp)
+                L[i] = Float(Double(L[i]) * (1 - wet * (1 - open * panRampL)))
+                R[i] = Float(Double(R[i]) * (1 - wet * (1 - open * panRampR)))
+            }
+            phase += inc
+            if phase >= 1 { phase -= phase.rounded(.down); parity ^= 1 }
+            wet += step
+        }
+    }
+}
+
+final class NoiseRiser {
+    private let sampleRate: Double
+    private var fromHz = 300.0, toHz = 8000.0, q = 2.5
+    private var seedL: UInt32 = 0x12345678, seedR: UInt32 = 0x9e3779b9
+    private var b0L = 0.0, b1L = 0.0, b2L = 0.0, b0R = 0.0, b1R = 0.0, b2R = 0.0
+    private var s1L = 0.0, s2L = 0.0, s1R = 0.0, s2R = 0.0
+    private var control = 0, a1 = 1.0, a2 = 0.0, a3 = 0.0
+    init(_ sampleRate: Double) { self.sampleRate = sampleRate }
+    func configure(_ fromHz: Double = 300, _ toHz: Double = 8000, _ q: Double = 2.5) {
+        reset()
+        let upper = sampleRate * 0.45
+        self.fromHz = fromHz.isFinite ? max(40, min(upper, fromHz)) : 300
+        self.toHz = toHz.isFinite ? max(40, min(upper, toHz)) : 8000
+        self.q = q.isFinite ? max(0.5, min(12, q)) : 2.5
+    }
+    func reset() {
+        seedL = 0x12345678; seedR = 0x9e3779b9
+        b0L = 0; b1L = 0; b2L = 0; b0R = 0; b1R = 0; b2R = 0
+        s1L = 0; s2L = 0; s1R = 0; s2R = 0; control = 0
+    }
+    func processBlock(_ outL: FBuf, _ outR: FBuf, _ off: Int, _ n: Int, _ fromRiser: Double, _ toRiser: Double) {
+        if n <= 0 { return }
+        let f = fromRiser.isFinite ? max(0, min(1, fromRiser)) : 0
+        let t = toRiser.isFinite ? max(0, min(1, toRiser)) : 0
+        if f <= 0 && t <= 0 { return }
+        let step = (t - f) / Double(n), k = 1 / q, normScale = 1 / sqrt(q), ratio = toHz / fromHz
+        var level = f
+        for i in 0..<n {
+            let due = control <= 0
+            control -= 1
+            if due {
+                let cutoff = min(sampleRate * 0.45, fromHz * pow(ratio, level))
+                let g = tan((Double.pi * cutoff) / sampleRate)
+                a1 = 1 / (1 + g * (g + k)); a2 = g * a1; a3 = g * a2; control = 15
+            }
+            var sl = seedL
+            sl ^= sl &<< 13; sl ^= sl &>> 17; sl ^= sl &<< 5
+            seedL = sl
+            let wl = Double(sl & 0xffffff) / Double(0x800000) - 1
+            b0L = 0.99765 * b0L + wl * 0.0990460; b1L = 0.96300 * b1L + wl * 0.2965164; b2L = 0.57000 * b2L + wl * 1.0526913
+            let pL = (b0L + b1L + b2L + wl * 0.1848) * 0.15
+            var sr = seedR
+            sr ^= sr &<< 13; sr ^= sr &>> 17; sr ^= sr &<< 5
+            seedR = sr
+            let wr = Double(sr & 0xffffff) / Double(0x800000) - 1
+            b0R = 0.99765 * b0R + wr * 0.0990460; b1R = 0.96300 * b1R + wr * 0.2965164; b2R = 0.57000 * b2R + wr * 1.0526913
+            let pR = (b0R + b1R + b2R + wr * 0.1848) * 0.15
+            let vL = pL - s2L, bpL = a1 * s1L + a2 * vL, lowL = s2L + a2 * s1L + a3 * vL
+            s1L = 2 * bpL - s1L; s2L = 2 * lowL - s2L
+            let vR = pR - s2R, bpR = a1 * s1R + a2 * vR, lowR = s2R + a2 * s1R + a3 * vR
+            s1R = 2 * bpR - s1R; s2R = 2 * lowR - s2R
+            let outGain = 0.18 * level
+            outL[off + i] = Float(Double(outL[off + i]) + tanh(bpL * normScale) * outGain)
+            outR[off + i] = Float(Double(outR[off + i]) + tanh(bpR * normScale) * outGain)
+            level += step
+        }
     }
 }
 
@@ -1119,65 +1610,153 @@ func evalPoints(_ points: [LanePoint], _ t: Double) -> Double {
 /// ArmedTransition of engine/mixer.ts without the vocal fields.
 struct ArmedTransition {
     struct Lane { let isA: Bool; let lane: Int; let points: [LanePoint] }
+    struct ReverbConfig {
+        var decay: Double
+        var highpassHz: Double?
+        var damp: Double?
+        var freezeFrame: Double?
+        var clearFrame: Double?
+        var sidechainDuck: Double?
+    }
+    struct DjDspConfig {
+        var filterQA: Double?
+        var filterQB: Double?
+        var monoBassBelowHz: Double?
+        var clubCrossoverHz: Double?
+        var sidechainDuckDepth: Double?
+        var sidechainDuckReleaseMs: Double?
+        var gaterRateHz: Double?
+        var gaterDuty: Double?
+        var gaterAutoPan: Double?
+        var riserFromHz: Double?
+        var riserToHz: Double?
+        var riserQ: Double?
+        var softClipMaster: Bool
+    }
     var planId: String, method: String, fromToken: String, toToken: String
     var triggerFrame: Double, entryFrame: Double, durationFrames: Double, gapFrames: Double, swapFrame: Double
     var bDelayFrames: Double?
     var tempoB: [LanePoint], tempoA: [LanePoint]?
-    var loopA: SourceLoop?, tapeStopA: SourceTapeStop?
+    var loopA: SourceLoop?, loopB: SourceLoop?, tapeStopA: SourceTapeStop?, backspinA: SourceBackspin?
     var lanes: [Lane]
     var echoDelayFrames: Double?, echoFeedback: Double?, echoLowpassHz: Double?, echoWidth: Double?
     var echoDelayPointsFrames: [LanePoint]?, echoClearFrame: Double?
+    var echoInterp: String?, echoSaturation: Double?, echoSidechainDuck: Double?
+    var reverb: ReverbConfig?
+    var djDsp: DjDspConfig?
     /** Vocal stems or a vocal throw: not playable natively. */
     var usesVocals = false
 
     init?(_ raw: [String: Any]) {
-        func num(_ k: String) -> Double? { (raw[k] as? Double).flatMap { $0.isFinite ? $0 : nil } }
-        func points(_ v: Any?) -> [LanePoint]? {
-            guard let a = v as? [[Double]] else { return nil }
-            let p = a.compactMap { $0.count >= 2 && $0[0].isFinite && $0[1].isFinite ? LanePoint(t: $0[0], v: $0[1]) : nil }
-            return p.count == a.count ? p : nil
+        func asDouble(_ v: Any?) -> Double? {
+            if let d = v as? Double { return d.isFinite ? d : nil }
+            if let i = v as? Int { return Double(i) }
+            if let n = v as? NSNumber { return n.doubleValue.isFinite ? n.doubleValue : nil }
+            return nil
         }
-        guard let planId = raw["planId"] as? String, let trigger = num("triggerFrame"), let entry = num("entryFrame"),
-              let duration = num("durationFrames"), let swap = num("swapFrame"), let tempoB = points(raw["tempoB"]),
+        func num(_ d: [String: Any], _ k: String) -> Double? { asDouble(d[k]) }
+        func intVal(_ d: [String: Any], _ k: String) -> Int? {
+            if let i = d[k] as? Int { return i }
+            if let d2 = d[k] as? Double, d2.isFinite { return Int(d2) }
+            if let n = d[k] as? NSNumber { return n.intValue }
+            return nil
+        }
+        func points(_ v: Any?) -> [LanePoint]? {
+            guard let a = v as? [[Any]] else { return nil }
+            var p: [LanePoint] = []
+            for row in a {
+                guard row.count >= 2, let x = asDouble(row[0]), let y = asDouble(row[1]) else { return nil }
+                p.append(LanePoint(t: x, v: y))
+            }
+            return p
+        }
+        func parseLoop(_ d: [String: Any]?) -> SourceLoop? {
+            guard let l = d, let s = intVal(l, "start"), let e = intVal(l, "end"),
+                  let u = intVal(l, "until"), let f = intVal(l, "fade") else { return nil }
+            let roll = (l["roll"] as? [[String: Any]])?.compactMap { r -> (at: Int, length: Int)? in
+                guard let at = intVal(r, "at"), let length = intVal(r, "length") else { return nil }
+                return (at, length)
+            }
+            return SourceLoop(
+                start: s, end: e, until: u, fade: f, roll: roll,
+                equalPower: (l["equalPower"] as? Bool) == true,
+                release: (l["release"] as? Bool) == true,
+                minRollFrames: intVal(l, "minRollFrames")
+            )
+        }
+        guard let planId = raw["planId"] as? String, let trigger = num(raw, "triggerFrame"), let entry = num(raw, "entryFrame"),
+              let duration = num(raw, "durationFrames"), let swap = num(raw, "swapFrame"), let tempoB = points(raw["tempoB"]),
               let lanes = raw["lanes"] as? [[String: Any]] else { return nil }
         self.planId = planId
         method = raw["method"] as? String ?? ""
         fromToken = raw["fromToken"] as? String ?? "A"; toToken = raw["toToken"] as? String ?? "B"
         triggerFrame = trigger; entryFrame = entry; durationFrames = duration; swapFrame = swap
-        gapFrames = num("gapFrames") ?? 0
-        bDelayFrames = num("bDelayFrames")
+        gapFrames = num(raw, "gapFrames") ?? 0
+        bDelayFrames = num(raw, "bDelayFrames")
         self.tempoB = tempoB
         tempoA = points(raw["tempoA"])
         var parsed: [Lane] = []
         for lane in lanes {
-            guard let deck = lane["deck"] as? String, let index = lane["lane"] as? Int, (0...6).contains(index),
+            guard let deck = lane["deck"] as? String, let index = intVal(lane, "lane"), (0...10).contains(index),
                   let p = points(lane["points"]) else { return nil }
             parsed.append(Lane(isA: deck == "A", lane: index, points: p))
         }
         self.lanes = parsed
-        echoDelayFrames = num("echoDelayFrames"); echoFeedback = num("echoFeedback")
-        echoLowpassHz = num("echoLowpassHz"); echoWidth = num("echoWidth")
+        echoDelayFrames = num(raw, "echoDelayFrames"); echoFeedback = num(raw, "echoFeedback")
+        echoLowpassHz = num(raw, "echoLowpassHz"); echoWidth = num(raw, "echoWidth")
+        echoInterp = raw["echoInterp"] as? String
+        echoSaturation = num(raw, "echoSaturation")
+        echoSidechainDuck = num(raw, "echoSidechainDuck")
         if raw["echoDelayPointsFrames"] != nil {
             guard let map = points(raw["echoDelayPointsFrames"]), map.count <= 64,
                   map.enumerated().allSatisfy({ i, p in p.t >= 0 && p.t <= duration && p.v >= 1 && (i == 0 || p.t >= map[i - 1].t) }) else { return nil }
             echoDelayPointsFrames = map
         }
         if raw["echoClearFrame"] != nil {
-            guard let frame = num("echoClearFrame"), frame >= 0, frame <= duration else { return nil }
+            guard let frame = num(raw, "echoClearFrame"), frame >= 0, frame <= duration else { return nil }
             echoClearFrame = frame
         }
-        if let l = raw["loopA"] as? [String: Any], let s = l["start"] as? Int, let e = l["end"] as? Int,
-           let u = l["until"] as? Int, let f = l["fade"] as? Int {
-            let roll = (l["roll"] as? [[String: Any]])?.compactMap { r -> (at: Int, length: Int)? in
-                guard let at = r["at"] as? Int, let length = r["length"] as? Int else { return nil }
-                return (at, length)
-            }
-            loopA = SourceLoop(start: s, end: e, until: u, fade: f, roll: roll)
+        loopA = parseLoop(raw["loopA"] as? [String: Any])
+        loopB = parseLoop(raw["loopB"] as? [String: Any])
+        if let t = raw["tapeStopA"] as? [String: Any], let s = intVal(t, "start"), let e = intVal(t, "end"), let f = intVal(t, "fade") {
+            tapeStopA = SourceTapeStop(start: s, end: e, fade: f, curve: t["curve"] as? String)
         }
-        if let t = raw["tapeStopA"] as? [String: Any], let s = t["start"] as? Int, let e = t["end"] as? Int, let f = t["fade"] as? Int {
-            tapeStopA = SourceTapeStop(start: s, end: e, fade: f)
+        if let bs = raw["backspinA"] as? [String: Any], let s = intVal(bs, "start"), let e = intVal(bs, "end"),
+           let ms = num(bs, "maxSpeed"), let f = intVal(bs, "fade") {
+            backspinA = SourceBackspin(start: s, end: e, maxSpeed: ms, fade: f)
         }
-        usesVocals = raw["vocalA"] != nil || raw["vocalB"] != nil || (num("voiceEchoDelayFrames") ?? 0) != 0
+        if let rev = raw["reverb"] as? [String: Any], let decay = num(rev, "decay") {
+            reverb = ReverbConfig(
+                decay: decay,
+                highpassHz: num(rev, "highpassHz"),
+                damp: num(rev, "damp"),
+                freezeFrame: num(rev, "freezeFrame"),
+                clearFrame: num(rev, "clearFrame"),
+                sidechainDuck: num(rev, "sidechainDuck")
+            )
+        }
+        if let dj = raw["djDsp"] as? [String: Any] {
+            let fq = dj["filterQ"] as? [String: Any]
+            let sc = dj["sidechainDuckA"] as? [String: Any]
+            let gt = dj["gaterA"] as? [String: Any]
+            let rs = dj["riser"] as? [String: Any]
+            djDsp = DjDspConfig(
+                filterQA: fq.flatMap { num($0, "A") },
+                filterQB: fq.flatMap { num($0, "B") },
+                monoBassBelowHz: num(dj, "monoBassBelowHz"),
+                clubCrossoverHz: num(dj, "clubCrossoverHz"),
+                sidechainDuckDepth: sc.flatMap { num($0, "depth") },
+                sidechainDuckReleaseMs: sc.flatMap { num($0, "releaseMs") },
+                gaterRateHz: gt.flatMap { num($0, "rateHz") },
+                gaterDuty: gt.flatMap { num($0, "duty") },
+                gaterAutoPan: gt.flatMap { num($0, "autoPan") },
+                riserFromHz: rs.flatMap { num($0, "fromHz") },
+                riserToHz: rs.flatMap { num($0, "toHz") },
+                riserQ: rs.flatMap { num($0, "q") },
+                softClipMaster: (dj["softClipMaster"] as? Bool) == true
+            )
+        }
+        usesVocals = raw["vocalA"] != nil || raw["vocalB"] != nil || (num(raw, "voiceEchoDelayFrames") ?? 0) != 0
             || parsed.contains { $0.isA && $0.lane == 5 && $0.points.contains { $0.v > 0 } }
     }
 }
@@ -1207,7 +1786,7 @@ enum MixerEvent {
 // MARK: - Mixer (engine/mixer.ts)
 
 typealias Lanes = [Double]
-private func unity() -> Lanes { [1, 1, 1, 1, 0, 0, 0] }
+private func unity() -> Lanes { [1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0] }
 
 final class Deck {
     let index: Int
@@ -1216,7 +1795,13 @@ final class Deck {
     let loopSource: LoopPcmSource
     let wsola: Wsola
     let iso: StereoIsolator
+    var clubIso: StereoIsolator?
+    var clubIsoHz = 0.0
+    var clubIsoTarget = 0.0
+    var clubIsoBlend = 0.0
     let filter: StereoSweep
+    let midPocket: MidSideVocalPocket
+    let gater: BeatGater
     var lastRawL = 0.0, lastRawR = 0.0, tailLeft = 0, tailL = 0.0, tailR = 0.0
     var playing = false, starved = false
     var normGain = 1.0, normGainTarget = 1.0
@@ -1236,8 +1821,14 @@ final class Deck {
         wsola = Wsola(sampleRate, loopSource)
         iso = StereoIsolator(sampleRate)
         filter = StereoSweep(sampleRate)
+        midPocket = MidSideVocalPocket(sampleRate)
+        gater = BeatGater(sampleRate)
     }
     func clearTail() { lastRawL = 0; lastRawR = 0; tailLeft = 0; tailL = 0; tailR = 0 }
+    func resetClubDsp() {
+        filter.reset(); midPocket.reset(); gater.reset()
+        clubIsoTarget = 0; clubIsoBlend = 0; clubIso?.reset()
+    }
     func position() -> Double { wsola.position() }
 }
 
@@ -1261,6 +1852,15 @@ final class MixerCore {
     private var playback: PlaybackTransform!
     private let echo: Echo
     private var echoInL = FBuf(4096, 0), echoInR = FBuf(4096, 0)
+    private let transitionReverb: TransitionReverb
+    private var reverbInL = FBuf(4096, 0), reverbInR = FBuf(4096, 0)
+    private let sidechainDuck: SidechainKickDuck
+    private var deckBL = FBuf(4096, 0), deckBR = FBuf(4096, 0)
+    private var kickEnv = FBuf(4096, 0), duckScratch = FBuf(4096, 0)
+    private var clubCrossTempL = FBuf(4096, 0), clubCrossTempR = FBuf(4096, 0)
+    private let riser: NoiseRiser
+    private let clubIsoStep: Double
+    private var riserActive = false, gaterActive = false
     var emit: (MixerEvent) -> Void = { _ in }
 
     init(_ sampleRate: Double) {
@@ -1270,6 +1870,10 @@ final class MixerCore {
         tone = MasterTone(sampleRate)
         reverb = MasterReverb(sampleRate)
         echo = Echo(sampleRate)
+        transitionReverb = TransitionReverb(sampleRate)
+        sidechainDuck = SidechainKickDuck(sampleRate)
+        riser = NoiseRiser(sampleRate)
+        clubIsoStep = 1 / max(1, jsRound(sampleRate * 0.015))
         transportStep = 1 / jsRound(sampleRate * 0.012)
         playback = PlaybackTransform(sampleRate) { [unowned self] L, R, n in self.renderMusical(L, R, n) }
     }
@@ -1286,6 +1890,7 @@ final class MixerCore {
     func load(_ deck: Int, _ token: String, _ source: PcmSource, _ gainDb: Double, _ cueFrame: Double = 0) {
         let d = decks[deck]
         d.loopSource.setLoop(nil)
+        d.loopSource.setBackspin(nil)
         if let tr = armed, tr.toToken == d.token || tr.fromToken == d.token, d.token != token { detachDeck(d, "deck_reloaded") }
         d.token = token
         d.clearTail()
@@ -1303,13 +1908,15 @@ final class MixerCore {
         d.stopWhenSilent = false
         d.pendingSeek = nil
         d.endedNotified = false
-        d.iso.reset(); d.filter.reset()
+        d.iso.reset(); d.resetClubDsp()
         d.wsola.reset(d.cueFrame)
     }
     func unload(_ deck: Int) {
         let d = decks[deck]
         detachDeck(d, "deck_unloaded")
         d.loopSource.setLoop(nil)
+        d.loopSource.setBackspin(nil)
+        d.resetClubDsp()
         d.token = nil
         d.playing = false
         d.store.inner = EmptySource()
@@ -1330,8 +1937,14 @@ final class MixerCore {
         if other.playing { fadeOutAndStop(other, 0.03) }
         main = deck
         echo.reset()
-        d.iso.reset(); d.filter.reset()
+        transitionReverb.reset()
+        sidechainDuck.reset()
+        riser.reset()
+        gaterActive = false; riserActive = false
+        limiter.setSoftClip(false)
+        d.iso.reset(); d.resetClubDsp()
         d.loopSource.setLoop(nil)
+        d.loopSource.setBackspin(nil)
         d.wsola.reset(max(0, jsRound(frame)))
         d.playing = true
         d.starved = false
@@ -1346,8 +1959,17 @@ final class MixerCore {
     func stopAll() {
         playback.reset()
         if active { abortTransition("stop") } else { disarm("stop") }
-        for d in decks { d.playing = false; d.loopSource.setLoop(nil) }
+        for d in decks {
+            d.playing = false
+            d.loopSource.setLoop(nil)
+            d.loopSource.setBackspin(nil)
+            d.resetClubDsp()
+        }
         echo.reset()
+        transitionReverb.reset()
+        sidechainDuck.reset()
+        riser.reset()
+        gaterActive = false; riserActive = false
         tone.reset()
         reverb.reset()
         limiter.reset()
@@ -1377,15 +1999,21 @@ final class MixerCore {
         }
         main = di
         echo.reset()
+        transitionReverb.reset()
+        sidechainDuck.reset()
+        riser.reset()
+        gaterActive = false; riserActive = false
+        limiter.setSoftClip(false)
         let target = max(0, min(Double(d.totalFrames - 1), jsRound(frame)))
         d.tempo = nil
         d.endedNotified = false
         d.stopWhenSilent = false
         if paused || !d.playing {
             d.loopSource.setLoop(nil)
+            d.loopSource.setBackspin(nil)
             d.wsola.reset(target)
             d.clearTail()
-            d.iso.reset(); d.filter.reset()
+            d.iso.reset(); d.resetClubDsp()
             d.pendingSeek = nil
             d.lanes = unity()
             d.laneTarget = nil
@@ -1403,7 +2031,16 @@ final class MixerCore {
         if tr.echoDelayPointsFrames?.contains(where: { $0.v > (sampleRate * 2.5).rounded(.up) - 1 }) == true {
             emit(.fallback(planId: tr.planId, reason: "invalid-echo-delay")); return
         }
-        for d in decks { d.loopSource.setLoop(nil) }
+        for d in decks {
+            d.loopSource.setLoop(nil)
+            d.loopSource.setBackspin(nil)
+        }
+        if let clubHz = tr.djDsp?.clubCrossoverHz, clubHz.isFinite, clubHz > 0 {
+            for d in decks where d.clubIsoHz != clubHz {
+                d.clubIsoHz = clubHz
+                d.clubIso = StereoIsolator(sampleRate, clubHz, 2500)
+            }
+        }
         armed = tr
         active = false; late = false; lateNotified = false; swapped = false; forced = false
         t = 0
@@ -1411,7 +2048,15 @@ final class MixerCore {
     func disarm(_ reason: String) {
         if let tr = armed, !active {
             armed = nil
-            for d in decks { d.loopSource.setLoop(nil) }
+            for d in decks {
+                d.loopSource.setLoop(nil)
+                d.loopSource.setBackspin(nil)
+                d.filter.setResonance(0)
+                d.midPocket.reset()
+                d.gater.reset()
+                d.clubIsoTarget = 0
+            }
+            limiter.setSoftClip(false)
             emit(.disarmed(planId: tr.planId, reason: reason))
         }
     }
@@ -1434,9 +2079,20 @@ final class MixerCore {
     private func renderMusical(_ outL: FBuf, _ outR: FBuf, _ n: Int) {
         outL.fill(0, 0, n); outR.fill(0, 0, n)
         if paused { return }
-        if bufL.count < n { bufL = FBuf(n, 0); bufR = FBuf(n, 0) }
-        if echoInL.count < n { echoInL = FBuf(n, 0); echoInR = FBuf(n, 0) }
+        if bufL.count < n {
+            bufL = FBuf(n, 0); bufR = FBuf(n, 0)
+            deckBL = FBuf(n, 0); deckBR = FBuf(n, 0)
+            kickEnv = FBuf(n, 0); duckScratch = FBuf(n, 0)
+            clubCrossTempL = FBuf(n, 0); clubCrossTempR = FBuf(n, 0)
+        }
+        if echoInL.count < n {
+            echoInL = FBuf(n, 0); echoInR = FBuf(n, 0)
+            reverbInL = FBuf(n, 0); reverbInR = FBuf(n, 0)
+        }
         echoInL.fill(0, 0, n); echoInR.fill(0, 0, n)
+        reverbInL.fill(0, 0, n); reverbInR.fill(0, 0, n)
+        kickEnv.fill(0, 0, n)
+        var scEcho = 0.0, scRev = 0.0
         var off = 0
         while off < n {
             var len = n - off
@@ -1453,6 +2109,8 @@ final class MixerCore {
                 }
             }
             if active, let current = armed {
+                scEcho = max(scEcho, current.echoSidechainDuck ?? 0)
+                scRev = max(scRev, current.reverb?.sidechainDuck ?? 0)
                 let end = current.durationFrames + current.gapFrames
                 let rem = end - t
                 if rem > 0 && rem < Double(len) { len = max(1, Int(rem.rounded(.up))) }
@@ -1481,39 +2139,82 @@ final class MixerCore {
             }
             off += len
         }
-        echo.process(echoInL, echoInR, outL, outR, n, clock - Double(n))
+        if scEcho > 0 {
+            for i in 0..<n { duckScratch[i] = Float(1 - scEcho * Double(kickEnv[i])) }
+            echo.process(echoInL, echoInR, outL, outR, n, clock - Double(n), duckScratch)
+        } else {
+            echo.process(echoInL, echoInR, outL, outR, n, clock - Double(n))
+        }
+        if scRev > 0 {
+            for i in 0..<n { duckScratch[i] = Float(1 - scRev * Double(kickEnv[i])) }
+            transitionReverb.process(reverbInL, reverbInR, outL, outR, n, clock - Double(n), duckScratch)
+        } else {
+            transitionReverb.process(reverbInL, reverbInR, outL, outR, n, clock - Double(n))
+        }
+    }
+
+    private func renderSubDeck(_ d: Deck, _ tr: ArmedTransition?, _ outL: FBuf, _ outR: FBuf, _ off: Int, _ len: Int,
+                               _ captureL: FBuf?, _ captureR: FBuf?, _ duckEnv: FBuf?, _ duckDepth: Double) -> Bool {
+        if !d.playing { return false }
+        var role: Bool?
+        if let tr {
+            if d.token == tr.fromToken { role = true } else if d.token == tr.toToken { role = false }
+        }
+        if let tr, role == false, tr.gapFrames > 0 || t < (tr.bDelayFrames ?? 0) { return false }
+        let from: Lanes, to: Lanes
+        if let tr, let isA = role {
+            let t0 = max(0, t - (tr.gapFrames + (tr.bDelayFrames ?? 0)) * (isA ? 0 : 1))
+            let at = isA ? t : t0
+            from = evalLanes(tr, isA, at)
+            to = evalLanes(tr, isA, at + Double(len))
+            d.lanes = to
+        } else if let target = d.laneTarget {
+            from = d.lanes
+            to = glide(d.lanes, target, len)
+            d.lanes = to
+            if to == target { d.laneTarget = nil }
+        } else {
+            from = d.lanes
+            to = d.lanes
+        }
+        renderDeck(d, outL, outR, off, len, from, to, role, captureL, captureR, duckEnv, duckDepth)
+        return true
     }
 
     private func renderSub(_ outL: FBuf, _ outR: FBuf, _ off: Int, _ len: Int) {
         let tr = active ? armed : nil
-        for d in decks {
-            if !d.playing { continue }
-            var role: Bool?  // true = A, false = B
-            if let tr {
-                if d.token == tr.fromToken { role = true } else if d.token == tr.toToken { role = false }
+        let scDepthA = tr?.djDsp?.sidechainDuckDepth ?? 0
+        let scEcho = tr?.echoSidechainDuck ?? 0
+        let scRev = tr?.reverb?.sidechainDuck ?? 0
+        let useSidechain = tr != nil && (scDepthA > 0 || scEcho > 0 || scRev > 0)
+        if !useSidechain {
+            for d in decks { _ = renderSubDeck(d, tr, outL, outR, off, len, nil, nil, nil, 0) }
+        } else if let tr {
+            let deckA = deckByToken(tr.fromToken)
+            let deckB = deckByToken(tr.toToken)
+            let renderedB = deckB.map { renderSubDeck($0, tr, outL, outR, off, len, deckBL, deckBR, nil, 0) } ?? false
+            if !renderedB { deckBL.fill(0, 0, len); deckBR.fill(0, 0, len) }
+            sidechainDuck.processEnvelope(deckBL, deckBR, kickEnv, off, len)
+            if let deckA {
+                _ = renderSubDeck(deckA, tr, outL, outR, off, len, nil, nil, scDepthA > 0 ? kickEnv : nil, scDepthA)
             }
-            if let tr, role == false, tr.gapFrames > 0 || t < (tr.bDelayFrames ?? 0) { continue }
-            let from: Lanes, to: Lanes
-            if let tr, let isA = role {
-                let t0 = max(0, t - (tr.gapFrames + (tr.bDelayFrames ?? 0)) * (isA ? 0 : 1))
-                let at = isA ? t : t0
-                from = evalLanes(tr, isA, at)
-                to = evalLanes(tr, isA, at + Double(len))
-                d.lanes = to
-            } else if let target = d.laneTarget {
-                from = d.lanes
-                to = glide(d.lanes, target, len)
-                d.lanes = to
-                if to == target { d.laneTarget = nil }
-            } else {
-                from = d.lanes
-                to = d.lanes
+            for d in decks where d !== deckA && d !== deckB {
+                _ = renderSubDeck(d, tr, outL, outR, off, len, nil, nil, nil, 0)
             }
-            renderDeck(d, outL, outR, off, len, from, to)
+        }
+        if let tr, riserActive {
+            var rFrom = 0.0, rTo = 0.0
+            for l in tr.lanes where l.lane == 10 {
+                rFrom = max(rFrom, evalPoints(l.points, t))
+                rTo = max(rTo, evalPoints(l.points, t + Double(len)))
+            }
+            if rFrom > 0 || rTo > 0 { riser.processBlock(outL, outR, off, len, rFrom, rTo) }
         }
     }
 
-    private func renderDeck(_ d: Deck, _ outL: FBuf, _ outR: FBuf, _ off: Int, _ len: Int, _ from: Lanes, _ to: Lanes) {
+    private func renderDeck(_ d: Deck, _ outL: FBuf, _ outR: FBuf, _ off: Int, _ len: Int, _ from: Lanes, _ to: Lanes,
+                            _ role: Bool? = nil, _ captureL: FBuf? = nil, _ captureR: FBuf? = nil,
+                            _ duckEnv: FBuf? = nil, _ duckDepth: Double = 0) {
         let bl = bufL, br = bufR
         let clock = self.clock
         let produced = d.wsola.render(bl, br, 0, len) { k in self.ratioFor(d, clock + Double(k)) }
@@ -1540,9 +2241,39 @@ final class MixerCore {
         }
         if produced > 0 { d.lastRawL = Double(bl[produced - 1]); d.lastRawR = Double(br[produced - 1]) }
         let a = armed
-        d.iso.idle = d.laneTarget == nil && !(a != nil && (a!.fromToken == d.token || a!.toToken == d.token))
-        d.iso.processBlock(bl, br, 0, len, (from[1], from[2], from[3]), (to[1], to[2], to[3]))
+        let bandIdle = d.laneTarget == nil && !(a != nil && (a!.fromToken == d.token || a!.toToken == d.token))
+        if d.clubIso == nil || (d.clubIsoBlend == 0 && d.clubIsoTarget == 0) {
+            d.iso.idle = bandIdle
+            d.iso.processBlock(bl, br, 0, len, (from[1], from[2], from[3]), (to[1], to[2], to[3]))
+        } else if let clubIso = d.clubIso, d.clubIsoBlend == 1 && d.clubIsoTarget == 1 {
+            clubIso.idle = bandIdle
+            clubIso.processBlock(bl, br, 0, len, (from[1], from[2], from[3]), (to[1], to[2], to[3]))
+        } else if let clubIso = d.clubIso {
+            if d.clubIsoBlend == 1 && d.clubIsoTarget == 0 { d.iso.reset() }
+            if d.clubIsoBlend == 0 && d.clubIsoTarget == 1 { clubIso.reset() }
+            for i in 0..<len { clubCrossTempL[i] = bl[i]; clubCrossTempR[i] = br[i] }
+            d.iso.idle = false
+            clubIso.idle = false
+            d.iso.processBlock(bl, br, 0, len, (from[1], from[2], from[3]), (to[1], to[2], to[3]))
+            clubIso.processBlock(clubCrossTempL, clubCrossTempR, 0, len, (from[1], from[2], from[3]), (to[1], to[2], to[3]))
+            var blend = d.clubIsoBlend
+            let targetBlend = d.clubIsoTarget
+            for i in 0..<len {
+                if blend != targetBlend {
+                    blend = blend < targetBlend ? min(targetBlend, blend + clubIsoStep) : max(targetBlend, blend - clubIsoStep)
+                }
+                bl[i] = Float(Double(bl[i]) + (Double(clubCrossTempL[i]) - Double(bl[i])) * blend)
+                br[i] = Float(Double(br[i]) + (Double(clubCrossTempR[i]) - Double(br[i])) * blend)
+            }
+            d.clubIsoBlend = blend
+        }
         d.filter.processBlock(bl, br, len, from[6], to[6])
+        if from[8] > 0 || to[8] > 0 || d.midPocket.monoBassBelowHz > 0 {
+            d.midPocket.processBlock(bl, br, len, from[8], to[8])
+        }
+        if role == true && gaterActive {
+            d.gater.processBlock(bl, br, len, from[9], to[9])
+        }
         let n0 = d.normGain
         if n0 != d.normGainTarget {
             let step = (Double(len) / (sampleRate * 2)) * max(abs(d.normGainTarget - n0), 0.05)
@@ -1554,20 +2285,33 @@ final class MixerCore {
         var fade = d.fade
         let target = d.fadeTarget, step = d.fadeStep
         let sending = from[4] > 0 || to[4] > 0
+        let revSending = from[7] > 0 || to[7] > 0
         var send = from[4]
         let ds = (to[4] - from[4]) / Double(len)
+        var revSend = from[7]
+        let dRev = (to[7] - from[7]) / Double(len)
         let gate = d.echoGate
         for i in 0..<len {
             if fade != target { fade = fade < target ? min(target, fade + step) : max(target, fade - step) }
-            let k = g * fade
+            let dGain = duckEnv.map { 1 - duckDepth * Double($0[off + i]) } ?? 1.0
+            let k = g * fade * dGain
             let l = Double(bl[i]) * k, r = Double(br[i]) * k
             outL[off + i] = Float(Double(outL[off + i]) + l)
             outR[off + i] = Float(Double(outR[off + i]) + r)
+            if let captureL, let captureR {
+                captureL[i] = Float(l); captureR[i] = Float(r)
+            }
             if sending {
                 let pre = d.normGain * fade * send * gate
                 echoInL[off + i] = Float(Double(echoInL[off + i]) + Double(bl[i]) * pre)
                 echoInR[off + i] = Float(Double(echoInR[off + i]) + Double(br[i]) * pre)
                 send += ds
+            }
+            if revSending {
+                let preRev = d.normGain * fade * revSend * gate
+                reverbInL[off + i] = Float(Double(reverbInL[off + i]) + Double(bl[i]) * preRev)
+                reverbInR[off + i] = Float(Double(reverbInR[off + i]) + Double(br[i]) * preRev)
+                revSend += dRev
             }
             g += dg
         }
@@ -1575,15 +2319,17 @@ final class MixerCore {
         if fade == 0 && target == 0 {
             if let seek = d.pendingSeek {
                 d.loopSource.setLoop(nil)
+                d.loopSource.setBackspin(nil)
                 d.wsola.reset(seek)
                 d.clearTail()
-                d.iso.reset(); d.filter.reset()
+                d.iso.reset(); d.resetClubDsp()
                 d.pendingSeek = nil
                 d.lanes = unity()
                 d.laneTarget = nil
                 d.fade = 1; d.fadeTarget = 1
             } else if d.stopWhenSilent {
                 d.loopSource.setLoop(nil)
+                d.loopSource.setBackspin(nil)
                 d.playing = false
                 d.stopWhenSilent = false
                 d.fade = 1; d.fadeTarget = 1
@@ -1630,13 +2376,18 @@ final class MixerCore {
             }
             tr.method = "fallback_crossfade"
             tr.durationFrames = D; tr.gapFrames = 0; tr.swapFrame = jsRound(D / 2)
-            tr.tempoB = [LanePoint(t: 0, v: 1)]; tr.tempoA = nil; tr.loopA = nil; tr.tapeStopA = nil
+            tr.tempoB = [LanePoint(t: 0, v: 1)]; tr.tempoA = nil
+            tr.loopA = nil; tr.loopB = nil; tr.tapeStopA = nil; tr.backspinA = nil
+            tr.reverb = nil; tr.djDsp = nil
+            tr.echoWidth = nil; tr.echoLowpassHz = nil; tr.echoInterp = nil; tr.echoSaturation = nil; tr.echoSidechainDuck = nil
             tr.lanes = [ArmedTransition.Lane(isA: true, lane: 0, points: pts { cos(($0 * Double.pi) / 2) }),
                         ArmedTransition.Lane(isA: false, lane: 0, points: pts { sin(($0 * Double.pi) / 2) })]
             armed = tr
         }
         if !a.loopSource.setLoop(tr.loopA) { emit(.fallback(planId: tr.planId, reason: "invalid_loop")) }
         if !a.loopSource.setTapeStop(tr.tapeStopA) { emit(.fallback(planId: tr.planId, reason: "invalid_tape_stop")) }
+        if !a.loopSource.setBackspin(tr.backspinA) { emit(.fallback(planId: tr.planId, reason: "invalid_backspin")) }
+        if !b.loopSource.setLoop(tr.loopB) { emit(.fallback(planId: tr.planId, reason: "invalid_loop")) }
         a.echoGate = 1
         b.echoGate = 1
         b.wsola.reset(tr.entryFrame)
@@ -1647,9 +2398,57 @@ final class MixerCore {
         b.stopWhenSilent = false
         b.pendingSeek = nil
         b.endedNotified = false
-        if let delay = tr.echoDelayFrames, delay != 0 { echo.configure(delay, tr.echoFeedback ?? 0.5, tr.echoLowpassHz ?? 6000, tr.echoWidth ?? 0) }
+        if let delay = tr.echoDelayFrames, delay != 0 {
+            echo.configure(
+                delay,
+                tr.echoFeedback ?? 0.5,
+                tr.echoLowpassHz ?? 6000,
+                tr.echoWidth ?? 0,
+                tr.echoInterp ?? "linear",
+                tr.echoSaturation ?? 0
+            )
+        }
         if let map = tr.echoDelayPointsFrames { echo.setDelayMap(map, clock) }
         if let end = tr.echoClearFrame { echo.limitTailAt(clock + end, jsRound(sampleRate * 0.05)) }
+        if let rev = tr.reverb {
+            transitionReverb.configure(
+                rev.decay,
+                rev.highpassHz,
+                rev.damp,
+                rev.freezeFrame.map { clock + $0 }
+            )
+            if let clearFrame = rev.clearFrame {
+                let tailFadeSec = rev.freezeFrame != nil ? 0.45 : 0.08
+                transitionReverb.limitTailAt(clock + clearFrame, jsRound(sampleRate * tailFadeSec))
+            }
+        }
+        a.filter.setResonance(tr.djDsp?.filterQA ?? 0)
+        b.filter.setResonance(tr.djDsp?.filterQB ?? 0)
+        a.midPocket.setMonoBassBelowHz(tr.djDsp?.monoBassBelowHz ?? 0)
+        b.midPocket.setMonoBassBelowHz(tr.djDsp?.monoBassBelowHz ?? 0)
+        if let rateHz = tr.djDsp?.gaterRateHz {
+            a.gater.configure(rateHz, tr.djDsp?.gaterDuty ?? 0.5, tr.djDsp?.gaterAutoPan ?? 0)
+            gaterActive = true
+        } else {
+            gaterActive = false
+        }
+        if tr.djDsp?.riserFromHz != nil || tr.djDsp?.riserToHz != nil || tr.djDsp?.riserQ != nil {
+            riser.configure(tr.djDsp?.riserFromHz ?? 300, tr.djDsp?.riserToHz ?? 8000, tr.djDsp?.riserQ ?? 2.5)
+            riserActive = true
+        } else {
+            riserActive = false
+        }
+        sidechainDuck.reset()
+        sidechainDuck.configure(tr.djDsp?.sidechainDuckReleaseMs ?? 90)
+        limiter.setSoftClip(tr.djDsp?.softClipMaster == true)
+        if let clubHz = tr.djDsp?.clubCrossoverHz, clubHz > 0, let aClub = a.clubIso, let bClub = b.clubIso {
+            aClub.reset(); bClub.reset()
+            a.clubIsoTarget = 1
+            b.clubIsoTarget = 1; b.clubIsoBlend = 1
+        } else {
+            a.clubIsoTarget = 0; a.clubIsoBlend = 0
+            b.clubIsoTarget = 0; b.clubIsoBlend = 0
+        }
         b.tempo = (origin: clock + (tr.gapFrames > 0 ? tr.durationFrames + tr.gapFrames : tr.bDelayFrames ?? 0), points: tr.tempoB)
         if let tempoA = tr.tempoA, !tempoA.isEmpty { a.tempo = (origin: clock, points: tempoA) }
         b.lanes = evalLanes(tr, false, 0)
@@ -1666,12 +2465,23 @@ final class MixerCore {
         if let a = deckByToken(tr.fromToken) {
             a.playing = false
             a.loopSource.setLoop(nil)
+            a.loopSource.setBackspin(nil)
             a.lanes = unity()
+            a.filter.setResonance(0)
+            a.midPocket.reset()
+            a.gater.reset()
+            a.clubIsoTarget = 0; a.clubIsoBlend = 0
         }
         if let b = deckByToken(tr.toToken) {
             b.lanes = unity()
+            b.filter.setResonance(0)
+            b.midPocket.setMonoBassBelowHz(0)
+            b.clubIsoTarget = 0
             main = b.index
         }
+        gaterActive = false
+        riserActive = false
+        limiter.setSoftClip(false)
         active = false
         armed = nil
         if !swapped { emit(.swap(planId: tr.planId, token: tr.toToken)) }
@@ -1682,7 +2492,14 @@ final class MixerCore {
         let id = armed?.planId ?? ""
         active = false
         armed = nil
-        for d in decks { d.loopSource.setLoop(nil) }
+        for d in decks {
+            d.loopSource.setLoop(nil)
+            d.loopSource.setBackspin(nil)
+            d.resetClubDsp()
+        }
+        gaterActive = false
+        riserActive = false
+        limiter.setSoftClip(false)
         emit(.transitionAborted(planId: id, reason: reason))
     }
 

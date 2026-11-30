@@ -94,8 +94,11 @@ struct Splitter {
 }
 impl Splitter {
     fn new(sr: f64) -> Self {
-        let l = filter(sr, 180., 0);
-        let h = filter(sr, 180., 1);
+        Self::with_crossover(sr, 180.)
+    }
+    fn with_crossover(sr: f64, low_mid_hz: f64) -> Self {
+        let l = filter(sr, low_mid_hz, 0);
+        let h = filter(sr, low_mid_hz, 1);
         let l2 = filter(sr, 2500., 0);
         let h2 = filter(sr, 2500., 1);
         Self {
@@ -109,7 +112,7 @@ impl Splitter {
                 h2,
                 h2,
                 filter(sr, 2500., 2),
-                filter(sr, 180., 2),
+                filter(sr, low_mid_hz, 2),
                 filter(sr, 2500., 2),
             ]
             .map(Biquad::new),
@@ -142,9 +145,12 @@ pub struct Isolator {
 }
 impl Isolator {
     pub fn new(sr: f64) -> Self {
+        Self::new_with_crossover(sr, 180.)
+    }
+    pub fn new_with_crossover(sr: f64, low_mid_hz: f64) -> Self {
         Self {
-            l: Splitter::new(sr),
-            r: Splitter::new(sr),
+            l: Splitter::with_crossover(sr, low_mid_hz),
+            r: Splitter::with_crossover(sr, low_mid_hz),
             warm: round(sr * 0.05),
             full: f64::INFINITY,
             uni: f64::INFINITY,
@@ -211,6 +217,8 @@ pub struct Sweep {
     a1: f64,
     a2: f64,
     a3: f64,
+    k_cur: f64,
+    resonance: f64,
 }
 impl Sweep {
     pub fn new(sr: f64) -> Self {
@@ -227,9 +235,14 @@ impl Sweep {
             a1: 1.,
             a2: 0.,
             a3: 0.,
+            k_cur: SQRT_2,
+            resonance: 0.,
         }
     }
-    pub fn reset(&mut self) {
+    pub fn set_resonance(&mut self, q: f64) {
+        self.resonance = if q.is_finite() && q > 0. { q.min(8.) } else { 0. };
+    }
+    fn clear_state(&mut self) {
         self.value = 0.;
         self.l1 = 0.;
         self.l2 = 0.;
@@ -237,16 +250,71 @@ impl Sweep {
         self.r2 = 0.;
         self.control = 0;
         self.mode = 1;
+        self.k_cur = SQRT_2;
+    }
+    pub fn reset(&mut self) {
+        self.clear_state();
+        self.resonance = 0.;
     }
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], from: f64, to: f64) {
         let from = from.clamp(-1., 1.);
         let to = to.clamp(-1., 1.);
         if from == 0. && to == 0. && self.value.abs() < 1e-6 {
-            self.reset();
+            self.clear_state();
             return;
         }
         let step = (to - from) / l.len().max(1) as f64;
         let mut target = from;
+        if self.resonance == 0. {
+            for i in 0..l.len() {
+                self.value += (target - self.value) * self.smoothing;
+                target += step;
+                let amount = self.value.abs();
+                let mode = if self.value < 0. { -1 } else { 1 };
+                if mode != self.mode {
+                    self.mode = mode;
+                    self.l1 = 0.;
+                    self.l2 = 0.;
+                    self.r1 = 0.;
+                    self.r2 = 0.;
+                    self.control = 0;
+                }
+                self.control -= 1;
+                if self.control < 0 {
+                    let upper = self.sr * 0.45;
+                    let cutoff = if mode > 0 {
+                        20. * ((6000f64.min(upper) / 20.).ln() * amount).exp()
+                    } else {
+                        upper * ((180. / upper).ln() * amount).exp()
+                    };
+                    let g = (PI * cutoff / self.sr).tan();
+                    self.a1 = 1. / (1. + g * (g + SQRT_2));
+                    self.a2 = g * self.a1;
+                    self.a3 = g * self.a2;
+                    self.control = 15;
+                }
+                let (xl, xr) = (l[i] as f64, r[i] as f64);
+                let (vl, vr) = (xl - self.l2, xr - self.r2);
+                let (bl, br) = (
+                    self.a1 * self.l1 + self.a2 * vl,
+                    self.a1 * self.r1 + self.a2 * vr,
+                );
+                let (ll, lr) = (
+                    self.l2 + self.a2 * self.l1 + self.a3 * vl,
+                    self.r2 + self.a2 * self.r1 + self.a3 * vr,
+                );
+                self.l1 = 2. * bl - self.l1;
+                self.r1 = 2. * br - self.r1;
+                self.l2 = 2. * ll - self.l2;
+                self.r2 = 2. * lr - self.r2;
+                let wet = (amount / 0.08).min(1.);
+                l[i] = (xl + ((if mode > 0 { xl - SQRT_2 * bl - ll } else { ll }) - xl) * wet) as f32;
+                r[i] = (xr + ((if mode > 0 { xr - SQRT_2 * br - lr } else { lr }) - xr) * wet) as f32;
+            }
+            return;
+        }
+        let k_res = SQRT_2.min(1. / self.resonance.max(FRAC_1_SQRT_2));
+        let upper = self.sr * 0.45;
         for i in 0..l.len() {
             self.value += (target - self.value) * self.smoothing;
             target += step;
@@ -254,47 +322,59 @@ impl Sweep {
             let mode = if self.value < 0. { -1 } else { 1 };
             if mode != self.mode {
                 self.mode = mode;
-                self.l1 = 0.;
-                self.l2 = 0.;
-                self.r1 = 0.;
-                self.r2 = 0.;
                 self.control = 0;
             }
             self.control -= 1;
             if self.control < 0 {
-                let upper = self.sr * 0.45;
+                let ramp = (amount / 0.15).min(1.);
+                let k = SQRT_2 + (k_res - SQRT_2) * ramp;
+                self.k_cur = k;
                 let cutoff = if mode > 0 {
-                    20. * ((6000f64.min(upper) / 20.).ln() * amount).exp()
+                    20. * ((10000f64.min(upper) / 20.).ln() * amount).exp()
                 } else {
-                    upper * ((180. / upper).ln() * amount).exp()
+                    upper * ((120. / upper).ln() * amount).exp()
                 };
                 let g = (PI * cutoff / self.sr).tan();
-                self.a1 = 1. / (1. + g * (g + SQRT_2));
+                self.a1 = 1. / (1. + g * (g + k));
                 self.a2 = g * self.a1;
                 self.a3 = g * self.a2;
                 self.control = 15;
             }
+            let k = self.k_cur;
             let (xl, xr) = (l[i] as f64, r[i] as f64);
             let (vl, vr) = (xl - self.l2, xr - self.r2);
             let (bl, br) = (
                 self.a1 * self.l1 + self.a2 * vl,
                 self.a1 * self.r1 + self.a2 * vr,
             );
+            let (bsl, bsr) = (bl.tanh(), br.tanh());
             let (ll, lr) = (
                 self.l2 + self.a2 * self.l1 + self.a3 * vl,
                 self.r2 + self.a2 * self.r1 + self.a3 * vr,
             );
-            self.l1 = 2. * bl - self.l1;
-            self.r1 = 2. * br - self.r1;
+            self.l1 = 2. * bsl - self.l1;
+            self.r1 = 2. * bsr - self.r1;
             self.l2 = 2. * ll - self.l2;
             self.r2 = 2. * lr - self.r2;
             let wet = (amount / 0.08).min(1.);
-            l[i] = (xl + ((if mode > 0 { xl - SQRT_2 * bl - ll } else { ll }) - xl) * wet) as f32;
-            r[i] = (xr + ((if mode > 0 { xr - SQRT_2 * br - lr } else { lr }) - xr) * wet) as f32;
+            let (hl, hr) = (xl - k * bsl - ll, xr - k * bsr - lr);
+            let hp_blend = ((self.value + 0.04) / 0.08).clamp(0., 1.);
+            let (fl, fr) = (ll + (hl - ll) * hp_blend, lr + (hr - lr) * hp_blend);
+            l[i] = (xl + (fl - xl) * wet) as f32;
+            r[i] = (xr + (fr - xr) * wet) as f32;
         }
     }
 }
+fn hermite_sample(y0: f64, y1: f64, y2: f64, y3: f64, t: f64) -> f64 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2. * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
 pub struct Echo {
+    sr: f64,
     l: Vec<f32>,
     r: Vec<f32>,
     pos: usize,
@@ -305,6 +385,10 @@ pub struct Echo {
     lp: [f64; 2],
     ha: f64,
     la: f64,
+    cur_la: f64,
+    width: f64,
+    hermite: bool,
+    saturation: f64,
     zeros: usize,
     out: f64,
     out_step: f64,
@@ -316,7 +400,9 @@ pub struct Echo {
 impl Echo {
     pub fn new(sr: f64) -> Self {
         let n = (sr * 2.5).ceil() as usize;
+        let la = 1. - (-2. * PI * 6000. / sr).exp();
         Self {
+            sr,
             l: vec![0.; n],
             r: vec![0.; n],
             pos: 0,
@@ -326,7 +412,11 @@ impl Echo {
             hx: [0.; 2],
             lp: [0.; 2],
             ha: (-2. * PI * 250. / sr).exp(),
-            la: 1. - (-2. * PI * 6000. / sr).exp(),
+            la,
+            cur_la: la,
+            width: 0.,
+            hermite: false,
+            saturation: 0.,
             zeros: n,
             out: 1.,
             out_step: 0.,
@@ -348,15 +438,36 @@ impl Echo {
         self.out_step = 0.;
         self.deadline = None;
         self.delay_map.clear();
+        self.width = 0.;
+        self.cur_la = self.la;
+        self.hermite = false;
+        self.saturation = 0.;
     }
     pub fn configure(&mut self, delay: f64, feedback: f64) {
+        self.configure_opts(delay, feedback, None, None, false, None);
+    }
+    pub fn configure_opts(
+        &mut self,
+        delay: f64,
+        feedback: f64,
+        width: Option<f64>,
+        lowpass_hz: Option<f64>,
+        hermite: bool,
+        saturation: Option<f64>,
+    ) {
         self.reset();
         self.delay = (round(delay) as usize).clamp(1, self.l.len() - 1);
         // 0.85 keeps runaway away: the ring is high-passed (250 Hz) and low-passed (6 kHz) on every pass
         self.feedback = feedback.clamp(0., 0.85);
+        self.width = width.filter(|x| x.is_finite()).map_or(0., |x| x.clamp(0., 1.));
+        self.cur_la = lowpass_hz
+            .filter(|x| x.is_finite())
+            .map_or(self.la, |hz| 1. - (-2. * PI * hz.clamp(200., self.sr * 0.45) / self.sr).exp());
+        self.hermite = hermite;
+        self.saturation = saturation.filter(|x| x.is_finite()).map_or(0., |x| x.clamp(0., 1.));
     }
     pub fn process(&mut self, il: &[f32], ir: &[f32], l: &mut [f32], r: &mut [f32]) {
-        self.process_at(il, ir, l, r, 0.);
+        self.process_at_with_duck(il, ir, l, r, 0., None);
     }
     pub fn set_delay_map(&mut self, points: Vec<[f64; 2]>, origin: f64) {
         self.delay_map = points;
@@ -370,15 +481,29 @@ impl Echo {
         self.deadline_fade = fade.max(1.);
     }
     pub fn process_at(&mut self, il: &[f32], ir: &[f32], l: &mut [f32], r: &mut [f32], clock: f64) {
-        if self.zeros >= self.l.len()
-            && self.out_step == 0.
-            && il.iter().chain(ir).all(|v| *v == 0.)
-        {
+        self.process_at_with_duck(il, ir, l, r, clock, None);
+    }
+    pub fn process_at_with_duck(
+        &mut self,
+        il: &[f32],
+        ir: &[f32],
+        l: &mut [f32],
+        r: &mut [f32],
+        clock: f64,
+        duck: Option<&[f64]>,
+    ) {
+        let len_ring = self.l.len();
+        if self.zeros >= len_ring && self.out_step == 0. && il.iter().chain(ir).all(|v| *v == 0.) {
             self.hp = [0.; 2];
             self.hx = [0.; 2];
             self.lp = [0.; 2];
             return;
         }
+        let use_simple = self.width == 0.
+            && !self.hermite
+            && self.saturation == 0.
+            && self.cur_la == self.la
+            && duck.is_none();
         for i in 0..l.len() {
             let tail = self.deadline.map_or(1., |end| {
                 ((end - clock - i as f64) / self.deadline_fade).clamp(0., 1.)
@@ -397,12 +522,23 @@ impl Echo {
                     v0 + (v1 - v0) * (t - t0) / (t1 - t0)
                 }
             };
-            let rp = (self.pos as f64 - delay + self.l.len() as f64) % self.l.len() as f64;
+            let rp = (self.pos as f64 - delay + len_ring as f64) % len_ring as f64;
             let at = rp.floor() as usize;
             let fraction = rp - at as f64;
-            let next = (at + 1) % self.l.len();
-            let y = [self.l[at] as f64 + (self.l[next] as f64 - self.l[at] as f64) * fraction,
-                self.r[at] as f64 + (self.r[next] as f64 - self.r[at] as f64) * fraction];
+            let next = (at + 1) % len_ring;
+            let y = if use_simple || !self.hermite {
+                [
+                    self.l[at] as f64 + (self.l[next] as f64 - self.l[at] as f64) * fraction,
+                    self.r[at] as f64 + (self.r[next] as f64 - self.r[at] as f64) * fraction,
+                ]
+            } else {
+                let i0 = if at == 0 { len_ring - 1 } else { at - 1 };
+                let i3 = (next + 1) % len_ring;
+                [
+                    hermite_sample(self.l[i0] as f64, self.l[at] as f64, self.l[next] as f64, self.l[i3] as f64, fraction),
+                    hermite_sample(self.r[i0] as f64, self.r[at] as f64, self.r[next] as f64, self.r[i3] as f64, fraction),
+                ]
+            };
             if self.out_step > 0. {
                 self.out = (self.out - self.out_step).max(0.);
                 if self.out == 0. {
@@ -410,22 +546,55 @@ impl Echo {
                     return;
                 }
             }
-            l[i] = (l[i] as f64 + y[0] * self.out * tail) as f32;
-            r[i] = (r[i] as f64 + y[1] * self.out * tail) as f32;
-            for (c, &sample) in y.iter().enumerate() {
-                let h = self.ha * (self.hp[c] + sample - self.hx[c]);
-                self.hx[c] = sample;
-                self.hp[c] = h;
-                self.lp[c] += self.la * (h - self.lp[c]);
+            if use_simple {
+                l[i] = (l[i] as f64 + y[0] * self.out * tail) as f32;
+                r[i] = (r[i] as f64 + y[1] * self.out * tail) as f32;
+                for (c, &sample) in y.iter().enumerate() {
+                    let h = self.ha * (self.hp[c] + sample - self.hx[c]);
+                    self.hx[c] = sample;
+                    self.hp[c] = h;
+                    self.lp[c] += self.la * (h - self.lp[c]);
+                }
+                self.l[self.pos] = (il[i] as f64 + self.lp[0] * self.feedback) as f32;
+                self.r[self.pos] = (ir[i] as f64 + self.lp[1] * self.feedback) as f32;
+            } else {
+                let d_gain = duck.map_or(1., |d| d[i]);
+                l[i] = (l[i] as f64 + y[0] * self.out * tail * d_gain) as f32;
+                r[i] = (r[i] as f64 + y[1] * self.out * tail * d_gain) as f32;
+                for (c, &sample) in y.iter().enumerate() {
+                    let h = self.ha * (self.hp[c] + sample - self.hx[c]);
+                    self.hx[c] = sample;
+                    self.hp[c] = h;
+                    self.lp[c] += self.cur_la * (h - self.lp[c]);
+                }
+                let mut fbl = self.lp[0];
+                let mut fbr = self.lp[1];
+                if self.saturation > 0. {
+                    let sat = self.saturation;
+                    let drive = 1. + sat * 2.;
+                    fbl = fbl * (1. - sat) + ((fbl * drive).tanh() / drive) * sat;
+                    fbr = fbr * (1. - sat) + ((fbr * drive).tanh() / drive) * sat;
+                }
+                if self.width > 0. {
+                    let w = self.width;
+                    let mono_in = 0.5 * (il[i] as f64 + ir[i] as f64);
+                    let win_l = il[i] as f64 * (1. - w) + mono_in * SQRT_2 * w;
+                    let win_r = ir[i] as f64 * (1. - w);
+                    let fb_l = fbl * (1. - w) + fbr * w;
+                    let fb_r = fbr * (1. - w) + fbl * w;
+                    self.l[self.pos] = (win_l + fb_l * self.feedback) as f32;
+                    self.r[self.pos] = (win_r + fb_r * self.feedback) as f32;
+                } else {
+                    self.l[self.pos] = (il[i] as f64 + fbl * self.feedback) as f32;
+                    self.r[self.pos] = (ir[i] as f64 + fbr * self.feedback) as f32;
+                }
             }
-            self.l[self.pos] = (il[i] as f64 + self.lp[0] * self.feedback) as f32;
-            self.r[self.pos] = (ir[i] as f64 + self.lp[1] * self.feedback) as f32;
             self.zeros = if self.l[self.pos] == 0. && self.r[self.pos] == 0. {
                 self.zeros + 1
             } else {
                 0
             };
-            self.pos = (self.pos + 1) % self.l.len();
+            self.pos = (self.pos + 1) % len_ring;
         }
     }
 }
@@ -694,7 +863,11 @@ pub struct Limiter {
     ms: f64,
     pos: usize,
     env: f64,
+    slow_env: f64,
     rel: f64,
+    fast_rel: f64,
+    slow_atk: f64,
+    pub soft_clip: bool,
     dq: Vec<i64>,
     dv: Vec<f32>,
     head: usize,
@@ -747,7 +920,11 @@ impl Limiter {
             ms: (win - half) as f64,
             pos: 0,
             env: 1.,
+            slow_env: 1.,
             rel: 1. - (-1. / (sr * 0.12)).exp(),
+            fast_rel: 1. - (-1. / (sr * 0.045)).exp(),
+            slow_atk: 1. - (-1. / (sr * 0.030)).exp(),
+            soft_clip: false,
             dq: vec![0; win + 2],
             dv: vec![0.; win + 2],
             head: 0,
@@ -775,6 +952,8 @@ impl Limiter {
         self.ep = 0;
         self.mp = 0;
         self.env = 1.;
+        self.slow_env = 1.;
+        self.soft_clip = false;
         self.head = 0;
         self.tail = 0;
         self.counter = 0;
@@ -782,8 +961,23 @@ impl Limiter {
         self.min_gain = 1.;
     }
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let thr = 10f64.powf(-1. / 20.);
+        let clip_knee = thr * 0.708;
+        let clip_head = thr * 0.5;
         for i in 0..l.len() {
-            let (xl, xr) = (l[i], r[i]);
+            let (mut xl, mut xr) = (l[i], r[i]);
+            if self.soft_clip {
+                let al = (xl as f64).abs();
+                if al > clip_knee {
+                    let s = if xl < 0. { -1. } else { 1. };
+                    xl = (s * (clip_knee + clip_head * ((al - clip_knee) / clip_head).tanh())) as f32;
+                }
+                let ar = (xr as f64).abs();
+                if ar > clip_knee {
+                    let s = if xr < 0. { -1. } else { 1. };
+                    xr = (s * (clip_knee + clip_head * ((ar - clip_knee) / clip_head).tanh())) as f32;
+                }
+            }
             self.hp = if self.hp == 0 { 23 } else { self.hp - 1 };
             let tp = self.hp;
             self.hl[tp] = xl;
@@ -849,7 +1043,23 @@ impl Limiter {
                 self.head = (self.head + 1) % n;
             }
             let min = self.dv[self.head] as f64;
-            if min < self.env {
+            if self.soft_clip {
+                if min < self.slow_env {
+                    self.slow_env += (min - self.slow_env) * self.slow_atk;
+                } else {
+                    self.slow_env += (min - self.slow_env) * self.rel;
+                }
+                if min < self.env {
+                    self.env = min;
+                } else {
+                    let coef = if self.env < req.min(self.slow_env) - 0.005 {
+                        self.fast_rel
+                    } else {
+                        self.rel
+                    };
+                    self.env += (min - self.env) * coef;
+                }
+            } else if min < self.env {
                 self.env = min;
             } else {
                 self.env += (min - self.env) * self.rel;
@@ -874,6 +1084,482 @@ impl Limiter {
             self.min_gain = self.min_gain.min(g);
             l[i] = (dl as f64 * g) as f32;
             r[i] = (dr as f64 * g) as f32;
+        }
+    }
+}
+
+fn peaking_q(sr: f64, f: f64, gain: f64, q: f64) -> Coefs {
+    let a = 10f64.powf(gain / 40.);
+    let w = 2. * PI * f / sr;
+    let c = w.cos();
+    let alpha = w.sin() / (2. * q);
+    norm(
+        1. + alpha * a,
+        -2. * c,
+        1. - alpha * a,
+        1. + alpha / a,
+        -2. * c,
+        1. - alpha / a,
+    )
+}
+
+/// 4x4 Hadamard FDN stereo hall reverb matching `packages/core/src/dsp/dj-fx.ts`.
+pub struct TransitionReverb {
+    sr: f64,
+    del_l: [Vec<f32>; 4],
+    del_r: [Vec<f32>; 4],
+    pos_l: [usize; 4],
+    pos_r: [usize; 4],
+    lp_l: [f64; 4],
+    lp_r: [f64; 4],
+    max_delay: usize,
+    decay: f64,
+    damp: f64,
+    input_norm: f64,
+    hp_a: f64,
+    hp_l: f64,
+    hp_r: f64,
+    hp_xl: f64,
+    hp_xr: f64,
+    freeze_at: Option<f64>,
+    frozen: bool,
+    deadline: Option<f64>,
+    deadline_fade: f64,
+    zeros: usize,
+}
+impl TransitionReverb {
+    pub fn new(sr: f64) -> Self {
+        let l_ms = [31.1, 43.3, 59.7, 73.1];
+        let r_ms = [31.7, 43.9, 60.1, 73.9];
+        let del_l = l_ms.map(|ms| vec![0.; round(sr * ms / 1000.).max(8.) as usize]);
+        let del_r = r_ms.map(|ms| vec![0.; round(sr * ms / 1000.).max(8.) as usize]);
+        let max_delay = del_l.iter().chain(del_r.iter()).map(|b| b.len()).max().unwrap_or(8);
+        Self {
+            sr,
+            del_l,
+            del_r,
+            pos_l: [0; 4],
+            pos_r: [0; 4],
+            lp_l: [0.; 4],
+            lp_r: [0.; 4],
+            max_delay,
+            decay: 0.78,
+            damp: 0.35,
+            input_norm: (1.0f64 - 0.78 * 0.78).max(0.08).sqrt() * 0.65,
+            hp_a: (-2. * PI * 300. / sr).exp(),
+            hp_l: 0.,
+            hp_r: 0.,
+            hp_xl: 0.,
+            hp_xr: 0.,
+            freeze_at: None,
+            frozen: false,
+            deadline: None,
+            deadline_fade: 1.,
+            zeros: max_delay,
+        }
+    }
+    pub fn reset(&mut self) {
+        for k in 0..4 {
+            self.del_l[k].fill(0.);
+            self.del_r[k].fill(0.);
+        }
+        self.pos_l = [0; 4];
+        self.pos_r = [0; 4];
+        self.lp_l = [0.; 4];
+        self.lp_r = [0.; 4];
+        self.hp_l = 0.;
+        self.hp_r = 0.;
+        self.hp_xl = 0.;
+        self.hp_xr = 0.;
+        self.freeze_at = None;
+        self.frozen = false;
+        self.deadline = None;
+        self.deadline_fade = 1.;
+        self.zeros = self.max_delay;
+    }
+    pub fn configure(&mut self, decay: f64, hp_hz: Option<f64>, damp: Option<f64>, freeze_at: Option<f64>) {
+        self.reset();
+        self.decay = if decay.is_finite() { decay.clamp(0.3, 0.96) } else { 0.78 };
+        self.input_norm = (1. - self.decay * self.decay).max(0.08).sqrt() * 0.65;
+        let hp = hp_hz.filter(|x| x.is_finite()).map_or(300., |x| x.clamp(20., self.sr * 0.45));
+        self.hp_a = (-2. * PI * hp / self.sr).exp();
+        self.damp = damp.filter(|x| x.is_finite()).map_or(0.35, |x| x.clamp(0., 0.95));
+        self.freeze_at = freeze_at.filter(|x| x.is_finite());
+    }
+    pub fn limit_tail_at(&mut self, frame: f64, fade: f64) {
+        self.deadline = Some(frame);
+        self.deadline_fade = fade.max(1.);
+    }
+    pub fn process(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32], clock: f64, duck: Option<&[f64]>) {
+        let n = in_l.len();
+        if n == 0 {
+            return;
+        }
+        if self.zeros >= self.max_delay && in_l.iter().chain(in_r).all(|v| *v == 0.) {
+            self.hp_l = 0.;
+            self.hp_r = 0.;
+            self.hp_xl = 0.;
+            self.hp_xr = 0.;
+            self.lp_l = [0.; 4];
+            self.lp_r = [0.; 4];
+            return;
+        }
+        for i in 0..n {
+            let sc = clock + i as f64;
+            let tail = self.deadline.map_or(1., |d| ((d - sc) / self.deadline_fade).clamp(0., 1.));
+            if tail == 0. {
+                return;
+            }
+            if self.freeze_at.is_some_and(|fa| sc >= fa) {
+                self.frozen = true;
+            }
+            let dry_send = if self.frozen { 0. } else { 1. };
+            let fb = if self.frozen { 0.982 } else { self.decay };
+            let one_minus_damp = 1. - if self.frozen { self.damp * 0.12 } else { self.damp };
+            let xl = in_l[i] as f64 * dry_send;
+            let xr = in_r[i] as f64 * dry_send;
+            let hl = self.hp_a * (self.hp_l + xl - self.hp_xl);
+            let hr = self.hp_a * (self.hp_r + xr - self.hp_xr);
+            self.hp_xl = xl;
+            self.hp_xr = xr;
+            self.hp_l = hl;
+            self.hp_r = hr;
+
+            let mut rl = [0.; 4];
+            let mut rr = [0.; 4];
+            for k in 0..4 {
+                rl[k] = self.del_l[k][self.pos_l[k]] as f64;
+                rr[k] = self.del_r[k][self.pos_r[k]] as f64;
+                self.lp_l[k] += one_minus_damp * (rl[k] - self.lp_l[k]);
+                self.lp_r[k] += one_minus_damp * (rr[k] - self.lp_r[k]);
+            }
+            let sl0 = self.lp_l[0] + self.lp_l[1];
+            let sl1 = self.lp_l[0] - self.lp_l[1];
+            let sl2 = self.lp_l[2] + self.lp_l[3];
+            let sl3 = self.lp_l[2] - self.lp_l[3];
+            let ml = [0.5 * (sl0 + sl2), 0.5 * (sl1 + sl3), 0.5 * (sl0 - sl2), 0.5 * (sl1 - sl3)];
+            let sr0 = self.lp_r[0] + self.lp_r[1];
+            let sr1 = self.lp_r[0] - self.lp_r[1];
+            let sr2 = self.lp_r[2] + self.lp_r[3];
+            let sr3 = self.lp_r[2] - self.lp_r[3];
+            let mr = [0.5 * (sr0 + sr2), 0.5 * (sr1 + sr3), 0.5 * (sr0 - sr2), 0.5 * (sr1 - sr3)];
+
+            let d_gain = duck.map_or(1., |d| d[i]);
+            let wet = 0.42 * tail * d_gain;
+            out_l[i] = (out_l[i] as f64 + (rl[0] + rl[1] + rl[2] + rl[3]) * wet) as f32;
+            out_r[i] = (out_r[i] as f64 + (rr[0] + rr[1] + rr[2] + rr[3]) * wet) as f32;
+
+            let send_l = (0.8 * hl + 0.2 * hr) * self.input_norm;
+            let send_r = (0.8 * hr + 0.2 * hl) * self.input_norm;
+            let soft = |v: f64| if v.abs() > 0.65 { 0.95 * (v / 0.95).tanh() } else { v };
+            let wl = [
+                soft(send_l + ml[0] * fb) as f32,
+                soft(send_l + ml[1] * fb) as f32,
+                soft(-send_l + ml[2] * fb) as f32,
+                soft(send_l + ml[3] * fb) as f32,
+            ];
+            let wr = [
+                soft(send_r + mr[0] * fb) as f32,
+                soft(-send_r + mr[1] * fb) as f32,
+                soft(send_r + mr[2] * fb) as f32,
+                soft(send_r + mr[3] * fb) as f32,
+            ];
+            let mut all_zero = true;
+            for k in 0..4 {
+                if wl[k] != 0. || wr[k] != 0. {
+                    all_zero = false;
+                }
+                self.del_l[k][self.pos_l[k]] = wl[k];
+                self.del_r[k][self.pos_r[k]] = wr[k];
+                self.pos_l[k] = (self.pos_l[k] + 1) % self.del_l[k].len();
+                self.pos_r[k] = (self.pos_r[k] + 1) % self.del_r[k].len();
+            }
+            self.zeros = if all_zero { self.zeros + 1 } else { 0 };
+        }
+    }
+}
+
+pub struct MidSideVocalPocket {
+    sr: f64,
+    mid_eq: Biquad,
+    lp_s: f64,
+    lp_sa: f64,
+    pub mono_bass_hz: f64,
+}
+impl MidSideVocalPocket {
+    pub fn new(sr: f64) -> Self {
+        Self {
+            sr,
+            mid_eq: Biquad::new(peaking_q(sr, 1200., -10., 0.65)),
+            lp_s: 0.,
+            lp_sa: 0.,
+            mono_bass_hz: 0.,
+        }
+    }
+    pub fn set_mono_bass_below_hz(&mut self, hz: f64) {
+        if hz.is_finite() && hz > 0. {
+            self.mono_bass_hz = hz.min(self.sr * 0.4);
+            self.lp_sa = 1. - (-2. * PI * self.mono_bass_hz / self.sr).exp();
+        } else {
+            self.mono_bass_hz = 0.;
+            self.lp_sa = 0.;
+            self.lp_s = 0.;
+        }
+    }
+    pub fn reset(&mut self) {
+        self.mid_eq.reset();
+        self.lp_s = 0.;
+        self.lp_sa = 0.;
+        self.mono_bass_hz = 0.;
+    }
+    pub fn process(&mut self, l: &mut [f32], r: &mut [f32], from: f64, to: f64) {
+        if l.is_empty() {
+            return;
+        }
+        let f = from.clamp(0., 1.);
+        let t = to.clamp(0., 1.);
+        let use_pocket = f > 0. || t > 0.;
+        if !use_pocket && self.lp_sa == 0. {
+            return;
+        }
+        let step = (t - f) / l.len() as f64;
+        let mut depth = f;
+        for i in 0..l.len() {
+            let (xl, xr) = (l[i] as f64, r[i] as f64);
+            let mut m = 0.5 * (xl + xr);
+            let mut s = 0.5 * (xl - xr);
+            if use_pocket {
+                let m_cut = self.mid_eq.step(m);
+                m += (m_cut - m) * depth;
+                depth += step;
+            }
+            if self.lp_sa > 0. {
+                self.lp_s += self.lp_sa * (s - self.lp_s);
+                s -= self.lp_s;
+            }
+            l[i] = (m + s) as f32;
+            r[i] = (m - s) as f32;
+        }
+    }
+}
+
+pub struct SidechainKickDuck {
+    sr: f64,
+    lp_a: f64,
+    atk: f64,
+    rel: f64,
+    lp: f64,
+    env: f64,
+}
+impl SidechainKickDuck {
+    pub fn new(sr: f64) -> Self {
+        Self {
+            sr,
+            lp_a: 1. - (-2. * PI * 150. / sr).exp(),
+            atk: 1. - (-1. / (sr * 0.003)).exp(),
+            rel: 1. - (-1. / (sr * 0.09)).exp(),
+            lp: 0.,
+            env: 0.,
+        }
+    }
+    pub fn configure(&mut self, release_ms: f64) {
+        let ms = if release_ms.is_finite() { release_ms.clamp(10., 1000.) } else { 90. };
+        self.rel = 1. - (-1. / (self.sr * ms / 1000.)).exp();
+    }
+    pub fn reset(&mut self) {
+        self.lp = 0.;
+        self.env = 0.;
+    }
+    pub fn process_envelope(&mut self, bl: &[f32], br: &[f32], out: &mut [f64]) {
+        for i in 0..out.len() {
+            let mono = 0.5 * (bl[i] as f64 + br[i] as f64);
+            self.lp += self.lp_a * (mono - self.lp);
+            let rect = self.lp.abs();
+            let c = if rect > self.env { self.atk } else { self.rel };
+            self.env += (rect - self.env) * c;
+            out[i] = (self.env * 2.5).min(1.);
+        }
+    }
+}
+
+pub struct BeatGater {
+    sr: f64,
+    rate_hz: f64,
+    duty: f64,
+    auto_pan: f64,
+    phase: f64,
+    parity: u8,
+    gate_ramp: f64,
+    pan_l: f64,
+    pan_r: f64,
+    ramp_step: f64,
+}
+impl BeatGater {
+    pub fn new(sr: f64) -> Self {
+        Self {
+            sr,
+            rate_hz: 4.,
+            duty: 0.5,
+            auto_pan: 0.,
+            phase: 0.,
+            parity: 0,
+            gate_ramp: 1.,
+            pan_l: 1.,
+            pan_r: 1.,
+            ramp_step: 1. / round(sr * 0.004).max(1.),
+        }
+    }
+    pub fn reset(&mut self) {
+        self.phase = 0.;
+        self.parity = 0;
+        self.gate_ramp = 1.;
+        self.pan_l = 1.;
+        self.pan_r = 1.;
+    }
+    pub fn configure(&mut self, rate_hz: f64, duty: f64, auto_pan: f64) {
+        self.reset();
+        self.rate_hz = if rate_hz.is_finite() && rate_hz > 0. { rate_hz.min(32.) } else { 4. };
+        self.duty = if duty.is_finite() { duty.clamp(0.05, 0.95) } else { 0.5 };
+        self.auto_pan = if auto_pan.is_finite() { auto_pan.clamp(0., 1.) } else { 0. };
+    }
+    pub fn process(&mut self, l: &mut [f32], r: &mut [f32], from: f64, to: f64) {
+        if l.is_empty() {
+            return;
+        }
+        let mut wet = from.clamp(0., 1.);
+        let step = (to.clamp(0., 1.) - wet) / l.len() as f64;
+        let inc = self.rate_hz / self.sr;
+        for i in 0..l.len() {
+            let t_open = if self.phase < self.duty { 1. } else { 0. };
+            self.gate_ramp += (t_open - self.gate_ramp).clamp(-self.ramp_step, self.ramp_step);
+            let tl = if self.parity == 0 { 1. } else { 1. - self.auto_pan };
+            let tr = if self.parity == 0 { 1. - self.auto_pan } else { 1. };
+            self.pan_l += (tl - self.pan_l).clamp(-self.ramp_step, self.ramp_step);
+            self.pan_r += (tr - self.pan_r).clamp(-self.ramp_step, self.ramp_step);
+            if wet > 0. {
+                let open = 0.5 - 0.5 * (PI * self.gate_ramp).cos();
+                l[i] = (l[i] as f64 * (1. - wet * (1. - open * self.pan_l))) as f32;
+                r[i] = (r[i] as f64 * (1. - wet * (1. - open * self.pan_r))) as f32;
+            }
+            self.phase += inc;
+            if self.phase >= 1. {
+                self.phase -= self.phase.floor();
+                self.parity ^= 1;
+            }
+            wet += step;
+        }
+    }
+}
+
+pub struct NoiseRiser {
+    sr: f64,
+    from_hz: f64,
+    to_hz: f64,
+    q: f64,
+    seed_l: u32,
+    seed_r: u32,
+    b_l: [f64; 3],
+    b_r: [f64; 3],
+    s_l: [f64; 2],
+    s_r: [f64; 2],
+    control: i32,
+    a1: f64,
+    a2: f64,
+    a3: f64,
+}
+impl NoiseRiser {
+    pub fn new(sr: f64) -> Self {
+        Self {
+            sr,
+            from_hz: 300.,
+            to_hz: 8000.,
+            q: 2.5,
+            seed_l: 0x12345678,
+            seed_r: 0x9e3779b9,
+            b_l: [0.; 3],
+            b_r: [0.; 3],
+            s_l: [0.; 2],
+            s_r: [0.; 2],
+            control: 0,
+            a1: 1.,
+            a2: 0.,
+            a3: 0.,
+        }
+    }
+    pub fn reset(&mut self) {
+        self.seed_l = 0x12345678;
+        self.seed_r = 0x9e3779b9;
+        self.b_l = [0.; 3];
+        self.b_r = [0.; 3];
+        self.s_l = [0.; 2];
+        self.s_r = [0.; 2];
+        self.control = 0;
+    }
+    pub fn configure(&mut self, from_hz: f64, to_hz: f64, q: f64) {
+        self.reset();
+        let upper = self.sr * 0.45;
+        self.from_hz = if from_hz.is_finite() { from_hz.clamp(40., upper) } else { 300. };
+        self.to_hz = if to_hz.is_finite() { to_hz.clamp(40., upper) } else { 8000. };
+        self.q = if q.is_finite() { q.clamp(0.5, 12.) } else { 2.5 };
+    }
+    pub fn process(&mut self, out_l: &mut [f32], out_r: &mut [f32], from: f64, to: f64) {
+        if out_l.is_empty() {
+            return;
+        }
+        let f = from.clamp(0., 1.);
+        let t = to.clamp(0., 1.);
+        if f <= 0. && t <= 0. {
+            return;
+        }
+        let step = (t - f) / out_l.len() as f64;
+        let k = 1. / self.q;
+        let norm_scale = 1. / self.q.sqrt();
+        let ratio = self.to_hz / self.from_hz;
+        let mut level = f;
+        for i in 0..out_l.len() {
+            self.control -= 1;
+            if self.control < 0 {
+                let cutoff = (self.sr * 0.45).min(self.from_hz * ratio.powf(level));
+                let g = (PI * cutoff / self.sr).tan();
+                self.a1 = 1. / (1. + g * (g + k));
+                self.a2 = g * self.a1;
+                self.a3 = g * self.a2;
+                self.control = 15;
+            }
+            self.seed_l ^= self.seed_l << 13;
+            self.seed_l ^= self.seed_l >> 17;
+            self.seed_l ^= self.seed_l << 5;
+            let wl = (self.seed_l & 0xffffff) as f64 / 0x800000 as f64 - 1.;
+            self.b_l[0] = 0.99765 * self.b_l[0] + wl * 0.0990460;
+            self.b_l[1] = 0.96300 * self.b_l[1] + wl * 0.2965164;
+            self.b_l[2] = 0.57000 * self.b_l[2] + wl * 1.0526913;
+            let pl = (self.b_l[0] + self.b_l[1] + self.b_l[2] + wl * 0.1848) * 0.15;
+
+            self.seed_r ^= self.seed_r << 13;
+            self.seed_r ^= self.seed_r >> 17;
+            self.seed_r ^= self.seed_r << 5;
+            let wr = (self.seed_r & 0xffffff) as f64 / 0x800000 as f64 - 1.;
+            self.b_r[0] = 0.99765 * self.b_r[0] + wr * 0.0990460;
+            self.b_r[1] = 0.96300 * self.b_r[1] + wr * 0.2965164;
+            self.b_r[2] = 0.57000 * self.b_r[2] + wr * 1.0526913;
+            let pr = (self.b_r[0] + self.b_r[1] + self.b_r[2] + wr * 0.1848) * 0.15;
+
+            let vl = pl - self.s_l[1];
+            let bpl = self.a1 * self.s_l[0] + self.a2 * vl;
+            let low_l = self.s_l[1] + self.a2 * self.s_l[0] + self.a3 * vl;
+            self.s_l[0] = 2. * bpl - self.s_l[0];
+            self.s_l[1] = 2. * low_l - self.s_l[1];
+
+            let vr = pr - self.s_r[1];
+            let bpr = self.a1 * self.s_r[0] + self.a2 * vr;
+            let low_r = self.s_r[1] + self.a2 * self.s_r[0] + self.a3 * vr;
+            self.s_r[0] = 2. * bpr - self.s_r[0];
+            self.s_r[1] = 2. * low_r - self.s_r[1];
+
+            let out_gain = 0.18 * level;
+            out_l[i] = (out_l[i] as f64 + (bpl * norm_scale).tanh() * out_gain) as f32;
+            out_r[i] = (out_r[i] as f64 + (bpr * norm_scale).tanh() * out_gain) as f32;
+            level += step;
         }
     }
 }

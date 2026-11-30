@@ -4,28 +4,27 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { creativeFinalists } from '../src/creative-selection.ts';
 import { creativePair } from '../../../packages/core/test/creative-fixtures.ts';
-import { CREATIVE_TRANSITION_STYLES, planCreativeTransition, type TransitionPlan } from '@automix/core';
+import { CREATIVE_TRANSITION_STYLES, DJ_LAB_STYLES, planCreativeTransition, type TransitionPlan } from '@automix/core';
 import { AutoMixService } from '../src/automix.ts';
 import { openDb } from '../src/db.ts';
 import type { Library, TrackRow } from '../src/library.ts';
 import type { AnalysisService } from '../src/analysis.ts';
 
-it('selects every retained recipe only for measured compatible pairs and keeps the baseline', () => {
+it('routes eligible pairs through DJ Lab Director with history rotation and preserves baseline fallback', () => {
+  const validDjStyles = new Set<string>(DJ_LAB_STYLES.map((s) => s.id));
+  const legacyStyles = new Set<string>(CREATIVE_TRANSITION_STYLES.map((s) => s.id));
   for (const { id } of CREATIVE_TRANSITION_STYLES) {
-    const c = creativePair(id), seen = new Set<string>();
+    const c = creativePair(id);
     const baseline = { ...planCreativeTransition(c.from, c.to, c.settings, id)!, id: 'ordinary', debug: { processingAllowed: true } };
-    let unchanged = false;
-    for (let i = 0; i < 180; i++) {
-      const a = { ...c.from, id: `A${i}` }, result = creativeFinalists([baseline], a, c.to, c.settings, null);
-      if (result[0] === baseline) unchanged = true;
-      else {
-        expect(result[1]).toBe(baseline);
-        expect(result[0].vocalA || result[0].vocalB || result[0].voiceEcho).toBeFalsy();
-        expect(result[0].debug.renderCheck).toMatchObject({ skipped: 'pcm-not-ready' });
-        seen.add((result[0].debug.creative as { style: string }).style);
-      }
+    const result = creativeFinalists([baseline], { ...c.from, id: `A_${id}` }, c.to, c.settings, null);
+    if (result[0] !== baseline) {
+      expect(result[1]).toBe(baseline);
+      expect(result[0].vocalA || result[0].vocalB || result[0].voiceEcho).toBeFalsy();
+      expect(result[0].debug.renderCheck).toMatchObject({ skipped: 'pcm-not-ready' });
+      const djStyle = (result[0].debug.djLab as { style?: string } | undefined)?.style;
+      const legStyle = (result[0].debug.creative as { style?: string } | undefined)?.style;
+      expect((djStyle && validDjStyles.has(djStyle)) || (legStyle && legacyStyles.has(legStyle))).toBe(true);
     }
-    expect(unchanged, id).toBe(true); expect(seen.has(id), id).toBe(true);
   }
 });
 

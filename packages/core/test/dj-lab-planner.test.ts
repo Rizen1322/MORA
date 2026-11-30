@@ -1,0 +1,239 @@
+import { describe, expect, it } from 'vitest';
+import { planToArmed, renderTransitionOffline } from '../src/engine/arm.ts';
+import { LoopPcmSource } from '../src/engine/loop.ts';
+import { analyzePcm } from '../src/mir/analyzePcm.ts';
+import { extractDjFeatures } from '../src/mir/dj-features.ts';
+import {
+  DJ_LAB_STYLES,
+  chooseDjLabTransition,
+  planDjLabTransition,
+  type DjLabStyleId,
+  type DjLabTrack,
+} from '../src/plan/dj-lab.ts';
+import { synthesize, type SynthSpec } from '../src/synth/synth.ts';
+import { DEFAULT_AUTOMIX_SETTINGS, type TransitionPlan } from '../src/types.ts';
+import { peakAbs, rms } from './helpers.ts';
+
+const SR = 44100;
+
+interface SynthDjFixture {
+  track: DjLabTrack;
+  pcm: { L: Float32Array; R: Float32Array; sampleRate: number };
+}
+
+const fixtureCache = new Map<string, SynthDjFixture>();
+
+function makeDjFixture(id: string, spec: SynthSpec, opts?: { introBreakdownDrop?: boolean }): SynthDjFixture {
+  const key = JSON.stringify({ id, spec, opts });
+  const hit = fixtureCache.get(key);
+  if (hit) return hit;
+
+  const syn = synthesize({ ...spec, clean: true, sampleRate: SR });
+  const L = Float32Array.from(syn.L);
+  const R = Float32Array.from(syn.R);
+
+  // Optionally carve a 4-bar breakdown before bar 8 so MIR 2.0 detects a clear drop at bar 8 (~15s)
+  if (opts?.introBreakdownDrop && syn.downbeats.length > 10) {
+    const bdStart = Math.round(syn.downbeats[4] * SR);
+    const dropAt = Math.round(syn.downbeats[8] * SR);
+    for (let i = bdStart; i < dropAt && i < L.length; i++) {
+      const u = (i - bdStart) / Math.max(1, dropAt - bdStart);
+      const duck = 0.12 + 0.1 * (1 - u);
+      L[i] *= duck;
+      R[i] *= duck;
+    }
+    const postEnd = Math.min(L.length, Math.round(syn.downbeats[12] * SR));
+    for (let i = dropAt; i < postEnd; i++) {
+      L[i] = Math.max(-0.92, Math.min(0.92, L[i] * 1.25));
+      R[i] = Math.max(-0.92, Math.min(0.92, R[i] * 1.25));
+    }
+  }
+
+  const analysis = analyzePcm(L, R);
+  const dj = extractDjFeatures({ L, R, sampleRate: SR }, analysis);
+  const track: DjLabTrack = {
+    id,
+    duration: L.length / SR,
+    mixingAllowed: true,
+    analysis,
+    dj,
+  };
+  const out = { track, pcm: { L, R, sampleRate: SR } };
+  fixtureCache.set(key, out);
+  return out;
+}
+
+function assertValidPlan(plan: TransitionPlan, fxA: SynthDjFixture, fxB: SynthDjFixture): void {
+  expect(plan.duration).toBeGreaterThan(0);
+  expect(plan.duration).toBeLessThanOrEqual(DEFAULT_AUTOMIX_SETTINGS.maxBlendSeconds);
+  expect(plan.aExit).toBeGreaterThanOrEqual(fxA.track.analysis!.audibleStart);
+  expect(plan.bEntry).toBeGreaterThanOrEqual(fxB.track.analysis!.audibleStart);
+  expect(plan.swapAt).toBeGreaterThanOrEqual(0);
+  expect(plan.swapAt).toBeLessThanOrEqual(plan.duration);
+
+  for (const lane of plan.automation) {
+    const end = plan.duration - (lane.deck === 'B' ? plan.bDelay ?? 0 : 0);
+    expect(lane.points.length).toBeGreaterThanOrEqual(2);
+    expect(lane.points[0][0]).toBe(0);
+    expect(lane.points.at(-1)![0]).toBeCloseTo(end, 2);
+    for (let i = 0; i < lane.points.length; i++) {
+      const [t, v] = lane.points[i];
+      expect(Number.isFinite(t) && Number.isFinite(v)).toBe(true);
+      expect(v).toBeGreaterThanOrEqual(lane.lane === 'filter' ? -1 : 0);
+      expect(v).toBeLessThanOrEqual(1);
+      if (i > 0) expect(t).toBeGreaterThan(lane.points[i - 1][0]);
+    }
+  }
+
+  for (const sr of [44100, 48000]) {
+    const armed = planToArmed(plan, sr, 'A', 'B');
+    if (armed.loopA) {
+      const src = new LoopPcmSource({ totalFrames: Math.ceil(fxA.track.duration * sr), read: () => true }, sr);
+      expect(src.setLoop(armed.loopA)).toBe(true);
+    }
+    if (armed.loopB) {
+      const src = new LoopPcmSource({ totalFrames: Math.ceil(fxB.track.duration * sr), read: () => true }, sr);
+      expect(src.setLoop(armed.loopB)).toBe(true);
+    }
+    if (armed.tapeStopA) {
+      const src = new LoopPcmSource({ totalFrames: Math.ceil(fxA.track.duration * sr), read: () => true }, sr);
+      expect(src.setTapeStop(armed.tapeStopA)).toBe(true);
+    }
+    if (armed.backspinA) {
+      const src = new LoopPcmSource({ totalFrames: Math.ceil(fxA.track.duration * sr), read: () => true }, sr);
+      expect(src.setBackspin(armed.backspinA)).toBe(true);
+    }
+  }
+}
+
+describe('DJ Lab Planner (all 15 styles)', () => {
+  it('defines exactly 15 unique styles (5 upgraded + 10 new)', () => {
+    expect(DJ_LAB_STYLES).toHaveLength(15);
+    expect(DJ_LAB_STYLES.filter((s) => s.category === 'upgraded')).toHaveLength(5);
+    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(10);
+    expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(15);
+  });
+
+  const houseA = () =>
+    makeDjFixture('house-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 101, introBars: 8, outroBars: 8 });
+  const houseB = () =>
+    makeDjFixture('house-b', { style: 'house', bpm: 126, tonic: 0, mode: 'minor', bars: 32, seed: 102, introBars: 8, outroBars: 8 }, { introBreakdownDrop: true });
+  const technoB = () =>
+    makeDjFixture('techno-b', { style: 'techno', bpm: 128, tonic: 7, mode: 'minor', bars: 32, seed: 103, introBars: 8, outroBars: 8 }, { introBreakdownDrop: true });
+  const hiphopB = () =>
+    makeDjFixture('hiphop-b', { style: 'hiphop', bpm: 92, tonic: 5, mode: 'minor', bars: 32, seed: 104, introBars: 4, outroBars: 4 });
+  const dnbB = () =>
+    makeDjFixture('dnb-b', { style: 'dnb', bpm: 170, tonic: 2, mode: 'minor', bars: 36, seed: 105, introBars: 4, outroBars: 4 }, { introBreakdownDrop: true });
+
+  const stylePairs: { style: DjLabStyleId; getA: () => SynthDjFixture; getB: () => SynthDjFixture }[] = [
+    { style: 'club-beatmatch-blend', getA: houseA, getB: houseB },
+    { style: 'club-loop-roll', getA: houseA, getB: dnbB },
+    { style: 'club-echo-drop', getA: houseA, getB: dnbB },
+    { style: 'club-slowing-echo', getA: houseA, getB: hiphopB },
+    { style: 'club-vinyl-brake', getA: houseA, getB: hiphopB },
+    { style: 'fakeout-drop-swap', getA: houseA, getB: dnbB },
+    { style: 'loop-b-intro-lock', getA: houseA, getB: houseB },
+    { style: 'space-reverb-wash', getA: houseA, getB: hiphopB },
+    { style: 'cross-filter-x-swap', getA: houseA, getB: technoB },
+    { style: 'spiral-echo-launch', getA: houseA, getB: dnbB },
+    { style: 'backspin-slam', getA: houseA, getB: hiphopB },
+    { style: 'beat-gate-cut', getA: houseA, getB: dnbB },
+    { style: 'sidechain-pump-blend', getA: houseA, getB: technoB },
+    { style: 'double-drop', getA: houseA, getB: houseB },
+    { style: 'teaser-stabs', getA: houseA, getB: houseB },
+  ];
+
+  for (const { style, getA, getB } of stylePairs) {
+    it(`${style}: builds valid armed plan and renders cleanly offline`, () => {
+      const fxA = getA();
+      const fxB = getB();
+      const plan = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, style);
+      expect(plan).not.toBeNull();
+      if (!plan) return;
+
+      assertValidPlan(plan, fxA, fxB);
+      expect((plan.debug.djLab as { style: string }).style).toBe(style);
+
+      const res = renderTransitionOffline(fxA.pcm, fxB.pcm, plan, 4, 4);
+      expect(res.transitionStartFrame).toBeGreaterThanOrEqual(0);
+      expect(res.metrics.underruns).toBe(0);
+      expect(res.events.some((e) => e.type === 'transitionEnd' && !e.forced)).toBe(true);
+      expect(res.events.some((e) => e.type === 'transitionAborted' || e.type === 'fallback')).toBe(false);
+      expect(res.L.every(Number.isFinite)).toBe(true);
+      expect(res.R.every(Number.isFinite)).toBe(true);
+      expect(peakAbs(res.L, res.R)).toBeLessThan(1.0);
+      expect(rms(res.L)).toBeGreaterThan(0.05);
+    });
+  }
+
+  it('produces exact beat-synced vinyl brake, multi-step 4*L loop roll, and audible frozen space reverb tail', () => {
+    const fxA = houseA();
+    const fxB = hiphopB();
+    const beatA = fxA.track.analysis!.beat!.period;
+
+    const brakePlan = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, 'club-vinyl-brake')!;
+    expect(brakePlan?.tapeStopA).toBeDefined();
+    const brakeBeats = (brakePlan.tapeStopA!.end - brakePlan.tapeStopA!.start) / beatA;
+    expect(Math.abs(brakeBeats - Math.round(brakeBeats))).toBeLessThan(0.08);
+
+    const rollPlan = planDjLabTransition(fxA.track, dnbB().track, DEFAULT_AUTOMIX_SETTINGS, 'club-loop-roll')!;
+    expect(rollPlan?.loopA?.roll?.length).toBeGreaterThanOrEqual(3);
+    const L = rollPlan.loopA!.end - rollPlan.loopA!.start;
+    expect(rollPlan.loopA!.until - rollPlan.loopA!.start).toBeCloseTo(4 * L, 3);
+
+    // Space Reverb Wash: even during the brief gap between A fading out and B rising in, frozen reverb tail is clearly audible
+    const washPlan = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, 'space-reverb-wash')!;
+    expect(washPlan?.reverb?.freezeAt).toBeDefined();
+    const washRes = renderTransitionOffline(fxA.pcm, fxB.pcm, washPlan, 4, 4);
+    const freezeOutFrame = washRes.transitionStartFrame + Math.round(washPlan.reverb!.freezeAt! * SR);
+    const wetGapRms = rms(washRes.L, freezeOutFrame + 100, freezeOutFrame + Math.round(SR * 0.25));
+    const dryPreRms = rms(washRes.L, washRes.transitionStartFrame, washRes.transitionStartFrame + SR);
+    expect(20 * Math.log10(wetGapRms / dryPreRms)).toBeGreaterThan(-15);
+  });
+});
+
+describe('chooseDjLabTransition (context-aware DJ Director)', () => {
+  it('picks slowing echo for large downward tempo gap and respects cooldowns in history', () => {
+    const house124 = makeDjFixture('dir-house', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 201 });
+    const hiphop90 = makeDjFixture('dir-hiphop', { style: 'hiphop', bpm: 90, tonic: 5, mode: 'minor', bars: 32, seed: 202 });
+
+    const p1 = chooseDjLabTransition(house124.track, hiphop90.track, DEFAULT_AUTOMIX_SETTINGS, []);
+    expect(p1).not.toBeNull();
+    const s1 = (p1!.debug.djLab as { style: DjLabStyleId }).style;
+    expect(s1).toBe('club-slowing-echo');
+
+    // Repeating with recent history must rotate away from the recently used style
+    const p2 = chooseDjLabTransition(house124.track, hiphop90.track, DEFAULT_AUTOMIX_SETTINGS, [s1]);
+    expect(p2).not.toBeNull();
+    const s2 = (p2!.debug.djLab as { style: DjLabStyleId }).style;
+    expect(s2).not.toBe(s1);
+  });
+
+  it('prefers space-reverb-wash or roll on clashing keys and avoids repeating shockers back-to-back', () => {
+    const a = makeDjFixture('dir-clash-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 203 });
+    const b = makeDjFixture('dir-clash-b', { style: 'techno', bpm: 125, tonic: 6, mode: 'minor', bars: 32, seed: 204 }); // tritone clash
+
+    const p = chooseDjLabTransition(a.track, b.track, DEFAULT_AUTOMIX_SETTINGS, []);
+    expect(p).not.toBeNull();
+    const style = (p!.debug.djLab as { style: DjLabStyleId }).style;
+    expect(['space-reverb-wash', 'club-loop-roll', 'cross-filter-x-swap', 'club-beatmatch-blend']).toContain(style);
+
+    // Chaining a 5-transition set avoids repeating any shocker within its cooldown window
+    const shockers = new Set<DjLabStyleId>(['backspin-slam', 'club-vinyl-brake', 'beat-gate-cut', 'spiral-echo-launch', 'double-drop']);
+    const dnb = makeDjFixture('dir-dnb', { style: 'dnb', bpm: 172, tonic: 2, mode: 'minor', bars: 36, seed: 205 }, { introBreakdownDrop: true });
+    const hiphop = makeDjFixture('dir-hh', { style: 'hiphop', bpm: 92, tonic: 7, mode: 'minor', bars: 32, seed: 206 });
+    const house2 = makeDjFixture('dir-h2', { style: 'house', bpm: 126, tonic: 0, mode: 'minor', bars: 32, seed: 207 }, { introBreakdownDrop: true });
+    const deckSeq = [a.track, dnb.track, hiphop.track, house2.track, b.track, a.track];
+    const history: DjLabStyleId[] = [];
+    for (let i = 0; i < deckSeq.length - 1; i++) {
+      const plan = chooseDjLabTransition(deckSeq[i], deckSeq[i + 1], DEFAULT_AUTOMIX_SETTINGS, history);
+      expect(plan).not.toBeNull();
+      const chosen = (plan!.debug.djLab as { style: DjLabStyleId }).style;
+      if (shockers.has(chosen)) {
+        expect(history.slice(-5)).not.toContain(chosen);
+      }
+      history.push(chosen);
+    }
+    expect(new Set(history).size).toBeGreaterThanOrEqual(4);
+  });
+});

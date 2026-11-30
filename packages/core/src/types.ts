@@ -281,7 +281,18 @@ export type TransitionRatingReason = (typeof TRANSITION_RATING_REASONS)[number];
 /** 'filter' is bipolar (-1 low-pass, 0 bypass, +1 high-pass).
  * 'echo' is a send level (0..1) into a tempo-synced echo; gain/low/mid/high are gains.
  * 'voiceEcho' sends only the audible separated voice of A into its own echo (vocal throw). */
-export type Lane = 'gain' | 'low' | 'mid' | 'high' | 'echo' | 'voiceEcho' | 'filter';
+export type Lane =
+  | 'gain'
+  | 'low'
+  | 'mid'
+  | 'high'
+  | 'echo'
+  | 'voiceEcho'
+  | 'filter'
+  | 'reverb'
+  | 'midPocket'
+  | 'gate'
+  | 'riser';
 
 /** A piecewise-linear automation lane. `t` is seconds from transition start (output time). */
 export interface AutomationLane {
@@ -342,9 +353,21 @@ export interface TransitionPlan {
   tempoA?: [number, number][];
   /** Finite A loop in source seconds. Automatic instrumental loops check vocals
    * including preroll; manual full-mix auditions may contain unknown vocals. */
-  loopA?: { start: number; end: number; until: number; crossfade: number; roll?: { at: number; length: number }[] };
+  loopA?: {
+    start: number;
+    end: number;
+    until: number;
+    crossfade: number;
+    roll?: { at: number; length: number }[];
+    equalPower?: boolean;
+    minRollSeconds?: number;
+  };
+  /** Finite B entry loop in source seconds (supports release-and-continue into the drop). */
+  loopB?: { start: number; end: number; until: number; crossfade: number; release?: boolean; equalPower?: boolean };
   /** Intentional finite rate/pitch slowdown, absolute A source seconds. */
-  tapeStopA?: { start: number; end: number; crossfade: number };
+  tapeStopA?: { start: number; end: number; crossfade: number; curve?: 'linear' | 'exp' };
+  /** Intentional finite backward vinyl spin-back on A, absolute A source seconds. */
+  backspinA?: { start: number; end: number; maxSpeed: number; crossfade: number };
   /** Seconds into the overlap before B starts (B holds at bEntry). B's lanes, tempoB and vocalB run on B's
    * own clock from that moment; A's lanes, tempoA, vocalA and swapAt stay on the transition clock. */
   bDelay?: number;
@@ -354,9 +377,31 @@ export interface TransitionPlan {
   vocalB?: [number, number][];
   automation: AutomationLane[];
   /** Tempo-synced echo used by the 'echo' send lane (echo-out of A). */
-  echo?: { delay: number; feedback: number; delayPoints?: [number, number][]; clearAt?: number };
+  echo?: {
+    delay: number;
+    feedback: number;
+    delayPoints?: [number, number][];
+    clearAt?: number;
+    width?: number;
+    lowpassHz?: number;
+    interp?: 'linear' | 'hermite';
+    saturation?: number;
+    sidechainDuck?: number;
+  };
   /** Echo used by the 'voiceEcho' lane: repeats A's last sung word and dies out before B's voice opens. */
   voiceEcho?: { delay: number; feedback: number; clearAt?: number };
+  /** Stereo FDN transition reverb used by the 'reverb' send lane. */
+  reverb?: { decay: number; highpassHz?: number; damp?: number; freezeAt?: number; clearAt?: number; sidechainDuck?: number };
+  /** Opt-in club DJ DSP parameters for this transition. */
+  djDsp?: {
+    filterQ?: { A?: number; B?: number };
+    clubCrossoverHz?: number;
+    monoBassBelowHz?: number;
+    sidechainDuckA?: { depth: number; releaseMs?: number };
+    gaterA?: { rateHz: number; duty?: number; autoPan?: number };
+    riser?: { fromHz?: number; toHz?: number; q?: number };
+    softClipMaster?: boolean;
+  };
   /** Static loudness normalization gains, dB. */
   gainA: number;
   gainB: number;

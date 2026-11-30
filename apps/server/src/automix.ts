@@ -14,6 +14,7 @@ import {
   ratingStats,
   stepAsync,
   type AutoMixSettings,
+  type DjLabStyleId,
   type PcmSpan,
   type PlannerTrack,
   type RatingStats,
@@ -95,6 +96,8 @@ export function getSettings(db: Db): AppSettings {
 
 /** Plans transitions between tracks and caches/logs TransitionPlans. */
 export class AutoMixService {
+  private readonly djHistory: DjLabStyleId[] = [];
+
   constructor(
     private readonly db: Db,
     private readonly lib: Library,
@@ -121,7 +124,7 @@ export class AutoMixService {
     const r = this.prepare(fromId, toId);
     if ('plan' in r) return r;
     const baseline = rustCorePath() ? rustCompute<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback }) : planTransition(r.pa, r.pb, r.settings, undefined, r.feedback);
-    const plan = process.env.AUTOMIX_DESKTOP === '1' ? creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback)[0] : baseline;
+    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.djHistory)[0];
     if (!r.pending.length) this.store(r.key, plan, r.a.content_hash, r.b.content_hash);
     return { plan, cached: false, pending: r.pending };
   }
@@ -132,7 +135,7 @@ export class AutoMixService {
     if ('plan' in r || r.pending.length) return;
     const baseline = rustCorePath() ? await rustComputeAsync<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback })
       : planTransition(r.pa, r.pb, r.settings, undefined, r.feedback);
-    const plan = process.env.AUTOMIX_DESKTOP === '1' ? creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback)[0] : baseline;
+    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.djHistory)[0];
     this.store(r.key, { ...plan, debug: { ...plan.debug, renderCheck: { policy: 'render-finalists-2', skipped: 'pcm-not-ready' } } }, r.a.content_hash, r.b.content_hash);
   }
 
@@ -150,7 +153,7 @@ export class AutoMixService {
       ? r.pending.length ? [await rustComputeAsync<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback })]
         : await rustComputeAsync<TransitionPlan[]>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback, mode: 'finalists' })
       : r.pending.length ? [planTransition(r.pa, r.pb, r.settings, undefined, r.feedback)] : await stepAsync(planFinalistsSteps(r.pa, r.pb, r.settings, r.feedback));
-    if (process.env.AUTOMIX_DESKTOP === '1' && !r.pending.length) finalists = creativeFinalists(finalists, r.pa, r.pb, r.settings, r.feedback);
+    if (!r.pending.length) finalists = creativeFinalists(finalists, r.pa, r.pb, r.settings, r.feedback, this.djHistory);
     if (finalists.length < 2) {
       if (!r.pending.length) this.store(r.key, finalists[0], r.a.content_hash, r.b.content_hash);
       return { plan: finalists[0], cached: false, pending: r.pending };
@@ -190,7 +193,7 @@ export class AutoMixService {
     const feedback = this.ratingStats();
     const key = fnv1a(
       // Invalidate automatic choices while preserving the exact IDs of listener-approved plans.
-      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-7-local-recipes', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
+      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-8-dj-lab', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
         ...(process.env.AUTOMIX_DESKTOP === '1' ? ['desktop-full-mix-1'] : []),
         a.album, b.album, pa.albumArtist, pb.albumArtist, a.track_no, b.track_no, a.disc_no, b.disc_no, !!pa.analysis, !!pb.analysis,
         // new ratings make new plans; without any the key stays as before
@@ -257,6 +260,11 @@ export class AutoMixService {
 
   /** Only plans built on finished analysis are worth caching. */
   private store(key: string, plan: TransitionPlan, fromHash: string, toHash: string): void {
+    const djStyle = (plan.debug.djLab as { style?: DjLabStyleId } | undefined)?.style;
+    if (djStyle) {
+      this.djHistory.push(djStyle);
+      if (this.djHistory.length > 6) this.djHistory.shift();
+    }
     q(this.db, 'INSERT OR REPLACE INTO transition_cache(key, plan_id, from_hash, to_hash, plan, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       key, plan.id, fromHash, toHash, JSON.stringify(plan), Date.now(), Date.now());
     this.prune();

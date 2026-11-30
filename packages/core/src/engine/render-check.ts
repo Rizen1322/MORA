@@ -20,11 +20,17 @@ const PRE = 6, POST = 6;
 
 /** Source spans that cover every finalist's render window. */
 export function finalistSpans(finalists: TransitionPlan[]): { a: [number, number]; b: [number, number] } {
-  const endA = (p: TransitionPlan) => p.aExit + integrateTempo(p.tempoA, p.duration) + 1;
-  const endB = (p: TransitionPlan) => p.bEntry + integrateTempo(p.tempoB, p.duration + p.gap - (p.bDelay ?? 0)) + POST + 1;
+  const endA = (p: TransitionPlan) => Math.max(p.aExit + integrateTempo(p.tempoA, p.duration) + 1, p.backspinA?.end ?? 0);
+  const startA = (p: TransitionPlan) => Math.min(
+    p.aExit - PRE - 0.5,
+    p.tapeStopA ? p.tapeStopA.start - 0.2 : Infinity,
+    p.backspinA ? p.backspinA.start - (p.backspinA.end - p.backspinA.start) * (1 + (p.backspinA.maxSpeed - 1) / 3) - 0.5 : Infinity,
+  );
+  const startB = (p: TransitionPlan) => Math.min(p.bEntry - 0.5, p.loopB ? p.loopB.start - p.loopB.crossfade - 0.2 : Infinity);
+  const endB = (p: TransitionPlan) => Math.max(p.bEntry + integrateTempo(p.tempoB, p.duration + p.gap - (p.bDelay ?? 0)) + POST + 1, (p.loopB?.end ?? 0) + POST + 1);
   return {
-    a: [Math.max(0, Math.min(...finalists.map(p => p.aExit)) - PRE - 0.5), Math.max(...finalists.map(endA))],
-    b: [Math.max(0, Math.min(...finalists.map(p => p.bEntry)) - 0.5), Math.max(...finalists.map(endB))],
+    a: [Math.max(0, Math.min(...finalists.map(startA))), Math.max(...finalists.map(endA))],
+    b: [Math.max(0, Math.min(...finalists.map(startB))), Math.max(...finalists.map(endB))],
   };
 }
 
@@ -44,9 +50,17 @@ export function renderMetrics(plan: TransitionPlan, a: PcmSpan, b: PcmSpan): Ren
 
 function* renderMetricsSteps(plan: TransitionPlan, a: PcmSpan, b: PcmSpan): Generator<void, RenderMetrics | null> {
   if (plan.loopA || plan.vocalA || plan.vocalB || plan.aExit - PRE < a.start || plan.bEntry < b.start) return null;
+  if (plan.loopB && plan.loopB.start - plan.loopB.crossfade < b.start) return null;
+  if (plan.backspinA && plan.backspinA.start - (plan.backspinA.end - plan.backspinA.start) * (1 + (plan.backspinA.maxSpeed - 1) / 3) < a.start) return null;
   const sr = a.pcm.sampleRate;
-  const shifted = { ...plan, aExit: plan.aExit - a.start, bEntry: plan.bEntry - b.start,
-    tapeStopA: plan.tapeStopA ? { ...plan.tapeStopA, start: plan.tapeStopA.start - a.start, end: plan.tapeStopA.end - a.start } : undefined };
+  const shifted: TransitionPlan = {
+    ...plan,
+    aExit: plan.aExit - a.start,
+    bEntry: plan.bEntry - b.start,
+    loopB: plan.loopB ? { ...plan.loopB, start: plan.loopB.start - b.start, end: plan.loopB.end - b.start, until: plan.loopB.until - b.start } : undefined,
+    tapeStopA: plan.tapeStopA ? { ...plan.tapeStopA, start: plan.tapeStopA.start - a.start, end: plan.tapeStopA.end - a.start } : undefined,
+    backspinA: plan.backspinA ? { ...plan.backspinA, start: plan.backspinA.start - a.start, end: plan.backspinA.end - a.start } : undefined,
+  };
   const r = yield* renderTransitionSteps(a.pcm, b.pcm, shifted, PRE, POST);
   yield;
   if (r.transitionStartFrame < 0) return null;
