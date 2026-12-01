@@ -123,8 +123,9 @@ final class NativeDiagnosticsState {
     private func planRows(_ plan: Row, name: (String) -> String?) -> [Row] {
         var rows: [Row] = []
         let method = plan["method"] as? String ?? ""
+        let djStyle = ((plan["debug"] as? [String: Any])?["djLab"] as? [String: Any])?["style"] as? String ?? ""
         let vocal = plan["vocalA"] != nil || plan["vocalB"] != nil || plan["voiceEcho"] != nil
-        rows.append(["kind": "text", "title": Self.method(method),
+        rows.append(["kind": "text", "title": Self.method(method, djStyle: djStyle),
                      "detail": vocal ? "План с отдельными вокальными партиями" : "План по исходному звуку треков"])
         let from = (plan["fromTrackId"] as? String).flatMap(name) ?? "Текущий трек"
         let to = (plan["toTrackId"] as? String).flatMap(name) ?? "Следующий трек"
@@ -193,10 +194,28 @@ final class NativeDiagnosticsState {
 
     // MARK: formatting
 
-    private static func method(_ value: String) -> String {
-        ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа",
-         "drop_mix": "Дроп", "phrase_cut": "Срез по фразе", "crossfade": "Кроссфейд", "echo_out": "Эхо",
-         "gapless": "Без паузы", "skip_fade": "Быстрый переход"][value] ?? (value.isEmpty ? "Переход" : value)
+    private static func method(_ value: String, djStyle: String = "") -> String {
+        let djNames = [
+            "club-beatmatch-blend": "Клубный битматч",
+            "club-loop-roll": "Луп-ролл",
+            "club-echo-drop": "Эхо-дроп",
+            "club-slowing-echo": "Замедляющееся эхо",
+            "club-vinyl-brake": "Виниловый тормоз",
+            "fakeout-drop-swap": "Фейкаут-дроп",
+            "loop-b-intro-lock": "Луп-интро",
+            "space-reverb-wash": "Реверб-фриз",
+            "cross-filter-x-swap": "Кросс-фильтр",
+            "spiral-echo-launch": "Спиральное эхо",
+            "backspin-slam": "Бэкспин",
+            "beat-gate-cut": "Бит-гейт",
+            "sidechain-pump-blend": "Сайдчейн-сведение",
+            "double-drop": "Дабл-дроп",
+            "teaser-stabs": "Тизер-стабы",
+        ]
+        if let label = djNames[djStyle] { return label }
+        return ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа",
+                "drop_mix": "Дроп", "phrase_cut": "Срез по фразе", "crossfade": "Кроссфейд", "echo_out": "Эхо",
+                "gapless": "Без паузы", "skip_fade": "Быстрый переход"][value] ?? (value.isEmpty ? "Переход" : value)
     }
     private static func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
     private static func time(_ value: Any?) -> String {

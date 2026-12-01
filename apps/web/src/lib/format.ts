@@ -50,7 +50,34 @@ export const METHOD_LABEL: Record<string, string> = {
   skip_fade: 'Быстрое переключение',
 };
 
+export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
+  'club-beatmatch-blend': 'Клубный битматч',
+  'club-loop-roll': 'Луп-ролл',
+  'club-echo-drop': 'Эхо-дроп',
+  'club-slowing-echo': 'Замедляющееся эхо',
+  'club-vinyl-brake': 'Виниловый тормоз',
+  'fakeout-drop-swap': 'Фейкаут-дроп',
+  'loop-b-intro-lock': 'Луп-интро',
+  'space-reverb-wash': 'Реверб-фриз',
+  'cross-filter-x-swap': 'Кросс-фильтр',
+  'spiral-echo-launch': 'Спиральное эхо',
+  'backspin-slam': 'Бэкспин',
+  'beat-gate-cut': 'Бит-гейт',
+  'sidechain-pump-blend': 'Сайдчейн-сведение',
+  'double-drop': 'Дабл-дроп',
+  'teaser-stabs': 'Тизер-стабы',
+};
+
 export function methodShort(p: { method: string; beatAlign?: { overlapBeats: number; glide?:boolean; bridge?:unknown }; duration: number; debug?: Record<string, unknown> }): string {
+  const djStyle = (p.debug?.djLab as { style?: string } | undefined)?.style;
+  if (djStyle && DJ_LAB_STYLE_LABEL[djStyle]) {
+    const label = DJ_LAB_STYLE_LABEL[djStyle];
+    if ((p.method === 'beatmatch_blend' || p.method === 'tempo_bridge') && p.beatAlign) {
+      const bars = p.beatAlign.overlapBeats / 4;
+      return `${label} · ${bars} ${plural(bars, 'такт', 'такта', 'тактов')}`;
+    }
+    return `${label} · ${p.duration.toFixed(0)} с`;
+  }
   const phrase = p.debug?.phraseMix as { preset?: string } | undefined;
   if (phrase) return `${({ bass_swap: 'Передача баса', drop_in: 'Вход на дроп', tail_to_start: 'Хвост → начало' } as Record<string, string>)[phrase.preset ?? ''] ?? 'Переход по фразам'} · ${p.duration.toFixed(1)} с`;
   // a crossfade is several different moves; name the one actually planned

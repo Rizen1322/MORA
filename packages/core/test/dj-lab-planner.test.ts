@@ -236,4 +236,48 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     }
     expect(new Set(history).size).toBeGreaterThanOrEqual(4);
   });
+
+  it('handles iOS 48k/44.1k duration rounding, moderate downbeats, and avoids echo streaks across 10 stemless pairs', () => {
+    const a = makeDjFixture('ios-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 301 });
+    const b = makeDjFixture('ios-b', { style: 'hiphop', bpm: 92, tonic: 4, mode: 'minor', bars: 32, seed: 302 });
+    const aDrifted = {
+      ...a.track,
+      dj: undefined,
+      duration: a.track.analysis!.audibleEnd - 0.005,
+      analysis: {
+        ...a.track.analysis!,
+        beat: { ...a.track.analysis!.beat!, confidence: 0.78, downbeatConfidence: 0.28 },
+      },
+    };
+    const bNoDj = { ...b.track, dj: undefined };
+    const driftedPlan = chooseDjLabTransition(aDrifted, bNoDj, DEFAULT_AUTOMIX_SETTINGS, []);
+    expect(driftedPlan).not.toBeNull();
+
+    const echoFamily = new Set<DjLabStyleId>(['club-echo-drop', 'club-slowing-echo', 'spiral-echo-launch', 'space-reverb-wash']);
+    const pool = [
+      makeDjFixture('m1', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 311 }).track,
+      makeDjFixture('m2', { style: 'hiphop', bpm: 92, tonic: 5, mode: 'minor', bars: 32, seed: 312 }).track,
+      makeDjFixture('m3', { style: 'techno', bpm: 130, tonic: 2, mode: 'minor', bars: 32, seed: 313 }).track,
+      makeDjFixture('m4', { style: 'dnb', bpm: 174, tonic: 7, mode: 'minor', bars: 36, seed: 314 }).track,
+      makeDjFixture('m5', { style: 'house', bpm: 122, tonic: 0, mode: 'minor', bars: 32, seed: 315 }).track,
+      makeDjFixture('m6', { style: 'hiphop', bpm: 88, tonic: 9, mode: 'minor', bars: 32, seed: 316 }).track,
+      makeDjFixture('m7', { style: 'techno', bpm: 126, tonic: 11, mode: 'minor', bars: 32, seed: 317 }).track,
+      makeDjFixture('m8', { style: 'dnb', bpm: 170, tonic: 4, mode: 'minor', bars: 36, seed: 318 }).track,
+      makeDjFixture('m9', { style: 'house', bpm: 128, tonic: 0, mode: 'minor', bars: 32, seed: 319 }).track,
+      makeDjFixture('m10', { style: 'hiphop', bpm: 96, tonic: 6, mode: 'minor', bars: 32, seed: 320 }).track,
+      makeDjFixture('m11', { style: 'techno', bpm: 125, tonic: 0, mode: 'minor', bars: 32, seed: 321 }).track,
+    ].map((t) => ({ ...t, dj: undefined }));
+
+    const history: DjLabStyleId[] = [];
+    for (let i = 0; i < pool.length - 1; i++) {
+      const plan = chooseDjLabTransition(pool[i], pool[i + 1], DEFAULT_AUTOMIX_SETTINGS, history.slice(-6));
+      expect(plan).not.toBeNull();
+      const chosen = (plan!.debug.djLab as { style: DjLabStyleId }).style;
+      if (i > 0 && echoFamily.has(chosen)) {
+        expect(echoFamily.has(history[i - 1])).toBe(false);
+      }
+      history.push(chosen);
+    }
+    expect(new Set(history).size).toBeGreaterThanOrEqual(5);
+  });
 });

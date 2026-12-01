@@ -49,6 +49,25 @@ struct NativePlayerState: Equatable {
     static func mixLabel(_ item: [String: Any]) -> String {
         let plan = item["plan"] as? [String: Any] ?? [:]
         let transition = item["transition"] as? [String: Any] ?? [:]
+        let djStyle = ((plan["debug"] as? [String: Any])?["djLab"] as? [String: Any])?["style"] as? String ?? ""
+        let djNames = [
+            "club-beatmatch-blend": "Клубный битматч",
+            "club-loop-roll": "Луп-ролл",
+            "club-echo-drop": "Эхо-дроп",
+            "club-slowing-echo": "Замедляющееся эхо",
+            "club-vinyl-brake": "Виниловый тормоз",
+            "fakeout-drop-swap": "Фейкаут-дроп",
+            "loop-b-intro-lock": "Луп-интро",
+            "space-reverb-wash": "Реверб-фриз",
+            "cross-filter-x-swap": "Кросс-фильтр",
+            "spiral-echo-launch": "Спиральное эхо",
+            "backspin-slam": "Бэкспин",
+            "beat-gate-cut": "Бит-гейт",
+            "sidechain-pump-blend": "Сайдчейн-сведение",
+            "double-drop": "Дабл-дроп",
+            "teaser-stabs": "Тизер-стабы",
+        ]
+        if let label = djNames[djStyle] { return "AutoMix · " + label }
         let method = plan["method"] as? String ?? transition["method"] as? String ?? ""
         let names = ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа", "drop_mix": "Дроп", "phrase_cut": "Срез по фразе", "crossfade": "Кроссфейд", "echo_out": "Эхо", "gapless": "Без паузы", "skip_fade": "Быстрый переход"]
         return "AutoMix · " + (names[method] ?? (method.isEmpty ? "Плавный переход" : method.replacingOccurrences(of: "_", with: " ").capitalized))

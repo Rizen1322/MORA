@@ -24,7 +24,7 @@ export function creativeFinalists(
     base.debug.reviewedTransition ||
     base.vocalA ||
     base.vocalB ||
-    !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix'].includes(base.method)
+    !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix', 'tempo_bridge', 'phrase_cut'].includes(base.method)
   ) {
     return plans;
   }

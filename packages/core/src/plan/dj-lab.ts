@@ -164,17 +164,17 @@ function validAnalysis(t: DjLabTrack): TrackAnalysis | null {
     a.curves.rate > 200 ||
     a.audibleStart < 0 ||
     a.audibleEnd <= a.audibleStart ||
-    a.audibleEnd > Math.min(t.duration, a.duration) + 1e-6 ||
-    CURVE_NAMES.some((k) => !Array.isArray(a.curves[k]) || a.curves[k].length < Math.ceil(a.audibleEnd * a.curves.rate))
+    a.audibleEnd > Math.min(t.duration, a.duration) + 0.05 ||
+    CURVE_NAMES.some((k) => !Array.isArray(a.curves[k]) || a.curves[k].length < Math.max(1, Math.floor(a.audibleEnd * a.curves.rate) - 1))
   ) {
     return null;
   }
   return a;
 }
 
-function validGrid(an: TrackAnalysis, minConf = 0.65, maxJitter = 25): BeatGrid | null {
+function validGrid(an: TrackAnalysis, minConf = 0.50, maxJitter = 35): BeatGrid | null {
   const g = an.beat;
-  const minDownbeatConf = g?.stable && g.confidence >= 0.9 ? 0.15 : 0.5;
+  const minDownbeatConf = g?.stable && g.confidence >= 0.72 ? 0.12 : 0.30;
   if (
     !g ||
     !g.stable ||
@@ -1923,6 +1923,13 @@ const FX_STYLES = new Set<DjLabStyleId>([
   'club-echo-drop',
 ]);
 
+const ECHO_FAMILY = new Set<DjLabStyleId>([
+  'club-echo-drop',
+  'club-slowing-echo',
+  'spiral-echo-launch',
+  'space-reverb-wash',
+]);
+
 function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number {
   if (!history.length) return 0;
   const maxLookback = SHOCKER_STYLES.has(styleId) ? 5 : FX_STYLES.has(styleId) ? 3 : 2;
@@ -1933,12 +1940,23 @@ function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number
       if (SHOCKER_STYLES.has(styleId)) penalty += dist <= 2 ? 1.8 : 1.1;
       else if (FX_STYLES.has(styleId)) penalty += dist === 1 ? 0.95 : dist === 2 ? 0.65 : 0.25;
       else penalty += dist === 1 ? 0.42 : 0.14;
-    } else if (SHOCKER_STYLES.has(styleId) && SHOCKER_STYLES.has(prev) && dist <= 2) {
-      // Avoid chaining two different shocker FX back-to-back
-      penalty += dist === 1 ? 0.55 : 0.25;
+    } else {
+      if (SHOCKER_STYLES.has(styleId) && SHOCKER_STYLES.has(prev) && dist <= 2) {
+        // Avoid chaining two different shocker FX back-to-back
+        penalty += dist === 1 ? 0.55 : 0.25;
+      }
+      if (ECHO_FAMILY.has(styleId) && ECHO_FAMILY.has(prev) && dist <= 2) {
+        penalty += dist === 1 ? 0.42 : 0.20;
+      }
     }
   }
   return penalty;
+}
+
+function pairStyleJitter(aId: string, bId: string, styleId: DjLabStyleId): number {
+  const hash = parseInt(fnv1a(`${aId}|${bId}|${styleId}|dj-var-1`), 36);
+  const unit = (hash % 1000) / 999;
+  return (unit * 2 - 1) * 0.035;
 }
 
 export function chooseDjLabTransition(
@@ -1960,8 +1978,12 @@ export function chooseDjLabTransition(
   const keyCompat = camelotCompatibility(A.key.camelot, B.key.camelot).score;
   const gainA = computeNormGain(A, settings);
   const gainB = computeNormGain(B, settings);
-  const hasDropB = (b.dj?.drops.length ?? 0) > 0;
-  const hasSafeLoopB = (b.dj?.safeLoops.some((l) => l.start <= B.audibleStart + 45 && l.meanVocal <= 0.35) ?? false);
+  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
+  const hasDropB = (b.dj?.drops.length ?? 0) > 0 || (maxSkip >= 4 && findBDrop(b, B, gb, maxSkip) !== null);
+  const hasSafeLoopB =
+    (b.dj?.safeLoops.some((l) => l.start <= B.audibleStart + 45 && l.meanVocal <= 0.35) ?? false) ||
+    (B.intro.end - B.audibleStart >= 4 * gb.period &&
+      measured(B, 'midDensity', B.audibleStart, Math.min(B.intro.end, B.audibleStart + 8 * gb.period)) <= 0.52);
 
   let best: { styleId: DjLabStyleId; plan: TransitionPlan; score: number; why: string[] } | null = null;
 
@@ -1996,20 +2018,23 @@ export function chooseDjLabTransition(
         if (spec.id === 'loop-b-intro-lock') score += hasSafeLoopB ? 0.24 : 0.14;
       }
     } else {
-      // Incompatible BPM
+      // Incompatible BPM: balance FX cuts, tempo-reset echo, vinyl brakes, backspins, and gated cuts
       if (bpmRatio >= 0.5 && bpmRatio <= 0.88) {
-        if (spec.id === 'club-slowing-echo') { score += 0.34; why.push('сброс темпа вниз → замедляющееся эхо'); }
+        if (spec.id === 'club-slowing-echo') { score += 0.32; why.push('сброс темпа вниз → замедляющееся эхо'); }
+        if (spec.id === 'club-vinyl-brake') { score += 0.24; why.push('сброс темпа вниз → виниловый тормоз'); }
         if (spec.id === 'space-reverb-wash') score += 0.22;
-        if (spec.id === 'club-vinyl-brake') score += 0.2;
       }
       if (gb.bpm > ga.bpm) {
-        if (spec.id === 'spiral-echo-launch') { score += 0.3; why.push('разгон темпа вверх → спиральное эхо'); }
-        if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.32 : 0.18;
-        if (spec.id === 'club-loop-roll') score += 0.25;
-        if (spec.id === 'beat-gate-cut') score += 0.2;
+        if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.32 : 0.26;
+        if (spec.id === 'club-loop-roll') score += 0.28;
+        if (spec.id === 'beat-gate-cut') score += 0.26;
+        if (spec.id === 'spiral-echo-launch') { score += 0.25; why.push('разгон темпа вверх → спиральное эхо'); }
       }
-      if (spec.id === 'club-echo-drop') { score += 0.26; why.push('смена темпа через ping-pong эхо'); }
-      if (spec.id === 'backspin-slam') { score += bpmGap > 18 ? 0.22 : 0.14; }
+      if (spec.id === 'club-echo-drop') { score += 0.18; why.push('смена темпа через ping-pong эхо'); }
+      if (spec.id === 'backspin-slam') { score += bpmGap > 18 ? 0.24 : 0.18; }
+      if (spec.id === 'club-vinyl-brake' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88)) { score += 0.18; }
+      if (spec.id === 'beat-gate-cut' && !(gb.bpm > ga.bpm)) { score += 0.18; }
+      if (spec.id === 'club-loop-roll' && !(gb.bpm > ga.bpm)) { score += 0.18; }
     }
 
     if (energyDelta >= 1.5) {
@@ -2023,6 +2048,7 @@ export function chooseDjLabTransition(
       if (spec.id === 'club-vinyl-brake') score += 0.18;
     }
 
+    score += pairStyleJitter(a.id, b.id, spec.id);
     const penalty = cooldownPenalty(spec.id, history);
     score -= penalty;
 
