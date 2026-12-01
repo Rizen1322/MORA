@@ -333,4 +333,23 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     expect(loopCount).toBeLessThanOrEqual(3);
     expect(new Set(history).size).toBeGreaterThanOrEqual(9);
   });
+
+  it('locks slam-on-the-one and riser-tension-hijack exactly to A and B bar downbeats across slow, medium and fast BPMs', () => {
+    const slow = makeDjFixture('db-slow', { style: 'hiphop', bpm: 90, tonic: 5, mode: 'minor', bars: 32, seed: 501 }).track;
+    const med = makeDjFixture('db-med', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 502 }).track;
+    const fast = makeDjFixture('db-fast', { style: 'dnb', bpm: 176, tonic: 2, mode: 'minor', bars: 36, seed: 503 }).track;
+    const pairs: [DjLabTrack, DjLabTrack][] = [[slow, med], [med, fast], [fast, slow]];
+    const nearestDist = (xs: number[], target: number) => Math.min(...xs.map((x) => Math.abs(x - target)));
+
+    for (const [a, b] of pairs) {
+      for (const style of ['slam-on-the-one', 'riser-tension-hijack'] as const) {
+        const plan = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, style);
+        expect(plan).not.toBeNull();
+        const aHit = plan!.aExit + plan!.swapAt;
+        const bHit = plan!.bEntry + Math.max(0, plan!.swapAt - (plan!.bDelay ?? 0));
+        expect(nearestDist(a.analysis!.beat!.downbeats, aHit)).toBeLessThan(0.005);
+        expect(nearestDist(b.analysis!.beat!.downbeats, bHit)).toBeLessThan(0.005);
+      }
+    }
+  });
 });

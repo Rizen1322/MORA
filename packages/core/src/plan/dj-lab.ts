@@ -1954,6 +1954,13 @@ function planTeaserStabs(
   return null;
 }
 
+function exactPreBars(barA: number, minSec: number, maxSec: number): number {
+  let bars = 2;
+  while (bars * barA < minSec && bars < 4) bars++;
+  while (bars * barA > maxSec && bars > 1) bars--;
+  return r3(bars * barA);
+}
+
 function planSlamOnTheOne(
   a: DjLabTrack,
   b: DjLabTrack,
@@ -1964,31 +1971,33 @@ function planSlamOnTheOne(
   settings: AutoMixSettings,
   preferredHandoffA?: number,
 ): TransitionPlan | null {
+  if (ga.downbeatConfidence < 0.35 || gb.downbeatConfidence < 0.35) return null;
   const beatA = ga.period;
   const barA = 4 * beatA;
   const maxBlend = Math.min(48, settings.maxBlendSeconds);
-  const pre = r3(clamp(2 * barA, 2.8, 4.8));
+  const pre = exactPreBars(barA, 2.6, 5.6);
   const tail = r3(clamp(6 * gb.period, 2.2, 4.5));
   const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
   const bInfo = pickCleanBEntry(b, B, gb, tail, maxSkip);
   if (!bInfo) return null;
 
-  const bDelay = r3(Math.max(0, pre - Math.min(pre * 0.45, bInfo.pickup)));
-  const D = r3(Math.max(pre + tail, bDelay + bInfo.pickup + tail));
-  if (D > maxBlend || bInfo.entry + D - bDelay > B.audibleEnd) return null;
+  const bEntry = bInfo.firstDownbeat;
+  const bDelay = pre;
+  const D = r3(pre + tail);
+  if (D > maxBlend || bEntry + tail > B.audibleEnd) return null;
 
   const handoffs = findHandoffs(a, A, ga, pre, 0.05, preferredHandoffA, 0.5);
   for (const handoff of handoffs) {
     const aExit = handoff - pre;
     if (aExit < A.audibleStart + 0.02 || aExit + pre > A.audibleEnd) continue;
 
-    const vacuum = clamp(0.12 * beatA, 0.04, 0.08);
+    const vacuum = clamp(0.08 * beatA, 0.025, 0.045);
     const cutAt = r3(Math.max(0.1, pre - vacuum));
-    const finalBarStart = Math.max(0, cutAt - barA);
-    const throwStart = Math.max(finalBarStart, cutAt - beatA);
+    const finalBarStart = r3(Math.max(0, pre - barA));
+    const throwStart = r3(Math.max(finalBarStart, pre - beatA));
     const fxClear = r3(Math.min(D, bDelay + 2.2 * gb.period));
 
-    const plan = makeBasePlan(a, b, A, B, settings, 'slam-on-the-one', 'drop_mix', aExit, bInfo.entry, D, pre, bDelay);
+    const plan = makeBasePlan(a, b, A, B, settings, 'slam-on-the-one', 'drop_mix', aExit, bEntry, D, pre, bDelay);
     plan.echo = {
       delay: clampEchoDelay(0.5 * beatA),
       feedback: 0.48,
@@ -2011,9 +2020,9 @@ function planSlamOnTheOne(
       softClipMaster: true,
     };
     plan.entrySelection = {
-      kind: bInfo.entry > B.audibleStart + 0.1 ? 'section' : 'start',
-      skippedSeconds: r3(bInfo.entry - B.audibleStart),
-      arrivalTime: r3(bInfo.firstDownbeat),
+      kind: bEntry > B.audibleStart + 0.1 ? 'section' : 'start',
+      skippedSeconds: r3(bEntry - B.audibleStart),
+      arrivalTime: r3(bEntry),
       confidence: r3(gb.downbeatConfidence),
     };
 
@@ -2025,9 +2034,9 @@ function planSlamOnTheOne(
     lb.set('A', 'echo', [[0, 0], [throwStart, 0], [Math.max(throwStart + 0.02, cutAt - 0.01), 0.72], [cutAt, 0], [D, 0]]);
     lb.set('A', 'reverb', [[0, 0], [throwStart, 0], [Math.max(throwStart + 0.02, cutAt - 0.01), 0.55], [cutAt, 0], [D, 0]]);
     const bSpan = Math.max(0.05, D - bDelay);
-    const openDur = Math.min(bSpan, Math.max(0.22, bInfo.pickup + 0.85 * gb.period));
-    lb.set('B', 'gain', [[0, 0], [0.05, 1], [bSpan, 1]]);
-    lb.set('B', 'filter', [...smoothCurve(0, openDur, (u) => -0.45 * (1 - smoothstep(u))), [bSpan, 0]]);
+    const openDur = Math.min(bSpan, Math.max(0.16, 0.55 * gb.period));
+    lb.set('B', 'gain', [[0, 0], [0.015, 1], [bSpan, 1]]);
+    lb.set('B', 'filter', [...smoothCurve(0, openDur, (u) => -0.35 * (1 - smoothstep(u))), [bSpan, 0]]);
     plan.automation = lb.build();
     plan.confidence = 0.80;
     return plan;
@@ -2382,19 +2391,23 @@ function planRiserTensionHijack(
   settings: AutoMixSettings,
   preferredHandoffA?: number,
 ): TransitionPlan | null {
+  if (ga.downbeatConfidence < 0.35 || gb.downbeatConfidence < 0.35) return null;
   const beatA = ga.period;
   const barA = 4 * beatA;
   const barB = 4 * gb.period;
   const maxBlend = Math.min(48, settings.maxBlendSeconds);
-  const pre = r3(clamp(2 * barA, 3.2, 5.6));
+  const pre = exactPreBars(barA, 3.0, 6.0);
   const tail = r3(clamp(2 * barB, 2.8, 5.0));
   const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
   const bInfo = pickCleanBEntry(b, B, gb, tail, maxSkip);
   if (!bInfo) return null;
 
-  const bDelay = r3(Math.max(0, pre - Math.min(pre * 0.4, bInfo.pickup)));
-  const D = r3(Math.max(pre + 1.5 * gb.period, bDelay + bInfo.pickup + tail));
-  if (D > maxBlend || bInfo.entry + D - bDelay > B.audibleEnd) return null;
+  const hasExactPickup = bInfo.pickup > 0 && bInfo.pickup <= pre - barA;
+  const bEntry = hasExactPickup ? bInfo.entry : bInfo.firstDownbeat;
+  const effectivePickup = hasExactPickup ? bInfo.pickup : 0;
+  const bDelay = r3(pre - effectivePickup);
+  const D = r3(Math.max(pre + tail, bDelay + effectivePickup + tail));
+  if (D > maxBlend || bEntry + D - bDelay > B.audibleEnd) return null;
 
   const handoffs = findHandoffs(a, A, ga, pre, 0.05, preferredHandoffA, 0.48);
   for (const handoff of handoffs) {
@@ -2403,11 +2416,11 @@ function planRiserTensionHijack(
 
     const vacuum = clamp(0.10 * beatA, 0.03, 0.06);
     const cutAt = r3(Math.max(0.1, pre - vacuum));
-    const fxClear = r3(Math.min(D, bDelay + 3.0 * gb.period));
+    const fxClear = r3(Math.min(D, pre + 3.0 * gb.period));
     const echoStart = Math.max(0, cutAt - 2 * beatA);
     const revStart = Math.max(0, cutAt - 2 * beatA);
 
-    const plan = makeBasePlan(a, b, A, B, settings, 'riser-tension-hijack', 'drop_mix', aExit, bInfo.entry, D, pre, bDelay);
+    const plan = makeBasePlan(a, b, A, B, settings, 'riser-tension-hijack', 'drop_mix', aExit, bEntry, D, pre, bDelay);
     plan.echo = {
       delay: clampEchoDelay(0.5 * beatA),
       feedback: 0.55,
@@ -2430,8 +2443,8 @@ function planRiserTensionHijack(
       softClipMaster: true,
     };
     plan.entrySelection = {
-      kind: bInfo.entry > B.audibleStart + 0.1 ? 'section' : 'start',
-      skippedSeconds: r3(bInfo.entry - B.audibleStart),
+      kind: bEntry > B.audibleStart + 0.1 ? 'section' : 'start',
+      skippedSeconds: r3(bEntry - B.audibleStart),
       arrivalTime: r3(bInfo.firstDownbeat),
       confidence: r3(gb.downbeatConfidence),
     };
@@ -2445,9 +2458,9 @@ function planRiserTensionHijack(
     lb.set('A', 'reverb', [[0, 0], [revStart, 0], [Math.max(revStart + 0.02, cutAt - 0.015), 0.58], [cutAt, 0], [D, 0]]);
 
     const bSpan = Math.max(0.05, D - bDelay);
-    const gainDur = Math.min(bSpan, Math.max(0.25, bInfo.pickup + 1.0 * gb.period));
-    const filterDur = Math.min(bSpan, Math.max(0.35, bInfo.pickup + 1.75 * gb.period));
-    const lowDur = Math.min(bSpan, Math.max(0.22, bInfo.pickup + 0.85 * gb.period));
+    const gainDur = Math.min(bSpan, Math.max(0.25, effectivePickup + 1.0 * gb.period));
+    const filterDur = Math.min(bSpan, Math.max(0.35, effectivePickup + 1.75 * gb.period));
+    const lowDur = Math.min(bSpan, Math.max(0.22, effectivePickup + 0.85 * gb.period));
     lb.set('B', 'gain', [[0, 0], ...smoothCurve(0, gainDur, (u) => sinUp(u)), [bSpan, 1]]);
     lb.set('B', 'filter', [...smoothCurve(0, filterDur, (u) => -0.68 * (1 - smoothstep(u))), [bSpan, 0]]);
     lb.set('B', 'low', [[0, 0.12], ...smoothCurve(0, lowDur, (u) => 0.12 + 0.88 * smoothstep(u)), [bSpan, 1]]);
