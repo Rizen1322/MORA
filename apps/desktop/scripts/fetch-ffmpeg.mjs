@@ -29,7 +29,8 @@ try {
   const zipPath = path.join(tmp, 'ffmpeg.zip');
   fs.writeFileSync(zipPath, zip);
   const out = path.join(tmp, 'x');
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${out}'`], { stdio: 'inherit' });
+  fs.mkdirSync(out, { recursive: true });
+  execFileSync('tar', ['-xf', zipPath, '-C', out], { stdio: 'inherit' });
   const bin = path.join(out, NAME, 'bin');
   fs.rmSync(target, { recursive: true, force: true });
   fs.mkdirSync(target, { recursive: true });
