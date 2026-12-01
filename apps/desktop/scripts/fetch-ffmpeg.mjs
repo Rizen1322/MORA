@@ -7,9 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const TAG = 'autobuild-2026-10-20-13-08';
-const NAME = 'ffmpeg-n9.0.2-29-g6dfaba896f-win64-lgpl-shared-9.0';
-const SHA256 = 'c39750c8dfe849e4389843e5f4af51e8062a6d6a3e8b74c1fd7e469594ef68e2';
+const TAG = 'autobuild-2026-11-30-12-45';
+const NAME = 'ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-shared-9.1';
+const SHA256 = '6a8af335105d39a89a4314b03d913e5e2d37a54301ba3c88e9d4a02b04fdced7';
 const url = `https://github.com/BtbN/FFmpeg-Builds/releases/download/${TAG}/${NAME}.zip`;
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
