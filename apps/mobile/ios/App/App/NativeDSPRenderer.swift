@@ -1662,6 +1662,10 @@ struct ArmedTransition {
             return nil
         }
         func points(_ v: Any?) -> [LanePoint]? {
+            if let a = v as? [[Double]] {
+                let p = a.compactMap { $0.count >= 2 && $0[0].isFinite && $0[1].isFinite ? LanePoint(t: $0[0], v: $0[1]) : nil }
+                return p.count == a.count ? p : nil
+            }
             guard let a = v as? [[Any]] else { return nil }
             var p: [LanePoint] = []
             for row in a {
@@ -2514,6 +2518,7 @@ final class MixerCore {
             main = other.index
         }
         echo.reset()
+        transitionReverb.reset(); sidechainDuck.reset(); riser.reset()
         abortTransition(reason)
     }
 

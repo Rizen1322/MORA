@@ -77,3 +77,19 @@ jobs:
         run: node apps/desktop-tauri/shell-smoke.mjs
       - name: Build installer for the existing update channel
         run: node apps/desktop-tauri/unified-installer.mjs
+      - name: Generate desktop installer SHA-256
+        shell: pwsh
+        run: |
+          $exe = Get-Item apps/desktop-tauri/dist-unified/MORA-Setup-*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash *$($exe.Name)" | Set-Content -NoNewline -Encoding ASCII "$($exe.FullName).sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MORA-desktop-installer
+          path: |
+            apps/desktop-tauri/dist-unified/MORA-Setup-*.exe
+            apps/desktop-tauri/dist-unified/MORA-Setup-*.exe.blockmap
+            apps/desktop-tauri/dist-unified/MORA-Setup-*.exe.sha256
+            apps/desktop-tauri/dist-unified/latest.yml
+          if-no-files-found: error
+          retention-days: 14

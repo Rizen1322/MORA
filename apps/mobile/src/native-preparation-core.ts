@@ -1,6 +1,7 @@
 import { AnalysisAccumulator } from '../../../packages/core/src/mir/analyzePcm.ts';
 import { planTransition } from '../../../packages/core/src/plan/planner.ts';
 import { creativeFinalists } from '../../../packages/core/src/plan/creative-selection.ts';
+import type { DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
 import { fallbackWithoutVocalStems } from '../../../packages/core/src/plan/first-words.ts';
 import { planToArmed } from '../../../packages/core/src/engine/arm.ts';
 import { ANALYZER_VERSION, DEFAULT_AUTOMIX_SETTINGS, type AutoMixSettings, type PlannerTrack, type TransitionPlan } from '../../../packages/core/src/types.ts';
@@ -46,12 +47,18 @@ export function analyzeJSON(input: string): string {
   }
   return JSON.stringify(acc.finish({ checkCancel, onProgress: (_, stage) => moraPreparationProgress(stage) }));
 }
+const recentDjStyles: DjLabStyleId[] = [];
 export function planJSON(input: string): string {
   const request = JSON.parse(input) as { a: PlannerTrack; b: PlannerTrack; settings?: AutoMixSettings; sampleRate: number };
   const settings = { ...DEFAULT_AUTOMIX_SETTINGS, ...request.settings };
   function finish(candidate: TransitionPlan): string {
     const base = fallbackWithoutVocalStems(candidate);
-    const plan = creativeFinalists([base], request.a, request.b, settings, null)[0];
+    const plan = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles)[0];
+    const djStyle = (plan.debug.djLab as { style?: DjLabStyleId } | undefined)?.style;
+    if (djStyle) {
+      recentDjStyles.push(djStyle);
+      if (recentDjStyles.length > 6) recentDjStyles.shift();
+    }
     return JSON.stringify({ plan, transition: planToArmed(plan, request.sampleRate, 'A', 'B'), gainDb: plan.gainB });
   }
   if (typeof moraPreparationPlan === 'function') {
