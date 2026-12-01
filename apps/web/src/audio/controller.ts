@@ -436,7 +436,11 @@ export class PlayerController {
     for (const [id, f] of this.nativeFiles) if (!kept.has(f.file)) this.nativeFiles.delete(id);
   }
 
-  private async nativeStartAt(index: number, seconds: number, endReason: string, startPaused: boolean): Promise<void> {
+  private isDisliked(trackId: string): boolean {
+    return (this.track(trackId)?.reaction ?? 0) < 0;
+  }
+
+  private async nativeStartAt(index: number, seconds: number, endReason: string, startPaused: boolean, allowDisliked = false): Promise<void> {
     const entry = this.state.queue[index];
     if (!entry) return;
     const revision = ++this.nativeRevision;
@@ -460,6 +464,7 @@ export class PlayerController {
         const s = await this.nativeMix.startSource({ ...entry },
           { sampleRate: NATIVE_SR, position: seconds, paused: startPaused || this.state.status === 'paused',
             gainDb: track.mixingAllowed === false ? 0 : gainFromSummary(track.analysis, this.loudnessTarget),
+            ...(allowDisliked ? { allowDisliked: true } : {}),
             ...this.nativeSettings() }, abort.signal);
         if (revision !== this.nativeRevision) return;
         if (!s.active || s.failed || !s.currentTrack || s.currentTrack.entryId !== entry.entryId) throw Error('Нативный трек не подготовлен');
@@ -503,20 +508,22 @@ export class PlayerController {
       // A failed first start releases the native session together with its files.
       if (!nativePlaybackControls()?.mixActive) { this.nativeFiles.clear(); this.nativeTracks = []; }
       if (revision !== this.nativeRevision) return;
+      const isDislikeError = /дизлайк/i.test((e as Error)?.message ?? '');
       if (desktopNative && this.nativeAt >= 0) {
-        this.notify(`Не удалось воспроизвести: ${(e as Error).message}`, 'error');
+        if (isDislikeError) this.removeIndexSilently(index);
+        else this.notify(`Не удалось воспроизвести: ${(e as Error).message}`, 'error');
         void this.nativeMix.state().then(s => this.onNativeState(s), () => {});
         return;
       }
       if (unreachable(e)) {
         this.set({ status: startPaused ? 'paused' : 'buffering' });
-        setTimeout(() => { if (revision === this.nativeRevision && this.state.status !== 'paused') void this.nativeStartAt(index, seconds, endReason, false); }, 2000);
+        setTimeout(() => { if (revision === this.nativeRevision && this.state.status !== 'paused') void this.nativeStartAt(index, seconds, endReason, false, allowDisliked); }, 2000);
         return;
       }
-      this.notify(`Не удалось воспроизвести: ${(e as Error).message}`, 'error');
+      if (!isDislikeError) this.notify(`Не удалось воспроизвести: ${(e as Error).message}`, 'error');
       this.set({ status: 'idle' });
       if (this.isWave() || this.state.queue.length > index + 1) {
-        setTimeout(() => { if (revision === this.nativeRevision && this.state.status !== 'paused') void this.advanceAfterFailure(); }, 600);
+        setTimeout(() => { if (revision === this.nativeRevision && this.state.status !== 'paused') void this.advanceAfterFailure(); }, isDislikeError ? 50 : 600);
       }
     } finally {
       if (revision === this.nativeRevision) { this.nativeStarting = false; this.nativePendingEntry = null; }
@@ -1191,21 +1198,28 @@ export class PlayerController {
     this.queueRevision++;
     this.previewRevision++;
     this.resetWaveBuffer();
-    const queue: QueueEntry[] = trackIds.map((id, i) => ({ entryId: uid(), trackId: id, origin: 'context',
+    const rawQueue: QueueEntry[] = trackIds.map((id, i) => ({ entryId: uid(), trackId: id, origin: 'context',
       ...(context.type === 'playlist' && context.id && Number.isSafeInteger(playlistEntryIds?.[i]) && playlistEntryIds![i] > 0
         ? { sourcePlaylistId: context.id, playlistEntryId: playlistEntryIds![i] } : {}) }));
+    const allowDislikedList = context.label === 'Не нравится';
+    const chosen = rawQueue[startIndex];
+    const queue = chosen && !allowDislikedList
+      ? rawQueue.filter((entry, i) => i === startIndex || !this.isDisliked(entry.trackId))
+      : rawQueue;
     this.originalOrder = null;
-    let index = startIndex;
+    let index = chosen ? Math.max(0, queue.indexOf(chosen)) : startIndex;
     if (this.state.shuffle) {
-      const first = queue[startIndex];
-      const rest = queue.filter((_, i) => i !== startIndex);
+      const first = queue[index];
+      const rest = queue.filter((_, i) => i !== index);
       shuffleInPlace(rest);
       this.originalOrder = queue;
       queue.splice(0, queue.length, first, ...rest);
       index = 0;
     }
     this.set({ queue, index, context, error: null });
-    await this.startAt(index, 0);
+    const startEntry = queue[index];
+    if (startEntry && this.isDisliked(startEntry.trackId)) await this.startAt(index, 0, 'skip', false, true);
+    else await this.startAt(index, 0);
   }
 
   /**
@@ -1219,7 +1233,8 @@ export class PlayerController {
     const queue = [...this.state.queue];
     queue[i] = { entryId: uid(), trackId, origin: 'user' };
     this.set({ queue });
-    await this.startAt(i, 0);
+    if (this.isDisliked(trackId)) await this.startAt(i, 0, 'skip', false, true);
+    else await this.startAt(i, 0);
   }
 
   /** User-requested listening check using today's plan and the normal audio path. */
@@ -1293,8 +1308,8 @@ export class PlayerController {
   }
 
   /** Starts queue[index] from `seconds`, cutting (with a short fade) whatever plays now. */
-  async startAt(index: number, seconds: number, endReason: string = 'skip', startPaused = false): Promise<void> {
-    if (this.native) { ++this.previewRevision; return this.nativeStartAt(index, seconds, endReason, startPaused); }
+  async startAt(index: number, seconds: number, endReason: string = 'skip', startPaused = false, allowDisliked = false): Promise<void> {
+    if (this.native) { ++this.previewRevision; return this.nativeStartAt(index, seconds, endReason, startPaused, allowDisliked); }
     const intent = ++this.previewRevision;
     const entry = this.state.queue[index];
     if (!entry) return;
@@ -1468,10 +1483,10 @@ export class PlayerController {
 
   /** Drop future copies and cut the current recording after a saved dislike. */
   async applyDislike(trackId: string): Promise<void> {
-    // Desktop hosts receive the committed reaction directly from the backend.
-    if (this.autonomousRadio) return;
     const queue = this.state.queue.filter((entry, i) => i <= this.state.index || entry.trackId !== trackId);
     if (queue.length !== this.state.queue.length) { this.set({ queue }); this.onQueueChanged(); }
+    // Desktop hosts receive the committed reaction directly from the backend.
+    if (this.autonomousRadio) return;
     if (this.currentEntry?.trackId === trackId) await this.nextTrack('dislike');
   }
 
@@ -1682,15 +1697,20 @@ export class PlayerController {
       await this.startAt(Math.max(0, this.nativePendingIndex - 1), 0, 'skip', this.state.status === 'paused');
       return;
     }
-    if (this.state.position > 3 || this.state.index <= 0) {
+    const allowDislikedList = this.state.context?.label === 'Не нравится';
+    let prev = this.state.index - 1;
+    if (!allowDislikedList) {
+      while (prev >= 0 && this.isDisliked(this.state.queue[prev].trackId)) prev--;
+    }
+    if (this.state.position > 3 || prev < 0) {
       this.seek(0);
       return;
     }
-    if (this.native && this.nativeAt > 0 && this.nativeTracks[this.nativeAt - 1]?.entryId === this.state.queue[this.state.index - 1]?.entryId) {
+    if (this.native && this.nativeAt > 0 && this.nativeTracks[this.nativeAt - 1]?.entryId === this.state.queue[prev]?.entryId) {
       this.nativeSkip = true; this.nativeCommand('previoustrack');
       return;
     }
-    await this.startAt(this.state.index - 1, 0, 'skip', this.state.status === 'paused');
+    await this.startAt(prev, 0, 'skip', this.state.status === 'paused');
   }
 
   // ------------------------------------------------------------------- queue
@@ -1699,9 +1719,22 @@ export class PlayerController {
   private nextIndex(manual = false, index = this.state.index): number | null {
     const { queue, repeat } = this.state;
     if (!queue.length) return null;
-    if (repeat === 'one' && !manual) return index;
-    if (index + 1 < queue.length) return index + 1;
-    if (repeat === 'all') return 0;
+    const allowDislikedList = this.state.context?.label === 'Не нравится';
+    if (repeat === 'one' && !manual) {
+      if (allowDislikedList || !queue[index] || !this.isDisliked(queue[index].trackId)) return index;
+    }
+    for (let step = 1; step <= queue.length; step++) {
+      const raw = index + step;
+      let candidate: number;
+      if (raw < queue.length) candidate = raw;
+      else if (repeat === 'all') {
+        candidate = raw % queue.length;
+        if (candidate === index) break;
+      } else {
+        break;
+      }
+      if (allowDislikedList || !this.isDisliked(queue[candidate].trackId)) return candidate;
+    }
     return null;
   }
 
@@ -1977,7 +2010,8 @@ export class PlayerController {
   }
 
   jumpTo(i: number): void {
-    void this.startAt(i, 0, 'skip');
+    const entry = this.state.queue[i];
+    void this.startAt(i, 0, 'skip', false, !!entry && this.isDisliked(entry.trackId));
   }
 
   toggleShuffle(): void {

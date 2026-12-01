@@ -211,6 +211,14 @@ final class NativeDiagnosticsState {
             "sidechain-pump-blend": "Сайдчейн-сведение",
             "double-drop": "Дабл-дроп",
             "teaser-stabs": "Тизер-стабы",
+            "slam-on-the-one": "Слэм в сильную долю",
+            "submerge-emerge": "Подводный фильтр",
+            "eq-ghost-blend": "Призрачный EQ-микс",
+            "air-peel-handoff": "Воздушный срез верхов",
+            "half-double-gearshift": "Двойной / половинный темп",
+            "filter-stutter-drop": "Фильтр-чоппер",
+            "tempo-ladder-ride": "Разгон темпа",
+            "riser-tension-hijack": "Райзер-дроп",
         ]
         if let label = djNames[djStyle] { return label }
         return ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа",

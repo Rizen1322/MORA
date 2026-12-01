@@ -11,7 +11,7 @@ import {
   type TransitionPlan,
 } from '@automix/core';
 
-/** Preserve manual/album choices; route eligible pairs through the 15-style Club DJ Director, falling back cleanly if unsuitable. */
+/** Preserve manual/album choices; route eligible pairs through the 23-style Club DJ Director, falling back cleanly if unsuitable. */
 export function creativeFinalists(
   plans: TransitionPlan[],
   a: PlannerTrack,
@@ -31,7 +31,7 @@ export function creativeFinalists(
     base.debug.reviewedTransition ||
     base.vocalA ||
     base.vocalB ||
-    !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix'].includes(base.method)
+    !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix', 'tempo_bridge', 'phrase_cut'].includes(base.method)
   ) {
     return plans;
   }

@@ -97,6 +97,8 @@ export function getSettings(db: Db): AppSettings {
 /** Plans transitions between tracks and caches/logs TransitionPlans. */
 export class AutoMixService {
   private readonly djHistory: DjLabStyleId[] = [];
+  private djHistoryLoaded = false;
+  private lastHistoryPlanId: string | null = null;
 
   constructor(
     private readonly db: Db,
@@ -104,6 +106,35 @@ export class AutoMixService {
     private readonly analysis: AnalysisService,
     private readonly reviewed?: ReviewedPlanResolver,
   ) {}
+
+  private getDjHistory(): DjLabStyleId[] {
+    if (!this.djHistoryLoaded) {
+      this.djHistoryLoaded = true;
+      try {
+        const rows = q(this.db, 'SELECT plan FROM transition_log ORDER BY id DESC LIMIT 12').all() as { plan: string }[];
+        const styles: DjLabStyleId[] = [];
+        let newestId: string | null = null;
+        for (const row of [...rows].reverse()) {
+          const parsed = JSON.parse(row.plan) as TransitionPlan;
+          const style = (parsed?.debug?.djLab as { style?: DjLabStyleId } | undefined)?.style;
+          if (style) styles.push(style);
+          if (parsed?.id) newestId = parsed.id;
+        }
+        this.djHistory.push(...styles.slice(-10));
+        if (newestId && !this.lastHistoryPlanId) this.lastHistoryPlanId = newestId;
+      } catch { /* transition_log may be absent or empty on fresh DB */ }
+    }
+    return this.djHistory;
+  }
+
+  private recordDjStyle(plan: TransitionPlan): void {
+    const style = (plan.debug?.djLab as { style?: DjLabStyleId } | undefined)?.style;
+    if (!style || (plan.id && plan.id === this.lastHistoryPlanId)) return;
+    if (plan.id) this.lastHistoryPlanId = plan.id;
+    this.getDjHistory();
+    this.djHistory.push(style);
+    if (this.djHistory.length > 10) this.djHistory.shift();
+  }
 
   private plannerTrack(t: TrackRow): PlannerTrack {
     const analysis = this.analysis.get(t.content_hash);
@@ -124,7 +155,7 @@ export class AutoMixService {
     const r = this.prepare(fromId, toId);
     if ('plan' in r) return r;
     const baseline = rustCorePath() ? rustCompute<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback }) : planTransition(r.pa, r.pb, r.settings, undefined, r.feedback);
-    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.djHistory)[0];
+    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.getDjHistory())[0];
     if (!r.pending.length) this.store(r.key, plan, r.a.content_hash, r.b.content_hash);
     return { plan, cached: false, pending: r.pending };
   }
@@ -135,7 +166,7 @@ export class AutoMixService {
     if ('plan' in r || r.pending.length) return;
     const baseline = rustCorePath() ? await rustComputeAsync<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback })
       : planTransition(r.pa, r.pb, r.settings, undefined, r.feedback);
-    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.djHistory)[0];
+    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.getDjHistory())[0];
     this.store(r.key, { ...plan, debug: { ...plan.debug, renderCheck: { policy: 'render-finalists-2', skipped: 'pcm-not-ready' } } }, r.a.content_hash, r.b.content_hash);
   }
 
@@ -153,7 +184,7 @@ export class AutoMixService {
       ? r.pending.length ? [await rustComputeAsync<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback })]
         : await rustComputeAsync<TransitionPlan[]>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback, mode: 'finalists' })
       : r.pending.length ? [planTransition(r.pa, r.pb, r.settings, undefined, r.feedback)] : await stepAsync(planFinalistsSteps(r.pa, r.pb, r.settings, r.feedback));
-    if (!r.pending.length) finalists = creativeFinalists(finalists, r.pa, r.pb, r.settings, r.feedback, this.djHistory);
+    if (!r.pending.length) finalists = creativeFinalists(finalists, r.pa, r.pb, r.settings, r.feedback, this.getDjHistory());
     if (finalists.length < 2) {
       if (!r.pending.length) this.store(r.key, finalists[0], r.a.content_hash, r.b.content_hash);
       return { plan: finalists[0], cached: false, pending: r.pending };
@@ -193,7 +224,7 @@ export class AutoMixService {
     const feedback = this.ratingStats();
     const key = fnv1a(
       // Invalidate automatic choices while preserving the exact IDs of listener-approved plans.
-      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-9-dj-lab-balanced', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
+      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-11-dj-lab-23-polish', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
         ...(process.env.AUTOMIX_DESKTOP === '1' ? ['desktop-full-mix-1'] : []),
         a.album, b.album, pa.albumArtist, pb.albumArtist, a.track_no, b.track_no, a.disc_no, b.disc_no, !!pa.analysis, !!pb.analysis,
         // new ratings make new plans; without any the key stays as before
@@ -202,7 +233,9 @@ export class AutoMixService {
     const row = q(this.db, 'SELECT plan FROM transition_cache WHERE key = ?').get(key) as { plan: string } | undefined;
     if (row && !ignoreCache) {
       q(this.db, 'UPDATE transition_cache SET used_at = ? WHERE key = ?').run(Date.now(), key);
-      return { plan: JSON.parse(row.plan) as TransitionPlan, cached: true, pending };
+      const plan = JSON.parse(row.plan) as TransitionPlan;
+      this.recordDjStyle(plan);
+      return { plan, cached: true, pending };
     }
     return { a, b, pa, pb, settings, feedback, key, pending };
   }
@@ -260,11 +293,7 @@ export class AutoMixService {
 
   /** Only plans built on finished analysis are worth caching. */
   private store(key: string, plan: TransitionPlan, fromHash: string, toHash: string): void {
-    const djStyle = (plan.debug.djLab as { style?: DjLabStyleId } | undefined)?.style;
-    if (djStyle) {
-      this.djHistory.push(djStyle);
-      if (this.djHistory.length > 6) this.djHistory.shift();
-    }
+    this.recordDjStyle(plan);
     q(this.db, 'INSERT OR REPLACE INTO transition_cache(key, plan_id, from_hash, to_hash, plan, created_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       key, plan.id, fromHash, toHash, JSON.stringify(plan), Date.now(), Date.now());
     this.prune();
@@ -297,6 +326,7 @@ export class AutoMixService {
   }
 
   log(entry: { plan: TransitionPlan; outcome: Record<string, unknown> }): number {
+    this.recordDjStyle(entry.plan);
     const analysisOf = (id: string) => {
       const track = this.lib.get(id);
       return track ? this.analysis.get(track.content_hash) : null;

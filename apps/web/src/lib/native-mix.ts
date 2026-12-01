@@ -30,7 +30,7 @@ export interface NativeMixConfig {
   index?: number;
   paused?: boolean;
 }
-export type NativeSourceConfig = Omit<NativeMixConfig, 'tracks' | 'index'> & { gainDb?: number };
+export type NativeSourceConfig = Omit<NativeMixConfig, 'tracks' | 'index'> & { gainDb?: number; allowDisliked?: boolean };
 export type NativeMixSettings = Pick<NativeMixConfig, 'tone' | 'preDb' | 'playback' | 'volume'> & { gainDb?: number; userVolume?: number; muted?: boolean };
 export interface NativeMixState {
   /** Entry IDs whose sources were unavailable during this queue handoff. */

@@ -328,3 +328,26 @@ it('resumes the safe successor when the disliked current song had preparation in
     expect(audio.command).toHaveBeenCalledWith({ cmd: 'pause', paused: false });
   } finally { release?.(); await host.stop(); }
 });
+
+it('allows playing an explicitly requested disliked track once without blocking playback, until newly disliked', async () => {
+  const { host, audio } = setup();
+  try {
+    await host.applyDislikes(['d']);
+    await expect(host.startSource({ trackId: 'd', entryId: 'auto-d' }, { position: 0, sampleRate: 48000 })).rejects.toThrow('дизлайком');
+
+    await host.startSource({ trackId: 'd', entryId: 'manual-d' }, { position: 0, sampleRate: 48000, allowDisliked: true });
+    expect(host.state().currentTrack?.trackId).toBe('d');
+    expect(host.state().entryId).toBe('manual-d');
+
+    await host.applyDislikes(['d']);
+    expect(host.state().currentTrack?.trackId).toBe('d');
+
+    await host.startSource({ trackId: 'good', entryId: 'good-1' }, { position: 0, sampleRate: 48000 });
+    await host.applyDislikes([]);
+    await host.prepareQueue(1, [{ trackId: 'next-ok', entryId: 'next-ok' }], 'good');
+    await vi.waitFor(() => expect(host.state().nextTrack?.trackId).toBe('next-ok'));
+    await host.applyDislikes(['good']);
+    expect(host.state().currentTrack?.trackId).toBe('next-ok');
+    expect(audio.command).toHaveBeenCalledWith(expect.objectContaining({ cmd: 'start', token: expect.stringContaining('next-ok#') }));
+  } finally { await host.stop(); }
+});

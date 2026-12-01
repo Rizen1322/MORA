@@ -83,7 +83,8 @@ export function LibraryPage() {
   };
   const onSort = (k: SortKey) => setSort((s) => (s.key === k ? { key: k, dir: (s.dir * -1) as 1 | -1 } : { key: k, dir: k === 'added' || k === 'plays' ? -1 : 1 }));
   const total = filtered.reduce((a, t) => a + t.duration, 0);
-  const playable = filtered.filter((t) => t.status === 'ok');
+  const playableOk = filtered.filter((t) => t.status === 'ok');
+  const playable = playableOk.some((t) => t.reaction >= 0) ? playableOk.filter((t) => t.reaction >= 0) : playableOk;
 
   return (
     <div className="main-inner library-studio collection-studio">

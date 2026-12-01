@@ -65,3 +65,31 @@ it('uses the recipes in desktop planning and rechecks a cached unchecked recipe 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('accepts tempo_bridge/phrase_cut baselines and seeds DJ history from transition_log across restarts', () => {
+  const c = creativePair('echo-adaptive');
+  const base = { ...planCreativeTransition(c.from, c.to, c.settings, c.style)!, method: 'tempo_bridge' as const, debug: { processingAllowed: true } };
+  const picked = creativeFinalists([base], c.from, c.to, c.settings, null, []);
+  expect(picked[0].debug.djLab).toBeDefined();
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-djlog-')), db = openDb(dir);
+  try {
+    const library = { get: (id: string) => ({ id, duration: c.from.duration, content_hash: id, provider: 'local', album: '', artist: '', album_artist: '', track_no: null, disc_no: null } as TrackRow), mixingPolicy: new Map([['local', true]]) } as unknown as Library;
+    const analysisSvc = { get: (hash: string) => hash === 'B' ? c.to.analysis : c.from.analysis, prioritize: vi.fn() } as unknown as AnalysisService;
+
+    const first = new AutoMixService(db, library, analysisSvc);
+    const loopPlan = { ...base, id: 'logged-loop-1', debug: { processingAllowed: true, djLab: { style: 'club-loop-roll', name: 'Луп-ролл', category: 'upgraded' } } };
+    first.log({ plan: loopPlan, outcome: { natural: true } });
+
+    const restarted = new AutoMixService(db, library, analysisSvc);
+    const planned = restarted.plan('A1', 'B').plan;
+    const style = (planned.debug.djLab as { style?: string } | undefined)?.style;
+    if (style) {
+      expect(['club-loop-roll', 'fakeout-drop-swap', 'loop-b-intro-lock']).not.toContain(style);
+    }
+  } finally {
+    db.close();
+    if (path.dirname(path.resolve(dir)) !== path.resolve(os.tmpdir()) || !path.basename(dir).startsWith('mora-djlog-')) throw Error('Unexpected cleanup path');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

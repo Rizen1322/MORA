@@ -82,6 +82,7 @@ export class DesktopPlayback {
   private offlineSkipping = false;
   private stationSkipped = new Set<string>();
   private dislikes = new Set<string>();
+  private manualDislikedEntryId: string | null = null;
   private resumeAfterDislike = false;
   private listening: NativeListening;
 
@@ -129,11 +130,16 @@ export class DesktopPlayback {
   }
   /** Persisted reactions come from the backend, even while the page is suspended. */
   applyDislikes(trackIds: string[]): Promise<void> {
-    if (trackIds.length === this.dislikes.size && trackIds.every(id => this.dislikes.has(id)) && !this.dislikes.has(this.current?.trackId ?? '')) return Promise.resolve();
+    const cur = this.current;
+    const newlyDislikedCurrent = !!cur && !this.dislikes.has(cur.trackId) && trackIds.includes(cur.trackId);
+    if (newlyDislikedCurrent) this.manualDislikedEntryId = null;
+    const currentBlocked = !!cur && trackIds.includes(cur.trackId) && this.manualDislikedEntryId !== cur.entryId;
+    if (trackIds.length === this.dislikes.size && trackIds.every(id => this.dislikes.has(id)) && !currentBlocked) return Promise.resolve();
     this.dislikes = new Set(trackIds);
     this.manifestRevision++;
     const work = this.commandTail.then(async () => {
       const allowed = (entry: NativeQueueEntry) => !this.dislikes.has(entry.trackId);
+      const allowedCurrent = (entry: { entryId: string; trackId: string }) => !this.dislikes.has(entry.trackId) || this.manualDislikedEntryId === entry.entryId;
       this.future = this.future.filter(allowed); this.loop = this.loop.filter(allowed);
       if (this.manifest) this.manifest = this.manifest.filter((e, i) => i <= (this.current?.index ?? -1) || allowed(e));
       this.cachedQueue = undefined;
@@ -145,7 +151,7 @@ export class DesktopPlayback {
         if (incoming !== this.current) incoming.abort.abort();
         if (this.incoming === incoming) this.incoming = null;
       }
-      if (this.current && !allowed(this.current)) {
+      if (this.current && !allowedCurrent(this.current)) {
         // A dislike is an explicit cut, regardless of the musical Next setting.
         if (this.incoming === this.current) {
           await this.audio.command({ cmd: 'start', deck: this.current.deck, token: this.current.token, frame: Math.round(this.position() * this.sampleRate) });
@@ -154,7 +160,7 @@ export class DesktopPlayback {
         this.resumeAfterDislike ||= !this.paused;
         if (!this.incoming && this.audio.process) await this.audio.command({ cmd: 'pause', paused: this.paused = true });
         if (!this.incoming) { await this.refillStation(); await this.prepare(); }
-        if (this.current && !allowed(this.current) && this.incoming && allowed(this.incoming)) {
+        if (this.current && !allowedCurrent(this.current) && this.incoming && allowed(this.incoming)) {
           await this.advance(true);
           if (this.resumeAfterDislike) await this.audio.command({ cmd: 'pause', paused: this.paused = false });
           this.resumeAfterDislike = false;
@@ -310,7 +316,8 @@ export class DesktopPlayback {
 
   async startSource(entry: NativeQueueEntry, config: NativeSourceConfig): Promise<NativeMixState> {
     this.valid(entry);
-    if (this.dislikes.has(entry.trackId)) throw Error('Эта песня отмечена дизлайком');
+    const allowDisliked = config.allowDisliked === true;
+    if (!allowDisliked && this.dislikes.has(entry.trackId)) throw Error('Эта песня отмечена дизлайком');
     if (!config || !Number.isFinite(config.position) || config.position < 0) throw Error('Некорректная позиция');
     this.resetStation(); this.context = undefined; this.manifest = null;
     const generation = ++this.generation;
@@ -332,12 +339,13 @@ export class DesktopPlayback {
       if (generation !== this.generation) throw Error('Запуск отменён');
       await this.audio.command({ cmd: 'pause', paused: this.paused });
       if (generation !== this.generation) throw Error('Запуск отменён');
-      if (this.dislikes.has(item.trackId)) throw Error('Эта песня отмечена дизлайком');
+      if (!allowDisliked && this.dislikes.has(item.trackId)) throw Error('Эта песня отмечена дизлайком');
       const confirmed = this.confirm(item.token);
       void confirmed.catch(() => {});
       await this.audio.command({ cmd: 'start', deck, token: item.token, frame: Math.min(item.totalFrames - 1, Math.round(config.position * this.sampleRate)) });
       await confirmed;
       if (generation !== this.generation) throw Error('Запуск отменён');
+      this.manualDislikedEntryId = allowDisliked && this.dislikes.has(item.trackId) ? item.entryId : null;
       this.current = item; this.incoming = null; this.history = [item]; this.waiting = false;
       this.cachedQueue = undefined;
       this.listening.start({ ...item, binding: item.source.track.binding }, this.position());
@@ -691,7 +699,7 @@ export class DesktopPlayback {
     const cur = this.current;
     if (!['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'seekbackward', 'seekforward'].includes(action)) throw Error('Неизвестная команда');
     if (action === 'play' || action === 'pause') {
-      if (action === 'play' && cur && this.dislikes.has(cur.trackId)) return this.state();
+      if (action === 'play' && cur && this.dislikes.has(cur.trackId) && this.manualDislikedEntryId !== cur.entryId) return this.state();
       this.resumeAfterDislike = false;
       this.paused = action === 'pause';
       if (this.audio.process) await this.audio.command({ cmd: 'pause', paused: this.paused });

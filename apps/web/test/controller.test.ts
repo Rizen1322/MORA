@@ -1613,4 +1613,23 @@ describe('queue-end continuation', () => {
     play.finishPlay('transition');
     expect(controller.heard.has('a-entry')).toBe(true);
   });
+
+  it('prunes disliked neighbors from playTracks while allowing an explicitly clicked disliked track', async () => {
+    const notify = vi.fn();
+    const tracks = new Map<string, Track>([
+      ['a', { id: 'a', title: 'a', duration: 180, status: 'ok', reaction: 0, analysis: {} } as Track],
+      ['b', { id: 'b', title: 'b', duration: 180, status: 'ok', reaction: -1, analysis: {} } as Track],
+      ['c', { id: 'c', title: 'c', duration: 180, status: 'ok', reaction: 0, analysis: {} } as Track],
+    ]);
+    const controller = new PlayerController((id) => tracks.get(id), notify);
+    const start = vi.spyOn(controller, 'startAt').mockResolvedValue();
+    await controller.playTracks(['a', 'b', 'c'], 0, { type: 'library', label: 'Медиатека' });
+    expect(controller.state.queue.map((e) => e.trackId)).toEqual(['a', 'c']);
+    expect(start).toHaveBeenLastCalledWith(0, 0);
+
+    await controller.playTracks(['a', 'b', 'c'], 1, { type: 'library', label: 'Медиатека' });
+    expect(controller.state.queue.map((e) => e.trackId)).toEqual(['a', 'b', 'c']);
+    expect(controller.state.index).toBe(1);
+    expect(start).toHaveBeenLastCalledWith(1, 0, 'skip', false, true);
+  });
 });

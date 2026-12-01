@@ -62,6 +62,15 @@ export function PlaylistPage() {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
     void controller.playTracks(selected.map((t) => t.id), i, { type: 'playlist', id: pl.id, label: pl.name }, selectedRows.map(r => r.e.entryId));
   };
+  const playHeader = (shuffle = false) => {
+    const selectedRows = reorder ? rows : visibleRows;
+    const nonDisliked = selectedRows.filter((r) => r.t.reaction >= 0);
+    const pool = nonDisliked.length ? nonDisliked : selectedRows;
+    if (!pool.length) return;
+    if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
+    const start = shuffle ? Math.floor(Math.random() * pool.length) : 0;
+    void controller.playTracks(pool.map((r) => r.t.id), start, { type: 'playlist', id: pl.id, label: pl.name }, pool.map((r) => r.e.entryId));
+  };
   const saveOrder = async (entryIds: number[]) => {
     setPl({ ...pl, entries: entryIds.map((eid) => pl.entries.find((x) => x.entryId === eid)!) });
     try { await api.reorderPlaylist(pl.id, entryIds); }
@@ -79,7 +88,7 @@ export function PlaylistPage() {
   return (
     <div className="main-inner collection-studio playlist-studio">
       <a className="studio-back" href="#/library/playlists">Все плейлисты <ArrowUpRight size={15} /></a>
-      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind="Плейлист" title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && play(0)} onShuffle={() => tracks.length && play(Math.floor(Math.random() * (reorder ? tracks.length : visibleRows.length)), true)}>
+      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind="Плейлист" title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
         <button className="btn btn-secondary btn-sm" disabled={tracks.length < 2} onClick={() => setMix(true)}>Собрать микс</button>
         {reorder && <button className="btn btn-ghost btn-sm" onClick={() => setReorder(false)}><Check size={16} /> Готово</button>}
         <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label="Действия с плейлистом" aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> Ещё</button>

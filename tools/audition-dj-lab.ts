@@ -172,7 +172,7 @@ function loadOrComputeFeatures(
     const cached = rawCache[t.hash];
     if (cached && cached.rate > 0 && Array.isArray(cached.drops) && Array.isArray(cached.safeLoops)) {
       map.set(t.hash, cached);
-      if (cachedPcm) readableTracks.push(t);
+      if (cachedPcm || fs.existsSync(t.file)) readableTracks.push(t);
       continue;
     }
     process.stdout.write(`[MIR 2.0] (${i + 1}/${tracks.length}) Extracting ${t.artist} — ${t.title}...`);
@@ -435,6 +435,7 @@ function renderHtml(
   added: StyleSection[],
   directorEntries: AuditionEntry[],
   trackCount: number,
+  filtered: boolean,
 ): string {
   const renderEntry = (e: AuditionEntry, subtitle?: string) => `
     <div style="border:1px solid #bbb;padding:8px 12px;margin:8px 0">
@@ -463,13 +464,11 @@ function renderHtml(
 <h1>DJ Lab — Прослушивание ДО и ПОСЛЕ</h1>
 <p>Библиотека: ${trackCount} треков (stemless MIR 2.0). В каждом примере сохранено до ${PRE} с до перехода и ${POST} с после.</p>
 
-<h2>1. Улучшенные текущие переходы (ДО и ПОСЛЕ)</h2>
-${upgraded.map(renderSection).join('')}
+${upgraded.length ? `<h2>1. Улучшенные текущие переходы (ДО и ПОСЛЕ)</h2>\n${upgraded.map(renderSection).join('')}` : ''}
 
-<h2>2. Новые клубные переходы (ДО и ПОСЛЕ)</h2>
-${added.map(renderSection).join('')}
+${added.length ? `<h2>${filtered ? '8 новых не-луповых переходов (ДО и ПОСЛЕ)' : '2. Новые клубные переходы (ДО и ПОСЛЕ)'}</h2>\n${added.map(renderSection).join('')}` : ''}
 
-<h2>3. DJ Director (автовыбор переходов в сете)</h2>
+<h2>DJ Director (автовыбор переходов в сете)</h2>
 <p>Цепочка из 5 последовательных переходов (6 треков), выбранных контекстным директором <code>chooseDjLabTransition</code> с учётом темпа, тональности, энергии и cooldown-бюджета.</p>
 ${directorEntries.length ? directorEntries.map((e, idx) => renderEntry(e, `Переход #${idx + 1}: выбран стиль ${e.afterStyle}${e.directorReasons?.length ? ` (${e.directorReasons.join(', ')})` : ''}`)).join('') : '<p><em>Не удалось собрать сет из библиотеки.</em></p>'}
 
@@ -487,6 +486,13 @@ function main(): void {
   const dataDir = path.resolve(arg('--data-dir', DEFAULT_DATA_DIR));
   const ffmpeg = arg('--ffmpeg', DEFAULT_FFMPEG);
   const outDir = path.resolve(arg('--out', DEFAULT_OUT));
+  const stylesArg = arg('--styles', '');
+  const styleFilter = stylesArg
+    ? new Set(stylesArg.split(',').map((s) => s.trim()).filter(Boolean) as DjLabStyleId[])
+    : null;
+  const activeStyles = styleFilter
+    ? DJ_LAB_STYLES.filter((s) => styleFilter.has(s.id))
+    : [...DJ_LAB_STYLES];
   assertOutputOutsideProfile(dataDir, outDir);
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -502,14 +508,14 @@ function main(): void {
   const djTracks = readableTracks.map((t) => ({ track: t, djTrack: toDjTrack(t, features.get(t.hash)) }));
 
   const styleCandidates = new Map<DjLabStyleId, { a: Track; b: Track; plan: TransitionPlan }[]>();
-  for (const s of DJ_LAB_STYLES) styleCandidates.set(s.id, []);
+  for (const s of activeStyles) styleCandidates.set(s.id, []);
 
   for (let i = 0; i < djTracks.length; i++) {
     for (let j = 0; j < djTracks.length; j++) {
       if (i === j || djTracks[i].track.hash === djTracks[j].track.hash) continue;
       const a = djTracks[i];
       const b = djTracks[j];
-      for (const s of DJ_LAB_STYLES) {
+      for (const s of activeStyles) {
         const plan = planDjLabTransition(a.djTrack, b.djTrack, DEFAULT_AUTOMIX_SETTINGS, s.id);
         if (plan) styleCandidates.get(s.id)!.push({ a: a.track, b: b.track, plan });
       }
@@ -521,7 +527,7 @@ function main(): void {
   const sections: StyleSection[] = [];
 
   // Process rarer styles first so they don't lose diverse tracks to common styles
-  const orderedStyles = [...DJ_LAB_STYLES].sort(
+  const orderedStyles = [...activeStyles].sort(
     (x, y) => styleCandidates.get(x.id)!.length - styleCandidates.get(y.id)!.length,
   );
   const sectionById = new Map<DjLabStyleId, StyleSection>();
@@ -609,7 +615,7 @@ function main(): void {
     sectionById.set(spec.id, sec);
   }
 
-  for (const spec of DJ_LAB_STYLES) sections.push(sectionById.get(spec.id)!);
+  for (const spec of activeStyles) sections.push(sectionById.get(spec.id)!);
 
   // Build 5-transition DJ Director Auto-Set
   const dir = buildDirectorSequence(readableTracks, features);
@@ -665,7 +671,7 @@ function main(): void {
 
   const upgraded = sections.filter((s) => s.category === 'upgraded');
   const added = sections.filter((s) => s.category === 'new');
-  const html = renderHtml(upgraded, added, directorEntries, readableTracks.length);
+  const html = renderHtml(upgraded, added, directorEntries, readableTracks.length, !!styleFilter);
   fs.writeFileSync(path.join(outDir, 'index.html'), html);
   fs.writeFileSync(
     path.join(outDir, 'manifest.json'),

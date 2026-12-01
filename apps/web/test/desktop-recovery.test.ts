@@ -105,3 +105,28 @@ it('does not overwrite a new Play when an older recovery is waiting for desktop 
   expect((player as any).restoredPosition).toBe(0);
   expect((player as any).originalOrder).toBeNull();
 });
+
+it('forwards allowDisliked only for an explicitly clicked disliked track and suppresses dislike error toasts', async () => {
+  const notify = vi.fn();
+  const trackMap = new Map<string, any>([
+    ['ok1', { id: 'ok1', title: 'ok1', duration: 120, status: 'ok', reaction: 0, analysis: {} }],
+    ['bad', { id: 'bad', title: 'bad', duration: 120, status: 'ok', reaction: -1, analysis: {} }],
+    ['ok2', { id: 'ok2', title: 'ok2', duration: 120, status: 'ok', reaction: 0, analysis: {} }],
+  ]);
+  const player = new PlayerController(id => trackMap.get(id), notify);
+  controllers.push(player);
+
+  await player.playTracks(['ok1', 'bad', 'ok2'], 0, { type: 'library', label: 'Медиатека' });
+  expect(player.state.queue.map(e => e.trackId)).toEqual(['ok1', 'ok2']);
+  expect(bridge.nativeMix.startSource.mock.calls[0][1].allowDisliked).toBeUndefined();
+
+  bridge.nativeMix.startSource.mockClear();
+  await player.playTracks(['ok1', 'bad', 'ok2'], 1, { type: 'library', label: 'Медиатека' });
+  expect(player.state.queue.map(e => e.trackId)).toEqual(['ok1', 'bad', 'ok2']);
+  expect(player.state.index).toBe(1);
+  expect(bridge.nativeMix.startSource.mock.calls[0][1].allowDisliked).toBe(true);
+
+  bridge.nativeMix.startSource.mockRejectedValueOnce(new Error('Эта песня отмечена дизлайком'));
+  await player.startAt(0, 0, 'skip', false, false);
+  expect(notify).not.toHaveBeenCalled();
+});

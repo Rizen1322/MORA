@@ -106,12 +106,12 @@ function assertValidPlan(plan: TransitionPlan, fxA: SynthDjFixture, fxB: SynthDj
   }
 }
 
-describe('DJ Lab Planner (all 15 styles)', () => {
-  it('defines exactly 15 unique styles (5 upgraded + 10 new)', () => {
-    expect(DJ_LAB_STYLES).toHaveLength(15);
+describe('DJ Lab Planner (all 23 styles)', () => {
+  it('defines exactly 23 unique styles (5 upgraded + 18 new)', () => {
+    expect(DJ_LAB_STYLES).toHaveLength(23);
     expect(DJ_LAB_STYLES.filter((s) => s.category === 'upgraded')).toHaveLength(5);
-    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(10);
-    expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(15);
+    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(18);
+    expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(23);
   });
 
   const houseA = () =>
@@ -120,10 +120,18 @@ describe('DJ Lab Planner (all 15 styles)', () => {
     makeDjFixture('house-b', { style: 'house', bpm: 126, tonic: 0, mode: 'minor', bars: 32, seed: 102, introBars: 8, outroBars: 8 }, { introBreakdownDrop: true });
   const technoB = () =>
     makeDjFixture('techno-b', { style: 'techno', bpm: 128, tonic: 7, mode: 'minor', bars: 32, seed: 103, introBars: 8, outroBars: 8 }, { introBreakdownDrop: true });
+  const hiphop90 = () =>
+    makeDjFixture('hiphop-90', { style: 'hiphop', bpm: 90, tonic: 5, mode: 'minor', bars: 32, seed: 106, introBars: 4, outroBars: 4 });
   const hiphopB = () =>
     makeDjFixture('hiphop-b', { style: 'hiphop', bpm: 92, tonic: 5, mode: 'minor', bars: 32, seed: 104, introBars: 4, outroBars: 4 });
+  const pop105 = () =>
+    makeDjFixture('pop-105', { style: 'house', bpm: 105, tonic: 0, mode: 'minor', bars: 32, seed: 107, introBars: 4, outroBars: 4 });
+  const house118 = () =>
+    makeDjFixture('house-118', { style: 'house', bpm: 118, tonic: 7, mode: 'minor', bars: 32, seed: 108, introBars: 4, outroBars: 4 });
   const dnbB = () =>
     makeDjFixture('dnb-b', { style: 'dnb', bpm: 170, tonic: 2, mode: 'minor', bars: 36, seed: 105, introBars: 4, outroBars: 4 }, { introBreakdownDrop: true });
+  const dnb176 = () =>
+    makeDjFixture('dnb-176', { style: 'dnb', bpm: 176, tonic: 5, mode: 'minor', bars: 36, seed: 109, introBars: 4, outroBars: 4 });
 
   const stylePairs: { style: DjLabStyleId; getA: () => SynthDjFixture; getB: () => SynthDjFixture }[] = [
     { style: 'club-beatmatch-blend', getA: houseA, getB: houseB },
@@ -141,6 +149,14 @@ describe('DJ Lab Planner (all 15 styles)', () => {
     { style: 'sidechain-pump-blend', getA: houseA, getB: technoB },
     { style: 'double-drop', getA: houseA, getB: houseB },
     { style: 'teaser-stabs', getA: houseA, getB: houseB },
+    { style: 'slam-on-the-one', getA: houseA, getB: dnbB },
+    { style: 'submerge-emerge', getA: houseA, getB: hiphopB },
+    { style: 'eq-ghost-blend', getA: houseA, getB: technoB },
+    { style: 'air-peel-handoff', getA: houseA, getB: hiphopB },
+    { style: 'half-double-gearshift', getA: hiphop90, getB: dnb176 },
+    { style: 'filter-stutter-drop', getA: houseA, getB: dnbB },
+    { style: 'tempo-ladder-ride', getA: pop105, getB: house118 },
+    { style: 'riser-tension-hijack', getA: houseA, getB: dnbB },
   ];
 
   for (const { style, getA, getB } of stylePairs) {
@@ -279,5 +295,42 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
       history.push(chosen);
     }
     expect(new Set(history).size).toBeGreaterThanOrEqual(5);
+  });
+
+  it('prevents loop domination and achieves broad variety across a 16-track mixed-BPM set', () => {
+    const loopFamily = new Set<DjLabStyleId>(['club-loop-roll', 'fakeout-drop-swap', 'loop-b-intro-lock']);
+    const echoFamily = new Set<DjLabStyleId>(['club-echo-drop', 'club-slowing-echo', 'spiral-echo-launch', 'space-reverb-wash']);
+    const basePool = [
+      makeDjFixture('house-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 101, introBars: 8, outroBars: 8 }).track,
+      makeDjFixture('hiphop-90', { style: 'hiphop', bpm: 90, tonic: 5, mode: 'minor', bars: 32, seed: 106, introBars: 4, outroBars: 4 }).track,
+      makeDjFixture('dnb-176', { style: 'dnb', bpm: 176, tonic: 5, mode: 'minor', bars: 36, seed: 109, introBars: 4, outroBars: 4 }).track,
+      makeDjFixture('techno-b', { style: 'techno', bpm: 128, tonic: 7, mode: 'minor', bars: 32, seed: 103, introBars: 8, outroBars: 8 }, { introBreakdownDrop: true }).track,
+      makeDjFixture('pop-105', { style: 'house', bpm: 105, tonic: 0, mode: 'minor', bars: 32, seed: 107, introBars: 4, outroBars: 4 }).track,
+      makeDjFixture('house-118', { style: 'house', bpm: 118, tonic: 7, mode: 'minor', bars: 32, seed: 108, introBars: 4, outroBars: 4 }).track,
+      makeDjFixture('hiphop-b', { style: 'hiphop', bpm: 92, tonic: 5, mode: 'minor', bars: 32, seed: 104, introBars: 4, outroBars: 4 }).track,
+      makeDjFixture('house-b', { style: 'house', bpm: 126, tonic: 0, mode: 'minor', bars: 32, seed: 102, introBars: 8, outroBars: 8 }, { introBreakdownDrop: true }).track,
+      makeDjFixture('dnb-b', { style: 'dnb', bpm: 170, tonic: 2, mode: 'minor', bars: 36, seed: 105, introBars: 4, outroBars: 4 }, { introBreakdownDrop: true }).track,
+    ];
+    const pool = Array.from({ length: 16 }, (_, idx) => ({
+      ...basePool[idx % basePool.length],
+      id: `mix-set-${idx}`,
+    }));
+    const history: DjLabStyleId[] = [];
+    for (let i = 0; i < pool.length - 1; i++) {
+      const plan = chooseDjLabTransition(pool[i], pool[i + 1], DEFAULT_AUTOMIX_SETTINGS, history.slice(-8));
+      expect(plan).not.toBeNull();
+      const chosen = (plan!.debug.djLab as { style: DjLabStyleId }).style;
+      if (loopFamily.has(chosen)) {
+        const recent = history.slice(-4);
+        expect(recent.some((s) => loopFamily.has(s))).toBe(false);
+      }
+      if (i > 0 && echoFamily.has(chosen)) {
+        expect(echoFamily.has(history[i - 1])).toBe(false);
+      }
+      history.push(chosen);
+    }
+    const loopCount = history.filter((s) => loopFamily.has(s)).length;
+    expect(loopCount).toBeLessThanOrEqual(3);
+    expect(new Set(history).size).toBeGreaterThanOrEqual(9);
   });
 });
