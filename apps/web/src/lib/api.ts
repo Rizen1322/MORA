@@ -82,7 +82,7 @@ export interface ListeningReadiness { trackId: string; state: 'loading' | 'ready
 export interface ListeningPreparation { total: number; ready: number; unavailable: number; cancelled: boolean; complete: boolean; tracks: ListeningReadiness[]; plansReady: number; plansTotal: number; plansFailed: number }
 export interface Lyrics {
   status: 'synced' | 'plain' | 'none';
-  lines: { t: number; text: string }[];
+  lines: { t: number; text: string; words?: { t: number; end: number; text: string }[] }[];
   plain: string;
   source: 'lrclib' | 'file' | null;
   matched?: { title: string; artist: string; duration: number | null };
@@ -192,7 +192,7 @@ export interface AppSettings {
   sound: SoundSettings;
   yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean };
   downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
-  desktop?: { discordRpc?: boolean; globalHotkeys?: boolean };
+  desktop?: { discordRpc?: boolean; discordClientId?: string; globalHotkeys?: boolean };
 }
 
 export interface DjStyleInfo {
@@ -301,6 +301,7 @@ export interface LanInfo {
 
 export interface HandoffPayload {
   queueTrackIds?: string[];
+  queueIndex?: number;
   positionSec: number;
   playing: boolean;
   trackId: string;
@@ -578,6 +579,7 @@ export const api = {
   scanWatchFolder: (id: string) => req<{ ok: boolean; jobId?: string; total?: number }>('POST', `/api/watch-folders/${encodeURIComponent(id)}/scan`, {}),
   lanInfo: () => req<LanInfo>('GET', '/api/lan/info'),
   desktopLanInfo: () => req<{ info: LanInfo | null }>('GET', '/api/desktop/lan'),
+  discordStatus: () => req<{ state: 'off' | 'connecting' | 'connected' | 'error'; error: string | null }>('GET', '/api/desktop/discord-rpc'),
   setDesktopLan: (enabled: boolean) => req<{ info: LanInfo | null }>('POST', '/api/desktop/lan', { enabled }),
   lanSyncBundle: () => req<Record<string, unknown>>('GET', '/api/lan/sync-bundle'),
   pushLanSyncBundle: (bundle: Record<string, unknown>) => req<{ ok: boolean; merged?: number }>('POST', '/api/lan/sync-bundle', bundle),

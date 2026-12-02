@@ -18,6 +18,22 @@ struct NativeLyricLine: Equatable {
         self.text = text
         self.words = words
     }
+
+    func displayWords(next: Double?, duration: Double) -> [NativeLyricWord] {
+        if !words.isEmpty { return words }
+        let tokens = text.split(whereSeparator: \.isWhitespace)
+        let weights = tokens.map(\.count)
+        let total = weights.reduce(0, +)
+        let boundary = next ?? (duration > time ? duration : .infinity)
+        let span = min(boundary - time, max(0.65, Double(tokens.count) * 0.62))
+        guard total > 0, span > 0 else { return [] }
+        var cursor = time
+        return tokens.enumerated().map { index, token in
+            let start = cursor
+            cursor += span * Double(weights[index]) / Double(total)
+            return NativeLyricWord(time: start, end: cursor, text: (index > 0 ? " " : "") + String(token))
+        }
+    }
 }
 
 /// What LRCLIB matched, so the listener can judge a wrong match.
@@ -138,6 +154,7 @@ enum NativeLyricsParser {
 
     private static let lrcOffsetRegex = try! NSRegularExpression(pattern: #"\[offset:\s*([+-]?\d+)\s*\]"#, options: .caseInsensitive)
     private static let lrcStampRegex = try! NSRegularExpression(pattern: #"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]"#)
+    private static let lrcWordRegex = try! NSRegularExpression(pattern: #"<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>"#)
     private static let lrcTagStripRegex = try! NSRegularExpression(pattern: #"\[[^\]]*\]"#)
     private static let cleanTitleRegex = try! NSRegularExpression(
         pattern: #"[(\[](?:official\s*(?:music\s*)?(?:video|audio|clip|lyric video)|lyrics?|lyric video|hd|hq|4k|audio|video|клип|премьера[^)\]]*)[)\]]"#,
@@ -158,28 +175,43 @@ enum NativeLyricsParser {
             offsetSeconds = ms / 1000.0
         }
 
-        var entries: [(index: Int, time: Double, text: String)] = []
+        func timestamp(_ mark: NSTextCheckingResult, in text: String) -> Double? {
+            guard let minutes = Range(mark.range(at: 1), in: text), let seconds = Range(mark.range(at: 2), in: text),
+                  let min = Double(text[minutes]), let sec = Double(text[seconds].replacingOccurrences(of: ":", with: ".")) else { return nil }
+            return min * 60 + sec
+        }
+        var entries: [(index: Int, line: NativeLyricLine)] = []
         var counter = 0
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
             let nsRange = NSRange(line.startIndex..., in: line)
             let matches = lrcStampRegex.matches(in: line, range: nsRange)
-            guard !matches.isEmpty else { continue }
-            let words = lrcTagStripRegex.stringByReplacingMatches(in: line, range: nsRange, withTemplate: "")
+            guard let first = matches.first, let original = timestamp(first, in: line) else { continue }
+            let body = lrcTagStripRegex.stringByReplacingMatches(in: line, range: nsRange, withTemplate: "")
+            let bodyRange = NSRange(body.startIndex..., in: body)
+            let markers = lrcWordRegex.matches(in: body, range: bodyRange)
+            let text = lrcWordRegex.stringByReplacingMatches(in: body, range: bodyRange, withTemplate: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             for m in matches {
-                guard let mr = Range(m.range(at: 1), in: line),
-                      let sr = Range(m.range(at: 2), in: line),
-                      let mins = Double(line[mr]),
-                      let secs = Double(line[sr].replacingOccurrences(of: ":", with: ".")) else { continue }
-                let t = max(0, mins * 60.0 + secs - offsetSeconds)
-                entries.append((counter, t, words))
+                guard let time = timestamp(m, in: line) else { continue }
+                let shift = time - original - offsetSeconds
+                let words: [NativeLyricWord] = zip(markers, markers.dropFirst()).compactMap { marker, next in
+                    guard let start = timestamp(marker, in: body), let end = timestamp(next, in: body),
+                          let range = Range(NSRange(location: NSMaxRange(marker.range),
+                              length: next.range.location - NSMaxRange(marker.range)), in: body) else { return nil }
+                    let word = String(body[range]), t = max(0, start + shift), e = max(0, end + shift)
+                    guard e > t, !word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                    return NativeLyricWord(time: t, end: e, text: word)
+                }
+                let complete = words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines) == text
+                entries.append((counter, NativeLyricLine(time: max(0, time - offsetSeconds), text: text,
+                    words: complete ? words : [])))
                 counter += 1
             }
         }
         return entries
-            .sorted { $0.time == $1.time ? $0.index < $1.index : $0.time < $1.time }
-            .map { NativeLyricLine(time: $0.time, text: $0.text) }
+            .sorted { $0.line.time == $1.line.time ? $0.index < $1.index : $0.line.time < $1.line.time }
+            .map { $0.line }
     }
 
     /// Removes upload decorations ("Official Video", "Lyrics", "HD") while preserving version words.

@@ -5,7 +5,8 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import type { TrackRow } from './library.ts';
+import { sha256File, type TrackRow } from './library.ts';
+import { isLanHash, lanTrackAnalysis, lanTrackFiles, saveLanTrackAnalysis } from './lan-tracks.ts';
 import { readRecipe, recipeContext, type RecipeContext } from './phrase-recipes.ts';
 
 const RESOLVE_TIMEOUT_MS = 20000;
@@ -132,8 +133,22 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
     return creds;
   });
   app.post('/api/mobile/import-file', async (req: any, reply: any) => {
+    if (req.body?.hash !== undefined && !hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
     try { return await importNativeFile(services, req.body); }
     catch (error) { return reply.code(422).send({ error: (error as Error).message }); }
+  });
+  app.get<{ Querystring: { hash?: string } }>('/api/mobile/lan-tracks', async (req, reply) => {
+    if (!hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
+    const hash = req.query.hash;
+    if (hash === undefined) return { tracks: lanTrackFiles(services) };
+    if (!isLanHash(hash)) return reply.code(400).send({ error: 'Некорректный SHA-256' });
+    return { analysis: lanTrackAnalysis(services, hash) };
+  });
+  app.put<{ Body: { hash?: string; analysis?: unknown } }>('/api/mobile/lan-tracks', async (req, reply) => {
+    if (!hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
+    const hash = req.body?.hash;
+    if (!isLanHash(hash) || !saveLanTrackAnalysis(services, hash, req.body.analysis)) return reply.code(422).send({ error: 'Несовместимый анализ трека' });
+    return { ok: true };
   });
   app.post('/api/mobile/native-sources', async (req: any, reply: any) => {
     try { return await nativeSources(services, req.body?.entries, req.body?.previousId, req.body?.nativeFiles); }
@@ -155,7 +170,7 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
 
 /** Swift stages a private copy, never an arbitrary path or a provider's original document. */
 export async function importNativeFile(s: Services, body: unknown) {
-  const { file, name } = (body ?? {}) as { file?: unknown; name?: unknown };
+  const { file, name, hash, analysis } = (body ?? {}) as { file?: unknown; name?: unknown; hash?: unknown; analysis?: unknown };
   if (typeof file !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[a-z0-9]{1,8}$/i.test(file)
     || typeof name !== 'string' || !name || name.length > 200 || path.basename(name) !== name || /[\x00-\x1f]/.test(name)) throw Error('Некорректный файл импорта');
   const root = path.resolve(s.cfg.dataDir, 'incoming', 'native'), staged = path.join(root, file);
@@ -164,7 +179,13 @@ export async function importNativeFile(s: Services, body: unknown) {
   try {
     const stat = await fs.stat(staged);
     if (!stat.isFile() || !stat.size || stat.size > 2 * 1024 * 1024 * 1024) throw Error('Выберите непустой аудиофайл размером до 2 ГБ');
-    const result = await s.lib.importFile(staged, name, 'managed');
+    let verified;
+    if (hash !== undefined) {
+      verified = await sha256File(staged);
+      if (!isLanHash(hash) || verified.hash !== hash) throw Error('Контрольная сумма аудиофайла не совпала');
+      saveLanTrackAnalysis(s, hash, analysis);
+    }
+    const result = verified ? await s.lib.importFile(staged, name, 'managed', verified) : await s.lib.importFile(staged, name, 'managed');
     return { trackId: result.track.id, duplicate: result.duplicate, title: result.track.title };
   } finally { await fs.rm(staged, { force: true }); }
 }

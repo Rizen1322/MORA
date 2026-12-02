@@ -11,6 +11,7 @@ import { ResolverUpdater } from '../desktop/src/resolver-update.mjs';
 import { AppUpdates } from '../desktop/src/app-update.mjs';
 import { GithubNsisUpdater } from './app-updater.mjs';
 import { startLanListener } from './lan.ts';
+import { registerLanAudioRoutes } from './lan-audio.ts';
 import path from 'node:path';
 
 const token = process.env.AUTOMIX_LAUNCH_TOKEN ?? '';
@@ -70,6 +71,7 @@ try {
   const resolver = new ResolverUpdater({ directory: path.join(profile, 'resolver-updates'), bundled: path.join(resources, 'yt-dlp/yt-dlp.exe'), fetcher: network.fetch });
   process.env.YTDLP_PATH = resolver.executable();
   const created = await createApp({ host: '127.0.0.1', port: wanted, accessToken: token, desktopPlaybackToken }, { deferVerifySources: true });
+  registerLanAudioRoutes(created.app, created.services);
   let lan: Awaited<ReturnType<typeof startLanListener>> | undefined;
   let lanChange = Promise.resolve();
   const stopLan = async () => {

@@ -105,6 +105,7 @@ describe('Discord IPC framing & buildActivity', () => {
     const pipesTried: string[] = [];
     let activeSocket: FakePipeSocket | null = null;
     const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
       platform: 'win32',
       enabled: false,
       reconnectMinMs: 5000,
@@ -153,6 +154,7 @@ describe('Discord IPC framing & buildActivity', () => {
   it('backs off cleanly without throwing when Discord is not running', async () => {
     const log = vi.fn();
     const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
       platform: 'win32',
       enabled: true,
       log,
@@ -164,5 +166,33 @@ describe('Discord IPC framing & buildActivity', () => {
     });
     await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
     await rpc.close();
+  });
+
+  it('reports an invalid application ID and reconnects when the user replaces it', async () => {
+    const sockets: FakePipeSocket[] = [];
+    const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
+      platform: 'win32',
+      enabled: true,
+      connect: () => {
+        const socket = new FakePipeSocket();
+        sockets.push(socket);
+        queueMicrotask(() => socket.emit('connect'));
+        return socket as any;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(sockets[0]?.writes).toHaveLength(1));
+      sockets[0].emit('data', encodeIpcFrame(OP_CLOSE, { code: 4000, message: 'Invalid Client ID' }));
+      expect(rpc.status()).toEqual({ state: 'error', error: 'Discord отклонил Application ID' });
+      rpc.update({ trackId: 'song', title: 'Track' });
+      expect(sockets).toHaveLength(1);
+      rpc.setClientId('234567890123456789');
+      await vi.waitFor(() => expect(sockets[1]?.writes).toHaveLength(1));
+      expect(decodeIpcFrames(sockets[1].writes[0]).frames[0].payload).toMatchObject({ client_id: '234567890123456789' });
+      sockets[1].emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+      expect(rpc.status()).toEqual({ state: 'connected', error: null });
+      expect(decodeIpcFrames(sockets[1].writes[1]).frames[0].payload).toMatchObject({ cmd: 'SET_ACTIVITY' });
+    } finally { await rpc.close(); }
   });
 });

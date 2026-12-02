@@ -1196,7 +1196,8 @@ export class PlayerController {
 
   // ---------------------------------------------------------------- playback
 
-  async playTracks(trackIds: string[], startIndex: number, context: PlayContext, playlistEntryIds?: number[]): Promise<void> {
+  async playTracks(trackIds: string[], startIndex: number, context: PlayContext, playlistEntryIds?: number[],
+    handoff?: { position: number; paused: boolean }): Promise<void> {
     this.queueRevision++;
     this.previewRevision++;
     this.resetWaveBuffer();
@@ -1205,12 +1206,12 @@ export class PlayerController {
         ? { sourcePlaylistId: context.id, playlistEntryId: playlistEntryIds![i] } : {}) }));
     const allowDislikedList = context.label === 'Не нравится';
     const chosen = rawQueue[startIndex];
-    const queue = chosen && !allowDislikedList
+    const queue = chosen && !allowDislikedList && !handoff
       ? rawQueue.filter((entry, i) => i === startIndex || !this.isDisliked(entry.trackId))
       : rawQueue;
     this.originalOrder = null;
     let index = chosen ? Math.max(0, queue.indexOf(chosen)) : startIndex;
-    if (this.state.shuffle) {
+    if (this.state.shuffle && !handoff) {
       const first = queue[index];
       const rest = queue.filter((_, i) => i !== index);
       shuffleInPlace(rest);
@@ -1218,10 +1219,10 @@ export class PlayerController {
       queue.splice(0, queue.length, first, ...rest);
       index = 0;
     }
-    this.set({ queue, index, context, error: null });
+    this.set({ queue, index, context, error: null, ...(handoff ? { shuffle: false } : {}) });
     const startEntry = queue[index];
-    if (startEntry && this.isDisliked(startEntry.trackId)) await this.startAt(index, 0, 'skip', false, true);
-    else await this.startAt(index, 0);
+    await this.startAt(index, handoff?.position ?? 0, 'skip', handoff?.paused ?? false,
+      !!startEntry && this.isDisliked(startEntry.trackId));
   }
 
   /**

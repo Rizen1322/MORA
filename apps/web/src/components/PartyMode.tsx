@@ -6,6 +6,7 @@ import { Cover, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
+import { WindowControls } from './WindowControls.tsx';
 import { WordLyricLine } from './WordLyricLine.tsx';
 import { methodShort } from '../lib/format.ts';
 
@@ -60,13 +61,13 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
     <div className="party-mode" role="dialog" aria-modal="true" aria-label="Режим вечеринки" ref={dialogRef}>
       <PlayerBackdrop cover={t.coverUrl} next={nextTrack?.coverUrl ?? null} k={k} />
       <header className="party-top">
-        <div style={{ minWidth: 0 }}>
-          <div className="caption dim" style={{ textTransform: 'uppercase', letterSpacing: '0.12em' }}>Режим вечеринки</div>
-          <div className="t-title ellipsis" style={{ fontSize: 18 }}>{t.title} — <span className="muted">{t.artist}</span></div>
+        <div className="party-track">
+          <div className="caption muted">Режим вечеринки</div>
+          <div className="t-title ellipsis">{t.title} — <span className="muted">{t.artist}</span></div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="party-actions">
           {p.transition?.active ? (
-            <TransitionMomentHud transition={p.transition} />
+            <TransitionMomentHud transition={p.transition} compact />
           ) : p.nextPlan ? (
             <span className="automix-pill">
               <span className="pulse" aria-hidden="true" />
@@ -77,6 +78,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
             <X size={16} /> Выйти
           </button>
         </div>
+        <WindowControls />
       </header>
 
       <div className="party-main">
@@ -135,7 +137,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
         <WaveformSeekbar p={p} trackId={t.id} />
         <div className="party-controls-row">
           <div className="small muted ellipsis">{p.context?.label ?? 'Очередь'}</div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div className="party-transport">
             <button type="button" className="icon-btn" aria-label="Предыдущий" onClick={() => void controller.prevTrack()}>
               <SkipBack size={24} weight="fill" />
             </button>
@@ -149,7 +151,6 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
               <SkipForward size={24} weight="fill" />
             </button>
           </div>
-          <div style={{ width: 90 }} />
         </div>
       </footer>
     </div>

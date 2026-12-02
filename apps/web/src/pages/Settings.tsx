@@ -168,6 +168,17 @@ function DesktopSettings() {
   const [updating, setUpdating] = useState(false);
   const [resolverMessage, setResolverMessage] = useState('');
   const [resolverError, setResolverError] = useState('');
+  const [discordId, setDiscordId] = useState<string | null>(null);
+  const [discordMessage, setDiscordMessage] = useState('');
+  const [discordStatus, setDiscordStatus] = useState<Awaited<ReturnType<typeof api.discordStatus>> | null>(null);
+  const discordRpc = !!s?.desktop?.discordRpc;
+  useEffect(() => {
+    if (!discordRpc) return;
+    const poll = () => void api.discordStatus().then(setDiscordStatus).catch(() => {});
+    poll();
+    const timer = setInterval(poll, 3000);
+    return () => clearInterval(timer);
+  }, [discordRpc]);
   const resolverAction = async (action: 'check' | 'install' | 'rollback') => {
     setUpdating(true); setResolverError(''); setResolverMessage('');
     try {
@@ -183,23 +194,35 @@ function DesktopSettings() {
     return desktop!.onImport((p) => setProgress(p.total ? p.done / p.total : null));
   }, []);
   if (!info) return null;
-  const discordRpc = !!s?.desktop?.discordRpc;
   const globalHotkeys = s?.desktop?.globalHotkeys ?? true;
   return (
     <Group title="Приложение" footer={resolverError ? <span role="alert" className="error-text">{resolverError}</span> : resolverMessage ? <span role="status">{resolverMessage}</span> : undefined}>
       <Row title="Закрывать окно в трей" desc="Музыка играет и после закрытия окна. Выйти можно через значок в области уведомлений.">
         <Switch checked={info.closeToTray} onChange={(v) => void desktop!.setCloseToTray(v).then((r) => setInfo({ ...info, ...r }))} label="Закрывать окно в трей" />
       </Row>
-      <Row title="Discord Rich Presence" desc="Показывать текущий трек и статус AutoMix в профиле Discord.">
+      <Row title="Discord Rich Presence" desc={discordRpc
+        ? discordStatus?.error ?? (discordStatus?.state === 'connected' ? 'Discord подключён' : 'Подключение к Discord…')
+        : 'Показывать текущий трек и статус AutoMix в профиле Discord.'}>
         <Switch
           checked={discordRpc}
-          onChange={(v) => {
-            void save({ desktop: { ...(s?.desktop ?? {}), discordRpc: v } });
-            void window.automixDesktop?.setDiscordRpc?.(v).catch(() => {});
-          }}
+          onChange={(v) => { setDiscordStatus(null); void save({ desktop: { ...(s?.desktop ?? {}), discordRpc: v } }); }}
           label="Discord Rich Presence"
         />
       </Row>
+      {discordRpc && (
+        <Row wide title="Application ID Discord" desc={discordMessage || 'ID приложения MORA из Discord Developer Portal.'}>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            const value = (discordId ?? s?.desktop?.discordClientId ?? '').trim();
+            if (!/^\d{17,20}$/.test(value)) { setDiscordMessage('Введите Application ID из 17–20 цифр'); return; }
+            void save({ desktop: { ...(s?.desktop ?? {}), discordClientId: value } }).then(() => setDiscordMessage('Application ID сохранён'));
+          }}>
+            <input aria-label="Application ID Discord" inputMode="numeric" maxLength={20} autoComplete="off"
+              value={discordId ?? s?.desktop?.discordClientId ?? ''} onChange={(event) => { setDiscordId(event.target.value); setDiscordMessage(''); }} />
+            <button type="submit" className="btn btn-secondary btn-sm">Сохранить</button>
+          </form>
+        </Row>
+      )}
       <Row title="Глобальные горячие клавиши" desc="Управление воспроизведением (Play/Pause, Next, Prev), когда окно MORA свёрнуто.">
         <Switch
           checked={globalHotkeys}
@@ -502,6 +525,7 @@ function LanSyncGroup() {
       markHandoffPushed();
       await api.handoffPush({
         queueTrackIds: queue,
+        queueIndex: s.index,
         positionSec: s.position,
         playing: s.status === 'playing' || s.status === 'buffering',
         trackId,
@@ -510,6 +534,8 @@ function LanSyncGroup() {
         deviceName: info?.deviceName,
         updatedAt: Date.now(),
       });
+      const current = controller.state;
+      if (current.queue[current.index]?.trackId === trackId && (s.status === 'playing' || s.status === 'buffering')) controller.pause();
       toast('Очередь отправлена для продолжения на телефоне', 'success');
     } catch (e) {
       toast((e as Error).message, 'error');

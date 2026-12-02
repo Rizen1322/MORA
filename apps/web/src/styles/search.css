@@ -125,7 +125,8 @@
 .lyrics-line.past { opacity: 0.4; }
 .lyrics-line.now { color: var(--text); opacity: 1; }
 .lyrics-word { color: inherit; transition: color 120ms ease, text-shadow 120ms ease; }
-.lyrics-word.past { color: var(--text-2); }
+.lyrics-line.now .lyrics-word:not(.now):not(.past) { color: var(--text-3); }
+.lyrics-line.now .lyrics-word.past { color: var(--text); }
 .lyrics-word.now { color: var(--accent-soft); text-shadow: 0 0 18px color-mix(in srgb, var(--accent-soft) 28%, transparent); }
 .lyrics-plain { white-space: pre-wrap; font-size: 15px; line-height: 1.7; color: var(--text-2); }
 .lyrics-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; color: var(--text-2); }

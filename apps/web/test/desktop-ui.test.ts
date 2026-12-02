@@ -49,6 +49,7 @@ vi.mock('../src/lib/playlist-export.ts', () => ({ exportPlaylistBackup: vi.fn() 
 
 import { SearchPage } from '../src/pages/Search.tsx';
 import { TrackList } from '../src/components/TrackList.tsx';
+import { WordLyricLine } from '../src/components/WordLyricLine.tsx';
 import { ConfirmModal, PromptModal } from '../src/components/common.tsx';
 import { LyricsPanel } from '../src/components/LyricsPanel.tsx';
 import { PlaylistBackup } from '../src/components/PlaylistBackup.tsx';
@@ -170,11 +171,13 @@ it('moves lyric highlighting earlier and later in the direction stated on the bu
   find(page, node => node.props?.['aria-label'] === 'Текст раньше на 0,25 с').props.onClick();
   page = render(LyricsPanel);
   expect(h.lyricsOffset).toHaveBeenLastCalledWith('a', 250);
-  expect(find(page, node => node.props?.['data-line'] === 0).props['aria-current']).toBe('true');
+  const activeLine = find(page, node => node.type === WordLyricLine && node.props.index === 0);
+  expect(activeLine.props.active).toBe(true);
+  expect(activeLine.props.line.words).toMatchObject([{ text: 'line', t: 10 }]);
   find(page, node => node.props?.['aria-label'] === 'Текст позже на 0,25 с').props.onClick();
   page = render(LyricsPanel);
   expect(h.lyricsOffset).toHaveBeenLastCalledWith('a', 0);
-  expect(find(page, node => node.props?.['data-line'] === 0).props['aria-current']).toBeUndefined();
+  expect(find(page, node => node.type === WordLyricLine && node.props.index === 0).props.active).toBe(false);
 });
 
 it('accepts backups above the former 16 MiB limit and rejects oversized files before reading', async () => {

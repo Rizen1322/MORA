@@ -28,7 +28,8 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
     if (req.query.refresh !== '1' && fs.existsSync(file)) {
       try {
         const c = JSON.parse(await fsp.readFile(file, 'utf8')) as { at: number; lyrics: Lyrics };
-        if (c.lyrics.status !== 'none' || Date.now() - c.at < NONE_TTL) return present(c.lyrics, media.content_hash, offsetMs);
+        const unparsedWordTimestamps = c.lyrics.lines.some(line => /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/.test(line.text));
+        if (!unparsedWordTimestamps && (c.lyrics.status !== 'none' || Date.now() - c.at < NONE_TTL)) return present(c.lyrics, media.content_hash, offsetMs);
       } catch { /* rebuilt below */ }
     }
     // Ready local words must not wait behind a cold/offline LRCLIB lookup.

@@ -45,7 +45,7 @@ export interface AppSettings {
   /** onlyWhenIdle (desktop, default on there): the whole library is analyzed only while the computer is idle
    * and on mains power; the current and next tracks always are. */
   analysis: { onlyWhenIdle: boolean };
-  desktop?: { discordRpc?: boolean; globalHotkeys?: boolean };
+  desktop?: { discordRpc?: boolean; discordClientId?: string; globalHotkeys?: boolean };
 }
 
 /** What the connected Yandex Music account is used for. Every switch defaults to on. */

@@ -5,7 +5,7 @@ export const OP_HANDSHAKE = 0;
 export const OP_FRAME = 1;
 export const OP_CLOSE = 2;
 
-export const DEFAULT_DISCORD_CLIENT_ID = '1358524034252570634';
+const validClientId = value => typeof value === 'string' && /^\d{17,20}$/.test(value);
 
 const DJ_STYLE_LABELS = {
   'club-beatmatch-blend': 'Клубный beatmatch-blend',
@@ -148,7 +148,8 @@ function activitySignature(activity) {
 /** Zero-dependency Windows named-pipe Discord Rich Presence client. */
 export class DiscordRpc {
   constructor(options = {}) {
-    this.clientId = options.clientId || process.env.MORA_DISCORD_CLIENT_ID || DEFAULT_DISCORD_CLIENT_ID;
+    this.fallbackClientId = validClientId(process.env.MORA_DISCORD_CLIENT_ID) ? process.env.MORA_DISCORD_CLIENT_ID : '';
+    this.clientId = validClientId(options.clientId) ? options.clientId : this.fallbackClientId;
     this.enabled = options.enabled === true;
     this.connectFn = options.connect || net.createConnection;
     this.platform = options.platform ?? process.platform;
@@ -169,8 +170,32 @@ export class DiscordRpc {
     this.lastSentStart = null;
     this.lastSentEnd = null;
     this.loggedUnavailable = false;
+    this.lastError = null;
+    this.invalidClient = false;
+    this.handshakeTimer = null;
 
     if (this.enabled) this.ensureConnected();
+  }
+
+  status() {
+    return {
+      state: !this.enabled ? 'off' : this.lastError || !this.clientId ? 'error' : this.ready ? 'connected' : 'connecting',
+      error: this.enabled ? this.lastError ?? (!this.clientId ? 'Укажите Application ID приложения Discord' : null) : null,
+    };
+  }
+
+  setClientId(id) {
+    const clientId = validClientId(id) ? id : this.fallbackClientId;
+    if (clientId === this.clientId) return;
+    this.clearReconnect();
+    this.connectGeneration++;
+    this.sendActivityPayload(null, false);
+    this.teardownSocket(true);
+    this.clientId = clientId;
+    this.invalidClient = false;
+    this.lastError = null;
+    this.backoffMs = this.reconnectMinMs;
+    this.ensureConnected();
   }
 
   setEnabled(enabled) {
@@ -187,6 +212,8 @@ export class DiscordRpc {
     }
     this.backoffMs = this.reconnectMinMs;
     this.lastSentSig = null;
+    this.invalidClient = false;
+    this.lastError = null;
     this.ensureConnected();
     if (this.ready && this.lastTrackState) {
       this.flushActivity(true);
@@ -236,7 +263,8 @@ export class DiscordRpc {
   }
 
   ensureConnected() {
-    if (!this.enabled || this.closed || this.ready || this.connecting || this.socket) return;
+    if (!this.enabled || !this.clientId || this.invalidClient || this.closed || this.ready
+      || this.connecting || this.socket || this.reconnectTimer) return;
     if (this.platform !== 'win32') return;
     this.clearReconnect();
     this.connecting = true;
@@ -247,7 +275,6 @@ export class DiscordRpc {
   async tryPipes(generation) {
     for (let index = 0; index < 10; index++) {
       if (this.closed || !this.enabled || generation !== this.connectGeneration) {
-        this.connecting = false;
         return;
       }
       const pipePath = `\\\\.\\pipe\\discord-ipc-${index}`;
@@ -255,7 +282,6 @@ export class DiscordRpc {
       if (socket) {
         if (this.closed || !this.enabled || generation !== this.connectGeneration) {
           try { socket.destroy(); } catch { /* ignore */ }
-          this.connecting = false;
           return;
         }
         this.attachSocket(socket);
@@ -265,6 +291,7 @@ export class DiscordRpc {
     this.connecting = false;
     if (!this.loggedUnavailable) {
       this.loggedUnavailable = true;
+      this.lastError = 'Локальный Discord недоступен. Откройте приложение Discord на ПК';
       this.log('Discord IPC pipe not found; will retry with backoff');
     }
     this.scheduleReconnect();
@@ -308,6 +335,13 @@ export class DiscordRpc {
     this.ready = false;
     this.rxBuffer = Buffer.alloc(0);
     this.loggedUnavailable = false;
+    this.lastError = null;
+    this.handshakeTimer = setTimeout(() => {
+      this.lastError = 'Discord не подтвердил подключение';
+      this.teardownSocket(false);
+      this.scheduleReconnect();
+    }, 5000);
+    this.handshakeTimer.unref?.();
 
     socket.on('data', chunk => {
       this.rxBuffer = Buffer.concat([this.rxBuffer, Buffer.from(chunk)]);
@@ -315,16 +349,22 @@ export class DiscordRpc {
       this.rxBuffer = rest;
       for (const frame of frames) {
         if (frame.opcode === OP_CLOSE) {
+          this.invalidClient = frame.payload?.code === 4000 && /client id/i.test(frame.payload?.message ?? '');
+          this.lastError = this.invalidClient ? 'Discord отклонил Application ID' : 'Discord закрыл соединение';
           this.teardownSocket(false);
-          this.scheduleReconnect();
+          if (!this.invalidClient) this.scheduleReconnect();
           return;
         }
         if (frame.opcode === OP_FRAME && frame.payload && typeof frame.payload === 'object') {
-          if (frame.payload.evt === 'READY' || (frame.payload.cmd === 'DISPATCH' && frame.payload.evt === 'READY')) {
+          if (frame.payload.evt === 'READY') {
+            clearTimeout(this.handshakeTimer);
+            this.handshakeTimer = null;
             this.ready = true;
             this.backoffMs = this.reconnectMinMs;
             this.lastSentSig = null;
             this.flushActivity(true);
+          } else if (frame.payload.cmd === 'SET_ACTIVITY') {
+            this.lastError = frame.payload.evt === 'ERROR' ? 'Discord отклонил публикацию статуса' : null;
           }
         }
       }
@@ -337,6 +377,8 @@ export class DiscordRpc {
     socket.on('close', () => {
       const wasActive = this.socket === socket;
       if (wasActive) {
+        clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = null;
         this.socket = null;
         this.ready = false;
         this.connecting = false;
@@ -374,6 +416,8 @@ export class DiscordRpc {
   }
 
   teardownSocket(sendCloseFrame) {
+    clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = null;
     const socket = this.socket;
     this.socket = null;
     this.ready = false;

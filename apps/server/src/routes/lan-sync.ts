@@ -104,7 +104,7 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
     return { hosts, port, token, qrPayload, deviceName };
   });
 
-  app.get('/api/lan/sync-bundle', async () => {
+  app.get<{ Querystring: { analysis?: string } }>('/api/lan/sync-bundle', async request => {
     const playlistsRows = q(db, 'SELECT id, name, description, created_at, updated_at FROM playlists ORDER BY created_at').all() as {
       id: string;
       name: string;
@@ -142,7 +142,7 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
       ORDER BY id
     `).all() as NonNullable<LanSyncBundle['transitionRatings']>;
 
-    const analysis = q(db, `
+    const analysis = request.query.analysis === '0' ? [] : q(db, `
       SELECT content_hash AS contentHash, version, status, data, summary, error, elapsed_ms AS elapsedMs, updated_at AS updatedAt
       FROM analysis
       WHERE status = 'done'
@@ -288,9 +288,9 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
           yandex: cur.yandex,
           downloads: { ...cur.downloads, ...(bundle.settings.downloads ?? {}) },
           analysis: cur.analysis,
-          desktop: { ...cur.desktop, ...(bundle.settings.desktop ?? {}) },
+          desktop: cur.desktop,
         });
-        kvSet(db, 'settings', { ...merged, version: 2 });
+        kvSet(db, 'settings', { ...merged, desktop: cur.desktop, version: 2 });
         counts.settings = true;
       }
     });
@@ -315,6 +315,8 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
       positionSec: b.positionSec,
       playing: b.playing === true,
       ...(Array.isArray(b.queueTrackIds) ? { queueTrackIds: b.queueTrackIds.filter((id): id is string => typeof id === 'string').slice(0, 500) } : {}),
+      ...(Number.isInteger(b.queueIndex) && b.queueIndex! >= 0 && b.queueTrackIds?.[b.queueIndex!] === b.trackId
+        && b.queueIndex! < 500 ? { queueIndex: b.queueIndex } : {}),
       updatedAt: Date.now(),
       ...(typeof b.deviceName === 'string' ? { deviceName: b.deviceName.slice(0, 120) } : {}),
     };

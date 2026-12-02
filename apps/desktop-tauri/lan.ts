@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 
 const publicRoutes = new Set([
   'GET /api/lan/sync-bundle', 'POST /api/lan/sync-bundle',
+  'GET /api/lan/tracks',
   'GET /api/handoff', 'POST /api/handoff',
   'GET /api/remote/state', 'POST /api/remote/command',
 ]);
@@ -33,8 +34,9 @@ export async function startLanListener(app: FastifyInstance, desktopToken: strin
     } else if (route === 'GET /api/lan/info') {
       response.setHeader('Content-Type', 'application/json; charset=utf-8');
       response.end(JSON.stringify(info()));
-    } else if (publicRoutes.has(route)) {
-      request.url = path;
+    } else if (publicRoutes.has(route) || /^(GET|PUT) \/api\/lan\/tracks\/[a-f0-9]{64}\/(audio|analysis)$/.test(route)) {
+      request.url = route === 'GET /api/lan/sync-bundle' && request.url?.endsWith('?analysis=0')
+        ? '/api/lan/sync-bundle?analysis=0' : path;
       request.headers.host = '127.0.0.1';
       request.headers['x-access-token'] = desktopToken;
       app.routing(request, response);

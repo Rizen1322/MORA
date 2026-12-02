@@ -7,6 +7,7 @@ export interface HandoffSnapshot {
   positionSec: number;
   playing: boolean;
   queueTrackIds?: string[];
+  queueIndex?: number;
   updatedAt: number;
   deviceName?: string;
 }

@@ -127,6 +127,7 @@ import Foundation
         var queue = items
         var targetIndex = max(0, min(queue.count - 1, startIndex))
         originalOrder = nil
+        if context.type == "handoff" { shuffle = false }
         if shuffle && queue.count > 1 {
             let first = queue[targetIndex]
             var rest = queue.enumerated().filter { $0.offset != targetIndex }.map(\.element)

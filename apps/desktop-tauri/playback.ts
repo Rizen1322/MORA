@@ -47,17 +47,19 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
         const current = getSettings(services.db);
         return {
           discordRpc: current.desktop?.discordRpc === true,
+          discordClientId: current.desktop?.discordClientId,
           globalHotkeys: current.desktop?.globalHotkeys !== false,
         };
       } catch { /* fallback to desktop.json */ }
     }
     return {
       discordRpc: settings.discordRpc === true,
+      discordClientId: typeof settings.discordClientId === 'string' ? settings.discordClientId as string : undefined,
       globalHotkeys: settings.globalHotkeys !== false,
     };
   };
   let lastDesktopSettings = readDesktopSettings();
-  const discord = new DiscordRpc({ enabled: lastDesktopSettings.discordRpc });
+  const discord = new DiscordRpc({ enabled: lastDesktopSettings.discordRpc, clientId: lastDesktopSettings.discordClientId });
   const recovery = new PlaybackRecovery(path.join(profile, 'playback-recovery.json'));
   let pending = recovery.begin();
   const restartFile = path.join(profile, 'playback-restart.json');
@@ -225,6 +227,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     if (event.type === 'library' && !reactionTimer) reactionTimer = setTimeout(() => { reactionTimer = undefined; void syncDislikes().catch(console.error); }, 100);
     if (event.type === 'settings') {
       const nextDesktop = readDesktopSettings();
+      if (nextDesktop.discordClientId !== lastDesktopSettings.discordClientId) discord.setClientId(nextDesktop.discordClientId);
       if (nextDesktop.discordRpc !== lastDesktopSettings.discordRpc) {
         discord.setEnabled(nextDesktop.discordRpc);
         if (nextDesktop.discordRpc) discord.update(buildEnrichedSnapshot());
@@ -287,6 +290,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       audio: settings.audio,
     };
   });
+  app.get('/api/desktop/discord-rpc', async () => discord.status());
   app.post<{ Body: { enabled?: unknown } }>('/api/desktop/discord-rpc', async (request, reply) => {
     if (typeof request.body?.enabled !== 'boolean') {
       return reply.code(400).send({ error: 'Некорректное значение discordRpc' });

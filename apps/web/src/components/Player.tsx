@@ -215,12 +215,12 @@ export function Seekbar({ p, compact = false }: { p: Pick<PlayerSnapshot, 'durat
   );
 }
 
-export function AutoMixStatus({ p }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'position' | 'transition' | 'nextPlan' | 'nextPending'> }) {
+export function AutoMixStatus({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'position' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
   const enabled = useApp((s) => s.settings?.automix.enabled ?? true);
   if (!enabled) return <span className="automix-pill off">AutoMix выключен</span>;
   const tr = p.transition;
   if (tr?.active) {
-    return <TransitionMomentHud transition={tr} />;
+    return <TransitionMomentHud transition={tr} compact={compact} />;
   }
   const plan = p.nextPlan;
   if (!plan) return p.index >= 0 && p.status !== 'idle' ? <span className="automix-pill off">{p.nextPending.length ? 'AutoMix · подготовка' : 'AutoMix · ожидает следующий трек'}</span> : null;
@@ -231,12 +231,20 @@ export function AutoMixStatus({ p }: { p: Pick<PlayerSnapshot, 'index' | 'status
       label={
         <>
           <span className="pulse" aria-hidden="true" />
-          {p.nextPending.length ? 'анализ… ' : ''}
-          {methodShort(plan)} через {fmtTime(left)}
+          <span className="ellipsis">{p.nextPending.length ? 'анализ… ' : ''}{methodShort(plan)} через {fmtTime(left)}</span>
         </>
       }
     />
   );
+}
+
+function MixActions({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'position' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
+  return <div className="player-mix-actions">
+    <button className="icon-btn mix-now-btn" aria-label="Свести сейчас" title="Свести сейчас в ближайшем такте" disabled={p.index < 0} onClick={() => void controller.mixNow()}>
+      <Lightning size={16} weight={p.transition?.active ? 'fill' : 'regular'} />
+    </button>
+    <AutoMixStatus p={p} compact={compact} />
+  </div>;
 }
 
 function Volume({ p }: { p: Pick<PlayerSnapshot, 'volume' | 'muted'> }) {
@@ -271,7 +279,7 @@ function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'statu
   const RepeatIcon = p.repeat === 'one' ? RepeatOnce : Repeat;
   const wave = p.context?.type === 'wave' || p.context?.type === 'yandex-wave';
   return (
-    <div className={big ? 'fp-controls' : 'pb-controls'}>
+    <div className={big ? 'fp-controls' : 'pb-controls'} role="group" aria-label="Управление воспроизведением">
       <button className="icon-btn" aria-pressed={p.shuffle} aria-label="Перемешать" onClick={() => controller.toggleShuffle()} disabled={wave} title={wave ? 'В «Моей волне» порядок подбирается автоматически' : undefined}>
         <Shuffle size={size} />
       </button>
@@ -283,9 +291,6 @@ function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'statu
       </button>
       <button className="icon-btn" aria-label="Следующий" disabled={p.index < 0} title={p.transition?.active || p.nextPlan?.debug.requested === true ? 'Завершить переход сразу' : mixOnNext ? 'Короткий переход к следующему треку. Нажмите ещё раз, чтобы переключить сразу' : 'Следующий трек'} onClick={() => void controller.nextTrack()}>
         <SkipForward size={size} weight="fill" />
-      </button>
-      <button className="icon-btn mix-now-btn" aria-label="Свести сейчас" title="Свести сейчас в ближайшем такте" disabled={p.index < 0} onClick={() => void controller.mixNow()}>
-        <Lightning size={big ? 22 : 18} weight={p.transition?.active ? 'fill' : 'regular'} />
       </button>
       <button className="icon-btn" aria-pressed={p.repeat !== 'off'} aria-label={p.repeat === 'off' ? 'Повтор выключен' : p.repeat === 'all' ? 'Повтор очереди' : 'Повтор трека'} onClick={() => controller.cycleRepeat()}>
         <RepeatIcon size={size} />
@@ -362,19 +367,18 @@ export function PlayerBar() {
   const setFull = useApp((s) => s.setFullPlayer);
   const t = trackOf(p.queue[p.index]?.trackId);
   const blend = useBlend(p);
-  const upcoming = trackOf(p.queue[p.index + 1]?.trackId);
+  const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
   useArtColor(blend.from?.coverUrl ?? t?.coverUrl, blend.to?.coverUrl, blend.k);
   return (
     <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label="Плеер">
       <div className="pb-left">
         {t ? (
           <>
-            <button data-player-cover onClick={() => setFull(true)} aria-label="Открыть полноэкранный плеер" style={{ flex: 'none' }}>
-              <Swap k={t.id}><Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={56} /></Swap>
+            <button data-player-cover onClick={() => setFull(true)} aria-label="Открыть полноэкранный плеер">
+              <Swap k={t.id}><Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} /></Swap>
             </button>
-            <div className="pb-track-info" style={{ minWidth: 0 }}>
-              <span className="pb-overline">{p.status === 'playing' ? 'Сейчас играет' : p.status === 'buffering' ? 'Готовим звук' : 'Ваша музыка'}</span>
-              <div className="t-title ellipsis" style={{ fontSize: 14 }}>
+            <div className="pb-track-info">
+              <div className="t-title ellipsis">
                 <Swap k={t.id}>{t.title}</Swap>
               </div>
               <div className="small muted ellipsis"><Swap k={t.id}><TrackArtists track={t} /></Swap></div>
@@ -382,6 +386,7 @@ export function PlayerBar() {
             <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
               <Heart size={18} weight={t.reaction > 0 ? 'fill' : 'regular'} />
             </button>
+            <MixActions p={p} compact />
           </>
         ) : (
           <span className="small dim">Ничего не играет</span>
@@ -391,11 +396,8 @@ export function PlayerBar() {
         <Controls p={p} />
         <PlayerBarSeekbar trackId={t?.id} />
       </div>
-      <div className="pb-mix-caption">
-        <AutoMixStatus p={p} />
-      </div>
       <div className="pb-right">
-        <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-label={upcoming ? `Дальше: ${upcoming.title}. Открыть очередь` : 'Открыть очередь'}>
+        <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title="Очередь" aria-label={upcoming ? `Дальше: ${upcoming.title}. Открыть очередь` : 'Очередь'}>
           {upcoming ? <><Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={30} /><span><span>Дальше</span><strong>{upcoming.title}</strong></span><Queue size={16} /></>
             : p.continuation ? <><span><span>Дальше</span><strong>{p.continuation}</strong></span><Queue size={16} /></> : <span>Ваша очередь <Queue size={16} /></span>}
         </button>
@@ -409,9 +411,6 @@ export function PlayerBar() {
         </button>
         <button className="icon-btn" aria-pressed={panel === 'sound'} aria-label="Звук" title="Звук" onClick={() => setPanel(panel === 'sound' ? null : 'sound')}>
           <SlidersHorizontal size={20} />
-        </button>
-        <button className="icon-btn" aria-pressed={queueOpen} aria-label="Очередь" onClick={() => setQueueOpen(!queueOpen)}>
-          <Queue size={20} />
         </button>
         <Volume p={p} />
         <button className="icon-btn" aria-label="Полноэкранный плеер" onClick={() => setFull(true)} disabled={!t}>
@@ -586,7 +585,7 @@ export function FullPlayer() {
     <div className="full-player" role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef}>
       <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />
       <div className="fp-top" {...swipeTop}>
-        <WindowControls />
+        {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label="Свернуть" onClick={close}>
           <CaretDown size={24} />
         </button>
@@ -621,13 +620,16 @@ export function FullPlayer() {
               <Swap k={t.id} className="swap-late">
                 <span>
                   <TrackArtists track={t} className="fp-link" onNavigate={() => setFull(false)} />
-                  {t.album ? <> <span className="dim">·</span> <a className="fp-link dim" href={trackAlbumHref(t)} onClick={() => setFull(false)}>{t.album}</a></> : null}
+                  {t.album && t.album !== t.title ? <> <span className="dim">·</span> <a className="fp-link dim" href={trackAlbumHref(t)} onClick={() => setFull(false)}>{t.album}</a></> : null}
                 </span>
               </Swap>
             </div>
           </div>
+          <MixActions p={p} />
+          <WaveformSeekbar p={p} trackId={t.id} />
+          <Controls p={p} big />
           <div className="fp-listening-tools">
-            <div className="fp-reactions" role="group" aria-label="Оценить трек">
+            <div className="fp-reactions" role="group" aria-label="Действия с треком">
               <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
                 <Heart size={23} weight={t.reaction > 0 ? 'fill' : 'regular'} />
               </button>
@@ -643,7 +645,6 @@ export function FullPlayer() {
                 <summary className="icon-btn" aria-label="Ещё действия с треком" title="Ещё действия"><DotsThree size={23} /></summary>
                 <div role="menu" onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; }}>
                   <button role="menuitem" onClick={() => { if (!showLyrics) { setLyricsOpened(true); useApp.getState().setPanel(null); } setShowLyrics(!showLyrics); }}><MicrophoneStage size={18} /> {showLyrics ? 'Показать обложку' : 'Текст песни'}</button>
-                  <button role="menuitem" onClick={() => setPartyMode(true)}><Television size={18} /> Режим вечеринки</button>
                   <button role="menuitem" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}><HeartBreak size={18} /> {t.reaction < 0 ? 'Отменить «Не нравится»' : 'Не нравится'}</button>
                   <button role="menuitem" disabled={t.reaction < 0} onClick={() => void startSimilar(t)}><Radio size={18} /> Похожее на этот трек</button>
                 </div>
@@ -651,19 +652,16 @@ export function FullPlayer() {
             </div>
             <Volume p={p} />
           </div>
-          <AutoMixStatus p={p} />
-          <WaveformSeekbar p={p} trackId={t.id} />
-          <Controls p={p} big />
           {next && <section className={`fp-up-next ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
             <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${next.title}`}>
               <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
-              <span><span className="fp-next-label">{p.transition?.active ? 'Уже входит в микс' : 'Следом за этим треком'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
+              <span><span className="fp-next-label">{p.transition?.active ? 'Уже входит в микс' : 'Далее'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
               <CaretRight size={18} aria-hidden="true" />
             </button>
           </section>}
           {!next && p.continuation && <section className="fp-up-next" aria-label="Следующий трек">
             <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${p.continuation}`}>
-              <span><span className="fp-next-label">Следом за этим треком</span><Swap k="continuation" className="fp-next-copy"><span><strong className="ellipsis">{p.continuation}</strong><span className="caption muted ellipsis">Подбираю похожую музыку…</span></span></Swap></span>
+              <span><span className="fp-next-label">Далее</span><Swap k="continuation" className="fp-next-copy"><span><strong className="ellipsis">{p.continuation}</strong><span className="caption muted ellipsis">Подбираю похожую музыку…</span></span></Swap></span>
               <CaretRight size={18} aria-hidden="true" />
             </button>
           </section>}

@@ -141,6 +141,8 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       analysis: { onlyWhenIdle: typeof b.analysis?.onlyWhenIdle === 'boolean' ? b.analysis.onlyWhenIdle : cur.analysis.onlyWhenIdle },
       desktop: {
         discordRpc: typeof b.desktop?.discordRpc === 'boolean' ? b.desktop.discordRpc : cur.desktop?.discordRpc ?? false,
+        discordClientId: typeof b.desktop?.discordClientId === 'string' && /^(?:\d{17,20})?$/.test(b.desktop.discordClientId)
+          ? b.desktop.discordClientId : cur.desktop?.discordClientId,
         globalHotkeys: typeof b.desktop?.globalHotkeys === 'boolean' ? b.desktop.globalHotkeys : cur.desktop?.globalHotkeys ?? true,
       },
     };

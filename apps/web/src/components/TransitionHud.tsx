@@ -182,7 +182,7 @@ export function NextStylePicker({
   const [busy, setBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const toast = useApp((s) => s.toast);
-  const disabledStyles = useApp((s) => s.settings?.automix.disabledDjStyles ?? []);
+  const disabledStyles = useApp((s) => s.settings?.automix.disabledDjStyles);
   const currentStyle = (plan.debug?.djLab as { style?: string } | undefined)?.style;
 
   useEffect(() => {

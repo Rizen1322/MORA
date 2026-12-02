@@ -173,12 +173,12 @@ export class Library {
   }
 
   /** Imports one local file. `kind` managed copies (moves) it into the library, linked keeps it in place. */
-  async importFile(file: string, originalName: string, kind: 'managed' | 'linked'): Promise<{ track: TrackRow; duplicate: boolean }> {
+  async importFile(file: string, originalName: string, kind: 'managed' | 'linked', verified?: { hash: string; size: number }): Promise<{ track: TrackRow; duplicate: boolean }> {
     const stat = await fsp.stat(file);
     if (stat.size === 0) throw new ImportError('Пустой файл', 'empty');
     const ext = path.extname(originalName).toLowerCase();
     if (!AUDIO_EXTENSIONS.has(ext)) throw new ImportError(`Формат ${ext || 'без расширения'} не поддерживается`, 'format');
-    const { hash, size } = await sha256File(file);
+    const { hash, size } = verified ?? await sha256File(file);
     const existing = this.byHash(hash).find((t) => t.provider === 'local');
     if (existing) {
       if (kind === 'linked') {
@@ -190,8 +190,16 @@ export class Library {
           size,
           Math.round(stat.mtimeMs),
         );
-      } else {
+      } else if (this.sources(existing.id).some(source => source.path && fs.existsSync(source.path))) {
         await fsp.rm(file, { force: true });
+      } else {
+        const directory = path.join(this.cfg.dataDir, 'library', hash.slice(0, 2));
+        await fsp.mkdir(directory, { recursive: true });
+        const restored = path.join(directory, hash + ext);
+        await moveFile(file, restored);
+        q(this.db, 'INSERT OR IGNORE INTO track_sources(track_id, provider, kind, path, size, mtime) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(existing.id, 'local', 'managed', restored, size, Math.round(stat.mtimeMs));
+        this.events.emit({ type: 'library', reason: 'restored', trackId: existing.id });
       }
       if (existing.status === 'missing') this.setStatus(existing.id, 'ok', null);
       return { track: this.get(existing.id)!, duplicate: true };

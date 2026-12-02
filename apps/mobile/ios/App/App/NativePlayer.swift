@@ -2118,7 +2118,8 @@ private struct NativeLyricsView: View {
                                 let active = lines.lastIndex { $0.time <= now } ?? -1
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
-                                        lyricRow(lines[index], index: index, active: active, now: now)
+                                        let next = lines.indices.contains(index + 1) ? lines[index + 1].time : nil
+                                        lyricRow(lines[index], index: index, active: active, now: now, next: next)
                                     }
                                 }
                                 .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88), value: active)
@@ -2300,8 +2301,9 @@ private struct NativeLyricsView: View {
 
     private var ink: Color { Color.moraTextPrimary }
 
-    private func lyricRow(_ line: NativeLyricLine, index: Int, active: Int, now: Double) -> some View {
+    private func lyricRow(_ line: NativeLyricLine, index: Int, active: Int, now: Double, next: Double?) -> some View {
         let isActive = index == active
+        let words = isActive ? line.displayWords(next: next, duration: model.state.duration) : []
         let distance = active < 0 ? 0 : abs(index - active)
         let opacityValue: Double = {
             if isActive { return 1.0 }
@@ -2327,8 +2329,8 @@ private struct NativeLyricsView: View {
             model.seek(to: max(0, line.time - activeOffset))
         } label: {
             Group {
-                if isActive && !line.words.isEmpty {
-                    karaoke(line.words, now: now)
+                if !words.isEmpty {
+                    karaoke(words, now: now)
                 } else {
                     Text(line.text.isEmpty ? "♪" : line.text)
                         .foregroundStyle(isActive ? ink : ink.opacity(0.95))
@@ -2375,12 +2377,14 @@ private struct NativeLyricsView: View {
 
     private static func attribution(_ lyrics: NativeLyricsResult) -> String? {
         guard lyrics.status != "none" || lyrics.hasWordTimings else { return nil }
-        if lyrics.hasWordTimings { return "Текст распознан локально (Whisper)" }
+        if lyrics.hasWordTimings, lyrics.source == nil { return "Текст распознан локально (Whisper)" }
         let base = lyrics.source == "file" ? "Из файла рядом с треком" : "Текст: LRCLIB"
+        let timing = lyrics.status == "synced" && lyrics.lines.contains { !$0.text.isEmpty && $0.words.isEmpty }
+            ? " · Приблизительная подсветка слов" : ""
         if let m = lyrics.matched, !m.title.isEmpty {
-            return "\(base) · \(m.artist) — \(m.title)"
+            return "\(base) · \(m.artist) — \(m.title)\(timing)"
         }
-        return base
+        return base + timing
     }
 
     @MainActor private func load(_ id: String, refresh: Bool) async {

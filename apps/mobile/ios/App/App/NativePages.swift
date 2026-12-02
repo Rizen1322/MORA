@@ -1581,6 +1581,28 @@ struct NativeLanSyncView: View {
         var durationSec = 0.0
     }
 
+    private struct LocalTrack {
+        let id: String
+        let hash: String
+        let name: String
+        let bytes: Int
+        let path: String?
+
+        init?(_ row: [String: Any]) {
+            guard let id = row["id"] as? String, let hash = row["hash"] as? String,
+                  hash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+                  let name = row["name"] as? String, name == (name as NSString).lastPathComponent,
+                  !name.contains("\\"), name.count <= 200,
+                  NativeImportFiles.audioExtensions.contains((name as NSString).pathExtension.lowercased()),
+                  let bytes = (row["bytes"] as? NSNumber)?.intValue, bytes > 0, bytes <= 2 * 1024 * 1024 * 1024 else { return nil }
+            self.id = id
+            self.hash = hash
+            self.name = name
+            self.bytes = bytes
+            self.path = row["path"] as? String
+        }
+    }
+
     @EnvironmentObject private var store: NativeShellStore
     @ObservedObject private var themeManager = MoraThemeManager.shared
     @State private var inputText = ""
@@ -1595,9 +1617,16 @@ struct NativeLanSyncView: View {
     @State private var remoteState = RemotePlayerState()
 
     private static let lanSession: URLSession = {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg)
+    }()
+
+    private static let transferSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 45
+        cfg.timeoutIntervalForResource = 1800
         return URLSession(configuration: cfg)
     }()
 
@@ -1717,7 +1746,7 @@ struct NativeLanSyncView: View {
                         Text("Синхронизировать в 1 касание")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Color.moraTextPrimary)
-                        Text("Плейлисты, лайки, настройки DJ, оценки переходов и BPM/ключи")
+                        Text("Локальные треки, BPM-анализ, плейлисты и лайки")
                             .font(.caption)
                             .foregroundStyle(Color.moraTextSecondary)
                     }
@@ -1918,14 +1947,108 @@ struct NativeLanSyncView: View {
         }
     }
 
+    private func audioRequest(_ method: String, track: LocalTrack) throws -> URLRequest {
+        guard let url = URL(string: pairedBaseUrl + "/api/lan/tracks/\(track.hash)/audio"), !pairedToken.isEmpty else {
+            throw NativeImportFiles.Failure(message: "Подключитесь к ПК заново")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(pairedToken, forHTTPHeaderField: "x-access-token")
+        return request
+    }
+
+    private func localTracks() async throws -> [LocalTrack] {
+        let result = try await NativeServerApp.request("GET", "/api/mobile/lan-tracks")
+        return (result["tracks"] as? [[String: Any]] ?? []).compactMap(LocalTrack.init)
+    }
+
+    private func desktopTracks() async throws -> [LocalTrack] {
+        let result = try await lanRequest("GET", path: "/api/lan/tracks")
+        return (result["tracks"] as? [[String: Any]] ?? []).compactMap(LocalTrack.init)
+    }
+
+    private func pullTrack(_ track: LocalTrack, existing: LocalTrack?) async throws -> String {
+        let metadata = try await lanRequest("GET", path: "/api/lan/tracks/\(track.hash)/analysis")
+        let analysis = metadata["analysis"] as? [String: Any]
+        if let existing {
+            if let analysis {
+                _ = try? await NativeServerApp.request("PUT", "/api/mobile/lan-tracks", body: ["hash": track.hash, "analysis": analysis])
+            }
+            return existing.id
+        }
+        let request = try audioRequest("GET", track: track)
+        let (download, response) = try await Self.transferSession.download(for: request)
+        defer { try? FileManager.default.removeItem(at: download) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              try download.resourceValues(forKeys: [.fileSizeKey]).fileSize == track.bytes else {
+            throw NativeImportFiles.Failure(message: "Не удалось получить «\(track.name)» целиком")
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let named = folder.appendingPathComponent(track.name)
+        try FileManager.default.moveItem(at: download, to: named)
+        let staged = try await Task.detached(priority: .userInitiated) {
+            try NativeImportFiles.stage(named, root: NativeServerApp.root)
+        }.value
+        var body: [String: Any] = ["file": staged.file, "name": staged.name, "hash": track.hash]
+        if let analysis { body["analysis"] = analysis }
+        let result = try await NativeServerApp.request("POST", "/api/mobile/import-file", body: body, timeout: 600)
+        guard let id = result["trackId"] as? String else {
+            throw NativeImportFiles.Failure(message: "Трек «\(track.name)» не добавлен")
+        }
+        return id
+    }
+
+    private func pushTrack(_ track: LocalTrack, existing: LocalTrack?) async throws -> String {
+        let metadata = try await NativeServerApp.request("GET", "/api/mobile/lan-tracks?hash=\(track.hash)")
+        if let analysis = metadata["analysis"] as? [String: Any] {
+            _ = try? await lanRequest("PUT", path: "/api/lan/tracks/\(track.hash)/analysis", body: ["analysis": analysis])
+        }
+        if let existing { return existing.id }
+        guard let path = track.path, path.hasPrefix("/data/"), let filename = track.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+            throw NativeImportFiles.Failure(message: "Файл «\(track.name)» недоступен на iPhone")
+        }
+        let dataRoot = NativeServerApp.root.appendingPathComponent("data").resolvingSymlinksInPath()
+        let file = dataRoot.appendingPathComponent(String(path.dropFirst(6))).resolvingSymlinksInPath()
+        guard file.path.hasPrefix(dataRoot.path + "/") else {
+            throw NativeImportFiles.Failure(message: "Недопустимый путь аудиофайла")
+        }
+        var request = try audioRequest("PUT", track: track)
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(track.bytes), forHTTPHeaderField: "Content-Length")
+        request.setValue(filename, forHTTPHeaderField: "x-mora-filename")
+        let (data, response) = try await Self.transferSession.upload(for: request, fromFile: file)
+        let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let id = result?["trackId"] as? String else {
+            throw NativeImportFiles.Failure(message: result?["error"] as? String ?? "Не удалось передать «\(track.name)»")
+        }
+        return id
+    }
+
     @MainActor private func runOneTapSync() async {
         guard !busy else { return }
         busy = true; errorMessage = nil; statusMessage = nil
         defer { busy = false }
         do {
-            let desktopBundle = try await lanRequest("GET", path: "/api/lan/sync-bundle")
+            let mobileFiles = try await localTracks()
+            let desktopFiles = try await desktopTracks()
+            let mobileByHash = Dictionary(mobileFiles.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
+            let desktopByHash = Dictionary(desktopFiles.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
+            var received = 0, sent = 0
+            var checked = Set<String>()
+            for track in desktopFiles where checked.insert(track.hash).inserted {
+                _ = try await pullTrack(track, existing: mobileByHash[track.hash])
+                if mobileByHash[track.hash] == nil { received += 1 }
+            }
+            checked.removeAll()
+            for track in mobileFiles where checked.insert(track.hash).inserted {
+                _ = try await pushTrack(track, existing: desktopByHash[track.hash])
+                if desktopByHash[track.hash] == nil { sent += 1 }
+            }
+            let desktopBundle = try await lanRequest("GET", path: "/api/lan/sync-bundle?analysis=0")
             let mergeLocal = try await NativeServerApp.request("POST", "/api/lan/sync-bundle", body: desktopBundle)
-            let mobileBundle = try await NativeServerApp.request("GET", "/api/lan/sync-bundle")
+            let mobileBundle = try await NativeServerApp.request("GET", "/api/lan/sync-bundle?analysis=0")
             let mergeRemote = try await lanRequest("POST", path: "/api/lan/sync-bundle", body: mobileBundle)
             try? await store.refreshLibraryAfterMutation()
             if let raw = try? await NativeServerApp.request("GET", "/api/settings") {
@@ -1940,8 +2063,7 @@ struct NativeLanSyncView: View {
             let mr = mergeRemote["merged"] as? [String: Any] ?? [:]
             let pCount = ((ml["playlists"] as? NSNumber)?.intValue ?? 0) + ((mr["playlists"] as? NSNumber)?.intValue ?? 0)
             let rCount = ((ml["reactions"] as? NSNumber)?.intValue ?? 0) + ((mr["reactions"] as? NSNumber)?.intValue ?? 0)
-            let aCount = ((ml["analysis"] as? NSNumber)?.intValue ?? 0) + ((mr["analysis"] as? NSNumber)?.intValue ?? 0)
-            statusMessage = "Готово! Плейлисты: \(pCount), реакции: \(rCount), анализ: \(aCount)"
+            statusMessage = "Треков получено: \(received), отправлено: \(sent). Плейлисты: \(pCount), реакции: \(rCount)"
             connected = true
         } catch {
             errorMessage = "Ошибка синхронизации: \(error.localizedDescription)"
@@ -1964,8 +2086,24 @@ struct NativeLanSyncView: View {
             let pos = max(0.0, (snap["positionSec"] as? NSNumber)?.doubleValue ?? 0)
             let playing = snap["playing"] as? Bool == true
             let rawQueue = snap["queueTrackIds"] as? [String] ?? []
+            let rawIndex = (snap["queueIndex"] as? NSNumber)?.intValue ?? rawQueue.firstIndex(of: tid) ?? -1
+            let wanted = Set(rawQueue + [tid])
+            let desktopFiles = try await desktopTracks()
+            let mobileFiles = try await localTracks()
+            let mobileByHash = Dictionary(mobileFiles.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
+            var received: [String: String] = [:]
+            var receivedByHash: [String: String] = [:]
+            for track in desktopFiles where wanted.contains(track.id) {
+                let id: String
+                if let previous = receivedByHash[track.hash] { id = previous }
+                else { id = try await pullTrack(track, existing: mobileByHash[track.hash]) }
+                received[track.id] = id
+                receivedByHash[track.hash] = id
+            }
+            if !received.isEmpty { try await store.refreshLibraryAfterMutation() }
 
             func resolveLocalId(_ id: String, fallbackTitle: String = "", fallbackArtist: String = "") -> String? {
+                if let mapped = received[id] { return mapped }
                 if store.byId[id] != nil { return id }
                 let nt = NativeSearchText.normalize(fallbackTitle)
                 let na = NativeSearchText.normalize(fallbackArtist)
@@ -1979,9 +2117,13 @@ struct NativeLanSyncView: View {
                 errorMessage = "Трек «\(title.isEmpty ? tid : title)» не найден на iPhone — сначала синхронизируйте медиатеку"
                 return
             }
-            var ids = rawQueue.compactMap { resolveLocalId($0) }
+            var ids = rawQueue.enumerated().compactMap { index, id in
+                index == rawIndex && id == tid ? startId : resolveLocalId(id)
+            }
             if !ids.contains(startId) { ids.insert(startId, at: 0) }
-            let startIdx = ids.firstIndex(of: startId) ?? 0
+            let startIdx = rawQueue.indices.contains(rawIndex) && rawQueue[rawIndex] == tid
+                ? rawQueue.prefix(rawIndex).compactMap { resolveLocalId($0) }.count
+                : ids.firstIndex(of: startId) ?? 0
             try await NativeQueueController.shared.play(
                 trackIds: ids,
                 at: startIdx,
@@ -2010,18 +2152,38 @@ struct NativeLanSyncView: View {
             ? ((NativeMixHost.shared.snapshot["position"] as? NSNumber)?.doubleValue ?? 0)
             : (store.ui.now?.position ?? qc.restoredPosition)
         let playing = store.miniPlaying
-        let queueIds = qc.entries.map(\.trackId)
-        var body: [String: Any] = [
-            "trackId": trackId,
-            "positionSec": max(0, pos),
-            "playing": playing,
-            "deviceName": UIDevice.current.name,
-        ]
-        if let title = track?.title ?? store.miniTitle { body["title"] = title }
-        if let artist = track?.artist ?? (store.miniArtist.isEmpty ? nil : store.miniArtist) { body["artist"] = artist }
-        if !queueIds.isEmpty { body["queueTrackIds"] = Array(queueIds.prefix(200)) }
+        let queueIds = Array(qc.entries.map(\.trackId).prefix(500))
+        let queueIndex = qc.index
         do {
+            let wanted = Set(queueIds + [trackId])
+            let mobileFiles = try await localTracks()
+            let desktopFiles = try await desktopTracks()
+            var desktopByHash = Dictionary(desktopFiles.map { ($0.hash, $0.id) }, uniquingKeysWith: { first, _ in first })
+            var mapped: [String: String] = [:]
+            for file in mobileFiles where wanted.contains(file.id) {
+                let existingId = desktopByHash[file.hash]
+                let existing = desktopFiles.first(where: { $0.id == existingId })
+                let id: String
+                if let existingId, existing == nil {
+                    id = existingId
+                } else {
+                    id = try await pushTrack(file, existing: existing)
+                }
+                mapped[file.id] = id
+                desktopByHash[file.hash] = id
+            }
+            var body: [String: Any] = [
+                "trackId": mapped[trackId] ?? trackId,
+                "positionSec": max(0, pos),
+                "playing": playing,
+                "deviceName": UIDevice.current.name,
+            ]
+            if let title = track?.title ?? store.miniTitle { body["title"] = title }
+            if let artist = track?.artist ?? (store.miniArtist.isEmpty ? nil : store.miniArtist) { body["artist"] = artist }
+            if !queueIds.isEmpty { body["queueTrackIds"] = queueIds.map { mapped[$0] ?? $0 } }
+            if queueIds.indices.contains(queueIndex), queueIds[queueIndex] == trackId { body["queueIndex"] = queueIndex }
             _ = try await lanRequest("POST", path: "/api/handoff", body: body)
+            if playing, store.miniPlaying, qc.currentEntry?.trackId == trackId { store.togglePlayback() }
             statusMessage = "Отправлено на ПК"
         } catch {
             errorMessage = "Не удалось отправить на ПК: \(error.localizedDescription)"

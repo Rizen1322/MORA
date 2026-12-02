@@ -140,6 +140,10 @@ export class AnalysisService {
     }
   }
 
+  acceptImported(hash: string): void {
+    this.queue.delete(hash);
+  }
+
   /** Drops both stored and in-memory results, including dependent pair plans. */
   reanalyze(t: TrackRow): void {
     if (this.running.has(t.content_hash)) return;
@@ -258,7 +262,7 @@ export class AnalysisService {
 
   private cancelled(hash: string, r: Running): void {
     this.running.delete(hash);
-    q(this.db, 'DELETE FROM analysis WHERE content_hash = ? AND version = ?').run(hash, ANALYZER_VERSION);
+    q(this.db, "DELETE FROM analysis WHERE content_hash = ? AND version = ? AND status <> 'done'").run(hash, ANALYZER_VERSION);
     this.events.emit({ type: 'analysis', trackId: r.item.trackId, hash, status: 'cancelled' });
   }
 
@@ -277,11 +281,13 @@ export class AnalysisService {
           features: a.features,
         })
       : null;
-    q(
+    const stored = q(
       this.db,
       `INSERT INTO analysis(content_hash, version, status, data, summary, error, elapsed_ms, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(content_hash, version) DO UPDATE SET status = excluded.status, data = excluded.data, summary = excluded.summary, error = excluded.error, elapsed_ms = excluded.elapsed_ms, updated_at = excluded.updated_at`,
+       ON CONFLICT(content_hash, version) DO UPDATE SET status = excluded.status, data = excluded.data, summary = excluded.summary, error = excluded.error, elapsed_ms = excluded.elapsed_ms, updated_at = excluded.updated_at
+       WHERE excluded.status = 'done' OR analysis.status <> 'done'`,
     ).run(hash, ANALYZER_VERSION, status, a ? JSON.stringify(a) : null, summary, error, r ? Date.now() - r.started : null, Date.now());
+    if (!stored.changes) return;
     if (a) { this.remember(hash, a); this.prune(hash); }
     if (status === 'error' && r) {
       const t = this.lib.get(r.item.trackId);

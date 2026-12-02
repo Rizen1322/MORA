@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowClockwise, Crosshair, Minus, Plus, X } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { useReducedMotion } from './common.tsx';
-import {WordLyricLine} from './WordLyricLine.tsx';
+import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
 
 /**
  * Synced lyrics: the current line is highlighted and followed; a click seeks.
@@ -43,7 +43,10 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
   },[ready]);
 
   const current = state?.id === recording ? state : null;
-  const lines = current?.data?.wordLines ?? (current?.data?.status === 'synced' ? current.data.lines : []);
+  const data = current?.data;
+  const duration = t?.duration ?? 0;
+  const lines = useMemo(() => data?.wordLines?.length ? data.wordLines : data?.status === 'synced'
+    ? data.lines.map((line, index) => estimateLyricWords(line, data.lines[index + 1]?.t, duration)) : [], [data, duration]);
   const now = p.position + offset;
   let active = -1;
   for (let i = 0; i < lines.length && lines[i].t <= now; i++) active = i;
@@ -85,12 +88,15 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
           : !current?.data && !current?.error ? <div className="lyrics-empty lyrics-loading" role="status"><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><p>Ищем текст…</p></div>
           : current.error ? <div className="lyrics-empty"><p>{current.error}</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id)}><ArrowClockwise size={15} /> Повторить</button></div>
           : current.data!.status === 'none' && !current.data!.wordLines ? <div className="lyrics-empty"><p>Текст для этой песни не найден.</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id, true)}><ArrowClockwise size={15} /> Поискать снова</button></div>
-          : current.data!.wordLines ? current.data!.wordLines.map((line,index)=><WordLyricLine key={index} line={line} index={index}
-              active={index===active} past={index<active} now={index===active?now:index<active?Infinity:-Infinity} onSeek={seekLine}/>)
           : current.data!.status === 'plain' ? <><p className="caption muted">Текст без синхронизации</p><div className="lyrics-plain">{current.data!.plain}</div></>
-          : lines.map((l, i) => <button key={i} data-line={i} className={`lyrics-line ${i === active ? 'now' : i < active ? 'past' : ''}`}
-              aria-current={i === active ? 'true' : undefined} onClick={() => { setFollow(true); controller.seek(Math.max(0, l.t - offset)); }}>{l.text || '♪'}</button>)}
-        {current?.data && (current.data.status !== 'none' || current.data.wordLines) && <p className="caption muted lyrics-source">{current.data.wordLines ? 'Текст распознан локально (Whisper)' : current.data.source === 'file' ? 'Из файла рядом с треком' : 'Текст: LRCLIB'}{current.data.matched && !current.data.wordLines ? ` · ${current.data.matched.artist} — ${current.data.matched.title}` : ''}</p>}
+          : lines.map((line,index)=><WordLyricLine key={index} line={line} index={index}
+              active={index===active} past={index<active} now={index===active?now:index<active?Infinity:-Infinity} onSeek={seekLine}/>)}
+        {data && (data.status !== 'none' || data.wordLines?.length) && <p className="caption muted lyrics-source">
+          {data.wordLines?.length ? 'Текст распознан локально (Whisper)' : data.source === 'file' ? 'Из файла рядом с треком' : 'Текст: LRCLIB'}
+          {data.matched && !data.wordLines?.length ? ` · ${data.matched.artist} — ${data.matched.title}` : ''}
+          {data.status === 'synced' && !data.wordLines?.length && data.lines.some(line => line.text && !line.words?.length)
+            ? ' · Приблизительная подсветка слов' : ''}
+        </p>}
       </div>
     </aside>
   );

@@ -12,7 +12,7 @@ import { matchConfidence, versionLabels } from './public/match.ts';
  * vocal activity, never these lines.
  */
 
-export interface LyricLine { t: number; text: string }
+export interface LyricLine { t: number; text: string; words?: TimedLyricWord[] }
 export interface TimedLyricWord { t: number; end: number; text: string }
 export interface TimedLyricLine extends LyricLine { words: TimedLyricWord[] }
 export interface Lyrics {
@@ -54,8 +54,23 @@ export function parseLrc(text: string): LyricLine[] {
   for (const raw of text.split(/\r?\n/)) {
     const stamps = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
     if (!stamps.length) continue;
-    const words = raw.replace(/\[[^\]]*\]/g, '').trim();
-    for (const m of stamps) out.push({ t: Math.max(0, Number(m[1]) * 60 + Number(m[2].replace(':', '.')) - offset), text: words });
+    const body = raw.replace(/\[[^\]]*\]/g, '');
+    const markers = [...body.matchAll(/<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>/g)];
+    const seconds = (m: RegExpMatchArray) => Number(m[1]) * 60 + Number(m[2].replace(':', '.'));
+    const text = body.replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '').trim();
+    const original = seconds(stamps[0]);
+    for (const stamp of stamps) {
+      const shift = seconds(stamp) - original - offset;
+      const words = markers.slice(0, -1).flatMap((marker, index) => {
+        const next = markers[index + 1];
+        const word = body.slice(marker.index! + marker[0].length, next.index);
+        const t = Math.max(0, seconds(marker) + shift);
+        const end = Math.max(0, seconds(next) + shift);
+        return word.trim() && end > t ? [{ t, end, text: word }] : [];
+      });
+      out.push({ t: Math.max(0, seconds(stamp) - offset), text,
+        ...(words.length && words.map(word => word.text).join('').trim() === text ? { words } : {}) });
+    }
   }
   return out.sort((a, b) => a.t - b.t);
 }

@@ -259,6 +259,9 @@ export function markHandoffPushed(): void {
 
 export async function applyHandoff(h: HandoffPayload | null | undefined): Promise<boolean> {
   if (!h) return false;
+  if (!useApp.getState().tracks.has(h.trackId) || h.queueTrackIds?.some(id => !useApp.getState().tracks.has(id))) {
+    await useApp.getState().loadLibrary();
+  }
   const tracks = useApp.getState().tracks;
   const normalized = (text: string) => text.trim().toLowerCase();
   const title = normalized(h.title ?? '');
@@ -268,13 +271,15 @@ export async function applyHandoff(h: HandoffPayload | null | undefined): Promis
       && (!artist || normalized(track.artist ?? '') === artist))?.id
     : undefined;
   if (!currentId) return false;
-  const ids = (h.queueTrackIds ?? []).filter(id => tracks.has(id));
+  const rawIds = h.queueTrackIds ?? [];
+  const selected = h.queueIndex ?? rawIds.indexOf(h.trackId);
+  const ids = rawIds.flatMap((id, index) => index === selected && id === h.trackId ? [currentId] : tracks.has(id) ? [id] : []);
+  const index = selected >= 0 && rawIds[selected] === h.trackId
+    ? rawIds.slice(0, selected).filter(id => tracks.has(id)).length : ids.indexOf(currentId);
   if (!ids.includes(currentId)) ids.unshift(currentId);
-  await controller.playTracks(ids, ids.indexOf(currentId), { type: 'queue', label: 'Handoff' });
-  if (Number.isFinite(h.positionSec) && h.positionSec > 0) {
-    controller.seek(h.positionSec);
-  }
-  if (h.playing === false) controller.pause();
+  const position = Number.isFinite(h.positionSec) ? Math.max(0, h.positionSec) : 0;
+  await controller.playTracks(ids, Math.max(0, index), { type: 'queue', label: 'Handoff' }, undefined,
+    { position, paused: !h.playing });
   return true;
 }
 
