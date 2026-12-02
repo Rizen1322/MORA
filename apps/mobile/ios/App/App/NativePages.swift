@@ -1880,7 +1880,7 @@ struct NativeLanSyncView: View {
         busy = true
         defer { busy = false }
         do {
-            let info = try await lanRequest("GET", "/api/lan/info", baseUrl: parsed.baseUrl, token: parsed.token)
+            let info = try await lanRequest("GET", path: "/api/lan/info", baseUrl: parsed.baseUrl, token: parsed.token)
             let deviceName = (info["deviceName"] as? String) ?? parsed.deviceName ?? "ПК MORA"
             let resolvedToken = parsed.token.isEmpty ? (info["token"] as? String ?? "") : parsed.token
             pairedBaseUrl = parsed.baseUrl
@@ -1912,7 +1912,7 @@ struct NativeLanSyncView: View {
 
     @MainActor private func verifyConnection() async {
         do {
-            let info = try await lanRequest("GET", "/api/lan/info")
+            let info = try await lanRequest("GET", path: "/api/lan/info")
             if let name = info["deviceName"] as? String, !name.isEmpty {
                 pairedDevice = name
                 UserDefaults.standard.set(name, forKey: Self.deviceNameKey)
@@ -1928,10 +1928,10 @@ struct NativeLanSyncView: View {
         busy = true; errorMessage = nil; statusMessage = nil
         defer { busy = false }
         do {
-            let desktopBundle = try await lanRequest("GET", "/api/lan/sync-bundle")
+            let desktopBundle = try await lanRequest("GET", path: "/api/lan/sync-bundle")
             let mergeLocal = try await NativeServerApp.request("POST", "/api/lan/sync-bundle", body: desktopBundle)
             let mobileBundle = try await NativeServerApp.request("GET", "/api/lan/sync-bundle")
-            let mergeRemote = try await lanRequest("POST", "/api/lan/sync-bundle", body: mobileBundle)
+            let mergeRemote = try await lanRequest("POST", path: "/api/lan/sync-bundle", body: mobileBundle)
             try? await store.refreshLibraryAfterMutation()
             if let raw = try? await NativeServerApp.request("GET", "/api/settings") {
                 if let theme = (raw["ui"] as? [String: Any])?["theme"] as? String {
@@ -1958,7 +1958,7 @@ struct NativeLanSyncView: View {
         busy = true; errorMessage = nil; statusMessage = nil
         defer { busy = false }
         do {
-            let res = try await lanRequest("GET", "/api/handoff")
+            let res = try await lanRequest("GET", path: "/api/handoff")
             guard let snap = res["snapshot"] as? [String: Any],
                   let tid = snap["trackId"] as? String, !tid.isEmpty else {
                 errorMessage = "На ПК нет сохранённого состояния для Handoff"
@@ -2026,7 +2026,7 @@ struct NativeLanSyncView: View {
         if let artist = track?.artist ?? (store.miniArtist.isEmpty ? nil : store.miniArtist) { body["artist"] = artist }
         if !queueIds.isEmpty { body["queueTrackIds"] = Array(queueIds.prefix(200)) }
         do {
-            _ = try await lanRequest("POST", "/api/handoff", body: body)
+            _ = try await lanRequest("POST", path: "/api/handoff", body: body)
             statusMessage = "Отправлено на ПК"
         } catch {
             errorMessage = "Не удалось отправить на ПК: \(error.localizedDescription)"
@@ -2035,7 +2035,7 @@ struct NativeLanSyncView: View {
 
     @MainActor private func pollRemoteState() async {
         guard !pairedBaseUrl.isEmpty else { return }
-        guard let res = try? await lanRequest("GET", "/api/remote/state"),
+        guard let res = try? await lanRequest("GET", path: "/api/remote/state"),
               let st = res["state"] as? [String: Any] else {
             connected = false
             return
@@ -2053,7 +2053,7 @@ struct NativeLanSyncView: View {
 
     @MainActor private func sendRemote(_ cmd: String) async {
         do {
-            _ = try await lanRequest("POST", "/api/remote/command", body: ["command": cmd])
+            _ = try await lanRequest("POST", path: "/api/remote/command", body: ["command": cmd])
             await pollRemoteState()
         } catch {
             errorMessage = error.localizedDescription

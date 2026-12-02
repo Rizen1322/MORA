@@ -48,7 +48,9 @@ var MoraCore = (() => {
     stemMixing: true,
     loopBridges: true,
     masterTempo: true,
-    djPhrasing: true
+    djPhrasing: true,
+    djProfile: "balanced",
+    disabledDjStyles: []
   };
 
   // packages/core/src/mir/key.ts
