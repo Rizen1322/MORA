@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Lightning, Pause, Play, SkipBack, SkipForward, X } from '@phosphor-icons/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pause, Play, SkipBack, SkipForward, X } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
@@ -7,7 +7,7 @@ import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { WindowControls } from './WindowControls.tsx';
-import { WordLyricLine } from './WordLyricLine.tsx';
+import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
 import { methodShort } from '../lib/format.ts';
 
 /** Fullscreen TV / Party karaoke overlay with synced word-level lyrics and live DJ HUD. */
@@ -23,22 +23,44 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
 
   const [lyrics, setLyrics] = useState<{ id: string; data?: Lyrics }>({ id: '' });
   const recording = `${t?.id ?? ''}/${t?.binding?.assetId ?? ''}`;
+  const lyricsRequest = useRef<AbortController | null>(null);
+
+  const loadLyrics = useCallback((trackId: string, recKey: string) => {
+    lyricsRequest.current?.abort();
+    const ctl = new AbortController();
+    lyricsRequest.current = ctl;
+    setLyrics({ id: recKey });
+    api.lyrics(trackId, false, ctl.signal)
+      .then((data) => {
+        if (!ctl.signal.aborted) setLyrics({ id: recKey, data });
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!t) return;
-    const ctl = new AbortController();
-    setLyrics({ id: recording });
-    api.lyrics(t.id, false, ctl.signal)
-      .then((data) => {
-        if (!ctl.signal.aborted) setLyrics({ id: recording, data });
-      })
-      .catch(() => {});
-    return () => ctl.abort();
-  }, [t?.id, t?.binding?.assetId, ready?.hash]);
+    loadLyrics(t.id, recording);
+    return () => lyricsRequest.current?.abort();
+  }, [t?.id, t?.binding?.assetId, recording, loadLyrics]);
+
+  useEffect(() => {
+    if (t && ready && (ready.trackId === t.id || ready.trackId === t.binding?.assetId)) {
+      loadLyrics(t.id, recording);
+    }
+  }, [ready, t, recording, loadLyrics]);
 
   const data = lyrics.id === recording ? lyrics.data : undefined;
   const offset = (data?.offsetMs ?? 0) / 1000;
-  const lines = data?.wordLines ?? (data?.status === 'synced' ? data.lines : []);
+  const duration = t?.duration ?? 0;
+  const lines = useMemo(
+    () =>
+      data?.wordLines?.length
+        ? data.wordLines
+        : data?.status === 'synced'
+          ? data.lines.map((line, index) => estimateLyricWords(line, data.lines[index + 1]?.t, duration))
+          : [],
+    [data, duration],
+  );
   const now = p.position + offset;
   let active = -1;
   for (let i = 0; i < lines.length && lines[i].t <= now; i++) active = i;
@@ -99,8 +121,8 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
         <div className="party-lyrics-box" ref={lyricsBoxRef} aria-label="Караоке-текст">
           {!data ? (
             <p className="muted">Загружаем текст…</p>
-          ) : data.wordLines ? (
-            data.wordLines.map((line, i) => (
+          ) : lines.length > 0 ? (
+            lines.map((line, i) => (
               <WordLyricLine
                 key={i}
                 line={line}
@@ -110,18 +132,6 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
                 now={i === active ? now : i < active ? Infinity : -Infinity}
                 onSeek={onSeek}
               />
-            ))
-          ) : data.status === 'synced' ? (
-            lines.map((l, i) => (
-              <button
-                key={i}
-                data-line={i}
-                className={`lyrics-line ${i === active ? 'now' : i < active ? 'past' : ''}`}
-                aria-current={i === active ? 'true' : undefined}
-                onClick={() => onSeek(l.t)}
-              >
-                {l.text || '♪'}
-              </button>
             ))
           ) : data.status === 'plain' ? (
             <div className="lyrics-plain" style={{ fontSize: 'clamp(20px, 2.2vw, 30px)', lineHeight: 1.65 }}>
@@ -143,9 +153,6 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
             </button>
             <button type="button" className="play-circle lg" aria-label={playing ? 'Пауза' : 'Слушать'} onClick={() => controller.toggle()}>
               {playing ? <Pause size={26} weight="fill" /> : <Play size={26} weight="fill" />}
-            </button>
-            <button type="button" className="icon-btn mix-now-btn" aria-label="Свести сейчас" title="Свести сейчас" onClick={() => void controller.mixNow()}>
-              <Lightning size={22} weight="fill" />
             </button>
             <button type="button" className="icon-btn" aria-label="Следующий" onClick={() => void controller.nextTrack()}>
               <SkipForward size={24} weight="fill" />

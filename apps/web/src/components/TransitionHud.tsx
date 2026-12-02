@@ -210,7 +210,17 @@ export function NextStylePicker({
     setOpen(false);
     try {
       await controller.overrideNextStyle(style.id);
-      toast(`Следующий переход: ${style.name}`, 'info');
+      const applied = controller.state.nextPlan;
+      const appliedStyle = (applied?.debug?.djLab as { style?: string } | undefined)?.style;
+      if (appliedStyle === style.id) {
+        toast(`Следующий переход: ${style.name}`, 'info');
+      } else if (controller.state.nextPending.length > 0) {
+        toast(`Стиль «${style.name}» применится после анализа треков`, 'info');
+      } else if (applied) {
+        toast(`Стиль «${style.name}» не подходит для этой пары — оставлен «${methodShort(applied)}»`, 'info');
+      } else {
+        toast(`Следующий переход: ${style.name}`, 'info');
+      }
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {

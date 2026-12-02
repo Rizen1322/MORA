@@ -62,7 +62,7 @@
   gap: 8px;
   height: 28px;
   width: min(300px, 32vw);
-  margin-left: max(8px, calc(var(--sidebar-w) - 12px - 64px));
+  margin-left: max(8px, calc(var(--sidebar-w) - 12px - 96px));
   padding: 0 6px 0 12px;
   border-radius: var(--radius-pill);
   background: var(--tint-subtle);
@@ -72,7 +72,12 @@
   transition:
     background 160ms var(--ease),
     color 160ms var(--ease),
+    margin-left 260ms var(--ease),
     transform 140ms var(--ease);
+}
+
+.desktop .app.sidebar-collapsed .titlebar-search {
+  margin-left: 8px;
 }
 
 .titlebar-search:hover {
@@ -166,6 +171,10 @@
 
   .titlebar-search {
     margin-left: 8px;
+  }
+
+  .sidebar-toggle-btn {
+    display: none;
   }
 }
 

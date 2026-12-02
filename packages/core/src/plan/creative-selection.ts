@@ -18,12 +18,16 @@ export function creativeFinalists(
   if (
     !base ||
     !settings.enabled ||
-    (!preferredStyle && (settings.djPhrasing === false || settings.entryMode === 'preserve' || settings.style === 'smooth')) ||
     base.debug.processingAllowed === false ||
-    base.debug.reviewedTransition ||
-    base.vocalA ||
-    base.vocalB ||
-    !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix', 'tempo_bridge', 'phrase_cut'].includes(base.method)
+    (!preferredStyle && (
+      settings.djPhrasing === false ||
+      settings.entryMode === 'preserve' ||
+      settings.style === 'smooth' ||
+      base.debug.reviewedTransition ||
+      base.vocalA ||
+      base.vocalB ||
+      !['crossfade', 'beatmatch_blend', 'echo_out', 'drop_mix', 'tempo_bridge', 'phrase_cut'].includes(base.method)
+    ))
   ) {
     return plans;
   }

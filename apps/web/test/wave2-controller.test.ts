@@ -157,4 +157,50 @@ describe('Wave 2 controller mixNow and overrideNextStyle', () => {
 
     expect(cmdSpy).toHaveBeenCalledWith('mixnow', { style: 'backspin-slam' });
   });
+
+  it('overrideNextStyle forwards overridestyle command to desktop nativeMix and applies returned nextPlan', async () => {
+    const plan = basePlan('b', 'a').plan;
+    plan.debug = { ...plan.debug, djLab: { style: 'club-echo-drop', name: 'Клубный echo-drop' } };
+    const transition = {
+      planId: plan.id,
+      fromToken: 'a-token',
+      toToken: 'b-token',
+      triggerFrame: Math.round(plan.aExit * 48000),
+      entryFrame: Math.round(plan.bEntry * 48000),
+      durationFrames: Math.round(plan.duration * 48000),
+      gapFrames: 0,
+      swapFrame: Math.round(plan.swapAt * 48000),
+      bDelayFrames: 0,
+      lanes: [],
+    };
+    const cmdSpy = vi.fn(async () => ({
+      active: true,
+      playing: true,
+      index: 0,
+      position: 20,
+      duration: 180,
+      entryId: 'a-entry',
+      currentTrack: { entryId: 'a-entry', trackId: 'a', title: 'a', artist: '', totalFrames: 180 * 48000, gainDb: 0 },
+      nextTrack: { entryId: 'b-entry', trackId: 'b', title: 'b', artist: '', totalFrames: 180 * 48000, gainDb: 0, plan, transition },
+    }));
+    bridge.nativeMix = { command: cmdSpy };
+    vi.stubGlobal('window', {
+      automixDesktop: bridge,
+      moraNativePlayback: { mix: bridge.nativeMix },
+    });
+    const tracks = new Map(['a', 'b'].map((id) => [id, { id, title: id, duration: 180, status: 'ok', analysis: {} } as Track]));
+    const controller = new PlayerController((id) => tracks.get(id), vi.fn());
+    const queue: QueueEntry[] = ['a', 'b'].map((id) => ({ entryId: `${id}-entry`, trackId: id, origin: 'user' }));
+    const h = controller as unknown as { nativeAt: number; saveTimer: ReturnType<typeof setTimeout> | null };
+    h.nativeAt = 0;
+    controller.state = { ...controller.state, queue, index: 0, position: 20, duration: 180, status: 'playing' };
+    try {
+      await controller.overrideNextStyle('club-echo-drop');
+
+      expect(cmdSpy).toHaveBeenCalledWith('overridestyle', { style: 'club-echo-drop' });
+      expect((controller.state.nextPlan?.debug?.djLab as { style?: string } | undefined)?.style).toBe('club-echo-drop');
+    } finally {
+      if (h.saveTimer) clearTimeout(h.saveTimer);
+    }
+  });
 });

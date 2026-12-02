@@ -21,15 +21,15 @@
 .catalog-card h3 { font-size: 15px; line-height: 1.35; font-weight: 650; margin: 13px 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-card p { color: var(--text-2); font-size: 13px; line-height: 1.45; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-card-artists { margin-top: 3px !important; }
-.catalog-best { display: flex; gap: 20px; align-items: center; padding: 26px; max-width: 780px; background: radial-gradient(90% 120% at 0% 0%, rgba(74, 222, 154, 0.14), transparent 60%), rgba(196, 240, 214, 0.04); box-shadow: inset 0 0 0 1px var(--line); border-radius: 24px; transition: background 220ms; }
-a.catalog-best:hover { background: radial-gradient(90% 120% at 0% 0%, rgba(74, 222, 154, 0.22), transparent 60%), rgba(196, 240, 214, 0.06); }
+.catalog-best { display: flex; gap: 20px; align-items: center; padding: 26px; max-width: 780px; background: radial-gradient(90% 120% at 0% 0%, var(--accent-wash), transparent 60%), var(--tint-subtle); box-shadow: inset 0 0 0 1px var(--line); border-radius: 24px; transition: background 220ms; }
+a.catalog-best:hover { background: radial-gradient(90% 120% at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%), var(--tint-hover); }
 .catalog-best > div { min-width: 0; }
 .catalog-best h3 { font-family: var(--font-display); font-size: 26px; line-height: 1.1; letter-spacing: -.04em; overflow-wrap: anywhere; margin: 8px 0 12px; }
 .catalog-best span { color: var(--text-2); font-size: 13px; }
 .catalog-best .btn { margin-top: 14px; }
 .catalog-track { display: grid; grid-template-columns: 30px 42px minmax(0, 1fr) minmax(90px, .6fr) 44px 152px; gap: 12px; align-items: center; min-height: 64px; padding: 7px 10px; border-radius: 12px; transition: background 140ms; }
 .catalog-track:hover, .catalog-track:focus-within { background: rgba(196, 240, 214, 0.055); }
-.catalog-track.playing { background: linear-gradient(90deg, rgba(74, 222, 154, 0.12), transparent 60%); }
+.catalog-track.playing { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent 60%); }
 .catalog-track-list.no-art .catalog-track { grid-template-columns: 30px minmax(0, 1fr) minmax(90px, .6fr) 44px 152px; }
 .catalog-track-list.no-album .catalog-track { grid-template-columns: 30px 42px minmax(0, 1fr) 44px 152px; }
 .catalog-track-list.no-art.no-album .catalog-track { grid-template-columns: 30px minmax(0, 1fr) 44px 152px; }
@@ -70,7 +70,7 @@ a.catalog-best:hover { background: radial-gradient(90% 120% at 0% 0%, rgba(74, 2
 .catalog-disc { color: var(--text-2); font-size: 14px; margin: 24px 8px 12px; }
 .catalog-load-more, .catalog-text-button { margin-top: 20px; }
 .catalog-empty { padding: 64px 20px; max-width: 680px; }
-.catalog-empty > svg { color: var(--accent-soft); filter: drop-shadow(0 0 16px rgba(74, 222, 154, 0.45)); }
+.catalog-empty > svg { color: var(--accent-soft); filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) 45%, transparent)); }
 .catalog-empty h2 { font-family: var(--font-display); font-size: 26px; letter-spacing: -.04em; margin: 20px 0 12px; }
 .catalog-empty p { color: var(--text-2); max-width: 55ch; line-height: 1.7; margin-bottom: 24px; }
 .catalog-error { padding: 20px; margin-top: 24px; border: 1px solid rgba(255, 149, 133, 0.5); background: rgba(255, 149, 133, 0.06); border-radius: 18px; }
@@ -160,7 +160,7 @@ a.catalog-best:hover { background: radial-gradient(90% 120% at 0% 0%, rgba(74, 2
 a.catalog-best:hover { background: radial-gradient(100% 140% at 0% 0%, rgb(var(--art) / .35), transparent 65%), var(--surface-2); }
 .catalog-track { min-height: 68px; padding: 9px 12px; border-radius: 10px; gap: 12px; }
 .catalog-track:hover, .catalog-track:focus-within { background: rgba(196, 240, 214, .045); }
-.catalog-track.playing { background: rgba(74, 222, 154, .07); }
+.catalog-track.playing { background: var(--accent-wash); }
 .catalog-track-name > button { font-size: 14px; font-weight: 550; }
 .catalog-track-meta, .catalog-track-album { font-size: 12px; }
 .catalog-track a:hover { color: var(--accent-soft); text-decoration: none; }

@@ -30,7 +30,6 @@ import {
   ArrowsOut,
   PushPin,
   DotsThree,
-  Lightning,
   Television,
 } from '@phosphor-icons/react';
 import { desktop } from '../lib/desktop.ts';
@@ -240,9 +239,6 @@ export function AutoMixStatus({ p, compact = false }: { p: Pick<PlayerSnapshot, 
 
 function MixActions({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'position' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
   return <div className="player-mix-actions">
-    <button className="icon-btn mix-now-btn" aria-label="Свести сейчас" title="Свести сейчас в ближайшем такте" disabled={p.index < 0} onClick={() => void controller.mixNow()}>
-      <Lightning size={16} weight={p.transition?.active ? 'fill' : 'regular'} />
-    </button>
     <AutoMixStatus p={p} compact={compact} />
   </div>;
 }
@@ -463,9 +459,6 @@ export function MiniPlayer() {
       <div style={{ display: 'flex', alignItems: 'center' }}>
         <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-label="Нравится" aria-pressed={t.reaction > 0} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
           <Heart size={20} weight={t.reaction > 0 ? 'fill' : 'regular'} />
-        </button>
-        <button className="icon-btn mix-now-btn" aria-label="Свести сейчас" title="Свести сейчас" onClick={() => void controller.mixNow()}>
-          <Lightning size={18} weight={p.plan ? 'fill' : 'regular'} />
         </button>
         <button className="icon-btn compact-only" aria-label="Предыдущий" onClick={() => void controller.prevTrack()}><SkipBack size={20} weight="fill" /></button>
         <button className="icon-btn mini-play-btn" aria-label={playing ? 'Пауза' : 'Слушать'} onClick={() => controller.toggle()} style={{ color: 'var(--text)' }}>

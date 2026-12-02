@@ -319,7 +319,7 @@ describe('strong-section detection and entry/exit selection', () => {
     expect(pick!.entry).toBeLessThan(20);
   });
 
-  it('prevents recommendedExitWindow from exiting before 75% on 96s, 140s, and 220s tracks', () => {
+  it('keeps full-to-the-end 96s/140s/220s tracks exiting late (>= 70s on 96s) despite early outroStart', () => {
     for (const dur of [96, 140, 220]) {
       const an = makeCachedAnalysis({
         duration: dur,
@@ -327,21 +327,27 @@ describe('strong-section detection and entry/exit selection', () => {
         audibleEnd: dur,
         bodyRmsDb: -10,
         segments: [
-          { from: 0, to: dur * 0.6, rmsDb: -9.5, lowDb: -11 },
-          { from: dur * 0.6, to: dur, rmsDb: -18, lowDb: -25 },
+          { from: 0, to: dur - 2, rmsDb: -9.5, lowDb: -11 },
+          { from: dur - 2, to: dur, rmsDb: -18, lowDb: -25 },
         ],
         // Deliberately early outroStart (~58%) to ensure window never exits at 53-68%
         outroStart: dur * 0.58,
       });
 
+      const summary = detectStrongSections(an);
+      expect(summary.activeEnd).toBeCloseTo(dur - 2, 0);
+
       const win = recommendedExitWindow(an, 12, 6);
-      expect(win.earliest).toBeGreaterThanOrEqual(dur * 0.75 - 0.001);
+      expect(win.earliest).toBeGreaterThanOrEqual((dur - 2) * 0.74 - 0.001);
+      if (dur === 96) {
+        expect(win.earliest).toBeGreaterThanOrEqual(70);
+      }
       expect(win.ideal).toBeGreaterThanOrEqual(win.earliest);
       expect(win.ideal).toBeLessThanOrEqual(win.latest);
       expect(win.latest).toBeCloseTo(dur - 6.05, 2);
     }
 
-    // Short/edge track guard keeps latest >= earliest
+    // Short/edge track guards keep latest >= earliest
     const shortAn = makeCachedAnalysis({
       duration: 20,
       audibleStart: 0,
@@ -353,6 +359,61 @@ describe('strong-section detection and entry/exit selection', () => {
     expect(shortWin.latest).toBeGreaterThanOrEqual(shortWin.earliest);
     expect(shortWin.ideal).toBeGreaterThanOrEqual(shortWin.earliest);
     expect(shortWin.ideal).toBeLessThanOrEqual(shortWin.latest);
+
+    const tightAn = makeCachedAnalysis({
+      duration: 12,
+      audibleStart: 0,
+      audibleEnd: 12,
+      segments: [{ from: 0, to: 12, rmsDb: -10, lowDb: -11 }],
+      outroStart: 10,
+    });
+    const tightWin = recommendedExitWindow(tightAn, 6, 5);
+    expect(tightWin.latest).toBeGreaterThanOrEqual(tightWin.earliest);
+    expect(tightWin.ideal).toBeGreaterThanOrEqual(tightWin.earliest);
+    expect(tightWin.ideal).toBeLessThanOrEqual(tightWin.latest);
+  });
+
+  it('anchors activeEnd and recommendedExitWindow before a 35s -30 dB fadeout outro (145..180s)', () => {
+    const an = makeCachedAnalysis({
+      duration: 180,
+      audibleStart: 0,
+      audibleEnd: 180,
+      bodyRmsDb: -10,
+      segments: [
+        { from: 0, to: 145, rmsDb: -9.5, lowDb: -11 },
+        { from: 145, to: 180, rmsDb: -30, lowDb: -38 },
+      ],
+      outroStart: 145,
+    });
+
+    const summary = detectStrongSections(an);
+    expect(summary.activeEnd).toBeGreaterThanOrEqual(144.5);
+    expect(summary.activeEnd).toBeLessThanOrEqual(145.5);
+
+    const win = recommendedExitWindow(an, 12, 6);
+    expect(win.earliest).toBeLessThanOrEqual(win.ideal);
+    expect(win.ideal).toBeLessThanOrEqual(win.latest);
+    expect(win.ideal).toBeCloseTo(141, 0);
+    expect(win.latest).toBeLessThanOrEqual(149);
+    expect(win.latest).toBeLessThan(150);
+
+    // Gradual fadeout starting at 145s whose 6s mean drops > 6 dB below body snaps activeEnd to 145s
+    const fadeAn = makeCachedAnalysis({
+      duration: 180,
+      audibleStart: 0,
+      audibleEnd: 180,
+      bodyRmsDb: -10,
+      segments: [
+        { from: 0, to: 145, rmsDb: -9.5, lowDb: -11 },
+        { from: 145, to: 147, rmsDb: -14.5, lowDb: -18 },
+        { from: 147, to: 180, rmsDb: -30, lowDb: -38 },
+      ],
+      outroStart: 145,
+    });
+    const fadeSummary = detectStrongSections(fadeAn);
+    expect(fadeSummary.activeEnd).toBeCloseTo(145, 1);
+    const fadeWin = recommendedExitWindow(fadeAn, 12, 6);
+    expect(fadeWin.latest).toBeLessThan(150);
   });
 
   it('handles loop-based tracks without likelyChorus and tightens intro.end on PCM bassless intros', () => {

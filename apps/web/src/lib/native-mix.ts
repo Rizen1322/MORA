@@ -87,7 +87,7 @@ export interface NativeMix {
   settings(values: NativeMixSettings): Promise<void>;
   stop(): Promise<void>;
   state(knownQueueRevision?: string): Promise<NativeMixState>;
-  command(action: MediaSessionAction | 'mixnow', seekTime?: number | { style?: string }): Promise<NativeMixState>;
+  command(action: MediaSessionAction | 'mixnow' | 'overridestyle', seekTime?: number | { style?: string }): Promise<NativeMixState>;
 }
 
 export interface NativeQueueEntry {
@@ -95,6 +95,7 @@ export interface NativeQueueEntry {
   entryId: string;
   transitionContext?: { playlistId: string; fromItemId: number; toItemId: number };
   fromEntryId?: string;
+  styleOverride?: string;
   origin?: import('./queue-types.ts').Origin;
   sourcePlaylistId?: string;
   playlistEntryId?: number;

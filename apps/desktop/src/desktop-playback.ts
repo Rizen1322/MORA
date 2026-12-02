@@ -35,6 +35,8 @@ export interface DesktopPlaybackSnapshot {
   position: number;
   playing: boolean;
   active: boolean;
+  paused?: boolean;
+  starved?: boolean;
   volume: number;
   muted: boolean;
   repeat: 'off' | 'all' | 'one';
@@ -48,6 +50,15 @@ export interface DesktopPlaybackSnapshot {
     toTrackId?: string;
     toTitle?: string;
     toArtist?: string;
+    outgoing?: {
+      trackId: string;
+      title: string;
+      artist: string;
+      album: string;
+      coverUrl: string;
+      duration: number;
+      position: number;
+    };
   } | null;
 }
 interface Options {
@@ -135,8 +146,8 @@ export class DesktopPlayback {
       typeof entry.entryId !== 'string' || !entry.entryId || entry.entryId.length > 256) throw Error('Некорректный трек очереди');
   }
   private queueEntry(entry: NativeQueueEntry): NativeQueueEntry {
-    const { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, fromEntryId } = entry;
-    return { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, fromEntryId };
+    const { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, fromEntryId, styleOverride } = entry;
+    return { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, fromEntryId, ...(styleOverride ? { styleOverride } : {}) };
   }
   private queue() {
     return this.cachedQueue ??= {
@@ -415,6 +426,9 @@ export class DesktopPlayback {
     if (this.incoming && this.future[0]?.entryId !== this.incoming.entryId && !this.tick?.transition?.active) {
       await this.audio.command({ cmd: 'disarm' }); this.incoming.abort.abort(); this.incoming = null;
     }
+    if (this.incoming && this.future[0]?.entryId === this.incoming.entryId && this.incoming.styleOverride) {
+      this.future[0].styleOverride = this.incoming.styleOverride;
+    }
     void this.prepare().catch(error => this.preparationError(error));
     if (this.incoming && this.future[0]?.entryId === this.incoming.entryId)
       void this.refresh(cur, this.incoming, this.future[0], this.generation);
@@ -550,7 +564,8 @@ export class DesktopPlayback {
     // Replanning a future transition must never renormalize the audible recording.
     let plan = { ...fallbackWithoutVocalStems(raw), gainA: cur.gainDb, gainB: item.gainDb };
     // Provider durations may be rounded to seconds; larger changes invalidate metadata-only plans.
-    if (!item.manualRequested && [cur, item].some(track => track.source.complete && Math.abs(track.totalFrames / this.sampleRate - track.source.track.duration) > 1)) {
+    if (!item.manualRequested && (!item.styleOverride || raw.aExit > cur.totalFrames / this.sampleRate - 0.1) &&
+      [cur, item].some(track => track.source.complete && Math.abs(track.totalFrames / this.sampleRate - track.source.track.duration) > 1)) {
       const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
       if (this.current !== cur || this.incoming !== item || this.tick?.transition?.active) return;
       plan = { ...planTransition({ id: cur.trackId, duration: cur.totalFrames / this.sampleRate, mixingAllowed: cur.source.track.mixingAllowed, analysis: null },
@@ -577,7 +592,8 @@ export class DesktopPlayback {
   private async refresh(cur: Item, item: Item, entry: NativeQueueEntry, generation: number, initial?: Promise<{ plan: TransitionPlan; pending: string[] } | null>): Promise<void> {
     clearTimeout(this.refreshTimer);
     try {
-      const result = await initial ?? await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, entry)}`);
+      const queryEntry: NativeQueueEntry = { ...entry, ...(item.styleOverride ? { styleOverride: item.styleOverride } : {}) };
+      const result = await initial ?? await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, queryEntry)}`);
       if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
       item.source = await this.source(item, 'next', 0, 1);
       if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
@@ -590,21 +606,23 @@ export class DesktopPlayback {
         // The AutoMix point is already behind the playhead (a seek): the same moves from here, on the
         // next downbeat, rather than a dry skip_fade from arm().
         // Requested crossfades start just 80 ms after the supplied position; leave time to arm them.
-        const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true });
+        const style = item.styleOverride;
+        const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true, ...(style ? { style } : {}) });
         if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
         if (now.plan.aExit - this.position(cur) > 0.3) await this.arm(cur, item, now.plan);
       }
       if (result.pending.length && this.current === cur && this.incoming === item && generation === this.generation && !item.manualRequested)
-        this.refreshTimer = setTimeout(() => void this.refresh(cur, item, entry, generation), 3000);
+        this.refreshTimer = setTimeout(() => void this.refresh(cur, item, queryEntry, generation), 3000);
     } catch {
       // The fallback stays armed meanwhile; one failed request must not keep it for the whole track.
       if (this.current === cur && this.incoming === item && generation === this.generation && !item.manualRequested)
         this.refreshTimer = setTimeout(() => void this.refresh(cur, item, entry, generation), 3000);
     }
   }
-  private planQuery(cur: Item, entry: NativeQueueEntry): URLSearchParams {
+  private planQuery(cur: Item, entry: Pick<NativeQueueEntry, 'trackId' | 'transitionContext' | 'styleOverride'>): URLSearchParams {
     const params = new URLSearchParams({ from: cur.trackId, to: entry.trackId });
     if (entry.transitionContext) for (const [key, value] of Object.entries(entry.transitionContext)) params.set(key, String(value));
+    if (entry.styleOverride) params.set('style', entry.styleOverride);
     return params;
   }
   private preparationError(error: unknown): void {
@@ -667,6 +685,7 @@ export class DesktopPlayback {
       void this.prepare().catch(e => this.preparationError(e));
     } else if (event.type === 'transitionAborted' && event.reason === 'seek' && this.incoming?.sentPlans.has(event.planId)) {
       this.resetIncomingAfterSeek();
+      this.emitSnapshot();
     } else if (event.type === 'ended' && event.token === this.current?.token) {
       this.listening.finish('finished');
       this.waiting = !!(this.future.length || this.loop.length || this.station);
@@ -720,10 +739,11 @@ export class DesktopPlayback {
     }
     this.adopt(item); this.incoming = null;
     this.retireUntil[1 - item.deck] = Date.now() + 150;
+    this.emitSnapshot();
     void this.prepare().catch(e => this.preparationError(e));
   }
   command(action: string, arg?: number | string | { style?: string }): Promise<NativeMixState> {
-    if (action === 'nexttrack' || action === 'previoustrack' || action === 'mixnow') {
+    if (action === 'nexttrack' || action === 'previoustrack' || action === 'mixnow' || action === 'overridestyle') {
       const result = this.commandTail.then(() => this.performCommand(action, arg));
       this.commandTail = result.catch(() => {});
       return result;
@@ -732,12 +752,45 @@ export class DesktopPlayback {
   }
   private async performCommand(action: string, arg?: number | string | { style?: string }): Promise<NativeMixState> {
     const cur = this.current;
-    if (!['play', 'pause', 'nexttrack', 'previoustrack', 'mixnow', 'seekto', 'seekbackward', 'seekforward'].includes(action)) throw Error('Неизвестная команда');
+    if (!['play', 'pause', 'nexttrack', 'previoustrack', 'mixnow', 'overridestyle', 'seekto', 'seekbackward', 'seekforward'].includes(action)) throw Error('Неизвестная команда');
     if (action === 'play' || action === 'pause') {
       if (action === 'play' && cur && this.dislikes.has(cur.trackId) && this.manualDislikedEntryId !== cur.entryId) return this.state();
       this.resumeAfterDislike = false;
       this.paused = action === 'pause';
       if (this.audio.process) await this.audio.command({ cmd: 'pause', paused: this.paused });
+    } else if (action === 'overridestyle') {
+      if (this.tick?.transition?.active) return this.state();
+      const style = typeof arg === 'string'
+        ? arg.trim()
+        : arg && typeof arg === 'object' && typeof arg.style === 'string'
+          ? arg.style.trim()
+          : '';
+      if (!style) throw Error('Некорректный стиль перехода');
+      this.error = undefined; this.failureStreak = 0;
+      if (!this.incoming) await this.prepare();
+      const item = this.incoming;
+      if (!item || !cur || this.current !== cur || this.tick?.transition?.active) return this.state();
+      const generation = this.generation;
+      item.styleOverride = style;
+      if (this.future[0]?.entryId === item.entryId) this.future[0].styleOverride = style;
+      clearTimeout(this.refreshTimer);
+      const result = await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, item)}`);
+      if (this.current === cur && this.incoming === item && generation === this.generation && !this.tick?.transition?.active) {
+        if (result.plan.duration > 0) {
+          if (Math.round(result.plan.aExit * this.sampleRate) >= Math.round(this.position(cur) * this.sampleRate)) {
+            await this.arm(cur, item, result.plan);
+          } else if (!result.pending.length) {
+            const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now',
+              { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true, style });
+            if (this.current === cur && this.incoming === item && generation === this.generation && !this.tick?.transition?.active && now.plan.aExit - this.position(cur) > 0.3) {
+              await this.arm(cur, item, now.plan);
+            }
+          }
+        }
+        if (result.pending.length && this.current === cur && this.incoming === item && generation === this.generation && !item.manualRequested) {
+          this.refreshTimer = setTimeout(() => void this.refresh(cur, item, item, generation), 3000);
+        }
+      }
     } else if (action === 'mixnow') {
       if (this.tick?.transition?.active) await this.audio.command({ cmd: 'finish', fade: .15 });
       else {
@@ -854,13 +907,21 @@ export class DesktopPlayback {
     this.device = device;
   }
   private emitSnapshot(): void {
-    this.options.snapshot?.(this.snapshot());
+    if (!this.starting) this.options.snapshot?.(this.snapshot());
   }
   /** Current normalized playback snapshot for SMTC, Discord RPC, and LAN remote sync. */
   snapshot(): DesktopPlaybackSnapshot {
     const cur = this.current;
+    const stableDuration = (item: Item | null): number => {
+      if (!item) return 0;
+      const frameDur = item.totalFrames / this.sampleRate;
+      if (item.source.complete) return frameDur;
+      const trackDur = Number(item.source.track.duration);
+      return Number.isFinite(trackDur) && trackDur > 0 ? Math.max(frameDur, trackDur) : frameDur;
+    };
     const position = this.position(cur);
     const tr = this.tick?.transition;
+    const paused = this.paused || !!this.tick?.paused;
     const starved = !!cur && !!this.tick?.decks.find(d => d.token === cur.token)?.starved;
     const repeat: 'off' | 'all' | 'one' = !this.loop.length ? 'off' : this.loop.length === 1 && this.loop[0].entryId === cur?.entryId ? 'one' : 'all';
     const incomingPlan = tr?.active && this.incoming ? this.incoming.plan : undefined;
@@ -868,6 +929,21 @@ export class DesktopPlayback {
     const activeDjStyle = tr?.active && this.incoming
       ? (djLab?.name || djLab?.style || incomingPlan?.method || null)
       : null;
+    const otherDeckIndex = cur ? 1 - cur.deck : -1;
+    const other = otherDeckIndex >= 0 ? this.slots[otherDeckIndex] : null;
+    const otherTick = otherDeckIndex >= 0 ? this.tick?.decks[otherDeckIndex] : undefined;
+    const outgoing = tr?.active && this.incoming && cur === this.incoming && other && other !== cur
+      && otherTick?.token === other.token && otherTick.playing
+      ? {
+          trackId: other.trackId,
+          title: other.title,
+          artist: other.artist,
+          album: other.source.track.album ?? '',
+          coverUrl: other.coverUrl ?? '',
+          duration: stableDuration(other),
+          position: this.position(other),
+        }
+      : undefined;
     const transition = tr?.active && this.incoming ? {
       active: true,
       progress: tr.t / Math.max(1, ((incomingPlan?.duration ?? 1) + (incomingPlan?.gap ?? 0)) * this.sampleRate),
@@ -877,6 +953,7 @@ export class DesktopPlayback {
       toTrackId: this.incoming.trackId,
       toTitle: this.incoming.title,
       toArtist: this.incoming.artist,
+      ...(outgoing ? { outgoing } : {}),
     } : null;
     const rawVolume = this.values.userVolume ?? this.values.volume ?? 1;
     const volume = Number.isFinite(rawVolume) ? Math.max(0, Math.min(1, rawVolume)) : 1;
@@ -886,10 +963,12 @@ export class DesktopPlayback {
       artist: cur?.artist ?? '',
       album: cur?.source.track.album ?? '',
       coverUrl: cur?.coverUrl ?? '',
-      duration: cur ? cur.totalFrames / this.sampleRate : 0,
+      duration: stableDuration(cur),
       position,
-      playing: !!cur && !this.paused && !this.ended && !this.waiting && !this.failed && !starved,
+      playing: !!cur && !paused && !this.ended && !this.waiting && !this.failed && !starved,
       active: !!cur && !this.failed,
+      paused,
+      starved,
       volume,
       muted: !!this.values.muted,
       repeat,

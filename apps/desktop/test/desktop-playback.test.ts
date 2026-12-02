@@ -384,3 +384,118 @@ it('omits unchanged queue arrays when knownQueueRevision matches the current que
     expect(host.state('stale-revision').queue).toEqual(full.queue);
   } finally { await host.stop(); }
 });
+
+it('keeps transition.outgoing in snapshot after swap while outgoing deck plays, and clears on transitionEnd and pause', async () => {
+  let host: DesktopPlayback;
+  const loads: any[] = [];
+  const audio = { process: {}, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
+    feedFile: vi.fn(async () => {}), stop: vi.fn(async () => {}), command: vi.fn(async (v: any) => {
+      if (v.cmd === 'load') loads.push(v);
+      if (v.cmd === 'start') queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: false, main: v.deck,
+        decks: [0, 1].map(deck => ({ token: deck === v.deck ? v.token : null, playing: deck === v.deck,
+          position: v.frame, totalFrames: 960000, starved: false, ratio: 1, bufferedAhead: 960000 })), transition: null, limiterDb: 0, peak: 0 }));
+    }) };
+  const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname, body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (path === '/internal/desktop/pcm-source') return Response.json({ path: 'private', finalPath: 'private', partPath: '',
+      format: 'f32le', totalFrames: 960000, availableFrames: 960000, complete: true,
+      track: { trackId: body.trackId, title: `Title ${body.trackId}`, artist: `Artist ${body.trackId}`, duration: 20, coverUrl: '', mixingAllowed: true } });
+    if (path === '/api/settings') return Response.json({ automix: DEFAULT_AUTOMIX_SETTINGS });
+    if (path === '/api/automix/plan') {
+      const plan = { ...planTransition({ id: 'a', duration: 20, mixingAllowed: true, analysis: null },
+        { id: 'b', duration: 20, mixingAllowed: true, analysis: null }, DEFAULT_AUTOMIX_SETTINGS), id: 'blend-1' };
+      return Response.json({ plan, pending: [] });
+    }
+    return Response.json({});
+  };
+  host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: 'secret' }),
+    ready: vi.fn(), track: vi.fn(), fetch: fetcher as typeof fetch });
+  try {
+    await host.startSource({ trackId: 'a', entryId: 'entry-a' }, { sampleRate: 48000, position: 0 });
+    await host.prepareQueue(1, [{ trackId: 'b', entryId: 'entry-b' }], 'a');
+    await vi.waitFor(() => expect(loads).toHaveLength(2));
+    const [loadA, loadB] = loads;
+
+    // Swap occurs mid-transition while deck A is still audibly playing
+    host.onEvent({ type: 'swap', planId: 'blend-1', token: loadB.token } as any);
+    host.onEvent({
+      type: 'tick', clock: 1000, paused: false, main: loadB.deck,
+      decks: [loadA, loadB].sort((x, y) => x.deck - y.deck).map(d => ({
+        token: d.token, playing: true, position: 48000, totalFrames: 960000, starved: false, ratio: 1, bufferedAhead: 960000,
+      })),
+      transition: { active: true, planId: 'blend-1', t: 48000, swapped: true, late: false },
+      limiterDb: 0, peak: 0,
+    } as any);
+    const duringBlend = host.snapshot();
+    expect(duringBlend.trackId).toBe('b');
+    expect(duringBlend.transition?.outgoing?.trackId).toBe('a');
+    expect(duringBlend.playing).toBe(true);
+
+    // Pausing marks snapshot as paused & playing: false even mid-transition
+    await host.command('pause');
+    expect(host.snapshot().paused).toBe(true);
+    expect(host.snapshot().playing).toBe(false);
+
+    // Transition ends -> outgoing clears and snapshot tracks B
+    host.onEvent({ type: 'transitionEnd', planId: 'blend-1', token: loadB.token, forced: false } as any);
+    host.onEvent({
+      type: 'tick', clock: 2000, paused: true, main: loadB.deck,
+      decks: [0, 1].map(deck => ({
+        token: deck === loadB.deck ? loadB.token : null, playing: deck === loadB.deck,
+        position: 96000, totalFrames: 960000, starved: false, ratio: 1, bufferedAhead: 960000,
+      })),
+      transition: null, limiterDb: 0, peak: 0,
+    } as any);
+    const afterEnd = host.snapshot();
+    expect(afterEnd.trackId).toBe('b');
+    expect(afterEnd.transition).toBeNull();
+    expect(afterEnd.paused).toBe(true);
+    expect(afterEnd.playing).toBe(false);
+  } finally { await host.stop(); }
+});
+
+it('overridestyle replans incoming transition with the chosen style and arms it on audio', async () => {
+  let host: DesktopPlayback;
+  const arms: any[] = [];
+  const planUrls: string[] = [];
+  const audio = { process: {}, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
+    feedFile: vi.fn(async () => {}), stop: vi.fn(async () => {}), command: vi.fn(async (v: any) => {
+      if (v.cmd === 'arm') arms.push(v.transition);
+      if (v.cmd === 'start') queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: false, main: v.deck,
+        decks: [0, 1].map(deck => ({ token: deck === v.deck ? v.token : null, playing: deck === v.deck,
+          position: v.frame, totalFrames: 960000, starved: false, ratio: 1, bufferedAhead: 960000 })), transition: null, limiterDb: 0, peak: 0 }));
+    }) };
+  const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    const path = parsed.pathname, body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (path === '/internal/desktop/pcm-source') return Response.json({ path: 'private', finalPath: 'private', partPath: '',
+      format: 'f32le', totalFrames: 960000, availableFrames: 960000, complete: true,
+      track: { trackId: body.trackId, title: `Title ${body.trackId}`, artist: '', duration: 20, coverUrl: '', mixingAllowed: true } });
+    if (path === '/api/settings') return Response.json({ automix: DEFAULT_AUTOMIX_SETTINGS });
+    if (path === '/api/automix/plan') {
+      planUrls.push(parsed.search);
+      const style = parsed.searchParams.get('style');
+      const plan = {
+        ...planTransition({ id: 'a', duration: 20, mixingAllowed: true, analysis: null },
+          { id: 'b', duration: 20, mixingAllowed: true, analysis: null }, DEFAULT_AUTOMIX_SETTINGS),
+        id: style ? `plan-${style}` : 'plan-default',
+        ...(style ? { debug: { djLab: { style } } } : {}),
+      };
+      return Response.json({ plan, pending: [] });
+    }
+    return Response.json({});
+  };
+  host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: 'secret' }),
+    ready: vi.fn(), track: vi.fn(), fetch: fetcher as typeof fetch });
+  try {
+    await host.startSource({ trackId: 'a', entryId: 'entry-a' }, { sampleRate: 48000, position: 0 });
+    await host.prepareQueue(1, [{ trackId: 'b', entryId: 'entry-b' }], 'a');
+    await vi.waitFor(() => expect(arms).toHaveLength(1));
+
+    const updated = await host.command('overridestyle', { style: 'club-beatmatch-blend' });
+    expect(planUrls.some(q => q.includes('style=club-beatmatch-blend'))).toBe(true);
+    expect(updated.nextTrack?.plan?.id).toBe('plan-club-beatmatch-blend');
+    expect((updated.nextTrack?.plan?.debug?.djLab as { style?: string } | undefined)?.style).toBe('club-beatmatch-blend');
+    expect(arms.at(-1)?.planId).toBe('plan-club-beatmatch-blend');
+  } finally { await host.stop(); }
+});

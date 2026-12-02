@@ -89,7 +89,7 @@ export function decodeIpcFrames(buffer) {
 
 /** Builds a Discord Rich Presence activity payload from a playback snapshot. */
 export function buildActivity(trackState) {
-  if (!trackState || (!trackState.trackId && !String(trackState.title ?? '').trim())) {
+  if (!trackState || trackState.active === false || (!trackState.trackId && !String(trackState.title ?? '').trim())) {
     return null;
   }
   const title = clampText(trackState.title, 128, 'MORA');
@@ -109,15 +109,18 @@ export function buildActivity(trackState) {
   const largeText = blending && styleText
     ? clampText(`MORA AutoMix · ${styleText}`, 128)
     : clampText(trackState.album, 128, 'MORA AutoMix');
-  const smallImage = blending ? 'mora_mix' : playing ? 'play' : 'pause';
-  const smallText = blending && styleText
-    ? clampText(`Сведение: ${styleText}`, 128)
-    : playing ? 'Слушает в MORA' : 'На паузе';
+  const smallImage = !playing ? 'pause' : blending ? 'mora_mix' : 'play';
+  const smallText = !playing
+    ? 'На паузе'
+    : blending && styleText
+      ? clampText(`Сведение: ${styleText}`, 128)
+      : 'Слушает в MORA';
+  const state = playing ? artist : clampText(`${artist} · На паузе`, 128);
 
   const activity = {
     type: 2,
     details: title,
-    state: artist,
+    state,
     assets: {
       large_image: largeImage,
       large_text: largeText,
@@ -130,9 +133,9 @@ export function buildActivity(trackState) {
   const duration = Number(trackState.duration);
   const position = Number(trackState.position);
   if (playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
-    const nowSec = Math.floor((Number.isFinite(trackState.now) ? trackState.now : Date.now()) / 1000);
+    const nowMs = Number.isFinite(trackState.now) ? trackState.now : Date.now();
     const clampedPos = Math.max(0, Math.min(duration, position));
-    const start = nowSec - Math.floor(clampedPos);
+    const start = Math.round(nowMs / 1000 - clampedPos);
     const end = start + Math.max(1, Math.round(duration));
     activity.timestamps = { start, end };
   }
@@ -146,6 +149,12 @@ function activitySignature(activity) {
   return JSON.stringify(rest);
 }
 
+const timestampDrift = (a, b) => {
+  if (a === b) return 0;
+  if (a === null || b === null) return Infinity;
+  return Math.abs(a - b);
+};
+
 /** Zero-dependency Windows named-pipe Discord Rich Presence client. */
 export class DiscordRpc {
   constructor(options = {}) {
@@ -157,6 +166,8 @@ export class DiscordRpc {
     this.log = typeof options.log === 'function' ? options.log : () => {};
     this.reconnectMinMs = options.reconnectMinMs ?? 5000;
     this.reconnectMaxMs = options.reconnectMaxMs ?? 60000;
+    this.minUpdateIntervalMs = options.minUpdateIntervalMs ?? 4000;
+    this.nowFn = typeof options.now === 'function' ? options.now : Date.now;
 
     this.socket = null;
     this.connecting = false;
@@ -170,6 +181,9 @@ export class DiscordRpc {
     this.lastSentSig = null;
     this.lastSentStart = null;
     this.lastSentEnd = null;
+    this.lastWriteAt = 0;
+    this.flushTimer = null;
+    this.errorRetries = 0;
     this.loggedUnavailable = false;
     this.lastError = null;
     this.invalidClient = false;
@@ -189,6 +203,7 @@ export class DiscordRpc {
     const clientId = validClientId(id) ? id : this.fallbackClientId;
     if (clientId === this.clientId) return;
     this.clearReconnect();
+    this.clearFlushTimer();
     this.connectGeneration++;
     this.sendActivityPayload(null, false);
     this.teardownSocket(true);
@@ -205,6 +220,7 @@ export class DiscordRpc {
     this.enabled = next;
     if (!next) {
       this.clearReconnect();
+      this.clearFlushTimer();
       this.connectGeneration++;
       this.sendActivityPayload(null, true);
       this.teardownSocket(true);
@@ -213,6 +229,10 @@ export class DiscordRpc {
     }
     this.backoffMs = this.reconnectMinMs;
     this.lastSentSig = null;
+    this.lastSentStart = null;
+    this.lastSentEnd = null;
+    this.lastWriteAt = 0;
+    this.errorRetries = 0;
     this.invalidClient = false;
     this.lastError = null;
     this.ensureConnected();
@@ -223,6 +243,7 @@ export class DiscordRpc {
 
   update(trackState) {
     this.lastTrackState = trackState ?? null;
+    this.errorRetries = 0;
     if (!this.enabled || this.closed) return;
     if (!this.ready) {
       this.ensureConnected();
@@ -237,16 +258,40 @@ export class DiscordRpc {
     const sig = activitySignature(activity);
     const start = activity?.timestamps?.start ?? null;
     const end = activity?.timestamps?.end ?? null;
-    const drift = start !== null && this.lastSentStart !== null
-      ? Math.abs(start - this.lastSentStart)
-      : (start === this.lastSentStart ? 0 : Infinity);
-    if (!force && sig === this.lastSentSig && drift <= 2 && end === this.lastSentEnd) {
+    const startDrift = timestampDrift(start, this.lastSentStart);
+    const endDrift = timestampDrift(end, this.lastSentEnd);
+    if (!force && sig === this.lastSentSig && startDrift <= 2 && endDrift <= 2) {
+      this.clearFlushTimer();
       return;
     }
+    const elapsed = this.lastWriteAt > 0 ? this.nowFn() - this.lastWriteAt : Infinity;
+    if (!force && this.minUpdateIntervalMs > 0 && elapsed < this.minUpdateIntervalMs) {
+      this.scheduleFlush(this.minUpdateIntervalMs - elapsed);
+      return;
+    }
+    this.clearFlushTimer();
     this.sendActivityPayload(activity, false);
+    this.lastWriteAt = this.nowFn();
     this.lastSentSig = sig;
     this.lastSentStart = start;
     this.lastSentEnd = end;
+  }
+
+  scheduleFlush(delayMs) {
+    if (!this.enabled || this.closed || this.flushTimer) return;
+    const wait = Math.max(10, Math.ceil(delayMs));
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flushActivity(false);
+    }, wait);
+    this.flushTimer.unref?.();
+  }
+
+  clearFlushTimer() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
   }
 
   sendActivityPayload(activity, forceWrite) {
@@ -363,9 +408,25 @@ export class DiscordRpc {
             this.ready = true;
             this.backoffMs = this.reconnectMinMs;
             this.lastSentSig = null;
+            this.lastSentStart = null;
+            this.lastSentEnd = null;
+            this.lastWriteAt = 0;
+            this.errorRetries = 0;
             this.flushActivity(true);
           } else if (frame.payload.cmd === 'SET_ACTIVITY') {
-            this.lastError = frame.payload.evt === 'ERROR' ? 'Discord отклонил публикацию статуса' : null;
+            if (frame.payload.evt === 'ERROR') {
+              this.lastError = 'Discord отклонил публикацию статуса';
+              this.lastSentSig = null;
+              this.lastSentStart = null;
+              this.lastSentEnd = null;
+              if (this.errorRetries < 3) {
+                this.errorRetries++;
+                this.scheduleFlush(Math.max(this.minUpdateIntervalMs, 5000));
+              }
+            } else {
+              this.lastError = null;
+              this.errorRetries = 0;
+            }
           }
         }
       }
@@ -419,6 +480,7 @@ export class DiscordRpc {
   teardownSocket(sendCloseFrame) {
     clearTimeout(this.handshakeTimer);
     this.handshakeTimer = null;
+    this.clearFlushTimer();
     const socket = this.socket;
     this.socket = null;
     this.ready = false;
@@ -435,6 +497,7 @@ export class DiscordRpc {
     this.closed = true;
     this.enabled = false;
     this.clearReconnect();
+    this.clearFlushTimer();
     this.connectGeneration++;
     this.sendActivityPayload(null, false);
     this.teardownSocket(true);

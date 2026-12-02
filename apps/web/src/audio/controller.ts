@@ -1667,8 +1667,8 @@ export class PlayerController {
     if (this.state.transition?.active) return;
     if (this.native) {
       if (desktop?.nativeMix) {
-        this.nativeManifestKey = '';
-        await this.nativeSync();
+        const st = await desktop.nativeMix.command('overridestyle', { style });
+        if (st) this.onNativeState(st);
       }
       return;
     }

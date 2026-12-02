@@ -1,6 +1,6 @@
 import { WindowControls } from './WindowControls.tsx';
 import { useEffect, useState } from 'react';
-import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar } from '@phosphor-icons/react';
+import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar, SidebarSimple } from '@phosphor-icons/react';
 import { api } from '../lib/api.ts';
 import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
@@ -32,14 +32,23 @@ export function Sidebar() {
   const searchPath = useApp(defaultSearchPath);
   const playlists = useApp((s) => s.playlists);
   const contextType = useApp((s) => s.player.context?.type);
+  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const [creating, setCreating] = useState(false);
   const waveOn = contextType === 'wave' || contextType === 'yandex-wave';
   return (
-    <nav className="sidebar" aria-label="Разделы">
-      <a className="brand" href="#/" aria-label="MORA — главная">
-        <img className="brand-logo" src="/logo-mark.png" alt="" aria-hidden="true" />
-        <span>MORA</span>
-      </a>
+    <nav className="sidebar" aria-label="Разделы" inert={sidebarCollapsed || undefined} aria-hidden={sidebarCollapsed || undefined}>
+      <div className="sidebar-brand-row">
+        <a className="brand" href="#/" aria-label="MORA — главная">
+          <img className="brand-logo" src="/logo-mark.png" alt="" aria-hidden="true" />
+          <span>MORA</span>
+        </a>
+        {!desktop && (
+          <button type="button" className="icon-btn sidebar-collapse-btn" aria-label="Скрыть боковую панель" title="Скрыть боковую панель" onClick={() => setSidebarCollapsed(true)}>
+            <SidebarSimple size={18} weight="fill" />
+          </button>
+        )}
+      </div>
       <div className="nav nav-primary">
         <a href="#/" aria-current={active(path, '/', true)}>
           <House size={22} weight={path === '/' ? 'fill' : 'regular'} />
@@ -122,10 +131,22 @@ export function Sidebar() {
 /** Integrated title bar; Electron supplies native buttons, Tauri uses WindowControls. */
 export function TitleBar() {
   useRoute(); // re-render on navigation so back/forward availability stays current
+  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
+  const toggleSidebar = useApp((s) => s.toggleSidebar);
   if (!desktop) return null;
   const nav = (window as unknown as { navigation?: { canGoBack: boolean; canGoForward: boolean } }).navigation;
   return (
     <header className="titlebar">
+      <button
+        type="button"
+        className="icon-btn sidebar-toggle-btn"
+        aria-label={sidebarCollapsed ? 'Показать боковую панель' : 'Скрыть боковую панель'}
+        title={sidebarCollapsed ? 'Показать боковую панель' : 'Скрыть боковую панель'}
+        aria-pressed={!sidebarCollapsed}
+        onClick={toggleSidebar}
+      >
+        <SidebarSimple size={18} weight={sidebarCollapsed ? 'regular' : 'fill'} />
+      </button>
       <button className="icon-btn" aria-label="Назад" title="Назад (Alt + ←)" disabled={nav ? !nav.canGoBack : false} onClick={() => history.back()}>
         <CaretLeft size={16} weight="bold" />
       </button>

@@ -3,7 +3,7 @@
 .home-page .home-greeting { font-size:22px; letter-spacing:-.04em; }
 .home-page .home-heading .eyebrow { font-size:10px; margin-bottom:7px; }
 .home-page .home-featured { grid-template-columns:minmax(0,1fr); gap:16px; }
-.home-page .wave-hero { min-height:500px; padding:52px 28px 40px; display:flex; flex-direction:column; align-items:center; justify-content:center; isolation:isolate; background:radial-gradient(ellipse at 50% 40%,#234e2926,transparent 64%); border-radius:32px; border:0; }
+.home-page .wave-hero { min-height:500px; padding:52px 28px 40px; display:flex; flex-direction:column; align-items:center; justify-content:center; isolation:isolate; background:radial-gradient(ellipse at 50% 40%,rgb(var(--art) / 0.2),transparent 64%); border-radius:32px; border:0; }
 .home-page .home-wave-object { width:min(660px,100%); height:500px; top:50%; left:50%; right:auto; transform:translate(-50%,-58%); opacity:.7; z-index:-1; pointer-events:none; }
 .home-page .wave-hero-copy { text-align:center; width:100%; display:flex; flex-direction:column; align-items:center; }
 .home-page .wave-hero-kicker { color:var(--accent-soft); margin-bottom:21px; font-size:10px; letter-spacing:.08em; }

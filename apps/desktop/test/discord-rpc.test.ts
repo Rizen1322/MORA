@@ -195,4 +195,102 @@ describe('Discord IPC framing & buildActivity', () => {
       expect(decodeIpcFrames(sockets[1].writes[1]).frames[0].payload).toMatchObject({ cmd: 'SET_ACTIVITY' });
     } finally { await rpc.close(); }
   });
+
+  it('shows pause state even during an active transition and clears timestamps when paused', () => {
+    const activity = buildActivity({
+      trackId: 't3',
+      title: 'Track A',
+      artist: 'Artist A',
+      duration: 200,
+      position: 185,
+      playing: false,
+      transition: { active: true, styleId: 'club-echo-drop' },
+      now: 1_700_000_000_000,
+    });
+    expect(activity).not.toBeNull();
+    expect(activity!.timestamps).toBeUndefined();
+    expect(activity!.state).toBe('Artist A · На паузе');
+    expect(activity!.assets.small_image).toBe('pause');
+    expect(activity!.assets.small_text).toBe('На паузе');
+  });
+
+  it('avoids redundant SET_ACTIVITY writes on stable playback ticks and coalesces rapid pause/track updates', async () => {
+    vi.useFakeTimers();
+    let socket: FakePipeSocket | null = null;
+    let fakeNow = 1_700_000_000_000;
+    const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
+      platform: 'win32',
+      enabled: true,
+      minUpdateIntervalMs: 4000,
+      now: () => fakeNow,
+      connect: () => {
+        socket = new FakePipeSocket();
+        queueMicrotask(() => socket!.emit('connect'));
+        return socket as any;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
+      rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 10.2, playing: true, now: fakeNow });
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+      expect(socket!.writes).toHaveLength(2); // handshake + initial SET_ACTIVITY
+
+      // Simulated periodic playback ticks: wall clock advances in lockstep with position (+0.4s, +2.0s)
+      fakeNow += 400;
+      rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 10.6, playing: true, now: fakeNow });
+      fakeNow += 2000;
+      rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 12.6, playing: true, now: fakeNow });
+      expect(socket!.writes).toHaveLength(2);
+
+      // Pause arrives within minUpdateIntervalMs: scheduled via trailing timer, not dropped
+      fakeNow += 500;
+      rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 13.1, playing: false, now: fakeNow });
+      expect(socket!.writes).toHaveLength(2);
+
+      fakeNow += 1500;
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(socket!.writes).toHaveLength(3);
+      const pauseFrame = decodeIpcFrames(socket!.writes[2]).frames[0].payload as any;
+      expect(pauseFrame.args.activity.assets.small_image).toBe('pause');
+      expect(pauseFrame.args.activity.timestamps).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await rpc.close();
+    }
+  });
+
+  it('retries SET_ACTIVITY after Discord returns an ERROR frame', async () => {
+    vi.useFakeTimers();
+    let socket: FakePipeSocket | null = null;
+    const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
+      platform: 'win32',
+      enabled: true,
+      minUpdateIntervalMs: 1000,
+      connect: () => {
+        socket = new FakePipeSocket();
+        queueMicrotask(() => socket!.emit('connect'));
+        return socket as any;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
+      rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 120, position: 5, playing: true });
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+      expect(socket!.writes).toHaveLength(2);
+
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', evt: 'ERROR', data: { message: 'rate limit' } }));
+      expect(rpc.status().error).toBe('Discord отклонил публикацию статуса');
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(socket!.writes).toHaveLength(3);
+
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', data: {} }));
+      expect(rpc.status().error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      await rpc.close();
+    }
+  });
 });

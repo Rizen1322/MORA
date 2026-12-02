@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { WifiSlash } from '@phosphor-icons/react';
+import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
 import { connectEvents, controller, trackOf, useApp } from './store/app.ts';
 import { systemVolume } from './audio/controller.ts';
@@ -169,6 +169,8 @@ export function App() {
   const queueOpen = useApp((s) => s.queueOpen);
   const panel = useApp((s) => s.panel);
   const full = useApp((s) => s.fullPlayer);
+  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const online = useApp((s) => s.serverOnline);
   useShortcuts();
   useEffect(() => {
@@ -184,11 +186,16 @@ export function App() {
     return <div className="app"><TitleBar /><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></div>;
   }
   return (
-    <div className="app">
+    <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <TitleBar />
       <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Перейти к музыке</a>
       <Sidebar />
       <main className="main" id="main" tabIndex={-1}>
+        {!desktop && sidebarCollapsed && (
+          <button type="button" className="icon-btn sidebar-reveal-btn" aria-label="Показать боковую панель" title="Показать боковую панель" onClick={() => setSidebarCollapsed(false)}>
+            <SidebarSimple size={18} />
+          </button>
+        )}
         {!online && <OfflineNotice />}
         <CatalogPlaybackNotice />
         <Page />

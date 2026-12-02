@@ -199,13 +199,29 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       }
     });
   };
+  let starvedSince = 0;
   const buildEnrichedSnapshot = () => {
     const snap = playback.snapshot();
-    const meta = resolveTrackMeta(snap.trackId);
+    const outgoing = snap.transition?.active ? snap.transition.outgoing : undefined;
+    const display = outgoing ?? snap;
+    const meta = resolveTrackMeta(display.trackId);
+    let playing = snap.playing;
+    if (snap.starved && !snap.paused && !playing && snap.active) {
+      starvedSince ||= Date.now();
+      if (Date.now() - starvedSince < 2000) playing = true;
+    } else {
+      starvedSince = 0;
+    }
     return {
       ...snap,
-      album: snap.album || meta.album,
-      coverUrl: /^https:\/\//i.test(snap.coverUrl) ? snap.coverUrl : (meta.httpsCoverUrl || snap.coverUrl),
+      trackId: display.trackId,
+      title: display.title,
+      artist: display.artist,
+      album: display.album || meta.album,
+      coverUrl: /^https:\/\//i.test(display.coverUrl) ? display.coverUrl : (meta.httpsCoverUrl || display.coverUrl),
+      duration: display.duration,
+      position: display.position,
+      playing,
     };
   };
   const syncPlaybackPresence = (forceRemote = false) => {

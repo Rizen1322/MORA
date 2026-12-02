@@ -27,6 +27,26 @@ export interface UploadJob {
   active: boolean;
 }
 
+const SIDEBAR_STORAGE_KEY = 'mora.sidebarCollapsed';
+function readSidebarCollapsed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function'
+      ? localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+      : false;
+  } catch {
+    return false;
+  }
+}
+function writeSidebarCollapsed(collapsed: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
+    }
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
 interface AppState {
   tracks: Map<string, Track>;
   order: string[];
@@ -42,6 +62,7 @@ interface AppState {
   /** One side panel at a time in the right column: the queue (queueOpen), sound or lyrics. */
   panel: 'sound' | 'lyrics' | null;
   fullPlayer: boolean;
+  sidebarCollapsed: boolean;
   serverOnline: boolean;
   ffmpegMissing: boolean;
   lyricsReady:{trackId:string;hash:string}|null;
@@ -65,6 +86,8 @@ interface AppState {
   setQueueOpen: (v: boolean) => void;
   setPanel: (p: 'sound' | 'lyrics' | null) => void;
   setFullPlayer: (v: boolean) => void;
+  setSidebarCollapsed: (v: boolean) => void;
+  toggleSidebar: () => void;
 }
 
 let toastId = 0;
@@ -88,6 +111,7 @@ export const useApp = create<AppState>((set, get) => ({
   queueOpen: false,
   panel: null,
   fullPlayer: false,
+  sidebarCollapsed: readSidebarCollapsed(),
   serverOnline: true,
   ffmpegMissing: false,
   lyricsReady:null,
@@ -232,6 +256,15 @@ export const useApp = create<AppState>((set, get) => ({
       }
     }
     set({ fullPlayer: v });
+  },
+  setSidebarCollapsed: (v) => {
+    writeSidebarCollapsed(v);
+    set({ sidebarCollapsed: v });
+  },
+  toggleSidebar: () => {
+    const next = !get().sidebarCollapsed;
+    writeSidebarCollapsed(next);
+    set({ sidebarCollapsed: next });
   },
 }));
 

@@ -14,6 +14,7 @@ export interface StrongSectionSummary {
   firstFullBeatAt: number;
   firstStrongAt: number;
   finalStrongEnd: number;
+  activeEnd: number;
   isFullFromStart: boolean;
   sections: StrongSection[];
 }
@@ -307,6 +308,53 @@ function collectBoundaryIntervals(an: TrackAnalysis): { start: number; end: numb
   return out;
 }
 
+function computeActiveEnd(an: TrackAnalysis, bodyLowDb: number): number {
+  const audibleLen = Math.max(1, an.audibleEnd - an.audibleStart);
+  const floorPos = Math.min(an.audibleEnd, an.audibleStart + audibleLen * 0.62);
+  if (an.audibleEnd <= an.audibleStart || !an.curves?.rmsDb?.length) {
+    return r3(clamp(an.audibleEnd, floorPos, an.audibleEnd));
+  }
+
+  const rate = curveRateOf(an);
+  const passesWindow = (a: number, b: number) => {
+    if (b <= a + 0.02) return false;
+    const rms = powerMeanDb(an.curves.rmsDb, rate, a, b);
+    if (rms < an.bodyRmsDb - 6.0) return false;
+    const low = powerMeanDb(an.curves.lowDb, rate, a, b);
+    return low >= bodyLowDb - 7.5 || rms >= an.bodyRmsDb - 5.0;
+  };
+
+  let activeEnd = floorPos;
+  for (let t = an.audibleEnd; t > floorPos + 0.05; t -= 0.25) {
+    const slotStart = Math.max(floorPos, t - 0.25);
+    const sustStart = Math.max(floorPos, t - 0.5);
+    if (passesWindow(slotStart, t) && passesWindow(sustStart, t)) {
+      activeEnd = t;
+      break;
+    }
+  }
+
+  activeEnd = clamp(activeEnd, floorPos, an.audibleEnd);
+
+  const outroStart = an.outro?.start;
+  if (
+    outroStart !== undefined &&
+    Number.isFinite(outroStart) &&
+    outroStart >= floorPos &&
+    outroStart <= activeEnd
+  ) {
+    const outroWinEnd = Math.min(an.audibleEnd, outroStart + 6);
+    if (outroWinEnd > outroStart + 0.05) {
+      const outroRms = powerMeanDb(an.curves.rmsDb, rate, outroStart, outroWinEnd);
+      if (outroRms < an.bodyRmsDb - 6.0) {
+        activeEnd = Math.max(floorPos, outroStart);
+      }
+    }
+  }
+
+  return r3(clamp(activeEnd, floorPos, an.audibleEnd));
+}
+
 /**
  * Pure helper operating directly on any TrackAnalysis (including existing cached am-analyzer-14 records)
  * to identify full beat+bass starts, strong sections, and high-energy song bounds.
@@ -385,63 +433,74 @@ export function detectStrongSections(an: TrackAnalysis): StrongSectionSummary {
   const beforeEnd = sections.filter((s) => s.end <= an.audibleEnd - 2);
   const fallbackEnd = clamp(an.outro?.start ?? an.audibleEnd, an.audibleStart, an.audibleEnd);
   const finalStrongEnd = r3(beforeEnd.length ? beforeEnd[beforeEnd.length - 1].end : fallbackEnd);
+  const activeEnd = computeActiveEnd(an, bodyLowDb);
 
   return {
     bodyLowDb: r1(bodyLowDb),
     firstFullBeatAt: r3(firstFullBeatAt),
     firstStrongAt,
     finalStrongEnd,
+    activeEnd,
     isFullFromStart,
     sections,
   };
 }
 
 /**
- * Computes a late-track exit window preventing premature exits before 75% of audible length
- * while respecting minimum lead-in and tail durations.
+ * Computes a late-track exit window anchored to the track's active body end (`summary.activeEnd`),
+ * preventing premature exits and avoiding long quiet fadeouts while respecting minLead and minTail.
  */
 export function recommendedExitWindow(
   an: TrackAnalysis,
   minLead: number,
   minTail: number,
 ): { earliest: number; ideal: number; latest: number } {
-  const audibleLen = Math.max(1, an.audibleEnd - an.audibleStart);
-  const maxCutFromEnd = Math.min(34, Math.max(16, audibleLen * 0.24));
+  const summary = detectStrongSections(an);
+  const anchorEnd = summary.activeEnd;
+  const activeLen = Math.max(1, anchorEnd - an.audibleStart);
+  const maxCutFromEnd = Math.min(30, Math.max(14, activeLen * 0.24));
   let earliest = Math.max(
     an.audibleStart + minLead + 0.05,
-    an.audibleStart + audibleLen * 0.75,
-    an.audibleEnd - maxCutFromEnd,
+    an.audibleStart + activeLen * 0.74,
+    anchorEnd - maxCutFromEnd,
   );
-  let latest = an.audibleEnd - minTail - 0.05;
+  let latest = Math.min(
+    an.audibleEnd - minTail - 0.05,
+    anchorEnd + Math.min(4, Math.max(0, an.audibleEnd - anchorEnd - minTail)),
+  );
 
   if (earliest > latest) {
-    const relaxed = Math.max(
+    earliest = Math.max(
       an.audibleStart + minLead + 0.05,
-      Math.min(latest, an.audibleStart + audibleLen * 0.65),
+      Math.min(latest, an.audibleStart + activeLen * 0.62),
     );
-    if (relaxed <= latest) {
-      earliest = relaxed;
-    } else {
-      latest = Math.max(an.audibleStart, Math.min(an.audibleEnd, latest));
-      earliest = Math.min(relaxed, latest);
+    if (earliest > latest) {
+      earliest = Math.min(latest, an.audibleStart + minLead + 0.05);
     }
   }
-  latest = Math.max(earliest, latest);
-
-  const summary = detectStrongSections(an);
-  const outroStart = an.outro?.start;
-  let ideal: number;
-  if (Number.isFinite(outroStart) && outroStart >= earliest && outroStart <= latest) {
-    ideal = outroStart;
-  } else if (
-    Number.isFinite(summary.finalStrongEnd) &&
-    summary.finalStrongEnd >= earliest &&
-    summary.finalStrongEnd <= latest
-  ) {
-    ideal = summary.finalStrongEnd;
+  if (latest >= an.audibleStart + 0.5) {
+    earliest = Math.min(earliest, latest);
   } else {
-    ideal = Math.max(earliest, Math.min(latest, an.audibleEnd - Math.min(20, audibleLen * 0.14)));
+    latest = Math.max(an.audibleStart, Math.min(an.audibleEnd, latest));
+    earliest = Math.max(an.audibleStart, Math.min(earliest, latest));
   }
+
+  const rate = curveRateOf(an);
+  const outroStart = an.outro?.start;
+  const outroClean =
+    outroStart !== undefined &&
+    Number.isFinite(outroStart) &&
+    outroStart >= earliest &&
+    outroStart <= latest &&
+    (!an.curves?.rmsDb?.length ||
+      (Math.min(an.audibleEnd, outroStart + 2) > outroStart + 0.05 &&
+        powerMeanDb(an.curves.rmsDb, rate, outroStart, Math.min(an.audibleEnd, outroStart + 2)) >=
+          an.bodyRmsDb - 6.0));
+
+  const targetIdeal = anchorEnd - Math.min(4, activeLen * 0.04);
+  const ideal = outroClean
+    ? outroStart
+    : Math.max(earliest, Math.min(latest, targetIdeal));
 
   return {
     earliest: r3(earliest),
