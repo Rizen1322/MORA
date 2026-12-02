@@ -10,6 +10,7 @@ import { createPlaybackHost } from './playback.ts';
 import { ResolverUpdater } from '../desktop/src/resolver-update.mjs';
 import { AppUpdates } from '../desktop/src/app-update.mjs';
 import { GithubNsisUpdater } from './app-updater.mjs';
+import { startLanListener } from './lan.ts';
 import path from 'node:path';
 
 const token = process.env.AUTOMIX_LAUNCH_TOKEN ?? '';
@@ -69,7 +70,29 @@ try {
   const resolver = new ResolverUpdater({ directory: path.join(profile, 'resolver-updates'), bundled: path.join(resources, 'yt-dlp/yt-dlp.exe'), fetcher: network.fetch });
   process.env.YTDLP_PATH = resolver.executable();
   const created = await createApp({ host: '127.0.0.1', port: wanted, accessToken: token, desktopPlaybackToken }, { deferVerifySources: true });
-  close = created.close;
+  let lan: Awaited<ReturnType<typeof startLanListener>> | undefined;
+  let lanChange = Promise.resolve();
+  const stopLan = async () => {
+    await lanChange;
+    await lan?.close();
+    lan = undefined;
+  };
+  close = async () => { try { await stopLan(); } finally { await created.close(); } };
+  created.app.get('/api/desktop/lan', async () => ({ info: lan?.info() ?? null }));
+  created.app.post<{ Body: { enabled?: boolean } }>('/api/desktop/lan', async (request, reply) => {
+    const enabled = request.body?.enabled;
+    if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Укажите состояние локальной сети' });
+    const change = lanChange.then(async () => {
+      if (enabled) lan ??= await startLanListener(created.app, token);
+      else if (lan) {
+        await lan.close();
+        lan = undefined;
+      }
+      return { info: lan?.info() ?? null };
+    });
+    lanChange = change.then(() => {}, () => {});
+    return change;
+  });
   created.app.addHook('onSend', async (_request, reply, payload) => {
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
     return payload;
@@ -96,7 +119,10 @@ try {
   playback = await createPlaybackHost(created.app, profile, resources, () => ({
     origin: `http://127.0.0.1:${port}`, accessToken: token, pcmToken: desktopPlaybackToken,
   }), created.services);
-  close = async (preserve = false) => { await playback?.close(preserve); await created.close(); };
+  const closeBackend = close;
+  close = async (preserve = false) => {
+    try { await playback?.close(preserve); } finally { await closeBackend(); }
+  };
   try { await created.app.listen({ host: '127.0.0.1', port: wanted }); }
   catch (e) {
     if (!wanted || process.env.AUTOMIX_KEEP_PORT === '1' || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;

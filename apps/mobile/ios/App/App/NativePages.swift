@@ -1841,13 +1841,8 @@ struct NativeLanSyncView: View {
                             baseUrl: String? = nil, token: String? = nil) async throws -> [String: Any] {
         let base = (baseUrl ?? pairedBaseUrl).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let tok = token ?? pairedToken
-        guard !base.isEmpty, var comps = URLComponents(string: base + path) else {
+        guard !base.isEmpty, let comps = URLComponents(string: base + path) else {
             throw NSError(domain: "MORALan", code: 1, userInfo: [NSLocalizedDescriptionKey: "Неверный адрес ПК"])
-        }
-        if !tok.isEmpty {
-            var items = comps.queryItems ?? []
-            items.append(URLQueryItem(name: "token", value: tok))
-            comps.queryItems = items
         }
         guard let url = comps.url else {
             throw NSError(domain: "MORALan", code: 1, userInfo: [NSLocalizedDescriptionKey: "Некорректный URL"])

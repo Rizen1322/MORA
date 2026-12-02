@@ -300,12 +300,12 @@ export interface LanInfo {
 }
 
 export interface HandoffPayload {
-  queue?: string[];
-  index?: number;
-  position?: number;
-  playing?: boolean;
-  trackId?: string;
-  context?: { type?: string; id?: string; label?: string } | null;
+  queueTrackIds?: string[];
+  positionSec: number;
+  playing: boolean;
+  trackId: string;
+  title?: string;
+  artist?: string;
   deviceName?: string;
   updatedAt?: number;
 }
@@ -577,10 +577,12 @@ export const api = {
   removeWatchFolder: (id: string) => req<{ ok: boolean }>('DELETE', `/api/watch-folders/${encodeURIComponent(id)}`),
   scanWatchFolder: (id: string) => req<{ ok: boolean; jobId?: string; total?: number }>('POST', `/api/watch-folders/${encodeURIComponent(id)}/scan`, {}),
   lanInfo: () => req<LanInfo>('GET', '/api/lan/info'),
+  desktopLanInfo: () => req<{ info: LanInfo | null }>('GET', '/api/desktop/lan'),
+  setDesktopLan: (enabled: boolean) => req<{ info: LanInfo | null }>('POST', '/api/desktop/lan', { enabled }),
   lanSyncBundle: () => req<Record<string, unknown>>('GET', '/api/lan/sync-bundle'),
   pushLanSyncBundle: (bundle: Record<string, unknown>) => req<{ ok: boolean; merged?: number }>('POST', '/api/lan/sync-bundle', bundle),
-  handoffGet: () => req<{ handoff: HandoffPayload | null }>('GET', '/api/handoff'),
-  handoffPush: (payload: HandoffPayload) => req<{ ok: boolean; handoff: HandoffPayload }>('POST', '/api/handoff', payload),
+  handoffGet: () => req<{ snapshot: HandoffPayload | null }>('GET', '/api/handoff'),
+  handoffPush: (payload: HandoffPayload) => req<{ ok: boolean; snapshot: HandoffPayload }>('POST', '/api/handoff', payload),
   remoteState: () => req<{ state: RemoteStatePayload | null; clients?: number }>('GET', '/api/remote/state'),
   pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
   remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),

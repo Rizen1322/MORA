@@ -7,7 +7,6 @@ import {
   ChartLine,
   ClockCounterClockwise,
   Copy,
-  DeviceMobile,
   DownloadSimple,
   FolderPlus,
   GearSix,
@@ -450,23 +449,35 @@ function LanSyncGroup() {
   const toast = useApp((st) => st.toast);
   const [info, setInfo] = useState<LanInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const [selectedHost, setSelectedHost] = useState('');
 
   useEffect(() => {
-    void api.lanInfo().then(setInfo).catch(() => {});
+    const request = desktop ? api.desktopLanInfo().then(result => result.info) : api.lanInfo();
+    void request.then(setInfo).catch(() => {});
   }, []);
 
-  const primaryHost = info?.hosts?.[0] ?? (typeof location !== 'undefined' ? location.hostname : 'localhost');
-  const baseUrl = info ? `http://${primaryHost}:${info.port}` : '';
-  const remoteUrl = info ? `${baseUrl}/?remote=1&token=${encodeURIComponent(info.token)}` : '';
+  const primaryHost = info?.hosts.includes(selectedHost) ? selectedHost : info?.hosts[0];
+  const baseUrl = info && primaryHost ? `http://${primaryHost}:${info.port}` : '';
+  const pairingUrl = info && baseUrl ? `${baseUrl}/?token=${encodeURIComponent(info.token)}` : '';
   const qr = useMemo(() => {
-    const payload = info?.qrPayload || remoteUrl;
-    if (!payload) return null;
+    if (!pairingUrl) return null;
     try {
-      return generateQr(payload);
+      return generateQr(pairingUrl);
     } catch {
       return null;
     }
-  }, [info?.qrPayload, remoteUrl]);
+  }, [pairingUrl]);
+
+  const setLanEnabled = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      setInfo((await api.setDesktopLan(enabled)).info);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -482,18 +493,20 @@ function LanSyncGroup() {
     try {
       const s = controller.state;
       const queue = s.queue.map((e) => e.trackId);
-      if (!queue.length) {
+      const trackId = s.queue[s.index]?.trackId;
+      if (!trackId) {
         toast('Очередь пуста — нечего отправлять', 'info');
         return;
       }
+      const track = useApp.getState().tracks.get(trackId);
       markHandoffPushed();
       await api.handoffPush({
-        queue,
-        index: Math.max(0, s.index),
-        position: s.position,
+        queueTrackIds: queue,
+        positionSec: s.position,
         playing: s.status === 'playing' || s.status === 'buffering',
-        trackId: s.queue[s.index]?.trackId,
-        context: s.context,
+        trackId,
+        title: track?.title,
+        artist: track?.artist,
         deviceName: info?.deviceName,
         updatedAt: Date.now(),
       });
@@ -508,8 +521,8 @@ function LanSyncGroup() {
   const pullSession = async () => {
     setBusy(true);
     try {
-      const { handoff } = await api.handoffGet();
-      const applied = await applyHandoff(handoff);
+      const { snapshot } = await api.handoffGet();
+      const applied = await applyHandoff(snapshot);
       toast(applied ? 'Сессия перенесена на это устройство' : 'Активной сессии на других устройствах нет', applied ? 'success' : 'info');
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -520,6 +533,11 @@ function LanSyncGroup() {
 
   return (
     <Group title="Wi-Fi синхронизация и Handoff (LAN)" footer="Отсканируйте QR-код телефоном в той же Wi-Fi сети, чтобы управлять плеером или забрать очередь.">
+      {desktop && (
+        <Row title="Доступ по Wi-Fi" desc="Подключение действует до закрытия MORA или выключения доступа.">
+          <Switch checked={!!info} disabled={busy} onChange={(enabled) => void setLanEnabled(enabled)} label="Доступ по Wi-Fi" />
+        </Row>
+      )}
       {info ? (
         <>
           <div className="lan-sync-body">
@@ -528,13 +546,13 @@ function LanSyncGroup() {
                 <svg
                   width={132}
                   height={132}
-                  viewBox={`0 0 ${qr.size + 4} ${qr.size + 4}`}
+                  viewBox={`0 0 ${qr.size + 8} ${qr.size + 8}`}
                   shapeRendering="crispEdges"
                   role="img"
                   aria-label="QR-код подключения к MORA"
                 >
                   <rect width="100%" height="100%" fill="#ffffff" />
-                  <path d={qrSvgPath(qr, 2)} fill="#102018" />
+                  <path d={qrSvgPath(qr, 4)} fill="#102018" />
                 </svg>
               </div>
             )}
@@ -544,22 +562,23 @@ function LanSyncGroup() {
                 {info.deviceName || 'MORA Сервер'}
               </div>
               <div className="caption muted pref-path">
-                Адрес: <strong>{baseUrl}</strong>
-                {info.hosts.length > 1 ? ` (всего IP: ${info.hosts.join(', ')})` : ''}
+                {baseUrl ? <>Адрес: <strong>{baseUrl}</strong></> : 'Подключите ПК к локальной сети.'}
               </div>
+              {info.hosts.length > 1 && (
+                <select aria-label="Адрес ПК в локальной сети" value={primaryHost} onChange={(e) => setSelectedHost(e.target.value)}>
+                  {info.hosts.map(host => <option key={host} value={host}>{host}</option>)}
+                </select>
+              )}
               <div className="caption muted pref-path">
                 Токен: <code>{info.token}</code>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyText(baseUrl, 'Адрес')}>
-                  <Copy size={15} /> Копировать адрес
+                <button type="button" className="btn btn-secondary btn-sm" disabled={!pairingUrl} onClick={() => void copyText(pairingUrl, 'Адрес')}>
+                  <Copy size={15} /> Копировать ссылку
                 </button>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => void copyText(info.token, 'Токен')}>
                   <Copy size={15} /> Копировать токен
                 </button>
-                <a className="btn btn-ghost btn-sm" href={remoteUrl} target="_blank" rel="noreferrer noopener">
-                  <DeviceMobile size={15} /> Пульт управления
-                </a>
               </div>
             </div>
           </div>

@@ -1,0 +1,59 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import type { FastifyInstance } from 'fastify';
+
+const publicRoutes = new Set([
+  'GET /api/lan/sync-bundle', 'POST /api/lan/sync-bundle',
+  'GET /api/handoff', 'POST /api/handoff',
+  'GET /api/remote/state', 'POST /api/remote/command',
+]);
+
+export async function startLanListener(app: FastifyInstance, desktopToken: string) {
+  const token = randomBytes(24).toString('hex');
+  const key = Buffer.from(token);
+  const info = () => {
+    const port = (server.address() as AddressInfo).port;
+    const hosts = [...new Set(Object.values(os.networkInterfaces()).flatMap(entries =>
+      (entries ?? []).filter(entry => entry.family === 'IPv4' && !entry.internal).map(entry => entry.address),
+    ))];
+    const deviceName = os.hostname() || 'MORA';
+    const qrPayload = JSON.stringify({ type: 'mora-lan', hosts, port, token, deviceName });
+    return { hosts, port, token, deviceName, qrPayload };
+  };
+  const server = createServer((request, response) => {
+    const path = request.url?.split('?')[0];
+    const route = `${request.method} ${path}`;
+    response.setHeader('Cache-Control', 'no-store');
+    const supplied = request.headers['x-access-token'];
+    const bytes = typeof supplied === 'string' ? Buffer.from(supplied) : null;
+    if (request.headers.origin || !bytes || bytes.length !== key.length || !timingSafeEqual(bytes, key)) {
+      response.writeHead(401).end();
+    } else if (route === 'GET /api/lan/info') {
+      response.setHeader('Content-Type', 'application/json; charset=utf-8');
+      response.end(JSON.stringify(info()));
+    } else if (publicRoutes.has(route)) {
+      request.url = path;
+      request.headers.host = '127.0.0.1';
+      request.headers['x-access-token'] = desktopToken;
+      app.routing(request, response);
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '0.0.0.0', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  return {
+    info,
+    close: () => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    }),
+  };
+}

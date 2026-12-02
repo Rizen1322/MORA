@@ -259,12 +259,20 @@ export function markHandoffPushed(): void {
 
 export async function applyHandoff(h: HandoffPayload | null | undefined): Promise<boolean> {
   if (!h) return false;
-  const ids = Array.isArray(h.queue) && h.queue.length ? h.queue : h.trackId ? [h.trackId] : [];
-  if (!ids.length) return false;
-  const idx = Math.max(0, Math.min(ids.length - 1, h.index ?? 0));
-  await controller.playTracks(ids, idx, (h.context as Parameters<typeof controller.playTracks>[2]) ?? { type: 'queue', label: 'Handoff' });
-  if (typeof h.position === 'number' && Number.isFinite(h.position) && h.position > 0) {
-    controller.seek(h.position);
+  const tracks = useApp.getState().tracks;
+  const normalized = (text: string) => text.trim().toLowerCase();
+  const title = normalized(h.title ?? '');
+  const artist = normalized(h.artist ?? '');
+  const currentId = tracks.has(h.trackId) ? h.trackId : title
+    ? [...tracks.values()].find(track => normalized(track.title) === title
+      && (!artist || normalized(track.artist ?? '') === artist))?.id
+    : undefined;
+  if (!currentId) return false;
+  const ids = (h.queueTrackIds ?? []).filter(id => tracks.has(id));
+  if (!ids.includes(currentId)) ids.unshift(currentId);
+  await controller.playTracks(ids, ids.indexOf(currentId), { type: 'queue', label: 'Handoff' });
+  if (Number.isFinite(h.positionSec) && h.positionSec > 0) {
+    controller.seek(h.positionSec);
   }
   if (h.playing === false) controller.pause();
   return true;
@@ -409,7 +417,7 @@ export function connectEvents(): () => void {
       }
       else if (e.type === 'handoff') {
         if (Date.now() - lastHandoffPushAt > 2000) {
-          const payload = (e.handoff ?? e) as HandoffPayload;
+          const payload = e.snapshot as HandoffPayload;
           void applyHandoff(payload).then((applied) => {
             if (applied) useApp.getState().toast('Сессия перенесена с другого устройства', 'info');
           }).catch(() => {});
