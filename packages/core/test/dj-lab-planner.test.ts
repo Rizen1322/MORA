@@ -352,4 +352,81 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
       }
     }
   });
+
+  it('routes unstable-grid tracks into diverse FX styles while blocking beat-locked/loop/slam tricks', () => {
+    const relaxedOnly = new Set<DjLabStyleId>([
+      'space-reverb-wash',
+      'submerge-emerge',
+      'air-peel-handoff',
+      'club-echo-drop',
+      'club-slowing-echo',
+      'spiral-echo-launch',
+      'club-vinyl-brake',
+      'backspin-slam',
+      'beat-gate-cut',
+      'filter-stutter-drop',
+    ]);
+    const filterFamily = new Set<DjLabStyleId>(['cross-filter-x-swap', 'submerge-emerge', 'filter-stutter-drop', 'air-peel-handoff']);
+    const makeUnstable = (id: string, style: 'house' | 'hiphop' | 'techno' | 'dnb', bpm: number, seed: number, tonic: number): DjLabTrack => {
+      const base = makeDjFixture(id, { style, bpm, tonic, mode: 'minor', bars: 32, seed }).track;
+      return {
+        ...base,
+        dj: undefined,
+        analysis: {
+          ...base.analysis!,
+          beat: { ...base.analysis!.beat!, stable: false, confidence: 0.72, jitterMs: 19, downbeatConfidence: 0.08 },
+        },
+      };
+    };
+
+    const pool = [
+      makeUnstable('u1', 'hiphop', 100, 601, 0),
+      makeUnstable('u2', 'house', 104, 602, 5),
+      makeUnstable('u3', 'hiphop', 88, 603, 7),
+      makeUnstable('u4', 'techno', 128, 604, 2),
+      makeUnstable('u5', 'dnb', 165, 605, 9),
+      makeUnstable('u6', 'house', 110, 606, 4),
+      makeUnstable('u7', 'hiphop', 94, 607, 11),
+      makeUnstable('u8', 'techno', 132, 608, 1),
+      makeUnstable('u9', 'dnb', 172, 609, 6),
+      makeUnstable('u10', 'hiphop', 102, 610, 3),
+    ];
+
+    expect(planDjLabTransition(pool[0], pool[1], DEFAULT_AUTOMIX_SETTINGS, 'club-beatmatch-blend')).toBeNull();
+    expect(planDjLabTransition(pool[0], pool[1], DEFAULT_AUTOMIX_SETTINGS, 'club-loop-roll')).toBeNull();
+    expect(planDjLabTransition(pool[0], pool[1], DEFAULT_AUTOMIX_SETTINGS, 'slam-on-the-one')).toBeNull();
+    expect(planDjLabTransition(pool[0], pool[1], DEFAULT_AUTOMIX_SETTINGS, 'riser-tension-hijack')).toBeNull();
+
+    const history: DjLabStyleId[] = [];
+    for (let i = 0; i < pool.length - 1; i++) {
+      const plan = chooseDjLabTransition(pool[i], pool[i + 1], DEFAULT_AUTOMIX_SETTINGS, history.slice(-6));
+      expect(plan).not.toBeNull();
+      const chosen = (plan!.debug.djLab as { style: DjLabStyleId }).style;
+      expect(relaxedOnly.has(chosen)).toBe(true);
+      if (i > 0 && filterFamily.has(chosen)) {
+        expect(filterFamily.has(history[i - 1])).toBe(false);
+      }
+      history.push(chosen);
+    }
+    expect(new Set(history).size).toBeGreaterThanOrEqual(5);
+  });
+
+  it('unlocks high-confidence beatmatched styles on low-downbeat tracks while keeping downbeat-locked styles strict', () => {
+    const aBase = makeDjFixture('ld-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 701 }, { introBreakdownDrop: true }).track;
+    const bBase = makeDjFixture('ld-b', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 702 }, { introBreakdownDrop: true }).track;
+    const aLowDb: DjLabTrack = {
+      ...aBase,
+      analysis: { ...aBase.analysis!, beat: { ...aBase.analysis!.beat!, stable: true, confidence: 1.0, jitterMs: 6, downbeatConfidence: 0.04 } },
+    };
+    const bLowDb: DjLabTrack = {
+      ...bBase,
+      analysis: { ...bBase.analysis!, beat: { ...bBase.analysis!.beat!, stable: true, confidence: 1.0, jitterMs: 6, downbeatConfidence: 0.04 } },
+    };
+
+    expect(chooseDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, [])).not.toBeNull();
+    expect(planDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, 'club-beatmatch-blend')).not.toBeNull();
+    expect(planDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, 'slam-on-the-one')).toBeNull();
+    expect(planDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, 'riser-tension-hijack')).toBeNull();
+    expect(planDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, 'double-drop')).toBeNull();
+  });
 });

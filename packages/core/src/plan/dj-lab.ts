@@ -220,17 +220,24 @@ function validAnalysis(t: DjLabTrack): TrackAnalysis | null {
   return a;
 }
 
-function validGrid(an: TrackAnalysis, minConf = 0.50, maxJitter = 35): BeatGrid | null {
+function validGrid(an: TrackAnalysis, requireStable = true, minConf = 0.50, maxJitter = 35): BeatGrid | null {
   const g = an.beat;
-  const minDownbeatConf = g?.stable && g.confidence >= 0.72 ? 0.12 : 0.30;
+  const effMinConf = requireStable ? minConf : Math.min(minConf, 0.45);
+  const minDownbeatConf = !requireStable
+    ? 0
+    : g && g.confidence >= 0.85
+      ? 0
+      : g && g.confidence >= 0.72
+        ? 0.12
+        : 0.30;
   if (
     !g ||
-    !g.stable ||
+    (requireStable && !g.stable) ||
     ![g.period, g.bpm, g.confidence, g.downbeatConfidence, g.jitterMs].every(Number.isFinite) ||
     g.period < 0.25 ||
     g.period > 1.5 ||
     Math.abs(g.bpm * g.period - 60) > 0.6 ||
-    g.confidence < minConf ||
+    g.confidence < effMinConf ||
     g.downbeatConfidence < minDownbeatConf ||
     g.jitterMs > maxJitter ||
     !Array.isArray(g.downbeats) ||
@@ -1691,6 +1698,7 @@ function planDoubleDrop(
   settings: AutoMixSettings,
   preferredHandoffA?: number,
 ): TransitionPlan | null {
+  if (ga.downbeatConfidence < 0.20 || gb.downbeatConfidence < 0.20) return null;
   const rel = tempoRelation(ga.bpm, gb.bpm);
   const maxStretch = Math.min(6, settings.maxStretchPercent);
   if (rel.stretchPercent > maxStretch) return null;
@@ -1821,6 +1829,7 @@ function planTeaserStabs(
   settings: AutoMixSettings,
   preferredHandoffA?: number,
 ): TransitionPlan | null {
+  if (ga.downbeatConfidence < 0.20 || gb.downbeatConfidence < 0.20) return null;
   const rel = tempoRelation(ga.bpm, gb.bpm);
   const maxStretch = Math.min(8, settings.maxStretchPercent);
   if (rel.stretchPercent > maxStretch) return null;
@@ -2473,6 +2482,19 @@ function planRiserTensionHijack(
   return null;
 }
 
+const RELAXED_GRID_STYLES = new Set<DjLabStyleId>([
+  'space-reverb-wash',
+  'submerge-emerge',
+  'air-peel-handoff',
+  'club-echo-drop',
+  'club-slowing-echo',
+  'spiral-echo-launch',
+  'club-vinyl-brake',
+  'backspin-slam',
+  'beat-gate-cut',
+  'filter-stutter-drop',
+]);
+
 export function planDjLabTransition(
   a: DjLabTrack,
   b: DjLabTrack,
@@ -2484,8 +2506,9 @@ export function planDjLabTransition(
   const A = validAnalysis(a);
   const B = validAnalysis(b);
   if (!A || !B) return null;
-  const ga = validGrid(A);
-  const gb = validGrid(B);
+  const requireStable = !RELAXED_GRID_STYLES.has(styleId);
+  const ga = validGrid(A, requireStable);
+  const gb = validGrid(B, requireStable);
   if (!ga || !gb) return null;
 
   switch (styleId) {
@@ -2588,7 +2611,7 @@ const BLEND_FAMILY = new Set<DjLabStyleId>([
 
 function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number {
   if (!history.length) return 0;
-  const maxLookback = SHOCKER_STYLES.has(styleId) || LOOP_FAMILY.has(styleId) ? 5 : FX_STYLES.has(styleId) ? 3 : 2;
+  const maxLookback = SHOCKER_STYLES.has(styleId) || LOOP_FAMILY.has(styleId) ? 5 : FX_STYLES.has(styleId) || FILTER_FAMILY.has(styleId) || ECHO_FAMILY.has(styleId) ? 3 : 2;
   let penalty = 0;
   for (let dist = 1; dist <= Math.min(maxLookback, history.length); dist++) {
     const prev = history[history.length - dist];
@@ -2604,8 +2627,8 @@ function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number
       if (ECHO_FAMILY.has(styleId) && ECHO_FAMILY.has(prev) && dist <= 3) {
         penalty += dist === 1 ? 0.55 : dist === 2 ? 0.28 : 0.12;
       }
-      if (FILTER_FAMILY.has(styleId) && FILTER_FAMILY.has(prev) && dist <= 2) {
-        penalty += dist === 1 ? 0.38 : 0.16;
+      if (FILTER_FAMILY.has(styleId) && FILTER_FAMILY.has(prev) && dist <= 3) {
+        penalty += dist === 1 ? 0.52 : dist === 2 ? 0.25 : 0.10;
       }
       if (BLEND_FAMILY.has(styleId) && BLEND_FAMILY.has(prev) && dist <= 2) {
         penalty += dist === 1 ? 0.24 : 0.10;
@@ -2634,9 +2657,10 @@ export function chooseDjLabTransition(
   const A = validAnalysis(a);
   const B = validAnalysis(b);
   if (!A || !B) return null;
-  const ga = validGrid(A);
-  const gb = validGrid(B);
+  const ga = validGrid(A, false);
+  const gb = validGrid(B, false);
   if (!ga || !gb) return null;
+  const bothStable = ga.stable && gb.stable;
 
   const rel = tempoRelation(ga.bpm, gb.bpm);
   const bpmGap = rel.stretchPercent;
@@ -2674,7 +2698,7 @@ export function chooseDjLabTransition(
       why.push('плавный pitch-ride мост темпа');
     }
 
-    if (bpmGap <= 10) {
+    if (bpmGap <= 10 && bothStable) {
       if (keyCompat >= 0.65) {
         if (spec.id === 'double-drop') { score += hasDropB ? 0.29 : 0.16; why.push('совместимые BPM и тональность + дроп'); }
         if (spec.id === 'eq-ghost-blend') { score += 0.28; why.push('призрачная ротация EQ в тональности'); }
