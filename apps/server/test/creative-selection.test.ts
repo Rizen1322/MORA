@@ -93,3 +93,31 @@ it('accepts tempo_bridge/phrase_cut baselines and seeds DJ history from transiti
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('keeps the exact DJ style when planChecked re-verifies an unchecked cached pair after going back 1 track', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-stay-')), db = openDb(dir);
+  try {
+    const c = creativePair('echo-adaptive');
+    const aRow = { id: 'STAY_A', duration: c.from.duration, content_hash: 'STAY_A', provider: 'local', album: '', artist: '', album_artist: '', track_no: null, disc_no: null } as TrackRow;
+    const bRow = { id: 'STAY_B', duration: c.to.duration, content_hash: 'STAY_B', provider: 'local', album: '', artist: '', album_artist: '', track_no: null, disc_no: null } as TrackRow;
+    const library = { get: (id: string) => (id === 'STAY_B' ? bRow : aRow), mixingPolicy: new Map([['local', true]]) } as unknown as Library;
+    const analysisSvc = { get: (hash: string) => (hash === 'STAY_B' ? c.to.analysis : c.from.analysis), prioritize: vi.fn() } as unknown as AnalysisService;
+    const service = new AutoMixService(db, library, analysisSvc);
+
+    // 1. Preplan / unchecked cache entry (simulating initial transition before PCM verify)
+    await service.preplan('STAY_A', 'STAY_B');
+    const initial = service.plan('STAY_A', 'STAY_B').plan;
+    const initialStyle = (initial.debug.djLab as { style?: string } | undefined)?.style;
+    expect(initialStyle).toBeDefined();
+
+    // 2. Simulate user listening to that transition and logging it, then going 1 track back
+    service.log({ plan: initial, outcome: { natural: true } });
+    const rechecked = await service.planChecked('STAY_A', 'STAY_B', async () => null);
+    const recheckedStyle = (rechecked.plan.debug.djLab as { style?: string } | undefined)?.style;
+    expect(recheckedStyle).toBe(initialStyle);
+  } finally {
+    db.close();
+    if (path.dirname(path.resolve(dir)) !== path.resolve(os.tmpdir()) || !path.basename(dir).startsWith('mora-stay-')) throw Error('Unexpected cleanup path');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

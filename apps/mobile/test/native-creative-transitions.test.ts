@@ -65,3 +65,18 @@ it('supports preferredStyle override in planJSON and bar-aligned mixNowJSON', ()
   expect(mixNow.transition.planId).toBe(mixNow.plan.id);
   expect(typeof mixNow.gainDb).toBe('number');
 });
+
+it('keeps the exact DJ style when calling planJSON twice for the same (A, B) pair', () => {
+  const c = creativePair('echo-adaptive');
+  const pairInput = JSON.stringify({
+    a: { ...c.from, id: 'consistent-a' },
+    b: { ...c.to, id: 'consistent-b' },
+    settings: c.settings,
+    sampleRate: 48000,
+  });
+  const first = JSON.parse(planJSON(pairInput));
+  const second = JSON.parse(planJSON(pairInput));
+  expect(first.plan.debug.djLab?.style).toBeDefined();
+  expect(second.plan.id).toBe(first.plan.id);
+  expect(second.plan.debug.djLab?.style).toBe(first.plan.debug.djLab?.style);
+});

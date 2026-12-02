@@ -48,13 +48,35 @@ export function analyzeJSON(input: string): string {
   return JSON.stringify(acc.finish({ checkCancel, onProgress: (_, stage) => moraPreparationProgress(stage) }));
 }
 const recentDjStyles: DjLabStyleId[] = [];
+const pairPlanCache = new Map<string, TransitionPlan>();
+const PAIR_CACHE_LIMIT = 64;
 const validDjStyleIds = new Set<string>(DJ_LAB_STYLES.map((s) => s.id));
 function parsePreferredStyle(raw: unknown): DjLabStyleId | undefined {
   return typeof raw === 'string' && validDjStyleIds.has(raw) ? (raw as DjLabStyleId) : undefined;
 }
+function pairCacheKey(a: PlannerTrack, b: PlannerTrack, settings: AutoMixSettings): string {
+  return [
+    a.id,
+    b.id,
+    a.duration,
+    b.duration,
+    a.analysis?.version ?? '',
+    b.analysis?.version ?? '',
+    JSON.stringify(settings),
+  ].join('|');
+}
+function rememberPairPlan(key: string, plan: TransitionPlan): void {
+  pairPlanCache.delete(key);
+  pairPlanCache.set(key, plan);
+  if (pairPlanCache.size > PAIR_CACHE_LIMIT) {
+    const oldest = pairPlanCache.keys().next().value;
+    if (oldest !== undefined) pairPlanCache.delete(oldest);
+  }
+}
 function rememberDjStyle(plan: TransitionPlan): void {
   const djStyle = (plan.debug.djLab as { style?: DjLabStyleId } | undefined)?.style;
   if (!djStyle) return;
+  if (recentDjStyles[recentDjStyles.length - 1] === djStyle) return;
   recentDjStyles.push(djStyle);
   if (recentDjStyles.length > 6) recentDjStyles.shift();
 }
@@ -67,9 +89,18 @@ export function planJSON(input: string): string {
   const request = JSON.parse(input) as { a: PlannerTrack; b: PlannerTrack; settings?: AutoMixSettings; preferredStyle?: string; sampleRate: number };
   const settings = { ...DEFAULT_AUTOMIX_SETTINGS, ...request.settings };
   const preferredStyle = parsePreferredStyle(request.preferredStyle);
+  const key = pairCacheKey(request.a, request.b, settings);
+  if (!preferredStyle) {
+    const cached = pairPlanCache.get(key);
+    if (cached) {
+      rememberPairPlan(key, cached);
+      return packPlan(cached, request.sampleRate);
+    }
+  }
   function finish(candidate: TransitionPlan): string {
     const base = fallbackWithoutVocalStems(candidate);
     const plan = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles, preferredStyle)[0];
+    rememberPairPlan(key, plan);
     return packPlan(plan, request.sampleRate);
   }
   if (typeof moraPreparationPlan === 'function') {

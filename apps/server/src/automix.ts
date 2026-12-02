@@ -137,6 +137,7 @@ export class AutoMixService {
     if (!style || (plan.id && plan.id === this.lastHistoryPlanId)) return;
     if (plan.id) this.lastHistoryPlanId = plan.id;
     this.getDjHistory();
+    if (this.djHistory[this.djHistory.length - 1] === style) return;
     this.djHistory.push(style);
     if (this.djHistory.length > 10) this.djHistory.shift();
   }
@@ -191,6 +192,7 @@ export class AutoMixService {
     const cached = this.prepare(fromId, toId);
     const unchecked = 'plan' in cached && !!(cached.plan.debug.renderCheck as { skipped?: string } | undefined)?.skipped;
     if ('plan' in cached && !unchecked) return cached;
+    const lockedStyle = unchecked ? (cached.plan.debug?.djLab as { style?: DjLabStyleId } | undefined)?.style : undefined;
     const r = unchecked ? this.prepare(fromId, toId, true) : cached;
     if ('plan' in r) return r;
     // stepped: the iPhone app's in-process server keeps answering PCM reads while this plans
@@ -198,7 +200,7 @@ export class AutoMixService {
       ? r.pending.length ? [await rustComputeAsync<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback })]
         : await rustComputeAsync<TransitionPlan[]>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback, mode: 'finalists' })
       : r.pending.length ? [planTransition(r.pa, r.pb, r.settings, undefined, r.feedback)] : await stepAsync(planFinalistsSteps(r.pa, r.pb, r.settings, r.feedback));
-    if (!r.pending.length) finalists = creativeFinalists(finalists, r.pa, r.pb, r.settings, r.feedback, this.getDjHistory());
+    if (!r.pending.length) finalists = creativeFinalists(finalists, r.pa, r.pb, r.settings, r.feedback, this.getDjHistory(), lockedStyle);
     if (finalists.length < 2) {
       if (!r.pending.length) this.store(r.key, finalists[0], r.a.content_hash, r.b.content_hash);
       return { plan: finalists[0], cached: false, pending: r.pending };
