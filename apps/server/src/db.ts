@@ -180,6 +180,15 @@ CREATE TABLE IF NOT EXISTS track_bindings (
   asset_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
   chosen_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS watch_folders (
+  id TEXT PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_scan_at INTEGER,
+  added_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 `;
 
 export type Db = DatabaseSync;

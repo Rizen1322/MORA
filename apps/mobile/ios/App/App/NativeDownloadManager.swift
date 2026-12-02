@@ -15,6 +15,8 @@ import Network
     private let io = DispatchQueue(label: "ru.mora.download-io", qos: .utility)
     private var lastSave = Date.distantPast
     private var limitBytes: Int64 = 512 * 1024 * 1024
+    private(set) var keepWave: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepWave")
+    private(set) var keepLikes: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepLikes")
     private var completion: (() -> Void)?
     #if DEBUG
     private var visualFixtureId: String?
@@ -141,9 +143,14 @@ import Network
         guard let root = Self.root, !trackId.isEmpty, trackId.utf8.count <= 512, duration.isFinite, duration > 0, duration <= 86400,
               request.url?.scheme == "https", request.url?.user == nil, request.url?.password == nil else { throw failure("Источник фоновой загрузки недоступен") }
         if let existing = jobs.first(where: { $0.trackId == trackId && (tasks[$0.id] != nil || ($0.state == .done && localFile(trackId) != nil)) }) { return existing }
-        limitBytes = max(0, limit)
-        UserDefaults.standard.set(limitBytes, forKey: "mora.downloads.limitBytes")
+        if limit > 0 {
+            limitBytes = max(limitBytes, limit)
+            UserDefaults.standard.set(limitBytes, forKey: "mora.downloads.limitBytes")
+        }
         let estimate = Int64(min(duration, 86400) * 40000)
+        var protected = currentPinnedSet()
+        protected.insert(trackId)
+        evictOldestIfNeeded(protecting: protected, reserveBytes: estimate)
         let occupied = jobs.filter { $0.state != .cancelled && $0.state != .failed }.reduce(Int64(0)) { $0 + $1.reservedBytes }
         let free = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0
         guard occupied + estimate <= limitBytes, estimate + 64 * 1024 * 1024 < free else { throw failure("Недостаточно места или превышен лимит кэша") }
@@ -185,6 +192,77 @@ import Network
             if jobs.first(where: { $0.id == id })?.state != .paused { replacement.resume() }
         }
         publish(force: true)
+    }
+    func applySettings(_ downloads: [String: Any]) {
+        if let wifi = downloads["wifiOnly"] as? Bool { setWiFiOnly(wifi) }
+        if let kw = (downloads["keepWave"] as? NSNumber)?.intValue {
+            keepWave = max(0, min(50, kw))
+            UserDefaults.standard.set(keepWave, forKey: "mora.downloads.keepWave")
+        }
+        if let kl = (downloads["keepLikes"] as? NSNumber)?.intValue {
+            keepLikes = max(0, min(200, kl))
+            UserDefaults.standard.set(keepLikes, forKey: "mora.downloads.keepLikes")
+        }
+        if let gb = (downloads["maxCacheGb"] as? NSNumber)?.doubleValue, gb.isFinite, gb >= 0.5 {
+            limitBytes = Int64(min(32, gb) * 1024 * 1024 * 1024)
+            UserDefaults.standard.set(limitBytes, forKey: "mora.downloads.limitBytes")
+            evictOldestIfNeeded(protecting: currentPinnedSet(), reserveBytes: 0)
+        }
+    }
+    func currentPinnedSet() -> Set<String> {
+        var pinned = Set<String>()
+        let qc = NativeQueueController.shared
+        if let current = qc.currentEntry?.trackId { pinned.insert(current) }
+        if keepWave > 0 {
+            for entry in qc.entries.dropFirst(qc.index + 1).prefix(keepWave) {
+                pinned.insert(entry.trackId)
+            }
+        }
+        if let store = NativeShellStore.shared {
+            if keepLikes > 0 {
+                for track in store.liked.prefix(keepLikes) { pinned.insert(track.id) }
+            }
+            for track in store.library where track.pinned { pinned.insert(track.id) }
+        }
+        return pinned
+    }
+    func evictOldestIfNeeded(protecting pinned: Set<String>, reserveBytes: Int64 = 0) {
+        guard let root = Self.root else { return }
+        var occupied = jobs.filter { $0.state != .cancelled && $0.state != .failed }.reduce(Int64(0)) { $0 + $1.reservedBytes }
+        guard occupied + reserveBytes > limitBytes else { return }
+        var evicted = false
+        while occupied + reserveBytes > limitBytes {
+            guard let victimIdx = jobs.firstIndex(where: { $0.state == .done && !pinned.contains($0.trackId) }) else { break }
+            let victim = jobs.remove(at: victimIdx)
+            occupied -= victim.reservedBytes
+            readyFiles.removeValue(forKey: victim.trackId)
+            let file = root.appendingPathComponent(victim.id + ".media")
+            try? FileManager.default.removeItem(at: file)
+            evicted = true
+        }
+        if evicted {
+            try? save()
+            publish(force: true)
+        }
+    }
+    func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {
+        let waveTargets = keepWave > 0 ? Array(waveTrackIds.prefix(keepWave)) : []
+        let likeTargets = keepLikes > 0 ? Array(likedTrackIds.prefix(keepLikes)) : []
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for id in waveTargets + likeTargets where !id.isEmpty && seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        let protected = seen.union(currentPinnedSet())
+        evictOldestIfNeeded(protecting: protected, reserveBytes: 0)
+        guard !wifiOnly || wifi else { return }
+        let store = NativeShellStore.shared
+        for tid in ordered.prefix(16) {
+            guard !Task.isCancelled else { return }
+            if localFile(tid) != nil || store?.byId[tid]?.offline == true { continue }
+            if jobs.contains(where: { $0.trackId == tid && tasks[$0.id] != nil }) { continue }
+            try? await enqueue(trackId: tid, album: store?.byId[tid]?.album ?? "")
+        }
     }
     func remove(_ trackId: String) throws {
         guard let root = Self.root else { return }
@@ -280,6 +358,9 @@ import Network
                     throw self.failure("Сервис отклонил загрузку — обновите адрес в MORA")
                 }
                 let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                var protected = self.currentPinnedSet()
+                protected.insert(self.jobs[i].trackId)
+                self.evictOldestIfNeeded(protecting: protected, reserveBytes: Int64(bytes))
                 let other = self.jobs.filter { $0.id != id && ![.cancelled, .failed].contains($0.state) }.reduce(Int64(0)) { $0 + $1.reservedBytes }
                 guard bytes > 0, Int64(bytes) + other <= self.limitBytes else { throw self.failure("Пустой файл или превышен лимит кэша") }
                 let destination = file.deletingLastPathComponent().appendingPathComponent(id + ".media")

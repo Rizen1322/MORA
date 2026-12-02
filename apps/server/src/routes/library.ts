@@ -9,7 +9,7 @@ import type { Services } from '../app.ts';
 import { q, tx } from '../db.ts';
 import { ImportError, listAudioFiles } from '../library.ts';
 import { getSettings } from '../automix.ts';
-import type { ReactionValue } from '@automix/core';
+import { orderMixSet, type MixSetItem, type ReactionValue } from '@automix/core';
 
 const MAX_UPLOAD = 2 * 1024 * 1024 * 1024;
 
@@ -252,5 +252,41 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     });
     events.emit({ type: 'playlists' });
     return { ok: true };
+  });
+
+  app.post<{ Params: { id: string }; Body: { mode?: string } }>('/api/playlists/:id/sort-harmonic', async (req, reply) => {
+    const playlist = q(db, 'SELECT id FROM playlists WHERE id = ?').get(req.params.id);
+    if (!playlist) return reply.code(404).send({ error: 'плейлист не найден' });
+    const rawMode = req.body?.mode ?? 'smooth';
+    if (rawMode !== 'smooth' && rawMode !== 'build' && rawMode !== 'arc') {
+      return reply.code(400).send({ error: 'Некорректный режим сортировки (smooth, build, arc)' });
+    }
+    const entries = q(db, 'SELECT id, track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position, id').all(req.params.id) as {
+      id: number;
+      track_id: string;
+    }[];
+    if (!entries.length) return { orderedIds: [], count: 0 };
+    const trackRows = [...new Set(entries.map((e) => e.track_id))].map((id) => lib.get(id)).filter((t): t is NonNullable<typeof t> => !!t);
+    const dtoMap = new Map(lib.listDTO(trackRows).map((dto) => [dto.id, dto]));
+    const items: (MixSetItem & { trackId: string })[] = entries.map((e) => {
+      const dto = dtoMap.get(e.track_id);
+      return {
+        entryId: e.id,
+        trackId: e.track_id,
+        artist: dto?.artist ?? '',
+        bpm: dto?.analysis.bpm ?? null,
+        camelot: dto?.analysis.camelot,
+        energy: dto?.analysis.energy,
+        mixingAllowed: dto?.mixingAllowed ?? false,
+      };
+    });
+    const ordered = orderMixSet(items, rawMode);
+    const now = Date.now();
+    tx(db, () => {
+      ordered.forEach((item, pos) => q(db, 'UPDATE playlist_tracks SET position = ? WHERE id = ? AND playlist_id = ?').run(pos, item.entryId, req.params.id));
+      q(db, 'UPDATE playlists SET updated_at = ? WHERE id = ?').run(now, req.params.id);
+    });
+    events.emit({ type: 'playlists', playlistId: req.params.id });
+    return { orderedIds: ordered.map((x) => x.entryId), count: ordered.length };
   });
 }

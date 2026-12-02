@@ -591,22 +591,38 @@ struct NativeHomeView: View {
             VStack(alignment: .leading, spacing: 26) {
                 header
                 NativeWaveHero(wave: store.ui.wave)
+                Button { store.go("/year-in-review") } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "record.circle").font(.title2).foregroundStyle(Color.moraMint)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Итоги года").font(.headline)
+                            Text("Ваше время, любимые треки и артисты")
+                                .font(.subheadline).foregroundStyle(Color.moraTextSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.subheadline).foregroundStyle(Color.moraMint)
+                    }
+                    .padding(16)
+                    .foregroundStyle(Color.moraTextPrimary)
+                    .background(Color.moraMint.opacity(0.09), in: RoundedRectangle(cornerRadius: 18))
+                }
+                .buttonStyle(.plain)
                 stations
                 tiles
                 recentlyPlayed
                 if store.ui.loaded && store.library.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Добавьте свою музыку").font(.title3.bold())
-                        Text("Импортируйте файлы или плейлист, либо найдите музыку в поиске.").foregroundStyle(.white.opacity(0.65))
+                        Text("Импортируйте файлы или плейлист, либо найдите музыку в поиске.").foregroundStyle(Color.moraTextSecondary)
                         Button("Импорт") { store.go("/import") }
                             .buttonStyle(.borderedProminent)
                             .tint(.moraMint)
-                            .foregroundStyle(Color.moraBackground)
+                            .foregroundStyle(Color.moraOnMint)
                             .frame(minHeight: 44)
                     }
                     .padding(18).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
                 }
                 rail("Недавно добавленные", Array(store.library.prefix(16)), type: "library", all: "/library/tracks")
                 artistRail
@@ -636,7 +652,7 @@ struct NativeHomeView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(headerDateText)
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.55))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraTextSecondary)
                 Text(greetingText)
                     .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
             }
@@ -644,10 +660,10 @@ struct NativeHomeView: View {
             Button { store.go("/more") } label: {
                 Image(systemName: "person.crop.circle")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(Color.moraTextPrimary.opacity(0.9))
                     .frame(width: 44, height: 44)
                     .background(Color.moraSurface, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.1), lineWidth: 0.75))
+                    .overlay(Circle().stroke(Color.moraBorder, lineWidth: 0.75))
             }
             .buttonStyle(MoraPressStyle())
             .accessibilityLabel("Профиль и настройки")
@@ -728,14 +744,14 @@ struct NativeHomeView: View {
                         NativeIconBadge(symbol: item.2, size: 38, tint: tint)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.1).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                            if let detail = item.4 { Text(detail).font(.caption).foregroundStyle(.white.opacity(0.55)).lineLimit(1) }
+                            if let detail = item.4 { Text(detail).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1) }
                         }
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
                     .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(MoraPressStyle())
@@ -2155,6 +2171,7 @@ struct NativeMoreView: View {
                 link("/wave", "Моя волна", "Бесконечный поток под ваше настроение", "waveform", tint: .moraMint)
                 link("/history", "История", "Что звучало и как сменялись треки", "clock.arrow.circlepath", tint: .moraGold)
                 link("/statistics", "Статистика", "Музыка за последние 30 дней", "chart.bar.fill", tint: .moraGold)
+                link("/year-in-review?from=more", "Итоги года", "Ваш музыкальный год в историях", "record.circle", tint: .moraMint)
                 link("/duplicates", "Дубликаты", "Объединить одинаковые файлы", "square.on.square", tint: .moraMint)
                 link("/smart-playlists", "Умные плейлисты", "Подборки по вашим правилам", "sparkles", tint: .moraGold)
                 link("/downloads", "Загрузки", "Музыка на этом iPhone", "arrow.down.circle.fill", tint: .moraMint)
@@ -2168,6 +2185,7 @@ struct NativeMoreView: View {
                 }
             }
             Section("Приложение") {
+                link("/lan-sync", "Синхронизация с ПК по Wi-Fi", "Handoff, пульт и обмен по сети", "wifi", tint: .moraMint)
                 link("/sources", "Яндекс Музыка", "Аккаунт и синхронизация лайков", "person.crop.circle.fill", tint: .moraGold)
                 link("/settings", "Настройки", "Переходы, громкость и офлайн", "gearshape.fill", tint: .moraMint)
                 link("/sound", "Звук", "Эквалайзер и пресеты", "slider.vertical.3", tint: .moraMint)
@@ -2178,11 +2196,11 @@ struct NativeMoreView: View {
                     HStack(spacing: 14) {
                         NativeIconBadge(symbol: "globe", size: 32, tint: .moraMint)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Перейти на веб-интерфейс").foregroundStyle(.white)
-                            Text("Откроет полную веб-версию плеера").font(.footnote).foregroundStyle(.white.opacity(0.55))
+                            Text("Перейти на веб-интерфейс").foregroundStyle(Color.moraTextPrimary)
+                            Text("Откроет полную веб-версию плеера").font(.footnote).foregroundStyle(Color.moraTextSecondary)
                         }
                         Spacer()
-                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.35))
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary.opacity(0.6))
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -2204,11 +2222,11 @@ struct NativeMoreView: View {
             HStack(spacing: 14) {
                 NativeIconBadge(symbol: symbol, size: 32, tint: tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.body.weight(.medium)).foregroundStyle(.white)
-                    Text(hint).font(.footnote).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                    Text(title).font(.body.weight(.medium)).foregroundStyle(Color.moraTextPrimary)
+                    Text(hint).font(.footnote).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
                 }
                 Spacer()
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.35))
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary.opacity(0.6))
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -2270,7 +2288,7 @@ struct NativeLibraryView: View {
                                             .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                         Text(item.name)
                                             .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Color.moraTextPrimary)
                                             .lineLimit(1)
                                             .frame(width: 80)
                                     }
@@ -2287,7 +2305,7 @@ struct NativeLibraryView: View {
                     .listRowSeparator(.hidden)
                 } header: {
                     HStack {
-                        Text("Любимые артисты").font(.title3.bold()).foregroundStyle(.white).textCase(nil)
+                        Text("Любимые артисты").font(.title3.bold()).foregroundStyle(Color.moraTextPrimary).textCase(nil)
                         Spacer()
                         Button { store.go("/library/artists") } label: {
                             HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
@@ -2305,15 +2323,15 @@ struct NativeLibraryView: View {
                             Button { store.play(store.recentLibraryTracks, at: index, type: "library", label: "Медиатека") } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     NativeCover(url: track.cover, radius: 12, monogram: track.title, aspectSquare: true)
-                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.75))
-                                        .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
+                                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
+                                        .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
                                     Text(track.title)
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Color.moraTextPrimary)
                                         .lineLimit(1)
                                     Text(track.artist)
                                         .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.55))
+                                        .foregroundStyle(Color.moraTextSecondary)
                                         .lineLimit(1)
                                 }
                             }
@@ -2329,7 +2347,7 @@ struct NativeLibraryView: View {
                     .listRowSeparator(.hidden)
                 } header: {
                     HStack {
-                        Text("Недавно добавлено").font(.title3.bold()).foregroundStyle(.white).textCase(nil)
+                        Text("Недавно добавлено").font(.title3.bold()).foregroundStyle(Color.moraTextPrimary).textCase(nil)
                         Spacer()
                         Button { store.go("/library/tracks") } label: {
                             HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
@@ -2353,7 +2371,7 @@ struct NativeLibraryView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { store.go("/more") } label: {
-                    Image(systemName: "ellipsis.circle").foregroundStyle(.white.opacity(0.85))
+                    Image(systemName: "ellipsis.circle").foregroundStyle(Color.moraTextPrimary.opacity(0.85))
                 }
                 .accessibilityLabel("Ещё и настройки")
             }
@@ -2364,20 +2382,20 @@ struct NativeLibraryView: View {
         Button { store.go(path) } label: {
             HStack(spacing: 14) {
                 NativeIconBadge(symbol: symbol, size: 30, tint: .moraMint)
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.white)
+                Text(title).font(.body.weight(.medium)).foregroundStyle(Color.moraTextPrimary)
                 Spacer()
                 if count > 0 {
                     Text("\(count)")
                         .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(Color.moraTextSecondary)
                 }
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.32))
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary.opacity(0.6))
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(MoraRowPressStyle())
         .listRowBackground(Color.clear)
-        .listRowSeparatorTint(Color.white.opacity(0.08))
+        .listRowSeparatorTint(Color.moraBorder)
     }
 }

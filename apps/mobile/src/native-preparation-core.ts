@@ -1,7 +1,7 @@
 import { AnalysisAccumulator } from '../../../packages/core/src/mir/analyzePcm.ts';
-import { planTransition } from '../../../packages/core/src/plan/planner.ts';
+import { planRequestedTransition, planTransition } from '../../../packages/core/src/plan/planner.ts';
 import { creativeFinalists } from '../../../packages/core/src/plan/creative-selection.ts';
-import type { DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
+import { DJ_LAB_STYLES, chooseDjLabTransition, planDjLabTransition, type DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
 import { fallbackWithoutVocalStems } from '../../../packages/core/src/plan/first-words.ts';
 import { planToArmed } from '../../../packages/core/src/engine/arm.ts';
 import { ANALYZER_VERSION, DEFAULT_AUTOMIX_SETTINGS, type AutoMixSettings, type PlannerTrack, type TransitionPlan } from '../../../packages/core/src/types.ts';
@@ -48,18 +48,29 @@ export function analyzeJSON(input: string): string {
   return JSON.stringify(acc.finish({ checkCancel, onProgress: (_, stage) => moraPreparationProgress(stage) }));
 }
 const recentDjStyles: DjLabStyleId[] = [];
+const validDjStyleIds = new Set<string>(DJ_LAB_STYLES.map((s) => s.id));
+function parsePreferredStyle(raw: unknown): DjLabStyleId | undefined {
+  return typeof raw === 'string' && validDjStyleIds.has(raw) ? (raw as DjLabStyleId) : undefined;
+}
+function rememberDjStyle(plan: TransitionPlan): void {
+  const djStyle = (plan.debug.djLab as { style?: DjLabStyleId } | undefined)?.style;
+  if (!djStyle) return;
+  recentDjStyles.push(djStyle);
+  if (recentDjStyles.length > 6) recentDjStyles.shift();
+}
+function packPlan(plan: TransitionPlan, sampleRate: number): string {
+  rememberDjStyle(plan);
+  return JSON.stringify({ plan, transition: planToArmed(plan, sampleRate, 'A', 'B'), gainDb: plan.gainB });
+}
+
 export function planJSON(input: string): string {
-  const request = JSON.parse(input) as { a: PlannerTrack; b: PlannerTrack; settings?: AutoMixSettings; sampleRate: number };
+  const request = JSON.parse(input) as { a: PlannerTrack; b: PlannerTrack; settings?: AutoMixSettings; preferredStyle?: string; sampleRate: number };
   const settings = { ...DEFAULT_AUTOMIX_SETTINGS, ...request.settings };
+  const preferredStyle = parsePreferredStyle(request.preferredStyle);
   function finish(candidate: TransitionPlan): string {
     const base = fallbackWithoutVocalStems(candidate);
-    const plan = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles)[0];
-    const djStyle = (plan.debug.djLab as { style?: DjLabStyleId } | undefined)?.style;
-    if (djStyle) {
-      recentDjStyles.push(djStyle);
-      if (recentDjStyles.length > 6) recentDjStyles.shift();
-    }
-    return JSON.stringify({ plan, transition: planToArmed(plan, request.sampleRate, 'A', 'B'), gainDb: plan.gainB });
+    const plan = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles, preferredStyle)[0];
+    return packPlan(plan, request.sampleRate);
   }
   if (typeof moraPreparationPlan === 'function') {
     try {
@@ -68,4 +79,48 @@ export function planJSON(input: string): string {
     } catch { /* Use the reference planner if its compiled counterpart cannot arm this pair. */ }
   }
   return finish(planTransition(request.a, request.b, settings));
+}
+
+export function mixNowJSON(input: string): string {
+  const request = JSON.parse(input) as {
+    a: PlannerTrack;
+    b: PlannerTrack;
+    settings?: AutoMixSettings;
+    position: number;
+    catchUp?: boolean;
+    preferredStyle?: string;
+    sampleRate: number;
+  };
+  const baseSettings = { ...DEFAULT_AUTOMIX_SETTINGS, ...request.settings };
+  const settings = request.catchUp ? { ...baseSettings, mixOnNext: true } : baseSettings;
+  const preferredStyle = parsePreferredStyle(request.preferredStyle);
+  const position = Number.isFinite(request.position) && request.position >= 0 ? request.position : 0;
+
+  let chosen: TransitionPlan | null = null;
+  if (settings.enabled && settings.mixOnNext !== false && request.a.mixingAllowed && request.b.mixingAllowed && request.a.analysis && request.b.analysis) {
+    const tryDj = (targetHandoff: number) => (preferredStyle
+      ? planDjLabTransition(request.a, request.b, settings, preferredStyle, targetHandoff)
+      : (settings.djPhrasing !== false ? chooseDjLabTransition(request.a, request.b, settings, recentDjStyles, undefined, targetHandoff) : null));
+    let djPlan = tryDj(position + 4);
+    if (djPlan && djPlan.aExit < position - 0.25) {
+      djPlan = tryDj(position + 4 + (position - djPlan.aExit) + 1.5);
+    }
+    if (djPlan && djPlan.aExit >= position - 0.25 && djPlan.aExit <= position + 12) {
+      if (preferredStyle) {
+        const djMeta = (djPlan.debug.djLab as Record<string, unknown>) ?? {};
+        djMeta.directorReasons = ['выбрано вручную'];
+        djPlan.debug.djLab = djMeta;
+      }
+      chosen = fallbackWithoutVocalStems(djPlan);
+    }
+  }
+
+  if (!chosen) {
+    const base = fallbackWithoutVocalStems(planRequestedTransition(request.a, request.b, position, settings));
+    const finalist = creativeFinalists([base], request.a, request.b, settings, null, recentDjStyles, preferredStyle)[0];
+    chosen = (finalist.aExit >= position - 0.25 && finalist.aExit <= position + 12) ? finalist : base;
+  }
+
+  const plan: TransitionPlan = { ...chosen, debug: { ...chosen.debug, requested: true, mixNow: true } };
+  return packPlan(plan, request.sampleRate);
 }

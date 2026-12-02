@@ -12,6 +12,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // activating it here silenced other apps' music at launch.
         NativeMixAnalysis.compiled = (NativeRustAnalysis.version, NativeRustAnalysis.analyzePCM)
         NativePreparationCore.compiledPlan = NativeRustAnalysis.plan
+        NativePlaybackHooks.install(NativeMixHost.shared)
         _ = NativeDownloadManager.shared
         _ = NativeMetrics.shared
         DispatchQueue.global(qos: .utility).async { NativeMixHost.cleanupOrphanedSessions() }

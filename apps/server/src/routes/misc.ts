@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
-import { sanitizeSound } from '@automix/core';
-import { ANALYZER_VERSION, PLANNER_VERSION } from '@automix/core';
+import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeSound, type DjProfile } from '@automix/core';
 import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
 import { kvSet, q } from '../db.ts';
@@ -14,6 +13,10 @@ const clampNum = (v: unknown, a: number, b: number, d: number) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(a, Math.min(b, n)) : d;
 };
+
+const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
+const VALID_DJ_PROFILES = new Set<string>(['chill', 'balanced', 'club', 'chaos']);
+const VALID_THEMES = new Set<string>(['emerald', 'amoled', 'dynamic', 'light']);
 
 export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
   const { db, providers, lib, events, pcm, analysis, automix } = s;
@@ -97,6 +100,10 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         loopBridges: a.loopBridges !== false,
         masterTempo: a.masterTempo !== false,
         djPhrasing: a.djPhrasing !== false,
+        djProfile: typeof a.djProfile === 'string' && VALID_DJ_PROFILES.has(a.djProfile) ? (a.djProfile as DjProfile) : cur.automix.djProfile ?? 'balanced',
+        disabledDjStyles: Array.isArray(b.automix?.disabledDjStyles)
+          ? [...new Set(b.automix.disabledDjStyles.filter((id): id is string => typeof id === 'string' && VALID_DJ_STYLE_IDS.has(id)))]
+          : cur.automix.disabledDjStyles ?? [],
       },
       wave: {
         ...(cur.wave.yandexSeeds ? { yandexSeeds: cur.wave.yandexSeeds } : {}),
@@ -106,9 +113,12 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         mode: b.wave?.mode === 'mix' || b.wave?.mode === 'normal' ? b.wave.mode : cur.wave.mode,
         continueRadio: typeof b.wave?.continueRadio === 'boolean' ? b.wave.continueRadio : cur.wave.continueRadio,
       },
-      ui: { showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
+      ui: {
+        showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
         motion: b.ui?.motion === 'full' || b.ui?.motion === 'reduced' || b.ui?.motion === 'system' ? b.ui.motion : cur.ui.motion ?? 'system',
-        graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto' },
+        graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto',
+        theme: typeof b.ui?.theme === 'string' && VALID_THEMES.has(b.ui.theme) ? b.ui.theme as AppSettings['ui']['theme'] : cur.ui.theme ?? 'emerald',
+      },
       sound: b.sound ? sanitizeSound({ ...cur.sound, ...b.sound,
         tone: b.sound.tone ? { ...cur.sound.tone, ...b.sound.tone } : cur.sound.tone }) : cur.sound,
       yandex: {
@@ -117,10 +127,22 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         importLikes: !!y.importLikes,
         waveFeedback: !!y.waveFeedback,
       },
-      downloads: { autoLiked: typeof b.downloads?.autoLiked === 'boolean' ? b.downloads.autoLiked : cur.downloads.autoLiked,
+      downloads: {
+        autoLiked: typeof b.downloads?.autoLiked === 'boolean' ? b.downloads.autoLiked : cur.downloads.autoLiked,
         wifiOnly: typeof b.downloads?.wifiOnly === 'boolean' ? b.downloads.wifiOnly : cur.downloads.wifiOnly,
-        keepWave: typeof b.downloads?.keepWave === 'number' && [0, 5, 10, 20, 50].includes(b.downloads.keepWave) ? b.downloads.keepWave : cur.downloads.keepWave },
+        keepWave: typeof b.downloads?.keepWave === 'number' && [0, 5, 10, 20, 50].includes(b.downloads.keepWave) ? b.downloads.keepWave : cur.downloads.keepWave,
+        ...(b.downloads?.keepLikes !== undefined
+          ? { keepLikes: Math.round(clampNum(b.downloads.keepLikes, 0, 200, cur.downloads.keepLikes ?? 0)) }
+          : cur.downloads.keepLikes !== undefined ? { keepLikes: cur.downloads.keepLikes } : {}),
+        ...(b.downloads?.maxCacheGb !== undefined
+          ? { maxCacheGb: Math.round(clampNum(b.downloads.maxCacheGb, 0.5, 32, cur.downloads.maxCacheGb ?? 4) * 10) / 10 }
+          : cur.downloads.maxCacheGb !== undefined ? { maxCacheGb: cur.downloads.maxCacheGb } : {}),
+      },
       analysis: { onlyWhenIdle: typeof b.analysis?.onlyWhenIdle === 'boolean' ? b.analysis.onlyWhenIdle : cur.analysis.onlyWhenIdle },
+      desktop: {
+        discordRpc: typeof b.desktop?.discordRpc === 'boolean' ? b.desktop.discordRpc : cur.desktop?.discordRpc ?? false,
+        globalHotkeys: typeof b.desktop?.globalHotkeys === 'boolean' ? b.desktop.globalHotkeys : cur.desktop?.globalHotkeys ?? true,
+      },
     };
     kvSet(db, 'settings', { ...next, version: 2 });
     if (b.wave?.yandexSeeds !== undefined) providers.yandex.resetWaveSession();

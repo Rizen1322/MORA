@@ -181,16 +181,19 @@ struct WaveWidgetView: View {
                             .foregroundStyle(.white.opacity(0.68))
                             .lineLimit(1)
 
-                        HStack(spacing: 5) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 9, weight: .bold))
-                            Text("Слушать")
-                                .font(.caption2.weight(.bold))
+                        Button(intent: NativeStartWaveIntent(source: source.rawValue)) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text("Слушать")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .foregroundStyle(widgetBackgroundColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(mint, in: Capsule())
                         }
-                        .foregroundStyle(widgetBackgroundColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(mint, in: Capsule())
+                        .buttonStyle(.plain)
                         .padding(.top, 2)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -289,32 +292,67 @@ struct ContinueWidgetView: View {
         }
     }
 
-    private var playBadge: some View {
-        ZStack {
-            Circle()
-                .fill(mintDeep.opacity(0.85))
-                .overlay(Circle().stroke(mint.opacity(0.28), lineWidth: 1))
-            Image(systemName: entry.data?.playing == true ? "waveform" : "play.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(mint)
+    private var isPlaying: Bool { entry.data?.playing == true }
+    private var isLiked: Bool { entry.data?.currentTrackLiked == true }
+
+    private var playPauseButton: some View {
+        Button(intent: NativePlaybackToggleIntent()) {
+            ZStack {
+                Circle()
+                    .fill(mint)
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: family == .systemMedium ? 16 : 13, weight: .bold))
+                    .foregroundStyle(widgetBackgroundColor)
+            }
+            .frame(width: family == .systemMedium ? 38 : 30, height: family == .systemMedium ? 38 : 30)
         }
-        .frame(width: 48, height: 48)
+        .buttonStyle(.plain)
+        .unredacted()
+    }
+
+    private func transportIconButton<I: AppIntent>(intent: I, symbol: String, active: Bool = false) -> some View {
+        Button(intent: intent) {
+            ZStack {
+                Circle()
+                    .fill(active ? mint.opacity(0.24) : mintDeep.opacity(0.8))
+                    .overlay(Circle().stroke(mint.opacity(active ? 0.55 : 0.24), lineWidth: 0.8))
+                Image(systemName: symbol)
+                    .font(.system(size: family == .systemMedium ? 13 : 11, weight: .semibold))
+                    .foregroundStyle(active ? mint : .white.opacity(0.88))
+            }
+            .frame(width: family == .systemMedium ? 32 : 28, height: family == .systemMedium ? 32 : 28)
+        }
+        .buttonStyle(.plain)
         .unredacted()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Header(
-                title: entry.data?.playing == true ? "Сейчас играет" : "Продолжить",
-                symbol: entry.data?.playing == true ? "speaker.wave.2.fill" : "play.fill"
+                title: isPlaying ? "Сейчас играет" : "Продолжить",
+                symbol: isPlaying ? "speaker.wave.2.fill" : "play.fill"
             )
             Spacer(minLength: 0)
-            HStack(alignment: .bottom, spacing: 12) {
-                trackContent
-                if family == .systemMedium {
+            if family == .systemMedium {
+                HStack(alignment: .bottom, spacing: 10) {
+                    trackContent
                     Spacer(minLength: 0)
-                    playBadge
+                    HStack(spacing: 6) {
+                        transportIconButton(intent: NativeLikeTrackIntent(), symbol: isLiked ? "heart.fill" : "heart", active: isLiked)
+                        transportIconButton(intent: NativeMixNowIntent(), symbol: "waveform.path.ecg")
+                        playPauseButton
+                        transportIconButton(intent: NativePlaybackNextIntent(), symbol: "forward.fill")
+                    }
                 }
+            } else {
+                trackContent
+                HStack(spacing: 6) {
+                    playPauseButton
+                    transportIconButton(intent: NativePlaybackNextIntent(), symbol: "forward.fill")
+                    transportIconButton(intent: NativeLikeTrackIntent(), symbol: isLiked ? "heart.fill" : "heart", active: isLiked)
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -465,6 +503,39 @@ struct MoraPlaybackControl: ControlWidget {
     }
 }
 
+@available(iOSApplicationExtension 18.0, *)
+struct MoraNextTrackControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "mora.next") {
+            ControlWidgetButton(action: NativePlaybackNextIntent()) {
+                Label("Следующий трек", systemImage: "forward.fill")
+            }
+        }.displayName("Следующий трек MORA").description("Переключает на следующий трек в очереди.")
+    }
+}
+
+@available(iOSApplicationExtension 18.0, *)
+struct MoraMixNowControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "mora.mixnow") {
+            ControlWidgetButton(action: NativeMixNowIntent()) {
+                Label("Свести сейчас", systemImage: "waveform.path.ecg")
+            }
+        }.displayName("Свести сейчас MORA").description("Запускает немедленное сведение со следующим треком.")
+    }
+}
+
+@available(iOSApplicationExtension 18.0, *)
+struct MoraStartWaveControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "mora.wave.control") {
+            ControlWidgetButton(action: NativeStartWaveIntent()) {
+                Label("Моя волна", systemImage: "waveform")
+            }
+        }.displayName("Волна MORA").description("Запускает «Мою волну».")
+    }
+}
+
 @main
 struct MoraWidgets: WidgetBundle {
     var body: some Widget {
@@ -472,6 +543,11 @@ struct MoraWidgets: WidgetBundle {
         ContinueWidget()
         LikedWidget()
         LockScreenWidget()
-        if #available(iOSApplicationExtension 18.0, *) { MoraPlaybackControl() }
+        if #available(iOSApplicationExtension 18.0, *) {
+            MoraPlaybackControl()
+            MoraNextTrackControl()
+            MoraMixNowControl()
+            MoraStartWaveControl()
+        }
     }
 }

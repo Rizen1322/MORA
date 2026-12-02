@@ -1,6 +1,6 @@
 import { WindowControls } from './WindowControls.tsx';
 import { useEffect, useState } from 'react';
-import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple } from '@phosphor-icons/react';
+import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar } from '@phosphor-icons/react';
 import { api } from '../lib/api.ts';
 import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
@@ -68,6 +68,10 @@ export function Sidebar() {
         <a href="#/liked" aria-current={active(path, '/liked')}>
           <Heart size={22} weight={path === '/liked' ? 'fill' : 'regular'} />
           <span className="label-text">Любимое</span>
+        </a>
+        <a href="#/stats" aria-current={active(path, '/stats')}>
+          <ChartBar size={22} weight={path === '/stats' ? 'fill' : 'regular'} />
+          <span className="label-text">Статистика</span>
         </a>
       </div>
       <div className="side-section">

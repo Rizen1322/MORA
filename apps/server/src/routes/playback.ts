@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
-import { normalizationGain, TRANSITION_RATING_REASONS, type PcmSpan, type TransitionPlan, type TransitionRatingReason, type WaveDiversity, type WaveMood } from '@automix/core';
+import { ANALYZER_VERSION, DJ_LAB_STYLES, normalizationGain, TRANSITION_RATING_REASONS, type DjLabStyleId, type PcmSpan, type TransitionPlan, type TransitionRatingReason, type WaveDiversity, type WaveMood } from '@automix/core';
 import type { Services } from '../app.ts';
 import { PRIORITY } from '../analysis.ts';
 import { getSettings } from '../automix.ts';
@@ -9,6 +9,13 @@ import { kvGet, kvSet, q } from '../db.ts';
 import { applySavedRecipe, assertRecordingsUnchanged, recipeContext, recordingSnapshot, type RecipeContext } from '../phrase-recipes.ts';
 
 const ALLOWED_RATES = new Set([22050, 32000, 44100, 48000, 88200, 96000]);
+const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
+const DJ_PROFILES = [
+  { id: 'chill', name: 'Чилл / Лаунж', description: 'Мягкие переходы без резких трюков и луп-роллов' },
+  { id: 'balanced', name: 'Сбалансированный', description: 'Умный подбор из всех 23 клубных стилей под пару треков' },
+  { id: 'club', name: 'Клубный драйв', description: 'Приоритет энергичных дропов, гейтеров, тизеров и сайдчейна' },
+  { id: 'chaos', name: 'Турбо / Шоу', description: 'Частые шокер-трюки, бэкспины, тормоза и агрессивные сбивки' },
+] as const;
 
 export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void {
   const { lib, pcm, analysis, automix, wave, db, providers } = s;
@@ -151,6 +158,52 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     return analysis.stats();
   });
 
+  app.get('/api/analysis/status', async () => {
+    const counts = q(db, `
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN a.status = 'done' THEN 1 ELSE 0 END), 0) AS done,
+        COALESCE(SUM(CASE WHEN a.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+        COALESCE(SUM(CASE WHEN a.status = 'running' THEN 1 ELSE 0 END), 0) AS running,
+        COALESCE(SUM(CASE WHEN a.status = 'error' THEN 1 ELSE 0 END), 0) AS error
+      FROM tracks t
+      LEFT JOIN analysis a ON a.content_hash = t.content_hash AND a.version = ?
+    `).get(ANALYZER_VERSION) as { total: number; done: number; pending: number; running: number; error: number };
+    const stats = analysis.stats();
+    return {
+      total: counts.total,
+      done: counts.done,
+      pending: counts.pending,
+      running: Math.max(counts.running, stats.running),
+      error: counts.error,
+      queued: stats.queued,
+      workers: stats.workers,
+    };
+  });
+
+  app.post<{ Body: { mode?: string } }>('/api/analysis/batch', async (req, reply) => {
+    const mode = req.body?.mode ?? 'missing';
+    if (mode !== 'missing' && mode !== 'all') {
+      return reply.code(400).send({ error: 'Некорректный режим анализа (missing или all)' });
+    }
+    let queued = 0;
+    for (const t of lib.all()) {
+      if (!lib.mixingPolicy.get(t.provider) || t.status === 'missing') continue;
+      if (mode === 'all') {
+        analysis.reanalyze(t);
+        queued++;
+      } else {
+        const st = analysis.statusOf(t.content_hash).status;
+        if (st === 'none' || st === 'error') {
+          if (st === 'error') analysis.reanalyze(t);
+          else analysis.ensure(t, PRIORITY.imported);
+          queued++;
+        }
+      }
+    }
+    return { ok: true, mode, scheduled: queued, ...analysis.stats() };
+  });
+
   // ------------------------------------------------------------------ automix
 
   app.get<{Params:{id:string}}>('/api/tracks/:id/stems',async(req,reply)=>{
@@ -204,14 +257,23 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     return { pcm: { L, R, sampleRate: sr }, start: start / sr };
   };
 
-  app.get<{ Querystring: { from: string; to: string } & Partial<RecipeContext> }>('/api/automix/plan', async (req, reply) => {
+  app.get('/api/automix/dj-styles', async () => ({
+    styles: DJ_LAB_STYLES,
+    profiles: DJ_PROFILES,
+  }));
+
+  app.get<{ Querystring: { from: string; to: string; style?: string } & Partial<RecipeContext> }>('/api/automix/plan', async (req, reply) => {
     try {
+      const styleParam = typeof req.query.style === 'string' && req.query.style.trim() ? req.query.style.trim() : undefined;
+      if (styleParam && !VALID_DJ_STYLE_IDS.has(styleParam)) {
+        return reply.code(400).send({ error: 'неизвестный стиль перехода' });
+      }
       const context = recipeContext(req.query);
       const recordings = recordingSnapshot(s, req.query.from, req.query.to);
-      const r = await automix.planChecked(lib.mediaId(req.query.from), lib.mediaId(req.query.to), readSpan);
+      const r = await automix.planChecked(lib.mediaId(req.query.from), lib.mediaId(req.query.to), readSpan, styleParam as DjLabStyleId | undefined);
       assertRecordingsUnchanged(s, req.query.from, req.query.to, recordings);
       const base = relabel(r.plan, req.query.from, req.query.to);
-      const plan = applySavedRecipe(s, base, context);
+      const plan = styleParam ? base : applySavedRecipe(s, base, context);
       return { ...r, cached: plan === base && r.cached, plan };
     } catch (e) {
       return reply.code((e as Error & { statusCode?: number }).statusCode ?? 404).send({ error: (e as Error).message });
@@ -226,14 +288,20 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     }
   });
 
-  app.post<{ Body: { from: string; to: string; position: number; catchUp?: boolean } }>('/api/automix/mix-now', async (req, reply) => {
+  app.post<{ Body: { from?: string; to?: string; fromId?: string; toId?: string; position: number; catchUp?: boolean; style?: string } }>('/api/automix/mix-now', async (req, reply) => {
     const body = req.body;
-    if (!body || typeof body.from !== 'string' || !body.from.trim() || typeof body.to !== 'string' || !body.to.trim()
+    const from = typeof body?.from === 'string' ? body.from : typeof body?.fromId === 'string' ? body.fromId : '';
+    const to = typeof body?.to === 'string' ? body.to : typeof body?.toId === 'string' ? body.toId : '';
+    if (!body || !from.trim() || !to.trim()
       || typeof body.position !== 'number' || !Number.isFinite(body.position) || body.position < 0) {
       return reply.code(400).send({ error: 'нужны ID двух треков и корректная позиция воспроизведения' });
     }
+    const styleParam = typeof body.style === 'string' && body.style.trim() ? body.style.trim() : undefined;
+    if (styleParam && !VALID_DJ_STYLE_IDS.has(styleParam)) {
+      return reply.code(400).send({ error: 'неизвестный стиль перехода' });
+    }
     try {
-      return { plan: relabel(await automix.manualAsync(lib.mediaId(body.from), lib.mediaId(body.to), body.position, 'requested', body.catchUp === true), body.from, body.to) };
+      return { plan: relabel(await automix.manualAsync(lib.mediaId(from), lib.mediaId(to), body.position, 'requested', body.catchUp === true, styleParam as DjLabStyleId | undefined), from, to) };
     } catch (e) {
       return reply.code(404).send({ error: (e as Error).message });
     }

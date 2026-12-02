@@ -1,10 +1,22 @@
 import SwiftUI
 
 struct NativeDownloadsView: View {
+    private struct AnalysisStatus: Equatable {
+        var total = 0
+        var done = 0
+        var running = 0
+        var queued = 0
+        var error = 0
+        var isWorking: Bool { running > 0 || queued > 0 }
+    }
+
     @EnvironmentObject private var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var downloads = NativeDownloadsState()
+    @State private var analysis: AnalysisStatus?
+    @State private var analyzingBatch = false
     @State private var error: String?
     @State private var actionError: String?
     @State private var busy = false
@@ -27,6 +39,48 @@ struct NativeDownloadsView: View {
                     Text(error).foregroundStyle(.red)
                     Button("Повторить") { actionError = nil; Task { await refresh() } }
                 }.listRowBackground(Color.moraSurface)
+            }
+            if let analysis, analysis.total > 0 {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("Анализ аудио и BPM", systemImage: "waveform.and.magnifyingglass")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.moraTextPrimary)
+                            Spacer()
+                            Text("\(analysis.done) / \(analysis.total)")
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .foregroundStyle(Color.moraMint)
+                        }
+                        ProgressView(value: Double(min(analysis.done, analysis.total)), total: Double(max(1, analysis.total)))
+                            .tint(.moraMint)
+                        HStack(spacing: 10) {
+                            Text(analysis.isWorking
+                                 ? "Анализируется… В работе: \(analysis.running + analysis.queued)"
+                                 : (analysis.done >= analysis.total ? "Все треки проанализированы" : "Осталось проанализировать: \(max(0, analysis.total - analysis.done))"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if analysis.done < analysis.total || analysis.isWorking {
+                                Button {
+                                    Task { await startBatchAnalysis() }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if analyzingBatch { ProgressView().controlSize(.mini) }
+                                        Text("Проанализировать всё")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.moraMint)
+                                .foregroundStyle(Color.moraOnMint)
+                                .disabled(analyzingBatch || busy)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: { Text("Анализ для AutoMix") }
+                    .listRowBackground(Color.moraSurface)
             }
             Section {
                 Button { perform { try await downloadLiked() } } label: {
@@ -114,7 +168,7 @@ struct NativeDownloadsView: View {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 await refresh()
-                if downloads.active.isEmpty { break }
+                if downloads.active.isEmpty && analysis?.isWorking != true { break }
                 do { try await Task.sleep(for: .seconds(2)) } catch { break }
             }
         }
@@ -204,6 +258,30 @@ struct NativeDownloadsView: View {
             try Task.checkCancellation()
             try downloads.receive(response); error = nil
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        if let st = try? await NativeServerApp.request("GET", "/api/analysis/status") {
+            let next = AnalysisStatus(
+                total: (st["total"] as? NSNumber)?.intValue ?? 0,
+                done: (st["done"] as? NSNumber)?.intValue ?? 0,
+                running: (st["running"] as? NSNumber)?.intValue ?? 0,
+                queued: (st["queued"] as? NSNumber)?.intValue ?? 0,
+                error: (st["error"] as? NSNumber)?.intValue ?? 0
+            )
+            analysis = next
+        }
+    }
+    @MainActor private func startBatchAnalysis() async {
+        guard !analyzingBatch else { return }
+        analyzingBatch = true
+        defer { analyzingBatch = false }
+        do {
+            let res = try await NativeServerApp.request("POST", "/api/analysis/batch", body: ["mode": "missing"])
+            let scheduled = (res["scheduled"] as? NSNumber)?.intValue ?? 0
+            store.show(scheduled > 0 ? "Запущен анализ треков: \(scheduled)" : "Новых треков для анализа нет")
+            pollEpoch &+= 1
+            await refresh()
+        } catch {
+            actionError = error.localizedDescription
+        }
     }
     @MainActor private func perform(_ work: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }

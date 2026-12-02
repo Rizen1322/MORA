@@ -13,6 +13,8 @@ import { playbackDiagnostics, tracePlayback, withPlaybackId, type NativePlayback
  */
 
 interface MoraAudio extends NativeDiagnostics, NativeProbePort, NativeMixPort {
+  nativeYearInReviewPlay(item: { trackIds: string[]; year: number }): Promise<{ handled: boolean }>;
+  nativeYearInReviewShare(item: { png: string }): Promise<void>;
   nativeRemapTracks(item: { mapping: Record<string, string> }): Promise<void>;
   nativeBackupList(): Promise<{ files: { name: string; cloud: boolean }[] }>;
   nativeBackupRead(item: { name: string; cloud: boolean }): Promise<{ text: string }>;
@@ -152,6 +154,10 @@ export function setupNative(apiFetch: ApiFetch, onPower: (saver: boolean) => voi
   const nativeActions = () => [...handlers].filter(([action, handler]) => navigation.has(action) && handler).map(([action]) => action);
   const controls: NativePlaybackControls = {
     route: 'webkit',
+    yearInReview: {
+      play: (trackIds, year) => MoraAudio.nativeYearInReviewPlay({ trackIds, year }),
+      share: (png) => MoraAudio.nativeYearInReviewShare({ png }),
+    },
     presentPlayer: () => MoraAudio.nativePlayerPresent(),
     uiState: (state) => MoraAudio.nativeUiState(state),
     setRoute(route) {

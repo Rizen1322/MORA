@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
 import { RadioTuning } from '../components/RadioTuning.tsx';
-import { ArrowUpRight, Heart, MagnifyingGlass, Play, Pause, Waveform, Stack, Books } from '@phosphor-icons/react';
+import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Waveform, Stack, Books, VinylRecord } from '@phosphor-icons/react';
 import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
@@ -181,7 +181,12 @@ export function HomePage() {
           </a>
         )}
       </div>
-      {all.length > 0 && <nav className="home-shortcuts" aria-label="Ваша музыка"><a href="#/library"><Books size={19} /> Медиатека <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> Любимое <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> Плейлисты <span>{playlists.length}</span><ArrowUpRight size={15} /></a></nav>}
+      <a className="year-review-entry" href="#/year-in-review">
+        <VinylRecord size={28} weight="duotone" aria-hidden="true" />
+        <div><h2>Итоги года</h2><p>Ваше время, любимые треки и артисты</p></div>
+        <ArrowUpRight size={20} aria-hidden="true" />
+      </a>
+      {all.length > 0 && <nav className="home-shortcuts" aria-label="Ваша музыка"><a href="#/library"><Books size={19} /> Медиатека <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> Любимое <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> Плейлисты <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> Статистика<ArrowUpRight size={15} aria-hidden="true" /></a></nav>}
       {loaded && all.length === 0 && (
         <section className="section">
           <div className="empty">

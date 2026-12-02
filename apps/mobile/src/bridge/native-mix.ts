@@ -9,7 +9,7 @@ export interface NativeMixPort {
   nativeMixSettings(o: NativeMixSettings): Promise<NativeMixState>;
   nativeMixStop(): Promise<void>;
   nativeMixState(): Promise<NativeMixState>;
-  nativeMixCommand(o: { action: string; seekTime?: number }): Promise<NativeMixState>;
+  nativeMixCommand(o: { action: string; seekTime?: number; style?: string }): Promise<NativeMixState>;
   nativeSourceReserve?(o: { id: string; count: number }): Promise<{ keys: number[] }>;
   nativeSourceAppend?(o: { id: string; key: number; offset: number; base64: string }): Promise<void>;
   nativeSourceFromDownload?(o: { id: string; key: number; trackId: string; serverPath?: string }): Promise<{ found: boolean }>;
@@ -237,6 +237,9 @@ export function createNativeMix(port: NativeMixPort, hooks: { prepare(): Promise
       if (action === 'seekforward' || action === 'seekbackward') {
         const s = await port.nativeMixState();
         return port.nativeMixCommand({ action: 'seekto', seekTime: s.position + (action === 'seekforward' ? 10 : -10) });
+      }
+      if (typeof seekTime === 'object' && seekTime !== null) {
+        return port.nativeMixCommand({ action, style: seekTime.style });
       }
       return port.nativeMixCommand({ action, seekTime });
     },

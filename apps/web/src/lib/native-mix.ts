@@ -87,7 +87,7 @@ export interface NativeMix {
   settings(values: NativeMixSettings): Promise<void>;
   stop(): Promise<void>;
   state(knownQueueRevision?: string): Promise<NativeMixState>;
-  command(action: MediaSessionAction, seekTime?: number): Promise<NativeMixState>;
+  command(action: MediaSessionAction | 'mixnow', seekTime?: number | { style?: string }): Promise<NativeMixState>;
 }
 
 export interface NativeQueueEntry {

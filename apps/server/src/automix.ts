@@ -4,8 +4,10 @@ import {
   DEFAULT_AUTOMIX_SETTINGS,
   PLANNER_VERSION,
   chooseByRender,
+  chooseDjLabTransition,
   finalistSpans,
   fnv1a,
+  planDjLabTransition,
   planFinalistsSteps,
   planSkip,
   planTransition,
@@ -35,14 +37,15 @@ export interface AppSettings {
   automix: AutoMixSettings;
   /** continueRadio: a finished queue goes on as a station of similar music. */
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas' };
+  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: 'emerald'|'amoled'|'dynamic'|'light' };
   sound: SoundSettings;
   yandex: YandexIntegrationSettings;
   /** autoLiked: liking an online track also downloads it for offline listening. */
-  downloads: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number };
+  downloads: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
   /** onlyWhenIdle (desktop, default on there): the whole library is analyzed only while the computer is idle
    * and on mains power; the current and next tracks always are. */
   analysis: { onlyWhenIdle: boolean };
+  desktop?: { discordRpc?: boolean; globalHotkeys?: boolean };
 }
 
 /** What the connected Yandex Music account is used for. Every switch defaults to on. */
@@ -56,11 +59,12 @@ export interface YandexIntegrationSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   automix: DEFAULT_AUTOMIX_SETTINGS,
   wave: { mood: 'normal', diversity: 'balanced', mode: 'normal', continueRadio: true },
-  ui: { showDiagnostics: false },
+  ui: { showDiagnostics: false, theme: 'emerald' },
   sound: sanitizeSound(undefined),
   yandex: { syncLikes: true, syncDislikes: true, importLikes: true, waveFeedback: true },
   downloads: { autoLiked: false },
   analysis: { onlyWhenIdle: false },
+  desktop: { discordRpc: false, globalHotkeys: true },
 };
 
 const vocalKeys = new WeakMap<object, string>();
@@ -91,6 +95,7 @@ export function getSettings(db: Db): AppSettings {
     downloads: { ...DEFAULT_SETTINGS.downloads, ...(s.downloads ?? {}) },
     // only the desktop app reports idle and mains power
     analysis: { ...DEFAULT_SETTINGS.analysis, onlyWhenIdle: process.env.AUTOMIX_DESKTOP === '1', ...(s.analysis ?? {}) },
+    desktop: { ...DEFAULT_SETTINGS.desktop, ...(s.desktop ?? {}) },
   };
 }
 
@@ -151,12 +156,12 @@ export class AutoMixService {
     };
   }
 
-  plan(fromId: string, toId: string): { plan: TransitionPlan; cached: boolean; pending: string[] } {
-    const r = this.prepare(fromId, toId);
+  plan(fromId: string, toId: string, preferredStyle?: DjLabStyleId): { plan: TransitionPlan; cached: boolean; pending: string[] } {
+    const r = this.prepare(fromId, toId, !!preferredStyle);
     if ('plan' in r) return r;
     const baseline = rustCorePath() ? rustCompute<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback }) : planTransition(r.pa, r.pb, r.settings, undefined, r.feedback);
-    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.getDjHistory())[0];
-    if (!r.pending.length) this.store(r.key, plan, r.a.content_hash, r.b.content_hash);
+    const plan = creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.getDjHistory(), preferredStyle)[0];
+    if (!r.pending.length && !preferredStyle) this.store(r.key, plan, r.a.content_hash, r.b.content_hash);
     return { plan, cached: false, pending: r.pending };
   }
 
@@ -173,7 +178,16 @@ export class AutoMixService {
   /** P10: a full-mix pair (a voice unknown) renders its finalists on PCM that is already decoding and
    * keeps the planner's choice unless it fails technically. Without that PCM the planner's choice is
    * cached marked as unchecked and checked by a later request; other pairs behave exactly like plan(). */
-  async planChecked(fromId: string, toId: string, read: (trackId: string, from: number, to: number) => Promise<PcmSpan | null>): Promise<{ plan: TransitionPlan; cached: boolean; pending: string[] }> {
+  async planChecked(fromId: string, toId: string, read: (trackId: string, from: number, to: number) => Promise<PcmSpan | null>, preferredStyle?: DjLabStyleId): Promise<{ plan: TransitionPlan; cached: boolean; pending: string[] }> {
+    if (preferredStyle) {
+      const r = this.prepare(fromId, toId, true);
+      if ('plan' in r) return r;
+      const baseline = rustCorePath()
+        ? await rustComputeAsync<TransitionPlan>('plan', { from: r.pa, to: r.pb, settings: r.settings, feedback: r.feedback })
+        : planTransition(r.pa, r.pb, r.settings, undefined, r.feedback);
+      const finalists = r.pending.length ? [baseline] : creativeFinalists([baseline], r.pa, r.pb, r.settings, r.feedback, this.getDjHistory(), preferredStyle);
+      return { plan: finalists[0], cached: false, pending: r.pending };
+    }
     const cached = this.prepare(fromId, toId);
     const unchecked = 'plan' in cached && !!(cached.plan.debug.renderCheck as { skipped?: string } | undefined)?.skipped;
     if ('plan' in cached && !unchecked) return cached;
@@ -219,12 +233,12 @@ export class AutoMixService {
     if (pending.length) this.analysis.prioritize(pending, PRIORITY.next);
     // Exact local approvals are resolved before the general cache. Removing or
     // changing the catalog must not leave a reviewed plan stuck in that cache.
-    const reviewed = this.reviewed?.resolve(pa, pb, a.content_hash, b.content_hash, settings);
+    const reviewed = ignoreCache ? undefined : this.reviewed?.resolve(pa, pb, a.content_hash, b.content_hash, settings);
     if (reviewed && !this.reviewedRejected(reviewed)) return { plan: reviewed, cached: true, pending: [] };
     const feedback = this.ratingStats();
     const key = fnv1a(
       // Invalidate automatic choices while preserving the exact IDs of listener-approved plans.
-      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-12-dj-lab-23-relaxed-grid', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
+      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-13-dj-profiles-1', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
         ...(process.env.AUTOMIX_DESKTOP === '1' ? ['desktop-full-mix-1'] : []),
         a.album, b.album, pa.albumArtist, pb.albumArtist, a.track_no, b.track_no, a.disc_no, b.disc_no, !!pa.analysis, !!pb.analysis,
         // new ratings make new plans; without any the key stays as before
@@ -309,20 +323,50 @@ export class AutoMixService {
 
   /** catchUp: the prepared AutoMix point is already behind the playhead (a seek): plan the same musical
    * moves from here even when Next itself is set to skip (mixOnNext off). */
-  requested(fromId:string,toId:string,position:number,catchUp=false):TransitionPlan {
-    const a=this.lib.get(fromId),b=this.lib.get(toId);
-    if(!a||!b)throw new Error('трек не найден');
-    const from = this.plannerTrack(a), to = this.plannerTrack(b), saved = getSettings(this.db).automix, settings = catchUp ? { ...saved, mixOnNext: true } : saved;
-    return rustCorePath() ? rustCompute<TransitionPlan>('plan', { from, to, position, settings, mode: 'requested' }) : planRequestedTransition(from,to,position,settings);
-  }
-
-  async manualAsync(fromId: string, toId: string, position: number, mode: 'skip' | 'requested', catchUp = false): Promise<TransitionPlan> {
-    if (!rustCorePath()) return mode === 'skip' ? this.skip(fromId, toId, position) : this.requested(fromId, toId, position, catchUp);
+  requested(fromId: string, toId: string, position: number, catchUp = false, preferredStyle?: DjLabStyleId): TransitionPlan {
     const a = this.lib.get(fromId), b = this.lib.get(toId);
     if (!a || !b) throw new Error('трек не найден');
-    const saved = getSettings(this.db).automix;
-    return rustComputeAsync<TransitionPlan>('plan', { from: this.plannerTrack(a), to: this.plannerTrack(b),
-      position, settings: catchUp && mode === 'requested' ? { ...saved, mixOnNext: true } : saved, mode });
+    const from = this.plannerTrack(a), to = this.plannerTrack(b), saved = getSettings(this.db).automix, settings = catchUp ? { ...saved, mixOnNext: true } : saved;
+    if (settings.enabled && settings.mixOnNext !== false && from.mixingAllowed && to.mixingAllowed && from.analysis && to.analysis) {
+      const tryDj = (targetHandoff: number) => (preferredStyle
+        ? planDjLabTransition(from, to, settings, preferredStyle, targetHandoff)
+        : (settings.djPhrasing !== false ? chooseDjLabTransition(from, to, settings, this.getDjHistory(), undefined, targetHandoff) : null));
+      let djPlan = tryDj(position + 4);
+      if (djPlan && djPlan.aExit < position - 0.25) {
+        djPlan = tryDj(position + 4 + (position - djPlan.aExit) + 1.5);
+      }
+      if (djPlan && djPlan.aExit >= position - 0.25 && djPlan.aExit <= position + 12) {
+        if (preferredStyle) {
+          const djMeta = (djPlan.debug.djLab as Record<string, unknown>) ?? {};
+          djMeta.directorReasons = ['выбрано вручную'];
+          djPlan.debug.djLab = djMeta;
+        }
+        return { ...djPlan, debug: { ...djPlan.debug, requested: true, mixNow: true } };
+      }
+    }
+    return rustCorePath() ? rustCompute<TransitionPlan>('plan', { from, to, position, settings, mode: 'requested' }) : planRequestedTransition(from, to, position, settings);
+  }
+
+  async manualAsync(fromId: string, toId: string, position: number, mode: 'skip' | 'requested', catchUp = false, preferredStyle?: DjLabStyleId): Promise<TransitionPlan> {
+    if (!rustCorePath() || (mode === 'requested' && preferredStyle)) {
+      return mode === 'skip' ? this.skip(fromId, toId, position) : this.requested(fromId, toId, position, catchUp, preferredStyle);
+    }
+    const a = this.lib.get(fromId), b = this.lib.get(toId);
+    if (!a || !b) throw new Error('трек не найден');
+    if (mode === 'requested') {
+      const from = this.plannerTrack(a), to = this.plannerTrack(b), saved = getSettings(this.db).automix, settings = catchUp ? { ...saved, mixOnNext: true } : saved;
+      if (settings.enabled && settings.mixOnNext !== false && settings.djPhrasing !== false && from.mixingAllowed && to.mixingAllowed && from.analysis && to.analysis) {
+        let djPlan = chooseDjLabTransition(from, to, settings, this.getDjHistory(), undefined, position + 4);
+        if (djPlan && djPlan.aExit < position - 0.25) {
+          djPlan = chooseDjLabTransition(from, to, settings, this.getDjHistory(), undefined, position + 4 + (position - djPlan.aExit) + 1.5);
+        }
+        if (djPlan && djPlan.aExit >= position - 0.25 && djPlan.aExit <= position + 12) {
+          return { ...djPlan, debug: { ...djPlan.debug, requested: true, mixNow: true } };
+        }
+      }
+      return rustComputeAsync<TransitionPlan>('plan', { from, to, position, settings, mode });
+    }
+    return rustComputeAsync<TransitionPlan>('plan', { from: this.plannerTrack(a), to: this.plannerTrack(b), position, settings: getSettings(this.db).automix, mode });
   }
 
   log(entry: { plan: TransitionPlan; outcome: Record<string, unknown> }): number {

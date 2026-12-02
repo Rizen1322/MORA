@@ -8,16 +8,28 @@ export function backupSettings(raw: AppSettings): AppSettings {
     const v = (value as Record<string, unknown>)?.[key];
     return [key, typeof v === typeof fallback && (typeof v !== 'number' || Number.isFinite(v)) ? v : fallback];
   })) as T;
+  const automixBase = primitives(DEFAULT_AUTOMIX_SETTINGS, raw.automix);
+  const automix = {
+    ...automixBase,
+    djProfile: ['chill', 'balanced', 'club', 'chaos'].includes(String(raw.automix?.djProfile ?? '')) ? raw.automix.djProfile : DEFAULT_AUTOMIX_SETTINGS.djProfile,
+    disabledDjStyles: Array.isArray(raw.automix?.disabledDjStyles)
+      ? raw.automix.disabledDjStyles.filter((s): s is string => typeof s === 'string').slice(0, 50)
+      : [],
+  };
   return {
-    automix: primitives(DEFAULT_AUTOMIX_SETTINGS, raw.automix), sound: sanitizeSound(raw.sound),
+    automix, sound: sanitizeSound(raw.sound),
     wave: { ...primitives(DEFAULT_SETTINGS.wave, raw.wave), ...(Array.isArray(raw.wave.yandexSeeds) ? { yandexSeeds: raw.wave.yandexSeeds.filter(seed => typeof seed === 'string' && seed.length <= 120).slice(0, 12) } : {}) },
     ui: { showDiagnostics: !!raw.ui.showDiagnostics,
       motion: ['system', 'full', 'reduced'].includes(raw.ui.motion ?? '') ? raw.ui.motion : 'system',
-      graphics: raw.ui.graphics === 'canvas' ? 'canvas' : 'auto' },
+      graphics: raw.ui.graphics === 'canvas' ? 'canvas' : 'auto',
+      theme: ['emerald', 'amoled', 'dynamic', 'light'].includes(raw.ui.theme ?? '') ? raw.ui.theme : 'emerald' },
     yandex: primitives(DEFAULT_SETTINGS.yandex, raw.yandex),
     downloads: { autoLiked: !!raw.downloads.autoLiked, wifiOnly: !!raw.downloads.wifiOnly,
-      keepWave: [5, 10, 20, 50].includes(raw.downloads.keepWave ?? 0) ? raw.downloads.keepWave : 0 },
+      keepWave: [5, 10, 20, 50].includes(raw.downloads.keepWave ?? 0) ? raw.downloads.keepWave : 0,
+      ...(typeof raw.downloads.keepLikes === 'number' && Number.isFinite(raw.downloads.keepLikes) ? { keepLikes: Math.max(0, Math.min(200, Math.round(raw.downloads.keepLikes))) } : {}),
+      ...(typeof raw.downloads.maxCacheGb === 'number' && Number.isFinite(raw.downloads.maxCacheGb) ? { maxCacheGb: Math.max(0.5, Math.min(32, raw.downloads.maxCacheGb)) } : {}) },
     analysis: { onlyWhenIdle: !!raw.analysis.onlyWhenIdle },
+    ...(raw.desktop && typeof raw.desktop === 'object' ? { desktop: { discordRpc: !!raw.desktop.discordRpc, globalHotkeys: raw.desktop.globalHotkeys !== false } } : {}),
   };
 }
 

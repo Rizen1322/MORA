@@ -42,3 +42,38 @@ it('evaluates saved smart rules and merges duplicate identities without deleting
   expect(lib.get(b.id)).toMatchObject({ album_artist: 'Группа', year: 2001 });
   expect((await app.app.inject({ method: 'PATCH', url: '/api/tracks/' + b.id, payload: { year: -1 } })).statusCode).toBe(400);
 });
+
+it('builds a calendar-year recap from tracked listening time', async () => {
+  const recapDir = path.join(dir, 'recap');
+  const recap = await createApp({ dataDir: recapDir, port: 0, accessToken: null, stemsPython: null }, { startWorkers: false });
+  try {
+    const { db, lib } = recap.services;
+    const first = lib.addRemote({ provider: 'youtube', externalId: 'RecapTrack1', title: 'Первый', artist: 'Артист', duration: 180, meta: {} });
+    const second = lib.addRemote({ provider: 'youtube', externalId: 'RecapTrack2', title: 'Второй', artist: '', duration: 180, meta: {} });
+    const currentYear = new Date().getFullYear();
+    const year = currentYear - 2;
+    const insert = q(db, 'INSERT INTO plays(track_id,started_at,played_ms) VALUES(?,?,?)');
+    insert.run(first.id, new Date(year, 0, 1).getTime() - 1, 120_000);
+    insert.run(first.id, new Date(year, 0, 1).getTime(), 60_000);
+    insert.run(first.id, new Date(year, 0, 2).getTime(), 25_000);
+    insert.run(second.id, new Date(year, 1, 1).getTime(), 10_000);
+    insert.run(second.id, new Date(year, 1, 2).getTime(), 0);
+    insert.run(second.id, new Date(year + 1, 0, 1).getTime(), 80_000);
+
+    const url = '/api/library/year-in-review';
+    const response = await recap.app.inject(url + '?year=' + year);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      year, years: [currentYear, currentYear - 1, year, year - 1],
+      plays: 3, uniqueTracks: 2, playedMs: 95_000, activeDays: 3, longestStreak: 2,
+      months: [85_000, 10_000, ...Array(10).fill(0)],
+      topTracks: [{ id: first.id, plays: 2 }, { id: second.id, plays: 1 }],
+      topArtists: [{ artist: 'Артист', plays: 2 }],
+    });
+    expect((await recap.app.inject(url)).json()).toMatchObject({ year: currentYear, plays: 0, topTracks: [] });
+    expect((await recap.app.inject(url + '?year=' + (currentYear + 1))).statusCode).toBe(400);
+    expect((await recap.app.inject(url + '?year=invalid')).statusCode).toBe(400);
+  } finally {
+    await recap.close();
+  }
+});

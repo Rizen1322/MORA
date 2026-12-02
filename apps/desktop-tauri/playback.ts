@@ -3,16 +3,20 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../server/src/app.ts';
+import { getSettings } from '../server/src/automix.ts';
+import { kvSet } from '../server/src/db.ts';
 import { DesktopPlayback } from '../desktop/src/desktop-playback.ts';
+import { DiscordRpc } from '../desktop/src/discord-rpc.mjs';
 import { RustAudio } from '../desktop/src/rust-audio.mjs';
 import { WindowsMedia } from '../desktop/src/windows-media.mjs';
 import { PlaybackRecovery, audioPreferences, audioOutputSettings } from '../desktop/src/recovery.mjs';
 
 /** The renderer can invoke only these playback operations; PCM credentials stay here. */
 export async function createPlaybackHost(app: FastifyInstance, profile: string, resources: string,
-  backend: () => { origin: string; accessToken: string; pcmToken: string }, services: Pick<Services, 'events' | 'lib'>) {
+  backend: () => { origin: string; accessToken: string; pcmToken: string },
+  services: Pick<Services, 'events' | 'lib'> & Partial<Pick<Services, 'db' | 'onRemoteCommand'>>) {
   const clients = new Map<import('node:http').ServerResponse, 'control' | 'waveform' | 'all'>();
-  const emit = (event: { type?: string }) => {
+  const emit = (event: { type?: string; [key: string]: unknown }) => {
     const waveform = event.type === 'waveform';
     let line: string | undefined;
     for (const [client, stream] of clients) {
@@ -27,13 +31,33 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { settings = {}; }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
   settings.audio = { ...audioPreferences(settings.audio), outputDevice: typeof settings.audio?.outputDevice === 'string' && settings.audio.outputDevice.length <= 4096 ? settings.audio.outputDevice : '' };
-  const saveAudio = (values: object, device?: string) => {
-    settings.audio = { ...settings.audio, ...audioPreferences(values), ...(device === undefined ? {} : { outputDevice: device }) };
+  const saveDesktopJson = () => {
     fs.mkdirSync(profile, { recursive: true });
     const temp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(settings, null, 2));
     fs.renameSync(temp, file);
   };
+  const saveAudio = (values: object, device?: string) => {
+    settings.audio = { ...settings.audio, ...audioPreferences(values), ...(device === undefined ? {} : { outputDevice: device }) };
+    saveDesktopJson();
+  };
+  const readDesktopSettings = () => {
+    if (services.db) {
+      try {
+        const current = getSettings(services.db);
+        return {
+          discordRpc: current.desktop?.discordRpc === true,
+          globalHotkeys: current.desktop?.globalHotkeys !== false,
+        };
+      } catch { /* fallback to desktop.json */ }
+    }
+    return {
+      discordRpc: settings.discordRpc === true,
+      globalHotkeys: settings.globalHotkeys !== false,
+    };
+  };
+  let lastDesktopSettings = readDesktopSettings();
+  const discord = new DiscordRpc({ enabled: lastDesktopSettings.discordRpc });
   const recovery = new PlaybackRecovery(path.join(profile, 'playback-recovery.json'));
   let pending = recovery.begin();
   const restartFile = path.join(profile, 'playback-restart.json');
@@ -104,21 +128,117 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     seek: (position: number) => void playback.command('seekto', position).catch(console.error),
     available: () => {}, artwork,
   });
+  const trackMetaCache = new Map<string, { album: string; httpsCoverUrl: string }>();
+  const resolveTrackMeta = (trackId: string | null) => {
+    if (!trackId) return { album: '', httpsCoverUrl: '' };
+    const cached = trackMetaCache.get(trackId);
+    if (cached) return cached;
+    let album = '';
+    let httpsCoverUrl = '';
+    try {
+      const row = typeof services.lib.get === 'function' ? services.lib.get(trackId) : null;
+      if (row?.album) album = row.album;
+      const sources = typeof services.lib.sources === 'function' ? services.lib.sources(trackId) : [];
+      for (const src of sources) {
+        if (src.meta) {
+          try {
+            const meta = JSON.parse(src.meta);
+            if (typeof meta?.coverUrl === 'string' && /^https:\/\//i.test(meta.coverUrl)) {
+              httpsCoverUrl = meta.coverUrl;
+              break;
+            }
+          } catch { /* malformed source meta */ }
+        }
+      }
+    } catch { /* optional enrichment */ }
+    const entry = { album, httpsCoverUrl };
+    trackMetaCache.set(trackId, entry);
+    if (trackMetaCache.size > 32) trackMetaCache.delete(trackMetaCache.keys().next().value!);
+    return entry;
+  };
+  let lastRemotePushAt = 0;
+  let lastRemoteKey = '';
+  let lastRemotePos = 0;
+  let remotePushInFlight = false;
+  let remotePushQueued = false;
+  const pushRemoteState = (force = false) => {
+    if (closing || !app.hasRoute?.({ method: 'POST', url: '/api/remote/state' })) return;
+    const snap = playback.snapshot();
+    const key = JSON.stringify([snap.trackId, snap.title, snap.artist, snap.playing, snap.duration, snap.volume, snap.repeat, snap.activeDjStyle, snap.transition?.active ?? false]);
+    const now = Date.now();
+    const posJump = Math.abs(snap.position - lastRemotePos) > 1.5;
+    const duePeriodic = snap.playing && (now - lastRemotePushAt >= 2000);
+    if (!force && key === lastRemoteKey && !posJump && !duePeriodic) return;
+    lastRemoteKey = key;
+    lastRemotePos = snap.position;
+    lastRemotePushAt = now;
+    if (remotePushInFlight) { remotePushQueued = true; return; }
+    remotePushInFlight = true;
+    const token = backend().accessToken;
+    void app.inject({
+      method: 'POST',
+      url: '/api/remote/state',
+      headers: { host: '127.0.0.1', ...(token ? { 'x-access-token': token } : {}) },
+      payload: {
+        trackId: snap.trackId,
+        title: snap.title,
+        artist: snap.artist,
+        playing: snap.playing,
+        positionSec: snap.position,
+        durationSec: snap.duration,
+        volume: snap.volume,
+        repeat: snap.repeat,
+      },
+    }).catch(() => {}).finally(() => {
+      remotePushInFlight = false;
+      if (remotePushQueued && !closing) {
+        remotePushQueued = false;
+        pushRemoteState(false);
+      }
+    });
+  };
+  const buildEnrichedSnapshot = () => {
+    const snap = playback.snapshot();
+    const meta = resolveTrackMeta(snap.trackId);
+    return {
+      ...snap,
+      album: snap.album || meta.album,
+      coverUrl: /^https:\/\//i.test(snap.coverUrl) ? snap.coverUrl : (meta.httpsCoverUrl || snap.coverUrl),
+    };
+  };
+  const syncPlaybackPresence = (forceRemote = false) => {
+    if (closing) return;
+    discord.update(buildEnrichedSnapshot());
+    pushRemoteState(forceRemote);
+  };
   const audio = new RustAudio(path.join(resources, 'audio', 'mora-audio.exe'), (event: any) => {
     playback.onEvent(event); media.audioEvent(event); emit(event);
   });
   const playback = new DesktopPlayback(audio, { backend,
-    ready: rate => { media.reset(); media.start(rate); }, track: track => media.track(track) });
+    ready: rate => { media.reset(); media.start(rate); },
+    track: track => media.track(track),
+    snapshot: () => syncPlaybackPresence(false) });
   const syncDislikes = () => playback.applyDislikes(services.lib.dislikedTrackIds());
   // Library events arrive per track during imports; refresh once per burst.
   let reactionTimer: NodeJS.Timeout | undefined;
   const unsubscribeReactions = services.events.on(event => {
     if (event.type === 'library' && !reactionTimer) reactionTimer = setTimeout(() => { reactionTimer = undefined; void syncDislikes().catch(console.error); }, 100);
+    if (event.type === 'settings') {
+      const nextDesktop = readDesktopSettings();
+      if (nextDesktop.discordRpc !== lastDesktopSettings.discordRpc) {
+        discord.setEnabled(nextDesktop.discordRpc);
+        if (nextDesktop.discordRpc) discord.update(buildEnrichedSnapshot());
+      }
+      if (nextDesktop.globalHotkeys !== lastDesktopSettings.globalHotkeys) {
+        emit({ type: 'desktop-settings', globalHotkeys: nextDesktop.globalHotkeys, discordRpc: nextDesktop.discordRpc });
+      }
+      lastDesktopSettings = nextDesktop;
+    }
   });
   await syncDislikes();
   await playback.setDevice(settings.audio.outputDevice);
   await playback.settings(audioOutputSettings(settings.audio));
-  const timer = setInterval(() => { void checkpoint(); }, 2000);
+  const timer = setInterval(() => { void checkpoint(); syncPlaybackPresence(false); }, 2000);
   timer.unref();
 
   app.get<{ Querystring: { stream?: string } }>('/api/desktop/audio-events', async (request, reply) => {
@@ -153,9 +273,44 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   });
   app.post('/api/desktop/audio-stop', async () => { media.reset(); await playback.stop(); return null; });
   app.post<{ Body: unknown }>('/api/desktop/media-track', async request => { media.track(request.body); return null; });
-  app.get('/api/desktop/settings', async () => ({ closeToTray: settings.closeToTray !== false,
-    dataDir: process.env.AUTOMIX_DATA_DIR, version: process.env.AUTOMIX_VERSION ?? '0.4.1', backend: 'ready',
-    compact: false, compactOnTop: settings.compactOnTop !== false, audio: settings.audio }));
+  app.get('/api/desktop/settings', async () => {
+    const desktopSettings = readDesktopSettings();
+    return {
+      closeToTray: settings.closeToTray !== false,
+      dataDir: process.env.AUTOMIX_DATA_DIR,
+      version: process.env.AUTOMIX_VERSION ?? '0.4.1',
+      backend: 'ready',
+      compact: false,
+      compactOnTop: settings.compactOnTop !== false,
+      discordRpc: desktopSettings.discordRpc,
+      globalHotkeys: desktopSettings.globalHotkeys,
+      audio: settings.audio,
+    };
+  });
+  app.post<{ Body: { enabled?: unknown } }>('/api/desktop/discord-rpc', async (request, reply) => {
+    if (typeof request.body?.enabled !== 'boolean') {
+      return reply.code(400).send({ error: 'Некорректное значение discordRpc' });
+    }
+    const enabled = request.body.enabled;
+    settings.discordRpc = enabled;
+    saveDesktopJson();
+    if (services.db) {
+      const current = getSettings(services.db);
+      kvSet(services.db, 'settings', {
+        ...current,
+        version: 2,
+        desktop: {
+          discordRpc: enabled,
+          globalHotkeys: current.desktop?.globalHotkeys ?? true,
+        },
+      });
+      services.events.emit({ type: 'settings' });
+    }
+    lastDesktopSettings = { ...lastDesktopSettings, discordRpc: enabled };
+    discord.setEnabled(enabled);
+    if (enabled) discord.update(buildEnrichedSnapshot());
+    return { ok: true, enabled, discordRpc: enabled };
+  });
   const operations: Record<string, (...args: any[]) => Promise<unknown> | unknown> = {
     startStation: (station, config) => playback.startStation(station, config),
     setStation: (station, context) => playback.setStation(station, context),
@@ -196,10 +351,85 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     await resolveRecovery(request.body.restore);
     return { pending: false };
   });
+  const toggleReaction = async (kind: 'like' | 'dislike') => {
+    const trackId = playback.state().currentTrack?.trackId;
+    if (!trackId) return { ok: false, trackId: null, value: 0 };
+    const currentVal = typeof services.lib.trackDTO === 'function'
+      ? (services.lib.trackDTO(trackId)?.reaction ?? 0)
+      : (services.db
+        ? ((services.db.prepare('SELECT value FROM reactions WHERE track_id = ?').get(trackId) as { value: number } | undefined)?.value ?? 0)
+        : 0);
+    const wanted = kind === 'like' ? 1 : -1;
+    const nextValue = currentVal === wanted ? 0 : wanted;
+    const token = backend().accessToken;
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/tracks/${encodeURIComponent(trackId)}/reaction`,
+      headers: { host: '127.0.0.1', ...(token ? { 'x-access-token': token } : {}) },
+      payload: { value: nextValue },
+    });
+    if (response.statusCode === 200) {
+      if (nextValue === -1) void syncDislikes().catch(console.error);
+      return response.json();
+    }
+    if (response.statusCode === 404 && services.db) {
+      if (nextValue === 0) services.db.prepare('DELETE FROM reactions WHERE track_id = ?').run(trackId);
+      else services.db.prepare('INSERT INTO reactions(track_id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(trackId, nextValue, Date.now());
+      services.events.emit({ type: 'library', reason: 'reaction', trackId });
+      if (nextValue === -1) void syncDislikes().catch(console.error);
+      return { ok: true, value: nextValue };
+    }
+    throw Error(`Не удалось обновить реакцию (${response.statusCode})`);
+  };
+  const dispatchRemoteCommand = async (cmd: string, value?: unknown) => {
+    switch (cmd) {
+      case 'play': return await playback.command('play');
+      case 'pause': return await playback.command('pause');
+      case 'toggle': return await playback.command(playback.state().playing ? 'pause' : 'play');
+      case 'next': return await playback.command('nexttrack');
+      case 'prev': return await playback.command('previoustrack');
+      case 'mixnow': return await playback.command('mixnow', value as any);
+      case 'seek': {
+        const raw = typeof value === 'number'
+          ? value
+          : value && typeof value === 'object'
+            ? Number((value as { position?: unknown; positionSec?: unknown }).position ?? (value as { positionSec?: unknown }).positionSec)
+            : Number(value);
+        if (!Number.isFinite(raw) || raw < 0) throw Error('Некорректная позиция');
+        return await playback.command('seekto', raw);
+      }
+      case 'like': return await toggleReaction('like');
+      case 'dislike': return await toggleReaction('dislike');
+      case 'volume': {
+        const raw = typeof value === 'number'
+          ? value
+          : Number((value as { volume?: unknown } | undefined)?.volume);
+        if (!Number.isFinite(raw)) throw Error('Некорректная громкость');
+        const clamped = Math.max(0, Math.min(1, raw));
+        await playback.settings({ userVolume: clamped, volume: clamped });
+        return playback.state();
+      }
+      default:
+        throw Error(`Неизвестная команда: ${cmd}`);
+    }
+  };
+  services.onRemoteCommand = async (cmd, value) => {
+    const result = await dispatchRemoteCommand(cmd, value);
+    syncPlaybackPresence(true);
+    return result;
+  };
   return {
     hasRecovery: () => !!pending,
     resolveRecovery,
-    transport: (command: string) => {
+    transport: (command: string, value?: unknown) => {
+      if (command === 'like' || command === 'dislike') {
+        void toggleReaction(command).catch(console.error);
+        return;
+      }
+      if (command === 'mixnow') {
+        void playback.command('mixnow', value as any).catch(console.error);
+        return;
+      }
       const actions: Record<string, string> = { toggle: playback.state().playing ? 'pause' : 'play', play: 'play', pause: 'pause', next: 'nexttrack', prev: 'previoustrack' };
       if (Object.hasOwn(actions, command)) void playback.command(actions[command]).catch(console.error);
     },
@@ -209,6 +439,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     },
     close: async (preserve = false) => {
       closing = true;
+      services.onRemoteCommand = undefined;
       unsubscribeReactions(); clearTimeout(reactionTimer);
       clearInterval(timer);
       artworkAbort?.abort();
@@ -220,7 +451,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
           fs.renameSync(`${restartFile}.tmp`, restartFile);
         }
       }
-      await Promise.allSettled([playback.stop(), media.stop()]);
+      await Promise.allSettled([playback.stop(), media.stop(), discord.close()]);
       if (!preserve) {
         await checkpointTask;
         recovery.clean(); try { fs.unlinkSync(restartFile); } catch { /* no pending restart */ }

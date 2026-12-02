@@ -257,6 +257,8 @@ final class NativeMixAnalysis: @unchecked Sendable {
     private static var scriptKey = ""
     private static var cache: [String: [String: Any]] = [:]
     private static var cacheOrder: [String] = []
+    private static var trackAnalyses: [String: [String: Any]] = [:]
+    private static var trackAnalysesOrder: [String] = []
     // Results of the bundled analyzer survive relaunches: playlists are not re-analyzed
     // every session. Test/override scripts stay memory-only.
     private static let disk = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -394,7 +396,13 @@ final class NativeMixAnalysis: @unchecked Sendable {
                     }
                 }
                 a["analysis"] = try analysis(request.a, role: "seed")
+                if let aid = a["id"] as? String, !aid.isEmpty, let dict = a["analysis"] as? [String: Any] {
+                    Self.rememberTrackAnalysis(aid, dict)
+                }
                 b["analysis"] = try analysis(request.b, role: "candidate")
+                if let bid = b["id"] as? String, !bid.isEmpty, let dict = b["analysis"] as? [String: Any] {
+                    Self.rememberTrackAnalysis(bid, dict)
+                }
                 if request.ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
                 stage("planning", request)
                 let result = try core.plan(a: a, b: b, settings: request.settings, sampleRate: 48000)
@@ -491,6 +499,41 @@ final class NativeMixAnalysis: @unchecked Sendable {
     private static func remember(_ key: String, _ result: [String: Any]) {
         cache[key] = result; cacheOrder.append(key)
         if cacheOrder.count > 32 { cache.removeValue(forKey: cacheOrder.removeFirst()) }
+    }
+    private static func rememberTrackAnalysis(_ trackId: String, _ analysis: [String: Any]) {
+        trackAnalyses[trackId] = analysis
+        trackAnalysesOrder.removeAll { $0 == trackId }
+        trackAnalysesOrder.append(trackId)
+        if trackAnalysesOrder.count > 48 {
+            trackAnalyses.removeValue(forKey: trackAnalysesOrder.removeFirst())
+        }
+    }
+    static func planMixNow(a: [String: Any], b: [String: Any], settings: [String: Any], position: Double,
+                           catchUp: Bool = true, preferredStyle: String? = nil, sampleRate: Double,
+                           script: String, completion: @escaping @Sendable (Result<[String: Any], Error>) -> Void) {
+        executor.async {
+            do {
+                let scriptKey = SHA256.hash(data: Data(script.utf8)).map { String(format: "%02x", $0) }.joined()
+                if Self.core == nil || Self.scriptKey != scriptKey {
+                    Self.core = try NativePreparationCore(script: script); Self.scriptKey = scriptKey
+                }
+                guard let core = Self.core else { throw NativePreparationCore.Failure.script }
+                var trackA = a, trackB = b
+                if trackA["analysis"] == nil || trackA["analysis"] is NSNull,
+                   let aid = trackA["id"] as? String, let cached = Self.trackAnalyses[aid] {
+                    trackA["analysis"] = cached
+                }
+                if trackB["analysis"] == nil || trackB["analysis"] is NSNull,
+                   let bid = trackB["id"] as? String, let cached = Self.trackAnalyses[bid] {
+                    trackB["analysis"] = cached
+                }
+                let result = try core.mixNow(a: trackA, b: trackB, settings: settings, position: position,
+                                             catchUp: catchUp, preferredStyle: preferredStyle, sampleRate: sampleRate)
+                completion(.success(result))
+            } catch {
+                completion(.failure(error))
+            }
+        }
     }
     /// Best effort; a failed write only costs a later re-analysis. Keeps the newest 256 results.
     private static func store(_ result: [String: Any], at url: URL) {

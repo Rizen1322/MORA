@@ -80,6 +80,11 @@ final class NativeMixHost {
     // Main queue only. Do not remove WebKit's or the baseline probe's targets.
     var onReaction: ((String, Int) -> Int)?
     var reactionState: ((String) -> Int)?
+    var onTransitionCompleted: (@MainActor ([String: Any], String) -> Void)?
+    private var pendingMixNowStyle: String?
+    private var pendingMixNow = false
+    private var loggedTransitionEntries: Set<String> = []
+    private var lastTransitionLog: (entryId: String, id: Int)?
     private var controlRevision = 0
     private var targets: [(MPRemoteCommand, Any)] = []
     private var refillTask: UIBackgroundTaskIdentifier = .invalid // main queue only
@@ -155,7 +160,18 @@ final class NativeMixHost {
         if let preparation { result["preparation"] = preparation.snapshot }
         if tracks.indices.contains(index + 1), let plan = tracks[index + 1]["transition"] as? [String: Any],
            let start = plan["triggerFrame"] as? Double { result["transitionStart"] = start / sr }
+        if let log = lastTransitionLog, tracks.indices.contains(index),
+           tracks[index]["entryId"] as? String == log.entryId {
+            result["lastTransitionLogId"] = log.id
+            result["lastTransitionEntryId"] = log.entryId
+        }
         lock.lock(); cached = result; lock.unlock()
+    }
+    func setLastTransitionLog(entryId: String, logId: Int) {
+        work.async {
+            self.lastTransitionLog = (entryId, logId)
+            self.save()
+        }
     }
     static func cleanupOrphanedSessions(keeping activeId: String? = nil) {
         guard let root = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
@@ -693,7 +709,14 @@ final class NativeMixHost {
             }
             if early { growing[key] = job.detach() }
             if wanted { try select(index: at, position: 0, playing: wantsPlaying || continueWhenPrepared) }
-            else { publish("prepared") }
+            else {
+                publish("prepared")
+                if pendingMixNow && at == index + 1 {
+                    let style = pendingMixNowStyle
+                    pendingMixNow = false; pendingMixNowStyle = nil
+                    triggerMixNow(style: style) { _ in }
+                }
+            }
             if !early && at == index + 1 && tracks.indices.contains(index) && tracks[index]["growing"] as? Bool != true {
                 replanAfterGrowth(reason: "committedAfterGrowth")
             }
@@ -823,6 +846,10 @@ final class NativeMixHost {
         pending = 0; rendered = 0; queued = 0; completed = 0; presented = 0; marks.removeAll(); done = false; ended = false; levelBlocks.removeAll()
         lastLogFrame = -1
         self.index = index; self.position = position; self.blend = nil; self.skipTarget = -1; self.continueWhenPrepared = false
+        self.pendingMixNow = false; self.pendingMixNowStyle = nil
+        if tracks.indices.contains(index), let eid = tracks[index]["entryId"] as? String, !eid.isEmpty {
+            loggedTransitionEntries.insert(eid)
+        }
         var next = config; next["index"] = index; next["position"] = position
         guard let folder else { throw Failure.invalid }
         renderer = try NativeQueueRenderer(folder: folder, config: next)
@@ -950,6 +977,13 @@ final class NativeMixHost {
         event["currentTrack"] = ["title": title, "artist": artist, "trackId": publishedTrackId]
         event["artwork"] = publishedInfo[MPMediaItemPropertyArtwork]
         let finished = ended && !canAdvance && !continueWhenPrepared
+        if blend == nil, tracks.indices.contains(index),
+           let eid = tracks[index]["entryId"] as? String, !eid.isEmpty,
+           tracks[index]["transition"] != nil,
+           let plan = tracks[index]["plan"] as? [String: Any],
+           loggedTransitionEntries.insert(eid).inserted {
+            DispatchQueue.main.async { [weak self] in self?.onTransitionCompleted?(plan, eid) }
+        }
         DispatchQueue.main.async { [weak self] in self?.onNowPlaying?(event, finished) }
         // A tick republishes Now Playing only on a visible change or clock drift (tempo
         // stretch, stall); its journal row is kept every 5 s otherwise.
@@ -1045,7 +1079,7 @@ final class NativeMixHost {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
-    func command(_ action: String, time: Double? = nil, source: String, id commandId: String? = nil,
+    func command(_ action: String, time: Double? = nil, style: String? = nil, source: String, id commandId: String? = nil,
                  owner: Int? = nil, completion: @escaping Reply) {
         work.async {
             let id = commandId ?? UUID().uuidString
@@ -1063,6 +1097,16 @@ final class NativeMixHost {
                 self.updatePosition()
                 if source != "interruption" { self.resumeAfterInterruption = false }
                 switch action {
+                case "mixnow":
+                    guard self.blend == nil, !(self.renderer?.isTransitionOrPromotionActive == true) else { throw Failure.invalid }
+                    if self.tracks.indices.contains(self.index + 1) && self.available(self.index + 1) {
+                        self.triggerMixNow(style: style, commandId: id, completion: completion)
+                        return
+                    }
+                    guard self.preparation?.hasRemaining == true || self.hasMoreQueue else { throw Failure.invalid }
+                    self.pendingMixNow = true
+                    self.pendingMixNowStyle = style
+                    self.preparation?.gate.advance(self.index + 1)
                 case "like", "dislike":
                     guard self.tracks.indices.contains(self.index), let trackId = self.tracks[self.index]["trackId"] as? String else { throw Failure.invalid }
                     DispatchQueue.main.async {
@@ -1129,6 +1173,109 @@ final class NativeMixHost {
             }
         }
     }
+    private func triggerMixNow(style: String?, commandId: String = UUID().uuidString, completion: @escaping Reply) {
+        guard folder != nil, !failed, !preparing,
+              tracks.indices.contains(index), tracks.indices.contains(index + 1),
+              available(index + 1), blend == nil,
+              !(renderer?.isTransitionOrPromotionActive == true) else {
+            MoraPlaybackJournal.record("native.mix.applied", ["id": commandId, "outcome": "rejected"])
+            reply(completion, .failure(Failure.invalid))
+            return
+        }
+        let script: String
+        if !analysisScript.isEmpty {
+            script = analysisScript
+        } else if let prepared = preparationScript {
+            script = prepared
+        } else if let url = Bundle.main.url(forResource: "native-preparation", withExtension: "js", subdirectory: "public"),
+                  let loaded = try? String(contentsOf: url, encoding: .utf8) {
+            analysisScript = loaded
+            script = loaded
+        } else {
+            MoraPlaybackJournal.record("native.mix.applied", ["id": commandId, "outcome": "rejected"])
+            reply(completion, .failure(Failure.invalid))
+            return
+        }
+
+        let expectedEpoch = epoch
+        let expectedIndex = index
+        let currentTrack = tracks[index]
+        let nextTrack = tracks[index + 1]
+        let currentEntryId = currentTrack["entryId"] as? String ?? ""
+        let nextEntryId = nextTrack["entryId"] as? String ?? ""
+        let horizon = max(position, (renderer?.currentSourceHorizon ?? position) + 0.35)
+        let sampleRate = sr
+        let manifestItems = knownManifest?["items"] as? [[String: Any]] ?? []
+        let prevMeta = knownManifest?["previous"] as? [String: Any]
+
+        func plannerTrack(pcm: [String: Any], entryId: String, fallbackMeta: [String: Any]?) -> [String: Any] {
+            let item = manifestItems.first(where: { $0["entryId"] as? String == entryId }) ?? fallbackMeta ?? [:]
+            let tid = (item["trackId"] as? String) ?? (pcm["trackId"] as? String) ?? ""
+            let dur = NativeMixTimeline.duration(pcm, sampleRate: sampleRate)
+            let allowed = analysisPolicies[entryId] ?? (item["mixingAllowed"] as? Bool) ?? true
+            return [
+                "id": tid,
+                "duration": dur > 0 ? dur : (item["duration"] as? Double ?? 0),
+                "mixingAllowed": allowed,
+                "analysis": item["analysis"] ?? NSNull(),
+            ]
+        }
+
+        let trackA = plannerTrack(pcm: currentTrack, entryId: currentEntryId, fallbackMeta: prevMeta)
+        let trackB = plannerTrack(pcm: nextTrack, entryId: nextEntryId, fallbackMeta: nil)
+        var settings = analysisSettings
+        if settings.isEmpty { settings = ["enabled": true, "mixOnNext": true] }
+
+        NativeMixAnalysis.planMixNow(
+            a: trackA,
+            b: trackB,
+            settings: settings,
+            position: horizon,
+            catchUp: true,
+            preferredStyle: style,
+            sampleRate: sampleRate,
+            script: script
+        ) { [weak self] result in
+            guard let self else { return }
+            self.work.async {
+                do {
+                    guard self.folder != nil, !self.failed, !self.preparing,
+                          self.epoch == expectedEpoch, self.index == expectedIndex,
+                          self.tracks.indices.contains(expectedIndex + 1),
+                          self.tracks[expectedIndex + 1]["entryId"] as? String == nextEntryId,
+                          self.blend == nil, !(self.renderer?.isTransitionOrPromotionActive == true) else {
+                        throw Failure.invalid
+                    }
+                    let planned = try result.get()
+                    guard let transition = planned["transition"] as? [String: Any],
+                          let trigger = transition["triggerFrame"] as? NSNumber,
+                          let entry = transition["entryFrame"] as? NSNumber,
+                          let totalFrames = self.tracks[expectedIndex]["totalFrames"] as? Int,
+                          let nextFrames = self.tracks[expectedIndex + 1]["totalFrames"] as? Int,
+                          trigger.intValue < totalFrames, entry.intValue < nextFrames else {
+                        throw Failure.invalid
+                    }
+                    var updated = self.tracks[expectedIndex + 1]
+                    updated["gainDb"] = planned["gainDb"] ?? (updated["gainDb"] ?? 0.0)
+                    updated["plan"] = planned["plan"]
+                    updated["transition"] = transition
+                    let checked = try self.validated([updated], from: expectedIndex + 1)[0]
+                    self.tracks[expectedIndex + 1] = checked
+                    self.config["tracks"] = self.tracks
+                    if let renderer = self.renderer, (try? renderer.upgrade(index: expectedIndex + 1, track: checked)) == true {
+                        self.publish("mixnow")
+                    } else {
+                        try self.select(index: expectedIndex, position: self.position, playing: self.wantsPlaying)
+                    }
+                    MoraPlaybackJournal.record("native.mix.applied", ["id": commandId, "outcome": "accepted"])
+                    self.reply(completion, .success(self.snapshot))
+                } catch {
+                    MoraPlaybackJournal.record("native.mix.applied", ["id": commandId, "outcome": "rejected"])
+                    self.reply(completion, .failure(error))
+                }
+            }
+        }
+    }
     private func installTargets() {
         let generation = epoch
         let owner = ownershipRevision
@@ -1159,6 +1306,7 @@ final class NativeMixHost {
         work.async {
             self.initialTicket?.cancel(); self.initialTicket = nil; self.initialConfig = [:]; self.knownManifest = nil
             self.preparation?.cancel(); self.preparation = nil; self.continueWhenPrepared = false; self.skipTarget = -1
+            self.pendingMixNow = false; self.pendingMixNowStyle = nil; self.loggedTransitionEntries.removeAll(); self.lastTransitionLog = nil
             for ticket in self.growing.values { ticket.cancel() }; self.growing.removeAll()
             self.analysisWorker.cancel(); self.analysisWorker = NativeMixAnalysis()
             self.artworkLoader.cancel(); self.artworkLoader = NativeQueueArtwork()

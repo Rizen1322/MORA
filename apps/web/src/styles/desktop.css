@@ -65,7 +65,7 @@
   margin-left: max(8px, calc(var(--sidebar-w) - 12px - 64px));
   padding: 0 6px 0 12px;
   border-radius: var(--radius-pill);
-  background: rgba(196, 240, 214, 0.045);
+  background: var(--tint-subtle);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--text-3);
   font-size: 13px;
@@ -76,7 +76,7 @@
 }
 
 .titlebar-search:hover {
-  background: rgba(196, 240, 214, 0.08);
+  background: var(--tint-hover);
   color: var(--text-2);
 }
 
@@ -207,9 +207,7 @@
 .compact .titlebar > :not(.titlebar-compact):not(.window-controls), .compact .sidebar, .compact .main, .compact .queue-panel, .compact .tabbar, .compact .player-bar,
 .compact .version-panel, .compact .toasts, .compact .upload-card, .compact .full-player { display: none !important; }
 .compact .mini-player { display: grid !important; grid-area: mini; margin: 0 6px 6px; align-self: stretch; }
-/* The mobile mini player highlights its last button; here that is "Next", so move the accent to Play. */
-.compact .mini-player > div .icon-btn:last-child { width: 36px; height: 36px; margin-left: 0; background: none; color: var(--text-2) !important; }
-.compact .mini-player > div .icon-btn:nth-last-child(2) { width: 42px; height: 42px; border-radius: 14px; background: var(--accent-soft); color: var(--on-accent) !important; }
+.compact .mini-player .mini-play-btn { width: 42px; height: 42px; border-radius: 14px; background: var(--accent-soft); color: var(--on-accent) !important; }
 
 /* A fixed dark surface keeps text readable even when cover colours are almost white. */
 .desktop .full-player { color:#f8faf9; --text-2:#c0c9c4; --text-3:#acb7b0; }

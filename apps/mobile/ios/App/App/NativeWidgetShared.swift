@@ -12,6 +12,7 @@ struct NativeWidgetData: Codable, Equatable {
     var likedCount = 0
     var updatedAt: Date?
     var playlists: [Playlist]?
+    var currentTrackLiked: Bool?
 
     static let group = "group.ru.mora.player"
     private static let key = "mora.widget"
@@ -30,10 +31,13 @@ struct NativeWidgetData: Codable, Equatable {
 #if os(iOS)
 import AppIntents
 
-/// The Control Center button «Плеер MORA» (MoraPlaybackControl): runs in the app, where
-/// NativePlaybackHooks sets `handler` to the native player's play/pause.
+/// The Control Center & Widget actions: run in the app, where NativePlaybackHooks installs handlers.
 @MainActor enum NativePlaybackActions {
     static var handler: (() async -> Void)?
+    static var nextHandler: (() async -> Void)?
+    static var mixNowHandler: (() async -> Void)?
+    static var likeHandler: (() async -> Void)?
+    static var startWaveHandler: ((String?) async -> Void)?
 }
 
 struct NativePlaybackToggleIntent: AudioPlaybackIntent {
@@ -41,6 +45,49 @@ struct NativePlaybackToggleIntent: AudioPlaybackIntent {
     static var openAppWhenRun = false
     @MainActor func perform() async throws -> some IntentResult {
         await NativePlaybackActions.handler?()
+        return .result()
+    }
+}
+
+struct NativePlaybackNextIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "Следующий трек MORA"
+    static var openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        await NativePlaybackActions.nextHandler?()
+        return .result()
+    }
+}
+
+struct NativeMixNowIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "Свести сейчас MORA"
+    static var openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        await NativePlaybackActions.mixNowHandler?()
+        return .result()
+    }
+}
+
+struct NativeLikeTrackIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "Нравится трек MORA"
+    static var openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        await NativePlaybackActions.likeHandler?()
+        return .result()
+    }
+}
+
+struct NativeStartWaveIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "Запустить волну MORA"
+    static var openAppWhenRun = false
+    @Parameter(title: "Источник") var source: String?
+
+    init() {}
+    init(source: String?) {
+        self.source = source
+    }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        await NativePlaybackActions.startWaveHandler?(source)
         return .result()
     }
 }

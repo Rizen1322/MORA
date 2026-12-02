@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -1108,6 +1109,7 @@ private struct NativePageSlider: View {
 
 struct NativeStatisticsView: View {
     @EnvironmentObject private var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loaded = false
     @State private var failure: String?
@@ -1116,6 +1118,12 @@ struct NativeStatisticsView: View {
     @State private var longestStreak = 0
     @State private var topTracks: [TrackRow] = []
     @State private var topArtists: [ArtistRow] = []
+    @State private var bpmBuckets: [BpmBucket] = []
+    @State private var keyDistribution: [KeyCount] = []
+    @State private var transitionTotal = 0
+    @State private var transitionGood = 0
+    @State private var transitionBad = 0
+    @State private var topStyles: [StyleRow] = []
 
     private struct TrackRow: Identifiable {
         let id: String
@@ -1130,14 +1138,42 @@ struct NativeStatisticsView: View {
         let plays: Int
     }
 
+    private struct BpmBucket: Identifiable {
+        var id: String { label }
+        let label: String
+        let count: Int
+    }
+
+    private struct KeyCount: Identifiable {
+        var id: String { camelot }
+        let camelot: String
+        let count: Int
+    }
+
+    private struct StyleRow: Identifiable {
+        var id: String { style }
+        let style: String
+        let count: Int
+        let good: Int
+        let bad: Int
+    }
+
     var body: some View {
+        let hasBpm = bpmBuckets.contains { $0.count > 0 }
+        let hasAnyData = plays > 0 || !topTracks.isEmpty || !topArtists.isEmpty || hasBpm || !keyDistribution.isEmpty || transitionTotal > 0
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                Button { store.go("/year-in-review?from=statistics") } label: {
+                    Label("Смотреть итоги года", systemImage: "record.circle")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .tint(.moraMint)
                 if let failure {
                     VStack(spacing: 12) {
-                        Text(failure).font(.subheadline).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center)
+                        Text(failure).font(.subheadline).foregroundStyle(Color.moraTextSecondary).multilineTextAlignment(.center)
                         Button("Повторить") { Task { await load() } }
-                            .buttonStyle(.borderedProminent).tint(.moraMint).foregroundStyle(Color.moraBackground)
+                            .buttonStyle(.borderedProminent).tint(.moraMint).foregroundStyle(Color.moraOnMint)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(24)
@@ -1154,7 +1190,7 @@ struct NativeStatisticsView: View {
                         .modifier(MoraShimmer())
                         MoraSearchSkeleton(rows: 5)
                     }
-                } else if plays == 0 && topTracks.isEmpty && topArtists.isEmpty {
+                } else if !hasAnyData {
                     ContentUnavailableView(
                         "Пока нет прослушиваний",
                         systemImage: "chart.bar",
@@ -1163,6 +1199,9 @@ struct NativeStatisticsView: View {
                     .padding(.top, 48)
                 } else {
                     summaryCards
+                    if hasBpm { bpmSection }
+                    if !keyDistribution.isEmpty { keysSection }
+                    if transitionTotal > 0 { transitionsSection }
                     if !topArtists.isEmpty { artistsSection }
                     if !topTracks.isEmpty { tracksSection }
                 }
@@ -1173,6 +1212,7 @@ struct NativeStatisticsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.moraBackground)
+        .foregroundStyle(Color.moraTextPrimary)
         .navigationTitle("Статистика")
         .navigationBarTitleDisplayMode(.large)
         .refreshable { await load() }
@@ -1184,7 +1224,7 @@ struct NativeStatisticsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("За последние 30 дней")
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Color.moraTextSecondary)
             HStack(spacing: 10) {
                 statCard(title: "Треков", value: "\(plays)", symbol: "play.circle.fill", tint: .moraMint)
                 statCard(title: "Время", value: Self.durationText(playedMs), symbol: "clock.fill", tint: .moraGold)
@@ -1202,18 +1242,147 @@ struct NativeStatisticsView: View {
                 .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(value)
                 .font(.headline.monospacedDigit().weight(.bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.moraTextPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(title)
                 .font(.caption)
-                .foregroundStyle(.white.opacity(0.58))
+                .foregroundStyle(Color.moraTextSecondary)
                 .lineLimit(1)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
+    }
+
+    private var bpmSection: some View {
+        let maxCount = max(1, bpmBuckets.map(\.count).max() ?? 1)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Темп медиатеки (BPM)").font(.title3.bold())
+            HStack(alignment: .bottom, spacing: 8) {
+                ForEach(bpmBuckets) { bucket in
+                    let ratio = CGFloat(bucket.count) / CGFloat(maxCount)
+                    VStack(spacing: 6) {
+                        Text("\(bucket.count)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(bucket.count > 0 ? Color.moraMint : Color.moraTextSecondary.opacity(0.5))
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: bucket.count > 0 ? [.moraMint, .moraMint.opacity(0.45)] : [Color.moraTextPrimary.opacity(0.08), Color.moraTextPrimary.opacity(0.05)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(height: max(8, 86 * ratio))
+                        Text(bucket.label)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.moraTextSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(14)
+            .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
+        }
+    }
+
+    private var keysSection: some View {
+        let top = Array(keyDistribution.prefix(10))
+        let maxCount = max(1, top.map(\.count).max() ?? 1)
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Тональности (Camelot)").font(.title3.bold())
+            VStack(spacing: 8) {
+                ForEach(top) { item in
+                    let ratio = CGFloat(item.count) / CGFloat(maxCount)
+                    HStack(spacing: 10) {
+                        Text(item.camelot)
+                            .font(.caption.monospacedDigit().weight(.bold))
+                            .foregroundStyle(Color.moraGold)
+                            .frame(width: 36, alignment: .leading)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.moraTextPrimary.opacity(0.08))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [.moraGold, .moraMint], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(8, geo.size.width * ratio))
+                            }
+                        }
+                        .frame(height: 8)
+                        Text("\(item.count)")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(Color.moraTextSecondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
+        }
+    }
+
+    private var transitionsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("DJ-переходы").font(.title3.bold())
+                Spacer()
+                HStack(spacing: 10) {
+                    Label("\(transitionGood)", systemImage: "hand.thumbsup.fill")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.moraMint)
+                    Label("\(transitionBad)", systemImage: "hand.thumbsdown.fill")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.moraGold)
+                }
+            }
+            VStack(spacing: 8) {
+                HStack {
+                    Text("Всего выполнено сведений")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.moraTextSecondary)
+                    Spacer()
+                    Text("\(transitionTotal)")
+                        .font(.subheadline.monospacedDigit().weight(.bold))
+                        .foregroundStyle(Color.moraTextPrimary)
+                }
+                if !topStyles.isEmpty {
+                    Divider().overlay(Color.moraBorder)
+                    ForEach(topStyles) { row in
+                        HStack(spacing: 8) {
+                            Text(Self.styleLabel(row.style))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.moraTextPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                            if row.good > 0 {
+                                Text("👍 \(row.good)")
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(Color.moraMint)
+                            }
+                            if row.bad > 0 {
+                                Text("👎 \(row.bad)")
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(Color.moraGold)
+                            }
+                            Text("\(row.count)")
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .foregroundStyle(Color.moraTextSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.moraSurfaceElevated, in: Capsule())
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
+        }
     }
 
     private var artistsSection: some View {
@@ -1228,18 +1397,18 @@ struct NativeStatisticsView: View {
                         HStack(spacing: 12) {
                             Text("\(idx + 1)")
                                 .font(.caption.monospacedDigit().weight(.bold))
-                                .foregroundStyle(idx == 0 ? Color.moraMint : .white.opacity(0.5))
+                                .foregroundStyle(idx == 0 ? Color.moraMint : Color.moraTextSecondary)
                                 .frame(width: 20, alignment: .leading)
                             NativeCover(url: coverForArtist(name), size: 42, radius: 21, monogram: name)
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                                    Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(Color.moraTextPrimary).lineLimit(1)
                                     Spacer(minLength: 8)
                                     Text("\(row.plays)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Color.moraMint)
                                 }
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
-                                        Capsule().fill(Color.white.opacity(0.08))
+                                        Capsule().fill(Color.moraTextPrimary.opacity(0.08))
                                         Capsule()
                                             .fill(LinearGradient(colors: [.moraMint, .moraMint.opacity(0.5)], startPoint: .leading, endPoint: .trailing))
                                             .frame(width: loaded ? max(8, geo.size.width * ratio) : 8)
@@ -1252,7 +1421,7 @@ struct NativeStatisticsView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
                     }
                     .buttonStyle(MoraRowPressStyle())
                 }
@@ -1276,17 +1445,17 @@ struct NativeStatisticsView: View {
                         HStack(spacing: 12) {
                             Text("\(idx + 1)")
                                 .font(.caption.monospacedDigit().weight(.bold))
-                                .foregroundStyle(idx == 0 ? Color.moraGold : .white.opacity(0.5))
+                                .foregroundStyle(idx == 0 ? Color.moraGold : Color.moraTextSecondary)
                                 .frame(width: 20, alignment: .leading)
                             NativeCover(url: track?.cover, size: 46, radius: 10, monogram: row.title)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.title.isEmpty ? "Без названия" : row.title)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color.moraTextPrimary)
                                     .lineLimit(1)
                                 Text(row.artist)
                                     .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.6))
+                                    .foregroundStyle(Color.moraTextSecondary)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 8)
@@ -1300,7 +1469,7 @@ struct NativeStatisticsView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                         .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 1))
                     }
                     .buttonStyle(MoraRowPressStyle())
                     .disabled(track == nil)
@@ -1341,6 +1510,27 @@ struct NativeStatisticsView: View {
                     plays: (row["plays"] as? NSNumber)?.intValue ?? 0
                 )
             }
+            bpmBuckets = (data["bpmHistogram"] as? [[String: Any]] ?? []).compactMap { row in
+                guard let label = row["label"] as? String else { return nil }
+                return BpmBucket(label: label, count: (row["count"] as? NSNumber)?.intValue ?? 0)
+            }
+            keyDistribution = (data["keyDistribution"] as? [[String: Any]] ?? []).compactMap { row in
+                guard let camelot = row["camelot"] as? String, !camelot.isEmpty else { return nil }
+                return KeyCount(camelot: camelot, count: (row["count"] as? NSNumber)?.intValue ?? 0)
+            }
+            let ts = data["transitionStats"] as? [String: Any] ?? [:]
+            transitionTotal = (ts["total"] as? NSNumber)?.intValue ?? 0
+            transitionGood = (ts["ratedGood"] as? NSNumber)?.intValue ?? 0
+            transitionBad = (ts["ratedBad"] as? NSNumber)?.intValue ?? 0
+            topStyles = (ts["topStyles"] as? [[String: Any]] ?? []).compactMap { row in
+                guard let style = row["style"] as? String, !style.isEmpty else { return nil }
+                return StyleRow(
+                    style: style,
+                    count: (row["count"] as? NSNumber)?.intValue ?? 0,
+                    good: (row["good"] as? NSNumber)?.intValue ?? 0,
+                    bad: (row["bad"] as? NSNumber)?.intValue ?? 0
+                )
+            }
             failure = nil
             loaded = true
         } catch is CancellationError {
@@ -1348,6 +1538,12 @@ struct NativeStatisticsView: View {
             failure = error.localizedDescription
             loaded = true
         }
+    }
+
+    private static func styleLabel(_ raw: String) -> String {
+        if let found = NativeSettingsState.djStyles.first(where: { $0.id == raw }) { return found.name }
+        let names = ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа", "drop_mix": "Дроп", "phrase_cut": "Срез по фразе", "crossfade": "Кроссфейд", "echo_out": "Эхо", "gapless": "Без паузы", "skip_fade": "Быстрый переход"]
+        return names[raw] ?? raw
     }
 
     private static func durationText(_ ms: Double) -> String {
@@ -1365,6 +1561,616 @@ struct NativeStatisticsView: View {
         case 1: return "день"
         case 2, 3, 4: return "дня"
         default: return "дн."
+        }
+    }
+}
+
+// MARK: - LAN Wi-Fi Sync, Handoff & Desktop Remote
+
+struct NativeLanSyncView: View {
+    private static let baseUrlKey = "mora.lan.baseUrl"
+    private static let tokenKey = "mora.lan.token"
+    private static let deviceNameKey = "mora.lan.deviceName"
+
+    private struct RemotePlayerState: Equatable {
+        var trackId: String?
+        var title = ""
+        var artist = ""
+        var playing = false
+        var positionSec = 0.0
+        var durationSec = 0.0
+    }
+
+    @EnvironmentObject private var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
+    @State private var inputText = ""
+    @State private var pairedBaseUrl = UserDefaults.standard.string(forKey: baseUrlKey) ?? ""
+    @State private var pairedToken = UserDefaults.standard.string(forKey: tokenKey) ?? ""
+    @State private var pairedDevice = UserDefaults.standard.string(forKey: deviceNameKey) ?? ""
+    @State private var connected = false
+    @State private var busy = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+    @State private var showScanner = false
+    @State private var remoteState = RemotePlayerState()
+
+    private static let lanSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg)
+    }()
+
+    var body: some View {
+        Form {
+            if let errorMessage {
+                Section { Text(errorMessage).foregroundStyle(.red) }
+                    .listRowBackground(Color.moraSurface)
+            }
+            if let statusMessage {
+                Section { Text(statusMessage).foregroundStyle(Color.moraMint) }
+                    .listRowBackground(Color.moraSurface)
+            }
+
+            pairingSection
+            if !pairedBaseUrl.isEmpty {
+                syncSection
+                handoffSection
+                remoteSection
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.moraBackground)
+        .foregroundStyle(Color.moraTextPrimary)
+        .tint(.moraMint)
+        .navigationTitle("Wi-Fi с ПК")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(pairedBaseUrl)|\(pairedToken)") {
+            guard !pairedBaseUrl.isEmpty else { connected = false; return }
+            await verifyConnection()
+            while !Task.isCancelled && !pairedBaseUrl.isEmpty {
+                await pollRemoteState()
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            }
+        }
+        .sheet(isPresented: $showScanner) {
+            NativeLanQRScannerSheet { payload in
+                showScanner = false
+                inputText = payload
+                Task { await pairFromInput(payload) }
+            } onCancel: {
+                showScanner = false
+            }
+            .preferredColorScheme(themeManager.theme == .light ? .light : .dark)
+        }
+    }
+
+    private var pairingSection: some View {
+        Section {
+            if !pairedBaseUrl.isEmpty {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: connected ? "desktopcomputer" : "wifi.exclamationmark", size: 32, tint: connected ? .moraMint : .moraGold)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(pairedDevice.isEmpty ? "ПК MORA" : pairedDevice)
+                            .font(.headline)
+                            .foregroundStyle(Color.moraTextPrimary)
+                        Text(pairedBaseUrl)
+                            .font(.caption)
+                            .foregroundStyle(Color.moraTextSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Text(connected ? "В сети" : "Нет связи")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(connected ? Color.moraMint : Color.moraGold)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background((connected ? Color.moraMint : Color.moraGold).opacity(0.14), in: Capsule())
+                }
+                Button("Проверить подключение") { Task { await verifyConnection() } }
+                    .disabled(busy)
+                Button("Отключить ПК", role: .destructive) { unpair() }
+                    .disabled(busy)
+            }
+
+            TextField("http://192.168.1.x:3737?token=... или JSON из QR", text: $inputText, axis: .vertical)
+                .lineLimit(1...3)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            HStack(spacing: 10) {
+                Button {
+                    Task { await pairFromInput(inputText) }
+                } label: {
+                    Label("Подключить", systemImage: "link")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.moraMint)
+                .foregroundStyle(Color.moraOnMint)
+                .disabled(busy || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    showScanner = true
+                } label: {
+                    Label("QR-код", systemImage: "qrcode.viewfinder")
+                }
+                .buttonStyle(.bordered)
+                .tint(.moraMint)
+                .disabled(busy)
+            }
+        } header: {
+            Text("Подключение")
+        } footer: {
+            Text("Откройте на ПК настройки LAN-синхронизации, отсканируйте QR-код или вставьте ссылку подключения.")
+        }
+        .listRowBackground(Color.moraSurface)
+    }
+
+    private var syncSection: some View {
+        Section {
+            Button {
+                Task { await runOneTapSync() }
+            } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "arrow.triangle.2.circlepath", size: 30, tint: .moraMint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Синхронизировать в 1 касание")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(Color.moraTextPrimary)
+                        Text("Плейлисты, лайки, настройки DJ, оценки переходов и BPM/ключи")
+                            .font(.caption)
+                            .foregroundStyle(Color.moraTextSecondary)
+                    }
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(busy)
+        } header: { Text("Библиотека и анализ") }
+            .listRowBackground(Color.moraSurface)
+    }
+
+    private var handoffSection: some View {
+        Section {
+            Button {
+                Task { await pullHandoffFromDesktop() }
+            } label: {
+                Label("Забрать воспроизведение с ПК", systemImage: "arrow.down.left.circle.fill")
+            }
+            .disabled(busy)
+
+            Button {
+                Task { await pushHandoffToDesktop() }
+            } label: {
+                Label("Отправить воспроизведение на ПК", systemImage: "arrow.up.right.circle.fill")
+            }
+            .disabled(busy)
+        } header: { Text("Handoff") }
+            .listRowBackground(Color.moraSurface)
+    }
+
+    private var remoteSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                if !remoteState.title.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(remoteState.title)
+                            .font(.headline)
+                            .foregroundStyle(Color.moraTextPrimary)
+                            .lineLimit(1)
+                        if !remoteState.artist.isEmpty {
+                            Text(remoteState.artist)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.moraTextSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    if remoteState.durationSec > 0 {
+                        ProgressView(value: min(remoteState.positionSec, remoteState.durationSec), total: max(1, remoteState.durationSec))
+                            .tint(.moraMint)
+                        HStack {
+                            Text(NativePlayerTime.text(remoteState.positionSec))
+                            Spacer()
+                            Text(NativePlayerTime.text(remoteState.durationSec))
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.moraTextSecondary)
+                    }
+                } else {
+                    Text("На ПК сейчас ничего не играет")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.moraTextSecondary)
+                }
+
+                HStack(spacing: 10) {
+                    remoteBtn("backward.fill", label: "Назад") { await sendRemote("prev") }
+                    remoteBtn(remoteState.playing ? "pause.fill" : "play.fill", label: "Пауза / играть", accent: true) { await sendRemote("toggle") }
+                    remoteBtn("forward.fill", label: "Дальше") { await sendRemote("next") }
+                    remoteBtn("waveform.path.ecg", label: "Свести") { await sendRemote("mixnow") }
+                    remoteBtn("hand.thumbsup.fill", label: "Лайк") { await sendRemote("like") }
+                    remoteBtn("hand.thumbsdown.fill", label: "Дизлайк") { await sendRemote("dislike") }
+                }
+            }
+            .padding(.vertical, 4)
+        } header: { Text("Пульт для ПК") }
+            .listRowBackground(Color.moraSurface)
+    }
+
+    private func remoteBtn(_ symbol: String, label: String, accent: Bool = false, action: @escaping () async -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task { await action() }
+        } label: {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(accent ? Color.moraOnMint : Color.moraTextPrimary)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(accent ? Color.moraMint : Color.moraSurfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: Pairing & Network
+
+    static func parsePairingInput(_ raw: String) -> (baseUrl: String, token: String, deviceName: String?)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let hosts = (json["hosts"] as? [String] ?? []).filter { !$0.isEmpty }
+            let port = (json["port"] as? NSNumber)?.intValue ?? 3737
+            let token = json["token"] as? String ?? ""
+            let device = json["deviceName"] as? String
+            if let host = hosts.first {
+                return ("http://\(host):\(port)", token, device)
+            }
+        }
+        guard var comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = comps.host, !host.isEmpty else { return nil }
+        let token = comps.queryItems?.first(where: { $0.name == "token" })?.value ?? ""
+        comps.query = nil
+        comps.fragment = nil
+        let base = comps.string?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        guard !base.isEmpty else { return nil }
+        return (base, token, nil)
+    }
+
+    private func lanRequest(_ method: String, path: String, body: [String: Any]? = nil,
+                            baseUrl: String? = nil, token: String? = nil) async throws -> [String: Any] {
+        let base = (baseUrl ?? pairedBaseUrl).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let tok = token ?? pairedToken
+        guard !base.isEmpty, var comps = URLComponents(string: base + path) else {
+            throw NSError(domain: "MORALan", code: 1, userInfo: [NSLocalizedDescriptionKey: "Неверный адрес ПК"])
+        }
+        if !tok.isEmpty {
+            var items = comps.queryItems ?? []
+            items.append(URLQueryItem(name: "token", value: tok))
+            comps.queryItems = items
+        }
+        guard let url = comps.url else {
+            throw NSError(domain: "MORALan", code: 1, userInfo: [NSLocalizedDescriptionKey: "Некорректный URL"])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if !tok.isEmpty { req.setValue(tok, forHTTPHeaderField: "x-access-token") }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await Self.lanSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw NSError(domain: "MORALan", code: 2, userInfo: [NSLocalizedDescriptionKey: "Нет ответа от ПК"])
+        }
+        let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (200..<300).contains(http.statusCode) else {
+            let msg = parsed["error"] as? String ?? "HTTP \(http.statusCode)"
+            throw NSError(domain: "MORALan", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+        return parsed
+    }
+
+    @MainActor private func pairFromInput(_ raw: String) async {
+        errorMessage = nil; statusMessage = nil
+        guard let parsed = Self.parsePairingInput(raw) else {
+            errorMessage = "Укажите корректный URL (http://<ip>:<порт>?token=...) или QR-код MORA"
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let info = try await lanRequest("GET", "/api/lan/info", baseUrl: parsed.baseUrl, token: parsed.token)
+            let deviceName = (info["deviceName"] as? String) ?? parsed.deviceName ?? "ПК MORA"
+            let resolvedToken = parsed.token.isEmpty ? (info["token"] as? String ?? "") : parsed.token
+            pairedBaseUrl = parsed.baseUrl
+            pairedToken = resolvedToken
+            pairedDevice = deviceName
+            connected = true
+            UserDefaults.standard.set(pairedBaseUrl, forKey: Self.baseUrlKey)
+            UserDefaults.standard.set(pairedToken, forKey: Self.tokenKey)
+            UserDefaults.standard.set(pairedDevice, forKey: Self.deviceNameKey)
+            inputText = ""
+            statusMessage = "Подключено к \(deviceName)"
+            await pollRemoteState()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor private func unpair() {
+        pairedBaseUrl = ""
+        pairedToken = ""
+        pairedDevice = ""
+        connected = false
+        remoteState = RemotePlayerState()
+        UserDefaults.standard.removeObject(forKey: Self.baseUrlKey)
+        UserDefaults.standard.removeObject(forKey: Self.tokenKey)
+        UserDefaults.standard.removeObject(forKey: Self.deviceNameKey)
+        statusMessage = "Отключено"
+    }
+
+    @MainActor private func verifyConnection() async {
+        do {
+            let info = try await lanRequest("GET", "/api/lan/info")
+            if let name = info["deviceName"] as? String, !name.isEmpty {
+                pairedDevice = name
+                UserDefaults.standard.set(name, forKey: Self.deviceNameKey)
+            }
+            connected = true
+        } catch {
+            connected = false
+        }
+    }
+
+    @MainActor private func runOneTapSync() async {
+        guard !busy else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            let desktopBundle = try await lanRequest("GET", "/api/lan/sync-bundle")
+            let mergeLocal = try await NativeServerApp.request("POST", "/api/lan/sync-bundle", body: desktopBundle)
+            let mobileBundle = try await NativeServerApp.request("GET", "/api/lan/sync-bundle")
+            let mergeRemote = try await lanRequest("POST", "/api/lan/sync-bundle", body: mobileBundle)
+            try? await store.refreshLibraryAfterMutation()
+            if let raw = try? await NativeServerApp.request("GET", "/api/settings") {
+                if let theme = (raw["ui"] as? [String: Any])?["theme"] as? String {
+                    MoraThemeManager.shared.applyServerTheme(theme)
+                }
+                if let dl = raw["downloads"] as? [String: Any] {
+                    NativeDownloadManager.shared.applySettings(dl)
+                }
+            }
+            let ml = mergeLocal["merged"] as? [String: Any] ?? [:]
+            let mr = mergeRemote["merged"] as? [String: Any] ?? [:]
+            let pCount = ((ml["playlists"] as? NSNumber)?.intValue ?? 0) + ((mr["playlists"] as? NSNumber)?.intValue ?? 0)
+            let rCount = ((ml["reactions"] as? NSNumber)?.intValue ?? 0) + ((mr["reactions"] as? NSNumber)?.intValue ?? 0)
+            let aCount = ((ml["analysis"] as? NSNumber)?.intValue ?? 0) + ((mr["analysis"] as? NSNumber)?.intValue ?? 0)
+            statusMessage = "Готово! Плейлисты: \(pCount), реакции: \(rCount), анализ: \(aCount)"
+            connected = true
+        } catch {
+            errorMessage = "Ошибка синхронизации: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor private func pullHandoffFromDesktop() async {
+        guard !busy else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        do {
+            let res = try await lanRequest("GET", "/api/handoff")
+            guard let snap = res["snapshot"] as? [String: Any],
+                  let tid = snap["trackId"] as? String, !tid.isEmpty else {
+                errorMessage = "На ПК нет сохранённого состояния для Handoff"
+                return
+            }
+            let title = snap["title"] as? String ?? ""
+            let artist = snap["artist"] as? String ?? ""
+            let pos = max(0.0, (snap["positionSec"] as? NSNumber)?.doubleValue ?? 0)
+            let playing = snap["playing"] as? Bool == true
+            let rawQueue = snap["queueTrackIds"] as? [String] ?? []
+
+            func resolveLocalId(_ id: String, fallbackTitle: String = "", fallbackArtist: String = "") -> String? {
+                if store.byId[id] != nil { return id }
+                let nt = NativeSearchText.normalize(fallbackTitle)
+                let na = NativeSearchText.normalize(fallbackArtist)
+                guard !nt.isEmpty else { return nil }
+                return store.library.first(where: {
+                    NativeSearchText.normalize($0.title) == nt && (na.isEmpty || NativeSearchText.normalize($0.artist).contains(na))
+                })?.id
+            }
+
+            guard let startId = resolveLocalId(tid, fallbackTitle: title, fallbackArtist: artist) else {
+                errorMessage = "Трек «\(title.isEmpty ? tid : title)» не найден на iPhone — сначала синхронизируйте медиатеку"
+                return
+            }
+            var ids = rawQueue.compactMap { resolveLocalId($0) }
+            if !ids.contains(startId) { ids.insert(startId, at: 0) }
+            let startIdx = ids.firstIndex(of: startId) ?? 0
+            try await NativeQueueController.shared.play(
+                trackIds: ids,
+                at: startIdx,
+                context: NativeQueueController.Context(type: "handoff", id: nil, label: "С ПК"),
+                startPaused: !playing,
+                startPosition: pos
+            )
+            statusMessage = "Продолжаем с ПК (\(NativePlayerTime.text(pos)))"
+        } catch {
+            errorMessage = "Не удалось забрать с ПК: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor private func pushHandoffToDesktop() async {
+        guard !busy else { return }
+        busy = true; errorMessage = nil; statusMessage = nil
+        defer { busy = false }
+        let qc = NativeQueueController.shared
+        let trackId = qc.currentEntry?.trackId ?? store.ui.now?.id
+        guard let trackId, !trackId.isEmpty else {
+            errorMessage = "На iPhone сейчас ничего не выбрано"
+            return
+        }
+        let track = store.byId[trackId]
+        let pos: Double = NativeMixHost.shared.active
+            ? ((NativeMixHost.shared.snapshot["position"] as? NSNumber)?.doubleValue ?? 0)
+            : (store.ui.now?.position ?? qc.restoredPosition)
+        let playing = store.miniPlaying
+        let queueIds = qc.entries.map(\.trackId)
+        var body: [String: Any] = [
+            "trackId": trackId,
+            "positionSec": max(0, pos),
+            "playing": playing,
+            "deviceName": UIDevice.current.name,
+        ]
+        if let title = track?.title ?? store.miniTitle { body["title"] = title }
+        if let artist = track?.artist ?? (store.miniArtist.isEmpty ? nil : store.miniArtist) { body["artist"] = artist }
+        if !queueIds.isEmpty { body["queueTrackIds"] = Array(queueIds.prefix(200)) }
+        do {
+            _ = try await lanRequest("POST", "/api/handoff", body: body)
+            statusMessage = "Отправлено на ПК"
+        } catch {
+            errorMessage = "Не удалось отправить на ПК: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor private func pollRemoteState() async {
+        guard !pairedBaseUrl.isEmpty else { return }
+        guard let res = try? await lanRequest("GET", "/api/remote/state"),
+              let st = res["state"] as? [String: Any] else {
+            connected = false
+            return
+        }
+        connected = true
+        remoteState = RemotePlayerState(
+            trackId: st["trackId"] as? String,
+            title: st["title"] as? String ?? "",
+            artist: st["artist"] as? String ?? "",
+            playing: st["playing"] as? Bool == true,
+            positionSec: (st["positionSec"] as? NSNumber)?.doubleValue ?? 0,
+            durationSec: (st["durationSec"] as? NSNumber)?.doubleValue ?? 0
+        )
+    }
+
+    @MainActor private func sendRemote(_ cmd: String) async {
+        do {
+            _ = try await lanRequest("POST", "/api/remote/command", body: ["command": cmd])
+            await pollRemoteState()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct NativeLanQRScannerSheet: View {
+    let onCode: (String) -> Void
+    let onCancel: () -> Void
+    @State private var unavailableMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.moraBackground.ignoresSafeArea()
+                if let unavailableMessage {
+                    ContentUnavailableView(
+                        "Камера недоступна",
+                        systemImage: "qrcode.viewfinder",
+                        description: Text(unavailableMessage)
+                    )
+                } else {
+                    ScannerRepresentable(onCode: onCode) { msg in
+                        unavailableMessage = msg
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                }
+            }
+            .navigationTitle("Сканировать QR-код")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Ввести вручную", action: onCancel)
+                }
+            }
+        }
+    }
+
+    private struct ScannerRepresentable: UIViewControllerRepresentable {
+        let onCode: (String) -> Void
+        let onUnavailable: (String) -> Void
+
+        func makeUIViewController(context: Context) -> ScannerController {
+            let vc = ScannerController()
+            vc.onCode = onCode
+            vc.onUnavailable = onUnavailable
+            return vc
+        }
+
+        func updateUIViewController(_ uiViewController: ScannerController, context: Context) {}
+
+        final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+            var onCode: ((String) -> Void)?
+            var onUnavailable: ((String) -> Void)?
+            private let session = AVCaptureSession()
+            private var preview: AVCaptureVideoPreviewLayer?
+            private var delivered = false
+
+            override func viewDidLoad() {
+                super.viewDidLoad()
+                view.backgroundColor = .black
+                let status = AVCaptureDevice.authorizationStatus(for: .video)
+                if status == .denied || status == .restricted {
+                    onUnavailable?("Разрешите доступ к камере в Настройках или вставьте ссылку вручную.")
+                    return
+                }
+                guard let device = AVCaptureDevice.default(for: .video),
+                      let input = try? AVCaptureDeviceInput(device: device),
+                      session.canAddInput(input) else {
+                    onUnavailable?("Камера не обнаружена — используйте ручной ввод ссылки.")
+                    return
+                }
+                let output = AVCaptureMetadataOutput()
+                guard session.canAddOutput(output) else {
+                    onUnavailable?("Сканер QR недоступен — используйте ручной ввод ссылки.")
+                    return
+                }
+                session.addInput(input)
+                session.addOutput(output)
+                output.setMetadataObjectsDelegate(self, queue: .main)
+                if output.availableMetadataObjectTypes.contains(.qr) {
+                    output.metadataObjectTypes = [.qr]
+                }
+                let layer = AVCaptureVideoPreviewLayer(session: session)
+                layer.videoGravity = .resizeAspectFill
+                layer.frame = view.bounds
+                view.layer.addSublayer(layer)
+                preview = layer
+                let capSession = session
+                DispatchQueue.global(qos: .userInitiated).async {
+                    capSession.startRunning()
+                }
+            }
+
+            override func viewDidLayoutSubviews() {
+                super.viewDidLayoutSubviews()
+                preview?.frame = view.bounds
+            }
+
+            override func viewWillDisappear(_ animated: Bool) {
+                super.viewWillDisappear(animated)
+                if session.isRunning {
+                    let capSession = session
+                    DispatchQueue.global(qos: .userInitiated).async { capSession.stopRunning() }
+                }
+            }
+
+            func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+                guard !delivered,
+                      let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+                      obj.type == .qr,
+                      let value = obj.stringValue, !value.isEmpty else { return }
+                delivered = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                onCode?(value)
+            }
         }
     }
 }

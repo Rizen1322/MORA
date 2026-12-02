@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { flushSync } from 'react-dom';
 import { PlayerController, type PlayerSnapshot } from '../audio/controller.ts';
-import { api, type AppSettings, type PlaylistSummary, type ProviderInfo, type Track } from '../lib/api.ts';
+import { api, type AppSettings, type HandoffPayload, type MixExportStatus, type PlaylistSummary, type ProviderInfo, type RemoteStatePayload, type Track } from '../lib/api.ts';
+import { methodShort } from '../lib/format.ts';
 import { sanitizePlayback, type PlaybackSettings, type ToneSettings } from '@automix/core';
 import { useDownloads } from './downloads.ts';
 import { throttleClock } from '../lib/clockThrottle.ts';
@@ -44,6 +45,9 @@ interface AppState {
   serverOnline: boolean;
   ffmpegMissing: boolean;
   lyricsReady:{trackId:string;hash:string}|null;
+  mixExports: Record<string, MixExportStatus>;
+  analysisTick: number;
+  remoteClients: number;
   loadLibrary: () => Promise<void>;
   loadPlaylists: () => Promise<void>;
   loadProviders: (force?: boolean) => Promise<void>;
@@ -87,6 +91,9 @@ export const useApp = create<AppState>((set, get) => ({
   serverOnline: true,
   ffmpegMissing: false,
   lyricsReady:null,
+  mixExports: {},
+  analysisTick: 0,
+  remoteClients: 0,
 
   loadLibrary: async () => {
     try {
@@ -143,6 +150,7 @@ export const useApp = create<AppState>((set, get) => ({
       sound: { ...cur.sound, ...(patch.sound ?? {}) },
       yandex: { ...cur.yandex, ...(patch.yandex ?? {}) },
       downloads: { autoLiked: false, ...cur.downloads, ...(patch.downloads ?? {}) },
+      ...(cur.desktop || patch.desktop ? { desktop: { ...(cur.desktop ?? {}), ...(patch.desktop ?? {}) } } : {}),
     };
     const revision = ++settingsRevision;
     set({ settings: merged });
@@ -244,11 +252,112 @@ export function trackOf(id: string | undefined | null): Track | undefined {
   return id ? useApp.getState().tracks.get(id) : undefined;
 }
 
+let lastHandoffPushAt = 0;
+export function markHandoffPushed(): void {
+  lastHandoffPushAt = Date.now();
+}
+
+export async function applyHandoff(h: HandoffPayload | null | undefined): Promise<boolean> {
+  if (!h) return false;
+  const ids = Array.isArray(h.queue) && h.queue.length ? h.queue : h.trackId ? [h.trackId] : [];
+  if (!ids.length) return false;
+  const idx = Math.max(0, Math.min(ids.length - 1, h.index ?? 0));
+  await controller.playTracks(ids, idx, (h.context as Parameters<typeof controller.playTracks>[2]) ?? { type: 'queue', label: 'Handoff' });
+  if (typeof h.position === 'number' && Number.isFinite(h.position) && h.position > 0) {
+    controller.seek(h.position);
+  }
+  if (h.playing === false) controller.pause();
+  return true;
+}
+
+function buildRemoteState(s: PlayerSnapshot): RemoteStatePayload {
+  const cur = trackOf(s.queue[s.index]?.trackId);
+  const nxt = trackOf(s.queue[s.index + 1]?.trackId);
+  return {
+    playing: s.status === 'playing' || s.status === 'buffering',
+    position: s.position,
+    duration: s.duration,
+    trackId: cur?.id ?? null,
+    title: cur?.title ?? '',
+    artist: cur?.artist ?? '',
+    coverUrl: cur?.coverUrl ?? null,
+    volume: s.volume,
+    muted: s.muted,
+    shuffle: s.shuffle,
+    repeat: s.repeat,
+    nextTitle: nxt?.title ?? '',
+    nextArtist: nxt?.artist ?? '',
+    transitionActive: !!s.transition?.active,
+    transitionMethod: s.transition?.active ? methodShort(s.transition.plan) : '',
+    updatedAt: Date.now(),
+  };
+}
+
+function handleRemoteEvent(e: Record<string, unknown>): void {
+  if (typeof e.clients === 'number') {
+    useApp.setState({ remoteClients: e.clients });
+  }
+  const cmd = typeof e.command === 'string' ? e.command : typeof e.action === 'string' ? e.action : null;
+  if (!cmd) return;
+  const p = controller.state;
+  switch (cmd) {
+    case 'play': if (p.status === 'paused') controller.resume(); break;
+    case 'pause': if (p.status === 'playing' || p.status === 'buffering') controller.pause(); break;
+    case 'toggle': controller.toggle(); break;
+    case 'next': void controller.nextTrack(); break;
+    case 'prev': void controller.prevTrack(); break;
+    case 'mixnow': void controller.mixNow(typeof e.style === 'string' ? e.style : undefined); break;
+    case 'seek': if (typeof e.position === 'number') controller.seek(e.position); break;
+    case 'volume': if (typeof e.volume === 'number') controller.setVolume(e.volume); break;
+    case 'mute': controller.toggleMute(); break;
+    case 'shuffle': controller.toggleShuffle(); break;
+    case 'repeat': controller.cycleRepeat(); break;
+    case 'like': {
+      const t = trackOf(p.queue[p.index]?.trackId);
+      if (t) void api.react(t.id, t.reaction > 0 ? 0 : 1).then((r) => useApp.getState().patchTrack(t.id, { reaction: r.value })).catch(() => {});
+      break;
+    }
+  }
+}
+
 /** Subscribes to server-sent events and keeps the store in sync. */
 export function connectEvents(): () => void {
   let es: EventSource | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
   let libTimer: ReturnType<typeof setTimeout> | null = null;
+  let remotePublishAt = 0;
+  let lastPublishedKey = '';
+  let remoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const pushRemote = (force = false) => {
+    const s = controller.state;
+    const clients = useApp.getState().remoteClients;
+    const key = `${s.queue[s.index]?.trackId ?? ''}:${s.status}:${!!s.transition?.active}:${s.shuffle}:${s.repeat}:${s.muted}:${Math.round(s.volume * 20)}`;
+    const structural = key !== lastPublishedKey;
+    if (!force && !structural && clients <= 0) return;
+    const now = Date.now();
+    const minWait = clients > 0 ? 1500 : 5000;
+    if (!force && !structural && now - remotePublishAt < minWait) return;
+    if (now - remotePublishAt < 400) {
+      if (!remoteTimer) {
+        remoteTimer = setTimeout(() => {
+          remoteTimer = null;
+          pushRemote(true);
+        }, 450);
+      }
+      return;
+    }
+    remotePublishAt = now;
+    lastPublishedKey = key;
+    void api.pushRemoteState(buildRemoteState(s)).then((r) => {
+      if (typeof r?.clients === 'number' && r.clients !== useApp.getState().remoteClients) {
+        useApp.setState({ remoteClients: r.clients });
+      }
+    }).catch(() => {});
+  };
+
+  const unsubRemote = controller.subscribe(() => pushRemote(false));
+
   const reloadLib = () => {
     if (libTimer) clearTimeout(libTimer);
     libTimer = setTimeout(() => void useApp.getState().loadLibrary(), 250);
@@ -278,7 +387,40 @@ export function connectEvents(): () => void {
       else if (e.type === 'playlists') void st.loadPlaylists();
       else if (e.type === 'transition-recipe' && typeof e.playlistId === 'string') controller.refreshPlaylistTransitions(e.playlistId);
       else if (e.type === 'providers') void st.loadProviders(true);
+      else if (e.type === 'mix-export' && typeof e.jobId === 'string') {
+        const prev = st.mixExports[e.jobId];
+        useApp.setState({
+          mixExports: {
+            ...st.mixExports,
+            [e.jobId]: {
+              jobId: e.jobId,
+              playlistId: prev?.playlistId ?? e.playlistId ?? '',
+              title: prev?.title ?? e.title ?? '',
+              format: prev?.format ?? e.format ?? 'm4a',
+              status: e.status ?? prev?.status ?? 'running',
+              progress: typeof e.progress === 'number' ? e.progress : (prev?.progress ?? 0),
+              trackIndex: typeof e.trackIndex === 'number' ? e.trackIndex : (prev?.trackIndex ?? 0),
+              totalTracks: typeof e.totalTracks === 'number' ? e.totalTracks : (prev?.totalTracks ?? 0),
+              chapters: prev?.chapters,
+              error: e.error,
+            },
+          },
+        });
+      }
+      else if (e.type === 'handoff') {
+        if (Date.now() - lastHandoffPushAt > 2000) {
+          const payload = (e.handoff ?? e) as HandoffPayload;
+          void applyHandoff(payload).then((applied) => {
+            if (applied) useApp.getState().toast('Сессия перенесена с другого устройства', 'info');
+          }).catch(() => {});
+        }
+      }
+      else if (e.type === 'remote') {
+        handleRemoteEvent(e as Record<string, unknown>);
+        if (typeof e.clients === 'number' && e.clients > 0) pushRemote(true);
+      }
       else if (e.type === 'analysis') {
+        useApp.setState((s) => ({ analysisTick: s.analysisTick + 1 }));
         if (e.trackId) {
           const t = st.tracks.get(e.trackId);
           if (t) st.patchTrack(e.trackId, { analysis: { ...t.analysis, status: e.status, progress: e.progress, error: e.error } });
@@ -309,8 +451,10 @@ export function connectEvents(): () => void {
   };
   open();
   return () => {
+    unsubRemote();
     es?.close();
     if (retry) clearTimeout(retry);
     if(libTimer)clearTimeout(libTimer);
+    if (remoteTimer) clearTimeout(remoteTimer);
   };
 }

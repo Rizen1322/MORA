@@ -105,12 +105,12 @@ import Foundation
         try await startAt(insertAt, paused: false)
     }
 
-    func play(trackIds: [String], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false) async throws {
+    func play(trackIds: [String], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
         let queue = trackIds.map { Entry(entryId: UUID().uuidString, trackId: $0) }
-        try await playEntries(queue, at: startIndex, context: context, startPaused: startPaused, keepWave: keepWave)
+        try await playEntries(queue, at: startIndex, context: context, startPaused: startPaused, keepWave: keepWave, startPosition: startPosition)
     }
 
-    private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false) async throws {
+    private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
         guard !items.isEmpty else { return }
         if !keepWave {
             waveRequestId &+= 1
@@ -140,7 +140,7 @@ import Foundation
         self.context = context
         self.restoredPosition = 0
         onStateChange?()
-        try await startAt(targetIndex, paused: startPaused)
+        try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition))
     }
 
     func enqueue(trackIds: [String], next: Bool) async throws {
@@ -1173,22 +1173,18 @@ import Foundation
             keepWave = cached.count
         } else {
             let settings = try? await NativeServerApp.request("GET", "/api/settings", body: nil)
-            let downloads = settings?["downloads"] as? [String: Any]
-            let count = (downloads?["keepWave"] as? NSNumber)?.intValue ?? 0
+            let downloads = settings?["downloads"] as? [String: Any] ?? [:]
+            NativeDownloadManager.shared.applySettings(downloads)
+            let count = (downloads["keepWave"] as? NSNumber)?.intValue ?? 0
             cachedKeepWave = (count, Date())
             keepWave = count
         }
-        guard request == waveRequestId, isWave, keepWave > 0 else { return }
-        let upcoming = entries.dropFirst(index + 1).prefix(min(keepWave, 6))
-        for entry in upcoming {
-            guard request == waveRequestId else { return }
-            let tid = entry.trackId
-            guard !tid.isEmpty,
-                  NativeDownloadManager.shared.localFile(tid) == nil,
-                  store?.byId[tid]?.offline != true,
-                  prefetchedIds.insert(tid).inserted else { continue }
-            _ = try? await NativeDownloadManager.shared.enqueue(trackId: tid, album: store?.byId[tid]?.album ?? "")
-        }
+        guard request == waveRequestId else { return }
+        let waveIds = isWave && keepWave > 0 ? entries.dropFirst(index + 1).prefix(min(keepWave, 10)).map(\.trackId) : []
+        let likeIds = store?.liked.prefix(NativeDownloadManager.shared.keepLikes).map(\.id) ?? []
+        let filteredWave = waveIds.filter { prefetchedIds.insert($0).inserted }
+        let filteredLikes = likeIds.filter { prefetchedIds.insert($0).inserted }
+        await NativeDownloadManager.shared.syncSmartCache(waveTrackIds: filteredWave, likedTrackIds: filteredLikes)
     }
 
     private func collectYandexWaveEntries(from res: [String: Any], limit: Int, excluding: Set<String>) async -> [Entry] {

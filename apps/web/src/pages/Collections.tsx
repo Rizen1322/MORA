@@ -1,11 +1,11 @@
 import { exportPlaylistBackup } from '../lib/playlist-export.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X } from '@phosphor-icons/react';
-import { api, type HistoryItem, type PlaylistDetail, type Track } from '../lib/api.ts';
+import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X, Export, DownloadSimple, FileText } from '@phosphor-icons/react';
+import { api, type HistoryItem, type MixExportStatus, type PlaylistDetail, type Track } from '../lib/api.ts';
 import { fmtDate, fmtTime, fmtTotal, tracksWord } from '../lib/format.ts';
 import { go, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
-import { ConfirmModal, Cover, Menu, PromptModal } from '../components/common.tsx';
+import { ConfirmModal, Cover, Menu, Modal, PromptModal } from '../components/common.tsx';
 import { TrackList } from '../components/TrackList.tsx';
 import { CollectionHeader } from './Library.tsx';
 import { PlaylistMix } from '../components/PlaylistMix.tsx';
@@ -27,6 +27,7 @@ export function PlaylistPage() {
   const [drag, setDrag] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [mix, setMix] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [transitionEntry, setTransitionEntry] = useState<number | null>(null);
   const [actions, setActions] = useState<{ x: number; y: number } | null>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -90,19 +91,33 @@ export function PlaylistPage() {
       <a className="studio-back" href="#/library/playlists">Все плейлисты <ArrowUpRight size={15} /></a>
       <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind="Плейлист" title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
         <button className="btn btn-secondary btn-sm" disabled={tracks.length < 2} onClick={() => setMix(true)}>Собрать микс</button>
+        <button className="btn btn-ghost btn-sm" disabled={tracks.length < 2} onClick={() => setExportOpen(true)}><Export size={16} /> Экспорт DJ-микса</button>
         {reorder && <button className="btn btn-ghost btn-sm" onClick={() => setReorder(false)}><Check size={16} /> Готово</button>}
         <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label="Действия с плейлистом" aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> Ещё</button>
       </CollectionHeader>
       {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
         <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> Переименовать</button>
         <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> Изменить порядок</button>
+        <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> Экспорт DJ-микса</button>
         {tracks.length > 0 && <LikeAllTracks tracks={tracks} menu />}
-        <a role="menuitem" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json" onClick={e => exportPlaylistBackup(e, id)}>Экспортировать</a>
+        <a role="menuitem" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json" onClick={e => exportPlaylistBackup(e, id)}>Экспортировать JSON</a>
         <hr />
         <button role="menuitem" onClick={() => setModal('delete')}><Trash size={18} /> Удалить плейлист</button>
       </Menu>}
       {desktop && tracks.length > 0 && <PlaylistPreparation key={pl.id} id={pl.id} />}
-      {mix && <PlaylistMix name={pl.name} rows={mixRows} onClose={() => setMix(false)} />}
+      {mix && (
+        <PlaylistMix
+          playlistId={pl.id}
+          name={pl.name}
+          rows={mixRows}
+          onSorted={() => {
+            void load();
+            void useApp.getState().loadPlaylists();
+          }}
+          onClose={() => setMix(false)}
+        />
+      )}
+      {exportOpen && <MixExportModal playlistId={pl.id} name={pl.name} onClose={() => setExportOpen(false)} />}
       {transitionEntry !== null && (() => { const at = rows.findIndex(r => r.e.entryId === transitionEntry); const a = rows[at], b = rows[at + 1]; return a && b ? <TransitionEditor key={`${id}:${a.e.entryId}:${b.e.entryId}`} from={a.t} to={b.t} edge={{ playlistId: id, fromItemId: a.e.entryId, toItemId: b.e.entryId }} onClose={() => setTransitionEntry(null)} /> : null; })()}
       {!tracks.length && <div className="studio-empty"><h2>У каждой истории есть первый трек</h2><p>Добавьте музыку через меню «⋯» у трека.</p><a className="btn btn-secondary" href="#/library">Выбрать из медиатеки <ArrowUpRight size={16} /></a></div>}
       {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">Поиск в плейлисте</span><input type="search" placeholder="Найти в плейлисте" value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
@@ -196,6 +211,130 @@ export function PlaylistPage() {
         />
       )}
     </div>
+  );
+}
+
+function MixExportModal({ playlistId, name, onClose }: { playlistId: string; name: string; onClose: () => void }) {
+  const [format, setFormat] = useState<'wav' | 'm4a' | 'mp3'>('m4a');
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [polled, setPolled] = useState<MixExportStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const liveEvent = useApp((s) => (jobId ? s.mixExports[jobId] : undefined));
+  const status = liveEvent ?? polled;
+
+  useEffect(() => {
+    if (!jobId) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await api.mixExportStatus(jobId);
+        if (!alive) return;
+        setPolled(res);
+      } catch (e) {
+        if (alive) setError((e as Error).message);
+      }
+    };
+    void poll();
+    const timer = setInterval(() => {
+      if (status?.status !== 'done' && status?.status !== 'error') void poll();
+    }, 1500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [jobId, status?.status]);
+
+  const start = async () => {
+    setBusy(true);
+    setError('');
+    setPolled(null);
+    try {
+      const res = await api.exportMix(playlistId, format);
+      setJobId(res.jobId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelOrClose = async () => {
+    if (jobId && status?.status === 'running') {
+      await api.deleteMixExport(jobId).catch(() => {});
+    }
+    onClose();
+  };
+
+  const pct = status ? Math.round((status.progress || 0) * 100) : 0;
+
+  return (
+    <Modal
+      title="Экспорт DJ-микса"
+      onClose={() => void cancelOrClose()}
+      actions={
+        <>
+          <button className="btn btn-ghost" onClick={() => void cancelOrClose()}>
+            {status?.status === 'running' ? 'Отменить' : 'Закрыть'}
+          </button>
+          {(!jobId || status?.status === 'error') && (
+            <button className="btn btn-primary" disabled={busy} onClick={() => void start()}>
+              {busy ? 'Запускаем…' : 'Собрать файл'}
+            </button>
+          )}
+        </>
+      }
+    >
+      <p className="small muted">
+        Сводим весь плейлист «{name}» в единый непрерывный микс со всеми DJ-переходами и оглавлением треков.
+      </p>
+      {!jobId && (
+        <div className="tabs" role="group" aria-label="Формат экспорта">
+          {(
+            [
+              ['m4a', 'M4A (AAC)'],
+              ['mp3', 'MP3'],
+              ['wav', 'WAV (без сжатия)'],
+            ] as const
+          ).map(([fmt, label]) => (
+            <button key={fmt} className="chip" aria-pressed={format === fmt} onClick={() => setFormat(fmt)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <p role="alert" style={{ color: 'var(--danger)' }}>{error}</p>}
+      {status && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }} className="small">
+            <span>
+              {status.status === 'done'
+                ? 'Микс готов к скачиванию'
+                : status.status === 'error'
+                  ? `Ошибка: ${status.error ?? 'не удалось свести микс'}`
+                  : `Сводим трек ${status.trackIndex} из ${status.totalTracks}…`}
+            </span>
+            <strong className="tnum">{pct}%</strong>
+          </div>
+          <div className="progress">
+            <i style={{ width: `${pct}%` }} />
+          </div>
+          {status.status === 'done' && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              <a className="btn btn-primary btn-sm" href={api.mixExportDownloadUrl(status.jobId)} download>
+                <DownloadSimple size={16} /> Скачать аудио (.{status.format})
+              </a>
+              <a className="btn btn-secondary btn-sm" href={api.mixExportTracklistUrl(status.jobId, 'cue')} download>
+                <FileText size={16} /> Скачать .CUE
+              </a>
+              <a className="btn btn-ghost btn-sm" href={api.mixExportTracklistUrl(status.jobId, 'txt')} download>
+                <FileText size={16} /> Треклист .TXT
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }
 

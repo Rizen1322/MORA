@@ -124,13 +124,20 @@ final class NativePreparationCore {
         defer { try? file?.close(); file = nil; self.ticket = nil; self.progress = nil }
         return try call("analyzeJSON", ["frames": frames])
     }
-    func plan(a: [String: Any], b: [String: Any], settings: [String: Any], sampleRate: Double) throws -> [String: Any] {
-        func track(_ value: [String: Any]) -> [String: Any] {
-            ["id": value["id"] ?? "", "duration": value["duration"] ?? 0,
-             "mixingAllowed": value["mixingAllowed"] ?? false, "analysis": value["analysis"] ?? NSNull()]
-        }
+    private static func sanitizedTrack(_ value: [String: Any]) -> [String: Any] {
+        ["id": value["id"] ?? "", "duration": value["duration"] ?? 0,
+         "mixingAllowed": value["mixingAllowed"] ?? false, "analysis": value["analysis"] ?? NSNull()]
+    }
+    func plan(a: [String: Any], b: [String: Any], settings: [String: Any], sampleRate: Double, preferredStyle: String? = nil) throws -> [String: Any] {
+        var args: [String: Any] = ["a": Self.sanitizedTrack(a), "b": Self.sanitizedTrack(b), "settings": settings, "sampleRate": sampleRate]
+        if let preferredStyle, !preferredStyle.isEmpty { args["preferredStyle"] = preferredStyle }
         // No source recipe, bearer token, address or headers may reach planner debug data.
-        return try call("planJSON", ["a": track(a), "b": track(b), "settings": settings, "sampleRate": sampleRate])
+        return try call("planJSON", args)
+    }
+    func mixNow(a: [String: Any], b: [String: Any], settings: [String: Any], position: Double, catchUp: Bool = true, preferredStyle: String? = nil, sampleRate: Double) throws -> [String: Any] {
+        var args: [String: Any] = ["a": Self.sanitizedTrack(a), "b": Self.sanitizedTrack(b), "settings": settings, "position": position, "catchUp": catchUp, "sampleRate": sampleRate]
+        if let preferredStyle, !preferredStyle.isEmpty { args["preferredStyle"] = preferredStyle }
+        return try call("mixNowJSON", args)
     }
     private func call(_ name: String, _ input: [String: Any]) throws -> [String: Any] {
         try autoreleasepool {

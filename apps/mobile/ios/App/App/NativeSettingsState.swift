@@ -18,6 +18,40 @@ struct NativeSettingsState {
     func value(_ group: String, _ key: String) -> Any? { (raw[group] as? [String: Any])?[key] }
     func bool(_ group: String, _ key: String, fallback: Bool) -> Bool { value(group, key) as? Bool ?? fallback }
     func string(_ group: String, _ key: String, fallback: String) -> String { value(group, key) as? String ?? fallback }
+    func stringArray(_ group: String, _ key: String) -> [String] { value(group, key) as? [String] ?? [] }
+
+    static let djProfiles: [(id: String, title: String, subtitle: String)] = [
+        ("chill", "Чилл", "Плавные и аккуратные переходы без резких трюков"),
+        ("balanced", "Баланс", "Сбалансированный подбор техник под характер пары"),
+        ("club", "Клуб", "Энергичные луп-роллы, фильтры и дропы"),
+        ("chaos", "Хаос", "Максимум разнообразия и смелых приёмов"),
+    ]
+
+    static let djStyles: [(id: String, name: String, category: String, description: String)] = [
+        ("club-beatmatch-blend", "Клубный beatmatch-blend", "Классика", "Кроссовер 250 Гц, моно-бас и смена баса в долю."),
+        ("club-loop-roll", "Клубный loop-roll (1 → 1/16)", "Классика", "Сужающийся луп A под HPF и NoiseRiser перед входом B."),
+        ("club-echo-drop", "Клубный echo-drop", "Классика", "Пинг-понг эхо с сайдчейн-дакингом от бочки B."),
+        ("club-slowing-echo", "Замедляющееся эхо", "Классика", "Плавное замедление повторов A с 3/4 доли к темпу B."),
+        ("club-vinyl-brake", "Виниловый тормоз + реверб", "Классика", "Tape-stop тормоз A в короткий реверб перед сильной долей B."),
+        ("fakeout-drop-swap", "Fakeout Drop Swap", "Клуб", "Разгон на луп-ролле A → вакуум реверба → удар в дроп B."),
+        ("loop-b-intro-lock", "Loop-B Intro Lock", "Клуб", "Захват чистого интро-лупа B под A и релиз в дроп B."),
+        ("space-reverb-wash", "Space Reverb Wash (Freeze)", "Атмосфера", "Заморозка реверба A и мягкий вход B сквозь LPF."),
+        ("cross-filter-x-swap", "Cross-Filter X-Swap", "Фильтры", "Встречные HPF на A и LPF на B со сменой баса."),
+        ("spiral-echo-launch", "Spiral Echo Launch", "Эхо", "Ускоряющееся допплеровское эхо + HPF на разгоне."),
+        ("backspin-slam", "Backspin Slam", "Слэм", "Быстрый виниловый бэкспин A в эхо-шлейф и сброс в B."),
+        ("beat-gate-cut", "Beat-Gate Cut", "Ритм", "Ритмический 1/8–1/16 гейтер на последних 2 тактах A."),
+        ("sidechain-pump-blend", "Sidechain Pump Blend", "Ритм", "Длинное сведение, где бочка B качает хвост A."),
+        ("double-drop", "Double Drop", "Клуб", "Совмещение дропов A и B с перекличкой баса."),
+        ("teaser-stabs", "Teaser Stabs", "Клуб", "Ритмичные эхо-тизеры B на тактах разгона."),
+        ("slam-on-the-one", "Слэм в сильную долю", "Слэм", "Короткий HPF-разгон и мгновенный вход B в сильную долю."),
+        ("submerge-emerge", "Подводный фильтр", "Фильтры", "Погружение A под тёплый LPF и всплытие B."),
+        ("eq-ghost-blend", "Призрачный EQ-микс", "Атмосфера", "Незаметная ротация верхов и середины с вокальным карманом."),
+        ("air-peel-handoff", "Воздушный срез верхов", "Фильтры", "Срез низов A с воздушным HPF поверх грува B."),
+        ("half-double-gearshift", "Двойной / половинный темп", "Темп", "Переход 2:1 / 1:2 со стыковкой сильных долей."),
+        ("filter-stutter-drop", "Фильтр-чоппер", "Фильтры", "Пульсация резонансным фильтром без зацикливания аудио."),
+        ("tempo-ladder-ride", "Разгон темпа (Pitch-Ride)", "Темп", "Совместное ведение темпа от BPM A к BPM B."),
+        ("riser-tension-hijack", "Райзер-дроп", "Клуб", "Нарастающий HPF + NoiseRiser с раскрытием дропа B."),
+    ]
     func number(_ group: String, _ key: String, fallback: Double) -> Double {
         guard let value = value(group, key) as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return fallback }
         return value.doubleValue

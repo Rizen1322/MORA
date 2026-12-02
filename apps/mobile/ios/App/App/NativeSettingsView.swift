@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// Settings are fetched and saved in the app-process server; no page description or page command.
 struct NativeSettingsView: View {
     @EnvironmentObject private var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settings: NativeSettingsState?
     @State private var confirmed: NativeSettingsState?
@@ -14,6 +15,7 @@ struct NativeSettingsView: View {
     @State private var failure: String?
     @State private var message: String?
     @State private var advanced = false
+    @State private var showDjStylesSheet = false
     @State private var health: [String: Any]?
     @State private var healthFailure: String?
     @State private var importing = false
@@ -86,6 +88,7 @@ struct NativeSettingsView: View {
         } message: { Text("Декодированный звук и сохранённые планы переходов будут созданы заново при воспроизведении. Медиатека, анализ и история сохранятся.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false, onCompletion: inspectBackup)
         .sheet(item: $share, onDismiss: discardShare) { NativeSettingsShareSheet(url: $0.url) }
+        .sheet(isPresented: $showDjStylesSheet) { djStylesSheet }
     }
 
     private var overview: some View {
@@ -94,7 +97,7 @@ struct NativeSettingsView: View {
             HStack(spacing: 10) {
                 statPill("AutoMix", off ? "Выкл" : "Вкл", tint: off ? .secondary : .moraMint)
                 statPill("Яндекс", yandexLinked ? "Активен" : "Отключён", tint: yandexLinked ? .moraMint : .moraGold)
-                statPill("Треков", "\(store.library.count)", tint: .white)
+                statPill("Треков", "\(store.library.count)", tint: .moraTextPrimary)
             }
             .padding(.vertical, 4)
             .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
@@ -104,7 +107,7 @@ struct NativeSettingsView: View {
 
     private func statPill(_ label: String, _ value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.55)).textCase(.uppercase)
+            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(Color.moraTextSecondary).textCase(.uppercase)
             Text(value)
                 .font(.subheadline.monospacedDigit().weight(.bold))
                 .foregroundStyle(tint)
@@ -116,13 +119,49 @@ struct NativeSettingsView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(Color.moraSurfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
     }
 
     private var transitions: some View {
-        Section {
+        let disabledSet = Set(settings?.stringArray("automix", "disabledDjStyles") ?? [])
+        let enabledCount = max(0, NativeSettingsState.djStyles.count - disabledSet.count)
+        let selectedProfile = settings?.string("automix", "djProfile", fallback: "balanced") ?? "balanced"
+        let profileDetail = NativeSettingsState.djProfiles.first(where: { $0.id == selectedProfile })?.subtitle ?? ""
+        return Section {
             toggle("AutoMix", "automix", "enabled", true, "Плавные переходы между треками")
             picker("Характер", "automix", "style", "auto", [("auto", "Авто"), ("smooth", "Длинные и плавные"), ("tight", "Короткие, по фразе")], "В режиме «Авто» зависит от музыки", disabled: off)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("DJ-профиль").foregroundStyle(Color.moraTextPrimary)
+                Picker("DJ-профиль", selection: Binding(
+                    get: { selectedProfile },
+                    set: { save("automix", "djProfile", $0) }
+                )) {
+                    ForEach(NativeSettingsState.djProfiles, id: \.id) { profile in
+                        Text(profile.title).tag(profile.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                if !profileDetail.isEmpty {
+                    Text(profileDetail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .disabled(busy || off)
+            .opacity(off ? 0.48 : 1)
+            Button { showDjStylesSheet = true } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "slider.horizontal.2.square.on.square", size: 28, tint: .moraMint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Стили DJ-переходов").foregroundStyle(Color.moraTextPrimary)
+                        Text("Включено \(enabledCount) из \(NativeSettingsState.djStyles.count)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy || off)
+            .opacity(off ? 0.48 : 1)
             toggle("Сводить по «Следующий»", "automix", "mixOnNext", true, "Первое нажатие — короткий переход, второе — сразу", disabled: off)
         } header: { Text("Переходы") } footer: { Text(off ? "AutoMix выключен: треки играют подряд без наложения." : "AutoMix сводит песни в темп и по фразам.") }
             .listRowBackground(Color.moraSurface)
@@ -139,24 +178,50 @@ struct NativeSettingsView: View {
             toggle("Скачивать лайкнутые", "downloads", "autoLiked", false, "Любимое из YouTube, SoundCloud и Яндекса сохраняется на iPhone")
             toggle("Только Wi-Fi", "downloads", "wifiOnly", false, "Фоновые загрузки ждут Wi-Fi")
             picker("Держать волну скачанной", "downloads", "keepWave", "0", [("0", "Выключено"), ("5", "5 треков"), ("10", "10 треков"), ("20", "20 треков"), ("50", "50 треков")], "Следующие треки волны сохраняются с учётом лимита кэша", numeric: true)
+            picker("Держать любимое в кэше", "downloads", "keepLikes", "0", [("0", "Выключено"), ("10", "10 треков"), ("25", "25 треков"), ("50", "50 треков"), ("100", "100 треков"), ("200", "200 треков")], "Последние лайкнутые треки защищены от автоочистки", numeric: true)
+            picker("Лимит кэша для дороги", "downloads", "maxCacheGb", "4", [("0.5", "0,5 ГБ"), ("1", "1 ГБ"), ("2", "2 ГБ"), ("4", "4 ГБ"), ("8", "8 ГБ"), ("16", "16 ГБ")], "Старые незакреплённые загрузки удаляются автоматически", numeric: true)
             link("Загрузки", "/downloads", "arrow.down.circle.fill")
-        } header: { Text("Офлайн") } footer: {
+        } header: { Text("Для дороги и офлайн") } footer: {
             Text(settings?.bool("downloads", "wifiOnly", fallback: false) == true ? "Фоновые загрузки ждут подключения к Wi-Fi." : "Загрузка идёт через любое подключение, в том числе мобильное.")
         }.listRowBackground(Color.moraSurface)
     }
     private var appearance: some View {
         Section("Внешний вид") {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("Тема").foregroundStyle(Color.moraTextPrimary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Picker("Тема", selection: Binding(
+                        get: { settings?.string("ui", "theme", fallback: themeManager.theme.rawValue) ?? themeManager.theme.rawValue },
+                        set: { value in
+                            MoraThemeManager.shared.applyServerTheme(value)
+                            save("ui", "theme", value)
+                        }
+                    )) {
+                        ForEach(MoraTheme.allCases, id: \.rawValue) { theme in
+                            Text(theme.title).tag(theme.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .tint(Color.moraMint)
+                }
+                Text("Изумруд, чистый AMOLED, динамическая из обложки или светлая").font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(busy)
             picker("Анимации", "ui", "motion", "system", [("system", "Как в системе"), ("full", "Полные"), ("reduced", "Минимум движения")], "Минимум заменяет визуализации статичным видом")
         }.listRowBackground(Color.moraSurface)
     }
     private var more: some View {
         Section("Ещё") {
+            link("Синхронизация с ПК по Wi-Fi", "/lan-sync", "wifi", detail: "Handoff, пульт и обмен по локальной сети")
             link("Звук", "/sound", "slider.vertical.3", detail: "Эквалайзер и пресеты")
             link("Яндекс Музыка", "/sources", "person.crop.circle.fill", detail: "Аккаунт и синхронизация", tint: .moraGold)
             Button { verifyLibrary() } label: {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: "checkmark.circle.fill", size: 28, tint: .moraMint)
-                    Text("Проверить файлы медиатеки").foregroundStyle(.white)
+                    Text("Проверить файлы медиатеки").foregroundStyle(Color.moraTextPrimary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -170,7 +235,7 @@ struct NativeSettingsView: View {
             Button { exportBackup(library: true) } label: {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: "square.and.arrow.up", size: 28, tint: .moraMint)
-                    Text("Экспорт медиатеки").foregroundStyle(.white)
+                    Text("Экспорт медиатеки").foregroundStyle(Color.moraTextPrimary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -181,7 +246,7 @@ struct NativeSettingsView: View {
             Button { exportBackup(library: false) } label: {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: "square.and.arrow.up.on.square", size: 28, tint: .moraMint)
-                    Text("Сохранить копию плейлистов").foregroundStyle(.white)
+                    Text("Сохранить копию плейлистов").foregroundStyle(Color.moraTextPrimary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -191,7 +256,7 @@ struct NativeSettingsView: View {
             Button { importing = true } label: {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: "square.and.arrow.down", size: 28, tint: .moraGold)
-                    Text("Восстановить из файла").foregroundStyle(.white)
+                    Text("Восстановить из файла").foregroundStyle(Color.moraTextPrimary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -249,7 +314,7 @@ struct NativeSettingsView: View {
             Button { exportDiagnostics() } label: {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: "square.and.arrow.up", size: 28, tint: .moraMint)
-                    Text("Экспорт диагностики (ZIP)").foregroundStyle(.white)
+                    Text("Экспорт диагностики (ZIP)").foregroundStyle(Color.moraTextPrimary)
                     Spacer()
                 }
                 .contentShape(Rectangle())
@@ -273,7 +338,7 @@ struct NativeSettingsView: View {
     private func picker(_ title: String, _ group: String, _ key: String, _ fallback: String, _ options: [(String, String)], _ detail: String, disabled: Bool = false, numeric: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(title).foregroundStyle(.white).lineLimit(1)
+                Text(title).foregroundStyle(Color.moraTextPrimary).lineLimit(1)
                 Spacer(minLength: 8)
                 Picker(title, selection: Binding(get: { settings?.picker(group, key, fallback: fallback) ?? fallback }, set: { value in
                     do { save(group, key, try NativeSettingsState.pickerValue(value, numeric: numeric)) }
@@ -306,11 +371,11 @@ struct NativeSettingsView: View {
             HStack(spacing: 12) {
                 NativeIconBadge(symbol: symbol, size: 28, tint: tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.white)
+                    Text(title).foregroundStyle(Color.moraTextPrimary)
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.35))
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
             }
             .contentShape(Rectangle())
         }
@@ -327,7 +392,8 @@ struct NativeSettingsView: View {
             let raw = try await NativeServerApp.request("GET", "/api/settings")
             let value = try NativeSettingsState(raw)
             settings = value; confirmed = value; failure = nil
-            NativeDownloadManager.shared.setWiFiOnly(value.bool("downloads", "wifiOnly", fallback: false))
+            MoraThemeManager.shared.applyServerTheme(value.string("ui", "theme", fallback: "emerald"))
+            NativeDownloadManager.shared.applySettings(value.raw["downloads"] as? [String: Any] ?? [:])
         } catch { failure = error.localizedDescription }
     }
     private func save(_ group: String, _ key: String, _ value: Any) {
@@ -340,7 +406,8 @@ struct NativeSettingsView: View {
                 let raw = try await NativeServerApp.request("PUT", "/api/settings", body: NativeSettingsState.patch(group, key, value))
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
-                NativeDownloadManager.shared.setWiFiOnly(saved.bool("downloads", "wifiOnly", fallback: false))
+                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { settings = confirmed; failure = "Настройки не сохранены: \(error.localizedDescription)" }
         }
     }
@@ -398,7 +465,8 @@ struct NativeSettingsView: View {
                 let raw = try await NativeServerApp.request("GET", "/api/settings")
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
-                NativeDownloadManager.shared.setWiFiOnly(saved.bool("downloads", "wifiOnly", fallback: false))
+                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { failure = "Копия восстановлена, но настройки не удалось обновить: \(error.localizedDescription)" }
         }
     }
@@ -408,6 +476,66 @@ struct NativeSettingsView: View {
     private func discardShare() {
         if let shareCleanup { try? FileManager.default.removeItem(at: shareCleanup) }
         shareCleanup = nil
+    }
+
+    private var djStylesSheet: some View {
+        let disabledSet = Set(settings?.stringArray("automix", "disabledDjStyles") ?? [])
+        return NavigationStack {
+            List {
+                Section {
+                    Button("Включить все 23 стиля") {
+                        save("automix", "disabledDjStyles", [String]())
+                    }
+                    .disabled(busy || disabledSet.isEmpty)
+                }
+                .listRowBackground(Color.moraSurface)
+
+                Section {
+                    ForEach(NativeSettingsState.djStyles, id: \.id) { style in
+                        let isEnabled = !disabledSet.contains(style.id)
+                        Toggle(isOn: Binding(
+                            get: { !disabledSet.contains(style.id) },
+                            set: { enabled in
+                                var next = disabledSet
+                                if enabled { next.remove(style.id) } else { next.insert(style.id) }
+                                save("automix", "disabledDjStyles", Array(next).sorted())
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(style.name).foregroundStyle(Color.moraTextPrimary)
+                                    Text(style.category)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.moraMint)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.moraMint.opacity(0.14), in: Capsule())
+                                }
+                                Text(style.description).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(busy)
+                        .opacity(isEnabled ? 1 : 0.65)
+                    }
+                } header: {
+                    Text("Стили DJ-режиссёра")
+                } footer: {
+                    Text("Отключённые стили не выбираются автоматически, но остаются доступны вручную.")
+                }
+                .listRowBackground(Color.moraSurface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.moraBackground)
+            .tint(Color.moraMint)
+            .navigationTitle("Стили DJ-переходов")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { showDjStylesSheet = false }
+                }
+            }
+        }
+        .preferredColorScheme(themeManager.theme == .light ? .light : .dark)
     }
 }
 

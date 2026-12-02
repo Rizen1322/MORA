@@ -12,14 +12,13 @@ export function creativeFinalists(
   settings: AutoMixSettings,
   feedback: RatingStats | null,
   history: DjLabStyleId[] = [],
+  preferredStyle?: DjLabStyleId,
 ): TransitionPlan[] {
   const base = plans[0];
   if (
     !base ||
     !settings.enabled ||
-    settings.djPhrasing === false ||
-    settings.entryMode === 'preserve' ||
-    settings.style === 'smooth' ||
+    (!preferredStyle && (settings.djPhrasing === false || settings.entryMode === 'preserve' || settings.style === 'smooth')) ||
     base.debug.processingAllowed === false ||
     base.debug.reviewedTransition ||
     base.vocalA ||
@@ -30,8 +29,8 @@ export function creativeFinalists(
   }
 
   const floor = feedback ? Math.min(0, ratingBias(feedback, base, a.analysis, b.analysis).bias) : 0;
-  const djPlan = chooseDjLabTransition(a, b, settings, history);
-  if (djPlan && (!feedback || ratingBias(feedback, djPlan, a.analysis, b.analysis).bias >= floor)) {
+  const djPlan = chooseDjLabTransition(a, b, settings, history, preferredStyle);
+  if (djPlan && (preferredStyle || !feedback || ratingBias(feedback, djPlan, a.analysis, b.analysis).bias >= floor)) {
     const djStyle = (djPlan.debug.djLab as { style?: string } | undefined)?.style ?? 'club-beatmatch-blend';
     djPlan.debug = {
       ...djPlan.debug,

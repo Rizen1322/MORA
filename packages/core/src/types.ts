@@ -436,6 +436,8 @@ export interface TransitionPlan {
   debug: Record<string, unknown>;
 }
 
+export type DjProfile = 'chill' | 'balanced' | 'club' | 'chaos';
+
 export interface AutoMixSettings {
   enabled: boolean;
   /** Max tempo difference (percent) bridged by a beatmatched tempo glide. */
@@ -466,6 +468,10 @@ export interface AutoMixSettings {
   masterTempo?: boolean;
   /** Filter build / echo release at measured instrumental section arrivals. */
   djPhrasing?: boolean;
+  /** DJ Director personality profile. */
+  djProfile?: DjProfile;
+  /** DJ Lab style IDs disabled by the listener. */
+  disabledDjStyles?: string[];
 }
 
 export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
@@ -484,6 +490,8 @@ export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
   loopBridges: true,
   masterTempo: true,
   djPhrasing: true,
+  djProfile: 'balanced',
+  disabledDjStyles: [],
 };
 
 /** Minimal track info the planner needs besides analysis. */

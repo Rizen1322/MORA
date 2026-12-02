@@ -80,6 +80,7 @@ interface NextPrep {
   plan: TransitionPlan;
   pending: string[];
   sentPlans?: Map<string, TransitionPlan>;
+  styleOverride?: string;
 }
 
 interface BufferedChunk { chunk: number; L: Float32Array; R: Float32Array }
@@ -298,8 +299,9 @@ export class PlayerController {
     return { playlistId: from.sourcePlaylistId, fromItemId: from.playlistEntryId, toItemId: to.playlistEntryId };
   }
 
-  private planPair(fromId: string, toId: string, from?: QueueEntry | null, to?: QueueEntry | null) {
+  private planPair(fromId: string, toId: string, from?: QueueEntry | null, to?: QueueEntry | null, style?: string) {
     const edge = this.recipeEdge(from, to);
+    if (style) return edge ? api.plan(fromId, toId, edge, style) : api.plan(fromId, toId, style);
     return edge ? api.plan(fromId, toId, edge) : api.plan(fromId, toId);
   }
 
@@ -1571,26 +1573,7 @@ export class PlayerController {
       const preparedPlan = nx.plan;
       const response = await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position);
       if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
-      let plan = this.retimeRequested(this.afterRecovery(response.plan));
-      const [buffered, vocals] = await Promise.all([
-        this.bufferChangedCue(nx, preparedPlan, plan, true),
-        this.bufferVocals(cur, nx.slot, plan),
-      ]);
-      if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
-      const stagedExit = vocals.plan.aExit;
-      plan = this.retimeRequested(vocals.plan);
-      if (plan.vocalA && plan.aExit !== stagedExit) {
-        // A's vocal chunks are keyed by source time. A delayed HTTP response
-        // can move the exit to the following bar; refill that new source span.
-        const replacement = await this.bufferVocals(cur, nx.slot, { ...plan, vocalB: undefined });
-        if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
-        vocals.A = replacement.A;
-        plan = { ...replacement.plan, vocalB: plan.vocalB };
-        const bufferedExit = plan.aExit;
-        plan = this.retimeRequested(plan);
-        if (plan.aExit !== bufferedExit) plan = { ...plan, vocalA: undefined };
-      }
-      this.armRequestedPlan(cur, nx, plan, buffered, vocals);
+      await this.finalizeRequestedPlan(cur, nx, preparedPlan, response.plan, isRelevant);
     } catch (e) {
       if (!isRelevant() || !this.next) return;
       this.notify(`Не удалось подготовить музыкальный переход: ${(e as Error).message}`, 'info');
@@ -1598,6 +1581,169 @@ export class PlayerController {
     } finally {
       if (this.nextRequest === request) this.nextRequest = null;
     }
+  }
+
+  /** Triggers an immediate bar-aligned DJ transition regardless of mixOnNext. */
+  async mixNow(style?: string): Promise<void> {
+    this.traceAction('nexttrack');
+    const intent = ++this.previewRevision;
+    if (this.native) {
+      if (desktop?.nativeMix?.command) {
+        try {
+          await desktop.nativeMix.command('mixnow', style ? { style } : undefined);
+          return;
+        } catch {
+          try {
+            await (desktop.nativeMix.command as (action: string, value?: unknown) => Promise<unknown>)('mixnow', style);
+            return;
+          } catch {
+            // Fall through to standard native skip when host does not implement mixnow.
+          }
+        }
+      }
+      await this.nextTrack('skip');
+      return;
+    }
+    if (this.startingGeneration === this.generation) {
+      const next = this.nextIndex(true);
+      if (next !== null) await this.startAt(next, 0, 'skip', this.state.status === 'paused');
+      return;
+    }
+    if (this.state.status === 'paused') {
+      this.resume();
+    }
+    const tr = this.state.transition;
+    if (tr?.active) {
+      this.nextRequest = null;
+      this.post({ cmd: 'finish', fade: 0.4 });
+      return;
+    }
+    const cur = this.current;
+    let n = this.nextIndex(true);
+    if (n === null && this.isWave()) {
+      const epoch = this.waveEpoch;
+      await this.topUpWave();
+      if (epoch !== this.waveEpoch || this.current !== cur || intent !== this.previewRevision) return;
+      n = this.nextIndex(true);
+    }
+    if (n === null) return;
+    if (!cur) {
+      await this.startAt(n, 0, 'skip');
+      return;
+    }
+    if (this.next && this.next.entry.entryId !== this.state.queue[n]?.entryId) this.invalidateNext();
+    const request = { current: cur, generation: this.generation, revision: this.preparationRevision, quick: false };
+    this.nextRequest = request;
+    this.skipStreak = 0;
+    const isRelevant = () => this.nextRequest === request && this.current === cur && request.generation === this.generation &&
+      request.revision === this.preparationRevision && !this.state.transition?.active;
+    try {
+      for (let attempt = 0; attempt < 2 && !this.next; attempt++) {
+        await this.prepareNext(true);
+        if (!isRelevant()) return;
+      }
+      const nx = this.next;
+      if (!nx || !isRelevant()) return;
+      const preparedPlan = nx.plan;
+      const response = style
+        ? await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position, style)
+        : await api.mixNow(cur.trackId, nx.entry.trackId, this.state.position);
+      if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
+      await this.finalizeRequestedPlan(cur, nx, preparedPlan, response.plan, isRelevant);
+    } catch (e) {
+      if (!isRelevant() || !this.next) return;
+      this.notify(`Не удалось подготовить музыкальный переход: ${(e as Error).message}`, 'info');
+      this.armRequestedPlan(cur, this.next, skipPlanFrom(this.next.plan, this.state.position + 0.03));
+    } finally {
+      if (this.nextRequest === request) this.nextRequest = null;
+    }
+  }
+
+  /** Replans the upcoming transition using a chosen DJ style and arms it. */
+  async overrideNextStyle(style: string): Promise<void> {
+    if (this.state.transition?.active) return;
+    if (this.native) {
+      if (desktop?.nativeMix) {
+        this.nativeManifestKey = '';
+        await this.nativeSync();
+      }
+      return;
+    }
+    const cur = this.current;
+    if (!cur) return;
+    if (!this.next) {
+      await this.prepareNext(true);
+    }
+    const nx = this.next;
+    if (!nx || this.current !== cur || this.state.transition?.active) return;
+    const preparedPlan = nx.plan;
+    const generation = this.generation;
+    const revision = this.preparationRevision;
+    const overrideToken = ++this.analysisRevision;
+    const isRelevant = () => this.next === nx && nx.plan === preparedPlan && this.current === cur &&
+      generation === this.generation && revision === this.preparationRevision &&
+      overrideToken === this.analysisRevision && !this.state.transition?.active && !this.nextRequest;
+    const r = await this.planPair(cur.trackId, nx.entry.trackId, this.currentEntry, nx.entry, style);
+    if (!isRelevant()) return;
+    let plan = this.fitPlan(r.plan);
+    const [buffered, vocals] = await Promise.all([
+      this.bufferChangedCue(nx, preparedPlan, plan),
+      this.bufferVocals(cur, nx.slot, plan),
+    ]);
+    if (!isRelevant()) return;
+    plan = this.fitPlan(vocals.plan);
+    nx.styleOverride = style;
+    this.applyArmedPlan(cur, nx, preparedPlan, plan, r.pending, buffered, vocals);
+  }
+
+  private async finalizeRequestedPlan(
+    cur: Slot,
+    nx: NextPrep,
+    preparedPlan: TransitionPlan,
+    rawPlan: TransitionPlan,
+    isRelevant: () => boolean,
+  ): Promise<void> {
+    let plan = this.retimeRequested(this.afterRecovery(rawPlan));
+    const [buffered, vocals] = await Promise.all([
+      this.bufferChangedCue(nx, preparedPlan, plan, true),
+      this.bufferVocals(cur, nx.slot, plan),
+    ]);
+    if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
+    const stagedExit = vocals.plan.aExit;
+    plan = this.retimeRequested(vocals.plan);
+    if (plan.vocalA && plan.aExit !== stagedExit) {
+      // A's vocal chunks are keyed by source time. A delayed HTTP response
+      // can move the exit to the following bar; refill that new source span.
+      const replacement = await this.bufferVocals(cur, nx.slot, { ...plan, vocalB: undefined });
+      if (!isRelevant() || this.next !== nx || nx.plan !== preparedPlan) return;
+      vocals.A = replacement.A;
+      plan = { ...replacement.plan, vocalB: plan.vocalB };
+      const bufferedExit = plan.aExit;
+      plan = this.retimeRequested(plan);
+      if (plan.aExit !== bufferedExit) plan = { ...plan, vocalA: undefined };
+    }
+    this.armRequestedPlan(cur, nx, plan, buffered, vocals);
+  }
+
+  private applyArmedPlan(
+    cur: Slot,
+    nx: NextPrep,
+    previousPlan: TransitionPlan,
+    plan: TransitionPlan,
+    pending: string[],
+    buffered: BufferedChunk[],
+    vocals: BufferedVocals,
+  ): void {
+    nx.plan = plan;
+    nx.pending = pending;
+    if (plan.bEntry !== previousPlan.bEntry) this.post({ cmd: 'cue', deck: nx.slot.deck, frame: Math.round(plan.bEntry * this.sr) });
+    this.feedChunks(nx.slot, buffered);
+    this.feedChunks(cur, vocals.A, 'vocals');
+    this.feedChunks(nx.slot, vocals.B, 'vocals');
+    this.post({ cmd: 'gain', deck: cur.deck, gainDb: plan.gainA });
+    this.post({ cmd: 'gain', deck: nx.slot.deck, gainDb: plan.gainB });
+    this.post({ cmd: 'arm', transition: planToArmed(plan, this.sr, cur.token, nx.slot.token) });
+    this.set({ nextPlan: plan, nextPending: pending });
   }
 
   /** A manual skip starts the next song from its beginning, not from the AutoMix entry point. */
@@ -2318,7 +2464,7 @@ export class PlayerController {
   /** Asks the server for the pair's plan again and re-arms it while the transition is still ahead.
    * `renderAttempt` > 0: a retry of a plan whose render check waited for B's PCM (P10). */
   private refreshPlan(cur: Slot, nx: NextPrep, renderAttempt = 0): void {
-    if (this.state.transition?.active || this.nextRequest || nx.plan.debug.requested === true) return;
+    if (this.state.transition?.active || this.nextRequest || nx.plan.debug.requested === true || nx.styleOverride) return;
     const preparedPlan = nx.plan;
     const generation = this.generation;
     const revision = this.preparationRevision;

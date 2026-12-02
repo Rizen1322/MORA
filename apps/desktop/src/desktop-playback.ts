@@ -15,7 +15,7 @@ interface Source {
   sourceId: string; path: string; finalPath: string; partPath: string; format: 'f32le' | 's16h';
   totalFrames: number; availableFrames: number; complete: boolean;
   gainDb?: number;
-  track: { trackId: string; title: string; artist: string; duration: number; coverUrl: string; mixingAllowed: boolean; binding?: boolean };
+  track: { trackId: string; title: string; artist: string; album?: string; duration: number; coverUrl: string; mixingAllowed: boolean; binding?: boolean };
 }
 // Keep an unread block beyond the estimate so Rust requests more until the decoder confirms EOF.
 const sourceFrames = (source: Source) => Math.max(1, source.totalFrames, source.complete ? 0 : source.availableFrames + CHUNK_FRAMES);
@@ -25,10 +25,36 @@ interface Item extends NativeMixTrack, NativeQueueEntry {
   sentPlans: Map<string, TransitionPlan>;
   manualRequested?: boolean;
 }
+export interface DesktopPlaybackSnapshot {
+  trackId: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string;
+  duration: number;
+  position: number;
+  playing: boolean;
+  active: boolean;
+  volume: number;
+  muted: boolean;
+  repeat: 'off' | 'all' | 'one';
+  activeDjStyle: string | null;
+  transition: {
+    active: boolean;
+    progress: number;
+    method?: string;
+    styleId?: string;
+    styleName?: string;
+    toTrackId?: string;
+    toTitle?: string;
+    toArtist?: string;
+  } | null;
+}
 interface Options {
   backend(): { origin: string; accessToken: string; pcmToken: string };
   ready(sampleRate: number): void;
-  track(value: { token: string; title: string; artist: string; coverUrl?: string }): void;
+  track(value: { token: string; title: string; artist: string; album?: string; coverUrl?: string }): void;
+  snapshot?(value: DesktopPlaybackSnapshot): void;
   fetch?: typeof fetch;
 }
 
@@ -351,6 +377,7 @@ export class DesktopPlayback {
       this.listening.start({ ...item, binding: item.source.track.binding }, this.position());
       this.focus();
       this.retireUntil[1 - deck] = Date.now() + 150;
+      this.emitSnapshot();
       return this.state();
     } catch (error) {
       if (generation === this.generation) { this.error = (error as Error).message; this.failed = !this.current; }
@@ -600,7 +627,7 @@ export class DesktopPlayback {
   }
 
   onEvent(event: MixerEvent | { type: 'fatal'; error: string }): void {
-    if (event.type === 'fatal') { this.failed = true; this.error = event.error; this.listening.finish('error'); return; }
+    if (event.type === 'fatal') { this.failed = true; this.error = event.error; this.listening.finish('error'); this.emitSnapshot(); return; }
     const planId = event.type === 'tick' ? event.transition?.planId :
       'planId' in event ? event.planId : undefined;
     const incoming = this.incoming, running = planId && incoming?.sentPlans.get(planId);
@@ -623,20 +650,24 @@ export class DesktopPlayback {
       this.listening.tick(this.position(), !event.paused && !!this.current && !event.decks[this.current.deck]?.starved);
       void this.refillStation();
       this.advanceOfflineIfStarved();
-    } else if (event.type === 'swap' && this.incoming?.token === event.token && this.slots[this.incoming.deck] === this.incoming) this.adopt(this.incoming);
-    else if (event.type === 'transitionEnd' && this.incoming?.token === event.token && this.slots[this.incoming.deck] === this.incoming) {
+      this.emitSnapshot();
+    } else if (event.type === 'swap' && this.incoming?.token === event.token && this.slots[this.incoming.deck] === this.incoming) {
+      this.adopt(this.incoming);
+      this.emitSnapshot();
+    } else if (event.type === 'transitionEnd' && this.incoming?.token === event.token && this.slots[this.incoming.deck] === this.incoming) {
       const item = this.incoming;
       if (item.plan) {
         this.recordTransition(item.plan, { forced: event.forced, late: this.tick?.transition?.late ?? false, limiterDb: this.tick?.limiterDb ?? 0 });
       }
       this.adopt(item); this.incoming = null;
       this.retireUntil[1 - item.deck] = Date.now() + (event.forced ? 700 : 50);
+      this.emitSnapshot();
       void this.prepare().catch(e => this.preparationError(e));
     } else if (event.type === 'ended' && event.token === this.current?.token) {
       this.listening.finish('finished');
       this.waiting = !!(this.future.length || this.loop.length || this.station);
       if (this.incoming) void this.advance(false).catch(e => this.preparationError(e));
-      else { this.ended = !this.waiting; void this.prepare().catch(e => this.preparationError(e)); }
+      else { this.ended = !this.waiting; this.emitSnapshot(); void this.prepare().catch(e => this.preparationError(e)); }
     }
   }
   private adopt(item: Item): void {
@@ -687,22 +718,43 @@ export class DesktopPlayback {
     this.retireUntil[1 - item.deck] = Date.now() + 150;
     void this.prepare().catch(e => this.preparationError(e));
   }
-  command(action: string, seekTime?: number): Promise<NativeMixState> {
-    if (action === 'nexttrack' || action === 'previoustrack') {
-      const result = this.commandTail.then(() => this.performCommand(action, seekTime));
+  command(action: string, arg?: number | string | { style?: string }): Promise<NativeMixState> {
+    if (action === 'nexttrack' || action === 'previoustrack' || action === 'mixnow') {
+      const result = this.commandTail.then(() => this.performCommand(action, arg));
       this.commandTail = result.catch(() => {});
       return result;
     }
-    return this.performCommand(action, seekTime);
+    return this.performCommand(action, arg);
   }
-  private async performCommand(action: string, seekTime?: number): Promise<NativeMixState> {
+  private async performCommand(action: string, arg?: number | string | { style?: string }): Promise<NativeMixState> {
     const cur = this.current;
-    if (!['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'seekbackward', 'seekforward'].includes(action)) throw Error('Неизвестная команда');
+    if (!['play', 'pause', 'nexttrack', 'previoustrack', 'mixnow', 'seekto', 'seekbackward', 'seekforward'].includes(action)) throw Error('Неизвестная команда');
     if (action === 'play' || action === 'pause') {
       if (action === 'play' && cur && this.dislikes.has(cur.trackId) && this.manualDislikedEntryId !== cur.entryId) return this.state();
       this.resumeAfterDislike = false;
       this.paused = action === 'pause';
       if (this.audio.process) await this.audio.command({ cmd: 'pause', paused: this.paused });
+    } else if (action === 'mixnow') {
+      if (this.tick?.transition?.active) await this.audio.command({ cmd: 'finish', fade: .15 });
+      else {
+        this.error = undefined; this.failureStreak = 0;
+        if (!this.incoming) await this.prepare();
+        const item = this.incoming;
+        if (!item || !cur || this.current !== cur) return this.state();
+        const style = typeof arg === 'string'
+          ? arg.trim() || undefined
+          : arg && typeof arg === 'object' && typeof arg.style === 'string'
+            ? arg.style.trim() || undefined
+            : undefined;
+        item.manualRequested = true;
+        try {
+          const result = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now',
+            { from: cur.trackId, to: item.trackId, position: this.position(cur) + 0.5, catchUp: true, ...(style ? { style } : {}) });
+          if (this.current === cur && this.incoming === item) await this.arm(cur, item, result.plan);
+        } catch {
+          if (this.current === cur && this.incoming === item) await this.advance(true);
+        }
+      }
     } else if (action === 'nexttrack') {
       if (this.tick?.transition?.active) await this.audio.command({ cmd: 'finish', fade: .15 });
       else {
@@ -739,10 +791,12 @@ export class DesktopPlayback {
         }
       } else if (cur) await this.seek(0);
     } else if (cur) {
+      const seekTime = typeof arg === 'number' ? arg : undefined;
       const position = action === 'seekto' ? seekTime : this.position(cur) + (action === 'seekforward' ? 10 : -10);
-      if (!Number.isFinite(position)) throw Error('Некорректная позиция');
-      await this.seek(position!);
+      if (position === undefined || !Number.isFinite(position)) throw Error('Некорректная позиция');
+      await this.seek(position);
     }
+    this.emitSnapshot();
     return this.state();
   }
   private confirm(token: string): Promise<void> {
@@ -773,19 +827,65 @@ export class DesktopPlayback {
   }
   async settings(values: NativeMixSettings): Promise<void> {
     this.values = { ...this.values, ...values };
-    if (!this.audio.process) return;
-    if (values.volume !== undefined) await this.audio.command({ cmd: 'volume', value: values.volume });
-    if (values.playback) await this.audio.command({ cmd: 'playback', settings: values.playback });
-    if (values.tone) await this.audio.command({ cmd: 'tone', settings: values.tone, preDb: values.preDb });
-    if (values.gainDb !== undefined && this.current) {
-      this.current.gainDb = values.gainDb;
-      await this.audio.command({ cmd: 'gain', deck: this.current.deck, gainDb: values.gainDb });
+    if (this.audio.process) {
+      if (values.volume !== undefined) await this.audio.command({ cmd: 'volume', value: values.volume });
+      if (values.playback) await this.audio.command({ cmd: 'playback', settings: values.playback });
+      if (values.tone) await this.audio.command({ cmd: 'tone', settings: values.tone, preDb: values.preDb });
+      if (values.gainDb !== undefined && this.current) {
+        this.current.gainDb = values.gainDb;
+        await this.audio.command({ cmd: 'gain', deck: this.current.deck, gainDb: values.gainDb });
+      }
     }
+    this.emitSnapshot();
   }
   async setDevice(device: string): Promise<void> {
     if (typeof device !== 'string' || device.length > 4096) throw Error('Некорректное устройство');
     if (this.audio.process) await this.audio.command({ cmd: 'output', device });
     this.device = device;
+  }
+  private emitSnapshot(): void {
+    this.options.snapshot?.(this.snapshot());
+  }
+  /** Current normalized playback snapshot for SMTC, Discord RPC, and LAN remote sync. */
+  snapshot(): DesktopPlaybackSnapshot {
+    const cur = this.current;
+    const position = this.position(cur);
+    const tr = this.tick?.transition;
+    const starved = !!cur && !!this.tick?.decks.find(d => d.token === cur.token)?.starved;
+    const repeat: 'off' | 'all' | 'one' = !this.loop.length ? 'off' : this.loop.length === 1 && this.loop[0].entryId === cur?.entryId ? 'one' : 'all';
+    const incomingPlan = tr?.active && this.incoming ? this.incoming.plan : undefined;
+    const djLab = incomingPlan?.debug?.djLab as { style?: string; name?: string } | undefined;
+    const activeDjStyle = tr?.active && this.incoming
+      ? (djLab?.name || djLab?.style || incomingPlan?.method || null)
+      : null;
+    const transition = tr?.active && this.incoming ? {
+      active: true,
+      progress: tr.t / Math.max(1, ((incomingPlan?.duration ?? 1) + (incomingPlan?.gap ?? 0)) * this.sampleRate),
+      method: incomingPlan?.method,
+      styleId: djLab?.style,
+      styleName: djLab?.name,
+      toTrackId: this.incoming.trackId,
+      toTitle: this.incoming.title,
+      toArtist: this.incoming.artist,
+    } : null;
+    const rawVolume = this.values.userVolume ?? this.values.volume ?? 1;
+    const volume = Number.isFinite(rawVolume) ? Math.max(0, Math.min(1, rawVolume)) : 1;
+    return {
+      trackId: cur?.trackId ?? null,
+      title: cur?.title ?? '',
+      artist: cur?.artist ?? '',
+      album: cur?.source.track.album ?? '',
+      coverUrl: cur?.coverUrl ?? '',
+      duration: cur ? cur.totalFrames / this.sampleRate : 0,
+      position,
+      playing: !!cur && !this.paused && !this.ended && !this.waiting && !this.failed && !starved,
+      active: !!cur && !this.failed,
+      volume,
+      muted: !!this.values.muted,
+      repeat,
+      activeDjStyle,
+      transition,
+    };
   }
   state(knownQueueRevision?: string): NativeMixState {
     const cur = this.current, position = this.position(cur), tr = this.tick?.transition;
@@ -811,6 +911,7 @@ export class DesktopPlayback {
     for (const item of this.slots) item?.abort.abort();
     this.slots = [null, null]; this.current = null; this.incoming = null; this.future = []; this.loop = []; this.history = []; this.tick = null;
     this.starting = false; this.waiting = false; this.ended = false; this.failed = false; this.error = undefined; this.resumeAfterDislike = false;
+    this.emitSnapshot();
     await this.audio.stop();
   }
 }

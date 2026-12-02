@@ -4,6 +4,7 @@ mod secrets;
 mod profile;
 mod power;
 mod process;
+mod hotkeys;
 use process::ManagedChild;
 use serde_json::{json, Value};
 use std::{env, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Mutex}, time::{Duration, Instant}};
@@ -17,6 +18,9 @@ struct Session {
     transport: mpsc::SyncSender<&'static str>,
     close_to_tray: Mutex<bool>,
     compact: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>>,
+    compact_snapping: AtomicBool,
+    compact_bounds: Mutex<Option<(Instant, i32, i32)>>,
+    hotkeys: hotkeys::HotkeyManager,
     profile: PathBuf,
     data_dir: PathBuf,
     resources: PathBuf,
@@ -66,19 +70,77 @@ fn stage_window_bounds(window: &tauri::WebviewWindow) {
         *state.window_bounds.lock().unwrap() = Some((Instant::now() + Duration::from_millis(250), bounds));
     }
 }
+struct SnapGuard<'a>(&'a AtomicBool);
+impl Drop for SnapGuard<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
+fn snap_compact_position(
+    pos_x: i32, pos_y: i32, win_w: u32, win_h: u32,
+    work_x: i32, work_y: i32, work_w: u32, work_h: u32, threshold: i32,
+) -> Option<(i32, i32)> {
+    let right = work_x + work_w as i32;
+    let bottom = work_y + work_h as i32;
+    let w = win_w as i32;
+    let h = win_h as i32;
+    let nx = if (pos_x - work_x).abs() <= threshold { work_x }
+        else if ((pos_x + w) - right).abs() <= threshold { right - w }
+        else { pos_x };
+    let ny = if (pos_y - work_y).abs() <= threshold { work_y }
+        else if ((pos_y + h) - bottom).abs() <= threshold { bottom - h }
+        else { pos_y };
+    (nx != pos_x || ny != pos_y).then_some((nx, ny))
+}
+fn handle_compact_moved(window: &tauri::WebviewWindow) {
+    let state = window.state::<Session>();
+    if state.compact.lock().unwrap().is_none() || window.is_minimized().unwrap_or(true) { return; }
+    if state.compact_snapping.swap(true, Ordering::AcqRel) { return; }
+    let _guard = SnapGuard(&state.compact_snapping);
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else { return; };
+    let mut final_pos = (pos.x, pos.y);
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let area = monitor.work_area();
+        let threshold = ((24.0 * monitor.scale_factor()).round() as i32).max(24);
+        if let Some((nx, ny)) = snap_compact_position(
+            pos.x, pos.y, size.width, size.height,
+            area.position.x, area.position.y, area.size.width, area.size.height, threshold,
+        ) {
+            if window.set_position(tauri::PhysicalPosition::new(nx, ny)).is_ok() {
+                final_pos = (nx, ny);
+            }
+        }
+    }
+    *state.compact_bounds.lock().unwrap() = Some((Instant::now() + Duration::from_millis(250), final_pos.0, final_pos.1));
+}
 fn flush_window_bounds(state: &Session, force: bool) {
     let mut prefs = state.prefs.lock().unwrap();
-    let mut pending = state.window_bounds.lock().unwrap();
-    if pending.as_ref().is_some_and(|(due, _)| force || *due <= Instant::now()) {
-        let (_, bounds) = pending.take().unwrap();
-        drop(pending);
-        if prefs["window"] != bounds {
-            let mut next = prefs.clone();
-            next["window"] = bounds;
-            match write_preferences(&state.profile, &next) {
-                Ok(()) => *prefs = next,
-                Err(error) => eprintln!("window preferences: {error}"),
+    let now = Instant::now();
+    let mut next = prefs.clone();
+    let mut changed = false;
+    {
+        let mut pending = state.window_bounds.lock().unwrap();
+        if pending.as_ref().is_some_and(|(due, _)| force || *due <= now) {
+            let (_, bounds) = pending.take().unwrap();
+            if prefs["window"] != bounds {
+                next["window"] = bounds;
+                changed = true;
             }
+        }
+    }
+    {
+        let mut pending_compact = state.compact_bounds.lock().unwrap();
+        if pending_compact.as_ref().is_some_and(|(due, _, _)| force || *due <= now) {
+            let (_, cx, cy) = pending_compact.take().unwrap();
+            let jx = json!(cx);
+            let jy = json!(cy);
+            if prefs["compactX"] != jx || prefs["compactY"] != jy {
+                next["compactX"] = jx;
+                next["compactY"] = jy;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        match write_preferences(&state.profile, &next) {
+            Ok(()) => *prefs = next,
+            Err(error) => eprintln!("window preferences: {error}"),
         }
     }
 }
@@ -253,7 +315,27 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             save_preferences(&state, "closeToTray", json!(enabled))?;
             *state.close_to_tray.lock().unwrap() = enabled; Ok(json!({"closeToTray":enabled}))
         }
-        "window-settings" => Ok(json!({"closeToTray":*state.close_to_tray.lock().unwrap(),"compact":state.compact.lock().unwrap().is_some(),"decorated":window.is_decorated().unwrap_or(true),"maximized":window.is_maximized().unwrap_or(false),"minimized":window.is_minimized().unwrap_or(false)})),
+        "window-settings" => {
+            let prefs = state.prefs.lock().unwrap();
+            Ok(json!({
+                "closeToTray": *state.close_to_tray.lock().unwrap(),
+                "compact": state.compact.lock().unwrap().is_some(),
+                "compactOnTop": prefs["compactOnTop"].as_bool().unwrap_or(true),
+                "globalHotkeys": state.hotkeys.is_enabled(),
+                "decorated": window.is_decorated().unwrap_or(true),
+                "maximized": window.is_maximized().unwrap_or(false),
+                "minimized": window.is_minimized().unwrap_or(false),
+            }))
+        }
+        "global-hotkeys" => {
+            let enabled = value
+                .as_ref()
+                .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()).or_else(|| v.as_bool()))
+                .ok_or("invalid global-hotkeys setting")?;
+            save_preferences(&state, "globalHotkeys", json!(enabled))?;
+            state.hotkeys.set_enabled(window.app_handle().clone(), enabled);
+            Ok(json!({"enabled": enabled, "globalHotkeys": enabled}))
+        }
         "pick-folder" => {
             let selected = window.app_handle().dialog().file().set_title("Папка с музыкой").blocking_pick_folder();
             Ok(selected.and_then(|v| v.into_path().ok()).map(|p| json!(p.to_string_lossy())).unwrap_or(Value::Null))
@@ -326,17 +408,52 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             Ok(result)
         }
         "compact" => {
-            let value = value.ok_or("invalid compact setting")?; let on = value["on"].as_bool().ok_or("invalid compact setting")?; let top = value["onTop"].as_bool().unwrap_or(true);
+            let value = value.ok_or("invalid compact setting")?;
+            let on = value["on"].as_bool().ok_or("invalid compact setting")?;
+            let top = value["onTop"].as_bool()
+                .unwrap_or_else(|| state.prefs.lock().unwrap()["compactOnTop"].as_bool().unwrap_or(true));
             if on {
-                let enter = { let mut previous = state.compact.lock().unwrap(); if previous.is_none() {
-                    *previous = Some((window.outer_position().map_err(|e| e.to_string())?, window.outer_size().map_err(|e| e.to_string())?)); true
-                } else { false } };
-                if enter { window.set_min_size(Some(tauri::LogicalSize::new(320.0, 150.0))).map_err(|e| e.to_string())?; window.set_size(tauri::LogicalSize::new(420.0, 176.0)).map_err(|e| e.to_string())?; }
+                let enter = {
+                    let mut previous = state.compact.lock().unwrap();
+                    if previous.is_none() {
+                        if window.is_maximized().unwrap_or(false) { let _ = window.unmaximize(); }
+                        *previous = Some((window.outer_position().map_err(|e| e.to_string())?, window.outer_size().map_err(|e| e.to_string())?));
+                        true
+                    } else { false }
+                };
+                if enter {
+                    window.set_min_size(Some(tauri::LogicalSize::new(320.0, 150.0))).map_err(|e| e.to_string())?;
+                    window.set_size(tauri::LogicalSize::new(420.0, 176.0)).map_err(|e| e.to_string())?;
+                    let (saved_x, saved_y) = {
+                        let prefs = state.prefs.lock().unwrap();
+                        (prefs["compactX"].as_i64(), prefs["compactY"].as_i64())
+                    };
+                    if let (Some(x), Some(y)) = (saved_x, saved_y) {
+                        if (-100000..=100000).contains(&x) && (-100000..=100000).contains(&y) {
+                            let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(420, 176));
+                            let visible = window.available_monitors().unwrap_or_default().iter().any(|m| {
+                                let p = m.position(); let s = m.size();
+                                x < i64::from(p.x) + i64::from(s.width) && y < i64::from(p.y) + i64::from(s.height)
+                                    && x + i64::from(size.width) > i64::from(p.x) && y + i64::from(size.height) > i64::from(p.y)
+                            });
+                            if visible {
+                                let _ = window.set_position(tauri::PhysicalPosition::new(x as i32, y as i32));
+                            }
+                        }
+                    }
+                }
             } else {
+                flush_window_bounds(&state, true);
                 let previous = state.compact.lock().unwrap().take();
-                if let Some((position, size)) = previous { window.set_size(size).map_err(|e| e.to_string())?; window.set_position(position).map_err(|e| e.to_string())?; window.set_min_size(Some(tauri::LogicalSize::new(960.0, 680.0))).map_err(|e| e.to_string())?; }
+                if let Some((position, size)) = previous {
+                    window.set_size(size).map_err(|e| e.to_string())?;
+                    window.set_position(position).map_err(|e| e.to_string())?;
+                    window.set_min_size(Some(tauri::LogicalSize::new(960.0, 680.0))).map_err(|e| e.to_string())?;
+                }
             }
-            window.set_always_on_top(on && top).map_err(|e| e.to_string())?; Ok(json!({"on":on,"onTop":top}))
+            save_preferences(&state, "compactOnTop", json!(top))?;
+            window.set_always_on_top(on && top).map_err(|e| e.to_string())?;
+            Ok(json!({"on":on,"onTop":top}))
         }
         "overlay" => Ok(json!({"transparent": value.and_then(|v| v.as_bool()).unwrap_or(false)})),
         "player-state" => {
@@ -374,6 +491,16 @@ mod tests {
         assert!(error.starts_with("Не удалось запустить установщик:"));
         assert!(recovered);
     }
+    #[test]
+    fn compact_snap_snaps_within_threshold_and_ignores_already_snapped_or_far() {
+        // Work area (0, 0, 1920, 1040), compact window 420x176, threshold 24.
+        assert_eq!(super::snap_compact_position(12, 100, 420, 176, 0, 0, 1920, 1040, 24), Some((0, 100)));
+        assert_eq!(super::snap_compact_position(1490, 850, 420, 176, 0, 0, 1920, 1040, 24), Some((1500, 864)));
+        assert_eq!(super::snap_compact_position(500, 15, 420, 176, 0, 0, 1920, 1040, 24), Some((500, 0)));
+        assert_eq!(super::snap_compact_position(500, 500, 420, 176, 0, 0, 1920, 1040, 24), None);
+        // Already aligned to edge -> returns None so Moved handler will not loop.
+        assert_eq!(super::snap_compact_position(0, 864, 420, 176, 0, 0, 1920, 1040, 24), None);
+    }
 }
 fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
     let state = window.state::<Session>();
@@ -407,6 +534,7 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
     let data_dir = initial["dataDir"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| profile.join("data"));
     let (transport, commands) = mpsc::sync_channel(8);
     Ok((Session { child: Mutex::new(child), transport, close_to_tray: Mutex::new(close_to_tray), compact: Mutex::new(None),
+        compact_snapping: AtomicBool::new(false), compact_bounds: Mutex::new(None), hotkeys: hotkeys::HotkeyManager::new(),
         profile, data_dir, resources, token, pcm, port, quitting: AtomicBool::new(false), exit_ready: AtomicBool::new(false),
         maintenance: AtomicBool::new(false), power: AtomicUsize::new(0), restart_generation: AtomicUsize::new(0),
         webview_visible: Mutex::new(None), prefs: Mutex::new(saved.clone()),
@@ -416,8 +544,10 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     let profile = session.profile.clone();
     let token = session.token.clone();
     let port = session.port;
+    let global_hotkeys = saved["globalHotkeys"].as_bool().unwrap_or(true);
     app.manage(session);
     let power = power::start(app.clone()); app.state::<Session>().power.store(power, Ordering::Relaxed);
+    if global_hotkeys { app.state::<Session>().hotkeys.set_enabled(app.clone(), true); }
     let origin = format!("http://127.0.0.1:{port}");
     let script = include_str!("../../bridge.js").replace("__MORA_ACCESS_TOKEN__", &token).replace("__MORA_PORT__", &port.to_string()).replace("__MORA_VERSION__", env!("CARGO_PKG_VERSION"));
     let trusted = origin.clone();
@@ -488,7 +618,10 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
             if *w.state::<Session>().close_to_tray.lock().unwrap() { api.prevent_close(); set_webview_visible(&w, false); let _ = w.hide(); }
         },
         WindowEvent::Resized(_) => { set_webview_visible(&w, w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)); stage_window_bounds(&w); },
-        WindowEvent::Moved(_) => stage_window_bounds(&w), _ => {}
+        WindowEvent::Moved(_) => {
+            if w.state::<Session>().compact.lock().unwrap().is_some() { handle_compact_moved(&w); }
+            else { stage_window_bounds(&w); }
+        }, _ => {}
     });
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -590,6 +723,9 @@ fn main() {
             handle.exit(code.unwrap_or(0));
         });
     } else if let tauri::RunEvent::Exit = event {
-        if let Some(state) = handle.try_state::<Session>() { power::stop(state.power.swap(0, Ordering::Relaxed)); }
+        if let Some(state) = handle.try_state::<Session>() {
+            state.hotkeys.stop();
+            power::stop(state.power.swap(0, Ordering::Relaxed));
+        }
     });
 }

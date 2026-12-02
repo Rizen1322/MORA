@@ -419,7 +419,9 @@ function findHandoffs(
   preferredHandoffA?: number,
   minFrac = 0.52,
 ): number[] {
-  const earliest = Math.max(A.audibleStart + minLead + 0.05, A.audibleStart + (A.audibleEnd - A.audibleStart) * minFrac, A.audibleEnd - 48);
+  const earliest = Number.isFinite(preferredHandoffA)
+    ? Math.max(A.audibleStart + minLead + 0.05, preferredHandoffA! - 2)
+    : Math.max(A.audibleStart + minLead + 0.05, A.audibleStart + (A.audibleEnd - A.audibleStart) * minFrac, A.audibleEnd - 48);
   const latest = A.audibleEnd - minTail - 0.05;
   if (latest <= earliest) return [];
 
@@ -430,7 +432,12 @@ function findHandoffs(
 
   const cands = ga.downbeats.filter((t) => t >= earliest && t <= latest);
   if (Number.isFinite(preferredHandoffA)) {
-    return [...cands].sort((x, y) => Math.abs(x - preferredHandoffA!) - Math.abs(y - preferredHandoffA!));
+    return [...cands].sort((x, y) => {
+      const fx = x >= preferredHandoffA! - 0.1 ? 0 : 1;
+      const fy = y >= preferredHandoffA! - 0.1 ? 0 : 1;
+      if (fx !== fy) return fx - fy;
+      return Math.abs(x - preferredHandoffA!) - Math.abs(y - preferredHandoffA!);
+    });
   }
   return [...cands].sort((x, y) => {
     const score = (t: number) => {
@@ -2648,12 +2655,53 @@ function pairStyleJitter(aId: string, bId: string, styleId: DjLabStyleId): numbe
   return (unit * 2 - 1) * 0.045;
 }
 
+const CHILL_BOOST_STYLES = new Set<DjLabStyleId>([
+  'eq-ghost-blend',
+  'club-beatmatch-blend',
+  'space-reverb-wash',
+  'submerge-emerge',
+  'air-peel-handoff',
+]);
+
+const CLUB_BOOST_STYLES = new Set<DjLabStyleId>([
+  'double-drop',
+  'slam-on-the-one',
+  'riser-tension-hijack',
+  'sidechain-pump-blend',
+  'filter-stutter-drop',
+  'beat-gate-cut',
+  'teaser-stabs',
+]);
+
+const CHAOS_BOOST_STYLES = new Set<DjLabStyleId>([
+  'backspin-slam',
+  'club-vinyl-brake',
+  'spiral-echo-launch',
+  'filter-stutter-drop',
+  'riser-tension-hijack',
+  'fakeout-drop-swap',
+  'beat-gate-cut',
+]);
+
 export function chooseDjLabTransition(
   a: DjLabTrack,
   b: DjLabTrack,
   settings: AutoMixSettings,
   history: DjLabStyleId[] = [],
+  preferredStyle?: DjLabStyleId,
+  preferredHandoffA?: number,
 ): TransitionPlan | null {
+  const disabledSet = new Set(settings.disabledDjStyles ?? []);
+  if (preferredStyle && !disabledSet.has(preferredStyle)) {
+    const preferred = planDjLabTransition(a, b, settings, preferredStyle, preferredHandoffA);
+    if (preferred) {
+      const djMeta = (preferred.debug.djLab as Record<string, unknown>) ?? {};
+      djMeta.directorReasons = ['выбрано вручную'];
+      preferred.debug.djLab = djMeta;
+      return preferred;
+    }
+  }
+
   const A = validAnalysis(a);
   const B = validAnalysis(b);
   if (!A || !B) return null;
@@ -2661,6 +2709,7 @@ export function chooseDjLabTransition(
   const gb = validGrid(B, false);
   if (!ga || !gb) return null;
   const bothStable = ga.stable && gb.stable;
+  const profile = settings.djProfile ?? 'balanced';
 
   const rel = tempoRelation(ga.bpm, gb.bpm);
   const bpmGap = rel.stretchPercent;
@@ -2678,7 +2727,9 @@ export function chooseDjLabTransition(
   let best: { styleId: DjLabStyleId; plan: TransitionPlan; score: number; why: string[] } | null = null;
 
   for (const spec of DJ_LAB_STYLES) {
-    const plan = planDjLabTransition(a, b, settings, spec.id);
+    if (disabledSet.has(spec.id)) continue;
+    if (profile === 'chill' && (SHOCKER_STYLES.has(spec.id) || LOOP_FAMILY.has(spec.id))) continue;
+    const plan = planDjLabTransition(a, b, settings, spec.id, preferredHandoffA);
     if (!plan) continue;
 
     const aLevel = measured(A, 'rmsDb', Math.max(A.audibleStart, plan.aExit - 8), Math.min(A.audibleEnd, plan.aExit + plan.swapAt)) + gainA;
@@ -2775,8 +2826,13 @@ export function chooseDjLabTransition(
       if (spec.id === 'club-vinyl-brake') score += 0.18;
     }
 
+    if (profile === 'chill' && CHILL_BOOST_STYLES.has(spec.id)) score += 0.18;
+    else if (profile === 'club' && CLUB_BOOST_STYLES.has(spec.id)) score += 0.15;
+    else if (profile === 'chaos' && CHAOS_BOOST_STYLES.has(spec.id)) score += 0.18;
+
     score += pairStyleJitter(a.id, b.id, spec.id);
-    const penalty = cooldownPenalty(spec.id, history);
+    let penalty = cooldownPenalty(spec.id, history);
+    if (profile === 'chaos' && SHOCKER_STYLES.has(spec.id)) penalty *= 0.5;
     score -= penalty;
 
     if (!best || score > best.score) {

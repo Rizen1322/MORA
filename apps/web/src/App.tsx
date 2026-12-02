@@ -25,6 +25,9 @@ import { ImportPage } from './pages/Import.tsx';
 import { VersionPanel } from './components/VersionPanel.tsx';
 import { SoundPanel } from './components/SoundPanel.tsx';
 import { LyricsPanel } from './components/LyricsPanel.tsx';
+import { YearInReviewPage } from './pages/YearInReview.tsx';
+import { StatsPage } from './pages/StatsPage.tsx';
+import { TransitionRatingChip } from './components/TransitionHud.tsx';
 
 function Page() {
   const { path } = useRoute();
@@ -70,6 +73,9 @@ function PageContent() {
       return <SourcesPage />;
     case 'settings':
       return <SettingsPage />;
+    case 'stats':
+    case 'statistics':
+      return <StatsPage />;
     case 'diagnostics':
       return <DiagnosticsPage />;
     case 'more':
@@ -155,8 +161,11 @@ function OfflineNotice() {
 }
 
 export function App() {
+  const { path, query } = useRoute();
   const motion = useApp((s) => s.settings?.ui.motion ?? 'system');
+  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
   useEffect(() => { document.documentElement.dataset.motion = motion; }, [motion]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   const queueOpen = useApp((s) => s.queueOpen);
   const panel = useApp((s) => s.panel);
   const full = useApp((s) => s.fullPlayer);
@@ -170,6 +179,10 @@ export function App() {
     })();
     return connectEvents();
   }, []);
+  if (path === '/year-in-review') {
+    const from = query.get('from');
+    return <div className="app"><TitleBar /><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></div>;
+  }
   return (
     <div className="app">
       <TitleBar />
@@ -188,6 +201,7 @@ export function App() {
       <TabBar />
       {full && <FullPlayer />}
       <VersionPanel />
+      <TransitionRatingChip />
       <Toasts />
       <UploadCard />
       <DropTarget />

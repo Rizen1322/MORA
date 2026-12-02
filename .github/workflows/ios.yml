@@ -48,14 +48,26 @@ jobs:
   build:
     if: inputs.ui_only != true
     needs: vitest
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 60 # release notes come from recent commits
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/audio-rust
+          cache-on-failure: true
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.2.app/Contents/Developer ]; then
+            DEV_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          else
+            DEV_DIR=$(python3 -c 'import glob,os,re; ver=lambda p: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?",p)) else (0,0,0); cands=sorted([p+"/Contents/Developer" for p in glob.glob("/Applications/Xcode_*.app") if os.path.isdir(p+"/Contents/Developer") and ver(p)[0]>=16], key=ver, reverse=True); cands=cands or (["/Applications/Xcode.app/Contents/Developer"] if os.path.isdir("/Applications/Xcode.app/Contents/Developer") else []); print(cands[0] if cands else "")')
+          fi
+          [ -n "$DEV_DIR" ] || { ls -d /Applications/Xcode*.app 2>/dev/null || true; echo "Xcode >= 16 not found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$DEV_DIR" xcodebuild -version
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -172,6 +184,7 @@ jobs:
         env:
           MORA_CARPLAY: ${{ inputs.carplay && '1' || '0' }}
           MORA_ICLOUD: ${{ inputs.icloud && '1' || '0' }}
+          MORA_SKIP_NPM_CI: '1'
         run: sh apps/mobile/scripts/ios-mac.sh --ipa
       - name: Verify CarPlay entitlement gate
         env:
@@ -204,24 +217,73 @@ jobs:
       - name: Compare the Swift AutoMix mixer with Node
         run: node apps/mobile/scripts/check-native-dsp.mjs
       - name: Test the real native host in a background iOS app
+        env:
+          MORA_SIM_ARCH: arm64
         run: node apps/mobile/scripts/check-native-host.mjs
       - name: Test the native queue on PCM files
+        env:
+          MORA_SIM_ARCH: arm64
         run: node apps/mobile/scripts/check-native-mix.mjs
       - name: Launch the complete native app in the simulator
+        env:
+          MORA_SIM_ARCH: arm64
         run: |
           sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
+          DEVICE=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; print(next((d["udid"] for r,a in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in a if "iPhone" in d["name"]), ""))')
+          if [ -z "$DEVICE" ]; then
+            DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next((d["udid"] for r,a in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in a if "iPhone" in d["name"]), ""))')
+            [ -n "$DEVICE" ] || { echo "No available iPhone simulator found" >&2; exit 1; }
+            xcrun simctl boot "$DEVICE"
+          fi
+          xcrun simctl bootstatus "$DEVICE" -b
           # WebKit bug 293831: simulator-only target override avoids its missing Swift overlay.
           xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/mora-ui" \
-            CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
-          DEVICE=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; print(next(d["udid"] for a in json.load(sys.stdin)["devices"].values() for d in a if "iPhone" in d["name"]))')
+            -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/mora-ui" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
           codesign --force --deep --sign - "$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
           xcrun simctl install "$DEVICE" "$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
-          xcrun simctl launch --console --terminate-running-process "$DEVICE" ru.mora.player > "$RUNNER_TEMP/mora-ui-console.log" 2>&1 &
-          LAUNCH_PID=$!
-          sleep 20
+          LAUNCH_PID=""
+          cleanup_launch() {
+            if [ -n "${LAUNCH_PID:-}" ]; then
+              kill "$LAUNCH_PID" 2>/dev/null || true
+              for _ in $(seq 1 5); do kill -0 "$LAUNCH_PID" 2>/dev/null || break; sleep 1; done
+              kill -KILL "$LAUNCH_PID" 2>/dev/null || true
+              wait "$LAUNCH_PID" 2>/dev/null || true
+              LAUNCH_PID=""
+            fi
+          }
+          trap cleanup_launch EXIT
+          launched=0
+          for attempt in 1 2; do
+            xcrun simctl launch --console --terminate-running-process "$DEVICE" ru.mora.player > "$RUNNER_TEMP/mora-ui-console.log" 2>&1 &
+            LAUNCH_PID=$!
+            for _ in $(seq 1 20); do
+              kill -0 "$LAUNCH_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$LAUNCH_PID" 2>/dev/null; then
+              launched=1
+              break
+            fi
+            wait "$LAUNCH_PID" 2>/dev/null || true
+            LAUNCH_PID=""
+            if [ "$attempt" -eq 1 ]; then
+              if grep -q "FBSOpenApplicationServiceErrorDomain" "$RUNNER_TEMP/mora-ui-console.log" 2>/dev/null; then
+                echo "Simulator launch attempt 1 hit FBSOpenApplicationServiceErrorDomain; retrying once..."
+              else
+                echo "Simulator launch attempt 1 exited early; retrying once..."
+              fi
+              sleep 2
+              xcrun simctl bootstatus "$DEVICE" -b
+            fi
+          done
+          if [ "$launched" -ne 1 ]; then
+            cat "$RUNNER_TEMP/mora-ui-console.log"
+            exit 1
+          fi
           xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/mora-native-home.png"
-          kill -0 "$LAUNCH_PID" || { cat "$RUNNER_TEMP/mora-ui-console.log"; exit 1; }
+          kill -0 "$LAUNCH_PID" 2>/dev/null || { cat "$RUNNER_TEMP/mora-ui-console.log"; exit 1; }
+          cleanup_launch
       - uses: actions/upload-artifact@v4
         with:
           name: MORA-native-ui-check
@@ -232,17 +294,31 @@ jobs:
 
   ui:
     if: inputs.ui_only == true
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 75
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/audio-rust
+          cache-on-failure: true
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.2.app/Contents/Developer ]; then
+            DEV_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          else
+            DEV_DIR=$(python3 -c 'import glob,os,re; ver=lambda p: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?",p)) else (0,0,0); cands=sorted([p+"/Contents/Developer" for p in glob.glob("/Applications/Xcode_*.app") if os.path.isdir(p+"/Contents/Developer") and ver(p)[0]>=16], key=ver, reverse=True); cands=cands or (["/Applications/Xcode.app/Contents/Developer"] if os.path.isdir("/Applications/Xcode.app/Contents/Developer") else []); print(cands[0] if cands else "")')
+          fi
+          [ -n "$DEV_DIR" ] || { ls -d /Applications/Xcode*.app 2>/dev/null || true; echo "Xcode >= 16 not found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$DEV_DIR" xcodebuild -version
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: npm
       - name: Prepare app
+        env:
+          MORA_SIM_ARCH: arm64
         run: |
           ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
           npm run build -w @automix/mobile
@@ -251,7 +327,7 @@ jobs:
       - name: Build simulator app
         run: |
           xcrun simctl list devices available -j > "$RUNNER_TEMP/mora-ui-devices.json"
-          DEVICE=$(python3 -c 'import json,sys; rows=[d for r,a in json.load(open(sys.argv[1]))["devices"].items() if r.endswith("iOS-26-2") for d in a if "iPhone" in d["name"]]; assert rows, "iOS 26.2 simulator is required for Liquid Glass verification"; print(next((d["udid"] for d in rows if d["name"] == "iPhone 17 Pro"), rows[0]["udid"]))' "$RUNNER_TEMP/mora-ui-devices.json")
+          DEVICE=$(python3 -c 'import json,re,sys; devices=json.load(open(sys.argv[1]))["devices"]; ver=lambda r: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"iOS-(\d+)(?:-(\d+))?(?:-(\d+))?$",r)) else (0,0,0); ios26=[(r,[d for d in a if "iPhone" in d["name"]]) for r,a in devices.items() if "iOS-26" in r and any("iPhone" in d["name"] for d in a)]; pref=[x for x in ios26 if x[0].endswith("iOS-26-2")]; rows=pref[0][1] if pref else (sorted(ios26,key=lambda x:ver(x[0]),reverse=True)[0][1] if ios26 else []); assert rows, "iOS 26 simulator is required for Liquid Glass verification"; print(next((d["udid"] for d in rows if d["name"] == "iPhone 17 Pro"), rows[0]["udid"]))' "$RUNNER_TEMP/mora-ui-devices.json")
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
           xcrun simctl boot "$DEVICE"
           xcrun simctl bootstatus "$DEVICE" -b

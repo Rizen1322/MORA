@@ -26,7 +26,16 @@
     }
   };
   const dispatchAudio = e => {
-    try { const value = JSON.parse(e.data); for (const fn of audioListeners) fn(value); } catch { /* invalid event */ }
+    try {
+      const value = JSON.parse(e.data);
+      if (value && value.type === 'desktop-settings') {
+        if (typeof value.globalHotkeys === 'boolean') {
+          void shell('global-hotkeys', { enabled: value.globalHotkeys }).catch(() => {});
+        }
+        return;
+      }
+      for (const fn of audioListeners) fn(value);
+    } catch { /* invalid event */ }
   };
   events.onmessage = dispatchAudio;
   let waveforms;
@@ -44,10 +53,11 @@
   document.addEventListener('visibilitychange', updateWaveforms);
   const shell = (action, value) => window.__TAURI_INTERNALS__.invoke('desktop_action', { action, value });
   document.addEventListener('mousedown', event => {
-    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.titlebar, .fp-top') ||
+    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.titlebar, .fp-top, .mini-capsule-drag') ||
         event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
     event.preventDefault();
-    void shell(event.detail === 2 ? 'window-maximize' : 'window-drag').catch(() => {});
+    const isMiniDrag = !!event.target.closest('.mini-capsule-drag');
+    void shell(event.detail === 2 && !isMiniDrag ? 'window-maximize' : 'window-drag').catch(() => {});
   });
   const subscribe = listeners => callback => {
     if (typeof callback !== 'function') return () => {};
@@ -84,7 +94,8 @@
     nativeMix: {
       startStation: native('startStation'), setStation: native('setStation'), startSource: native('startSource'),
       prepareQueue: (from, entries, previousId, loop, _signal, replaceFuture, manifest) => native('prepareQueue')(from, entries, previousId, loop, replaceFuture, manifest),
-      settings: native('settings'), stop: native('stop'), state: revision => revision ? native('state')(revision) : native('state')(), command: native('command'),
+      settings: native('settings'), stop: native('stop'), state: revision => revision ? native('state')(revision) : native('state')(),
+      command: (action, value) => value === undefined ? native('command')(action) : native('command')(action, value),
     },
     audioStart: device => invoke('/api/desktop/audio-start', { device }),
     audioCommand: command => invoke('/api/desktop/audio-command', command), audioStop: () => invoke('/api/desktop/audio-stop', {}),
@@ -106,7 +117,10 @@
     },
     resolverStatus: () => invoke('/api/desktop/resolver'), resolverCheck: () => invoke('/api/desktop/resolver/check', {}),
     resolverInstall: () => invoke('/api/desktop/resolver/install', {}), resolverRollback: () => invoke('/api/desktop/resolver/rollback', {}),
-    setCloseToTray: value => shell('close-to-tray', value === true), pickFolder: () => shell('pick-folder'),
+    setCloseToTray: value => shell('close-to-tray', value === true),
+    setGlobalHotkeys: enabled => shell('global-hotkeys', { enabled: enabled === true }),
+    setDiscordRpc: enabled => invoke('/api/desktop/discord-rpc', { enabled: enabled === true }),
+    pickFolder: () => shell('pick-folder'),
     openDataFolder: () => shell('open-data-folder'), importLibrary: async () => {
       importing = true; for (const fn of backendListeners) fn('importing');
       try { return await shell('import-library'); }

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
 import { stopRustCompute } from './rust-core.ts';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -38,6 +39,9 @@ import { Imports } from './public/imports.ts';
 import { registerImportRoutes } from './routes/imports.ts';
 import { YandexLikesImport } from './yandex-likes-import.ts';
 import { registerYandexLikesImportRoutes } from './routes/yandex-likes-import.ts';
+import { registerMixExportRoutes } from './routes/mix-export.ts';
+import { getOrCreateLanToken, registerLanSyncRoutes } from './routes/lan-sync.ts';
+import { WatchFolderService, registerWatchFolderRoutes } from './watch-folders.ts';
 
 export interface Services {
   cfg: AppConfig;
@@ -57,7 +61,11 @@ export interface Services {
   downloads: Downloads;
   imports: Imports;
   yandexLikesImport: YandexLikesImport;
+  watchFolders: WatchFolderService;
+  onRemoteCommand?: (command: string, value?: unknown) => void | Promise<unknown>;
 }
+
+export type ServerServices = Services;
 
 /** Strips credentials from URLs before they reach logs. */
 function redactUrl(url: string): string {
@@ -95,13 +103,14 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   lib.onTrackAdded = (t) => {analysis.ensure(t, 5);yandexReactions.attachTrack(t.id);};
   const automix = new AutoMixService(db, lib, analysis, new ReviewedTransitions(path.join(cfg.dataDir, 'reviewed-transitions.json')));
   const wave = new WaveService(db, lib, analysis);
+  const watchFolders = new WatchFolderService(db, lib, events);
   // Without a vocal model the switch has nothing to prepare; "off" would only disable phrasing, loops
   // and master tempo, which work without stems, and the switch is hidden then.
   if (!cfg.stemsPython) {
     const now = kvGet<{ automix?: Record<string, unknown> }>(db, 'settings', {});
     if (now.automix?.stemMixing === false) kvSet(db, 'settings', { ...now, automix: { ...now.automix, stemMixing: true } });
   }
-  const services: Services = { cfg, db, events, ff, lib, pcm, analysis, automix, wave, providers, stems, ffmpegVersion, yandexReactions, publicMusic, downloads, imports, yandexLikesImport };
+  const services: Services = { cfg, db, events, ff, lib, pcm, analysis, automix, wave, providers, stems, ffmpegVersion, yandexReactions, publicMusic, downloads, imports, yandexLikesImport, watchFolders };
 
   const app = Fastify({
     logger: opts.logger
@@ -126,9 +135,28 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
 
   // Other web pages and DNS-rebound names must not drive the local API.
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(cfg.host);
+  const lanToken = getOrCreateLanToken(db, cfg);
+  const safeMatch = (a: unknown, b: string) =>
+    typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+  const isLanEndpoint = (rawUrl: string) => {
+    const urlPath = rawUrl.split('?')[0];
+    return urlPath.startsWith('/api/lan/')
+      || urlPath === '/api/handoff'
+      || urlPath.startsWith('/api/remote/')
+      || urlPath === '/api/events'
+      || urlPath.startsWith('/api/covers/')
+      || /^\/api\/tracks\/[^/]+\/(pcm|cover|prepare|vocals\/pcm|analysis)$/.test(urlPath);
+  };
   app.addHook('onRequest', async (req, reply) => {
     const host = req.headers.host ?? '';
-    if (loopback && host && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) return reply.code(421).send({ error: 'недопустимый адрес' });
+    const headerToken = req.headers['x-access-token'];
+    const queryToken = (req.query as Record<string, string> | undefined)?.token;
+    const lanAuthorized = isLanEndpoint(req.url) && (
+      safeMatch(headerToken, lanToken)
+      || safeMatch(queryToken, lanToken)
+      || (cfg.accessToken ? safeMatch(headerToken, cfg.accessToken) || safeMatch(queryToken, cfg.accessToken) : false)
+    );
+    if (loopback && !lanAuthorized && host && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) return reply.code(421).send({ error: 'недопустимый адрес' });
     const origin = req.headers.origin;
     if (!origin || !req.url.startsWith('/api/')) return;
     let same = false;
@@ -169,6 +197,9 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   registerListeningPreparationRoutes(app, services);
   registerImportRoutes(app, services);
   registerYandexLikesImportRoutes(app, services);
+  const mixExports = registerMixExportRoutes(app, services);
+  registerWatchFolderRoutes(app, services);
+  registerLanSyncRoutes(app, services);
 
   if (fs.existsSync(path.join(cfg.webDist, 'index.html'))) {
     await app.register(fastifyStatic, { root: cfg.webDist, prefix: '/', index: ['index.html'] });
@@ -179,7 +210,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   }
 
   if (!opts.deferVerifySources) await lib.verifySources();
-  if (opts.startWorkers !== false) {analysis.start();stems.start();downloads.start();imports.start();}
+  if (opts.startWorkers !== false) {analysis.start();stems.start();downloads.start();imports.start();watchFolders.start();}
   yandexReactions.start();
 
   const timers = [
@@ -190,6 +221,8 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   const close = async () => {
     stopRustCompute();
     for (const t of timers) clearInterval(t);
+    watchFolders.close();
+    await mixExports.close();
     await yandexLikesImport.stop();
     const stoppedDownloads = downloads.stop();
     await publicMusic.stop();

@@ -24,7 +24,9 @@ export { ratingBias, ratingFeatures, ratingStats, type RatingStats } from './pla
 export { fallbackWithoutVocalStems } from './plan/first-words.ts';
 export { MixerCore, evalPoints, LANE_INDEX, type ArmedTransition, type MixerEvent, type DeckSnapshot } from './engine/mixer.ts';
 export { ChunkStore, CHUNK_FRAMES } from './engine/chunks.ts';
-export { planToArmed, renderTransitionOffline, type StereoPcm, type OfflineRender } from './engine/arm.ts';
+export { planToArmed, renderTransitionOffline, renderTransitionSteps, type StereoPcm, type OfflineRender } from './engine/arm.ts';
+export { buildMixTracklist, type MixExportChapter } from './engine/mix-export.ts';
+export { orderMixSet, mixSetScore, type MixSetItem } from './rec/mix-set.ts';
 export {
   recommendNext,
   transitionCompat,

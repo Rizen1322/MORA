@@ -2,8 +2,8 @@
 .catalog-search-header { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin: 12px 0 28px; }
 .catalog-eyebrow { color: var(--accent-soft); font-size: 12px; font-weight: 600; margin: 0 0 12px; letter-spacing: .14em; text-transform: uppercase; }
 .catalog-source-label { color: var(--text-2); font-size: 13px; padding-bottom: 4px; }
-.catalog-search-field { display: flex; gap: 12px; align-items: center; background: rgba(196, 240, 214, 0.06); border: 1px solid var(--line-strong); border-radius: 18px; padding: 4px 12px 4px 18px; min-height: 58px; max-width: 760px; box-shadow: 0 18px 40px -24px rgba(0, 8, 4, 0.8); transition: background 160ms, border-color 160ms; }
-.catalog-search-field:focus-within { background: var(--surface-3); border-color: rgba(147, 242, 192, 0.45); }
+.catalog-search-field { display: flex; gap: 12px; align-items: center; background: var(--tint-subtle); border: 1px solid var(--line-strong); border-radius: 18px; padding: 4px 12px 4px 18px; min-height: 58px; max-width: 760px; box-shadow: var(--shadow-lg); transition: background 160ms, border-color 160ms; }
+.catalog-search-field:focus-within { background: var(--surface-3); border-color: var(--tint-accent-line); }
 .catalog-search-field:focus-within { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
 .catalog-search-field input { background: transparent; border: 0; outline: 0; min-width: 0; flex: 1; color: var(--text); font: inherit; padding: 12px 0; }
 .catalog-search-field input::-webkit-search-cancel-button { display: none; }
@@ -87,7 +87,7 @@ a.catalog-best:hover { background: radial-gradient(90% 120% at 0% 0%, rgba(74, 2
 .catalog-skeleton-card span { display: block; width: 75%; height: 14px; background: var(--surface-2); border-radius: 3px; margin-top: 14px; }
 .catalog-skeleton-card span:last-child { width: 45%; }
 .catalog-skeleton-hero { height: 240px; background: var(--surface-2); border-radius: 24px; margin-bottom: 36px; }
-.catalog-playback-notice { position: sticky; top: 8px; z-index: 20; display: flex; gap: 12px; align-items: center; background: rgb(24 49 38 / 0.94); border: 1px solid var(--line-strong); border-radius: 16px; margin: 8px var(--gutter) 0; padding: 8px 12px; box-shadow: 0 12px 30px -10px rgba(0, 8, 4, 0.7); backdrop-filter: blur(16px); font-size: 13px; }
+.catalog-playback-notice { position: sticky; top: 8px; z-index: 20; display: flex; gap: 12px; align-items: center; background: var(--toast-bg); border: 1px solid var(--line-strong); border-radius: 16px; margin: 8px var(--gutter) 0; padding: 8px 12px; box-shadow: var(--shadow-lg); backdrop-filter: blur(16px); font-size: 13px; }
 .catalog-playback-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .catalog-spin { animation: catalog-spin 1s linear infinite; flex-shrink: 0; }
 @keyframes catalog-spin { to { transform: rotate(360deg); } }

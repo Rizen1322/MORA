@@ -1,0 +1,206 @@
+.year-review-entry {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 22px;
+  border: 1px solid var(--accent-wash);
+  border-radius: 20px;
+  background: linear-gradient(110deg, var(--accent-wash), transparent 70%);
+  color: var(--accent-soft);
+  text-decoration: none;
+}
+.year-review-entry:hover { border-color: var(--accent); }
+.year-review-entry h2 { margin: 0; color: var(--text); font-size: 1rem; }
+.year-review-entry p { margin: 4px 0 0; color: var(--text-2); font-size: .86rem; }
+
+.year-review {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  min-height: 0;
+  padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: radial-gradient(ellipse at 68% 34%, var(--review-glow), transparent 67%), #080e0c;
+  color: #eff8f2;
+  color-scheme: dark;
+}
+.desktop .year-review { top: var(--titlebar-h); }
+.desktop.compact .year-review { top: 34px; }
+.year-review-top, .year-review-segments, .year-review-stage, .year-review-actions {
+  width: min(100%, 1120px);
+  margin-inline: auto;
+}
+.year-review-top { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; }
+.year-review-wordmark { display: flex; align-items: center; justify-self: center; gap: 8px; font-weight: 750; letter-spacing: .18em; }
+.year-review-wordmark svg, .year-review-wordmark span { color: var(--review-ink); }
+.year-review-wordmark span { letter-spacing: .07em; font-variant-numeric: tabular-nums; }
+.year-review button { cursor: pointer; }
+.year-review-icon, .year-review-primary, .year-review-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  border-radius: 999px;
+  border: 1px solid #e6fff334;
+  background: #080e0c99;
+  color: #eff8f2;
+  font: inherit;
+  font-weight: 670;
+}
+.year-review-icon { width: 44px; padding: 0; }
+.year-review-icon:hover, .year-review-secondary:hover { border-color: var(--review-ink); }
+.year-review-primary, .year-review-secondary { padding: 0 17px; white-space: nowrap; }
+.year-review-primary { background: var(--review-ink); border-color: transparent; color: #09140e; }
+.year-review-primary:hover { filter: brightness(1.09); }
+.year-review :focus-visible { outline: 2px solid var(--review-ink); outline-offset: 3px; }
+
+.year-review-segments { grid-row: 2; display: flex; gap: 5px; }
+.year-review-segments button { flex: 1; visibility: visible; height: 28px; padding: 0; border: 0; background: none; }
+.year-review-segments span { height: 3px; display: block; overflow: hidden; border-radius: 6px; background: #e6fff333; }
+.year-review-segments i { display: block; height: 100%; background: var(--review-ink); transform: scaleX(var(--progress, 0)); transform-origin: left; }
+.year-review-stage { grid-row: 3; min-height: 0; overflow: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.year-review-stage:focus-visible { outline-offset: -2px; }
+.year-review-scene {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .88fr);
+  grid-template-areas: 'copy object';
+  align-items: center;
+  min-height: 100%;
+  gap: 24px;
+  padding: 14px clamp(8px, 4vw, 48px);
+  animation: year-review-reveal .6s cubic-bezier(.2, .8, .25, 1) both;
+}
+.year-review-copy { grid-area: copy; min-width: 0; position: relative; z-index: 1; }
+.year-review-copy h1 { margin: 0; font-size: clamp(1.3rem, 3vw, 2.45rem); letter-spacing: -.035em; line-height: 1.07; }
+.year-review-copy h1.year-review-intro-title { font-size: clamp(2.1rem, 6vw, 4.6rem); }
+.year-review-feature {
+  margin: 9px 0 0;
+  color: var(--review-ink);
+  font-size: clamp(2.35rem, 6vw, 5.2rem);
+  line-height: .98;
+  font-weight: 800;
+  letter-spacing: -.067em;
+  overflow-wrap: anywhere;
+}
+.year-review-detail { margin: 11px 0 0; color: #d3e2d9; font-size: clamp(.9rem, 2vw, 1.12rem); }
+.year-review-year { display: inline-flex; gap: 8px; align-items: center; margin-top: 16px; }
+.year-review-year select { font: inherit; color: inherit; background: #111c16; border: 1px solid #e6fff34d; border-radius: 10px; padding: 7px 10px; }
+.year-review-feature-cover.cover { width: clamp(76px, 18vh, 166px); aspect-ratio: 1; margin-top: 16px; border-radius: 13px; box-shadow: 0 14px 32px #0007; }
+
+.year-review-sculpture {
+  grid-area: object;
+  display: grid;
+  place-items: center;
+  justify-self: stretch;
+  perspective: 760px;
+  min-width: 0;
+  aspect-ratio: 1;
+  background: radial-gradient(closest-side, var(--review-glow), transparent);
+  animation: year-review-object-arrive .95s cubic-bezier(.16, 1, .3, 1) both;
+  pointer-events: none;
+}
+.year-review-record {
+  width: 76%;
+  aspect-ratio: 1;
+  position: relative;
+  transform-style: preserve-3d;
+  transform: rotateX(28deg) rotateY(-26deg) rotateZ(-20deg);
+  animation: year-review-vinyl 12s cubic-bezier(.38, 0, .62, 1) infinite alternate;
+}
+.year-review-scene[data-paused="true"] .year-review-record { animation-play-state: paused; }
+.year-review-scene[data-scene="1"] { --vinyl-x: 43deg; --vinyl-y: 26deg; --arrival: -42px; }
+.year-review-scene[data-scene="2"] { --vinyl-x: 14deg; --vinyl-y: 45deg; --arrival: 48px; --record-depth: -5px; }
+.year-review-scene[data-scene="3"] { --vinyl-x: -26deg; --vinyl-y: -30deg; --record-depth: -5px; }
+.year-review-scene[data-scene="4"] { --vinyl-x: 51deg; --vinyl-y: -21deg; --arrival: 50px; }
+.year-review-record i, .year-review-grooves { position: absolute; inset: 0; border-radius: 50%; }
+.year-review-record i {
+  transform: translateZ(calc(var(--depth) * var(--record-depth, -3px)));
+  border: 1px solid color-mix(in srgb, var(--review-ink) 44%, #080e0c);
+  background: linear-gradient(146deg, var(--review-glow), #070c0a 70%);
+}
+.year-review-grooves {
+  display: grid;
+  place-items: center;
+  transform: translateZ(2px);
+  background:
+    radial-gradient(circle, #080e0c 0 3%, var(--review-ink) 3.2% 5%, var(--review-glow) 5.4% 19%, transparent 19.5%),
+    conic-gradient(from 25deg, transparent, #dcffef70, transparent 30%, #0008 40%, transparent 52%, #dcffef72 64%, transparent 80%),
+    repeating-radial-gradient(circle, #0000 0 4px, #effef235 5px, #0000 7px),
+    radial-gradient(circle at 35% 22%, var(--review-ink), var(--review-glow) 56%, #070b09);
+  border: 1px solid var(--review-ink);
+  box-shadow: inset 0 0 28px #080e0c88, 0 12px 78px var(--review-glow);
+}
+.year-review-grooves svg { width: 27%; height: auto; color: var(--review-ink); opacity: .7; }
+
+.year-review-ranks, .year-review-months { padding: 0; margin: 14px 0 0; list-style: none; }
+.year-review-ranks { counter-reset: rank; }
+.year-review-ranks li {
+  counter-increment: rank;
+  display: grid;
+  grid-template-columns: 18px auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  min-height: 43px;
+  border-bottom: 1px solid #effff318;
+}
+.year-review-artist-ranks li { grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 32px; }
+.year-review-ranks li::before { content: counter(rank, decimal-leading-zero); font-size: .7rem; color: var(--review-ink); }
+.year-review-ranks strong, .year-review-ranks small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.year-review-ranks small, .year-review-count { color: #c9d8d0; font-size: .78rem; }
+.year-review-ranks .cover { border-radius: 6px; }
+.year-review-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 3px; gap: clamp(3px, .7vw, 9px); }
+.year-review-months li { height: 76px; display: grid; grid-template-rows: 1fr auto; gap: 5px; align-items: end; text-align: center; }
+.year-review-months li span { height: var(--month); min-height: 1px; border-radius: 4px 4px 1px 1px; background: var(--review-ink); opacity: .4; }
+.year-review-months li[data-peak="true"] span { opacity: 1; }
+.year-review-months small { font-size: clamp(.53rem, 1vw, .7rem); color: #c9d8d0; }
+.year-review-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 18px 0 0; }
+.year-review-summary dt { color: #c9d8d0; font-size: .82rem; }
+.year-review-summary dd { margin: 3px 0 0; font-size: 1.5rem; font-weight: 730; }
+.year-review-actions { grid-row: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; min-height: 44px; }
+.year-review-action-error { flex-basis: 100%; text-align: center; margin: 0; color: #ffd2ad; }
+
+@keyframes year-review-reveal {
+  from { opacity: 0; transform: translateY(13px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes year-review-object-arrive {
+  from { opacity: 0; transform: translate3d(var(--arrival, 28px), 20px, 0) scale(.8); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes year-review-vinyl {
+  from { transform: rotateX(var(--vinyl-x, 28deg)) rotateY(var(--vinyl-y, -26deg)) rotateZ(-24deg); }
+  to { transform: rotateX(calc(var(--vinyl-x, 28deg) + 18deg)) rotateY(calc(var(--vinyl-y, -26deg) - 30deg)) rotateZ(52deg); }
+}
+
+@media (max-width: 640px) and (orientation: portrait) {
+  .year-review { background: radial-gradient(ellipse at 55% 25%, var(--review-glow), transparent 68%), #080e0c; }
+  .year-review-scene {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'object' 'copy';
+    grid-template-rows: auto auto;
+    align-content: center;
+    gap: clamp(8px, 2.5svh, 25px);
+    padding-block: 4px 10px;
+  }
+  .year-review-copy { text-align: center; }
+  .year-review-feature { font-size: clamp(2rem, 10vw, 4rem); }
+  .year-review-sculpture { width: min(70vw, 31svh); justify-self: center; }
+  .year-review-scene:has(.year-review-ranks) .year-review-sculpture,
+  .year-review-scene:has(.year-review-feature-cover) .year-review-sculpture { width: min(52vw, 22svh); }
+  .year-review-feature-cover.cover { margin-inline: auto; width: clamp(67px, 13svh, 120px); }
+  .year-review-ranks { text-align: left; }
+  .year-review-summary { justify-content: center; }
+}
+@media (max-height: 550px) and (orientation: landscape) {
+  .year-review-scene { padding-block: 6px; }
+  .year-review-sculpture { width: min(100%, 48svh); justify-self: center; }
+  .year-review-feature { font-size: clamp(2rem, 8svh, 3.4rem); }
+}
+:root[data-motion="reduced"] .year-review :is(.year-review-record, .year-review-scene, .year-review-sculpture) { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .year-review :is(.year-review-record, .year-review-scene, .year-review-sculpture) { animation: none; }
+}

@@ -66,6 +66,8 @@ public class MoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "nativePlayerPresent", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "nativeLevels", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "nativeUiState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "nativeYearInReviewPlay", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "nativeYearInReviewShare", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "nativeDownloadList", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "nativeDownloadAdd", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "nativeDownloadAction", returnType: CAPPluginReturnPromise),
@@ -445,7 +447,7 @@ public class MoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
     @objc func nativeMixCommand(_ call: CAPPluginCall) {
         guard let action = call.getString("action") else { call.reject("Invalid command"); return }
-        nativeMix.command(action, time: call.getDouble("seekTime"), source: "page", completion: mixReply(call))
+        nativeMix.command(action, time: call.getDouble("seekTime"), style: call.getString("style"), source: "page", completion: mixReply(call))
     }
     /// iPhone full player: resolves with the way the sheet closed; a rejection keeps the web player.
     @objc func nativePlayerPresent(_ call: CAPPluginCall) {
@@ -549,6 +551,34 @@ public class MoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
     /// iPhone native shell (NativeShell.swift): the page's snapshot; resolves with whether the shell is on screen.
+    @objc func nativeYearInReviewPlay(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard NativeServerApp.booted else { call.resolve(["handled": false]); return }
+            guard let trackIds = call.getArray("trackIds") as? [String], (1...10).contains(trackIds.count),
+                  let year = call.getInt("year") else { call.reject("Не удалось открыть топ треков"); return }
+            do {
+                try await NativeQueueController.shared.play(trackIds: trackIds, at: 0, context: .init(type: "library", id: nil, label: "Итоги \(year)"))
+                call.resolve(["handled": true])
+            } catch { call.reject(error.localizedDescription) }
+        }
+    }
+
+    @objc func nativeYearInReviewShare(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            let bridge = self.bridge?.viewController
+            guard let presenter = bridge?.parent ?? bridge, presenter.presentedViewController == nil,
+                  let png = call.getString("png"), png.utf8.count <= 4_000_000,
+                  let data = Data(base64Encoded: png), let image = UIImage(data: data) else {
+                call.reject("Не удалось открыть меню «Поделиться»")
+                return
+            }
+            let sheet = UIActivityViewController(activityItems: [image], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = presenter.view
+            sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+            presenter.present(sheet, animated: true) { call.resolve() }
+        }
+    }
+
     @objc func nativeUiState(_ call: CAPPluginCall) {
         let state = call.options as? [String: Any] ?? [:]
         DispatchQueue.main.async {

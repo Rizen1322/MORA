@@ -11,6 +11,10 @@ export interface NativeProbe {
   command(action: MediaSessionAction, seekTime?: number): Promise<NativeProbeState>;
 }
 export interface NativePlaybackControls {
+  yearInReview?: {
+    play(trackIds: string[], year: number): Promise<{ handled: boolean }>;
+    share(png: string): Promise<void>;
+  };
   remapTracks?: (mapping: Record<string, string>) => Promise<void>;
   backups?: {
     list(): Promise<{ files: { name: string; cloud: boolean }[] }>;

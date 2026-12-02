@@ -10,7 +10,9 @@ command -v node >/dev/null || { echo "Нужен Node.js 22.13+ (https://nodejs.
 command -v xcodebuild >/dev/null || { echo "Нужен Xcode 26+ из App Store (Capacitor 8)"; exit 1; }
 
 # Electron (desktop app) is not needed for the iPhone build: skip its ~100 MB download.
-ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+if [ "${MORA_SKIP_NPM_CI:-}" != 1 ] || [ ! -d node_modules ]; then
+  ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+fi
 npm run build -w @automix/mobile
 case "${1:-}" in
   --check) sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator ;;

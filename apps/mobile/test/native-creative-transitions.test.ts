@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { planJSON } from '../src/native-preparation-core.ts';
+import { mixNowJSON, planJSON } from '../src/native-preparation-core.ts';
 import { creativePair } from '../../../packages/core/test/creative-fixtures.ts';
 import { DJ_LAB_STYLES } from '../../../packages/core/src/plan/dj-lab.ts';
 import { CREATIVE_TRANSITION_STYLES, planCreativeTransition } from '../../../packages/core/src/plan/creative.ts';
@@ -34,4 +34,34 @@ it('selects the new recipes through the actual native planJSON entry point', () 
   expect(selected).toBe(true);
   const result = JSON.parse(planJSON(JSON.stringify({ a: c.from, b: c.to, settings: { ...c.settings, entryMode: 'preserve' }, sampleRate: 48000 })));
   expect(result.plan.debug.creativeSelection).toBeUndefined();
+});
+
+it('supports preferredStyle override in planJSON and bar-aligned mixNowJSON', () => {
+  const c = creativePair('echo-adaptive');
+  const planned = JSON.parse(planJSON(JSON.stringify({
+    a: c.from,
+    b: c.to,
+    settings: c.settings,
+    preferredStyle: 'club-echo-drop',
+    sampleRate: 48000,
+  })));
+  expect(planned.plan.debug.djLab?.style).toBe('club-echo-drop');
+  expect(planned.transition.planId).toBe(planned.plan.id);
+
+  const pos = 32.0;
+  const mixNow = JSON.parse(mixNowJSON(JSON.stringify({
+    a: c.from,
+    b: c.to,
+    settings: { ...c.settings, mixOnNext: false },
+    position: pos,
+    catchUp: true,
+    preferredStyle: 'club-beatmatch-blend',
+    sampleRate: 48000,
+  })));
+  expect(mixNow.plan.debug.mixNow).toBe(true);
+  expect(mixNow.plan.debug.requested).toBe(true);
+  expect(mixNow.plan.aExit).toBeGreaterThanOrEqual(pos - 0.25);
+  expect(mixNow.plan.aExit).toBeLessThanOrEqual(pos + 12);
+  expect(mixNow.transition.planId).toBe(mixNow.plan.id);
+  expect(typeof mixNow.gainDb).toBe('number');
 });

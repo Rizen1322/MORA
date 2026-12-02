@@ -6,7 +6,7 @@ import { openVersionPanel } from './VersionPanel.tsx';
 import { api, type Track } from '../lib/api.ts';
 import { trackAlbumHref, trackArtistLinks, go } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
-import { ConfirmModal, Menu, Modal, PromptModal } from './common.tsx';
+import { ConfirmModal, Cover, Menu, Modal, PromptModal } from './common.tsx';
 import { react } from './TrackList.tsx';
 import { desktop } from '../lib/desktop.ts';
 
@@ -210,7 +210,37 @@ export function PlaylistPicker({ trackIds, onClose }: { trackIds: string[]; onCl
 function EditTrack({ track, onClose }: { track: Track; onClose: () => void }) {
   const [v, setV] = useState({ title: track.title, artist: track.artist, album: track.album, genre: track.genre, albumArtist: track.albumArtist, year: String(track.year ?? '') });
   const [busy, setBusy] = useState(false);
+  const [artBusy, setArtBusy] = useState(false);
+  const [artPreview, setArtPreview] = useState<string | null>(null);
   const submitting = useRef(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const onPickArt = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      useApp.getState().toast('Выберите изображение JPEG, PNG или WebP до 5 МБ', 'error');
+      return;
+    }
+    setArtBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+        reader.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      await api.updateArtwork(track.id, base64);
+      setArtPreview(dataUrl);
+      await useApp.getState().loadLibrary();
+      useApp.getState().toast('Обложка обновлена', 'success');
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
+    } finally {
+      setArtBusy(false);
+    }
+  };
+
   const save = async () => {
     if (!v.title.trim() || submitting.current) return;
     submitting.current = true;
@@ -242,6 +272,27 @@ function EditTrack({ track, onClose }: { track: Track; onClose: () => void }) {
         </>
       }
     >
+      {track.provider === 'local' && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <Cover url={artPreview ?? track.coverUrl} seed={track.album || track.id} size={64} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                void onPickArt(e.target.files?.[0]);
+                e.currentTarget.value = '';
+              }}
+            />
+            <button type="button" className="btn btn-secondary btn-sm" disabled={artBusy || busy} onClick={() => fileRef.current?.click()}>
+              {artBusy ? 'Загружаем…' : 'Сменить обложку'}
+            </button>
+            <span className="caption dim">JPEG, PNG или WebP до 5 МБ</span>
+          </div>
+        </div>
+      )}
       {(['title', 'artist', 'album', 'albumArtist', 'year', 'genre'] as const).map((k) => (
         <div className="field" key={k}>
           <label htmlFor={`edit-${k}`}>{{ title: 'Название', artist: 'Исполнитель', album: 'Альбом', albumArtist: 'Исполнитель альбома', year: 'Год', genre: 'Жанр' }[k]}</label>

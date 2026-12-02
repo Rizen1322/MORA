@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Lightning, Pause, Play, SkipBack, SkipForward, X } from '@phosphor-icons/react';
+import { api, type Lyrics } from '../lib/api.ts';
+import { controller, trackOf, useApp } from '../store/app.ts';
+import { Cover, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
+import { PlayerBackdrop } from './PlayerBackdrop.tsx';
+import { TransitionMomentHud } from './TransitionHud.tsx';
+import { WaveformSeekbar } from './WaveformSeekbar.tsx';
+import { WordLyricLine } from './WordLyricLine.tsx';
+import { methodShort } from '../lib/format.ts';
+
+/** Fullscreen TV / Party karaoke overlay with synced word-level lyrics and live DJ HUD. */
+export function PartyMode({ onClose }: { onClose: () => void }) {
+  const p = useApp((s) => s.player);
+  const ready = useApp((s) => s.lyricsReady);
+  const t = trackOf(p.queue[p.index]?.trackId);
+  const nextTrack = trackOf((p.transition?.active ? p.transition.plan.toTrackId : p.nextPlan?.toTrackId) ?? p.queue[p.index + 1]?.trackId);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lyricsBoxRef = useRef<HTMLDivElement>(null);
+  const reduced = useReducedMotion();
+  useDialogFocus(dialogRef, onClose);
+
+  const [lyrics, setLyrics] = useState<{ id: string; data?: Lyrics }>({ id: '' });
+  const recording = `${t?.id ?? ''}/${t?.binding?.assetId ?? ''}`;
+
+  useEffect(() => {
+    if (!t) return;
+    const ctl = new AbortController();
+    setLyrics({ id: recording });
+    api.lyrics(t.id, false, ctl.signal)
+      .then((data) => {
+        if (!ctl.signal.aborted) setLyrics({ id: recording, data });
+      })
+      .catch(() => {});
+    return () => ctl.abort();
+  }, [t?.id, t?.binding?.assetId, ready?.hash]);
+
+  const data = lyrics.id === recording ? lyrics.data : undefined;
+  const offset = (data?.offsetMs ?? 0) / 1000;
+  const lines = data?.wordLines ?? (data?.status === 'synced' ? data.lines : []);
+  const now = p.position + offset;
+  let active = -1;
+  for (let i = 0; i < lines.length && lines[i].t <= now; i++) active = i;
+
+  useEffect(() => {
+    if (active < 0) return;
+    const box = lyricsBoxRef.current;
+    const el = box?.querySelector<HTMLElement>(`[data-line="${active}"]`);
+    if (!box || !el) return;
+    box.scrollTo({ top: el.offsetTop - box.clientHeight * 0.36, behavior: reduced ? 'auto' : 'smooth' });
+  }, [active, reduced]);
+
+  const onSeek = useCallback((time: number) => controller.seek(Math.max(0, time - offset)), [offset]);
+
+  if (!t) return null;
+  const playing = p.status === 'playing' || p.status === 'buffering';
+  const k = p.transition?.active ? p.transition.progress : 0;
+
+  return (
+    <div className="party-mode" role="dialog" aria-modal="true" aria-label="Режим вечеринки" ref={dialogRef}>
+      <PlayerBackdrop cover={t.coverUrl} next={nextTrack?.coverUrl ?? null} k={k} />
+      <header className="party-top">
+        <div style={{ minWidth: 0 }}>
+          <div className="caption dim" style={{ textTransform: 'uppercase', letterSpacing: '0.12em' }}>Режим вечеринки</div>
+          <div className="t-title ellipsis" style={{ fontSize: 18 }}>{t.title} — <span className="muted">{t.artist}</span></div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {p.transition?.active ? (
+            <TransitionMomentHud transition={p.transition} />
+          ) : p.nextPlan ? (
+            <span className="automix-pill">
+              <span className="pulse" aria-hidden="true" />
+              Далее · {methodShort(p.nextPlan)}
+            </span>
+          ) : null}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Выйти из режима вечеринки">
+            <X size={16} /> Выйти
+          </button>
+        </div>
+      </header>
+
+      <div className="party-main">
+        <div className="party-cover-stage">
+          <div className={`party-sleeve ${playing ? 'is-playing' : ''}`}>
+            <div className="party-vinyl" aria-hidden="true" />
+            <Swap k={t.id}>
+              <Cover url={t.coverUrl} seed={t.album || t.id} alt={`Обложка: ${t.title}`} />
+            </Swap>
+          </div>
+          {nextTrack && (
+            <div className="caption muted ellipsis" style={{ maxWidth: '100%' }}>
+              Дальше: <strong>{nextTrack.title}</strong> · {nextTrack.artist}
+            </div>
+          )}
+        </div>
+
+        <div className="party-lyrics-box" ref={lyricsBoxRef} aria-label="Караоке-текст">
+          {!data ? (
+            <p className="muted">Загружаем текст…</p>
+          ) : data.wordLines ? (
+            data.wordLines.map((line, i) => (
+              <WordLyricLine
+                key={i}
+                line={line}
+                index={i}
+                active={i === active}
+                past={i < active}
+                now={i === active ? now : i < active ? Infinity : -Infinity}
+                onSeek={onSeek}
+              />
+            ))
+          ) : data.status === 'synced' ? (
+            lines.map((l, i) => (
+              <button
+                key={i}
+                data-line={i}
+                className={`lyrics-line ${i === active ? 'now' : i < active ? 'past' : ''}`}
+                aria-current={i === active ? 'true' : undefined}
+                onClick={() => onSeek(l.t)}
+              >
+                {l.text || '♪'}
+              </button>
+            ))
+          ) : data.status === 'plain' ? (
+            <div className="lyrics-plain" style={{ fontSize: 'clamp(20px, 2.2vw, 30px)', lineHeight: 1.65 }}>
+              {data.plain}
+            </div>
+          ) : (
+            <p className="muted" style={{ fontSize: 22 }}>Текст для этого трека не найден.</p>
+          )}
+        </div>
+      </div>
+
+      <footer className="party-bottom">
+        <WaveformSeekbar p={p} trackId={t.id} />
+        <div className="party-controls-row">
+          <div className="small muted ellipsis">{p.context?.label ?? 'Очередь'}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            <button type="button" className="icon-btn" aria-label="Предыдущий" onClick={() => void controller.prevTrack()}>
+              <SkipBack size={24} weight="fill" />
+            </button>
+            <button type="button" className="play-circle lg" aria-label={playing ? 'Пауза' : 'Слушать'} onClick={() => controller.toggle()}>
+              {playing ? <Pause size={26} weight="fill" /> : <Play size={26} weight="fill" />}
+            </button>
+            <button type="button" className="icon-btn mix-now-btn" aria-label="Свести сейчас" title="Свести сейчас" onClick={() => void controller.mixNow()}>
+              <Lightning size={22} weight="fill" />
+            </button>
+            <button type="button" className="icon-btn" aria-label="Следующий" onClick={() => void controller.nextTrack()}>
+              <SkipForward size={24} weight="fill" />
+            </button>
+          </div>
+          <div style={{ width: 90 }} />
+        </div>
+      </footer>
+    </div>
+  );
+}

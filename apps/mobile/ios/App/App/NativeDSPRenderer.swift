@@ -2603,6 +2603,8 @@ final class NativeQueueRenderer {
     private var events: [[String: Any]] = []
     private let left = FBuf(8192, 0), right = FBuf(8192, 0) // one host buffer
     var trackCount: Int { tracks.count }
+    var currentSourceHorizon: Double { core.decks[current % 2].position() / sampleRate }
+    var isTransitionOrPromotionActive: Bool { core.isTransitionActive || promote || advance || endedLast || core.main != current % 2 }
 
     init(folder: URL, config: [String: Any]) throws {
         guard let sr = config["sampleRate"] as? Double, [44100.0, 48000.0].contains(sr),

@@ -1,5 +1,16 @@
 import type { FastifyReply } from 'fastify';
 
+export interface HandoffSnapshot {
+  trackId: string;
+  title?: string;
+  artist?: string;
+  positionSec: number;
+  playing: boolean;
+  queueTrackIds?: string[];
+  updatedAt: number;
+  deviceName?: string;
+}
+
 export type ServerEvent =
   | { type: 'lyrics'; trackId:string; hash:string }
   | { type: 'library'; reason: string; trackId?: string }
@@ -7,8 +18,11 @@ export type ServerEvent =
   | { type: 'import'; jobId: string; done: number; total: number; current?: string; errors: number; finished?: boolean }
   | { type: 'providers' }
   | { type: 'settings' }
-  | { type: 'playlists' }
+  | { type: 'playlists'; playlistId?: string }
   | { type: 'transition-recipe'; playlistId: string }
+  | { type: 'mix-export'; jobId: string; status: 'running' | 'done' | 'error'; progress: number; trackIndex: number; totalTracks: number; error?: string }
+  | { type: 'handoff'; snapshot: HandoffSnapshot }
+  | { type: 'remote'; command: string; value?: unknown }
   | { type: 'download'; job: { id: string; key: string; title: string; state: string; progress: number; error: string | null; trackId: string | null } };
 
 /** Server-sent events hub. */

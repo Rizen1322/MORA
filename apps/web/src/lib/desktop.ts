@@ -33,6 +33,8 @@ export interface DesktopBridge {
   setTitlebarOverlay(transparent: boolean): Promise<{ transparent: boolean }>;
   onCompact(cb: (on: boolean) => void): () => void;
   setCloseToTray(value: boolean): Promise<{ closeToTray: boolean }>;
+  setDiscordRpc?(enabled: boolean): Promise<{ ok?: boolean }>;
+  setGlobalHotkeys?(enabled: boolean): Promise<{ ok?: boolean }>;
   pickFolder(): Promise<string | null>;
   openDataFolder(): Promise<string>;
   importLibrary(): Promise<{ status: 'done' | 'cancelled' | 'error'; message?: string }>;

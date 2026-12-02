@@ -1,12 +1,27 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ClockCounterClockwise, GearSix, Plugs, ChartLine, Waveform, DownloadSimple } from '@phosphor-icons/react';
+import {
+  ArrowsClockwise,
+  Broadcast,
+  ChartBar,
+  ChartLine,
+  ClockCounterClockwise,
+  Copy,
+  DeviceMobile,
+  DownloadSimple,
+  FolderPlus,
+  GearSix,
+  Plugs,
+  Trash,
+  Waveform,
+} from '@phosphor-icons/react';
 import { desktop } from '../lib/desktop.ts';
 import { HOTKEY_ACTIONS, comboLabel, comboOf, hotkeys, reservedCombo, resetHotkeys, setHotkey, type HotkeyAction } from '../lib/hotkeys.ts';
 import { setSplashEnabled, splashEnabled } from '../lib/splash.ts';
-import { api, type StemGpu, type StemHealth } from '../lib/api.ts';
-import { plural } from '../lib/format.ts';
-import { phone, useApp } from '../store/app.ts';
+import { api, type DjProfileInfo, type DjStyleInfo, type LanInfo, type StemGpu, type StemHealth, type UiTheme, type WatchFolder } from '../lib/api.ts';
+import { DJ_LAB_STYLE_LABEL, plural } from '../lib/format.ts';
+import { generateQr, qrSvgPath } from '../lib/qr.ts';
+import { applyHandoff, controller, markHandoffPushed, phone, useApp } from '../store/app.ts';
 import { enableNativeUi } from '../lib/native-ui.ts';
 import { nativePlaybackControls } from '../lib/playback-trace.ts';
 import { ConfirmModal, Switch } from '../components/common.tsx';
@@ -143,9 +158,11 @@ function VocalPreparation({ stems, offline, loading, onChange }: { stems?: StemH
   </div>;
 }
 
-/** Windows app options: tray behaviour, library folder and import of an existing library. */
+/** Windows app options: tray behaviour, library folder, integrations and import of an existing library. */
 function DesktopSettings() {
   const toast = useApp((st) => st.toast);
+  const s = useApp((st) => st.settings);
+  const save = useApp((st) => st.saveSettings);
   const [info, setInfo] = useState<Awaited<ReturnType<NonNullable<typeof desktop>['getSettings']>> | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [resolver, setResolver] = useState<Awaited<ReturnType<NonNullable<typeof desktop>['resolverStatus']>> | null>(null);
@@ -167,10 +184,32 @@ function DesktopSettings() {
     return desktop!.onImport((p) => setProgress(p.total ? p.done / p.total : null));
   }, []);
   if (!info) return null;
+  const discordRpc = !!s?.desktop?.discordRpc;
+  const globalHotkeys = s?.desktop?.globalHotkeys ?? true;
   return (
     <Group title="Приложение" footer={resolverError ? <span role="alert" className="error-text">{resolverError}</span> : resolverMessage ? <span role="status">{resolverMessage}</span> : undefined}>
       <Row title="Закрывать окно в трей" desc="Музыка играет и после закрытия окна. Выйти можно через значок в области уведомлений.">
         <Switch checked={info.closeToTray} onChange={(v) => void desktop!.setCloseToTray(v).then((r) => setInfo({ ...info, ...r }))} label="Закрывать окно в трей" />
+      </Row>
+      <Row title="Discord Rich Presence" desc="Показывать текущий трек и статус AutoMix в профиле Discord.">
+        <Switch
+          checked={discordRpc}
+          onChange={(v) => {
+            void save({ desktop: { ...(s?.desktop ?? {}), discordRpc: v } });
+            void window.automixDesktop?.setDiscordRpc?.(v).catch(() => {});
+          }}
+          label="Discord Rich Presence"
+        />
+      </Row>
+      <Row title="Глобальные горячие клавиши" desc="Управление воспроизведением (Play/Pause, Next, Prev), когда окно MORA свёрнуто.">
+        <Switch
+          checked={globalHotkeys}
+          onChange={(v) => {
+            void save({ desktop: { ...(s?.desktop ?? {}), globalHotkeys: v } });
+            void window.automixDesktop?.setGlobalHotkeys?.(v).catch(() => {});
+          }}
+          label="Глобальные горячие клавиши"
+        />
       </Row>
       <Row title="Папка медиатеки" desc={<span className="pref-path">{info.dataDir}</span>}>
         <button className="btn btn-ghost btn-sm" onClick={() => void desktop!.openDataFolder()}>Открыть</button>
@@ -275,6 +314,273 @@ export function SettingsTabs({ path }: { path: string }) {
   );
 }
 
+const THEME_OPTIONS: { id: UiTheme; label: string; desc: string; bg: string; card: string; accent: string }[] = [
+  { id: 'emerald', label: 'Изумрудная', desc: 'Хвойная ночь', bg: '#050d0a', card: '#10221a', accent: '#4ade9a' },
+  { id: 'amoled', label: 'AMOLED Чёрная', desc: 'Чистый чёрный фон', bg: '#000000', card: '#0d0d0d', accent: '#4ade9a' },
+  { id: 'dynamic', label: 'Динамическая обложка', desc: 'Палитра текущего трека', bg: '#0c1014', card: 'linear-gradient(135deg, #275675, #6c2d4f)', accent: '#f5c86e' },
+  { id: 'light', label: 'Светлая', desc: 'Дневной режим', bg: '#f4f7f5', card: '#ffffff', accent: '#138452' },
+];
+
+const DEFAULT_DJ_PROFILES: DjProfileInfo[] = [
+  { id: 'chill', name: 'Фон', description: 'Мягкие длинные переходы без резких эффектов.' },
+  { id: 'balanced', name: 'Баланс', description: 'Естественный микс под темп и настроение треков.' },
+  { id: 'club', name: 'Клуб', description: 'Плотный битматч, фильтры, лупы и дроп-переходы.' },
+  { id: 'chaos', name: 'Хаос', description: 'Смелые эксперименты, бэкспины и неожиданные приёмы.' },
+];
+
+function WatchFoldersGroup() {
+  const toast = useApp((st) => st.toast);
+  const [folders, setFolders] = useState<WatchFolder[]>([]);
+  const [pathInput, setPathInput] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = () => {
+    void api.watchFolders().then((r) => setFolders(r.folders ?? [])).catch(() => {});
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const add = async (dirPath: string) => {
+    const trimmed = dirPath.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    try {
+      await api.addWatchFolder(trimmed);
+      setPathInput('');
+      load();
+      toast('Папка добавлена и поставлена на сканирование', 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Group title="Отслеживаемые папки" footer="Новые аудиофайлы в этих папках автоматически попадают в медиатеку.">
+      <Row wide title="Добавить папку" desc="Укажите путь на диске или выберите папку в проводнике.">
+        <form
+          style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void add(pathInput);
+          }}
+        >
+          <input
+            className="input"
+            placeholder="Например, D:\Music"
+            value={pathInput}
+            disabled={busy}
+            onChange={(e) => setPathInput(e.target.value)}
+            style={{ flex: 1, minWidth: 160, height: 36 }}
+            aria-label="Путь к отслеживаемой папке"
+          />
+          {desktop && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={async () => {
+                const picked = await desktop!.pickFolder();
+                if (picked) void add(picked);
+              }}
+            >
+              <FolderPlus size={16} /> Выбрать…
+            </button>
+          )}
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !pathInput.trim()}>
+            Добавить
+          </button>
+        </form>
+      </Row>
+      {folders.map((f) => (
+        <div key={f.id} className="watch-folder-row">
+          <div style={{ minWidth: 0 }}>
+            <div className="small pref-path" style={{ fontWeight: 600 }}>{f.path}</div>
+            <div className="caption dim">
+              {typeof f.trackCount === 'number' ? `Треков: ${f.trackCount}` : 'Подключена'}
+              {f.lastScanAt ? ` · проверена ${new Date(f.lastScanAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}` : ''}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Пересканировать ${f.path}`}
+              title="Пересканировать"
+              onClick={async () => {
+                try {
+                  await api.scanWatchFolder(f.id);
+                  toast('Сканирование запущено', 'info');
+                  load();
+                } catch (e) {
+                  toast((e as Error).message, 'error');
+                }
+              }}
+            >
+              <ArrowsClockwise size={17} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Удалить папку ${f.path}`}
+              title="Удалить из отслеживаемых"
+              onClick={async () => {
+                try {
+                  await api.removeWatchFolder(f.id);
+                  load();
+                  toast('Папка удалена из отслеживания');
+                } catch (e) {
+                  toast((e as Error).message, 'error');
+                }
+              }}
+            >
+              <Trash size={17} />
+            </button>
+          </div>
+        </div>
+      ))}
+    </Group>
+  );
+}
+
+function LanSyncGroup() {
+  const toast = useApp((st) => st.toast);
+  const [info, setInfo] = useState<LanInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void api.lanInfo().then(setInfo).catch(() => {});
+  }, []);
+
+  const primaryHost = info?.hosts?.[0] ?? (typeof location !== 'undefined' ? location.hostname : 'localhost');
+  const baseUrl = info ? `http://${primaryHost}:${info.port}` : '';
+  const remoteUrl = info ? `${baseUrl}/?remote=1&token=${encodeURIComponent(info.token)}` : '';
+  const qr = useMemo(() => {
+    const payload = info?.qrPayload || remoteUrl;
+    if (!payload) return null;
+    try {
+      return generateQr(payload);
+    } catch {
+      return null;
+    }
+  }, [info?.qrPayload, remoteUrl]);
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`${label} скопирован`, 'success');
+    } catch {
+      toast('Не удалось скопировать в буфер обмена', 'error');
+    }
+  };
+
+  const pushQueueToPhone = async () => {
+    setBusy(true);
+    try {
+      const s = controller.state;
+      const queue = s.queue.map((e) => e.trackId);
+      if (!queue.length) {
+        toast('Очередь пуста — нечего отправлять', 'info');
+        return;
+      }
+      markHandoffPushed();
+      await api.handoffPush({
+        queue,
+        index: Math.max(0, s.index),
+        position: s.position,
+        playing: s.status === 'playing' || s.status === 'buffering',
+        trackId: s.queue[s.index]?.trackId,
+        context: s.context,
+        deviceName: info?.deviceName,
+        updatedAt: Date.now(),
+      });
+      toast('Очередь отправлена для продолжения на телефоне', 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pullSession = async () => {
+    setBusy(true);
+    try {
+      const { handoff } = await api.handoffGet();
+      const applied = await applyHandoff(handoff);
+      toast(applied ? 'Сессия перенесена на это устройство' : 'Активной сессии на других устройствах нет', applied ? 'success' : 'info');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Group title="Wi-Fi синхронизация и Handoff (LAN)" footer="Отсканируйте QR-код телефоном в той же Wi-Fi сети, чтобы управлять плеером или забрать очередь.">
+      {info ? (
+        <>
+          <div className="lan-sync-body">
+            {qr && (
+              <div className="lan-qr-box" aria-label="QR-код для подключения по Wi-Fi">
+                <svg
+                  width={132}
+                  height={132}
+                  viewBox={`0 0 ${qr.size + 4} ${qr.size + 4}`}
+                  shapeRendering="crispEdges"
+                  role="img"
+                  aria-label="QR-код подключения к MORA"
+                >
+                  <rect width="100%" height="100%" fill="#ffffff" />
+                  <path d={qrSvgPath(qr, 2)} fill="#102018" />
+                </svg>
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+              <div className="small" style={{ fontWeight: 600 }}>
+                <Broadcast size={16} style={{ verticalAlign: 'middle', marginRight: 6, color: 'var(--accent-soft)' }} />
+                {info.deviceName || 'MORA Сервер'}
+              </div>
+              <div className="caption muted pref-path">
+                Адрес: <strong>{baseUrl}</strong>
+                {info.hosts.length > 1 ? ` (всего IP: ${info.hosts.join(', ')})` : ''}
+              </div>
+              <div className="caption muted pref-path">
+                Токен: <code>{info.token}</code>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyText(baseUrl, 'Адрес')}>
+                  <Copy size={15} /> Копировать адрес
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => void copyText(info.token, 'Токен')}>
+                  <Copy size={15} /> Копировать токен
+                </button>
+                <a className="btn btn-ghost btn-sm" href={remoteUrl} target="_blank" rel="noreferrer noopener">
+                  <DeviceMobile size={15} /> Пульт управления
+                </a>
+              </div>
+            </div>
+          </div>
+          <Row wide title="Передача воспроизведения (Handoff)" desc="Мгновенно перенесите текущую очередь и позицию трека между устройствами.">
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void pushQueueToPhone()}>
+              Отправить очередь на телефон
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void pullSession()}>
+              Забрать сессию
+            </button>
+          </Row>
+        </>
+      ) : (
+        <Row title="Локальная сеть" desc="Данные о LAN-подключении недоступны.">
+          <span className="tag">Офлайн</span>
+        </Row>
+      )}
+    </Group>
+  );
+}
+
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} МБ`;
 
 export function SettingsPage() {
@@ -287,9 +593,21 @@ export function SettingsPage() {
   })));
   const [health, setHealth] = useState<Awaited<ReturnType<typeof api.health>> | null>(null);
   const [healthOffline, setHealthOffline] = useState(false);
+  const [djStyles, setDjStyles] = useState<DjStyleInfo[]>(() =>
+    Object.entries(DJ_LAB_STYLE_LABEL).map(([id, name]) => ({ id, category: 'club', name, description: name })),
+  );
+  const [djProfiles, setDjProfiles] = useState<DjProfileInfo[]>(DEFAULT_DJ_PROFILES);
   // Vocal separation needs a configured local model; the iPhone and desktop apps ship none.
   const vocalModel = !mobileApp && !!health?.stems?.available;
   const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    void api.djStyles()
+      .then((res) => {
+        if (res.styles?.length) setDjStyles(res.styles);
+        if (res.profiles?.length) setDjProfiles(res.profiles);
+      })
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -310,6 +628,14 @@ export function SettingsPage() {
   const a = s.automix;
   const set = (patch: Partial<typeof a>) => void save({ automix: { ...a, ...patch } });
   const off = !a.enabled;
+  const disabledSet = new Set(a.disabledDjStyles ?? []);
+  const toggleDjStyle = (styleId: string) => {
+    const next = new Set(disabledSet);
+    if (next.has(styleId)) next.delete(styleId);
+    else next.add(styleId);
+    set({ disabledDjStyles: [...next] });
+  };
+  const currentTheme: UiTheme = s.ui.theme ?? 'emerald';
   return (
     <div className="main-inner prefs-page">
       <h1 className="page-title">Настройки</h1>
@@ -322,6 +648,23 @@ export function SettingsPage() {
           </Row>
           <Row title="Сводить по кнопке «Следующий»" desc="Первое нажатие — короткий переход, второе переключает сразу.">
             <Switch checked={a.mixOnNext ?? true} disabled={off} onChange={(v) => set({ mixOnNext: v })} label="Сводить по кнопке «Следующий»" />
+          </Row>
+          <Row wide title="Профиль диджея" desc="Определяет смелость подбора стилей и эффектов в DJ-лаборатории.">
+            <div className="dj-profile-grid" role="group" aria-label="Профиль диджея">
+              {djProfiles.map((prof) => (
+                <button
+                  key={prof.id}
+                  type="button"
+                  className="dj-profile-btn"
+                  disabled={off}
+                  aria-pressed={(a.djProfile ?? 'balanced') === prof.id}
+                  onClick={() => set({ djProfile: prof.id })}
+                >
+                  <strong>{prof.name}</strong>
+                  <span>{prof.description}</span>
+                </button>
+              ))}
+            </div>
           </Row>
           <Row wide title="Характер переходов" desc="В режиме «Авто» способ и длина зависят от музыки.">
             <select className="select" aria-label="Характер переходов" value={a.style} onChange={(e) => set({ style: e.target.value as typeof a.style })} disabled={off}>
@@ -336,6 +679,36 @@ export function SettingsPage() {
               <option value="preserve">Сохранять начало</option>
             </select>
           </Row>
+          <details className="dj-styles-disclosure">
+            <summary>
+              <span>Разрешённые DJ-стили</span>
+              <span className="caption muted tnum">
+                {djStyles.length - disabledSet.size} из {djStyles.length}
+              </span>
+            </summary>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+              <span className="caption muted">Отключите приёмы, которые не хотите слышать в автоматических переходах.</span>
+              {disabledSet.size > 0 && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => set({ disabledDjStyles: [] })}>
+                  Включить все
+                </button>
+              )}
+            </div>
+            <div className="dj-styles-grid">
+              {djStyles.map((st) => {
+                const enabledStyle = !disabledSet.has(st.id);
+                return (
+                  <div key={st.id} className={`dj-style-card ${enabledStyle ? '' : 'is-disabled'}`}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="small" style={{ fontWeight: 600 }}>{st.name}</div>
+                      <div className="caption muted" style={{ marginTop: 2 }}>{st.description}</div>
+                    </div>
+                    <Switch checked={enabledStyle} disabled={off} onChange={() => toggleDjStyle(st.id)} label={st.name} />
+                  </div>
+                );
+              })}
+            </div>
+          </details>
         </Group>
 
         <Group title="Воспроизведение">
@@ -362,7 +735,29 @@ export function SettingsPage() {
 
         <Group title="Офлайн" footer={<>Загрузка идёт через любое подключение, в том числе мобильное: встроенный браузер iPhone не сообщает приложению тип сети. Скачанное — в разделе <a href="#/downloads">Загрузки</a>.</>}>
           <Row title="Скачивать лайкнутые треки" desc="Треки из YouTube, SoundCloud и Яндекс Музыки с отметкой «Нравится» сохраняются на устройство. Снятие отметки скачанное не удаляет.">
-            <Switch checked={!!s.downloads?.autoLiked} onChange={(v) => void save({ downloads: { autoLiked: v } })} label="Скачивать лайкнутые треки" />
+            <Switch checked={!!s.downloads?.autoLiked} onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), autoLiked: v } })} label="Скачивать лайкнутые треки" />
+          </Row>
+          <Row wide title="Сохранять последних лайков" desc="Сколько свежих понравившихся треков держать офлайн.">
+            <Slider
+              label="Сохранять последних лайков"
+              value={s.downloads?.keepLikes ?? 50}
+              min={0}
+              max={200}
+              step={5}
+              onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), keepLikes: v } })}
+              format={(v) => `${v} треков`}
+            />
+          </Row>
+          <Row wide title="Размер офлайн-кэша" desc="Предел места под сохранённые треки.">
+            <Slider
+              label="Размер офлайн-кэша"
+              value={s.downloads?.maxCacheGb ?? 4}
+              min={0.5}
+              max={32}
+              step={0.5}
+              onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), maxCacheGb: v } })}
+              format={(v) => `${v.toFixed(1).replace('.', ',')} ГБ`}
+            />
           </Row>
         </Group>
 
@@ -387,6 +782,24 @@ export function SettingsPage() {
         </Group>
 
         <Group title="Оформление">
+          <div className="theme-swatches" role="group" aria-label="Тема оформления">
+            {THEME_OPTIONS.map((th) => (
+              <button
+                key={th.id}
+                type="button"
+                className="theme-swatch-card"
+                aria-pressed={currentTheme === th.id}
+                onClick={() => void save({ ui: { ...s.ui, theme: th.id } })}
+              >
+                <div className="theme-swatch-preview" style={{ background: th.bg }}>
+                  <i style={{ background: th.card }} />
+                  <i style={{ background: th.accent }} />
+                </div>
+                <strong className="small">{th.label}</strong>
+                <span className="caption dim">{th.desc}</span>
+              </button>
+            ))}
+          </div>
           <Row wide title="Анимации" desc="«Минимум движения» заменяет визуализации статичным оформлением.">
             <select className="select" aria-label="Анимации" value={s.ui.motion ?? 'system'} onChange={(e) => void save({ ui: { ...s.ui, motion: e.target.value as 'system' | 'full' | 'reduced' } })}>
               <option value="system">Как в системе</option><option value="full">Полные анимации</option><option value="reduced">Минимум движения</option>
@@ -399,6 +812,9 @@ export function SettingsPage() {
             </select>
           </Row>
         </Group>
+
+        <WatchFoldersGroup />
+        <LanSyncGroup />
 
         <Group title="Медиатека">
           <Row title="Проверить файлы" desc="Найти треки, файлы которых перемещены или удалены.">
@@ -475,6 +891,7 @@ export function SettingsPage() {
 export function MorePage() {
   const items = [
     { href: '#/wave', label: 'Моя волна', hint: 'Бесконечный поток под ваше настроение', Icon: Waveform },
+    { href: '#/stats', label: 'Статистика', hint: 'Топ треков, BPM, тональности и переходы', Icon: ChartBar },
     { href: '#/history', label: 'История', hint: 'Что звучало и как сменялись треки', Icon: ClockCounterClockwise },
     { href: '#/sources', label: 'Источники музыки', hint: 'Файлы, серверы и Яндекс Музыка', Icon: Plugs },
     { href: '#/diagnostics', label: 'Диагностика AutoMix', hint: 'Всё ли в порядке со звуком и переходами', Icon: ChartLine },

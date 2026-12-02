@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/onest';
 import '@fontsource-variable/unbounded';
 import './styles/app.css';
+import './styles/themes.css';
 import './styles/music-studio.css';
 import './styles/home-focus.css';
 import './styles/desktop.css';

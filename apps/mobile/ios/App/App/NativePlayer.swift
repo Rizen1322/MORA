@@ -234,8 +234,8 @@ enum NativePlayerSheet {
         let controller = NativePlayerHostingController(rootView: NativePlayerView(model: model))
         model.controller = controller
         model.onFinish = finished
-        controller.overrideUserInterfaceStyle = .dark
-        controller.view.backgroundColor = UIColor(red: 5 / 255, green: 13 / 255, blue: 10 / 255, alpha: 1)
+        controller.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
+        controller.view.backgroundColor = UIColor(Color.moraBackground)
         if #available(iOS 18.0, *), let resolvedSource {
             let options = UIViewController.Transition.ZoomOptions()
             options.dimmingColor = UIColor.black.withAlphaComponent(0.45)
@@ -261,9 +261,21 @@ final class NativePlayerModel: ObservableObject {
     @Published var state = NativePlayerState()
     @Published private(set) var artwork: UIImage?
     @Published private(set) var blurredArtwork: UIImage?
+    @Published private(set) var nextArtwork: UIImage?
+    @Published private(set) var peaks: [Double] = []
+    @Published private(set) var mixingNow = false
+    @Published var ratingChip: (logId: Int, styleName: String)?
+    @Published private(set) var ratingBusy = false
     @Published private(set) var artists: [NativeCatalogLink] = []
     @Published private(set) var albumPath: String?
     private var navigationTrack = ""
+    private var peaksTrack = ""
+    private var peaksCache: [String: [Double]] = [:]
+    private var peaksOrder: [String] = []
+    private var nextArtworkKey = ""
+    private var lastBlendStyleName: String?
+    private var ratingDismissTask: Task<Void, Never>?
+    private var shownRatingLogIds: Set<Int> = []
     /// The seek target from the moment the finger lifts until the host reports it.
     @Published var scrub: Double?
     @Published private(set) var reaction = 0
@@ -301,7 +313,7 @@ final class NativePlayerModel: ObservableObject {
                 ])
                 self.artwork = store.artwork ?? store.byId[p.trackId]?.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(p.trackId)
-                if !p.trackId.isEmpty { loadNavigation(p.trackId) }
+                if !p.trackId.isEmpty { loadNavigation(p.trackId); loadPeaksIfNeeded(p.trackId) }
             } else if let now = store.ui.now {
                 self.state = NativePlayerState([
                     "active": true,
@@ -313,7 +325,7 @@ final class NativePlayerModel: ObservableObject {
                 ])
                 self.artwork = now.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(now.id)
-                if !now.id.isEmpty { loadNavigation(now.id) }
+                if !now.id.isEmpty { loadNavigation(now.id); loadPeaksIfNeeded(now.id) }
             }
             store.$ui.map(\.playback).removeDuplicates().assign(to: &$modes)
             store.$banner.assign(to: &$banner)
@@ -402,12 +414,38 @@ final class NativePlayerModel: ObservableObject {
             let nextReaction = NativeShellStore.shared?.reaction(next.trackId) ?? 0
             if nextReaction != self.reaction { self.reaction = nextReaction }
             if !next.active { self.stop(); self.close("close"); return }
+            let wasBlending = self.state.blending
+            let prevBlendStyle = self.lastBlendStyleName
+            if next.blending {
+                self.lastBlendStyleName = next.activeMixLabel ?? self.lastBlendStyleName
+            }
+            if next.blending && !wasBlending {
+                let impact: UIImpactFeedbackGenerator.FeedbackStyle = NativePlayerState.isHardImpact(
+                    djStyle: next.activeDjStyle,
+                    method: next.activeMixMethod
+                ) ? .heavy : .soft
+                UIImpactFeedbackGenerator(style: impact).impactOccurred()
+            }
             if next.entryId != self.state.entryId { self.scrub = nil }
             if next != self.state {
                 self.receivedAt = Date()
                 self.state = next
             }
+            if !next.blending && wasBlending {
+                self.captureTransitionRatingChip(
+                    logId: next.lastTransitionLogId,
+                    styleName: next.lastTransitionStyleName ?? prevBlendStyle ?? "AutoMix"
+                )
+            } else if let logId = next.lastTransitionLogId,
+                      !next.blending,
+                      next.lastTransitionEntryId == next.entryId,
+                      !self.shownRatingLogIds.contains(logId),
+                      self.ratingChip == nil {
+                self.presentRatingChip(logId: logId, styleName: next.lastTransitionStyleName ?? prevBlendStyle ?? "AutoMix")
+            }
             if next.trackId != self.navigationTrack { self.loadNavigation(next.trackId) }
+            if next.trackId != self.peaksTrack { self.loadPeaksIfNeeded(next.trackId) }
+            self.loadNextArtworkIfNeeded(next.upcoming.first)
             let key = "\(next.entryId)|\(next.artworkReady)"
             if key != self.artworkKey {
                 self.artworkKey = key
@@ -422,6 +460,7 @@ final class NativePlayerModel: ObservableObject {
                             guard let self, self.artworkKey == key else { return }
                             self.artwork = rendered
                             self.blurredArtwork = blurred
+                            MoraThemeManager.shared.updateDynamic(from: rendered)
                         }
                         return
                     }
@@ -432,12 +471,14 @@ final class NativePlayerModel: ObservableObject {
                             guard let self, self.artworkKey == key else { return }
                             self.artwork = img
                             self.blurredArtwork = blurred
+                            MoraThemeManager.shared.updateDynamic(from: img)
                         }
                     } else {
                         await MainActor.run {
                             guard let self, self.artworkKey == key else { return }
                             self.artwork = nil
                             self.blurredArtwork = nil
+                            MoraThemeManager.shared.updateDynamic(from: nil)
                         }
                     }
                 }
@@ -446,7 +487,7 @@ final class NativePlayerModel: ObservableObject {
     }
 
     /// The same command path as the lock screen.
-    private func send(_ action: String, time: Double? = nil, then: (() -> Void)? = nil) {
+    private func send(_ action: String, time: Double? = nil, style: String? = nil, then: (() -> Void)? = nil) {
         // `then` runs once the post-command state is shown, so a seek target never flashes back to the old position.
         if !host.active, let store = NativeShellStore.shared {
             Task { @MainActor in
@@ -456,6 +497,7 @@ final class NativePlayerModel: ObservableObject {
                     } else {
                         var args: [String: Any] = ["action": action]
                         if let time { args["time"] = time }
+                        if let style { args["style"] = style }
                         _ = try await store.call("playerCommand", args)
                     }
                 } catch { self.actionError = error.localizedDescription }
@@ -463,10 +505,13 @@ final class NativePlayerModel: ObservableObject {
             }
             return
         }
-        host.command(action, time: time, source: "player") { [weak self] _ in
+        host.command(action, time: time, style: style, source: "player") { [weak self] result in
             if let self {
                 if action == "pause" || action == "seekto" {
                     Task { @MainActor in NativeQueueController.shared.saveCurrentPosition() }
+                }
+                if case .failure(let error) = result, action == "mixnow" {
+                    self.actionError = error.localizedDescription
                 }
                 self.refresh(then: then)
             } else { then?() }
@@ -477,11 +522,150 @@ final class NativePlayerModel: ObservableObject {
         if action == "play" || action == "pause" { state.playing = action == "play" }
         send(action)
     }
+    func mixNow(style: String? = nil) {
+        guard !mixingNow, !state.blending, !state.upcoming.isEmpty else { return }
+        mixingNow = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if !host.active, let store = NativeShellStore.shared {
+            Task { @MainActor in
+                defer { self.mixingNow = false }
+                do {
+                    if store.sharedLibrary {
+                        try await NativeQueueController.shared.command("mixnow")
+                    } else {
+                        var args: [String: Any] = ["action": "mixnow"]
+                        if let style { args["style"] = style }
+                        _ = try await store.call("playerCommand", args)
+                    }
+                    store.show("Сведение подготовлено")
+                } catch { self.actionError = error.localizedDescription }
+                self.refresh()
+            }
+            return
+        }
+        host.command("mixnow", style: style, source: "player") { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.mixingNow = false
+                if case .failure = result {
+                    NativeShellStore.shared?.show("Не удалось свести прямо сейчас")
+                } else {
+                    NativeShellStore.shared?.show("Сводим со следующим треком")
+                }
+                self.refresh()
+            }
+        }
+    }
     func seek(to time: Double) {
         scrub = time
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         send("seekto", time: time) { [weak self] in
             if self?.scrub == time { self?.scrub = nil }
+        }
+    }
+    func rateTransition(_ rating: String) {
+        guard let chip = ratingChip, !ratingBusy else { return }
+        ratingBusy = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let logId = chip.logId
+        ratingDismissTask?.cancel()
+        ratingDismissTask = nil
+        ratingChip = nil
+        Task { @MainActor in
+            defer { self.ratingBusy = false }
+            _ = try? await NativeServerApp.request("POST", "/api/automix/log/\(logId)/rating", body: ["rating": rating])
+            NativeShellStore.shared?.show(rating == "good" ? "Отметили удачный переход" : "Учтём в будущих миксах")
+        }
+    }
+    private func captureTransitionRatingChip(logId: Int?, styleName: String) {
+        if let logId, logId > 0 {
+            presentRatingChip(logId: logId, styleName: styleName)
+            return
+        }
+        guard NativeShellStore.shared?.sharedLibrary == true else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard let res = try? await NativeServerApp.request("GET", "/api/automix/log?limit=1"),
+                  let first = (res["items"] as? [[String: Any]])?.first,
+                  let id = (first["id"] as? NSNumber)?.intValue, id > 0,
+                  first["rating"] == nil || first["rating"] is NSNull else { return }
+            self.presentRatingChip(logId: id, styleName: styleName)
+        }
+    }
+    private func presentRatingChip(logId: Int, styleName: String) {
+        guard shownRatingLogIds.insert(logId).inserted else { return }
+        ratingDismissTask?.cancel()
+        ratingChip = (logId, styleName)
+        ratingDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            if self.ratingChip?.logId == logId {
+                self.ratingChip = nil
+            }
+        }
+    }
+    private func loadPeaksIfNeeded(_ id: String) {
+        peaksTrack = id
+        guard !id.isEmpty else { peaks = []; return }
+        if let cached = peaksCache[id] { peaks = cached; return }
+        peaks = []
+        guard NativeShellStore.shared?.sharedLibrary == true else { return }
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
+        Task { @MainActor [weak self] in
+            guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis"),
+                  let analysis = res["analysis"] as? [String: Any],
+                  let rawPeaks = analysis["peaks"] as? [NSNumber], !rawPeaks.isEmpty else { return }
+            let doubles = rawPeaks.map(\.doubleValue).filter { $0.isFinite && $0 >= 0 }
+            let downsampled = Self.downsamplePeaks(doubles, targetBars: 72)
+            guard let self else { return }
+            self.peaksCache[id] = downsampled
+            self.peaksOrder.removeAll { $0 == id }
+            self.peaksOrder.append(id)
+            if self.peaksOrder.count > 40 {
+                self.peaksCache.removeValue(forKey: self.peaksOrder.removeFirst())
+            }
+            if self.state.trackId == id { self.peaks = downsampled }
+        }
+    }
+    private static func downsamplePeaks(_ input: [Double], targetBars: Int) -> [Double] {
+        guard !input.isEmpty, targetBars > 0 else { return [] }
+        if input.count <= targetBars {
+            let peakMax = max(0.001, input.max() ?? 1)
+            return input.map { min(1, max(0.08, $0 / peakMax)) }
+        }
+        var out: [Double] = []
+        out.reserveCapacity(targetBars)
+        let step = Double(input.count) / Double(targetBars)
+        var maxPeak = 0.001
+        for i in 0..<targetBars {
+            let lo = min(input.count - 1, Int(Double(i) * step))
+            let hi = min(input.count, max(lo + 1, Int(Double(i + 1) * step)))
+            var m = 0.0
+            for j in lo..<hi { if input[j] > m { m = input[j] } }
+            out.append(m)
+            if m > maxPeak { maxPeak = m }
+        }
+        return out.map { min(1, max(0.08, $0 / maxPeak)) }
+    }
+    private func loadNextArtworkIfNeeded(_ nextRow: NativePlayerRow?) {
+        let key = "\(nextRow?.id ?? "")|\(nextRow?.trackId ?? "")"
+        guard key != nextArtworkKey else { return }
+        nextArtworkKey = key
+        guard let nextRow else { nextArtwork = nil; return }
+        if let b64 = nextRow.artwork, let data = Data(base64Encoded: b64), let img = UIImage(data: data) {
+            nextArtwork = img
+            return
+        }
+        let cover = nextRow.cover ?? NativeShellStore.shared?.byId[nextRow.trackId]?.cover
+        guard let cover else { nextArtwork = nil; return }
+        if let cached = NativeCovers.cached(cover) {
+            nextArtwork = cached
+            return
+        }
+        Task { @MainActor [weak self] in
+            let img = await NativeCovers.image(cover)
+            guard let self, self.nextArtworkKey == key else { return }
+            self.nextArtwork = img
         }
     }
 
@@ -650,6 +834,8 @@ final class NativePlayerModel: ObservableObject {
     /// Also reached by swipe-down, which dismisses without close().
     func finish() {
         stop()
+        ratingDismissTask?.cancel()
+        ratingDismissTask = nil
         onFinish?(action); onFinish = nil
     }
 }
@@ -712,22 +898,192 @@ final class NativeSleepTimer: ObservableObject {
     }
 }
 
+enum MoraTheme: String, CaseIterable {
+    case emerald, amoled, dynamic, light
+
+    var title: String {
+        switch self {
+        case .emerald: return "Изумруд"
+        case .amoled: return "AMOLED"
+        case .dynamic: return "Динамическая"
+        case .light: return "Светлая"
+        }
+    }
+}
+
+final class MoraThemeStore: @unchecked Sendable {
+    static let shared = MoraThemeStore()
+    static let defaultsKey = "mora.ui.theme"
+    private let lock = NSLock()
+    private var _theme: MoraTheme
+    private var _dynamicAccent: UIColor = UIColor(red: 74 / 255, green: 222 / 255, blue: 154 / 255, alpha: 1)
+    private var _dynamicBg: UIColor = UIColor(red: 5 / 255, green: 13 / 255, blue: 10 / 255, alpha: 1)
+    private var _dynamicSurface: UIColor = UIColor(red: 13 / 255, green: 25 / 255, blue: 20 / 255, alpha: 1)
+    private var _dynamicElevated: UIColor = UIColor(red: 20 / 255, green: 38 / 255, blue: 30 / 255, alpha: 1)
+
+    private init() {
+        let saved = UserDefaults.standard.string(forKey: Self.defaultsKey) ?? "emerald"
+        _theme = MoraTheme(rawValue: saved) ?? .emerald
+    }
+
+    var theme: MoraTheme {
+        lock.lock(); defer { lock.unlock() }
+        return _theme
+    }
+
+    func setTheme(_ theme: MoraTheme) {
+        lock.lock(); _theme = theme; lock.unlock()
+        UserDefaults.standard.set(theme.rawValue, forKey: Self.defaultsKey)
+    }
+
+    func setDynamic(accent: UIColor, bg: UIColor, surface: UIColor, elevated: UIColor) {
+        lock.lock()
+        _dynamicAccent = accent
+        _dynamicBg = bg
+        _dynamicSurface = surface
+        _dynamicElevated = elevated
+        lock.unlock()
+    }
+
+    var background: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        switch _theme {
+        case .emerald: return UIColor(red: 5 / 255, green: 13 / 255, blue: 10 / 255, alpha: 1)
+        case .amoled: return .black
+        case .dynamic: return _dynamicBg
+        case .light: return UIColor(red: 244 / 255, green: 246 / 255, blue: 245 / 255, alpha: 1)
+        }
+    }
+
+    var surface: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        switch _theme {
+        case .emerald: return UIColor(red: 13 / 255, green: 25 / 255, blue: 20 / 255, alpha: 1)
+        case .amoled: return UIColor(red: 12 / 255, green: 12 / 255, blue: 14 / 255, alpha: 1)
+        case .dynamic: return _dynamicSurface
+        case .light: return .white
+        }
+    }
+
+    var elevated: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        switch _theme {
+        case .emerald: return UIColor(red: 20 / 255, green: 38 / 255, blue: 30 / 255, alpha: 1)
+        case .amoled: return UIColor(red: 24 / 255, green: 24 / 255, blue: 28 / 255, alpha: 1)
+        case .dynamic: return _dynamicElevated
+        case .light: return UIColor(red: 232 / 255, green: 238 / 255, blue: 235 / 255, alpha: 1)
+        }
+    }
+
+    var mint: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        switch _theme {
+        case .emerald, .amoled: return UIColor(red: 74 / 255, green: 222 / 255, blue: 154 / 255, alpha: 1)
+        case .dynamic: return _dynamicAccent
+        case .light: return UIColor(red: 14 / 255, green: 159 / 255, blue: 98 / 255, alpha: 1)
+        }
+    }
+
+    var gold: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        switch _theme {
+        case .light: return UIColor(red: 196 / 255, green: 132 / 255, blue: 14 / 255, alpha: 1)
+        default: return UIColor(red: 245 / 255, green: 200 / 255, blue: 110 / 255, alpha: 1)
+        }
+    }
+
+    var textPrimary: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        return _theme == .light ? UIColor(red: 14 / 255, green: 22 / 255, blue: 18 / 255, alpha: 1) : .white
+    }
+
+    var onMint: UIColor {
+        lock.lock(); defer { lock.unlock() }
+        switch _theme {
+        case .light: return .white
+        case .amoled: return .black
+        default: return UIColor(red: 5 / 255, green: 13 / 255, blue: 10 / 255, alpha: 1)
+        }
+    }
+}
+
+@MainActor final class MoraThemeManager: ObservableObject {
+    static let shared = MoraThemeManager()
+    static let changedNotification = Notification.Name("mora.theme.changed")
+
+    @Published private(set) var theme: MoraTheme = MoraThemeStore.shared.theme
+    @Published private(set) var revision: Int = 0
+
+    private init() {}
+
+    func setTheme(_ next: MoraTheme) {
+        let changed = MoraThemeStore.shared.theme != next
+        MoraThemeStore.shared.setTheme(next)
+        if theme != next { theme = next }
+        if changed {
+            revision &+= 1
+            NotificationCenter.default.post(name: Self.changedNotification, object: next)
+        }
+    }
+
+    func applyServerTheme(_ raw: String?) {
+        guard let raw, let parsed = MoraTheme(rawValue: raw) else { return }
+        setTheme(parsed)
+    }
+
+    func updateDynamic(from image: UIImage?) {
+        let palette = NativeCoverPalette.colors(for: image)
+        if let image {
+            let ui = UIColor(palette.accent)
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            if ui.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
+                let accent = UIColor(hue: h, saturation: min(0.85, max(0.55, s)), brightness: min(0.95, max(0.78, b)), alpha: 1)
+                let bg = UIColor(hue: h, saturation: min(0.65, max(0.25, s * 0.7)), brightness: 0.06, alpha: 1)
+                let surf = UIColor(hue: h, saturation: min(0.60, max(0.24, s * 0.65)), brightness: 0.11, alpha: 1)
+                let elev = UIColor(hue: h, saturation: min(0.58, max(0.22, s * 0.6)), brightness: 0.16, alpha: 1)
+                MoraThemeStore.shared.setDynamic(accent: accent, bg: bg, surface: surf, elevated: elev)
+                if theme == .dynamic {
+                    revision &+= 1
+                    NotificationCenter.default.post(name: Self.changedNotification, object: theme)
+                }
+            }
+        } else {
+            MoraThemeStore.shared.setDynamic(
+                accent: UIColor(red: 74 / 255, green: 222 / 255, blue: 154 / 255, alpha: 1),
+                bg: UIColor(red: 5 / 255, green: 13 / 255, blue: 10 / 255, alpha: 1),
+                surface: UIColor(red: 13 / 255, green: 25 / 255, blue: 20 / 255, alpha: 1),
+                elevated: UIColor(red: 20 / 255, green: 38 / 255, blue: 30 / 255, alpha: 1)
+            )
+            if theme == .dynamic {
+                revision &+= 1
+                NotificationCenter.default.post(name: Self.changedNotification, object: theme)
+            }
+        }
+    }
+}
+
 extension Color {
-    static let moraBackground = Color(red: 5 / 255, green: 13 / 255, blue: 10 / 255)
-    static let moraSurface = Color(red: 13 / 255, green: 25 / 255, blue: 20 / 255)
-    static let moraSurfaceElevated = Color(red: 20 / 255, green: 38 / 255, blue: 30 / 255)
-    static let moraMint = Color(red: 74 / 255, green: 222 / 255, blue: 154 / 255)
-    static let moraGold = Color(red: 245 / 255, green: 200 / 255, blue: 110 / 255)
+    static var moraBackground: Color { Color(uiColor: MoraThemeStore.shared.background) }
+    static var moraSurface: Color { Color(uiColor: MoraThemeStore.shared.surface) }
+    static var moraSurfaceElevated: Color { Color(uiColor: MoraThemeStore.shared.elevated) }
+    static var moraMint: Color { Color(uiColor: MoraThemeStore.shared.mint) }
+    static var moraGold: Color { Color(uiColor: MoraThemeStore.shared.gold) }
+    static var moraTextPrimary: Color { Color(uiColor: MoraThemeStore.shared.textPrimary) }
+    static var moraTextSecondary: Color { Color(uiColor: MoraThemeStore.shared.textPrimary).opacity(0.62) }
+    static var moraOnMint: Color { Color(uiColor: MoraThemeStore.shared.onMint) }
+    static var moraBorder: Color { Color(uiColor: MoraThemeStore.shared.textPrimary).opacity(0.10) }
 }
 
 private enum NativeCoverPalette {
     struct Colors: Equatable {
         let primary: Color
         let secondary: Color
+        let accent: Color
 
         static let fallback = Colors(
             primary: Color(red: 0.08, green: 0.22, blue: 0.16),
-            secondary: Color(red: 0.04, green: 0.14, blue: 0.10)
+            secondary: Color(red: 0.04, green: 0.14, blue: 0.10),
+            accent: Color(red: 74 / 255, green: 222 / 255, blue: 154 / 255)
         )
     }
 
@@ -830,6 +1186,7 @@ private enum NativeCoverPalette {
         let primaryS = min(0.72, max(0.25, first.saturation))
         let primaryB = min(0.30, max(0.12, first.brightness))
         let primary = Color(hue: Double(first.hue), saturation: Double(primaryS), brightness: Double(primaryB))
+        let accent = Color(hue: Double(first.hue), saturation: Double(min(0.85, max(0.55, first.saturation))), brightness: Double(min(0.95, max(0.76, first.brightness))))
 
         let distinct = samples.dropFirst().first { candidate in
             let diff = abs(candidate.hue - first.hue)
@@ -847,7 +1204,7 @@ private enum NativeCoverPalette {
             secondary = Color(hue: Double(first.hue), saturation: Double(secondaryS), brightness: Double(secondaryB))
         }
 
-        return Colors(primary: primary, secondary: secondary)
+        return Colors(primary: primary, secondary: secondary, accent: accent)
     }
 }
 
@@ -873,7 +1230,10 @@ private struct RoutePicker: UIViewRepresentable {
         view.accessibilityLabel = "Устройство вывода"
         return view
     }
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {
+        view.tintColor = MoraThemeStore.shared.textPrimary.withAlphaComponent(0.7)
+        view.activeTintColor = MoraThemeStore.shared.mint
+    }
 }
 
 private struct HorizontalCoverSwipe: UIViewRepresentable {
@@ -881,6 +1241,7 @@ private struct HorizontalCoverSwipe: UIViewRepresentable {
     var onDrag: (CGFloat) -> Void
     var onEnd: (CGFloat, CGFloat) -> Void
     var onDoubleTap: (() -> Void)? = nil
+    var onLongPress: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -895,6 +1256,10 @@ private struct HorizontalCoverSwipe: UIViewRepresentable {
         doubleTap.numberOfTapsRequired = 2
         doubleTap.delegate = context.coordinator
         view.addGestureRecognizer(doubleTap)
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.5
+        longPress.delegate = context.coordinator
+        view.addGestureRecognizer(longPress)
         return view
     }
 
@@ -933,6 +1298,12 @@ private struct HorizontalCoverSwipe: UIViewRepresentable {
                 parent.onDoubleTap?()
             }
         }
+
+        @objc func handleLongPress(_ press: UILongPressGestureRecognizer) {
+            if press.state == .began, parent.enabled {
+                parent.onLongPress?()
+            }
+        }
     }
 }
 
@@ -941,7 +1312,9 @@ struct NativePlayerView: View {
 
     @ObservedObject var model: NativePlayerModel
     @ObservedObject private var sleep = NativeSleepTimer.shared
+    @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var panel: PlayerPanel = .cover
     @State private var lyricsRefreshToken = 0
     @State private var coverDragOffset: CGFloat = 0
@@ -954,12 +1327,102 @@ struct NativePlayerView: View {
 
     private var queueOpen: Bool { panel == .queue }
     private var showLyrics: Bool { panel == .lyrics }
+    private var isLandscape: Bool { verticalSizeClass == .compact }
+    private var isLight: Bool { themeManager.theme == .light }
+    private var primaryInk: Color { isLight ? Color.moraTextPrimary : .white }
 
     var body: some View {
         let s = model.state
+        Group {
+            if isLandscape {
+                landscapeBody(s)
+            } else {
+                portraitBody(s)
+            }
+        }
+        .padding(.horizontal, isLandscape ? 18 : 24)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .foregroundStyle(primaryInk)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .background { backdrop.ignoresSafeArea() }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                if let text = model.banner {
+                    Text(text).font(.footnote).padding(12).background(.ultraThinMaterial, in: Capsule())
+                        .padding(.horizontal, 20).allowsHitTesting(false)
+                        .transition(.opacity).accessibilityHidden(true)
+                }
+                if s.blending {
+                    transitionHudPill(s)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                } else if let chip = model.ratingChip {
+                    transitionRatingChip(logId: chip.logId, styleName: chip.styleName)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .padding(.top, isLandscape ? 12 : 58)
+        }
+        .animation(.easeOut(duration: 0.25), value: model.banner)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.ratingChip?.logId)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.44, dampingFraction: 0.85), value: panel)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: s.blending)
+        .onChange(of: panel) { _, next in if next != .cover { coverDragOffset = 0 } }
+        .onChange(of: s.entryId) { _, _ in
+            if swipeDirection != 0 {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    swipeDirection = 0
+                }
+            }
+        }
+        .onChange(of: themeManager.theme) { _, next in
+            model.controller?.overrideUserInterfaceStyle = next == .light ? .light : .dark
+            model.controller?.view.backgroundColor = UIColor(Color.moraBackground)
+        }
+        .preferredColorScheme(isLight ? .light : .dark)
+        .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
+        .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) { Button("Понятно", role: .cancel) {} } message: { Text(model.actionError ?? "") }
+        .sheet(isPresented: Binding(get: { !model.playlistTarget.isEmpty }, set: { if !$0 { model.playlistTarget = [] } })) {
+            if let store = NativeShellStore.shared {
+                NativePlaylistPicker(tracks: model.playlistTarget).environmentObject(store)
+                    .presentationBackground(Color.moraBackground)
+                    .presentationDragIndicator(.visible)
+                    .tint(.moraMint)
+                    .preferredColorScheme(isLight ? .light : .dark)
+            } else {
+                NavigationStack {
+                    Text("Медиатека недоступна").foregroundStyle(.secondary)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { model.playlistTarget = [] } } }
+                }
+                .presentationBackground(Color.moraBackground)
+                .preferredColorScheme(isLight ? .light : .dark)
+            }
+        }
+        .onAppear {
+            model.start()
+            #if DEBUG
+            if model.visualCheck { Task { @MainActor in try? await Task.sleep(for: .seconds(4)); if !model.visualShowLyrics { panel = .queue } } }
+            #endif
+        }
+        #if DEBUG
+        .onChange(of: model.visualShowLyrics) { _, value in
+            panel = value ? .lyrics : .cover
+        }
+        #endif
+        .onDisappear {
+            if !(model.controller is NativePlayerHostingController) {
+                model.finish()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in model.start() }
+    }
+
+    @ViewBuilder private func portraitBody(_ s: NativePlayerState) -> some View {
         VStack(spacing: 0) {
             Capsule()
-                .fill(Color.white.opacity(0.28))
+                .fill(primaryInk.opacity(0.28))
                 .frame(width: 36, height: 5)
                 .padding(.top, 2)
                 .padding(.bottom, 6)
@@ -970,7 +1433,7 @@ struct NativePlayerView: View {
                         .buttonStyle(MoraPressStyle(scale: 0.88))
                     Spacer()
                     VStack(spacing: 3) {
-                        Text(model.offline ? "Нет сети" : "Сейчас играет").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
+                        Text(model.offline ? "Нет сети" : "Сейчас играет").font(.footnote.weight(.semibold)).foregroundStyle(primaryInk.opacity(0.6))
                             .accessibilityHidden(true)
                         if let badge = sourceBadge(for: s.trackId) {
                             Button { model.versions() } label: {
@@ -1022,94 +1485,196 @@ struct NativePlayerView: View {
                 Spacer(minLength: 14)
                 metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
             }
-            NativeScrubber(state: s, receivedAt: model.receivedAt, pending: model.scrub) { model.seek(to: $0) }
-                .padding(.top, showLyrics ? 8 : 18)
-            transport(playing: s.playing).padding(.vertical, showLyrics ? 8 : 12)
-            if !showLyrics { Spacer(minLength: 8) }
-            NativeSystemVolume().frame(height: 32).padding(.top, showLyrics ? 6 : 12)
-            HStack {
-                IconButton(symbol: showLyrics ? "quote.bubble.fill" : "quote.bubble", label: showLyrics ? "Скрыть текст песни" : "Текст песни") {
-                    panel = (panel == .lyrics) ? .cover : .lyrics
-                }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
-                .foregroundStyle(showLyrics ? .white : .white.opacity(0.7))
-                .background(Circle().fill(Color.white.opacity(showLyrics ? 0.18 : 0)).frame(width: 42, height: 42))
-                Spacer()
-                sleepMenu
-                Spacer()
-                RoutePicker().frame(width: 44, height: 44)
-                Spacer()
-                IconButton(symbol: "list.bullet", label: queueOpen ? "Показать обложку" : "Очередь") {
-                    panel = (panel == .queue) ? .cover : .queue
-                }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
-                .foregroundStyle(queueOpen ? Color.moraMint : .white.opacity(0.7))
-                .background(Circle().fill(Color.moraMint.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
+            NativeScrubber(state: s, receivedAt: model.receivedAt, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
+                .padding(.top, showLyrics ? 8 : 16)
+            transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
+            if !showLyrics && !queueOpen {
+                mixNowBar(s)
             }
-            .padding(.top, 10)
+            if !showLyrics { Spacer(minLength: 6) }
+            NativeSystemVolume().frame(height: 30).padding(.top, showLyrics ? 4 : 8)
+            bottomActionsBar
+                .padding(.top, 8)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .foregroundStyle(.white)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        .background { backdrop.ignoresSafeArea() }
-        .overlay(alignment: .top) {
-            if let text = model.banner {
-                Text(text).font(.footnote).padding(12).background(.ultraThinMaterial, in: Capsule())
-                    .padding(.top, 58).padding(.horizontal, 20).allowsHitTesting(false)
-                    .transition(.opacity).accessibilityHidden(true)
-            }
-        }
-        .animation(.easeOut(duration: 0.25), value: model.banner)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.44, dampingFraction: 0.85), value: panel)
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: s.blending)
-        .onChange(of: panel) { _, next in if next != .cover { coverDragOffset = 0 } }
-        .onChange(of: s.entryId) { _, _ in
-            if swipeDirection != 0 {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(450))
-                    swipeDirection = 0
-                }
-            }
-        }
-        .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
-        .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) { Button("Понятно", role: .cancel) {} } message: { Text(model.actionError ?? "") }
-        .sheet(isPresented: Binding(get: { !model.playlistTarget.isEmpty }, set: { if !$0 { model.playlistTarget = [] } })) {
-            if let store = NativeShellStore.shared {
-                NativePlaylistPicker(tracks: model.playlistTarget).environmentObject(store)
-                    .presentationBackground(Color.moraBackground)
-                    .presentationDragIndicator(.visible)
-                    .tint(.moraMint)
-                    .preferredColorScheme(.dark)
-            } else {
-                NavigationStack {
-                    Text("Медиатека недоступна").foregroundStyle(.secondary)
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { model.playlistTarget = [] } } }
-                }
-                .presentationBackground(Color.moraBackground)
-                .preferredColorScheme(.dark)
-            }
-        }
-        .onAppear {
-            model.start()
-            #if DEBUG
-            if model.visualCheck { Task { @MainActor in try? await Task.sleep(for: .seconds(4)); if !model.visualShowLyrics { panel = .queue } } }
-            #endif
-        }
-        #if DEBUG
-        .onChange(of: model.visualShowLyrics) { _, value in
-            panel = value ? .lyrics : .cover
-        }
-        #endif
-        .onDisappear {
-            if !(model.controller is NativePlayerHostingController) {
-                model.finish()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in model.start() }
+    }
 
+    @ViewBuilder private func landscapeBody(_ s: NativePlayerState) -> some View {
+        HStack(spacing: 20) {
+            VStack(spacing: 8) {
+                HStack {
+                    IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
+                        .buttonStyle(MoraPressStyle(scale: 0.88))
+                    Spacer()
+                    if let badge = sourceBadge(for: s.trackId) {
+                        Button { model.versions() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
+                                Text(badge.text).font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(Color.moraMint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.moraMint.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(MoraPressStyle(scale: 0.94))
+                    }
+                    Spacer()
+                    Menu {
+                        trackMenuItems(s)
+                    } label: {
+                        Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
+                    }
+                    .buttonStyle(MoraPressStyle(scale: 0.88))
+                }
+                HStack(spacing: 12) {
+                    NativeCover(url: nil, radius: 12, image: model.artwork, monogram: s.title, aspectSquare: true)
+                        .frame(width: 78, height: 78)
+                        .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
+                    metadata
+                }
+                Spacer(minLength: 2)
+                NativeScrubber(state: s, receivedAt: model.receivedAt, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
+                transport(playing: s.playing, compact: true)
+                mixNowBar(s)
+                bottomActionsBar
+            }
+            .frame(maxWidth: 360)
+
+            Group {
+                if queueOpen {
+                    NativeQueueContent(model: model)
+                } else {
+                    NativeLyricsView(model: model, externalRefresh: lyricsRefreshToken)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var bottomActionsBar: some View {
+        HStack {
+            IconButton(symbol: showLyrics ? "quote.bubble.fill" : "quote.bubble", label: showLyrics ? "Скрыть текст песни" : "Текст песни") {
+                panel = (panel == .lyrics) ? .cover : .lyrics
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .foregroundStyle(showLyrics ? primaryInk : primaryInk.opacity(0.7))
+            .background(Circle().fill(primaryInk.opacity(showLyrics ? 0.16 : 0)).frame(width: 42, height: 42))
+            Spacer()
+            sleepMenu
+            Spacer()
+            RoutePicker().frame(width: 44, height: 44)
+            Spacer()
+            IconButton(symbol: "list.bullet", label: queueOpen ? "Показать обложку" : "Очередь") {
+                panel = (panel == .queue) ? .cover : .queue
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .foregroundStyle(queueOpen ? Color.moraMint : primaryInk.opacity(0.7))
+            .background(Circle().fill(Color.moraMint.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
+        }
+    }
+
+    @ViewBuilder private func mixNowBar(_ s: NativePlayerState) -> some View {
+        let disabled = s.upcoming.isEmpty || s.blending || model.mixingNow
+        HStack(spacing: 10) {
+            Button { model.mixNow() } label: {
+                HStack(spacing: 6) {
+                    if model.mixingNow {
+                        ProgressView().controlSize(.mini).tint(.moraMint)
+                    } else {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.caption.weight(.bold))
+                    }
+                    Text(s.blending ? "Микширование…" : "Свести")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(disabled ? primaryInk.opacity(0.4) : Color.moraMint)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.moraMint.opacity(disabled ? 0.08 : 0.16), in: Capsule())
+                .overlay(Capsule().stroke(Color.moraMint.opacity(disabled ? 0.14 : 0.35), lineWidth: 0.8))
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.94))
+            .disabled(disabled)
+            .accessibilityLabel("Свести сейчас со следующим треком")
+            .accessibilityIdentifier("player.mixnow")
+
+            if let next = s.upcoming.first, let label = next.mixLabel, !s.blending {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(primaryInk.opacity(0.68))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.bottom, 2)
+    }
+
+    private func transitionHudPill(_ s: NativePlayerState) -> some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.moraMint)
+                    .symbolEffect(.pulse, value: s.blending)
+                Text(s.activeMixLabel ?? "AutoMix")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(1)
+                Text("\(Int((s.blendProgress * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Color.moraGold)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(primaryInk.opacity(0.14))
+                    Capsule()
+                        .fill(LinearGradient(colors: [.moraMint, .moraGold], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(6, geo.size.width * CGFloat(min(1, max(0, s.blendProgress)))))
+                }
+            }
+            .frame(height: 3)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 260)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraMint.opacity(0.35), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+        .allowsHitTesting(false)
+    }
+
+    private func transitionRatingChip(logId: Int, styleName: String) -> some View {
+        HStack(spacing: 10) {
+            Text("«\(styleName)»")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(primaryInk)
+                .lineLimit(1)
+            Button { model.rateTransition("good") } label: {
+                Image(systemName: "hand.thumbsup.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.moraMint)
+                    .frame(width: 30, height: 28)
+                    .background(Color.moraMint.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .disabled(model.ratingBusy)
+            .accessibilityLabel("Удачный переход")
+            Button { model.rateTransition("bad") } label: {
+                Image(systemName: "hand.thumbsdown.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.moraGold)
+                    .frame(width: 30, height: 28)
+                    .background(Color.moraGold.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.88))
+            .disabled(model.ratingBusy)
+            .accessibilityLabel("Неудачный переход")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.moraMint.opacity(0.28), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
     }
 
     private func sourceBadge(for trackId: String) -> (text: String, icon: String)? {
@@ -1162,7 +1727,7 @@ struct NativePlayerView: View {
             Button { panel = .cover } label: {
                 NativeCover(url: nil, radius: 10, image: model.artwork, monogram: s.title, aspectSquare: true)
                     .frame(width: 56, height: 56)
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 0.75))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(primaryInk.opacity(0.16), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
             }
             .buttonStyle(MoraPressStyle(scale: 0.94))
@@ -1172,11 +1737,11 @@ struct NativePlayerView: View {
                 Text(s.title.isEmpty ? "MORA" : s.title)
                     .font(.headline.bold())
                     .lineLimit(1)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(primaryInk)
                 Text(s.artist)
                     .font(.subheadline)
                     .lineLimit(1)
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(primaryInk.opacity(0.68))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .matchedGeometryEffect(id: "metadata", in: playerLayout)
@@ -1185,7 +1750,7 @@ struct NativePlayerView: View {
                     .contentTransition(.symbolEffect(.replace))
                     .symbolEffect(.bounce, value: model.reaction > 0)
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(model.reaction > 0 ? Color.moraMint : .white.opacity(0.85))
+                    .foregroundStyle(model.reaction > 0 ? Color.moraMint : primaryInk.opacity(0.85))
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
@@ -1196,9 +1761,9 @@ struct NativePlayerView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(primaryInk.opacity(0.9))
                     .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                    .background(primaryInk.opacity(0.14), in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -1224,7 +1789,7 @@ struct NativePlayerView: View {
             Image(systemName: sleep.mode == nil ? "moon" : "moon.fill").font(.title3.weight(.semibold))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .foregroundStyle(sleep.mode == nil ? .white.opacity(0.7) : Color.moraMint)
+        .foregroundStyle(sleep.mode == nil ? primaryInk.opacity(0.7) : Color.moraMint)
         .accessibilityLabel("Таймер сна")
         .accessibilityValue(sleep.label ?? "Выключен")
     }
@@ -1241,12 +1806,12 @@ struct NativePlayerView: View {
             IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: model.reaction > 0)
-                .foregroundStyle(model.reaction > 0 ? Color.moraMint : .white)
+                .foregroundStyle(model.reaction > 0 ? Color.moraMint : primaryInk)
                 .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
             IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: "Не нравится") { model.react(-1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: model.reaction < 0)
-                .foregroundStyle(model.reaction < 0 ? Color.moraGold : .white.opacity(0.7))
+                .foregroundStyle(model.reaction < 0 ? Color.moraGold : primaryInk.opacity(0.7))
                 .accessibilityValue(model.reaction < 0 ? "Включено" : "Выключено")
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.state.entryId)
@@ -1258,14 +1823,14 @@ struct NativePlayerView: View {
             if index > 0 { value.append(AttributedString(", ")) }
             var part = AttributedString(artist.title)
             part.link = URL(string: "mora-native:" + artist.path)
-            part.foregroundColor = Color.white.opacity(0.65)
+            part.foregroundColor = primaryInk.opacity(0.65)
             value.append(part)
         }
         return value
     }
     @ViewBuilder private var artistLine: some View {
         if model.artists.isEmpty {
-            Button { model.open("artist") } label: { Text(model.state.artist).contentTransition(.opacity).font(.title3).foregroundStyle(.white.opacity(0.65)).lineLimit(1) }.buttonStyle(.plain)
+            Button { model.open("artist") } label: { Text(model.state.artist).contentTransition(.opacity).font(.title3).foregroundStyle(primaryInk.opacity(0.65)).lineLimit(1) }.buttonStyle(.plain)
         } else {
             Text(artistText).font(.title3).lineLimit(1).contentTransition(.opacity)
                 .environment(\.openURL, OpenURLAction { url in
@@ -1278,65 +1843,97 @@ struct NativePlayerView: View {
         }
     }
 
+    @ViewBuilder private func paletteMesh(_ palette: NativeCoverPalette.Colors, hint: Color) -> some View {
+        if #available(iOS 18.0, *) {
+            MeshGradient(
+                width: 3,
+                height: 3,
+                points: [
+                    SIMD2<Float>(0.0, 0.0), SIMD2<Float>(0.5, 0.0), SIMD2<Float>(1.0, 0.0),
+                    SIMD2<Float>(0.0, 0.5), SIMD2<Float>(0.5, 0.46), SIMD2<Float>(1.0, 0.5),
+                    SIMD2<Float>(0.0, 1.0), SIMD2<Float>(0.5, 1.0), SIMD2<Float>(1.0, 1.0)
+                ],
+                colors: [
+                    palette.primary, hint, palette.secondary,
+                    palette.secondary, palette.primary, .moraBackground,
+                    .moraBackground, hint, .moraBackground
+                ],
+                background: .moraBackground
+            )
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: [palette.primary, palette.secondary, .moraBackground],
+                    startPoint: .topLeading,
+                    endPoint: .bottom
+                )
+                RadialGradient(
+                    colors: [palette.primary.opacity(0.65), hint.opacity(0.45), .clear],
+                    center: .topTrailing,
+                    startRadius: 20,
+                    endRadius: 460
+                )
+            }
+        }
+    }
+
     private var backdrop: some View {
-        let palette = NativeCoverPalette.colors(for: model.artwork)
+        let paletteA = NativeCoverPalette.colors(for: model.artwork)
+        let paletteB = NativeCoverPalette.colors(for: model.nextArtwork)
+        let blendRatio = model.state.blending ? min(1, max(0, model.state.blendProgress)) : 0
         let emeraldHint = Color(red: 0.05, green: 0.16, blue: 0.11)
         return ZStack {
-            Group {
-                if #available(iOS 18.0, *) {
-                    MeshGradient(
-                        width: 3,
-                        height: 3,
-                        points: [
-                            SIMD2<Float>(0.0, 0.0), SIMD2<Float>(0.5, 0.0), SIMD2<Float>(1.0, 0.0),
-                            SIMD2<Float>(0.0, 0.5), SIMD2<Float>(0.5, 0.46), SIMD2<Float>(1.0, 0.5),
-                            SIMD2<Float>(0.0, 1.0), SIMD2<Float>(0.5, 1.0), SIMD2<Float>(1.0, 1.0)
-                        ],
-                        colors: [
-                            palette.primary, emeraldHint, palette.secondary,
-                            palette.secondary, palette.primary, .moraBackground,
-                            .moraBackground, emeraldHint, .moraBackground
-                        ],
-                        background: .moraBackground
+            if isLight {
+                Color.moraBackground
+                LinearGradient(
+                    colors: [paletteA.accent.opacity(0.16), Color.moraBackground],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                if model.state.blending {
+                    LinearGradient(
+                        colors: [paletteB.accent.opacity(0.20), Color.moraBackground],
+                        startPoint: .topTrailing,
+                        endPoint: .bottomLeading
                     )
-                } else {
-                    ZStack {
-                        LinearGradient(
-                            colors: [palette.primary, palette.secondary, .moraBackground],
-                            startPoint: .topLeading,
-                            endPoint: .bottom
-                        )
-                        RadialGradient(
-                            colors: [palette.primary.opacity(0.65), emeraldHint.opacity(0.45), .clear],
-                            center: .topTrailing,
-                            startRadius: 20,
-                            endRadius: 460
-                        )
-                    }
+                    .opacity(blendRatio)
+                }
+            } else {
+                paletteMesh(paletteA, hint: emeraldHint)
+                if model.state.blending {
+                    paletteMesh(paletteB, hint: emeraldHint)
+                        .opacity(blendRatio)
                 }
             }
-            .overlay {
-                if let image = model.blurredArtwork ?? model.artwork {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .saturation(showLyrics ? 1.2 : 1.0)
-                        .opacity(showLyrics ? 0.34 : 0.26)
-                        .id(ObjectIdentifier(image))
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+        }
+        .overlay {
+            if let image = model.blurredArtwork ?? model.artwork {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .saturation(showLyrics ? 1.2 : 1.0)
+                    .opacity(isLight ? 0.14 : (showLyrics ? 0.34 : 0.26))
+                    .id(ObjectIdentifier(image))
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            .clipped()
-            if showLyrics {
-                RadialGradient(colors: [Color.moraMint.opacity(0.12), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
-                LinearGradient(colors: [Color.black.opacity(0.34), Color.black.opacity(0.58)], startPoint: .top, endPoint: .bottom)
+        }
+        .clipped()
+        .overlay {
+            if isLight {
+                LinearGradient(colors: [Color.moraBackground.opacity(0.45), Color.moraBackground.opacity(0.80)], startPoint: .top, endPoint: .bottom)
+            } else if showLyrics {
+                ZStack {
+                    RadialGradient(colors: [Color.moraMint.opacity(0.12), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
+                    LinearGradient(colors: [Color.black.opacity(0.34), Color.black.opacity(0.58)], startPoint: .top, endPoint: .bottom)
+                }
             } else {
                 LinearGradient(colors: [Color.black.opacity(0.14), Color.black.opacity(0.40)], startPoint: .top, endPoint: .bottom)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: model.artwork.map(ObjectIdentifier.init))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: blendRatio)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: showLyrics)
     }
 
@@ -1357,7 +1954,7 @@ struct NativePlayerView: View {
                     } else {
                         ZStack {
                             Color.moraMint.opacity(0.12)
-                            Image(systemName: "music.note").font(.system(size: 64)).foregroundStyle(.white.opacity(0.4))
+                            Image(systemName: "music.note").font(.system(size: 64)).foregroundStyle(primaryInk.opacity(0.4))
                         }
                         .accessibilityHidden(true)
                     }
@@ -1368,7 +1965,7 @@ struct NativePlayerView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(0.6), radius: playing ? 30 : 14, y: playing ? 20 : 10)
+            .shadow(color: .black.opacity(isLight ? 0.22 : 0.6), radius: playing ? 30 : 14, y: playing ? 20 : 10)
             .scaleEffect(playing || reduceMotion ? 1 : 0.87)
             .offset(x: reduceMotion ? 0 : coverDragOffset)
             .overlay {
@@ -1410,6 +2007,9 @@ struct NativePlayerView: View {
                                     showLikeBurst = false
                                 }
                             }
+                        },
+                        onLongPress: {
+                            model.mixNow()
                         }
                     )
                     if showLikeBurst {
@@ -1428,8 +2028,12 @@ struct NativePlayerView: View {
             .layoutPriority(-1)
     }
 
-    private func transport(playing: Bool) -> some View {
-        HStack {
+    private func transport(playing: Bool, compact: Bool = false) -> some View {
+        let sideSize: CGFloat = compact ? 26 : 34
+        let playSize: CGFloat = compact ? 38 : 48
+        let sideFrame: CGFloat = compact ? 48 : 64
+        let playFrame: CGFloat = compact ? 60 : 80
+        return HStack {
             Spacer()
             Button {
                 swipeDirection = -1
@@ -1438,15 +2042,15 @@ struct NativePlayerView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .symbolEffect(.bounce, value: prevTapCount)
-                    .font(.system(size: 34))
-                    .frame(width: 64, height: 64)
+                    .font(.system(size: sideSize))
+                    .frame(width: sideFrame, height: sideFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel("Предыдущий")
             Spacer()
             Button { model.transport(playing ? "pause" : "play") } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.system(size: 48, weight: .semibold))
-                    .frame(width: 80, height: 80)
+                Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.system(size: playSize, weight: .semibold))
+                    .frame(width: playFrame, height: playFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel(playing ? "Пауза" : "Играть")
@@ -1458,8 +2062,8 @@ struct NativePlayerView: View {
             } label: {
                 Image(systemName: "forward.fill")
                     .symbolEffect(.bounce, value: nextTapCount)
-                    .font(.system(size: 34))
-                    .frame(width: 64, height: 64)
+                    .font(.system(size: sideSize))
+                    .frame(width: sideFrame, height: sideFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel("Следующий")
@@ -1694,6 +2298,8 @@ private struct NativeLyricsView: View {
         }
     }
 
+    private var ink: Color { Color.moraTextPrimary }
+
     private func lyricRow(_ line: NativeLyricLine, index: Int, active: Int, now: Double) -> some View {
         let isActive = index == active
         let distance = active < 0 ? 0 : abs(index - active)
@@ -1725,7 +2331,7 @@ private struct NativeLyricsView: View {
                     karaoke(line.words, now: now)
                 } else {
                     Text(line.text.isEmpty ? "♪" : line.text)
-                        .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.95))
+                        .foregroundStyle(isActive ? ink : ink.opacity(0.95))
                 }
             }
             .font(.system(size: min(lyricFontSize, 38), weight: .bold))
@@ -1743,7 +2349,7 @@ private struct NativeLyricsView: View {
     /// Word texts carry their own spacing (as in the web WordLyricLine).
     private func karaoke(_ words: [NativeLyricWord], now: Double) -> Text {
         words.reduce(Text("")) { line, word in
-            let color: Color = now >= word.end ? .white : (now >= word.time ? .moraMint : .white.opacity(0.38))
+            let color: Color = now >= word.end ? ink : (now >= word.time ? .moraMint : ink.opacity(0.38))
             return line + Text(word.text).foregroundColor(color)
         }
     }
@@ -1890,8 +2496,8 @@ private struct NativeQueueModes: View {
                 } else { Image(systemName: symbol).font(.title3.weight(.semibold)).contentTransition(.symbolEffect(.replace)) }
             }
             .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(on ? Color.moraBackground : Color.white.opacity(0.65))
-            .background(on ? Color.moraMint : Color.white.opacity(0.1), in: Capsule())
+            .foregroundStyle(on ? Color.moraOnMint : Color.moraTextPrimary.opacity(0.65))
+            .background(on ? Color.moraMint : Color.moraTextPrimary.opacity(0.1), in: Capsule())
             .opacity(disabled ? 0.35 : 1)
         }
         .buttonStyle(MoraPressStyle(scale: 0.94)).disabled(disabled)
@@ -1918,6 +2524,8 @@ private struct NativeScrubber: View {
     let state: NativePlayerState
     let receivedAt: Date
     let pending: Double?
+    var peaks: [Double] = []
+    var primaryInk: Color = .white
     let seek: (Double) -> Void
     @GestureState private var drag: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1928,63 +2536,135 @@ private struct NativeScrubber: View {
         TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || isDragging || pending != nil)) { context in
             let live = min(state.duration, state.position + (state.playing ? max(0, context.date.timeIntervalSince(receivedAt)) : 0))
             let shown = drag ?? pending ?? live
+            let shownFrac = min(1, max(0, shown / duration))
             let inMixZone = state.blending || (state.mixStart.map { shown >= $0 } ?? false)
             let activeFill = inMixZone
                 ? LinearGradient(colors: [.moraMint, .moraGold], startPoint: .leading, endPoint: .trailing)
                 : LinearGradient(
-                    colors: [.white.opacity(isDragging ? 1.0 : 0.90), .moraMint.opacity(isDragging ? 0.95 : 0.72)],
+                    colors: [primaryInk.opacity(isDragging ? 1.0 : 0.90), .moraMint.opacity(isDragging ? 0.95 : 0.72)],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
             VStack(spacing: 6) {
                 GeometryReader { geo in
                     let width = geo.size.width
-                    let barHeight: CGFloat = isDragging ? 9 : 5
-                    let x = width * min(1, max(0, shown / duration))
-                    let mixX = state.mixStart.map { width * min(1, max(0, $0 / duration)) }
-                    let mixW = state.mixStart.map { start -> CGFloat in
+                    let x = width * shownFrac
+                    let mixStartFrac = state.mixStart.map { min(1, max(0, $0 / duration)) }
+                    let mixEndFrac = state.mixStart.map { start -> Double in
                         let end = state.mixLength > 0 ? min(duration, start + state.mixLength) : duration
-                        return max(2, width * min(1, max(0, (end - start) / duration)))
+                        return min(1, max(start / duration, end / duration))
                     }
+                    let mixX = mixStartFrac.map { width * $0 }
+                    let mixW = mixStartFrac.flatMap { startFrac in
+                        mixEndFrac.map { endFrac in max(2, width * max(0, endFrac - startFrac)) }
+                    }
+                    let bEntryX = state.mixBEntry.map { width * min(1, max(0, $0 / duration)) }
+
                     ZStack(alignment: .leading) {
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(.white.opacity(0.18)).frame(height: barHeight)
+                        if !peaks.isEmpty {
+                            let maxBarHeight: CGFloat = isDragging ? 38 : 30
+                            let spacing: CGFloat = 2
+                            let barW = max(1.5, (width - CGFloat(max(0, peaks.count - 1)) * spacing) / CGFloat(peaks.count))
                             if let mixX, let mixW {
-                                Rectangle()
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(
                                         LinearGradient(
                                             colors: [
-                                                Color.moraMint.opacity(state.blending ? 0.80 : 0.35),
-                                                Color.moraGold.opacity(state.blending ? 0.65 : 0.25)
+                                                Color.moraMint.opacity(state.blending ? 0.28 : 0.14),
+                                                Color.moraGold.opacity(state.blending ? 0.24 : 0.12)
                                             ],
                                             startPoint: .leading,
                                             endPoint: .trailing
                                         )
                                     )
-                                    .frame(width: mixW, height: barHeight)
+                                    .frame(width: mixW, height: maxBarHeight + 4)
                                     .offset(x: mixX)
                             }
-                        }
-                        .frame(width: width, height: barHeight)
-                        .clipShape(Capsule())
-                        Capsule()
-                            .fill(activeFill)
-                            .frame(width: x, height: barHeight)
-                            .shadow(color: inMixZone ? Color.moraMint.opacity(0.35) : .clear, radius: 6)
-                        if let mixX {
+                            HStack(alignment: .center, spacing: spacing) {
+                                ForEach(0..<peaks.count, id: \.self) { idx in
+                                    let barFrac = (Double(idx) + 0.5) / Double(peaks.count)
+                                    let played = barFrac <= shownFrac
+                                    let inMix = mixStartFrac.flatMap { sFrac in
+                                        mixEndFrac.map { eFrac in barFrac >= sFrac && barFrac <= eFrac }
+                                    } ?? false
+                                    let barColor: Color = {
+                                        if inMix {
+                                            return played ? Color.moraGold : Color.moraMint.opacity(state.blending ? 0.85 : 0.50)
+                                        }
+                                        return played ? Color.moraMint : primaryInk.opacity(0.22)
+                                    }()
+                                    Capsule()
+                                        .fill(barColor)
+                                        .frame(width: barW, height: max(4, maxBarHeight * CGFloat(min(1, max(0.08, peaks[idx])))))
+                                }
+                            }
+                            .frame(width: width, height: maxBarHeight, alignment: .leading)
+                            if let mixX {
+                                Capsule()
+                                    .fill(Color.moraMint)
+                                    .frame(width: 2, height: maxBarHeight + 6)
+                                    .offset(x: min(max(0, mixX - 1), max(0, width - 2)))
+                            }
+                            if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
+                                VStack(spacing: 1) {
+                                    Circle().fill(Color.moraGold).frame(width: 5, height: 5)
+                                    Capsule().fill(Color.moraGold).frame(width: 2, height: maxBarHeight)
+                                }
+                                .offset(x: min(max(0, bEntryX - 2.5), max(0, width - 5)))
+                            }
+                            if isDragging {
+                                Capsule()
+                                    .fill(primaryInk)
+                                    .frame(width: 2.5, height: maxBarHeight + 8)
+                                    .offset(x: min(max(0, x - 1.25), max(0, width - 2.5)))
+                            }
+                        } else {
+                            let barHeight: CGFloat = isDragging ? 9 : 5
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(primaryInk.opacity(0.18)).frame(height: barHeight)
+                                if let mixX, let mixW {
+                                    Rectangle()
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color.moraMint.opacity(state.blending ? 0.80 : 0.35),
+                                                    Color.moraGold.opacity(state.blending ? 0.65 : 0.25)
+                                                ],
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            )
+                                        )
+                                        .frame(width: mixW, height: barHeight)
+                                        .offset(x: mixX)
+                                }
+                            }
+                            .frame(width: width, height: barHeight)
+                            .clipShape(Capsule())
                             Capsule()
-                                .fill(Color.moraMint)
-                                .frame(width: 2.5, height: isDragging ? 14 : 10)
-                                .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
-                                .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
-                        }
-                        if isDragging {
-                            Circle()
-                                .fill(.white)
-                                .frame(width: 18, height: 18)
-                                .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
-                                .offset(x: min(max(0, x - 9), max(0, width - 18)))
-                                .transition(.scale(scale: 0.35).combined(with: .opacity))
+                                .fill(activeFill)
+                                .frame(width: x, height: barHeight)
+                                .shadow(color: inMixZone ? Color.moraMint.opacity(0.35) : .clear, radius: 6)
+                            if let mixX {
+                                Capsule()
+                                    .fill(Color.moraMint)
+                                    .frame(width: 2.5, height: isDragging ? 14 : 10)
+                                    .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
+                                    .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
+                            }
+                            if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
+                                Capsule()
+                                    .fill(Color.moraGold)
+                                    .frame(width: 2.5, height: isDragging ? 14 : 10)
+                                    .offset(x: min(max(0, bEntryX - 1.25), max(0, width - 2.5)))
+                            }
+                            if isDragging {
+                                Circle()
+                                    .fill(primaryInk)
+                                    .frame(width: 18, height: 18)
+                                    .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+                                    .offset(x: min(max(0, x - 9), max(0, width - 18)))
+                                    .transition(.scale(scale: 0.35).combined(with: .opacity))
+                            }
                         }
                     }
                     .frame(width: width, height: 44)
@@ -2012,13 +2692,13 @@ private struct NativeScrubber: View {
                     }
                     if state.blending {
                         Text("Микширование").font(.caption2.weight(.medium))
-                            .foregroundStyle(.white.opacity(reduceMotion || !state.playing ? 0.8 : 0.65 + 0.35 * sin(context.date.timeIntervalSinceReferenceDate * 3)))
-                            .shadow(color: .white.opacity(0.25), radius: 3)
+                            .foregroundStyle(primaryInk.opacity(reduceMotion || !state.playing ? 0.8 : 0.65 + 0.35 * sin(context.date.timeIntervalSinceReferenceDate * 3)))
+                            .shadow(color: primaryInk.opacity(0.25), radius: 3)
                             .transition(.opacity)
                     }
                 }
                 .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(.white.opacity(isDragging ? 0.88 : 0.55))
+                .foregroundStyle(primaryInk.opacity(isDragging ? 0.88 : 0.55))
                 .accessibilityHidden(true)
             }
             .accessibilityElement()

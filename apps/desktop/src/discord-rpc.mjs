@@ -1,0 +1,397 @@
+import net from 'node:net';
+import { randomUUID } from 'node:crypto';
+
+export const OP_HANDSHAKE = 0;
+export const OP_FRAME = 1;
+export const OP_CLOSE = 2;
+
+export const DEFAULT_DISCORD_CLIENT_ID = '1358524034252570634';
+
+const DJ_STYLE_LABELS = {
+  'club-beatmatch-blend': 'Клубный beatmatch-blend',
+  'club-loop-roll': 'Клубный loop-roll (1 → 1/16)',
+  'club-echo-drop': 'Клубный echo-drop',
+  'club-slowing-echo': 'Замедляющееся эхо',
+  'club-vinyl-brake': 'Виниловый тормоз',
+  'loop-b-intro-lock': 'Луп-интро',
+  'space-reverb-wash': 'Реверб-фриз',
+  'cross-filter-x-swap': 'Кросс-фильтр',
+  'spiral-echo-launch': 'Спиральное эхо',
+  'backspin-slam': 'Бэкспин',
+  'beat-gate-cut': 'Бит-гейт',
+  'sidechain-pump-blend': 'Сайдчейн-сведение',
+  'double-drop': 'Дабл-дроп',
+  'teaser-stabs': 'Тизер-стабы',
+  'slam-on-the-one': 'Слэм в сильную долю',
+  'submerge-emerge': 'Подводный фильтр',
+  'eq-ghost-blend': 'Призрачный EQ-микс',
+  'air-peel-handoff': 'Воздушный срез верхов',
+  'half-double-gearshift': 'Двойной / половинный темп',
+  'filter-stutter-drop': 'Фильтр-чоппер',
+  'tempo-ladder-ride': 'Разгон темпа',
+  'riser-tension-hijack': 'Райзер-дроп',
+  'vocal-accompaniment-bridge': 'Вокальный мост',
+  beatmatch_blend: 'Сведение по битам',
+  tempo_bridge: 'Мост темпа',
+  echo_out: 'Эхо-выход',
+  crossfade: 'Кроссфейд',
+  fallback_crossfade: 'Плавный кроссфейд',
+  skip_fade: 'Быстрый переход',
+  gapless: 'Бесшовный переход',
+};
+
+const clampText = (value, max = 128, fallback = '') => {
+  const text = String(value ?? '').trim() || fallback;
+  if (!text) return '';
+  const sliced = text.slice(0, max);
+  // Discord Rich Presence rejects strings shorter than 2 characters.
+  return sliced.length === 1 ? `${sliced} ` : sliced;
+};
+
+/** Resolves a Russian human-readable label for a DJ transition style ID or method. */
+export function djStyleLabel(styleOrMethod) {
+  if (typeof styleOrMethod !== 'string') return '';
+  const trimmed = styleOrMethod.trim();
+  if (!trimmed) return '';
+  return DJ_STYLE_LABELS[trimmed] ?? trimmed;
+}
+
+/** Encodes a Discord IPC binary frame: UInt32LE(opcode) + UInt32LE(byteLen) + UTF-8 JSON. */
+export function encodeIpcFrame(opcode, payload) {
+  const json = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const body = Buffer.from(json, 'utf8');
+  const header = Buffer.allocUnsafe(8);
+  header.writeUInt32LE(opcode >>> 0, 0);
+  header.writeUInt32LE(body.length >>> 0, 4);
+  return Buffer.concat([header, body]);
+}
+
+/** Decodes complete Discord IPC frames from an accumulated buffer, returning any trailing bytes. */
+export function decodeIpcFrames(buffer) {
+  const frames = [];
+  let offset = 0;
+  while (offset + 8 <= buffer.length) {
+    const opcode = buffer.readUInt32LE(offset);
+    const length = buffer.readUInt32LE(offset + 4);
+    if (length > 4 * 1024 * 1024) {
+      return { frames, rest: Buffer.alloc(0) };
+    }
+    if (offset + 8 + length > buffer.length) break;
+    const raw = buffer.subarray(offset + 8, offset + 8 + length).toString('utf8');
+    let payload = raw;
+    try { payload = JSON.parse(raw); } catch { /* leave raw string if malformed */ }
+    frames.push({ opcode, payload });
+    offset += 8 + length;
+  }
+  return { frames, rest: buffer.subarray(offset) };
+}
+
+/** Builds a Discord Rich Presence activity payload from a playback snapshot. */
+export function buildActivity(trackState) {
+  if (!trackState || (!trackState.trackId && !String(trackState.title ?? '').trim())) {
+    return null;
+  }
+  const title = clampText(trackState.title, 128, 'MORA');
+  const artist = clampText(trackState.artist, 128, 'Неизвестный исполнитель');
+  const playing = trackState.playing === true;
+  const blending = trackState.transition?.active === true;
+  const rawStyle = trackState.transition?.styleName
+    || trackState.transition?.styleId
+    || trackState.activeDjStyle
+    || trackState.transition?.method
+    || '';
+  const styleText = blending ? djStyleLabel(rawStyle) : '';
+
+  const coverUrl = typeof trackState.coverUrl === 'string' ? trackState.coverUrl.trim() : '';
+  const largeImage = /^https:\/\//i.test(coverUrl) && coverUrl.length <= 256 ? coverUrl : 'mora_logo';
+
+  const largeText = blending && styleText
+    ? clampText(`MORA AutoMix · ${styleText}`, 128)
+    : clampText(trackState.album, 128, 'MORA AutoMix');
+  const smallImage = blending ? 'mora_mix' : playing ? 'play' : 'pause';
+  const smallText = blending && styleText
+    ? clampText(`Сведение: ${styleText}`, 128)
+    : playing ? 'Слушает в MORA' : 'На паузе';
+
+  const activity = {
+    type: 2,
+    details: title,
+    state: artist,
+    assets: {
+      large_image: largeImage,
+      large_text: largeText,
+      small_image: smallImage,
+      small_text: smallText,
+    },
+    instance: false,
+  };
+
+  const duration = Number(trackState.duration);
+  const position = Number(trackState.position);
+  if (playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
+    const nowSec = Math.floor((Number.isFinite(trackState.now) ? trackState.now : Date.now()) / 1000);
+    const clampedPos = Math.max(0, Math.min(duration, position));
+    const start = nowSec - Math.floor(clampedPos);
+    const end = start + Math.max(1, Math.round(duration));
+    activity.timestamps = { start, end };
+  }
+
+  return activity;
+}
+
+function activitySignature(activity) {
+  if (!activity) return 'null';
+  const { timestamps: _timestamps, ...rest } = activity;
+  return JSON.stringify(rest);
+}
+
+/** Zero-dependency Windows named-pipe Discord Rich Presence client. */
+export class DiscordRpc {
+  constructor(options = {}) {
+    this.clientId = options.clientId || process.env.MORA_DISCORD_CLIENT_ID || DEFAULT_DISCORD_CLIENT_ID;
+    this.enabled = options.enabled === true;
+    this.connectFn = options.connect || net.createConnection;
+    this.platform = options.platform ?? process.platform;
+    this.log = typeof options.log === 'function' ? options.log : () => {};
+    this.reconnectMinMs = options.reconnectMinMs ?? 5000;
+    this.reconnectMaxMs = options.reconnectMaxMs ?? 60000;
+
+    this.socket = null;
+    this.connecting = false;
+    this.ready = false;
+    this.closed = false;
+    this.rxBuffer = Buffer.alloc(0);
+    this.backoffMs = this.reconnectMinMs;
+    this.reconnectTimer = null;
+    this.connectGeneration = 0;
+    this.lastTrackState = null;
+    this.lastSentSig = null;
+    this.lastSentStart = null;
+    this.lastSentEnd = null;
+    this.loggedUnavailable = false;
+
+    if (this.enabled) this.ensureConnected();
+  }
+
+  setEnabled(enabled) {
+    const next = enabled === true;
+    if (this.enabled === next) return;
+    this.enabled = next;
+    if (!next) {
+      this.clearReconnect();
+      this.connectGeneration++;
+      this.sendActivityPayload(null, true);
+      this.teardownSocket(true);
+      this.backoffMs = this.reconnectMinMs;
+      return;
+    }
+    this.backoffMs = this.reconnectMinMs;
+    this.lastSentSig = null;
+    this.ensureConnected();
+    if (this.ready && this.lastTrackState) {
+      this.flushActivity(true);
+    }
+  }
+
+  update(trackState) {
+    this.lastTrackState = trackState ?? null;
+    if (!this.enabled || this.closed) return;
+    if (!this.ready) {
+      this.ensureConnected();
+      return;
+    }
+    this.flushActivity(false);
+  }
+
+  flushActivity(force = false) {
+    if (!this.enabled || !this.ready || !this.socket || this.socket.destroyed) return;
+    const activity = buildActivity(this.lastTrackState);
+    const sig = activitySignature(activity);
+    const start = activity?.timestamps?.start ?? null;
+    const end = activity?.timestamps?.end ?? null;
+    const drift = start !== null && this.lastSentStart !== null
+      ? Math.abs(start - this.lastSentStart)
+      : (start === this.lastSentStart ? 0 : Infinity);
+    if (!force && sig === this.lastSentSig && drift <= 2 && end === this.lastSentEnd) {
+      return;
+    }
+    this.sendActivityPayload(activity, false);
+    this.lastSentSig = sig;
+    this.lastSentStart = start;
+    this.lastSentEnd = end;
+  }
+
+  sendActivityPayload(activity, forceWrite) {
+    if (!this.socket || this.socket.destroyed || (!this.ready && !forceWrite)) return;
+    try {
+      const frame = encodeIpcFrame(OP_FRAME, {
+        cmd: 'SET_ACTIVITY',
+        args: { pid: process.pid, activity },
+        nonce: randomUUID(),
+      });
+      this.socket.write(frame);
+    } catch {
+      this.teardownSocket(false);
+    }
+  }
+
+  ensureConnected() {
+    if (!this.enabled || this.closed || this.ready || this.connecting || this.socket) return;
+    if (this.platform !== 'win32') return;
+    this.clearReconnect();
+    this.connecting = true;
+    const generation = ++this.connectGeneration;
+    void this.tryPipes(generation);
+  }
+
+  async tryPipes(generation) {
+    for (let index = 0; index < 10; index++) {
+      if (this.closed || !this.enabled || generation !== this.connectGeneration) {
+        this.connecting = false;
+        return;
+      }
+      const pipePath = `\\\\.\\pipe\\discord-ipc-${index}`;
+      const socket = await this.openPipe(pipePath);
+      if (socket) {
+        if (this.closed || !this.enabled || generation !== this.connectGeneration) {
+          try { socket.destroy(); } catch { /* ignore */ }
+          this.connecting = false;
+          return;
+        }
+        this.attachSocket(socket);
+        return;
+      }
+    }
+    this.connecting = false;
+    if (!this.loggedUnavailable) {
+      this.loggedUnavailable = true;
+      this.log('Discord IPC pipe not found; will retry with backoff');
+    }
+    this.scheduleReconnect();
+  }
+
+  openPipe(pipePath) {
+    return new Promise(resolve => {
+      let settled = false;
+      let socket;
+      const done = result => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+      try {
+        socket = this.connectFn(pipePath);
+      } catch {
+        done(null);
+        return;
+      }
+      const timer = setTimeout(() => {
+        try { socket.destroy(); } catch { /* ignore */ }
+        done(null);
+      }, 1500);
+      timer.unref?.();
+      socket.once('connect', () => {
+        clearTimeout(timer);
+        done(socket);
+      });
+      socket.once('error', () => {
+        clearTimeout(timer);
+        try { socket.destroy(); } catch { /* ignore */ }
+        done(null);
+      });
+    });
+  }
+
+  attachSocket(socket) {
+    this.socket = socket;
+    this.connecting = false;
+    this.ready = false;
+    this.rxBuffer = Buffer.alloc(0);
+    this.loggedUnavailable = false;
+
+    socket.on('data', chunk => {
+      this.rxBuffer = Buffer.concat([this.rxBuffer, Buffer.from(chunk)]);
+      const { frames, rest } = decodeIpcFrames(this.rxBuffer);
+      this.rxBuffer = rest;
+      for (const frame of frames) {
+        if (frame.opcode === OP_CLOSE) {
+          this.teardownSocket(false);
+          this.scheduleReconnect();
+          return;
+        }
+        if (frame.opcode === OP_FRAME && frame.payload && typeof frame.payload === 'object') {
+          if (frame.payload.evt === 'READY' || (frame.payload.cmd === 'DISPATCH' && frame.payload.evt === 'READY')) {
+            this.ready = true;
+            this.backoffMs = this.reconnectMinMs;
+            this.lastSentSig = null;
+            this.flushActivity(true);
+          }
+        }
+      }
+    });
+
+    socket.on('error', () => {
+      // Handled silently on close to avoid log spam when Discord closes.
+    });
+
+    socket.on('close', () => {
+      const wasActive = this.socket === socket;
+      if (wasActive) {
+        this.socket = null;
+        this.ready = false;
+        this.connecting = false;
+        this.rxBuffer = Buffer.alloc(0);
+        if (this.enabled && !this.closed) {
+          this.scheduleReconnect();
+        }
+      }
+    });
+
+    try {
+      socket.write(encodeIpcFrame(OP_HANDSHAKE, { v: 1, client_id: this.clientId }));
+    } catch {
+      this.teardownSocket(false);
+      this.scheduleReconnect();
+    }
+  }
+
+  scheduleReconnect() {
+    if (!this.enabled || this.closed || this.reconnectTimer) return;
+    const delay = this.backoffMs;
+    this.backoffMs = Math.min(this.reconnectMaxMs, this.backoffMs * 2);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.ensureConnected();
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  clearReconnect() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  teardownSocket(sendCloseFrame) {
+    const socket = this.socket;
+    this.socket = null;
+    this.ready = false;
+    this.connecting = false;
+    this.rxBuffer = Buffer.alloc(0);
+    if (!socket) return;
+    if (sendCloseFrame && !socket.destroyed) {
+      try { socket.write(encodeIpcFrame(OP_CLOSE, {})); } catch { /* ignore */ }
+    }
+    try { socket.destroy(); } catch { /* ignore */ }
+  }
+
+  async close() {
+    this.closed = true;
+    this.enabled = false;
+    this.clearReconnect();
+    this.connectGeneration++;
+    this.sendActivityPayload(null, false);
+    this.teardownSocket(true);
+  }
+}

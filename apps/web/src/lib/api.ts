@@ -7,6 +7,19 @@ export interface ReactionSync { status: 'synced' | 'pending' | 'error' | 'local'
 export interface ReactionResult { value: number; sync?: ReactionSync }
 export interface YandexLikesJob { id: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; busy: boolean; total: number; done: number; failed: number; skipped: number; preparing: number; message: string }
 
+export interface YearInReview {
+  year: number;
+  years: number[];
+  plays: number;
+  playedMs: number;
+  uniqueTracks: number;
+  activeDays: number;
+  longestStreak: number;
+  months: number[];
+  topTracks: { id: string; title: string; artist: string; plays: number; coverUrl: string | null }[];
+  topArtists: { artist: string; plays: number }[];
+}
+
 export interface AnalysisSummary {
   status: 'none' | 'pending' | 'running' | 'done' | 'error' | 'cancelled';
   bpm?: number | null;
@@ -170,13 +183,151 @@ export interface ExternalTrack {
   libraryTrackId?: string | null;
 }
 
+export type UiTheme = 'emerald' | 'amoled' | 'dynamic' | 'light';
+
 export interface AppSettings {
   automix: AutoMixSettings;
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode?: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio?: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas' };
+  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: UiTheme };
   sound: SoundSettings;
   yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean };
-  downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number };
+  downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
+  desktop?: { discordRpc?: boolean; globalHotkeys?: boolean };
+}
+
+export interface DjStyleInfo {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+}
+
+export interface DjProfileInfo {
+  id: 'chill' | 'balanced' | 'club' | 'chaos';
+  name: string;
+  description: string;
+}
+
+export interface MixExportStatus {
+  jobId: string;
+  playlistId: string;
+  title: string;
+  format: 'wav' | 'm4a' | 'mp3';
+  status: 'running' | 'done' | 'error';
+  progress: number;
+  trackIndex: number;
+  totalTracks: number;
+  chapters?: { title: string; artist: string; startSec: number }[];
+  error?: string;
+}
+
+export interface SmartRules {
+  liked?: boolean;
+  minPlays?: number;
+  maxPlays?: number;
+  minBpm?: number;
+  maxBpm?: number;
+  bpmMin?: number;
+  bpmMax?: number;
+  energyMin?: number;
+  energyMax?: number;
+  camelot?: string[];
+  minRhythm?: number;
+  lufsMin?: number;
+  lufsMax?: number;
+  genre?: string;
+  recentDays?: number;
+  limit?: number;
+  sort?: string;
+  [key: string]: unknown;
+}
+
+export interface SmartPlaylistPreset {
+  id: string;
+  name: string;
+  description: string;
+  rules: SmartRules;
+}
+
+export interface LibraryStatistics {
+  plays: number;
+  playedMs: number;
+  longestStreak: number;
+  topTracks: { id: string; title: string; artist: string; plays: number; coverUrl?: string | null }[];
+  topArtists: { artist: string; plays: number }[];
+  bpmHistogram: { label: string; min: number; max: number; count: number }[];
+  keyDistribution: { camelot: string; count: number }[];
+  transitionStats: {
+    total: number;
+    ratedGood: number;
+    ratedBad: number;
+    topStyles: { style: string; count: number; good: number; bad: number }[];
+  };
+  dailyPlays: { date: string; plays: number; playedMs: number }[];
+}
+
+export interface FuzzyDuplicateGroup {
+  key: string;
+  recommendedKeepId: string;
+  tracks: Track[];
+}
+
+export interface AnalysisBatchStatus {
+  total: number;
+  done: number;
+  pending: number;
+  running: number;
+  error: number;
+  queued: number;
+  workers: number;
+}
+
+export interface WatchFolder {
+  id: string;
+  path: string;
+  addedAt?: number;
+  lastScanAt?: number | null;
+  trackCount?: number;
+  status?: string;
+}
+
+export interface LanInfo {
+  hosts: string[];
+  port: number;
+  token: string;
+  qrPayload: string;
+  deviceName: string;
+}
+
+export interface HandoffPayload {
+  queue?: string[];
+  index?: number;
+  position?: number;
+  playing?: boolean;
+  trackId?: string;
+  context?: { type?: string; id?: string; label?: string } | null;
+  deviceName?: string;
+  updatedAt?: number;
+}
+
+export interface RemoteStatePayload {
+  playing?: boolean;
+  position?: number;
+  duration?: number;
+  trackId?: string | null;
+  title?: string;
+  artist?: string;
+  coverUrl?: string | null;
+  volume?: number;
+  muted?: boolean;
+  shuffle?: boolean;
+  repeat?: 'off' | 'all' | 'one';
+  nextTitle?: string;
+  nextArtist?: string;
+  transitionActive?: boolean;
+  transitionMethod?: string;
+  clients?: number;
+  updatedAt?: number;
 }
 
 export interface WavePick {
@@ -336,13 +487,20 @@ export const api = {
   track: (id: string) => req<Track>('GET', `/api/tracks/${id}`),
   updateTrack: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre' | 'albumArtist' | 'year'>>) => req('PATCH', `/api/tracks/${id}`, patch),
   updateArtwork: (id: string, base64: string) => req('POST', `/api/tracks/${id}/artwork`, { base64 }),
-  smartPlaylists: () => req<{ playlists: { id: string; name: string; rules: Record<string, unknown> }[] }>('GET', '/api/smart-playlists'),
-  smartPlaylist: (id: string) => req<{ id: string; name: string; rules: Record<string, unknown>; tracks: string[] }>('GET', `/api/smart-playlists/${id}`),
-  saveSmartPlaylist: (body: { id?: string; name: string; rules: Record<string, unknown> }) => req<{ id: string }>('POST', '/api/smart-playlists', body),
+  smartPlaylists: () => req<{ playlists: { id: string; name: string; rules: SmartRules }[] }>('GET', '/api/smart-playlists'),
+  smartPlaylistPresets: () => req<{ presets: SmartPlaylistPreset[] }>('GET', '/api/smart-playlists/presets'),
+  smartPlaylist: (id: string) => req<{ id: string; name: string; rules: SmartRules; tracks: string[] }>('GET', `/api/smart-playlists/${id}`),
+  saveSmartPlaylist: (body: { id?: string; name: string; rules: SmartRules }) => req<{ id: string }>('POST', '/api/smart-playlists', body),
   deleteSmartPlaylist: (id: string) => req('DELETE', `/api/smart-playlists/${id}`),
-  duplicates: () => req<{ groups: { hash: string; count: number; tracks: Track[] }[] }>('GET', '/api/library/duplicates'),
-  mergeDuplicates: (hash: string) => req<{ keep: string; mapping: Record<string, string>; filesRemoved: number; cleanupWarnings: string[] }>('POST', '/api/library/duplicates/merge', { hash }),
-  statistics: () => req<{ plays: number; playedMs: number; longestStreak: number; topTracks: { id: string; title: string; artist: string; plays: number }[]; topArtists: { artist: string; plays: number }[] }>('GET', '/api/library/statistics'),
+  duplicates: () => req<{ groups: { hash: string; count: number; tracks: Track[] }[]; fuzzyGroups?: FuzzyDuplicateGroup[] }>('GET', '/api/library/duplicates'),
+  mergeDuplicates: (target: string | { hash: string } | { keepId: string; removeIds: string[] }) =>
+    req<{ keep: string; mapping: Record<string, string>; filesRemoved: number; cleanupWarnings: string[] }>(
+      'POST',
+      '/api/library/duplicates/merge',
+      typeof target === 'string' ? { hash: target } : target,
+    ),
+  statistics: () => req<LibraryStatistics>('GET', '/api/library/statistics'),
+  yearInReview: (year: number) => req<YearInReview>('GET', `/api/library/year-in-review?year=${year}`),
   yandexPlaylists: () => req<{ playlists: { kind: string; name: string; count: number }[] }>('GET', '/api/providers/yandex/playlists'),
   importYandexPlaylist: (kind: string) => req<{ id: string; count: number; unavailable: number }>('POST', `/api/providers/yandex/playlists/${kind}/import`),
   deleteTrack: (id: string) => req('DELETE', `/api/tracks/${id}`),
@@ -356,14 +514,24 @@ export const api = {
   reactionSync: () => req<{ items: { externalId: string; value: number; sync: ReactionSync }[] }>('GET', '/api/providers/yandex/reactions/sync'),
   catalogReact: (externalId: string, value: number) => req<ReactionResult>('POST', `/api/catalog/yandex/tracks/${encodeURIComponent(externalId)}/reaction`, { value }),
   analysis: (id: string) => req<{ status: string; analysis: TrackAnalysis | null; error: string | null }>('GET', `/api/tracks/${id}/analysis`),
+  analysisStatus: () => req<AnalysisBatchStatus>('GET', '/api/analysis/status'),
+  startBatchAnalysis: (mode: 'missing' | 'all' = 'missing') => req<{ ok: boolean; mode: string; scheduled: number; queued: number; running: number; workers: number }>('POST', '/api/analysis/batch', { mode }),
   reanalyze: (id: string) => req('POST', `/api/tracks/${id}/analyze`),
   focus: (b: { current?: string | null; next?: string[]; candidates?: string[] }) => req('POST', '/api/analysis/focus', b),
   rebuildVocals: (id: string) => req<{ status: string; quality?: { status: string; progress?: number; error?: string } }>('POST', `/api/tracks/${encodeURIComponent(id)}/stems/rebuild`),
   prepare: (id: string, sampleRate: number, role: 'current' | 'next' | 'candidate') =>
     req<{ totalFrames: number; complete: boolean; analysis: string }>('POST', `/api/tracks/${id}/prepare`, { sampleRate, role }),
-  plan: (from: string, to: string, edge?: { playlistId: string; fromItemId: number; toItemId: number }) => {
+  djStyles: () => req<{ styles: DjStyleInfo[]; profiles: DjProfileInfo[] }>('GET', '/api/automix/dj-styles'),
+  plan: (from: string, to: string, edgeOrStyle?: { playlistId: string; fromItemId: number; toItemId: number } | string, style?: string) => {
     const query = new URLSearchParams({ from, to });
-    if (edge) { query.set('playlistId', edge.playlistId); query.set('fromItemId', String(edge.fromItemId)); query.set('toItemId', String(edge.toItemId)); }
+    if (typeof edgeOrStyle === 'string') {
+      if (edgeOrStyle) query.set('style', edgeOrStyle);
+    } else if (edgeOrStyle) {
+      query.set('playlistId', edgeOrStyle.playlistId);
+      query.set('fromItemId', String(edgeOrStyle.fromItemId));
+      query.set('toItemId', String(edgeOrStyle.toItemId));
+    }
+    if (style) query.set('style', style);
     return req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('GET', `/api/automix/plan?${query}`);
   },
   phrasePlan: (from: string, to: string, recipe?: PhraseMixRecipe) => req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('POST', '/api/automix/phrase-plan', { from, to, recipe }),
@@ -372,7 +540,14 @@ export const api = {
   resetPhraseRecipe: (edge: TransitionRecipeContext) => req<{ ok: boolean }>('DELETE', `/api/automix/recipe?${new URLSearchParams({ playlistId: edge.playlistId, fromItemId: String(edge.fromItemId), toItemId: String(edge.toItemId) })}`),
   logTransition: (plan: TransitionPlan, outcome: Record<string, unknown>) => req<{ id: number }>('POST', '/api/automix/log', { plan, outcome }),
   rateTransition: (id: number, rating: TransitionRating | null, reason: TransitionRatingReason | null = null) => req('POST', `/api/automix/log/${id}/rating`, { rating, reason }),
-  mixNow: (from:string,to:string,position:number) => req<{plan:TransitionPlan}>('POST','/api/automix/mix-now',{from,to,position}),
+  mixNow: (from: string, to: string, position: number, style?: string, catchUp?: boolean) =>
+    req<{ plan: TransitionPlan }>('POST', '/api/automix/mix-now', {
+      from,
+      to,
+      position,
+      ...(style ? { style } : {}),
+      ...(catchUp !== undefined ? { catchUp } : {}),
+    }),
   transitions: (limit = 30) => req<{ items: TransitionLogItem[] }>('GET', `/api/automix/log?limit=${limit}`),
   waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[]; offline?: boolean }) =>
     req<{ picks: WavePick[] }>('POST', '/api/wave/next', b),
@@ -391,6 +566,24 @@ export const api = {
   addToPlaylist: (id: string, trackIds: string[]) => req<{ added: number }>('POST', `/api/playlists/${id}/tracks`, { trackIds }),
   removeFromPlaylist: (id: string, entryId: number) => req('DELETE', `/api/playlists/${id}/tracks/${entryId}`),
   reorderPlaylist: (id: string, entryIds: number[]) => req('PUT', `/api/playlists/${id}/order`, { entryIds }),
+  sortHarmonic: (id: string, mode: 'smooth' | 'build' | 'arc' = 'smooth') => req<{ orderedIds: number[]; count: number }>('POST', `/api/playlists/${encodeURIComponent(id)}/sort-harmonic`, { mode }),
+  exportMix: (id: string, format: 'wav' | 'm4a' | 'mp3' = 'm4a') => req<{ jobId: string }>('POST', `/api/playlists/${encodeURIComponent(id)}/export-mix`, { format }),
+  mixExportStatus: (jobId: string) => req<MixExportStatus>('GET', `/api/mix-exports/${encodeURIComponent(jobId)}`),
+  mixExportDownloadUrl: (jobId: string) => `/api/mix-exports/${encodeURIComponent(jobId)}/download`,
+  mixExportTracklistUrl: (jobId: string, format: 'txt' | 'cue' = 'cue') => `/api/mix-exports/${encodeURIComponent(jobId)}/tracklist?format=${format}`,
+  deleteMixExport: (jobId: string) => req<{ ok: boolean }>('DELETE', `/api/mix-exports/${encodeURIComponent(jobId)}`),
+  watchFolders: () => req<{ folders: WatchFolder[] }>('GET', '/api/watch-folders'),
+  addWatchFolder: (path: string) => req<{ folder: WatchFolder }>('POST', '/api/watch-folders', { path }),
+  removeWatchFolder: (id: string) => req<{ ok: boolean }>('DELETE', `/api/watch-folders/${encodeURIComponent(id)}`),
+  scanWatchFolder: (id: string) => req<{ ok: boolean; jobId?: string; total?: number }>('POST', `/api/watch-folders/${encodeURIComponent(id)}/scan`, {}),
+  lanInfo: () => req<LanInfo>('GET', '/api/lan/info'),
+  lanSyncBundle: () => req<Record<string, unknown>>('GET', '/api/lan/sync-bundle'),
+  pushLanSyncBundle: (bundle: Record<string, unknown>) => req<{ ok: boolean; merged?: number }>('POST', '/api/lan/sync-bundle', bundle),
+  handoffGet: () => req<{ handoff: HandoffPayload | null }>('GET', '/api/handoff'),
+  handoffPush: (payload: HandoffPayload) => req<{ ok: boolean; handoff: HandoffPayload }>('POST', '/api/handoff', payload),
+  remoteState: () => req<{ state: RemoteStatePayload | null; clients?: number }>('GET', '/api/remote/state'),
+  pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
+  remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),

@@ -30,6 +30,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     private var content: UIViewController?
     private var bar: UIViewController?
     private var observer: AnyCancellable?
+    private var themeObserver: NSObjectProtocol?
     private var barTargetHidden = true
     private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int)?
     /// The web layer may be the only thing on screen (web mode, or a route the page owns): native must keep a way back.
@@ -48,8 +49,10 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = .dark
-        view.backgroundColor = UIColor(Color.moraBackground)
+        applyTheme()
+        themeObserver = NotificationCenter.default.addObserver(forName: MoraThemeManager.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.applyTheme() }
+        }
         embed(bridge)
         bridge.view.frame = view.bounds
         bridge.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -82,6 +85,23 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         #endif
     }
 
+    func applyTheme() {
+        let style: UIUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
+        overrideUserInterfaceStyle = style
+        view.window?.overrideUserInterfaceStyle = style
+        view.backgroundColor = UIColor(Color.moraBackground)
+        content?.overrideUserInterfaceStyle = style
+        content?.view.backgroundColor = UIColor(Color.moraBackground)
+        bar?.overrideUserInterfaceStyle = style
+        tabs.tabBar.overrideUserInterfaceStyle = style
+        tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        presentedViewController?.overrideUserInterfaceStyle = style
+    }
+
+    deinit {
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+
     func installShell(host: NativeMixHost, webView: WKWebView?, diagnosticExport: @escaping @MainActor () async throws -> URL) {
         shell.host = host
         shell.diagnosticExport = diagnosticExport
@@ -97,13 +117,13 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         guard content == nil else { return }
         let content = UIHostingController(rootView: NativeShellContent(store: shell))
         content.view.backgroundColor = UIColor(Color.moraBackground)
-        content.overrideUserInterfaceStyle = .dark
+        content.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
         embed(content)
         content.view.frame = view.bounds
         content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let bar = UIHostingController(rootView: NativeShellBar(store: shell))
         bar.view.backgroundColor = .clear
-        bar.overrideUserInterfaceStyle = .dark
+        bar.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
         bar.sizingOptions = [.intrinsicContentSize]
         bar.safeAreaRegions = []
         embed(bar)
@@ -134,12 +154,13 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     }
     private func layoutShell() {
         guard let content, let bar else { return }
-        let visible = shell.shown && !shell.ui.overlay && !NativeDeepLink.splashVisible
+        let yearInReview = shell.path == "/year-in-review"
+        let visible = shell.shown && !shell.ui.overlay && !NativeDeepLink.splashVisible && !yearInReview
         let contentHidden = !shell.nativeContentVisible
         let tabsHidden = !visible
         let barHidden = !visible || shell.miniTitle == nil
         // While native owns the screen the page hides its own navigation: a web-only layer needs a native way back.
-        let webOnly = !shell.shown || shell.screen == .web
+        let webOnly = !yearInReview && (!shell.shown || shell.screen == .web)
         let tabIndex = NativeTab.allCases.firstIndex(of: shell.activeTab) ?? tabs.selectedIndex
         let nextLayout = (contentHidden, tabsHidden, barHidden, webOnly, tabIndex)
         if let last = lastShellLayout, last == nextLayout { return }
@@ -666,7 +687,7 @@ struct NativeCatalogPreview: Equatable {
 final class NativeShellStore: ObservableObject {
     static weak var shared: NativeShellStore?
     /// Screens drawn in Swift: a page view left over from a route change must not ask WebContent for them.
-    static let ownScreens: Set<String> = ["/settings", "/sources", "/downloads", "/sound", "/backups", "/statistics"]
+    static let ownScreens: Set<String> = ["/settings", "/sources", "/downloads", "/sound", "/backups", "/statistics", "/lan-sync"]
     @Published private(set) var library: [NativeTrack] = []
     private(set) var byId: [String: NativeTrack] = [:]
     private(set) var cachedLiked: [NativeTrack] = []
@@ -1094,6 +1115,7 @@ final class NativeShellStore: ObservableObject {
             Task.detached(priority: .utility) { [weak self] in
                 let color = NativeCovers.dominantColor(from: art)
                 await MainActor.run {
+                    MoraThemeManager.shared.updateDynamic(from: art)
                     guard let self, self.ambientKey == key, self.ambientColor != color else { return }
                     self.ambientColor = color
                 }
@@ -1108,6 +1130,7 @@ final class NativeShellStore: ObservableObject {
                 Task.detached(priority: .utility) { [weak self] in
                     let color = NativeCovers.dominantColor(from: cached)
                     await MainActor.run {
+                        MoraThemeManager.shared.updateDynamic(from: cached)
                         guard let self, self.ambientKey == key, self.ambientColor != color else { return }
                         self.ambientColor = color
                     }
@@ -1116,6 +1139,7 @@ final class NativeShellStore: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let img = await NativeCovers.image(coverUrl) else { return }
                     let color = await Task.detached(priority: .utility) { NativeCovers.dominantColor(from: img) }.value
+                    MoraThemeManager.shared.updateDynamic(from: img)
                     guard let self, self.ambientKey == key, self.ambientColor != color else { return }
                     self.ambientColor = color
                 }
@@ -1658,7 +1682,7 @@ final class NativeShellStore: ObservableObject {
             let controller = UIHostingController(rootView: NativeVersionView(track: track, store: self))
             controller.modalPresentationStyle = .pageSheet
             controller.sheetPresentationController?.prefersGrabberVisible = true
-            controller.overrideUserInterfaceStyle = .dark
+            controller.overrideUserInterfaceStyle = MoraThemeStore.shared.theme == .light ? .light : .dark
             controller.view.backgroundColor = UIColor(Color.moraBackground)
             controller.view.tintColor = UIColor(Color.moraMint)
             parent.present(controller, animated: true)
@@ -1857,8 +1881,21 @@ final class NativeShellStore: ObservableObject {
 
     /// Native playback state, polled once a second while the app is in the foreground; the page's
     /// `now` stands in when the web engine plays.
+    private var syncedSettingsOnce = false
     func startPolling() {
         guard timer == nil, UIApplication.shared.applicationState != .background else { return }
+        if !syncedSettingsOnce && sharedLibrary {
+            syncedSettingsOnce = true
+            Task { @MainActor in
+                guard let raw = try? await NativeServerApp.request("GET", "/api/settings") else { return }
+                if let themeRaw = (raw["ui"] as? [String: Any])?["theme"] as? String {
+                    MoraThemeManager.shared.applyServerTheme(themeRaw)
+                }
+                if let dl = raw["downloads"] as? [String: Any] {
+                    NativeDownloadManager.shared.applySettings(dl)
+                }
+            }
+        }
         refreshPlayer()
         refreshLibrary()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -1960,8 +1997,10 @@ final class NativeShellStore: ObservableObject {
     private var widget: NativeWidgetData?
     private func publishWidget() {
         let liked = self.liked
+        let currentId = nativePlaying ? player.trackId : ui.now?.id
         var next = NativeWidgetData(playing: miniPlaying, liked: liked.prefix(6).map { .init(title: $0.title, artist: $0.artist) }, likedCount: liked.count)
         next.playlists = playlists.map { .init(id: $0.id, name: $0.name) }
+        next.currentTrackLiked = currentId.map { reaction($0) > 0 }
         if let title = miniTitle, !title.isEmpty { next.now = .init(title: title, artist: miniArtist) } else { next.now = widget?.now }
         next.updatedAt = widget?.updatedAt
         guard next != widget else { return }
@@ -2319,7 +2358,7 @@ extension View {
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular.tint(Color.moraBackground.opacity(0.35)).interactive(), in: shape)
         } else {
-            self.background(.ultraThinMaterial, in: shape).overlay(shape.stroke(Color.white.opacity(0.1)))
+            self.background(.ultraThinMaterial, in: shape).overlay(shape.stroke(Color.moraBorder))
         }
     }
 }
@@ -2327,9 +2366,11 @@ extension View {
 /// The native screens; `.web` shows nothing (the layer is hidden and the page shows through).
 struct NativeShellContent: View {
     @ObservedObject var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let scheme: ColorScheme = themeManager.theme == .light ? .light : .dark
         VStack(spacing: 0) {
             if store.offline {
                 Text("Не в сети")
@@ -2358,12 +2399,13 @@ struct NativeShellContent: View {
                 .environmentObject(store)
                 .presentationBackground(Color.moraBackground)
                 .tint(.moraMint)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(scheme)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.banner)
         .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
-        .foregroundStyle(.white)
+        .foregroundStyle(Color.moraTextPrimary)
         .tint(.moraMint)
+        .preferredColorScheme(scheme)
         .environmentObject(store)
         .sheet(isPresented: $store.waveSettingsOpen) {
             NavigationStack {
@@ -2375,7 +2417,7 @@ struct NativeShellContent: View {
             .presentationDetents([.fraction(0.72), .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(Color.moraBackground)
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(scheme)
         }
     }
     @ViewBuilder private var screen: some View {
@@ -2423,6 +2465,7 @@ struct NativeShellContent: View {
                 case "/downloads": NativeDownloadsView()
                 case "/sound": NativeSoundView()
                 case "/statistics": NativeStatisticsView()
+                case "/lan-sync": NativeLanSyncView()
                 default: NativeBackupsView()
                 }
             } else {
@@ -2447,6 +2490,7 @@ extension NativeTab {
 /// System tabs with the native mini player above them.
 struct NativeShellBar: View {
     @ObservedObject var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
     @State private var dragOffset: CGFloat = 0
     @State private var verticalDrag: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2456,7 +2500,8 @@ struct NativeShellBar: View {
             if let title = store.miniTitle { mini(title) }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // the bar keeps its height; screens scale fully
-        .foregroundStyle(.white)
+        .foregroundStyle(Color.moraTextPrimary)
+        .preferredColorScheme(themeManager.theme == .light ? .light : .dark)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: store.miniTitle != nil)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: store.miniPlaying)
     }
@@ -2469,7 +2514,7 @@ struct NativeShellBar: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title.isEmpty ? "MORA" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if !store.miniArtist.isEmpty {
-                            Text(store.miniArtist).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                            Text(store.miniArtist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
@@ -2544,7 +2589,7 @@ private struct NativeMiniProgressBar: View {
         if progress.fraction > 0 {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.white.opacity(0.08))
+                    Rectangle().fill(Color.moraTextPrimary.opacity(0.08))
                     Rectangle()
                         .fill(
                             LinearGradient(
