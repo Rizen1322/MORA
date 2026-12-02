@@ -685,4 +685,106 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     expect(planDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, 'riser-tension-hijack')).toBeNull();
     expect(planDjLabTransition(aLowDb, bLowDb, DEFAULT_AUTOMIX_SETTINGS, 'double-drop')).toBeNull();
   });
+
+  it('prefers active-body RMS (>= bodyRmsDb - 6.5) over quiet -25 dB fadeout tails and keeps punch B entries dry', () => {
+    const duration = 180;
+    const bpm = 124;
+    const period = 60 / bpm;
+    const beats: number[] = [];
+    const downbeats: number[] = [];
+    for (let i = 0; ; i++) {
+      const t = Math.round(i * period * 10000) / 10000;
+      if (t > duration) break;
+      beats.push(t);
+      if (i % 4 === 0) downbeats.push(t);
+    }
+    const beat: BeatGrid = {
+      bpm,
+      confidence: 0.94,
+      period,
+      stable: true,
+      jitterMs: 2.0,
+      beats,
+      downbeats,
+      downbeatConfidence: 0.92,
+      downbeatPhase: 0,
+      alternatives: [{ bpm, score: 1 }],
+    };
+    const rate = CURVE_RATE;
+    const n = Math.ceil(duration * rate);
+    const rmsDb = new Array<number>(n).fill(-9.5);
+    const lowDb = new Array<number>(n).fill(-11.0);
+    const midDb = new Array<number>(n).fill(-12.5);
+    const highDb = new Array<number>(n).fill(-17.5);
+    const midDensity = new Array<number>(n).fill(0.25);
+
+    const activeEndAt = 152;
+    for (let i = Math.floor(activeEndAt * rate); i < n; i++) {
+      rmsDb[i] = -26.0;
+      lowDb[i] = -34.0;
+    }
+
+    const mkAn = (withTail: boolean): TrackAnalysis => ({
+      version: ANALYZER_VERSION,
+      duration,
+      audibleStart: 0,
+      audibleEnd: duration,
+      loudness: { integratedLufs: -10, truePeakDb: -0.5, samplePeakDb: -0.6 },
+      beat,
+      rhythmStrength: 0.85,
+      key: { tonic: 0, mode: 'minor', name: 'C minor', camelot: '5A', confidence: 0.85 },
+      phrases: downbeats.filter((_, i) => i % 4 === 0),
+      phraseConfidence: 0.85,
+      sectionBoundaries: [activeEndAt],
+      intro: { start: 0, end: 0 },
+      outro: { start: withTail ? activeEndAt : 168, end: duration },
+      bodyRmsDb: -9.5,
+      curves: {
+        rate,
+        rmsDb: withTail ? rmsDb : new Array<number>(n).fill(-9.5),
+        lowDb: withTail ? lowDb : new Array<number>(n).fill(-11.0),
+        midDb,
+        highDb,
+        midDensity,
+      },
+      peaks: new Array<number>(n).fill(0.5),
+      cues: { entry: [], exit: [] },
+      features: {
+        energy: 0.8,
+        brightness: 0.5,
+        rhythmStrength: 0.85,
+        onsetRate: 0.6,
+        bassWeight: 0.65,
+        midDensity: 0.25,
+        dynamics: 0.4,
+        acousticness: 0.1,
+      },
+      warnings: [],
+      elapsedMs: 10,
+    });
+
+    const trackA: DjLabTrack = { id: 'fadeout-a', duration, mixingAllowed: true, analysis: mkAn(true) };
+    const trackB: DjLabTrack = { id: 'punch-b', duration, mixingAllowed: true, analysis: mkAn(false) };
+
+    for (const style of ['club-echo-drop', 'slam-on-the-one', 'air-peel-handoff', 'club-beatmatch-blend'] as const) {
+      const plan = planDjLabTransition(trackA, trackB, DEFAULT_AUTOMIX_SETTINGS, style)!;
+      expect(plan).not.toBeNull();
+      const handoff = plan.aExit + plan.swapAt;
+      // Must exit inside active body (before the -26 dB fadeout tail at 152s), never inside dead silence!
+      expect(handoff).toBeLessThanOrEqual(activeEndAt + 0.5);
+      const i0 = Math.max(0, Math.floor((handoff - 2 * period) * rate));
+      const i1 = Math.min(n, Math.ceil(handoff * rate));
+      const preMean = rmsDb.slice(i0, i1).reduce((s, v) => s + v, 0) / Math.max(1, i1 - i0);
+      expect(preMean).toBeGreaterThanOrEqual(trackA.analysis!.bodyRmsDb - 6.5);
+    }
+
+    for (const punchStyle of ['club-echo-drop', 'slam-on-the-one', 'backspin-slam', 'club-vinyl-brake', 'air-peel-handoff'] as const) {
+      const plan = planDjLabTransition(trackA, trackB, DEFAULT_AUTOMIX_SETTINGS, punchStyle)!;
+      expect(plan).not.toBeNull();
+      expect(plan.automation.find((l) => l.deck === 'B' && l.lane === 'filter')).toBeUndefined();
+      expect(plan.automation.find((l) => l.deck === 'B' && l.lane === 'reverb')).toBeUndefined();
+      const bLow = plan.automation.find((l) => l.deck === 'B' && l.lane === 'low');
+      expect(bLow?.points[0]).toEqual([0, 1]);
+    }
+  });
 });
