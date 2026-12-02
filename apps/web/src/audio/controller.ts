@@ -1221,8 +1221,10 @@ export class PlayerController {
     }
     this.set({ queue, index, context, error: null, ...(handoff ? { shuffle: false } : {}) });
     const startEntry = queue[index];
-    await this.startAt(index, handoff?.position ?? 0, 'skip', handoff?.paused ?? false,
-      !!startEntry && this.isDisliked(startEntry.trackId));
+    const allowDisliked = !!startEntry && this.isDisliked(startEntry.trackId);
+    if (handoff) await this.startAt(index, handoff.position, 'skip', handoff.paused, allowDisliked);
+    else if (allowDisliked) await this.startAt(index, 0, 'skip', false, true);
+    else await this.startAt(index, 0);
   }
 
   /**
@@ -2364,7 +2366,7 @@ export class PlayerController {
     // fit: B simply follows A's last sample, even when the listener is near the end.
     if (plan.method === 'gapless' && plan.duration <= 0) return plan;
     const pos = this.state.position;
-    if (plan.aExit > pos + 1.5) return plan;
+    if (Math.round(plan.aExit * this.sr) >= Math.round(pos * this.sr)) return plan;
     const dur = this.track(plan.fromTrackId)?.duration ?? pos + 4;
     const D = Math.min(3, Math.max(0.5, dur - pos - 1));
     const aExit = Math.max(pos + 0.5, dur - D - 0.3);

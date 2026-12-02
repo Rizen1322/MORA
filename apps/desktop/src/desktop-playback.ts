@@ -522,7 +522,7 @@ export class DesktopPlayback {
     if (!relevant()) return;
     let plan = fallback;
     if (early && early.plan.duration > 0) {
-      if (early.plan.aExit - this.position(cur) > .3) plan = early.plan;
+      if (Math.round(early.plan.aExit * this.sampleRate) >= Math.round(this.position(cur) * this.sampleRate)) plan = early.plan;
       else if (!early.pending.length) {
         // its AutoMix point is already behind the playhead: the same moves from the next downbeat
         const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true }).catch(() => null);
@@ -557,7 +557,9 @@ export class DesktopPlayback {
         { id: item.trackId, duration: item.totalFrames / this.sampleRate, mixingAllowed: item.source.track.mixingAllowed, analysis: null }, settings.automix), gainA: cur.gainDb, gainB: item.gainDb };
     }
     const position = this.position(cur);
-    if (plan.duration > 0 && plan.aExit <= position + .1) plan = skipPlanFrom(plan, position + .05);
+    if (plan.duration > 0 && Math.round(plan.aExit * this.sampleRate) < Math.round(position * this.sampleRate)) {
+      plan = skipPlanFrom(plan, position + .05);
+    }
     await this.audio.command({ cmd: 'cue', deck: item.deck, frame: Math.round(plan.bEntry * this.sampleRate) });
     const first = Math.max(0, Math.floor((plan.bEntry * this.sampleRate - 4096) / CHUNK_FRAMES));
     const last = Math.min(Math.ceil(item.totalFrames / CHUNK_FRAMES), first + Math.ceil(3 * this.sampleRate / CHUNK_FRAMES));
@@ -663,6 +665,8 @@ export class DesktopPlayback {
       this.retireUntil[1 - item.deck] = Date.now() + (event.forced ? 700 : 50);
       this.emitSnapshot();
       void this.prepare().catch(e => this.preparationError(e));
+    } else if (event.type === 'transitionAborted' && event.reason === 'seek' && this.incoming?.sentPlans.has(event.planId)) {
+      this.resetIncomingAfterSeek();
     } else if (event.type === 'ended' && event.token === this.current?.token) {
       this.listening.finish('finished');
       this.waiting = !!(this.future.length || this.loop.length || this.station);
@@ -813,17 +817,23 @@ export class DesktopPlayback {
     const cur = this.current;
     if (!cur) return;
     const frame = Math.max(0, Math.min(cur.totalFrames - 1, Math.round(position * this.sampleRate)));
+    const incoming = this.incoming;
+    const movesPastPlan = incoming?.plan && frame > Math.round(incoming.plan.aExit * this.sampleRate);
+    const interruptsBlend = this.tick?.transition?.active || incoming === cur;
     this.ended = false; this.waiting = false;
     await this.audio.command({ cmd: 'seek', token: cur.token, frame });
     cur.position = frame / this.sampleRate; this.tick = null;
     this.listening.tick(cur.position, false);
-    if (this.incoming) {
-      const item = this.incoming; this.incoming = null;
-      // After the swap the incoming track is audible and must keep receiving PCM.
-      if (item !== cur) item.abort.abort();
-      this.retireUntil[1 - cur.deck] = Date.now() + 400;
-      void this.prepare().catch(e => this.preparationError(e));
-    }
+    if ((movesPastPlan || interruptsBlend) && this.incoming === incoming) this.resetIncomingAfterSeek();
+  }
+  private resetIncomingAfterSeek(): void {
+    const cur = this.current, item = this.incoming;
+    if (!cur || !item) return;
+    this.incoming = null;
+    // After the swap the incoming track is audible and must keep receiving PCM.
+    if (item !== cur) item.abort.abort();
+    this.retireUntil[1 - cur.deck] = Date.now() + 400;
+    void this.prepare().catch(e => this.preparationError(e));
   }
   async settings(values: NativeMixSettings): Promise<void> {
     this.values = { ...this.values, ...values };

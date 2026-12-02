@@ -839,6 +839,8 @@ export class MixerCore {
     if (di < 0) return;
     this.playback.reset();
     const d = this.decks[di];
+    const target = Math.max(0, Math.min(d.store.totalFrames - 1, Math.round(frame)));
+    const keepPlan = !this.active && this.armed?.fromToken === token && target <= this.armed.triggerFrame;
     // The controller may still seek the outgoing deck before it receives swap/end.
     this.fadeOutAndStop(this.decks[1 - di], 0.25);
     if (this.active) {
@@ -847,8 +849,11 @@ export class MixerCore {
       this.armed = null;
       for (const deck of this.decks) deck.pendingVocalSource = null;
       this.emit({ type: 'transitionAborted', planId, reason: 'seek' });
-    } else {
+    } else if (!keepPlan) {
       this.disarm('seek');
+    } else {
+      this.late = false;
+      this.lateNotified = false;
     }
     this.main = di;
     this.echo.reset();
@@ -859,10 +864,9 @@ export class MixerCore {
     this.gaterActive = false;
     this.riserActive = false;
     this.limiter.setSoftClip(false);
-    const target = Math.max(0, Math.min(d.store.totalFrames - 1, Math.round(frame)));
     d.tempo = null;
     d.vocalSource.setMap(null);
-    d.pendingVocalSource = null;
+    if (!keepPlan) d.pendingVocalSource = null;
     d.voiceExpected = false;
     for (const deck of this.decks) deck.wsola.setSide(null);
     d.endedNotified = false;
@@ -1088,7 +1092,9 @@ export class MixerCore {
           // nothing to transition from; wait for controller
         } else {
           const pA = a.position();
-          if (pA >= tr.triggerFrame || this.late) {
+          if (a.pendingSeek !== null) {
+            len = Math.min(len, Math.max(1, Math.ceil(a.fade / a.fadeStep)));
+          } else if (pA >= tr.triggerFrame || this.late) {
             if (!this.tryStartTransition(tr, a)) {
               // stays armed; checked again next sub-block
             }

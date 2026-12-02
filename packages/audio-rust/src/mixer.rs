@@ -1074,7 +1074,9 @@ impl Musical {
                     if let Some(a) = self.index(&tr.from_token) {
                         let d = &self.decks[a];
                         if d.playing {
-                            if d.position() >= tr.trigger_frame || self.late {
+                            if d.pending_seek.is_some() {
+                                len = len.min((d.fade / d.fade_step).ceil().max(1.) as usize);
+                            } else if d.position() >= tr.trigger_frame || self.late {
                                 self.try_start();
                             } else {
                                 let to = ((tr.trigger_frame - d.position())
@@ -1809,6 +1811,11 @@ impl Mixer {
             "seek" => {
                 if let Some(i) = m.index(token) {
                     self.playback.reset();
+                    let target = round(number(v, "frame", 0.))
+                        .max(0.)
+                        .min((m.decks[i].store.total - 1) as f64);
+                    let keep_plan = !m.active && m.armed.as_ref().is_some_and(|tr|
+                        tr.from_token == token && target <= tr.trigger_frame);
                     // Seek can race the controller receiving the previous transition's end.
                     m.decks[1 - i].fade_stop(sr, 0.25);
                     if m.active {
@@ -1819,8 +1826,11 @@ impl Mixer {
                         }
                         m.events
                             .push(json!({"type":"transitionAborted","planId":id,"reason":"seek"}));
-                    } else {
+                    } else if !keep_plan {
                         m.disarm("seek");
+                    } else {
+                        m.late = false;
+                        m.late_notified = false;
                     }
                     m.main = i;
                     m.echo.reset();
@@ -1836,11 +1846,10 @@ impl Mixer {
                     let paused = m.paused;
                     let d = &mut m.decks[i];
                     d.store.voice.borrow_mut().mask = Mask::default();
-                    d.pending_vocal = None;
+                    if !keep_plan {
+                        d.pending_vocal = None;
+                    }
                     d.voice_expected = false;
-                    let target = round(number(v, "frame", 0.))
-                        .max(0.)
-                        .min((d.store.total - 1) as f64);
                     d.tempo = None;
                     d.ended = false;
                     d.stop_silent = false;

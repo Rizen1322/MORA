@@ -2670,7 +2670,7 @@ final class NativeQueueRenderer {
         guard n < tracks.count else { core.unload(n % 2); return }
         let plan = tracks[n].transition
         try loadTrack(n, plan?.entryFrame ?? 0)
-        if var plan, !plan.usesVocals, core.decks[current % 2].position() < plan.triggerFrame {
+        if var plan, !plan.usesVocals, core.decks[current % 2].position() <= plan.triggerFrame {
             plan.fromToken = "T\(current)"; plan.toToken = "T\(n)"
             core.arm(plan)
         }

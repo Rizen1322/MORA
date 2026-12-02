@@ -6,6 +6,7 @@ export const OP_FRAME = 1;
 export const OP_CLOSE = 2;
 
 const validClientId = value => typeof value === 'string' && /^\d{17,20}$/.test(value);
+const MORA_CLIENT_ID = '1577751786113081463';
 
 const DJ_STYLE_LABELS = {
   'club-beatmatch-blend': 'Клубный beatmatch-blend',
@@ -148,7 +149,7 @@ function activitySignature(activity) {
 /** Zero-dependency Windows named-pipe Discord Rich Presence client. */
 export class DiscordRpc {
   constructor(options = {}) {
-    this.fallbackClientId = validClientId(process.env.MORA_DISCORD_CLIENT_ID) ? process.env.MORA_DISCORD_CLIENT_ID : '';
+    this.fallbackClientId = validClientId(process.env.MORA_DISCORD_CLIENT_ID) ? process.env.MORA_DISCORD_CLIENT_ID : MORA_CLIENT_ID;
     this.clientId = validClientId(options.clientId) ? options.clientId : this.fallbackClientId;
     this.enabled = options.enabled === true;
     this.connectFn = options.connect || net.createConnection;
