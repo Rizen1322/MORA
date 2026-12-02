@@ -378,4 +378,96 @@ describe('transition planner', () => {
     expect(p.aExit).toBe(42.5);
     expect(p.duration).toBeLessThan(1);
   });
+
+  it('keeps full-opening bEntry near audibleStart and enters a bassless-intro track at its early hook instead of a later chorus', () => {
+    const a = measuredTrack('a-ref', 120, 0, 180);
+
+    // 1) Full-opening track with a louder mid-song section boundary at 32s
+    const bFull = measuredTrack('b-full-32', 120, 0, 180);
+    const fullAn = bFull.analysis!;
+    const nFull = fullAn.curves.rmsDb.length;
+    const rate = fullAn.curves.rate;
+    fullAn.curves.rmsDb = Array.from({ length: nFull }, (_, i) => (i / rate < 32 ? -16 : -14));
+    fullAn.curves.lowDb = fullAn.curves.rmsDb.map((v) => v - 3);
+    fullAn.bodyRmsDb = -15;
+    fullAn.intro = { start: 0, end: 32 };
+    fullAn.sectionBoundaries = [32];
+    fullAn.cues.entry = [
+      { time: 0, score: 0.72, kind: 'start', tags: [] },
+      { time: 32, score: 0.9, kind: 'section', tags: ['energy-arrival'] },
+    ];
+
+    const pFull = planTransition(a, bFull, S);
+    expect(pFull.bEntry).toBeLessThan(5);
+    const pFullCrossfade = planTransition(a, { ...bFull, analysis: { ...fullAn, beat: null } }, S);
+    expect(pFullCrossfade.bEntry).toBeLessThan(5);
+
+    // 2) Track with >10s bassless intro + strong hook at 12s + louder chorus at 35s
+    const bHook = measuredTrack('b-hook-12', 120, 0, 180);
+    const hookAn = bHook.analysis!;
+    const nHook = hookAn.curves.rmsDb.length;
+    hookAn.curves.rmsDb = Array.from({ length: nHook }, (_, i) => {
+      const t = i / rate;
+      if (t < 12) return -19;
+      if (t < 28) return -15;
+      if (t < 35) return -22;
+      if (t < 164) return -13.5;
+      return -25;
+    });
+    hookAn.curves.lowDb = Array.from({ length: nHook }, (_, i) => {
+      const t = i / rate;
+      if (t < 12) return -36; // bassless intro
+      if (t < 28) return -18; // strong hook
+      if (t < 35) return -32; // brief breakdown
+      if (t < 164) return -16.5; // louder section
+      return -32;
+    });
+    hookAn.curves.midDensity = Array.from({ length: nHook }, (_, i) => {
+      const t = i / rate;
+      if (t < 12) return 0.08;
+      if (t < 28) return 0.25;
+      if (t < 35) return 0.12;
+      return 0.32;
+    });
+    hookAn.bodyRmsDb = -14.5;
+    hookAn.intro = { start: 0, end: 35 };
+    hookAn.sectionBoundaries = [35];
+    hookAn.cues.entry = [
+      { time: 0, score: 0.76, kind: 'start', tags: [] },
+      { time: 35, score: 0.92, kind: 'section', tags: ['energy-arrival'] },
+    ];
+
+    const pHook = planTransition(a, bHook, S);
+    expect(pHook.bEntry).toBeGreaterThanOrEqual(10);
+    expect(pHook.bEntry).toBeLessThanOrEqual(16);
+  });
+
+  it('exits a ~96s full-energy track in the final 25% (>= 70s), never around 50-55s', () => {
+    const a96 = measuredTrack('a-96', 120, 0, 96);
+    const an96 = a96.analysis!;
+    const rate = an96.curves.rate;
+    // Include tempting early exit cues/phrases and slightly sparser mid-density around 50-68s
+    an96.curves.midDensity = an96.curves.rmsDb.map((_, i) => {
+      const t = i / rate;
+      return t >= 50 && t <= 68 ? 0.1 : 0.3;
+    });
+    an96.phrases = [0, 16, 32, 48, 52, 64, 72, 80];
+    an96.cues.exit = [50, 52, 54, 72, 74, 76, 80].map((time) => ({
+      time,
+      score: time <= 54 ? 0.95 : 0.75,
+      kind: 'phrase' as const,
+      tags: [],
+    }));
+    const b = measuredTrack('b-96-next', 120, 0, 180);
+
+    const pBeat = planTransition(a96, b, S);
+    expect(pBeat.aExit).toBeGreaterThanOrEqual(70);
+
+    const pCross = planTransition(
+      { ...a96, analysis: { ...an96, beat: null } },
+      { ...b, analysis: { ...b.analysis!, beat: null } },
+      S,
+    );
+    expect(pCross.aExit).toBeGreaterThanOrEqual(70);
+  });
 });

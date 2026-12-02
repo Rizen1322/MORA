@@ -6,12 +6,20 @@ import { extractDjFeatures } from '../src/mir/dj-features.ts';
 import {
   DJ_LAB_STYLES,
   chooseDjLabTransition,
+  findBDrop,
   planDjLabTransition,
   type DjLabStyleId,
   type DjLabTrack,
 } from '../src/plan/dj-lab.ts';
 import { synthesize, type SynthSpec } from '../src/synth/synth.ts';
-import { DEFAULT_AUTOMIX_SETTINGS, type TransitionPlan } from '../src/types.ts';
+import {
+  ANALYZER_VERSION,
+  CURVE_RATE,
+  DEFAULT_AUTOMIX_SETTINGS,
+  type BeatGrid,
+  type TrackAnalysis,
+  type TransitionPlan,
+} from '../src/types.ts';
 import { peakAbs, rms } from './helpers.ts';
 
 const SR = 44100;
@@ -70,8 +78,20 @@ function assertValidPlan(plan: TransitionPlan, fxA: SynthDjFixture, fxB: SynthDj
   expect(plan.bEntry).toBeGreaterThanOrEqual(fxB.track.analysis!.audibleStart);
   expect(plan.swapAt).toBeGreaterThanOrEqual(0);
   expect(plan.swapAt).toBeLessThanOrEqual(plan.duration);
+  expect(plan.voiceEcho).toBeUndefined();
+  expect(plan.vocalA).toBeUndefined();
+  expect(plan.vocalB).toBeUndefined();
+  if (plan.djDsp?.clubCrossoverHz !== undefined) {
+    expect(plan.djDsp.clubCrossoverHz).toBe(250);
+  }
+  const bGain = plan.automation.find((l) => l.deck === 'B' && l.lane === 'gain');
+  if (bGain) {
+    expect(bGain.points[0][0]).toBe(0);
+    expect(bGain.points[0][1]).toBe(0);
+  }
 
   for (const lane of plan.automation) {
+    expect(lane.lane).not.toBe('voiceEcho');
     const end = plan.duration - (lane.deck === 'B' ? plan.bDelay ?? 0 : 0);
     expect(lane.points.length).toBeGreaterThanOrEqual(2);
     expect(lane.points[0][0]).toBe(0);
@@ -205,6 +225,242 @@ describe('DJ Lab Planner (all 23 styles)', () => {
     const wetGapRms = rms(washRes.L, freezeOutFrame + 100, freezeOutFrame + Math.round(SR * 0.25));
     const dryPreRms = rms(washRes.L, washRes.transitionStartFrame, washRes.transitionStartFrame + SR);
     expect(20 * Math.log10(wetGapRms / dryPreRms)).toBeGreaterThan(-15);
+  });
+
+  it('prevents premature <75% exits on standard (160s) and short (100s) tracks, and enforces B.gain[0]===0 across all 23 styles', () => {
+    const mkAnalysisTrack = (id: string, duration: number, bpm: number, earlyOutroAt: number): DjLabTrack => {
+      const period = 60 / bpm;
+      const beats: number[] = [];
+      const downbeats: number[] = [];
+      for (let i = 0; ; i++) {
+        const t = Math.round(i * period * 10000) / 10000;
+        if (t > duration) break;
+        beats.push(t);
+        if (i % 4 === 0) downbeats.push(t);
+      }
+      const beat: BeatGrid = {
+        bpm,
+        confidence: 0.92,
+        period,
+        stable: true,
+        jitterMs: 2.5,
+        beats,
+        downbeats,
+        downbeatConfidence: 0.9,
+        downbeatPhase: 0,
+        alternatives: [{ bpm, score: 1 }],
+      };
+      const rate = CURVE_RATE;
+      const n = Math.ceil(duration * rate);
+      const rmsDb = new Array<number>(n).fill(-9.5);
+      const lowDb = new Array<number>(n).fill(-11.0);
+      const midDb = new Array<number>(n).fill(-12.5);
+      const highDb = new Array<number>(n).fill(-17.5);
+      const midDensity = new Array<number>(n).fill(0.25);
+      for (let i = Math.floor(earlyOutroAt * rate); i < Math.min(n, Math.ceil((earlyOutroAt + 4) * rate)); i++) {
+        rmsDb[i] = -14.5;
+        lowDb[i] = -18.0;
+      }
+      const analysis: TrackAnalysis = {
+        version: ANALYZER_VERSION,
+        duration,
+        audibleStart: 0,
+        audibleEnd: duration,
+        loudness: { integratedLufs: -10, truePeakDb: -0.5, samplePeakDb: -0.6 },
+        beat,
+        rhythmStrength: 0.85,
+        key: { tonic: 0, mode: 'minor', name: 'C minor', camelot: '5A', confidence: 0.85 },
+        phrases: downbeats.filter((_, i) => i % 4 === 0),
+        phraseConfidence: 0.8,
+        sectionBoundaries: [earlyOutroAt],
+        intro: { start: 0, end: 0 },
+        outro: { start: earlyOutroAt, end: duration },
+        bodyRmsDb: -9.5,
+        curves: { rate, rmsDb, lowDb, midDb, highDb, midDensity },
+        peaks: new Array<number>(n).fill(0.5),
+        cues: { entry: [], exit: [] },
+        features: {
+          energy: 0.78,
+          brightness: 0.5,
+          rhythmStrength: 0.85,
+          onsetRate: 0.6,
+          bassWeight: 0.65,
+          midDensity: 0.25,
+          dynamics: 0.4,
+          acousticness: 0.1,
+        },
+        warnings: [],
+        elapsedMs: 10,
+      };
+      return { id, duration, mixingAllowed: true, analysis };
+    };
+
+    const shortA = mkAnalysisTrack('short-100', 100, 124, 58);
+    const stdA = mkAnalysisTrack('std-160', 160, 124, 92);
+    const cleanB = mkAnalysisTrack('clean-b', 160, 124, 148);
+
+    for (const trackA of [shortA, stdA]) {
+      for (const style of ['slam-on-the-one', 'club-echo-drop', 'air-peel-handoff', 'riser-tension-hijack'] as const) {
+        const plan = planDjLabTransition(trackA, cleanB, DEFAULT_AUTOMIX_SETTINGS, style)!;
+        expect(plan).not.toBeNull();
+        expect(plan.aExit + plan.swapAt).toBeGreaterThanOrEqual(trackA.duration * 0.75);
+        expect(plan.aExit).toBeGreaterThanOrEqual(trackA.duration * 0.70);
+      }
+      const autoPlan = chooseDjLabTransition(trackA, cleanB, DEFAULT_AUTOMIX_SETTINGS, [])!;
+      expect(autoPlan).not.toBeNull();
+      expect(autoPlan.aExit + autoPlan.swapAt).toBeGreaterThanOrEqual(trackA.duration * 0.75);
+    }
+
+    for (const { style, getA, getB } of stylePairs) {
+      const plan = planDjLabTransition(getA().track, getB().track, DEFAULT_AUTOMIX_SETTINGS, style)!;
+      expect(plan).not.toBeNull();
+      const bGain = plan.automation.find((l) => l.deck === 'B' && l.lane === 'gain');
+      if (bGain) {
+        expect(bGain.points[0]).toEqual([0, 0]);
+      }
+    }
+  });
+
+  it('findBDrop prefers an early 12s hook over a later 34s post-breakdown drop', () => {
+    const duration = 180;
+    const bpm = 120;
+    const period = 60 / bpm;
+    const beats: number[] = [];
+    const downbeats: number[] = [];
+    for (let i = 0; ; i++) {
+      const t = Math.round(i * period * 10000) / 10000;
+      if (t > duration) break;
+      beats.push(t);
+      if (i % 4 === 0) downbeats.push(t);
+    }
+    const beat: BeatGrid = {
+      bpm,
+      confidence: 0.92,
+      period,
+      stable: true,
+      jitterMs: 2,
+      beats,
+      downbeats,
+      downbeatConfidence: 0.9,
+      downbeatPhase: 0,
+      alternatives: [{ bpm, score: 1 }],
+    };
+    const rate = CURVE_RATE;
+    const n = Math.ceil(duration * rate);
+    const rmsDb = new Array<number>(n).fill(-9.5);
+    const lowDb = new Array<number>(n).fill(-11.0);
+    const midDb = new Array<number>(n).fill(-12.5);
+    const highDb = new Array<number>(n).fill(-17.5);
+    const midDensity = new Array<number>(n).fill(0.25);
+
+    const paint = (from: number, to: number, r: number, l: number) => {
+      for (let i = Math.floor(from * rate); i < Math.min(n, Math.ceil(to * rate)); i++) {
+        rmsDb[i] = r;
+        lowDb[i] = l;
+      }
+    };
+    paint(0, 12, -22, -32);
+    paint(12, 28, -8.5, -10.5);
+    paint(28, 34, -21, -31);
+    paint(34, 66, -7.8, -9.8);
+
+    const an: TrackAnalysis = {
+      version: ANALYZER_VERSION,
+      duration,
+      audibleStart: 0,
+      audibleEnd: duration,
+      loudness: { integratedLufs: -10, truePeakDb: -0.5, samplePeakDb: -0.6 },
+      beat,
+      rhythmStrength: 0.85,
+      key: { tonic: 0, mode: 'minor', name: 'C minor', camelot: '5A', confidence: 0.85 },
+      phrases: downbeats.filter((_, i) => i % 4 === 0),
+      phraseConfidence: 0.8,
+      sectionBoundaries: [12, 28, 34, 66],
+      intro: { start: 0, end: 12 },
+      outro: { start: 164, end: 180 },
+      bodyRmsDb: -9,
+      curves: { rate, rmsDb, lowDb, midDb, highDb, midDensity },
+      peaks: new Array<number>(n).fill(0.5),
+      cues: { entry: [], exit: [] },
+      features: {
+        energy: 0.8,
+        brightness: 0.5,
+        rhythmStrength: 0.85,
+        onsetRate: 0.6,
+        bassWeight: 0.65,
+        midDensity: 0.25,
+        dynamics: 0.4,
+        acousticness: 0.1,
+      },
+      warnings: [],
+      elapsedMs: 10,
+    };
+
+    const trackNoDj: DjLabTrack = { id: 'early-hook-nodj', duration, mixingAllowed: true, analysis: an };
+    const dropFallback = findBDrop(trackNoDj, an, beat, 48);
+    expect(dropFallback).not.toBeNull();
+    expect(dropFallback!.time).toBeCloseTo(12, 1);
+
+    const trackWithDj: DjLabTrack = {
+      ...trackNoDj,
+      id: 'early-hook-dj',
+      dj: {
+        rate: 10,
+        centerMidRatio: [],
+        syllableMod: [],
+        vocalLikelihood: [],
+        subDb: [],
+        kickDb: [],
+        centroidHz: [],
+        tension: [],
+        drops: [
+          { time: 12, impactDb: 7.5, subRiseDb: 12, confidence: 0.72 },
+          { time: 34, impactDb: 11.0, subRiseDb: 16, confidence: 0.90 },
+        ],
+        buildups: [],
+        drumIntros: [],
+        drumOutros: [],
+        fills: [],
+        swingRatio: 0.5,
+        barChroma: [],
+        safeLoops: [],
+      },
+    };
+    const dropDj = findBDrop(trackWithDj, an, beat, 48);
+    expect(dropDj).not.toBeNull();
+    expect(dropDj!.time).toBeCloseTo(12, 1);
+  });
+
+  it('quantizes filter-stutter-drop to half-beats, populates club-slowing-echo delayPoints, and enables backspin-slam softClipMaster', () => {
+    const fxA = houseA();
+    const fxB = dnbB();
+    const fxHip = hiphopB();
+
+    const stutterPlan = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, 'filter-stutter-drop')!;
+    expect(stutterPlan).not.toBeNull();
+    const aFilter = stutterPlan.automation.find((l) => l.deck === 'A' && l.lane === 'filter')!;
+    const halfBeat = 0.5 * fxA.track.analysis!.beat!.period;
+    const interior = aFilter.points.filter(([t]) => t > 0 && t < stutterPlan.swapAt - 0.05);
+    expect(interior.length).toBeGreaterThanOrEqual(4);
+    for (const [t] of interior) {
+      const dist = Math.abs(t / halfBeat - Math.round(t / halfBeat)) * halfBeat;
+      expect(dist).toBeLessThan(0.002);
+    }
+    expect(stutterPlan.echo).toBeDefined();
+    expect(stutterPlan.reverb).toBeDefined();
+
+    const slowPlan = planDjLabTransition(fxA.track, fxHip.track, DEFAULT_AUTOMIX_SETTINGS, 'club-slowing-echo')!;
+    expect(slowPlan).not.toBeNull();
+    expect(slowPlan.echo?.delayPoints?.length).toBeGreaterThanOrEqual(4);
+    expect(slowPlan.echo!.delayPoints!.at(-1)![1]).toBeGreaterThan(slowPlan.echo!.delayPoints![0][1]);
+    expect(slowPlan.tempoA?.at(-1)![1]).toBeLessThan(0.88);
+    expect(slowPlan.reverb).toBeDefined();
+
+    const bsPlan = planDjLabTransition(fxA.track, fxHip.track, DEFAULT_AUTOMIX_SETTINGS, 'backspin-slam')!;
+    expect(bsPlan).not.toBeNull();
+    expect(bsPlan.djDsp?.softClipMaster).toBe(true);
+    expect(bsPlan.djDsp?.clubCrossoverHz).toBe(250);
+    expect(bsPlan.djDsp?.monoBassBelowHz).toBe(120);
   });
 });
 

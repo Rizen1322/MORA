@@ -322,6 +322,8 @@ export function analyzeStructure(input: StructureInput): SongStructure | null {
   // ---- groups and the chorus heuristic
   const members = new Map<number, number[]>();
   for (let k = 0; k < nSeg; k++) members.set(root(k), [...(members.get(root(k)) ?? []), k]);
+  let repeatGroupCount = 0;
+  for (const list of members.values()) if (list.length >= 2) repeatGroupCount++;
   const groups: RepeatGroup[] = [];
   const groupOf = new Int16Array(nSeg).fill(-1);
   for (const list of members.values()) {
@@ -341,9 +343,9 @@ export function analyzeStructure(input: StructureInput): SongStructure | null {
     const fRep = list.length >= 3 ? 1 : 0.7;
     const fEn = clamp(0.5 + (relDb - meanRel) / 4);
     const fSim = clamp((similarity - 0.3) / 0.4);
-    const fLen = clamp(1 - Math.max(0, 10 - meanLen) / 6 - Math.max(0, meanLen - 45) / 30);
-    const fPos = bounds[list[0]].t > start + 10 ? 1 : 0.4;
-    const fCov = clamp((0.75 - share) / 0.15);
+    const fLen = clamp(1 - Math.max(0, 7 - meanLen) / 5 - Math.max(0, meanLen - 45) / 30);
+    const fPos = bounds[list[0]].t > start + 5 ? 1 : 0.65;
+    const fCov = clamp((0.88 - share) / 0.18, repeatGroupCount > 1 && nSeg >= 4 ? 0.25 : 0, 1);
     const chorusLikelihood = r3(fRep * fCov * (0.35 * fEn + 0.25 * fSim + 0.2 * fLen + 0.2 * fPos));
     groups.push({
       id,

@@ -245,9 +245,40 @@ export function analyzeTrack(input: AnalyzeInput, opts: AnalyzeOptions = {}): Tr
 
   const bars = beat?.downbeats ?? [];
   const snapBar = (t: number) => (bars.length ? bars.reduce((p, c) => (Math.abs(c - t) < Math.abs(p - t) ? c : p), bars[0]) : t);
-  let introEnd = audibleStart;
-  for (let i = Math.floor(audibleStart * CURVE_RATE); i < smoothRms.length; i++) {
-    if (smoothRms[i] >= body - 3) { introEnd = i / CURVE_RATE; break; }
+  const audLow = silent ? [] : lowDb.slice(Math.floor(audibleStart * CURVE_RATE), Math.ceil(audibleEnd * CURVE_RATE));
+  const bodyLow = silent || !audLow.length ? -90 : percentile(audLow, 0.7);
+  const powerPrefix = (curve: number[]) => {
+    const p = new Float64Array(curve.length + 1);
+    for (let i = 0; i < curve.length; i++) p[i + 1] = p[i] + 10 ** (Math.max(-120, curve[i]) / 10);
+    return p;
+  };
+  const rmsPow = powerPrefix(rmsDb);
+  const lowPow = powerPrefix(lowDb);
+  const fwdDb = (pref: Float64Array, i0: number, len: number) => {
+    const a = Math.max(0, Math.min(nCurve, i0));
+    const b = Math.min(nCurve, a + len);
+    return b > a ? powerDb((pref[b] - pref[a]) / (b - a)) : -90;
+  };
+  const maxIntroFrame = Math.min(nCurve - 1, Math.floor((audibleStart + (audibleEnd - audibleStart) * 0.35) * CURVE_RATE));
+  const fwdWin = Math.max(1, Math.round(CURVE_RATE * 1.2));
+  const onsetWin = Math.max(1, Math.round(CURVE_RATE * 0.3));
+  let introEnd = -1;
+  for (let i = Math.floor(audibleStart * CURVE_RATE); i <= maxIntroFrame; i++) {
+    if (
+      fwdDb(rmsPow, i, fwdWin) >= body - 3.5 &&
+      fwdDb(lowPow, i, fwdWin) >= bodyLow - 6.5 &&
+      fwdDb(rmsPow, i, onsetWin) >= body - 4.5 &&
+      fwdDb(lowPow, i, onsetWin) >= bodyLow - 7.5
+    ) {
+      introEnd = i / CURVE_RATE;
+      break;
+    }
+  }
+  if (introEnd < 0) {
+    introEnd = audibleStart;
+    for (let i = Math.floor(audibleStart * CURVE_RATE); i < smoothRms.length; i++) {
+      if (smoothRms[i] >= body - 3) { introEnd = i / CURVE_RATE; break; }
+    }
   }
   introEnd = Math.min(introEnd, audibleStart + (audibleEnd - audibleStart) * 0.35);
   let outroStart = audibleEnd;

@@ -13,6 +13,13 @@ export { ANALYSIS_RATE, computeSpectral } from './mir/spectral.ts';
 export { estimateTempo, trackBeats, fitGrid, onsetEnvelope } from './mir/tempo.ts';
 export { estimateKey, camelotCompatibility, camelotOf, keyNameRu, parseCamelot } from './mir/key.ts';
 export { analyzeTrack, type AnalyzeInput, type AnalyzeOptions } from './mir/analyze.ts';
+export {
+  detectStrongSections,
+  recommendedExitWindow,
+  pickStrongBEntry,
+  type StrongSection,
+  type StrongSectionSummary,
+} from './mir/strong-section.ts';
 export { detectBeatRegions } from './mir/regions.ts';
 export { planTransition, planFinalists, planFinalistsSteps, planRequestedTransition, planSkip, skipPlanFrom, tempoRelation, normalizationGain, fnv1a } from './plan/planner.ts';
 export { compilePhraseMix, createPhraseMixRecipe, phraseMixGrid, phraseSourceTime, PhraseMixValidationError } from './plan/phrase-mix.ts';

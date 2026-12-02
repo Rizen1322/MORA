@@ -1,6 +1,7 @@
 import { camelotCompatibility } from '../mir/key.ts';
 export { CREATIVE_TRANSITION_STYLES, planCreativeTransition, type CreativeTransitionStyle } from './creative.ts';
 import { closureAt } from '../mir/repetition.ts';
+import { detectStrongSections, recommendedExitWindow, type StrongSectionSummary } from '../mir/strong-section.ts';
 import { applyVocalHandoff, lyricTiming, vocalEntryScore, vocalMean, vocalPhrases, vocalPowerRetained, vocalStarts } from './vocals.ts';
 import { drain, integrateTempo, linearPower, outputTimeAt, pointValue } from './timing.ts';
 import { withInstrumentalLoop } from './loop.ts';
@@ -1046,9 +1047,17 @@ function cutScore(A: TrackAnalysis, endOfBlend: number): number {
 }
 
 /** Skipping quiet/sparse lead-in is cheaper than dropping an already full song. */
-function entrySkipCost(B: TrackAnalysis, time: number, sung = false, unknownVoice = false): number {
+function entrySkipCost(B: TrackAnalysis, time: number, sung = false, unknownVoice = false, strongB?: StrongSectionSummary): number {
   const skipped = time - B.audibleStart;
   if (skipped < 1) return 0;
+  const strong = strongB ?? detectStrongSections(B);
+  let strongPenalty = 0;
+  if (strong.isFullFromStart) {
+    if (skipped > 4.0) strongPenalty = 1.2 + 0.02 * (skipped - 4.0);
+  } else {
+    const anchor = Math.min(strong.firstStrongAt, strong.firstFullBeatAt);
+    if (time > anchor + 6.0) strongPenalty = 0.9 + 0.02 * (time - (anchor + 6.0));
+  }
   const level = levelMean(B, B.audibleStart, time);
   const density = curveMean(B.curves.midDensity, B.curves.rate, B.audibleStart, time);
   const fullness = clamp((level - B.bodyRmsDb + 12) / 12);
@@ -1063,7 +1072,7 @@ function entrySkipCost(B: TrackAnalysis, time: number, sung = false, unknownVoic
   // unlocked fade/washout entry search judges the level at the handoff only, and there an
   // earlier entry measured -3.3..-4.5 LU dips: it keeps its v6 cost.
   // P3: without a voice map a skipped opening as dense as the song's body may hold words; sparse intros stay cheap
-  return spectral + (sung ? 0.03 * Math.max(0, sungSeconds(B, B.audibleStart, time) - 5) : 0)
+  return spectral + strongPenalty + (sung ? 0.03 * Math.max(0, sungSeconds(B, B.audibleStart, time) - 5) : 0)
     + (unknownVoice ? 0.005 * Math.max(0, skipped - 5) * clamp((density / bodyDensity(B) - 0.7) / 0.3) : 0);
 }
 
@@ -1088,13 +1097,40 @@ function voiceTooSoon(B: TrackAnalysis, time: number, outgoingUnknown = false): 
   return first !== null && Number.isFinite(first);
 }
 
-function entryCandidates(B: TrackAnalysis, s: AutoMixSettings, nativeBeforeSwap = 0, nativeTotal = 0, allowMeasuredVocalLead = true, outgoingUnknown = false): CueCandidate[] {
+function entryCandidates(B: TrackAnalysis, s: AutoMixSettings, nativeBeforeSwap = 0, nativeTotal = 0, allowMeasuredVocalLead = true, outgoingUnknown = false, strongB?: StrongSectionSummary): CueCandidate[] {
   const len = B.audibleEnd - B.audibleStart;
   if (s.entryMode === 'preserve' || s.maxEntrySkipSeconds === 0) return [{ time: B.audibleStart, score: 0.76, kind: 'start', tags: ['preserve-opening'] }];
   const limit = B.audibleStart + Math.min(s.maxEntrySkipSeconds ?? 45, len * 0.45);
+  const strong = strongB ?? detectStrongSections(B);
   let candidates = B.cues.entry.filter((c) => c.time >= B.audibleStart - 0.05 && c.time <= limit).map((c) => ({ ...c }));
   const bars = B.beat?.downbeats ?? [];
   const snap = (time: number) => bars.length ? bars.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
+  const gridSnap = (time: number) => {
+    const pts = bars.length ? bars : (B.beat?.beats ?? []);
+    return pts.length ? pts.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
+  };
+  if (strong.isFullFromStart) {
+    const startIdx = candidates.findIndex((c) => Math.abs(c.time - B.audibleStart) < 0.05);
+    if (startIdx >= 0) {
+      candidates[startIdx] = { ...candidates[startIdx], score: Math.max(candidates[startIdx].score, 0.9), tags: [...new Set([...candidates[startIdx].tags, 'strong-start'])] };
+    } else {
+      candidates.push({ time: r3(B.audibleStart), score: 0.9, kind: 'start', tags: ['strong-start'] });
+    }
+    const firstDown = bars.find((d) => d >= B.audibleStart - 0.03 && d <= Math.min(limit, B.audibleStart + 4.0));
+    if (firstDown !== undefined && !candidates.some((c) => Math.abs(c.time - firstDown) < 0.03)) {
+      candidates.push({ time: r3(Math.max(B.audibleStart, firstDown)), score: 0.88, kind: 'downbeat', tags: ['strong-start-downbeat'] });
+    }
+  } else if (strong.firstStrongAt >= B.audibleStart + 3 && strong.firstStrongAt <= limit) {
+    const snapped = r3(Math.max(B.audibleStart, gridSnap(strong.firstStrongAt)));
+    if (snapped >= B.audibleStart - 0.03 && snapped <= limit) {
+      const idx = candidates.findIndex((c) => Math.abs(c.time - snapped) < 0.03);
+      if (idx >= 0) {
+        candidates[idx] = { ...candidates[idx], score: Math.max(candidates[idx].score, 0.92), tags: [...new Set([...candidates[idx].tags, 'strong-section'])] };
+      } else {
+        candidates.push({ time: snapped, score: 0.92, kind: 'section', tags: ['strong-section'] });
+      }
+    }
+  }
   // Put a measured energy/texture change at the handoff or the end of the
   // overlap. Entering before a section often works better than entering on it.
   const targets = [...B.sectionBoundaries, B.intro.end,...(s.stemMixing!==false?vocalStarts(B):[])].filter((t) => t > B.audibleStart + 4 && t <= limit + nativeTotal);
@@ -1138,9 +1174,16 @@ function entryCandidates(B: TrackAnalysis, s: AutoMixSettings, nativeBeforeSwap 
   }
   if (allowMeasuredVocalLead && s.stemMixing !== false) candidates = candidates.filter((c) => !voiceTooSoon(B, c.time, outgoingUnknown));
   if (!candidates.length) candidates.push({ time: B.audibleStart, score: 0.6, kind: 'start', tags: [] });
-  // P3: the real audible start stays a candidate when B's voice is unknown
-  else if (voiceUnknown(B, s) && !candidates.some(c => Math.abs(c.time - B.audibleStart) < 0.05))
-    candidates.push({ time: B.audibleStart, score: 0.6, kind: 'start', tags: ['full-mix-start'] });
+  // P3: the real audible start stays a candidate when B's voice is unknown (or opens full-energy)
+  else if ((voiceUnknown(B, s) || strong.isFullFromStart) && !candidates.some(c => Math.abs(c.time - B.audibleStart) < 0.05))
+    candidates.push({ time: B.audibleStart, score: strong.isFullFromStart ? 0.9 : 0.6, kind: 'start', tags: [strong.isFullFromStart ? 'strong-start' : 'full-mix-start'] });
+  if (strong.isFullFromStart && bars.length) {
+    const firstDown = bars.find((d) => d >= B.audibleStart - 0.03 && d <= Math.min(limit, B.audibleStart + 4.0));
+    if (firstDown !== undefined && !candidates.some((c) => Math.abs(c.time - firstDown) < 0.03)
+      && !(allowMeasuredVocalLead && s.stemMixing !== false && voiceTooSoon(B, firstDown, outgoingUnknown))) {
+      candidates.push({ time: r3(Math.max(B.audibleStart, firstDown)), score: 0.88, kind: 'downbeat', tags: ['strong-start-downbeat'] });
+    }
+  }
   return candidates;
 }
 
@@ -1191,14 +1234,27 @@ function voiceClash(A: TrackAnalysis, B: TrackAnalysis, aStart: number, nativeA:
 function pickHandoffEntry(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, aStart: number, swap: number, duration: number, align = false) {
   const preserving = ctx.s.entryMode === 'preserve' || ctx.s.maxEntrySkipSeconds === 0;
   const unknownA = !A.vocalActivity && !!B.vocalActivity;
-  let candidates = entryCandidates(B, ctx.s, swap, duration, ctx.requestedAt === undefined, unknownA);
+  const strongB = detectStrongSections(B);
+  let candidates = entryCandidates(B, ctx.s, swap, duration, ctx.requestedAt === undefined, unknownA, strongB);
   const bGrid = B.beat && B.beat.stable && B.beat.confidence >= 0.45 ? B.beat : null;
   if (align && bGrid && !preserving) {
     const limit = B.audibleStart + Math.min(ctx.s.maxEntrySkipSeconds ?? 45, (B.audibleEnd - B.audibleStart) * 0.45);
     const base = candidates;
-    const aligned = bGrid.downbeats.filter((t) => t - swap >= B.audibleStart - 0.01 && t - swap <= limit).map((t) => ({
-      time: r3(Math.max(B.audibleStart, t - swap)), score: 0.68, kind: 'downbeat' as const, tags: ['handoff-downbeat'],
-    }));
+    const gridPts = bGrid.downbeats.length ? bGrid.downbeats : bGrid.beats;
+    const snappedStrong = !strongB.isFullFromStart && strongB.firstStrongAt >= B.audibleStart + 3 && strongB.firstStrongAt <= limit && gridPts.length
+      ? r3(Math.max(B.audibleStart, gridPts.reduce((a, b) => Math.abs(b - strongB.firstStrongAt) < Math.abs(a - strongB.firstStrongAt) ? b : a)))
+      : null;
+    const aligned = bGrid.downbeats.filter((t) => t - swap >= B.audibleStart - 0.01 && t - swap <= limit).map((t) => {
+      const time = r3(Math.max(B.audibleStart, t - swap));
+      const isStrongStart = strongB.isFullFromStart && time <= B.audibleStart + 4.0;
+      const isStrongHook = snappedStrong !== null && Math.abs(time - snappedStrong) < 0.03;
+      return {
+        time,
+        score: isStrongHook ? 0.92 : isStrongStart ? (time <= B.audibleStart + 0.05 ? 0.9 : 0.82) : 0.68,
+        kind: 'downbeat' as const,
+        tags: ['handoff-downbeat', ...(isStrongHook ? ['strong-section'] : isStrongStart ? ['strong-start'] : [])],
+      };
+    });
     // Handoff alignment must not restore a deep cue that the measured vocal
     // lead-in rule just rejected. Keep only aligned points outside the active
     // phrase, or inside a verified one-to-four-bar lead before that phrase.
@@ -1218,6 +1274,10 @@ function pickHandoffEntry(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, aStart: 
   }
   if (!candidates.length) candidates = [{ time: B.audibleStart, score: 0.6, kind: 'start', tags: [] }];
   const densA = curveMean(A.curves.midDensity, A.curves.rate, aStart, aStart + Math.max(1, swap));
+  const bLimit = B.audibleStart + Math.min(ctx.s.maxEntrySkipSeconds ?? 45, (B.audibleEnd - B.audibleStart) * 0.45);
+  const strongTarget = !preserving && !strongB.isFullFromStart && strongB.firstStrongAt >= B.audibleStart + 3 && strongB.firstStrongAt <= bLimit
+    ? strongB.firstStrongAt
+    : null;
   let best: { cue: CueCandidate; score: number; arrival?: number; aligned: boolean } | undefined;
   for (const cue of candidates) {
     if (cue.time + duration > B.audibleEnd - Math.min(3, (B.audibleEnd - B.audibleStart) * 0.15)) continue;
@@ -1235,7 +1295,8 @@ function pickHandoffEntry(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, aStart: 
     const voiceScore=ctx.s.stemMixing!==false?vocalEntryScore(A,B,aStart+swap,cue.time+swap):0;
     const clash=ctx.s.stemMixing!==false?voiceClash(A,B,aStart,duration,cue.time,duration,duration):0;
     const unknownB = voiceUnknown(B, ctx.s);
-    const score = 0.18 * cue.score + 0.35 * energyFit + 0.23 * (1 - conflict) + 0.24 * arrival.score - entrySkipCost(B, cue.time, false, unknownB) - 0.45*holeCost +0.18*voiceScore
+    const preHookPenalty = strongTarget !== null && cue.time < strongTarget - 4.0 ? 0.45 : 0;
+    const score = 0.18 * cue.score + 0.35 * energyFit + 0.23 * (1 - conflict) + 0.24 * arrival.score - entrySkipCost(B, cue.time, false, unknownB, strongB) - preHookPenalty - 0.45*holeCost +0.18*voiceScore
       - (unknownB ? 0.12 * pickupLost(B, cue.time) : 0)
       + (cue.tags.includes('measured-vocal-lead') ? 0.18 : 0)
       - Math.min(0.2, 0.02*clash);
@@ -1328,21 +1389,26 @@ function planBeatmatch(
   const phraseSet = new Set((A.phraseConfidence >= 0.2 ? A.phrases : []).map((t) => Math.round(t * 1000)));
   const cueScore = new Map(A.cues.exit.map((c) => [Math.round(c.time * 1000), c.score]));
   const len = A.audibleEnd - A.audibleStart;
-  // every 4th downbeat (and every phrase start) in the second half of A is a possible exit
-  const exits: CueCandidate[] = A.beat!.downbeats
-    .map((t, i) => ({ t, i }))
-    .filter(({ t }) => (ctx.requestedAt===undefined?t > Math.max(A.audibleStart + len * 0.5, A.audibleEnd - 96)
-      :t>=ctx.requestedAt+0.15&&t<=ctx.requestedAt+0.15+Math.min(3,barA+0.02)) && t < A.audibleEnd - Math.min(barA, s.maxBlendSeconds))
-    .map(({ t }) => ({
-      time: t,
-      score: cueScore.get(Math.round(t * 1000)) ?? 0.4,
-      kind: phraseSet.has(Math.round(t * 1000)) ? ('phrase' as const) : ('downbeat' as const),
-      tags: [],
-    }));
+  const minLockBars = barOptions.filter(b => b >= minBars && b <= maxBars && b <= barCap && (!keyClash || b <= 8)
+    && (b * barA / avgA) <= s.maxBlendSeconds + 0.0001
+    && (minBars <= 1 || (b * barA / avgA) >= LONG_LOCK_MIN_SECONDS)).at(-1) ?? minBars;
+  const minTail = Math.min(minLockBars * barA, s.maxBlendSeconds, len * 0.35);
+  const exitWin = ctx.requestedAt === undefined && !ctx.fixed
+    ? recommendedExitWindow(A, Math.min(12, len * 0.25), minTail)
+    : null;
+  const legacyFloor = Math.max(A.audibleStart + len * 0.5, A.audibleEnd - 96);
+  const exitFloors = exitWin && !ctx.vocalRepair && exitWin.earliest - 0.001 > legacyFloor
+    ? [exitWin.earliest - 0.001, legacyFloor]
+    : [exitWin ? exitWin.earliest - 0.001 : legacyFloor];
   // A preserved repair entry may already sit off B's analysed downbeat (drum-pattern shift).
   const bDown = ctx.vocalRepair || ctx.fixed ? B.beat!.beats : B.beat!.downbeats;
   const pB = B.beat!.period;
   const voices = s.stemMixing !== false && !!A.vocalActivity && !!B.vocalActivity;
+  const strongB = !ctx.fixed && !ctx.vocalRepair ? detectStrongSections(B) : undefined;
+  const bLimit = B.audibleStart + (s.entryMode === 'preserve' || s.maxEntrySkipSeconds === 0 ? 0 : Math.min(s.maxEntrySkipSeconds ?? 45, (B.audibleEnd - B.audibleStart) * 0.45));
+  const strongTargetB = strongB && !strongB.isFullFromStart && strongB.firstStrongAt >= B.audibleStart + 3 && strongB.firstStrongAt <= bLimit
+    ? strongB.firstStrongAt
+    : null;
   // v19: A without an outro (no natural fade) whose bass still runs at its body level through the
   // overlap is in a full section: 12 of 12 such locks were rated bad (two full mixes, two voices;
   // separated voices already hand over one at a time).
@@ -1350,75 +1416,97 @@ function planBeatmatch(
   const fullEnergyCheck = !ctx.fixed && !ctx.vocalRepair && ctx.requestedAt === undefined && naturalFade(A).length < 3;
   const bodyLowA = fullEnergyCheck ? powerLevel(A, A.audibleStart, A.audibleEnd, A.curves.lowDb) : 0;
   const fullEnergy = (exit: number, nativeA: number) => fullEnergyCheck && !voices && powerLevel(A, exit, exit + nativeA, A.curves.lowDb) >= bodyLowA;
-  let best: { score: number; e: CueCandidate; n: CueCandidate; bars: number; conflict: number; cut: number; arrival?: number; localClash: number; drum?: Record<string, unknown> } | null = null;
+  type BeatCandidate = { score: number; e: CueCandidate; n: CueCandidate; bars: number; conflict: number; cut: number; arrival?: number; localClash: number; drum?: Record<string, unknown> };
   const tried: unknown[] = [];
   const glide = Math.abs(r - 1) > 0.00001;
   const target = 1 / r;
-  for (const bars of barOptions) {
-    const nativeA = bars * barA;
-    const nativeB = nativeA * r;
-    const D = nativeA / avgA;
-    if (D > s.maxBlendSeconds + 0.0001) continue;
-    if (bars < minBars || bars > maxBars || minBars > 1 && D < LONG_LOCK_MIN_SECONDS) continue;
-    if (bars > barCap && !ctx.fixed) continue;
-    if (keyClash && bars > 8) continue;
-    const entries: CueCandidate[] = ctx.fixed
-      ? [{time:ctx.fixed.entry,score:0.76,kind:'start',tags:['full-mix-alternative']}]
-      : ctx.vocalRepair
-      ? [{time:ctx.vocalRepair.entry,score:0.76,kind:'start',tags:['preserved-vocal-repair-entry']}]
-      : entryCandidates(B, s, nativeB / 2, nativeB, ctx.requestedAt === undefined, !A.vocalActivity && !!B.vocalActivity);
-    for (const e of exits) {
-      // The voice can leave near 10 % of a locked blend. Keep even that early
-      // handoff close to the original phrase, rather than sacrificing A to
-      // make the incoming-loss number look better.
-      if(ctx.vocalRepair&&e.time+nativeA*0.1<ctx.vocalRepair.minHandoff)continue;
-      if (e.time + nativeA > A.audibleEnd + 0.03) continue;
-      if (ctx.fixed && Math.abs(e.time - ctx.fixed.exit) > 0.01) continue;
-      if(ctx.regionA&&(e.time<ctx.regionA.start-0.001||e.time+nativeA>ctx.regionA.end+0.001))continue;
-      for (const n of entries) {
-        // entry must sit on one of B's downbeats so bars line up
-        if (!bDown.some((t) => Math.abs(t - n.time) < 0.03)) continue;
-        if (n.time + nativeB > B.audibleEnd - Math.min(12, (B.audibleEnd - B.audibleStart) * 0.2)) continue;
-        if(ctx.regionB&&(n.time<ctx.regionB.start-0.001||n.time+nativeB>ctx.regionB.end+0.001))continue;
-        const densA = curveMean(A.curves.midDensity, A.curves.rate, e.time, e.time + nativeA);
-        const densB = curveMean(B.curves.midDensity, B.curves.rate, n.time, n.time + nativeB);
-        const conflict = clamp(densA * densB * 6);
-        // v13 (P2): a key clash no longer shortens the lock, its mids take turns instead (lanes below)
-        const dense = conflict > 0.6;
-        // v13 (P1): length is judged in seconds, not bars: 4 bars are 6.4 s at 150 BPM but 10.7 s at 90.
-        // With separated voices only one voice sings at a time, so dense mids keep the normal length.
-        const lockTarget = dense && !voices ? 8 : s.style === 'smooth' ? 20 : 14;
-        const lenPref = s.style === 'tight' ? 1 - clamp(Math.abs(Math.log2(bars / 4)) / 4)
-          // shorter than the target costs twice as fast as longer (long blends were rated best)
-          : 1 - clamp(Math.max(Math.log2(lockTarget / D) / 2, Math.log2(D / lockTarget) / 4))
-            - (short ? 0 : 0.2 * clamp((MIN_LOCK_SECONDS - D) / MIN_LOCK_SECONDS));
-        // P2: with an unknown voice judge where A is really gone (its fader and EQ), not the deck's formal end
-        const heardEnd = unknownA ? e.time + nativeA - (s.eqHandoff && bars >= 4 ? 0.4 * barA : 0.2 * nativeA) : e.time + nativeA;
-        const cs = ctx.requestedAt===undefined?cutScore(A, heardEnd):1;
-        // A leaves at the end of a structural unit (repetition structure), not inside one
-        const closure = ctx.requestedAt===undefined&&A.structure?closureAt(A.structure, heardEnd):0;
-        const localClash = fullMix ? localClashFraction(A, e.time, nativeA, B, n.time, nativeB) : 0;
-        const arrival = arrivalFit(B, n.time, nativeB / 2, nativeB);
-        const phraseBonus = (e.kind === 'phrase' ? 0.5 : 0) + (B.phraseConfidence >= 0.2 && (n.kind === 'phrase' || n.kind === 'start') ? 0.5 : 0);
-        const aLevel = levelMean(A, e.time, e.time + nativeA) + ctx.gainA;
-        const bLevel = levelMean(B, n.time, n.time + nativeB) + ctx.gainB;
-        const energyFit = 1 - clamp(Math.abs(aLevel - bLevel) / 14);
-        const continuityCost=beatContinuityCost(ctx,A,B,e.time,n.time,nativeA,nativeB,bars,conflict>0.35||keyClash);
-        const voiceScore=s.stemMixing!==false?vocalEntryScore(A,B,e.time+nativeA/2,n.time+nativeB/2):0;
-        // words of one singer are masked while both sing: prefer overlaps where at most one voice is busy
-        const fadeStart=Math.max(0.5,(bars-2)/bars);
-        const clash=s.stemMixing!==false?voiceClash(A,B,e.time,nativeA,n.time,nativeB,D,s.eqHandoff
-          ?(x)=>[x<=fadeStart?1:cosDown((x-fadeStart)/(1-fadeStart)),sinUp(clamp(x/0.5))]:undefined):0;
-        const score = 0.1 * closure + 0.1 * e.score + 0.1 * n.score + 0.28 * cs + 0.12 * lenPref + 0.12 * (1 - conflict) + 0.11 * arrival.score + 0.08 * energyFit + 0.09 * phraseBonus - entrySkipCost(B, n.time, true, unknownB) - 0.45*continuityCost+0.2*voiceScore
-          + (n.tags.includes('measured-vocal-lead') ? 0.18 : 0)
-          - Math.min(0.4, 0.02*clash)
-          - (unknownB ? 0.12 * pickupLost(B, n.time) : 0) - 0.1 * localClash
-          // v19.2 vocal proxy (no stems on desktop): a full-energy A swaps in a sparse bar of its own
-          - (vocalAware ? 0.2 * clamp(curveMean(A.curves.midDensity, A.curves.rate, e.time + nativeA / 2 - pA, e.time + nativeA / 2 + pA) / Math.max(1e-6, bodyDensity(A)) - 0.8) : 0);
-        tried.push({ exit: e.time, entry: n.time, bars, cut: r3(A.audibleEnd - e.time - nativeA), score: r3(score), continuityCost:r3(continuityCost) });
-        if (!best || score > best.score) best = { score, e, n, bars, conflict, cut: A.audibleEnd - e.time - nativeA, arrival: arrival.time, localClash };
+  const search = (exitFloor: number): BeatCandidate | null => {
+    let found: BeatCandidate | null = null;
+    // every 4th downbeat (and every phrase start) in the recommended exit window of A is a possible exit
+    const exits: CueCandidate[] = A.beat!.downbeats
+      .map((t, i) => ({ t, i }))
+      .filter(({ t }) => (ctx.requestedAt === undefined ? t >= exitFloor
+        : t >= ctx.requestedAt + 0.15 && t <= ctx.requestedAt + 0.15 + Math.min(3, barA + 0.02)) && t < A.audibleEnd - Math.min(barA, s.maxBlendSeconds))
+      .map(({ t }) => ({
+        time: t,
+        score: cueScore.get(Math.round(t * 1000)) ?? 0.4,
+        kind: phraseSet.has(Math.round(t * 1000)) ? ('phrase' as const) : ('downbeat' as const),
+        tags: [],
+      }));
+    if (!exits.length) return null;
+    for (const bars of barOptions) {
+      const nativeA = bars * barA;
+      const nativeB = nativeA * r;
+      const D = nativeA / avgA;
+      if (D > s.maxBlendSeconds + 0.0001) continue;
+      if (bars < minBars || bars > maxBars || minBars > 1 && D < LONG_LOCK_MIN_SECONDS) continue;
+      if (bars > barCap && !ctx.fixed) continue;
+      if (keyClash && bars > 8) continue;
+      const entries: CueCandidate[] = ctx.fixed
+        ? [{time:ctx.fixed.entry,score:0.76,kind:'start',tags:['full-mix-alternative']}]
+        : ctx.vocalRepair
+        ? [{time:ctx.vocalRepair.entry,score:0.76,kind:'start',tags:['preserved-vocal-repair-entry']}]
+        : entryCandidates(B, s, nativeB / 2, nativeB, ctx.requestedAt === undefined, !A.vocalActivity && !!B.vocalActivity, strongB);
+      for (const e of exits) {
+        // The voice can leave near 10 % of a locked blend. Keep even that early
+        // handoff close to the original phrase, rather than sacrificing A to
+        // make the incoming-loss number look better.
+        if(ctx.vocalRepair&&e.time+nativeA*0.1<ctx.vocalRepair.minHandoff)continue;
+        if (e.time + nativeA > A.audibleEnd + 0.03) continue;
+        if (ctx.fixed && Math.abs(e.time - ctx.fixed.exit) > 0.01) continue;
+        if(ctx.regionA&&(e.time<ctx.regionA.start-0.001||e.time+nativeA>ctx.regionA.end+0.001))continue;
+        for (const n of entries) {
+          // entry must sit on one of B's downbeats so bars line up
+          if (!bDown.some((t) => Math.abs(t - n.time) < 0.03)) continue;
+          if (n.time + nativeB > B.audibleEnd - Math.min(12, (B.audibleEnd - B.audibleStart) * 0.2)) continue;
+          if(ctx.regionB&&(n.time<ctx.regionB.start-0.001||n.time+nativeB>ctx.regionB.end+0.001))continue;
+          const densA = curveMean(A.curves.midDensity, A.curves.rate, e.time, e.time + nativeA);
+          const densB = curveMean(B.curves.midDensity, B.curves.rate, n.time, n.time + nativeB);
+          const conflict = clamp(densA * densB * 6);
+          // v13 (P2): a key clash no longer shortens the lock, its mids take turns instead (lanes below)
+          const dense = conflict > 0.6;
+          // v13 (P1): length is judged in seconds, not bars: 4 bars are 6.4 s at 150 BPM but 10.7 s at 90.
+          // With separated voices only one voice sings at a time, so dense mids keep the normal length.
+          const lockTarget = dense && !voices ? 8 : s.style === 'smooth' ? 20 : 14;
+          const lenPref = s.style === 'tight' ? 1 - clamp(Math.abs(Math.log2(bars / 4)) / 4)
+            // shorter than the target costs twice as fast as longer (long blends were rated best)
+            : 1 - clamp(Math.max(Math.log2(lockTarget / D) / 2, Math.log2(D / lockTarget) / 4))
+              - (short ? 0 : 0.2 * clamp((MIN_LOCK_SECONDS - D) / MIN_LOCK_SECONDS));
+          // P2: with an unknown voice judge where A is really gone (its fader and EQ), not the deck's formal end
+          const heardEnd = unknownA ? e.time + nativeA - (s.eqHandoff && bars >= 4 ? 0.4 * barA : 0.2 * nativeA) : e.time + nativeA;
+          const cs = ctx.requestedAt===undefined?cutScore(A, heardEnd):1;
+          // A leaves at the end of a structural unit (repetition structure), not inside one
+          const closure = ctx.requestedAt===undefined&&A.structure?closureAt(A.structure, heardEnd):0;
+          const localClash = fullMix ? localClashFraction(A, e.time, nativeA, B, n.time, nativeB) : 0;
+          const arrival = arrivalFit(B, n.time, nativeB / 2, nativeB);
+          const phraseBonus = (e.kind === 'phrase' ? 0.5 : 0) + (B.phraseConfidence >= 0.2 && (n.kind === 'phrase' || n.kind === 'start') ? 0.5 : 0);
+          const aLevel = levelMean(A, e.time, e.time + nativeA) + ctx.gainA;
+          const bLevel = levelMean(B, n.time, n.time + nativeB) + ctx.gainB;
+          const energyFit = 1 - clamp(Math.abs(aLevel - bLevel) / 14);
+          const continuityCost=beatContinuityCost(ctx,A,B,e.time,n.time,nativeA,nativeB,bars,conflict>0.35||keyClash);
+          const voiceScore=s.stemMixing!==false?vocalEntryScore(A,B,e.time+nativeA/2,n.time+nativeB/2):0;
+          // words of one singer are masked while both sing: prefer overlaps where at most one voice is busy
+          const fadeStart=Math.max(0.5,(bars-2)/bars);
+          const clash=s.stemMixing!==false?voiceClash(A,B,e.time,nativeA,n.time,nativeB,D,s.eqHandoff
+            ?(x)=>[x<=fadeStart?1:cosDown((x-fadeStart)/(1-fadeStart)),sinUp(clamp(x/0.5))]:undefined):0;
+          const preHookPenalty = strongTargetB !== null && n.time < strongTargetB - 4.0 ? 0.45 : 0;
+          const score = 0.1 * closure + 0.1 * e.score + 0.1 * n.score + 0.28 * cs + 0.12 * lenPref + 0.12 * (1 - conflict) + 0.11 * arrival.score + 0.08 * energyFit + 0.09 * phraseBonus - entrySkipCost(B, n.time, true, unknownB, strongB) - preHookPenalty - 0.45*continuityCost+0.2*voiceScore
+            + (n.tags.includes('measured-vocal-lead') ? 0.18 : 0)
+            - Math.min(0.4, 0.02*clash)
+            - (unknownB ? 0.12 * pickupLost(B, n.time) : 0) - 0.1 * localClash
+            // v19.2 vocal proxy (no stems on desktop): a full-energy A swaps in a sparse bar of its own
+            - (vocalAware ? 0.2 * clamp(curveMean(A.curves.midDensity, A.curves.rate, e.time + nativeA / 2 - pA, e.time + nativeA / 2 + pA) / Math.max(1e-6, bodyDensity(A)) - 0.8) : 0);
+          tried.push({ exit: e.time, entry: n.time, bars, cut: r3(A.audibleEnd - e.time - nativeA), score: r3(score), continuityCost:r3(continuityCost) });
+          if (!found || score > found.score) found = { score, e, n, bars, conflict, cut: A.audibleEnd - e.time - nativeA, arrival: arrival.time, localClash };
+        }
       }
     }
+    return found;
+  };
+  let best: BeatCandidate | null = null;
+  for (const exitFloor of exitFloors) {
+    best = search(exitFloor);
+    if (best) break;
   }
   if (!best) return null;
   // a full-energy A keeps at most 8 bars (a 16-bar lock of two full sections lasts 25-30 s) and its
@@ -1637,7 +1725,10 @@ function planPhraseCut(
     .filter(p => p.confidence >= 0.35).map(p => [p.start, p.end]);
   const clearVoice = (t: number) => !editSpans.some(([start, end]) =>
     t + D + 0.015 > start && t - 0.015 < end);
-  const minT = A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5;
+  const lenA = A.audibleEnd - A.audibleStart;
+  const minT = ctx.requestedAt === undefined
+    ? Math.max(A.audibleStart + lenA * 0.5, recommendedExitWindow(A, Math.min(12, lenA * 0.25), D).earliest)
+    : A.audibleStart + lenA * 0.5;
   const latest = (pred: (t: number, i: number) => boolean): number | null => {
     // A remains audible throughout the de-click fade. A grid tolerance must
     // not move that fade past the last available source samples.
@@ -1730,12 +1821,13 @@ function planDropSwap(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: Non
   const phraseSet = new Set((A.phraseConfidence >= 0.2 ? A.phrases : []).map(t => Math.round(t * 1000)));
   const bodyDens = curveMean(A.curves.midDensity, A.curves.rate, A.audibleStart, A.audibleEnd);
   const lead = Math.max(S, bar);
+  const lenA = A.audibleEnd - A.audibleStart;
   let best: { d: number; score: number; phrase: boolean; dens: number } | null = null;
   const now = ctx.requestedAt;
   for (let i = 0; i < ga.downbeats.length; i++) {
     const d = ga.downbeats[i], phrase = phraseSet.has(Math.round(d * 1000));
     if (now === undefined
-      ? !phrase && i % 4 !== 0 || d - lead < A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5 || d > A.audibleEnd - 0.5 || A.audibleEnd - d > 24
+      ? !phrase && i % 4 !== 0 || d - lead < A.audibleStart + lenA * 0.5 || d > A.audibleEnd - 0.5 || A.audibleEnd - d > 24
       // Next: the move starts at the next downbeat (its exit is any bar line one lead later)
       : d - lead < now + 0.15 || d - lead > now + 0.15 + bar + 0.02 || d > A.audibleEnd - 0.5) continue;
     // A still carries the mix through the sweep (not already inside its quiet ending)
@@ -1856,7 +1948,9 @@ function planCrossfade(
   const rhythmic = A.rhythmStrength > 0.45 && B.rhythmStrength > 0.45;
   const styleK = ctx.s.style === 'tight' ? 0.55 : ctx.s.style === 'smooth' ? 1.3 : 1;
   const p = basePlan(ctx, 'crossfade');
-  const lenCap = Math.min(ctx.s.maxBlendSeconds, (A.audibleEnd - A.audibleStart) * 0.3, (B.audibleEnd - B.audibleStart) * 0.35);
+  const lenA = A.audibleEnd - A.audibleStart;
+  const minLeadA = Math.min(12, lenA * 0.25);
+  const lenCap = Math.min(ctx.s.maxBlendSeconds, lenA * 0.3, (B.audibleEnd - B.audibleStart) * 0.35);
   let L: number;
   let aGain: [number, number][];
   let bGain: [number, number][];
@@ -1877,6 +1971,12 @@ function planCrossfade(
       p.aExit = r3(p.aExit - extra);
       handoff = decayHandoff(A, p.aExit, L);
     }
+    const exitWin = recommendedExitWindow(A, minLeadA, Math.min(L, lenA * 0.35));
+    if (p.aExit < exitWin.earliest && A.audibleEnd - exitWin.earliest >= Math.min(3, lenA * 0.2)) {
+      p.aExit = r3(exitWin.earliest);
+      L = r3(A.audibleEnd - p.aExit);
+      handoff = decayHandoff(A, p.aExit, L);
+    }
     // a long gentle decay already loses 2.5 dB in its first seconds: B's bass still waits ~3.5 s
     handoff = Math.max(handoff, Math.min(3.5, L * 0.35));
     // A has already lost level acoustically. Do not apply a second full-length
@@ -1894,9 +1994,10 @@ function planCrossfade(
     // overlap the last seconds of A so the ending is heard; a quiet outro (not a
     // fade) longer than 4 s would leave the first half of the blend hollow, so
     // A's last loud bars carry it instead
+    const exitWin = recommendedExitWindow(A, minLeadA, Math.min(L, lenA * 0.35));
     const loud = loudUntil(A);
     const late = A.audibleEnd - L;
-    p.aExit = r3(Math.max(A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5, A.audibleEnd - loud >= 4 ? Math.min(late, loud - L * 0.5) : late));
+    p.aExit = r3(Math.max(exitWin.earliest, A.audibleEnd - loud >= 4 ? Math.min(late, loud - L * 0.5) : late));
     aGain = shape(0, L, cosDown, 14);
     bGain = shape(0, L, sinUp, 14);
     handoff = L / 2;
@@ -1914,7 +2015,8 @@ function planCrossfade(
   // B's body comes in 4 s before A's loud part ends, not on it: A ending on a stop exactly where
   // B's beat arrives was still heard as a track switch (256/259 after v3).
   const early = arrivalB === undefined ? 0 : arrivalB - cueB - (loudUntil(A) - p.aExit) + 4;
-  if (early > 0.5 && early <= 14 && L + early <= ctx.s.maxBlendSeconds && p.aExit - early >= A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5) {
+  const earlyWin = recommendedExitWindow(A, minLeadA, Math.min(L, lenA * 0.35));
+  if (early > 0.5 && early <= 14 && L + early <= ctx.s.maxBlendSeconds && p.aExit - early >= earlyWin.earliest) {
     p.aExit = r3(p.aExit - early);
     L += early;
     handoff += early;
@@ -2053,9 +2155,10 @@ function planIntroDrop(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: No
       if (s.stemMixing !== false && B.vocalActivity) for (let t = 0; t < T / 2; t += 0.25) bMuted += clamp((vocalMean(B, entry + t, entry + t + 0.25) - 0.15) / 0.7) * at('B', 'gain', t) * 0.25;
       if (bMuted > 1.5) continue;
       const drops = aGrid ? aGrid.filter((t) => t > A.audibleEnd - 60 && t <= A.audibleEnd - tail) : Array.from({ length: 120 }, (_, i) => A.audibleEnd - tail - i * 0.5);
+      const exitWin = recommendedExitWindow(A, Math.min(12, lenA * 0.25), L);
       for (const drop of drops) {
         const exit = drop - T;
-        if (exit < A.audibleStart + lenA * 0.5) continue;
+        if (exit < exitWin.earliest - 0.001) continue;
         // densities relative to each song's own body (most songs sit near 0.24 overall)
         const densA = densB >= 0.9 ? curveMean(A.curves.midDensity, A.curves.rate, exit, exit + T * 0.7) / bodyDensity(A) : 0;
         if (unknownA && densA >= 1.1 && densB >= 1.1) continue;
