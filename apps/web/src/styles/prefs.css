@@ -197,6 +197,43 @@
   margin: 20px 0 16px;
 }
 
+.src-token-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 18px 0 0;
+  padding: 16px 18px;
+  border-radius: 18px;
+  background:
+    linear-gradient(110deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent 58%),
+    var(--surface-2);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+.src-token-callout > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.src-token-callout strong { font-size: 15px; font-weight: 650; }
+.src-token-callout span { font-size: 13px; line-height: 1.5; color: var(--text-2); }
+.src-token-callout code { padding: 1px 5px; border-radius: 5px; background: var(--surface-3); color: var(--text); font-size: 12px; }
+.src-token-callout .btn { flex: none; }
+
+.src-token-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  min-height: 30px;
+  color: var(--accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.src-token-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 640px) {
+  .src-token-callout { flex-direction: column; align-items: stretch; }
+  .src-token-callout .btn { width: 100%; justify-content: center; }
+}
+
 .src-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
@@ -213,6 +250,22 @@
   border-radius: 20px;
   background: var(--surface-2);
   box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* Yandex is the main account on this page: give it room so the switch
+   descriptions and the token form do not turn into a narrow column. */
+.src-card-primary { grid-column: 1 / -1; }
+.src-card-primary .setting .desc { max-width: 72ch; }
+@media (min-width: 900px) {
+  .src-card-primary .yandex-integration {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px;
+    align-items: start;
+  }
+  .src-card-primary .yandex-integration h3 { grid-column: 1 / -1; }
+  .src-card-primary .yandex-integration .setting { align-items: start; }
+  .src-card-primary .yandex-integration:last-of-type .setting { grid-column: 1 / -1; }
 }
 
 .src-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

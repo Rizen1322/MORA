@@ -30,7 +30,8 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
     const previous = document.activeElement as HTMLElement | null;
     const dialog = ref.current;
     const selector = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
-    dialog?.querySelector<HTMLElement>(selector)?.focus();
+    // Focusing the first control must not scroll the full-player page to the top.
+    dialog?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       // A nested queue or menu owns its own keyboard interaction.
       if (document.querySelector('.queue-panel')?.contains(document.activeElement) && !dialog?.contains(document.activeElement)) return;
@@ -50,7 +51,7 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
     dialog?.addEventListener('keydown', onKey);
     return () => {
       dialog?.removeEventListener('keydown', onKey);
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [ref]);
 }

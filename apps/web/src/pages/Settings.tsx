@@ -944,7 +944,7 @@ export function MorePage() {
     { href: '#/wave', label: 'Моя волна', hint: 'Бесконечный поток под ваше настроение', Icon: Waveform },
     { href: '#/stats', label: 'Статистика', hint: 'Топ треков, BPM, тональности и переходы', Icon: ChartBar },
     { href: '#/history', label: 'История', hint: 'Что звучало и как сменялись треки', Icon: ClockCounterClockwise },
-    { href: '#/sources', label: 'Источники музыки', hint: 'Файлы, серверы и Яндекс Музыка', Icon: Plugs },
+    { href: '#/sources', label: 'Источники музыки', hint: 'Свои файлы, YouTube Music, SoundCloud и Яндекс', Icon: Plugs },
     { href: '#/diagnostics', label: 'Диагностика AutoMix', hint: 'Всё ли в порядке со звуком и переходами', Icon: ChartLine },
     { href: '#/settings', label: 'Настройки', hint: 'Переходы, громкость и офлайн', Icon: GearSix },
   ];

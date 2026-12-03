@@ -394,9 +394,6 @@ export function PlayerBar() {
               </div>
               <div className="small muted ellipsis"><Swap k={t.id}><TrackArtists track={t} /></Swap></div>
             </div>
-            <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
-              <Heart size={18} weight={t.reaction > 0 ? 'fill' : 'regular'} />
-            </button>
             <MixActions p={p} compact />
           </>
         ) : (
@@ -413,10 +410,13 @@ export function PlayerBar() {
             : p.continuation ? <><span><span>Дальше</span><strong>{p.continuation}</strong></span><Queue size={16} /></> : <span>Ваша очередь <Queue size={16} /></span>}
         </button>
         <div className="pb-tools">
+        <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label="Нравится" title="Нравится" disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
+          <Heart size={19} weight={t?.reaction && t.reaction > 0 ? 'fill' : 'regular'} />
+        </button>
         <button className="icon-btn" aria-label="Диагностика AutoMix" onClick={() => go('/diagnostics')}>
           <ChartLine size={20} />
         </button>
-        <SleepMenu />
+        {!desktop && <SleepMenu />}
         <button className="icon-btn" aria-pressed={panel === 'lyrics'} aria-label="Текст песни" title="Текст" onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} disabled={!t}>
           <MicrophoneStage size={20} />
         </button>

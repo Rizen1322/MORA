@@ -137,6 +137,7 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
       const lv = new AudibleMotion();
       const view = { a: props.current.cover, b: null as string | null, f: 0 };
       let raf = 0, last = 0, lastBeat = -1, visible = true, tintWait = 0;
+      let resizeRaf = 0, viewW = 0, viewH = 0;
 
       const frame = (dt: number) => {
         const st = controller.state;
@@ -186,10 +187,23 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
       const restored=()=>{fallbackCleanup?.();fallbackCleanup=null;resize();};
       renderer.debug.onShaderError=()=>{cancelAnimationFrame(raf);raf=0;useFallback();};
       const resize = () => {
-        const { width, height } = el.getBoundingClientRect();
-        renderer.setSize(Math.max(1, width), Math.max(1, height));
-        material.uniforms.aspect.value = width / Math.max(1, height);
-        if (reduced) frame(0); else resume();
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          if (disposed) return;
+          const { width, height } = el.getBoundingClientRect();
+          const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
+          // A canvas resize clears the drawing buffer. Keep its CSS size at 100% and
+          // repaint in the same frame so dragging the window never shows a black flash.
+          if (w !== viewW || h !== viewH) {
+            viewW = w; viewH = h;
+            renderer.setSize(w, h, false);
+          }
+          material.uniforms.aspect.value = w / h;
+          last = 0;
+          frame(0);
+          if (!reduced) resume();
+        });
       };
       const ro = new ResizeObserver(resize);
       renderer.domElement.addEventListener('webglcontextlost',lost);renderer.domElement.addEventListener('webglcontextrestored',restored);
@@ -200,7 +214,7 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
       io.observe(el);
       resize();
       cleanup = () => {
-        cancelAnimationFrame(raf); ro.disconnect(); io.disconnect();
+        cancelAnimationFrame(raf); cancelAnimationFrame(resizeRaf); ro.disconnect(); io.disconnect();
         document.removeEventListener('visibilitychange', visibility);
         renderer.domElement.removeEventListener('webglcontextlost',lost);renderer.domElement.removeEventListener('webglcontextrestored',restored);
         textures.forEach((t) => t.dispose()); geometry.dispose(); material.dispose(); renderer.dispose(); renderer.forceContextLoss();

@@ -223,12 +223,20 @@ export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
   } else {
     root.style.setProperty('--fp-font', FONT_STACKS[cfg.layout.fontFamily]);
   }
-  const varLines = Object.entries(cfg.customVars)
+  const customEntries = Object.entries(cfg.customVars);
+  const accent = cfg.customVars['--accent'];
+  const derived: [string, string][] = accent
+    ? [
+        ...(cfg.customVars['--accent-soft'] ? [] : [['--accent-soft', `color-mix(in srgb, ${accent} 72%, white)`] as [string, string]]),
+        ...(cfg.customVars['--accent-wash'] ? [] : [['--accent-wash', `color-mix(in srgb, ${accent} 18%, transparent)`] as [string, string]]),
+      ]
+    : [];
+  const varLines = [...customEntries, ...derived]
     .map(([k, v]) => `  ${k}: ${v};`)
     .join('\n');
   const safeUserCss = cfg.customCss.replace(/<\/style/gi, '/* blocked */');
   const combined = [
-    varLines ? `.full-player, .player-bar {\n${varLines}\n}` : '',
+    varLines ? `.full-player, .player-bar, .pc-modal {\n${varLines}\n}` : '',
     safeUserCss,
   ]
     .filter(Boolean)

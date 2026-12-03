@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Pause, Play, SkipBack, SkipForward, X } from '@phosphor-icons/react';
+import { Pause, Play, SkipBack, SkipForward, Waveform, X } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
@@ -80,7 +80,11 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
     const box = lyricsBoxRef.current;
     const el = box?.querySelector<HTMLElement>(`[data-line="${active}"]`);
     if (!box || !el) return;
-    box.scrollTo({ top: el.offsetTop - box.clientHeight * 0.36, behavior: reduced ? 'auto' : 'smooth' });
+    // offsetTop is relative to the nearest positioned ancestor, which is the whole
+    // party overlay rather than this scroll box. Measure in the box's own coordinates.
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const target = Math.max(0, top - box.clientHeight * 0.38);
+    box.scrollTo({ top: target, behavior: reduced ? 'auto' : 'smooth' });
   }, [active, reduced]);
 
   const onSeek = useCallback((time: number) => controller.seek(Math.max(0, time - offset)), [offset]);
@@ -101,9 +105,10 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
           {p.transition?.active ? (
             <TransitionMomentHud transition={p.transition} compact />
           ) : p.nextPlan ? (
-            <span className="automix-pill">
-              <span className="pulse" aria-hidden="true" />
-              Далее · {methodShort(p.nextPlan)}
+            <span className="party-next-transition" title={`Следующий переход: ${methodShort(p.nextPlan)}`}>
+              <Waveform size={13} weight="bold" aria-hidden="true" />
+              <span className="party-next-label">Далее</span>
+              <span className="party-next-method">{methodShort(p.nextPlan)}</span>
             </span>
           ) : null}
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Выйти из режима вечеринки">

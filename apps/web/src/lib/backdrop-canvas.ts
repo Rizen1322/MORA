@@ -25,7 +25,9 @@ export function startBackdropCanvas(el:HTMLElement,player:HTMLElement,reduced:bo
     if(!reduced)raf=requestAnimationFrame(draw);
   };
   const resume=()=>{if(!raf&&!disposed&&visible&&!document.hidden){last=0;raf=requestAnimationFrame(draw);}};
-  const resize=()=>{const r=el.getBoundingClientRect(),scale=Math.min(.4,400/Math.max(1,r.width,r.height));width=canvas.width=Math.max(1,Math.round(r.width*scale));height=canvas.height=Math.max(1,Math.round(r.height*scale));resume();};
+  const resize=()=>{const r=el.getBoundingClientRect(),scale=Math.min(.4,400/Math.max(1,r.width,r.height));width=canvas.width=Math.max(1,Math.round(r.width*scale));height=canvas.height=Math.max(1,Math.round(r.height*scale));
+    // Resizing a canvas clears it; repaint immediately instead of waiting for the next frame.
+    if(raf){cancelAnimationFrame(raf);raf=0;}last=0;draw(performance.now());};
   const ro=new ResizeObserver(resize);ro.observe(el);const io=new IntersectionObserver(([e])=>{visible=e.isIntersecting;if(visible)resume();else{cancelAnimationFrame(raf);raf=0;}});io.observe(el);
   const visibility=()=>{if(document.hidden){cancelAnimationFrame(raf);raf=0;}else resume();};document.addEventListener('visibilitychange',visibility);resize();
   return ()=>{disposed=true;cancelAnimationFrame(raf);ro.disconnect();io.disconnect();document.removeEventListener('visibilitychange',visibility);canvas.remove();el.classList.remove('is-canvas');delete el.dataset.renderer;player.style.removeProperty('--beat');};

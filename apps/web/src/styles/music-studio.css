@@ -54,7 +54,7 @@
   .studio-dock.is-mixing { border-color: color-mix(in srgb, var(--glow) 45%, var(--line)); }
   .studio-dock .pb-left {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr);
     gap: 4px 12px;
     align-content: center;
   }
@@ -65,7 +65,7 @@
   .pb-track-info .t-title { font-size: 16px; line-height: 1.35; }
   .pb-track-info .small { font-size: 12px; line-height: 1.45; }
   .studio-dock .pb-left > .icon-btn { width: 30px; height: 30px; }
-  .studio-dock .player-mix-actions { grid-column: 2 / -1; gap: 3px; }
+  .studio-dock .player-mix-actions { grid-column: 2 / -1; grid-row: 2; gap: 3px; }
   .studio-dock .automix-pill, .studio-dock .transition-hud {
     height: 23px;
     padding: 0 5px;

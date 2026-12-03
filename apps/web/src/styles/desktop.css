@@ -40,7 +40,7 @@
 .window-controls button { width: 46px; height: 100%; display: grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-2); cursor: default; }
 .window-controls button:hover { background: #ffffff14; }
 .window-controls .window-close:hover { background: #c42b1c; color: #fff; }
-.window-controls svg { fill: none; stroke: currentColor; stroke-width: 1; }
+.window-controls svg { fill: none; stroke: currentColor; stroke-width: 1; stroke-linecap: round; }
 .titlebar:has(.window-controls), .desktop .fp-top:has(.window-controls) { padding-right: 150px; }
 .desktop .fp-top:has(.window-controls) .fp-source { inset-inline: 150px; }
 .compact .titlebar > .window-controls { display: flex !important; height: 34px; }

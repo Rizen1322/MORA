@@ -549,12 +549,49 @@
 .party-track .t-title { font-size: 18px; }
 .party-actions { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .party-actions > button { flex: none; }
+.party-next-transition {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 280px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 24px -16px rgba(0, 0, 0, 0.8);
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.party-next-transition svg { flex: none; color: var(--accent-soft); opacity: 0.85; }
+.party-next-label {
+  flex: none;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.party-next-method {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 600;
+}
 .desktop .party-top {
   padding-right: max(28px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 18px));
   -webkit-app-region: drag;
 }
 .desktop .party-top:has(.window-controls) { padding-right: 156px; }
 .desktop .party-actions { -webkit-app-region: no-drag; }
+
+/* The full player and party screen always sit on a dark artwork backdrop, even
+   in the light theme: keep the custom window buttons visible there. */
+.full-player .window-controls button,
+.party-mode .window-controls button { color: rgba(255, 255, 255, 0.94); }
 
 .party-main {
   display: grid;
@@ -627,6 +664,7 @@
   scrollbar-width: none;
 }
 
+.party-lyrics-box::before { content: ''; display: block; height: 30%; }
 .party-lyrics-box::after { content: ''; display: block; height: 45%; }
 
 .party-lyrics-box::-webkit-scrollbar {

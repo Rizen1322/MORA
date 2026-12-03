@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, Download, PaintBrush, Sliders, Upload, X } from '@phosphor-icons/react';
 import {
   AI_STYLE_PROMPT_TEMPLATE,
@@ -39,6 +40,34 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
   const [cssDraft, setCssDraft] = useState(cfg.customCss);
   const [accentVar, setAccentVar] = useState(cfg.customVars['--accent'] ?? '');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  // The modal is portalled out of the full player: keep the page from scrolling
+  // behind it and carry the player's accent overrides so the UI never falls back
+  // to the default emerald accent.
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = previous; };
+  }, []);
+  const modalStyle: Record<string, string> = {};
+  for (const [key, value] of Object.entries(cfg.customVars)) {
+    if (key.startsWith('--')) modalStyle[key] = value;
+  }
+  if (modalStyle['--accent']) {
+    if (!modalStyle['--accent-soft']) modalStyle['--accent-soft'] = `color-mix(in srgb, ${modalStyle['--accent']} 72%, white)`;
+    if (!modalStyle['--accent-wash']) modalStyle['--accent-wash'] = `color-mix(in srgb, ${modalStyle['--accent']} 18%, transparent)`;
+  }
+  useLayoutEffect(() => {
+    const modal = dialogRef.current;
+    if (!modal) return;
+    const player = document.querySelector<HTMLElement>('.full-player');
+    const style = getComputedStyle(player ?? document.documentElement);
+    for (const name of ['--accent', '--accent-soft', '--accent-wash', '--on-accent']) {
+      if (modalStyle[name]) continue;
+      const value = style.getPropertyValue(name).trim();
+      if (value) modal.style.setProperty(name, value);
+    }
+  }, []);
 
   const patchLayout = (patch: Partial<typeof cfg.layout>) => {
     savePlayerCustom({
@@ -103,9 +132,9 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  return (
+  const content = (
     <div className="pc-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="pc-modal" ref={dialogRef} role="dialog" aria-modal="true" aria-label="Кастомизация плеера">
+      <div className="pc-modal" style={modalStyle as CSSProperties} ref={dialogRef} role="dialog" aria-modal="true" aria-label="Кастомизация плеера">
         <header className="pc-head">
           <div>
             <h2>Кастомизация плеера</h2>
@@ -332,4 +361,5 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
       </div>
     </div>
   );
+  return typeof document === 'undefined' ? content : createPortal(content, document.body);
 }

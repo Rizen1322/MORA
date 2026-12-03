@@ -1455,6 +1455,47 @@ img.cover {
 
 .volume .range { min-width: 0; }
 
+/* Compact, vertically centred volume control: the native 5px input made the
+   thumb sit on a different baseline from the speaker icon. */
+.volume { gap: 8px; }
+.volume .icon-btn { width: 30px; height: 30px; flex: none; }
+.fp-listening-tools .volume { gap: 8px; }
+.fp-listening-tools .volume .icon-btn { width: 30px; height: 30px; }
+.volume input[type='range'].range {
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+.volume input[type='range'].range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--tint-track) var(--fill, 50%));
+}
+.volume input[type='range'].range::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  background: var(--text);
+  box-shadow: 0 0 0 3px var(--accent-wash), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.volume input[type='range'].range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tint-track);
+}
+.volume input[type='range'].range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.volume input[type='range'].range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  background: var(--text);
+  box-shadow: 0 0 0 3px var(--accent-wash), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
 /* ------------------------------------------------------------ full player */
 
 .full-player {
