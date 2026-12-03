@@ -524,7 +524,17 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
         None => env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("Не найдена папка MORA")?.join("resources"),
     };
     let token = random_hex()?; let pcm = random_hex()?;
-    let (mut child, port, recovery) = spawn_backend(&profile, &resources, &token, &pcm, 0)?;
+    // Keep the loopback origin stable between launches. WebView2 scopes localStorage
+    // (player customisation, collapsed panels) by origin, so a new random port each
+    // start would silently reset it. Fall back to a free port only if it is occupied.
+    let preferred = fs::read_to_string(profile.join("backend-port")).ok()
+        .and_then(|text| text.trim().parse::<u16>().ok()).filter(|port| *port != 0);
+    let mut started = spawn_backend(&profile, &resources, &token, &pcm, preferred.unwrap_or(0));
+    if started.is_err() && preferred.is_some() {
+        started = spawn_backend(&profile, &resources, &token, &pcm, 0);
+    }
+    let (mut child, port, recovery) = started?;
+    if preferred != Some(port) { let _ = fs::write(profile.join("backend-port"), port.to_string()); }
     offer_recovery(&mut child, recovery);
     let initial: Value = fs::read(profile.join("desktop.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut saved: Value = fs::read(profile.join("tauri-window.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));

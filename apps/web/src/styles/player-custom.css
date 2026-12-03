@@ -125,6 +125,15 @@
   align-self: center;
 }
 
+/* Keep the volume beside the track actions instead of letting the generic
+   .fp-block column push it onto a lonely, off-centre row. */
+.full-player[data-cover-pos="center"] .fp-listening-tools {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 28px;
+}
+
 .full-player[data-cover-pos="ambient"] .fp-body {
   grid-template-columns: minmax(0, 680px);
   justify-content: center;
