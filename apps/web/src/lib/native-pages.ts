@@ -433,6 +433,9 @@ async function sources(): Promise<Screen> {
       sync('Импорт лайков в медиатеку', 'importLikes', 'Коллекция Яндекса попадает в «Любимое»'),
       sync('Обучение «Моей волны»', 'waveFeedback', 'Яндекс узнаёт, что прозвучало и что пропущено'),
     ] });
+    sections.push({ title: 'Воспроизведение', footer: 'Неофициальный каталог восстановленных записей. Принимается только полный декодируемый файл; при любой ошибке играет обычный трек аккаунта.', rows: [
+      sync('Восстановленные треки', 'uncensored', 'Сначала каталог, затем обычный поток'),
+    ] });
     if (likesJob !== undefined) sections.push({ title: 'Любимое из Яндекса', rows: yandexLikes(likesJob) });
   }
   if (isConnected && p.capabilities.search) sections.push({ title: 'Поиск в Яндексе', rows: providerBrowser(p) });

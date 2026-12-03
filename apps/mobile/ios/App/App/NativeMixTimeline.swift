@@ -138,7 +138,12 @@ enum NativeMixTimeline {
     static let progressiveStart = true
     static let progressiveStartFrames = Int(1.5 * 48000)
     static func progressive(_ source: [String: Any]?) -> Bool {
-        progressiveStart && !["local", "upload", "station"].contains(source?["kind"] as? String ?? "local")
+        // A restored recording is fully decoded before the host takes it: its format
+        // and duration are verified, and a wrong version can still be replaced by the
+        // normal stream without interrupting playback.
+        let substitutes = source?["substitutes"] as? [String]
+        return progressiveStart && !["local", "upload", "station"].contains(source?["kind"] as? String ?? "local") &&
+            (substitutes?.isEmpty ?? true)
     }
     /// Frames a growing song is budgeted and displayed with: the catalog duration, at least what is decoded.
     static func estimatedFrames(_ item: [String: Any], decoded: Int) -> Int {

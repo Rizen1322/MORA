@@ -36,6 +36,9 @@ final class NativePreparationGate: @unchecked Sendable {
 /// All expensive work happens here, outside the mixer/AVAudioEngine control queue.
 /// The immutable handoff contains the known queue, so there is no WebView request
 /// between songs. Signed addresses/credentials are memory-only and never logged.
+/// A restored recording that decoded but does not match the catalog duration.
+private enum RestoredMismatch: Error { case duration }
+
 final class NativeQueuePreparation: @unchecked Sendable {
     let ticket = NativePreparationTicket()
     let gate: NativePreparationGate
@@ -133,6 +136,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
         defer { ownedHTTP?.invalidate() }
         var produced = 0, processed = 0, retries = 0, wrapped = -1, at = from
         var batch = raw, cursor = 0
+        var restoredFallback = Set<String>()
         let loop = manifest["loopItems"] as? [[String: Any]] ?? []
         configure(remaining: raw.count, loopCount: loop.count)
         var before = previous, previousPCM = seed
@@ -149,12 +153,18 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     if loop.isEmpty || wrapped == produced { break }
                     batch = loop; cursor = 0; wrapped = produced
                 }
-                let item = batch[cursor]; cursor += 1
+                var item = batch[cursor]; cursor += 1
                 processed += 1
+                if let entry = item["entryId"] as? String, restoredFallback.contains(entry),
+                   var original = item["source"] as? [String: Any] {
+                    original.removeValue(forKey: "substitutes")
+                    item["source"] = original
+                }
                 state("waiting", ready: produced, remaining: batch.count - cursor + 1)
                 guard await gate.wait(at, depth: NativeMixTimeline.aheadDepth(item["source"] as? [String: Any])), !ticket.cancelled else { break }
                 guard let fileKey = await allocate(), (0..<1_000_000).contains(fileKey),
                       let source = item["source"] as? [String: Any] else { throw NativeMediaLoader.Failure.source }
+                let hadRestored = !((source["substitutes"] as? [String])?.isEmpty ?? true)
                 let downloaded = folder.appendingPathComponent("\(UUID().uuidString).media")
                 let pcm = folder.appendingPathComponent("\(fileKey).f32le")
                 var committed = false, created = false
@@ -186,6 +196,11 @@ final class NativeQueuePreparation: @unchecked Sendable {
                             track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
                             return await early(index, track)
                         }, grow: { frames, final in grow(fileKey, frames, final) })
+                    let expectedDuration = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+                    if !owned, hadRestored, expectedDuration > 0,
+                       abs(Double(frames) / 48000 - expectedDuration) > max(1, expectedDuration * 0.02) {
+                        throw RestoredMismatch.duration
+                    }
                     // A song the host already plays is committed even if this job was replaced meanwhile.
                     committed = owned
                     if !owned { guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled } }
@@ -212,6 +227,19 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     state("ready", ready: produced, remaining: batch.count - cursor); event("ready", "none")
                 } catch {
                     if ticket.cancelled { break }
+                    // A restored recording that failed to transfer, decode or match its
+                    // duration is replaced once by the normal account stream.
+                    if let entry = item["entryId"] as? String, hadRestored, !restoredFallback.contains(entry) {
+                        restoredFallback.insert(entry)
+                        if let bad = (source["substitutes"] as? [String])?.first {
+                            Task { _ = try? await NativeServerApp.request("POST", "/api/mobile/yandex-substitute-failed", body: ["url": bad]) }
+                        }
+                        retries = 0
+                        cursor -= 1
+                        processed -= 1
+                        event("fallback", "restored")
+                        continue
+                    }
                     let code: String
                     switch error {
                     case NativeMediaHTTP.Failure.http(let status): code = "http_\(status)"
@@ -219,6 +247,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     case NativeMediaHTTP.Failure.tooLarge, NativePCMDecoder.Failure.limit: code = "size_limit"
                     case NativeMediaLoader.Failure.encrypted: code = "encrypted"
                     case NativePreparationCore.Failure.analysis: code = "analysis"
+                    case RestoredMismatch.duration: code = "duration"
                     default:
                         let native = error as NSError
                         code = [AVFoundationErrorDomain, NSOSStatusErrorDomain].contains(native.domain) ? "decode_\(native.code)" : "preparation"

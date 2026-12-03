@@ -303,8 +303,8 @@ describe('Yandex reaction synchronization through local API fixtures', () => {
   it('integration switches round-trip through the settings API', async () => {
     const saved = await a.app.inject({ method: 'PUT', url: '/api/settings', payload: { yandex: { syncLikes: false, waveFeedback: false } } });
     expect(saved.statusCode, saved.body).toBe(200);
-    expect(saved.json().yandex).toEqual({ syncLikes: false, syncDislikes: true, importLikes: true, waveFeedback: false });
-    expect((await a.app.inject('/api/settings')).json().yandex).toEqual({ syncLikes: false, syncDislikes: true, importLikes: true, waveFeedback: false });
+    expect(saved.json().yandex).toEqual({ syncLikes: false, syncDislikes: true, importLikes: true, waveFeedback: false, uncensored: false });
+    expect((await a.app.inject('/api/settings')).json().yandex).toEqual({ syncLikes: false, syncDislikes: true, importLikes: true, waveFeedback: false, uncensored: false });
   });
 
   it('a like with likes sync off stays local: kept, never sent', async () => {

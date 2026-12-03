@@ -8,6 +8,7 @@ struct NativeSourcesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var account: NativeSourceAccount?
     @State private var settings: NativeSettingsState?
+    @State private var catalog: [String: Any]?
     @State private var values: [String: String] = [:]
     @State private var likes: NativeSourceLikes?
     @State private var likesFailure: String?
@@ -37,7 +38,7 @@ struct NativeSourcesView: View {
             if let account {
                 connection(account)
                 if account.linked {
-                    if settings != nil { synchronization }
+                    if settings != nil { synchronization; restored }
                     if importLikes { likesImport }
                     Section {
                         sourceNavRow("Поиск в Яндексе", symbol: "magnifyingglass", tint: .moraMint) { store.go("/search?src=yandex") }
@@ -156,10 +157,39 @@ struct NativeSourcesView: View {
             .listRowBackground(Color.moraSurface)
     }
 
+    /// Restored recordings are tried before the account stream; any failure falls back silently.
+    private var restored: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { settings?.bool("yandex", "uncensored", fallback: false) == true },
+                set: { save("uncensored", $0) }
+            )) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Восстановленные треки")
+                    Text("Сначала неофициальный каталог, затем обычный поток").font(.caption).foregroundStyle(.secondary)
+                }
+            }.disabled(busy)
+            if settings?.bool("yandex", "uncensored", fallback: false) == true {
+                Text(catalogSummary).font(.caption).foregroundStyle(.secondary)
+            }
+        } header: { Text("Воспроизведение") } footer: {
+            Text("Принимается только полный декодируемый файл с совпадающей длительностью; иначе играет обычный трек аккаунта.")
+        }
+            .listRowBackground(Color.moraSurface)
+    }
+
     private func sync(_ title: String, _ key: String, _ detail: String) -> some View {
         Toggle(isOn: Binding(get: { settings?.bool("yandex", key, fallback: true) == true }, set: { save(key, $0) })) {
             VStack(alignment: .leading, spacing: 4) { Text(title); Text(detail).font(.caption).foregroundStyle(.secondary) }
         }.disabled(busy)
+    }
+
+    private var catalogSummary: String {
+        guard let catalog else { return "Каталог ещё не загружен" }
+        if let error = catalog["error"] as? String, !error.isEmpty { return "Каталог недоступен: \(error)" }
+        let entries = (catalog["entries"] as? NSNumber)?.intValue ?? 0
+        if catalog["ready"] as? Bool == true { return entries > 0 ? "В каталоге \(entries) записей" : "Каталог пуст" }
+        return catalog["loading"] as? Bool == true ? "Загружаем каталог…" : "Каталог не загружен"
     }
 
     private var likesImport: some View {
@@ -198,7 +228,11 @@ struct NativeSourcesView: View {
         do {
             let account = try await NativeSourcesState.account(force: force, request: request)
             self.account = account; store.updateYandexConnection(account.linked)
-            settings = try NativeSettingsState(await request("GET", "/api/settings", nil))
+            let loaded = try NativeSettingsState(await request("GET", "/api/settings", nil))
+            settings = loaded
+            if loaded.bool("yandex", "uncensored", fallback: false) {
+                catalog = try? await request("GET", "/api/providers/yandex/uncensored", nil)
+            } else { catalog = nil }
             failure = nil
         } catch is CancellationError {} catch { failure = error.localizedDescription }
     }
@@ -228,13 +262,18 @@ struct NativeSourcesView: View {
             let connected = try await NativeSourcesState.connect(account, values: values, request: request)
             values.removeAll(); self.account = connected; store.updateYandexConnection(connected.linked)
             message = "Яндекс подключён"
-            settings = try NativeSettingsState(await request("GET", "/api/settings", nil))
+            let loaded = try NativeSettingsState(await request("GET", "/api/settings", nil))
+            settings = loaded
+            if loaded.bool("yandex", "uncensored", fallback: false) {
+                catalog = try? await request("GET", "/api/providers/yandex/uncensored", nil)
+            } else { catalog = nil }
         }
     }
     private func disconnect() {
         perform {
             try await NativeSourcesState.disconnect(request: request)
             values.removeAll(); account = nil; likes = nil; likesFailure = nil
+            settings = nil; catalog = nil
             store.updateYandexConnection(false); message = "Аккаунт отключён"
             account = try await NativeSourcesState.account(request: request)
         }
@@ -246,6 +285,17 @@ struct NativeSourcesView: View {
         perform {
             do {
                 settings = try NativeSettingsState(await request("PUT", "/api/settings", NativeSettingsState.patch("yandex", key, value)))
+                if key == "uncensored" {
+                    if value { catalog = try? await request("GET", "/api/providers/yandex/uncensored", nil) }
+                    else { catalog = nil }
+                    if value {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1))
+                            guard settings?.bool("yandex", "uncensored", fallback: false) == true else { return }
+                            catalog = try? await request("GET", "/api/providers/yandex/uncensored", nil)
+                        }
+                    }
+                }
             } catch {
                 settings = previous
                 throw error

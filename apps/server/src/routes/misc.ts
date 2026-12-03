@@ -6,7 +6,7 @@ import { getSettings, type AppSettings } from '../automix.ts';
 import { kvSet, q } from '../db.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
-import { hasNativeInternalAuth } from '../native-sources.ts';
+import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
 import { isYandexTrackId } from '../providers/yandex-audio.ts';
 
 const clampNum = (v: unknown, a: number, b: number, d: number) => {
@@ -126,6 +126,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         syncDislikes: !!y.syncDislikes,
         importLikes: !!y.importLikes,
         waveFeedback: !!y.waveFeedback,
+        uncensored: typeof y.uncensored === 'boolean' ? y.uncensored : cur.yandex.uncensored,
       },
       downloads: {
         autoLiked: typeof b.downloads?.autoLiked === 'boolean' ? b.downloads.autoLiked : cur.downloads.autoLiked,
@@ -148,6 +149,11 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     };
     kvSet(db, 'settings', { ...next, version: 2 });
     if (b.wave?.yandexSeeds !== undefined) providers.yandex.resetWaveSession();
+    if (next.yandex.uncensored !== cur.yandex.uncensored) {
+      if (next.yandex.uncensored) providers.yandex.warmUncensored();
+      else providers.yandex.resetUncensored();
+      resetNativeSourceCache(s);
+    }
     analysis.setPower({ onlyWhenIdle: next.analysis.onlyWhenIdle });
     events.emit({ type: 'settings' });
     return next;
@@ -305,6 +311,11 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       }
     },
   );
+
+  app.get('/api/providers/yandex/uncensored', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return providers.yandex.uncensoredStatus();
+  });
 
   void lib;
 }

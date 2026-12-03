@@ -129,6 +129,34 @@ it('hands off a bound local recording by its virtual server path', async () => {
   } finally { stat.mockRestore(); }
 });
 
+it('accepts a failed restored URL only from the native client and only for an audited repository', async () => {
+  const g = globalThis as { moraHost?: { internalToken?: string } };
+  const prevHost = g.moraHost;
+  const failed: string[] = [];
+  const app = Fastify();
+  registerNativeSources(app, { providers: { yandex: {
+    failUncensored: (url: unknown) => {
+      if (typeof url !== 'string' || !url.startsWith('https://raw.githubusercontent.com/Hazzz895/FckCensorData/')) return false;
+      failed.push(url); return true;
+    },
+  } } } as unknown as Services);
+  g.moraHost = { internalToken: 'secret-mobile-token' };
+  const url = 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/123';
+  try {
+    expect((await app.inject({ method: 'POST', url: '/api/mobile/yandex-substitute-failed', payload: { url } })).statusCode).toBe(403);
+    const ok = await app.inject({ method: 'POST', url: '/api/mobile/yandex-substitute-failed',
+      headers: { 'x-mora-native': 'secret-mobile-token' }, payload: { url } });
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(failed).toEqual([url]);
+    const bad = await app.inject({ method: 'POST', url: '/api/mobile/yandex-substitute-failed',
+      headers: { 'x-mora-native': 'secret-mobile-token' }, payload: { url: 'https://evil.example/tracks/123' } });
+    expect(bad.statusCode).toBe(400);
+  } finally {
+    await app.close();
+    g.moraHost = prevHost;
+  }
+});
+
 it('serves yandex credentials only when x-mora-native matches moraHost.internalToken', async () => {
   const g = globalThis as { moraHost?: { internalToken?: string } };
   const prevHost = g.moraHost;

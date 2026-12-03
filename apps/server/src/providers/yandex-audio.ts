@@ -7,6 +7,7 @@ import type { FfmpegTools, ProbeResult } from '../ffmpeg.ts';
 import { sha256File } from '../library.ts';
 import { nativeDownload, networkFetch } from '../rust-network.ts';
 import { SharedPreparation } from '../public/shared-preparation.ts';
+import { validateUncensoredMediaUrl } from './yandex-uncensored.ts';
 
 export interface YandexDownloadVariant {
   codec: string;
@@ -23,6 +24,15 @@ export interface PreparedYandexAudio {
   size: number;
   probe: ProbeResult;
   bitrate: number;
+  /** Where the verified bytes came from; absent when restored from the local hash cache. */
+  origin?: 'yandex' | 'uncensored';
+}
+
+/** Candidate URLs for a restored recording, highest priority first. */
+export interface YandexAudioSubstitutes {
+  candidates(id: string, signal?: AbortSignal): Promise<string[]>;
+  failed(url: string): void;
+  succeeded(url: string): void;
 }
 
 /** The legacy MP3 protocol is documented by MarshalX/yandex-music-api.
@@ -67,7 +77,10 @@ export class YandexAudio {
   private pending = new SharedPreparation<PreparedYandexAudio>();
 
   constructor(private cfg: AppConfig, private ff: FfmpegTools, private apiBase: string,
-    private variants: (id: string) => Promise<YandexDownloadVariant[]>) {}
+    private variants: (id: string) => Promise<YandexDownloadVariant[]>,
+    private substitutes?: YandexAudioSubstitutes,
+    /** Production always uses validateUncensoredMediaUrl; tests may point at a local fixture. */
+    private acceptSubstitute: (value: string, expectedId?: string) => URL = validateUncensoredMediaUrl) {}
 
   private async response(url: string, timeout = 120000, signal?: AbortSignal): Promise<Response> {
     let current = validateYandexMediaUrl(url, this.apiBase);
@@ -129,6 +142,10 @@ export class YandexAudio {
       }
       await fsp.rm(cached, { force: true });
     }
+    // Restored recordings are tried only for a new import. A known content hash
+    // means the track already has a recording and analysis; never swap it mid-queue.
+    const restored = expectedHash ? null : await this.prepareSubstitute(id, duration, signal, priority);
+    if (restored) return restored;
     const all = await this.variants(id);
     signal?.throwIfAborted();
     const choices = all.filter((v) => v.codec === 'mp3' && v.preview === false && (!v.transport || v.transport === 'raw') && !!v.downloadInfoUrl)
@@ -174,22 +191,100 @@ export class YandexAudio {
         } finally { await out.close(); await reader.cancel().catch(() => {}); }
       }
       const probe = await this.ff.probe(temp).catch(() => { throw new Error('Яндекс вернул файл, который не удалось декодировать'); });
-      this.validateAudio(probe, duration);
-      const content = await sha256File(temp);
-      signal?.throwIfAborted();
-      const file = path.join(dir, `${content.hash}.mp3`);
-      if (!fs.existsSync(file)) {
-        try { await fsp.rename(temp, file); }
-        catch (error) {
-          // Two distinct catalog IDs may resolve to identical audio. On Windows
-          // the second atomic rename can fail because the first published it.
-          // Accept only the verified same content, never an arbitrary file.
-          const existing = await sha256File(file).catch(() => null);
-          if (existing?.hash !== content.hash) throw error;
-        }
-      }
-      return { file, ...content, probe, bitrate: choice.bitrateInKbps };
+      return await this.finish(temp, probe, duration, choice.bitrateInKbps, 'yandex', signal);
     } finally { await fsp.rm(temp, { force: true }); }
+  }
+
+  /** A restored recording is accepted only after the same MP3 and duration checks as the account stream. */
+  private async prepareSubstitute(id: string, duration: number, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 2): Promise<PreparedYandexAudio | null> {
+    const resolver = this.substitutes;
+    if (!resolver) return null;
+    const baseId = id.split(':')[0];
+    let urls: string[];
+    // A cold catalog must never delay playback for long; the shared load continues in the background.
+    const budget = AbortSignal.timeout(1500);
+    try { urls = await resolver.candidates(baseId, signal ? AbortSignal.any([signal, budget]) : budget); } catch { return null; }
+    for (const url of urls) {
+      signal?.throwIfAborted();
+      try {
+        const media = await this.downloadSubstitute(baseId, url, duration, signal, priority);
+        resolver.succeeded(url);
+        return media;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        resolver.failed(url);
+      }
+    }
+    return null;
+  }
+
+  private async downloadSubstitute(id: string, url: string, duration: number, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 2): Promise<PreparedYandexAudio> {
+    const dir = path.join(this.cfg.dataDir, 'remote', 'yandex');
+    await fsp.mkdir(dir, { recursive: true });
+    const temp = path.join(dir, `incoming-${crypto.randomUUID()}.mp3`);
+    try {
+      const checked = this.acceptSubstitute(url, id);
+      const native = nativeDownload(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 90000, priority, signal,
+        allowedDomains: ['githubusercontent.com', 'github.com'] });
+      if (native) await native;
+      else {
+        const r = await this.substituteResponse(checked, id, 90000, signal);
+        const reader = r.body!.getReader();
+        const out = await fsp.open(temp, 'wx'); let bytes = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read(); if (done) break;
+            bytes += value.length;
+            if (bytes > MAX_AUDIO_BYTES) throw new Error('Восстановленный трек слишком большой');
+            await out.writeFile(value);
+          }
+        } finally { await out.close(); await reader.cancel().catch(() => {}); }
+      }
+      const probe = await this.ff.probe(temp).catch(() => { throw new Error('Восстановленный трек не удалось декодировать'); });
+      return await this.finish(temp, probe, duration, Math.round((probe.bitrate ?? 0) / 1000), 'uncensored', signal);
+    } finally { await fsp.rm(temp, { force: true }); }
+  }
+
+  private async substituteResponse(input: URL, id: string, timeout: number, signal?: AbortSignal): Promise<Response> {
+    let current = this.acceptSubstitute(input.href, id);
+    for (let redirects = 0; redirects <= 2; redirects++) {
+      let r: Response;
+      try { r = await networkFetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) }); }
+      catch { throw new Error('Не удалось загрузить восстановленный трек'); }
+      if (r.status >= 300 && r.status < 400) {
+        await r.body?.cancel();
+        const location = r.headers.get('location');
+        if (!location) break;
+        current = this.acceptSubstitute(new URL(location, current).href, id);
+        continue;
+      }
+      if (!r.ok || !r.body) {
+        await r.body?.cancel();
+        throw new Error(`Восстановленный трек недоступен (HTTP ${r.status})`);
+      }
+      return r;
+    }
+    throw new Error('Слишком много перенаправлений восстановленного трека');
+  }
+
+  private async finish(temp: string, probe: ProbeResult, duration: number, bitrate: number,
+    origin: 'yandex' | 'uncensored', signal?: AbortSignal): Promise<PreparedYandexAudio> {
+    this.validateAudio(probe, duration);
+    const content = await sha256File(temp);
+    signal?.throwIfAborted();
+    const dir = path.dirname(temp);
+    const file = path.join(dir, `${content.hash}.mp3`);
+    if (!fs.existsSync(file)) {
+      try { await fsp.rename(temp, file); }
+      catch (error) {
+        // Two distinct catalog IDs may resolve to identical audio. On Windows
+        // the second atomic rename can fail because the first published it.
+        // Accept only the verified same content, never an arbitrary file.
+        const existing = await sha256File(file).catch(() => null);
+        if (existing?.hash !== content.hash) throw error;
+      }
+    }
+    return { file, ...content, probe, bitrate, origin };
   }
 
   private validateAudio(probe: ProbeResult, expectedDuration: number): void {

@@ -388,7 +388,9 @@ struct NativeDownloadsView: View {
             "entries": [["trackId": id, "entryId": UUID().uuidString, "file": 0]], "previousId": id])
         guard let items = response["items"] as? [[String: Any]], let item = items.first,
               let source = item["source"] as? [String: Any] else { throw NativeDownloadsState.Failure(message: "Источник загрузки недоступен") }
-        guard ["direct", "yandex"].contains(source["kind"] as? String ?? "") else {
+        let restored = !((source["substitutes"] as? [String])?.isEmpty ?? true)
+        guard ["direct", "yandex"].contains(source["kind"] as? String ?? ""), !restored else {
+            // A restored file is verified (format and duration) by the server downloader.
             _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id]); return
         }
         let usage: NativeDownloadsState.Usage

@@ -1,4 +1,5 @@
 import type { AppConfig } from '../config.ts';
+import { getSettings } from '../automix.ts';
 import type { Db } from '../db.ts';
 import type { Library, SourceRow } from '../library.ts';
 import { AudiusProvider } from './audius.ts';
@@ -23,7 +24,7 @@ export class ProviderRegistry {
     this.subsonic = new SubsonicProvider(this.store, cfg, lib);
     this.jamendo = new JamendoProvider(this.store, cfg, lib);
     this.audius = new AudiusProvider(cfg, lib);
-    this.yandex = new YandexProvider(this.store, lib, cfg);
+    this.yandex = new YandexProvider(this.store, lib, cfg, undefined, { uncensoredEnabled: () => getSettings(db).yandex.uncensored });
     const local = new LocalProvider(() => {
       const all = lib.all().filter((t) => t.provider === 'local');
       return { tracks: all.length, missing: all.filter((t) => t.status === 'missing').length };

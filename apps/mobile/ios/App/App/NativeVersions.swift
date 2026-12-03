@@ -322,7 +322,10 @@ private enum NativeVersionSource {
                         loaderHTTP = NativeMediaHTTP(allowedHTTPHosts: allowedHTTPHosts, timeout: 90)
                         self.http = loaderHTTP
                     }
-                    url = try await NativeMediaLoader(http: loaderHTTP).load(source, to: destination, folder: directory, ticket: ticket)
+                    // Version previews must stay the requested short recording, never a restored full track.
+                    var previewSource = source
+                    previewSource.removeValue(forKey: "substitutes")
+                    url = try await NativeMediaLoader(http: loaderHTTP).load(previewSource, to: destination, folder: directory, ticket: ticket)
                 }
                 guard generation == intent, !Task.isCancelled else { return }
                 let audio = try AVAudioPlayer(contentsOf: url)

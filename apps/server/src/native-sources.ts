@@ -13,6 +13,8 @@ const RESOLVE_TIMEOUT_MS = 20000;
 // A growing Wave reserve is handed off several times; stream addresses outlive 30 min, so do not re-run yt-dlp each time.
 const RESOLVED_TTL_MS = 30 * 60 * 1000;
 const resolvedBy = new WeakMap<Services, Map<string, { source: NativeMediaSource; at: number }>>();
+/** The restored-audio switch changes the source shape, so cached handoffs must be recomputed. */
+export function resetNativeSourceCache(s: Services): void { resolvedBy.delete(s); }
 interface Entry { trackId: string; entryId: string; file: number; transitionContext?: RecipeContext; fromEntryId?: string }
 /** A verified Yandex download sits in remote/yandex/<content hash>.mp3 (YandexAudio): the phone can play it offline. */
 function yandexCachedAudio(s: Services, track: TrackRow): string | null {
@@ -131,6 +133,11 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
     const creds = services.providers.yandex.nativeCredentials();
     if (!creds) return reply.code(409).send({ error: 'Подключите аккаунт Яндекс Музыки' });
     return creds;
+  });
+  app.post('/api/mobile/yandex-substitute-failed', async (req: any, reply: any) => {
+    if (!hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
+    if (!services.providers.yandex.failUncensored(req.body?.url)) return reply.code(400).send({ error: 'Некорректный адрес восстановленного трека' });
+    return { ok: true };
   });
   app.post('/api/mobile/import-file', async (req: any, reply: any) => {
     if (req.body?.hash !== undefined && !hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });

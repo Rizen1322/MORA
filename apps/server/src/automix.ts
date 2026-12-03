@@ -54,6 +54,8 @@ export interface YandexIntegrationSettings {
   syncDislikes: boolean;
   importLikes: boolean;
   waveFeedback: boolean;
+  /** Try the restored-audio catalog before the account's normal stream. Off by default. */
+  uncensored: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -61,7 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   wave: { mood: 'normal', diversity: 'balanced', mode: 'normal', continueRadio: true },
   ui: { showDiagnostics: false, theme: 'emerald' },
   sound: sanitizeSound(undefined),
-  yandex: { syncLikes: true, syncDislikes: true, importLikes: true, waveFeedback: true },
+  yandex: { syncLikes: true, syncDislikes: true, importLikes: true, waveFeedback: true, uncensored: false },
   downloads: { autoLiked: false },
   analysis: { onlyWhenIdle: false },
   desktop: { discordRpc: false, globalHotkeys: true },

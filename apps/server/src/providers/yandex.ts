@@ -8,6 +8,7 @@ import { ProviderStore, StatusCache, makeInfo, type InfoParts } from './base.ts'
 import { httpJson, normKey, type Capabilities, type ExternalTrack, type Provider, type ProviderInfo } from './types.ts';
 import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type YandexDownloadVariant } from './yandex-audio.ts';
 import { YandexCatalog } from './yandex-catalog.ts';
+import { YandexUncensored, validateUncensoredMediaUrl, type UncensoredStatus } from './yandex-uncensored.ts';
 
 export interface YandexWaveSetting {
   id: string;
@@ -40,6 +41,7 @@ const PARTS: InfoParts = {
     'Нужен доступ к полному треку в вашем аккаунте. Превью и зашифрованные форматы не поддерживаются; качество зависит от доступного MP3-потока.',
     'Это экспериментальное подключение, не партнёрская интеграция Яндекса. Доступность аудио не определяет разрешение на его обработку или распространение.',
     'Токен вы вставляете сами; он хранится только в локальной базе backend.',
+    'Восстановленные треки — необязательный каталог: включается в настройках и подменяет аудио только после проверки формата и длительности.',
   ],
   docs: ['https://github.com/MarshalX/yandex-music-api', 'https://ym.marshal.dev/'],
   fields: [{ key: 'token', label: 'OAuth-токен Яндекс Музыки', type: 'password', secret: true, help: 'Токен или ссылка после авторизации с access_token. Вставляйте только в это поле, не в чат.' }],
@@ -71,6 +73,7 @@ export class YandexProvider implements Provider {
   private cache = new StatusCache();
   private readonly base = process.env.YANDEX_API_BASE || 'https://api.music.yandex.net';
   private audio: YandexAudio;
+  private readonly uncensored: YandexUncensored;
   private imports = new Map<string, Promise<string>>();
   private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
@@ -87,9 +90,35 @@ export class YandexProvider implements Provider {
     private readonly lib: Library,
     cfg: AppConfig,
     ff = new FfmpegTools(cfg.ffmpeg, cfg.ffprobe, cfg.decoderRust),
+    options: { uncensoredEnabled?: () => boolean } = {},
   ) {
-    this.audio = new YandexAudio(cfg, ff, this.base, (id) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`));
+    this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: options.uncensoredEnabled ?? (() => false) });
+    this.audio = new YandexAudio(cfg, ff, this.base, (id) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`), {
+      candidates: (id, signal) => this.uncensored.candidates(id, signal),
+      failed: (url) => this.uncensored.failedUrl(url),
+      succeeded: (url) => this.uncensored.succeeded(url),
+    });
     this.catalog = new YandexCatalog((method, path, body, form, signal) => this.call(method, path, body, undefined, form, signal), () => !!this.token(), lib, this.base);
+  }
+
+  warmUncensored(): void {
+    this.uncensored.warm();
+  }
+
+  resetUncensored(): void {
+    this.uncensored.reset();
+  }
+
+  uncensoredStatus(): UncensoredStatus {
+    return this.uncensored.status();
+  }
+
+  /** The phone reports a restored file it could not use; skip it for a while. */
+  failUncensored(url: unknown): boolean {
+    if (typeof url !== 'string') return false;
+    try { validateUncensoredMediaUrl(url); } catch { return false; }
+    this.uncensored.failedUrl(url);
+    return true;
   }
 
   capabilities(): Capabilities {
@@ -102,7 +131,16 @@ export class YandexProvider implements Provider {
   async nativeSource(src: SourceRow): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
     const token = this.token();
     if (!token) throw new Error('Подключите Яндекс Музыку');
-    return { kind: 'yandex', externalId: String(src.external_id), token, apiBase: this.base };
+    const baseId = String(src.external_id).split(':')[0];
+    // A verified content hash means this recording is already fixed; the phone must not
+    // silently swap it for another version when a cached file was evicted.
+    const verified = /^[a-f\d]{64}$/.test(this.lib.get(src.track_id)?.content_hash ?? '');
+    let substitutes: string[] = [];
+    if (!verified) {
+      try { substitutes = await this.uncensored.nativeCandidates(baseId, AbortSignal.timeout(1800)); } catch { substitutes = []; }
+    }
+    return { kind: 'yandex', externalId: String(src.external_id), token, apiBase: this.base,
+      ...(substitutes.length ? { substitutes } : {}) };
   }
 
   /** Mobile native catalog only; never exposed through /api/settings or /api/providers. */
@@ -694,6 +732,7 @@ export class YandexProvider implements Provider {
       trackNo: album?.trackPosition?.index ?? null, discNo: album?.trackPosition?.volume ?? null,
       coverId: null,
       meta: { pageUrl: ext.pageUrl, coverUrl: ext.coverUrl, suffix: 'mp3', ...(media ? { audioHash: media.hash, bitrate: media.bitrate } : {}),
+        ...(media?.origin ? { audioOrigin: media.origin } : {}),
         catalogArtists: (track.artists ?? []).filter((artist) => artist.id !== undefined && /^\d+$/.test(String(artist.id))).map((artist) => ({ id: String(artist.id), name: artist.name })),
         catalogAlbumId: album?.id ? String(album.id) : null },
       ...(media ? { content: { hash: media.hash, size: media.size, probe: media.probe } } : {}) });
@@ -744,7 +783,7 @@ export class YandexProvider implements Provider {
       : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration);
     if (media.hash !== track.content_hash) {
       this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
-        { id: src.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate } });
+        { id: src.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });
     }
     return media.file;
   }

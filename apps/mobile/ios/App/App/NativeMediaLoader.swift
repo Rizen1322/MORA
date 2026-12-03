@@ -20,10 +20,26 @@ final class NativeMediaLoader {
               FileManager.default.isReadableFile(atPath: file.path) else { return nil }
         return file
     }
+    /// Exact, audited GitHub paths only. The server validates them too; this is defence in depth.
+    static func substituteURLs(_ source: [String: Any]) -> [URL] {
+        guard let list = source["substitutes"] as? [String] else { return [] }
+        return list.compactMap { text in
+            guard let url = URL(string: text), url.scheme == "https", url.user == nil, url.password == nil,
+                  url.host == "raw.githubusercontent.com", url.port == nil || url.port == 443,
+                  url.query == nil, url.fragment == nil else { return nil }
+            let path = url.path
+            let allowed = path.range(of: "^/(?:Iakovyt/Yandex-Music-UnCensored-Data|Hazzz895/FckCensorData)/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
+                || path.range(of: "^/fcensor-data/FkCensorData_[0-9]{2}/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
+            return allowed ? url : nil
+        }
+    }
     func backgroundRequest(_ source: [String: Any], ticket: NativePreparationTicket) async throws -> URLRequest {
         let kind = source["kind"] as? String
         let url: URL
-        if kind == "yandex" { url = try await yandex(source, ticket: ticket) }
+        if kind == "yandex" {
+            if let first = Self.substituteURLs(source).first { url = first }
+            else { url = try await yandex(source, ticket: ticket) }
+        }
         else if kind == "direct", let text = source["url"] as? String, let direct = URL(string: text) { url = direct }
         else { throw NSError(domain: "MORADownload", code: 1, userInfo: [NSLocalizedDescriptionKey: "Этот поток не поддерживает фоновую загрузку. Используйте загрузку в открытом приложении"]) }
         guard url.scheme == "https", url.user == nil, url.password == nil else { throw Failure.source }
@@ -45,6 +61,23 @@ final class NativeMediaLoader {
             guard FileManager.default.fileExists(atPath: file.path) else { throw Failure.source }; return file
         }
         let headers = source["headers"] as? [String: String] ?? [:]
+        if kind == "yandex" {
+            // The server already verified the exact path with HEAD. If the transfer
+            // fails before any bytes reach a progressive sink, the normal stream still wins.
+            var delivered = false
+            var wrappedSink: ((Data) -> Void)?
+            if let sink { wrappedSink = { data in delivered = true; sink(data) } }
+            for candidate in Self.substituteURLs(source) {
+                do {
+                    try await http.download(candidate, to: destination, headers: [:], ticket: ticket, sink: wrappedSink)
+                    return destination
+                } catch {
+                    if ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
+                    try? FileManager.default.removeItem(at: destination)
+                    if delivered { throw error }
+                }
+            }
+        }
         let url: URL
         if kind == "yandex" { url = try await yandex(source, ticket: ticket) }
         else { guard let value = source["url"] as? String, let parsed = URL(string: value) else { throw Failure.source }; url = parsed }

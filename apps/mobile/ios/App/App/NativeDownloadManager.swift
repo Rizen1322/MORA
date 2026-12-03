@@ -118,7 +118,11 @@ import Network
                 "entries": [["trackId": trackId, "entryId": UUID().uuidString, "file": 0]], "previousId": trackId])
             if let item = (response["items"] as? [[String: Any]])?.first,
                let source = item["source"] as? [String: Any],
-               NativeDownloadJob.Transfer(sourceKind: source["kind"] as? String, supportsBackground: true) == .background {
+               NativeDownloadJob.Transfer(sourceKind: source["kind"] as? String, supportsBackground: true) == .background,
+               // A restored recording cannot be duration-checked by a background URLSession task.
+               // It goes through the app's verified server download instead, which falls back to
+               // the normal stream if the file does not match the catalog duration.
+               ((source["substitutes"] as? [String])?.isEmpty ?? true) {
                 let downloads = try await NativeServerApp.request("GET", "/api/downloads")
                 if (downloads["jobs"] as? [[String: Any]])?.contains(where: {
                     $0["trackId"] as? String == trackId && ["queued", "downloading", "waiting", "paused"].contains($0["state"] as? String ?? "")

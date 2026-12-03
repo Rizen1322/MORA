@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 
 it('notifies other clients only after settings are accepted and saved', async () => {
@@ -22,8 +22,32 @@ it('notifies other clients only after settings are accepted and saved', async ()
   } finally { off(); await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-it('merges partial native EQ edits without resetting other tone or playback settings', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-eq-'));
+it('saves the restored-audio toggle and warms or clears the catalog only on change', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-uncensored-settings-'));
+  const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
+  const warm = vi.spyOn(app.services.providers.yandex, 'warmUncensored').mockImplementation(() => {});
+  const reset = vi.spyOn(app.services.providers.yandex, 'resetUncensored').mockImplementation(() => {});
+  const put = (payload: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload });
+  try {
+    expect((await app.app.inject('/api/settings')).json().yandex.uncensored).toBe(false);
+    const on = await put({ yandex: { uncensored: true } });
+    expect(on.statusCode, on.body).toBe(200);
+    expect(on.json().yandex.uncensored).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(reset).not.toHaveBeenCalled();
+    const unchanged = await put({ yandex: { uncensored: true } });
+    expect(unchanged.json().yandex.uncensored).toBe(true);
+    expect(warm).toHaveBeenCalledTimes(1);
+    const off = await put({ yandex: { uncensored: false } });
+    expect(off.json().yandex.uncensored).toBe(false);
+    expect(reset).toHaveBeenCalledTimes(1);
+    const status = await app.app.inject('/api/providers/yandex/uncensored');
+    expect(status.statusCode, status.body).toBe(200);
+    expect(status.json()).toMatchObject({ enabled: false, ready: false, entries: 0 });
+  } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('merges partial native EQ edits without resetting other tone or playback settings', async () => {  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-eq-'));
   const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
   const put = (payload: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload });
   try {

@@ -6,6 +6,9 @@ import UIKit
 
 /// Native playback plus a cancellable preparation producer, independent of page timers.
 /// Engine/file ownership is confined to work; analysis and downloads run off that queue.
+/// The first restored recording decoded but its length did not match the track.
+private enum RestoredStartError: Error { case duration }
+
 final class NativeMixHost {
     static let shared = NativeMixHost()
     private let work = DispatchQueue(label: "ru.mora.native-mix", qos: .userInitiated)
@@ -449,16 +452,41 @@ final class NativeMixHost {
                     return false
                 }
                 do {
-                    let (frames, owned) = try await NativeQueuePreparation.produce(source, loader: NativeMediaLoader(http: http),
-                        folder: folder, downloaded: downloaded, pcm: pcm, ticket: ticket, early: { frames in
-                            guard let self else { return false }
-                            return await withCheckedContinuation { continuation in
-                                self.work.async { continuation.resume(returning: begin(frames, true)) }
+                    var attemptSource = source
+                    while true {
+                        do {
+                            let (frames, owned) = try await NativeQueuePreparation.produce(attemptSource, loader: NativeMediaLoader(http: http),
+                                folder: folder, downloaded: downloaded, pcm: pcm, ticket: ticket, early: { frames in
+                                    guard let self else { return false }
+                                    return await withCheckedContinuation { continuation in
+                                        self.work.async { continuation.resume(returning: begin(frames, true)) }
+                                    }
+                                }, grow: { [weak self] frames, final in self?.grow(key: key, frames: frames, final: final) })
+                            let restored = !((attemptSource["substitutes"] as? [String])?.isEmpty ?? true)
+                            let expected = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+                            if !owned, restored, expected > 0,
+                               abs(Double(frames) / 48000 - expected) > max(1, expected * 0.02) {
+                                throw RestoredStartError.duration
                             }
-                        }, grow: { [weak self] frames, final in self?.grow(key: key, frames: frames, final: final) })
-                    if !owned {
-                        guard let self else { try? FileManager.default.removeItem(at: pcm); return }
-                        self.work.async { _ = begin(frames, false) }
+                            if !owned {
+                                guard let self else { try? FileManager.default.removeItem(at: pcm); return }
+                                self.work.async { _ = begin(frames, false) }
+                            }
+                            break
+                        } catch {
+                            // The first restored recording failed before the host started it:
+                            // retry once with the normal account stream.
+                            if !((attemptSource["substitutes"] as? [String])?.isEmpty ?? true), !ticket.cancelled {
+                                if let bad = (attemptSource["substitutes"] as? [String])?.first {
+                                    Task { _ = try? await NativeServerApp.request("POST", "/api/mobile/yandex-substitute-failed", body: ["url": bad]) }
+                                }
+                                attemptSource.removeValue(forKey: "substitutes")
+                                try? FileManager.default.removeItem(at: downloaded)
+                                try? FileManager.default.removeItem(at: pcm)
+                                continue
+                            }
+                            throw error
+                        }
                     }
                 } catch {
                     try? FileManager.default.removeItem(at: pcm)

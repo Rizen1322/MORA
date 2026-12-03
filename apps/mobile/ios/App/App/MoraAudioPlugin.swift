@@ -518,7 +518,11 @@ public class MoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         Task { @MainActor in
             let http = NativeMediaHTTP.sharedHTTPS
             do {
-                let request = try await NativeMediaLoader(http: http).backgroundRequest(source, ticket: NativePreparationTicket())
+                // The page path cannot verify a restored recording's duration after a
+                // background transfer, so it always uses the normal account stream.
+                var safeSource = source
+                safeSource.removeValue(forKey: "substitutes")
+                let request = try await NativeMediaLoader(http: http).backgroundRequest(safeSource, ticket: NativePreparationTicket())
                 let job = try NativeDownloadManager.shared.add(trackId: trackId, title: call.getString("title") ?? "Трек", artist: call.getString("artist") ?? "",
                     album: call.getString("album") ?? "", duration: duration, request: request, limit: Int64(limit))
                 call.resolve(["id": job.id])

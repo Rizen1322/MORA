@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
 import { createApp } from '../src/app.ts';
+import type { SourceRow } from '../src/library.ts';
 
 it('keeps like dates and reuses wave metadata on iPhone without downloading audio', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-yandex-mobile-'));
@@ -36,6 +37,14 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
     expect(app.services.lib.get(wave.items[0].trackId!)?.title).toBe('Mobile wave');
     expect(paths).not.toContain('/tracks');
     expect(paths.some(p => p.includes('download-info'))).toBe(false);
+    const substitutes = ['https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/103'];
+    (provider as unknown as { uncensored: { nativeCandidates(id: string): Promise<string[]>; failedUrl(url: string): void } }).uncensored = {
+      nativeCandidates: async (id: string) => id === '103' ? substitutes : [],
+      failedUrl: () => {},
+    };
+    expect(await provider.nativeSource({ external_id: '103:10' } as SourceRow)).toMatchObject({ kind: 'yandex', substitutes });
+    expect(provider.failUncensored(substitutes[0])).toBe(true);
+    expect(provider.failUncensored('https://evil.example/tracks/103')).toBe(false);
   } finally {
     await app.close(); fixture.closeAllConnections();
     await new Promise<void>(resolve => fixture.close(() => resolve()));
