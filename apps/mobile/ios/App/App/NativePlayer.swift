@@ -1831,7 +1831,7 @@ struct NativePlayerView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: model.artwork.map(ObjectIdentifier.init))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: blendRatio)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: model.clock.blendProgress)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: showLyrics)
     }
 
@@ -2527,131 +2527,39 @@ private struct NativeScrubber: View {
     @AppStorage("mora.player.waveformScrubber") private var useWaveformScrubber = false
 
     var body: some View {
-        let duration = max(state.duration, 1)
-        let isDragging = drag != nil
+        let duration: Double = max(state.duration, 1)
+        let isDragging: Bool = drag != nil
         TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || isDragging || pending != nil)) { context in
-            let live = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
-            let shown = drag ?? pending ?? live
-            let shownFrac = min(1, max(0, shown / duration))
-            let inMixZone = state.blending || (state.mixStart.map { shown >= $0 } ?? false)
-            let activeFill = inMixZone
-                ? LinearGradient(colors: [.moraMint, .moraGold], startPoint: .leading, endPoint: .trailing)
-                : LinearGradient(
-                    colors: [primaryInk.opacity(isDragging ? 1.0 : 0.92), .moraMint.opacity(isDragging ? 0.95 : 0.78)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
+            let live: Double = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
+            let shown: Double = drag ?? pending ?? live
+            let shownFrac: Double = min(1, max(0, shown / duration))
             VStack(spacing: 6) {
                 GeometryReader { geo in
                     let width = geo.size.width
-                    let x = width * shownFrac
-                    let mixStartFrac = state.mixStart.map { min(1, max(0, $0 / duration)) }
-                    let mixEndFrac = state.mixStart.map { start -> Double in
-                        let end = state.mixLength > 0 ? min(duration, start + state.mixLength) : duration
-                        return min(1, max(start / duration, end / duration))
-                    }
-                    let mixX = mixStartFrac.map { width * $0 }
-                    let mixW = mixStartFrac.flatMap { startFrac in
-                        mixEndFrac.map { endFrac in max(2, width * max(0, endFrac - startFrac)) }
-                    }
-                    let bEntryX = state.mixBEntry.map { width * min(1, max(0, $0 / duration)) }
-
-                    ZStack(alignment: .leading) {
-                        if useWaveformScrubber && !peaks.isEmpty {
-                            let maxBarHeight: CGFloat = isDragging ? 36 : 28
-                            Canvas { ctx, size in
-                                let spacing: CGFloat = 2
-                                let count = peaks.count
-                                let barW = max(1.5, (size.width - CGFloat(max(0, count - 1)) * spacing) / CGFloat(count))
-                                if let mixX, let mixW {
-                                    let rect = CGRect(x: mixX, y: (size.height - maxBarHeight - 4) / 2, width: mixW, height: maxBarHeight + 4)
-                                    ctx.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(Color.moraMint.opacity(state.blending ? 0.24 : 0.12)))
-                                }
-                                for idx in 0..<count {
-                                    let barFrac = (Double(idx) + 0.5) / Double(count)
-                                    let played = barFrac <= shownFrac
-                                    let inMix = mixStartFrac.flatMap { sFrac in
-                                        mixEndFrac.map { eFrac in barFrac >= sFrac && barFrac <= eFrac }
-                                    } ?? false
-                                    let color: Color = inMix
-                                        ? (played ? .moraGold : Color.moraMint.opacity(state.blending ? 0.85 : 0.50))
-                                        : (played ? .moraMint : primaryInk.opacity(0.22))
-                                    let h = max(4, maxBarHeight * CGFloat(min(1, max(0.08, peaks[idx]))))
-                                    let rect = CGRect(x: CGFloat(idx) * (barW + spacing), y: (size.height - h) / 2, width: barW, height: h)
-                                    ctx.fill(Path(roundedRect: rect, cornerRadius: barW * 0.5), with: .color(color))
-                                }
-                            }
-                            .frame(width: width, height: maxBarHeight + 8)
-                            if isDragging {
-                                Capsule()
-                                    .fill(primaryInk)
-                                    .frame(width: 2.5, height: maxBarHeight + 8)
-                                    .offset(x: min(max(0, x - 1.25), max(0, width - 2.5)))
-                            }
-                        } else {
-                            let barHeight: CGFloat = isDragging ? 8 : 5
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(primaryInk.opacity(0.18)).frame(height: barHeight)
-                                if let mixX, let mixW {
-                                    Rectangle()
-                                        .fill(
-                                            LinearGradient(
-                                                colors: [
-                                                    Color.moraMint.opacity(state.blending ? 0.80 : 0.35),
-                                                    Color.moraGold.opacity(state.blending ? 0.65 : 0.25)
-                                                ],
-                                                startPoint: .leading,
-                                                endPoint: .trailing
-                                            )
-                                        )
-                                        .frame(width: mixW, height: barHeight)
-                                        .offset(x: mixX)
-                                }
-                            }
-                            .frame(width: width, height: barHeight)
-                            .clipShape(Capsule())
-                            Capsule()
-                                .fill(activeFill)
-                                .frame(width: max(barHeight, x), height: barHeight)
-                                .shadow(color: inMixZone ? Color.moraMint.opacity(0.35) : .clear, radius: 6)
-                            if let mixX {
-                                Capsule()
-                                    .fill(Color.moraMint)
-                                    .frame(width: 2.5, height: isDragging ? 13 : 9)
-                                    .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
-                                    .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
-                            }
-                            if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
-                                Capsule()
-                                    .fill(Color.moraGold)
-                                    .frame(width: 2.5, height: isDragging ? 13 : 9)
-                                    .offset(x: min(max(0, bEntryX - 1.25), max(0, width - 2.5)))
-                            }
-                            if isDragging {
-                                Circle()
-                                    .fill(primaryInk)
-                                    .frame(width: 16, height: 16)
-                                    .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
-                                    .offset(x: min(max(0, x - 8), max(0, width - 16)))
-                                    .transition(.scale(scale: 0.35).combined(with: .opacity))
-                            }
-                        }
-                    }
-                    .frame(width: width, height: 44)
+                    NativeScrubberTrack(
+                        width: width,
+                        shown: shown,
+                        shownFrac: shownFrac,
+                        duration: duration,
+                        isDragging: isDragging,
+                        state: state,
+                        peaks: peaks,
+                        useWaveform: useWaveformScrubber,
+                        primaryInk: primaryInk
+                    )
                     .contentShape(Rectangle())
-                    .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: isDragging)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: inMixZone)
-                    // GestureState resets when the sheet's own pan cancels the drag; a @State value stayed stuck there.
-                    .gesture(DragGesture(minimumDistance: 4)
-                        .updating($drag) { g, value, _ in
-                            guard state.duration > 0, width > 0 else { return }
-                            if value == nil { UISelectionFeedbackGenerator().selectionChanged() }
-                            value = min(state.duration, max(0, g.location.x / width * state.duration))
-                        }
-                        .onEnded { g in
-                            guard state.duration > 0, width > 0 else { return }
-                            seek(min(state.duration, max(0, g.location.x / width * state.duration)))
-                        })
+                    .gesture(
+                        DragGesture(minimumDistance: 4)
+                            .updating($drag) { gesture, value, _ in
+                                guard state.duration > 0, width > 0 else { return }
+                                if value == nil { UISelectionFeedbackGenerator().selectionChanged() }
+                                value = min(state.duration, max(0, Double(gesture.location.x / width) * state.duration))
+                            }
+                            .onEnded { gesture in
+                                guard state.duration > 0, width > 0 else { return }
+                                seek(min(state.duration, max(0, Double(gesture.location.x / width) * state.duration)))
+                            }
+                    )
                 }
                 .frame(height: 44)
                 ZStack {
@@ -2680,5 +2588,192 @@ private struct NativeScrubber: View {
             }
         }
         .disabled(state.duration <= 0)
+    }
+}
+
+private struct NativeScrubberTrack: View {
+    let width: CGFloat
+    let shown: Double
+    let shownFrac: Double
+    let duration: Double
+    let isDragging: Bool
+    let state: NativePlayerState
+    let peaks: [Double]
+    let useWaveform: Bool
+    let primaryInk: Color
+
+    var body: some View {
+        let x: CGFloat = width * CGFloat(shownFrac)
+        let mixStartFrac: Double? = state.mixStart.map { min(1, max(0, $0 / duration)) }
+        let mixEndFrac: Double? = state.mixStart.map { start -> Double in
+            let end: Double = state.mixLength > 0 ? min(duration, start + state.mixLength) : duration
+            return min(1, max(start / duration, end / duration))
+        }
+        let mixX: CGFloat? = mixStartFrac.map { width * CGFloat($0) }
+        let mixW: CGFloat? = mixStartFrac.flatMap { start -> CGFloat? in
+            guard let end = mixEndFrac else { return nil }
+            return max(2, width * CGFloat(max(0, end - start)))
+        }
+        let bEntryX: CGFloat? = state.mixBEntry.map { width * CGFloat(min(1, max(0, $0 / duration))) }
+        let inMixZone: Bool = state.blending || (state.mixStart.map { shown >= $0 } ?? false)
+
+        ZStack(alignment: .leading) {
+            if useWaveform && !peaks.isEmpty {
+                NativeScrubberWaveform(
+                    peaks: peaks,
+                    width: width,
+                    shownFrac: shownFrac,
+                    isDragging: isDragging,
+                    blending: state.blending,
+                    primaryInk: primaryInk,
+                    mixStartFrac: mixStartFrac,
+                    mixEndFrac: mixEndFrac,
+                    mixX: mixX,
+                    mixW: mixW,
+                    x: x
+                )
+            } else {
+                NativeScrubberBar(
+                    width: width,
+                    x: x,
+                    isDragging: isDragging,
+                    blending: state.blending,
+                    inMixZone: inMixZone,
+                    primaryInk: primaryInk,
+                    mixX: mixX,
+                    mixW: mixW,
+                    bEntryX: bEntryX
+                )
+            }
+        }
+        .frame(width: width, height: 44)
+        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: isDragging)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: inMixZone)
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+}
+
+private struct NativeScrubberWaveform: View {
+    let peaks: [Double]
+    let width: CGFloat
+    let shownFrac: Double
+    let isDragging: Bool
+    let blending: Bool
+    let primaryInk: Color
+    let mixStartFrac: Double?
+    let mixEndFrac: Double?
+    let mixX: CGFloat?
+    let mixW: CGFloat?
+    let x: CGFloat
+
+    var body: some View {
+        let maxBarHeight: CGFloat = isDragging ? 36 : 28
+        Canvas { context, size in
+            let spacing: CGFloat = 2
+            let count: Int = peaks.count
+            let barW: CGFloat = max(1.5, (size.width - CGFloat(max(0, count - 1)) * spacing) / CGFloat(max(1, count)))
+            if let mixX, let mixW {
+                let rect = CGRect(x: mixX, y: (size.height - maxBarHeight - 4) / 2, width: mixW, height: maxBarHeight + 4)
+                context.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(Color.moraMint.opacity(blending ? 0.24 : 0.12)))
+            }
+            for index in 0..<count {
+                let barFrac: Double = (Double(index) + 0.5) / Double(max(1, count))
+                let played: Bool = barFrac <= shownFrac
+                let inMix: Bool = {
+                    guard let start = mixStartFrac, let end = mixEndFrac else { return false }
+                    return barFrac >= start && barFrac <= end
+                }()
+                let color: Color
+                if inMix {
+                    color = played ? Color.moraGold : Color.moraMint.opacity(blending ? 0.85 : 0.50)
+                } else {
+                    color = played ? Color.moraMint : primaryInk.opacity(0.22)
+                }
+                let height: CGFloat = max(4, maxBarHeight * CGFloat(min(1, max(0.08, peaks[index]))))
+                let y: CGFloat = (size.height - height) / 2
+                let rect = CGRect(x: CGFloat(index) * (barW + spacing), y: y, width: barW, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: barW * 0.5), with: .color(color))
+            }
+        }
+        .frame(width: width, height: maxBarHeight + 8)
+        if isDragging {
+            Capsule()
+                .fill(primaryInk)
+                .frame(width: 2.5, height: maxBarHeight + 8)
+                .offset(x: min(max(0, x - 1.25), max(0, width - 2.5)))
+        }
+    }
+}
+
+private struct NativeScrubberBar: View {
+    let width: CGFloat
+    let x: CGFloat
+    let isDragging: Bool
+    let blending: Bool
+    let inMixZone: Bool
+    let primaryInk: Color
+    let mixX: CGFloat?
+    let mixW: CGFloat?
+    let bEntryX: CGFloat?
+
+    private var fill: LinearGradient {
+        if inMixZone {
+            return LinearGradient(colors: [Color.moraMint, Color.moraGold], startPoint: .leading, endPoint: .trailing)
+        }
+        return LinearGradient(
+            colors: [primaryInk.opacity(isDragging ? 1.0 : 0.92), Color.moraMint.opacity(isDragging ? 0.95 : 0.78)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    var body: some View {
+        let barHeight: CGFloat = isDragging ? 8 : 5
+        ZStack(alignment: .leading) {
+            Capsule().fill(primaryInk.opacity(0.18)).frame(height: barHeight)
+            if let mixX, let mixW {
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.moraMint.opacity(blending ? 0.80 : 0.35),
+                                Color.moraGold.opacity(blending ? 0.65 : 0.25)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: mixW, height: barHeight)
+                    .offset(x: mixX)
+            }
+        }
+        .frame(width: width, height: barHeight)
+        .clipShape(Capsule())
+        Capsule()
+            .fill(fill)
+            .frame(width: max(barHeight, x), height: barHeight)
+            .shadow(color: inMixZone ? Color.moraMint.opacity(0.35) : .clear, radius: 6)
+        if let mixX {
+            Capsule()
+                .fill(Color.moraMint)
+                .frame(width: 2.5, height: isDragging ? 13 : 9)
+                .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
+                .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
+        }
+        if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
+            Capsule()
+                .fill(Color.moraGold)
+                .frame(width: 2.5, height: isDragging ? 13 : 9)
+                .offset(x: min(max(0, bEntryX - 1.25), max(0, width - 2.5)))
+        }
+        if isDragging {
+            Circle()
+                .fill(primaryInk)
+                .frame(width: 16, height: 16)
+                .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+                .offset(x: min(max(0, x - 8), max(0, width - 16)))
+                .transition(.scale(scale: 0.35).combined(with: .opacity))
+        }
     }
 }
