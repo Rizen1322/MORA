@@ -39,8 +39,9 @@
   };
   events.onmessage = dispatchAudio;
   let waveforms;
+  let waveformWanted = false;
   const updateWaveforms = () => {
-    if (!document.hidden && audioListeners.size > 0) {
+    if (!document.hidden && audioListeners.size > 0 && waveformWanted) {
       if (!waveforms) {
         waveforms = new EventSource('/api/desktop/audio-events?stream=waveform');
         waveforms.onmessage = dispatchAudio;
@@ -104,6 +105,7 @@
       updateWaveforms();
       return () => { unsubscribe(); updateWaveforms(); };
     },
+    setWaveformEnabled: enabled => { waveformWanted = enabled === true; updateWaveforms(); },
     getSettings: async () => ({ ...await invoke('/api/desktop/settings'), ...await shell('window-settings') }),
     appUpdateStatus: () => invoke('/api/desktop/app-update'), appUpdateCheck: updateAction('check'), appUpdateDownload: updateAction('download'),
     appUpdateCancel: updateAction('cancel'), onAppUpdate: subscribe(updateListeners),

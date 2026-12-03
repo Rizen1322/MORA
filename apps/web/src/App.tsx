@@ -27,7 +27,25 @@ import { SoundPanel } from './components/SoundPanel.tsx';
 import { LyricsPanel } from './components/LyricsPanel.tsx';
 import { YearInReviewPage } from './pages/YearInReview.tsx';
 import { StatsPage } from './pages/StatsPage.tsx';
-import { TransitionRatingChip } from './components/TransitionHud.tsx';
+
+function useShowMiniPlayer(): boolean {
+  const [show, setShow] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(max-width: 900px)').matches || document.documentElement.classList.contains('compact');
+  });
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const update = () => setShow(mq.matches || document.documentElement.classList.contains('compact'));
+    update();
+    mq.addEventListener('change', update);
+    const unsubCompact = desktop?.onCompact?.(update);
+    return () => {
+      mq.removeEventListener('change', update);
+      unsubCompact?.();
+    };
+  }, []);
+  return show;
+}
 
 function Page() {
   const { path } = useRoute();
@@ -172,6 +190,7 @@ export function App() {
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const online = useApp((s) => s.serverOnline);
+  const showMini = useShowMiniPlayer();
   useShortcuts();
   useEffect(() => {
     const st = useApp.getState();
@@ -204,11 +223,10 @@ export function App() {
       {panel === 'sound' && <SoundPanel />}
       {panel === 'lyrics' && <LyricsPanel />}
       <PlayerBar />
-      <MiniPlayer />
+      {showMini && <MiniPlayer />}
       <TabBar />
       {full && <FullPlayer />}
       <VersionPanel />
-      <TransitionRatingChip />
       <Toasts />
       <UploadCard />
       <DropTarget />

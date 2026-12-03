@@ -536,7 +536,7 @@ struct ToneSettings {
     var enabled = false
     var gains = [Double](repeating: 0, count: 10)
     var preampDb = 0.0
-    var autoHeadroom = true
+    var autoHeadroom = false
     var balance = 0.0
     var mono = false
     var reverbMix = 0.0
@@ -551,7 +551,7 @@ struct ToneSettings {
         let g = r["gains"] as? [Any] ?? []
         gains = (0..<10).map { jsRound(clamp($0 < g.count ? g[$0] : nil, -12, 12, 0) * 10) / 10 }
         preampDb = clamp(r["preampDb"], -12, 6, 0)
-        autoHeadroom = r["autoHeadroom"] as? Bool != false
+        autoHeadroom = r["autoHeadroom"] as? Bool == true
         balance = clamp(r["balance"], -1, 1, 0)
         mono = r["mono"] as? Bool == true
         reverbMix = clamp(r["reverbMix"], 0, 0.35, 0)
@@ -633,13 +633,22 @@ final class MasterTone {
             let balStep = max(-0.02, min(0.02, balGoal - bal)) / span
             let monoStep = max(-0.02, min(0.02, monoGoal - mono)) / span
             var p = pre, b = bal, m = mono
+            let hasBoost = on && cur.contains { $0 > 0.01 }
             for i in s..<e {
                 p += preStep; b += balStep; m += monoStep
                 let l = Double(L[i]) * p, r = Double(R[i]) * p
                 let mid = (l + r) * 0.5
                 let ml = l + (mid - l) * m, mr = r + (mid - r) * m
-                L[i] = Float(ml * min(1, 1 - b))
-                R[i] = Float(mr * min(1, 1 + b))
+                var outL = ml * min(1, 1 - b)
+                var outR = mr * min(1, 1 + b)
+                if hasBoost {
+                    if outL > 0.88 { outL = 0.88 + 0.12 * tanh((outL - 0.88) / 0.12) }
+                    else if outL < -0.88 { outL = -0.88 + 0.12 * tanh((outL + 0.88) / 0.12) }
+                    if outR > 0.88 { outR = 0.88 + 0.12 * tanh((outR - 0.88) / 0.12) }
+                    else if outR < -0.88 { outR = -0.88 + 0.12 * tanh((outR + 0.88) / 0.12) }
+                }
+                L[i] = Float(outL)
+                R[i] = Float(outR)
             }
             pre = abs(preTarget - p) < 1e-6 ? preTarget : p
             bal = abs(balGoal - b) < 1e-6 ? balGoal : b

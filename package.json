@@ -24,6 +24,7 @@
     "demo:tracks": "tsx tools/gen-demo-tracks.ts",
     "demo:transitions": "tsx tools/render-examples.ts",
     "eval:transitions": "tsx tools/eval-transitions.ts",
+    "lab:transitions": "node tools/transition-lab.mjs",
     "mobile:build": "npm run build -w @automix/mobile",
     "mobile:dev": "npm run dev -w @automix/mobile"
   },

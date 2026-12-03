@@ -1,6 +1,19 @@
 import { FFT } from '@automix/core/dsp/fft.ts';
-import type { DesktopBridge } from '../lib/desktop.ts';
+import { desktop, type DesktopBridge } from '../lib/desktop.ts';
 import type { EngineCommand, EngineEvent } from './engine.worklet.ts';
+
+let waveformRetainers = 0;
+
+/** Reference-counted demand signal so desktop only parses 23 Hz waveform SSE while a visualizer is mounted. */
+export function retainWaveformAnalyser(): void {
+  waveformRetainers += 1;
+  if (waveformRetainers === 1) desktop?.setWaveformEnabled?.(true);
+}
+
+export function releaseWaveformAnalyser(): void {
+  waveformRetainers = Math.max(0, waveformRetainers - 1);
+  if (waveformRetainers === 0) desktop?.setWaveformEnabled?.(false);
+}
 
 /** Native timing adapter; it creates no Web Audio output or browser audio thread. */
 export class DesktopAudioContext {
@@ -28,7 +41,7 @@ export class DesktopAnalyser {
   private spectrumDirty = false;
   constructor(readonly context: DesktopAudioContext) {}
   feed(samples: number[]) {
-    if (samples.length !== this.fftSize || !samples.every(Number.isFinite)) return;
+    if (samples.length !== this.fftSize) return;
     this.waveform.set(samples);
     this.spectrumDirty = true;
   }

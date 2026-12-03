@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ArrowClockwise, Crosshair, Minus, Plus, X } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
@@ -12,9 +13,12 @@ import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
  */
 export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean; onClose?: () => void } = {}) {
   const setPanel = useApp((s) => s.setPanel);
-  const p = useApp((s) => s.player);
+  const { trackId, position } = useApp(useShallow((s) => ({
+    trackId: s.player.queue[s.player.index]?.trackId,
+    position: s.player.position,
+  })));
   const ready=useApp(s=>s.lyricsReady);
-  const t = trackOf(p.queue[p.index]?.trackId);
+  const t = trackOf(trackId);
   const recording = `${t?.id ?? ''}/${t?.binding?.assetId ?? ''}`;
   const reduced = useReducedMotion();
   const [state, setState] = useState<{ id: string; data?: Lyrics; error?: string } | null>(null);
@@ -47,7 +51,7 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
   const duration = t?.duration ?? 0;
   const lines = useMemo(() => data?.wordLines?.length ? data.wordLines : data?.status === 'synced'
     ? data.lines.map((line, index) => estimateLyricWords(line, data.lines[index + 1]?.t, duration)) : [], [data, duration]);
-  const now = p.position + offset;
+  const now = position + offset;
   let active = -1;
   for (let i = 0; i < lines.length && lines[i].t <= now; i++) active = i;
 

@@ -153,9 +153,9 @@ describe('Wave 2 controller mixNow and overrideNextStyle', () => {
     });
     const tracks = new Map(['a', 'b'].map((id) => [id, { id, title: id, duration: 180, status: 'ok', analysis: {} } as Track]));
     const controller = new PlayerController((id) => tracks.get(id), vi.fn());
-    await controller.mixNow('backspin-slam');
+    await controller.mixNow('beat-gate-cut');
 
-    expect(cmdSpy).toHaveBeenCalledWith('mixnow', { style: 'backspin-slam' });
+    expect(cmdSpy).toHaveBeenCalledWith('mixnow', { style: 'beat-gate-cut' });
   });
 
   it('overrideNextStyle forwards overridestyle command to desktop nativeMix and applies returned nextPlan', async () => {

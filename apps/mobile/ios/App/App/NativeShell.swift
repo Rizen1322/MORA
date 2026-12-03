@@ -22,11 +22,41 @@ private final class NativeTabsOverlay: UIView {
     }
 }
 
+private final class MoraBottomScrimView: UIView {
+    private let gradient = CAGradientLayer()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        layer.addSublayer(gradient)
+        updateColors()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func updateColors() {
+        let bg = UIColor(Color.moraBackground)
+        gradient.colors = [
+            bg.withAlphaComponent(0).cgColor,
+            bg.withAlphaComponent(0.72).cgColor,
+            bg.withAlphaComponent(0.96).cgColor,
+        ]
+        gradient.locations = [0, 0.45, 1]
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateColors()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = bounds
+        CATransaction.commit()
+    }
+}
+
 final class MoraRootViewController: UIViewController, UITabBarControllerDelegate {
     let bridge = MoraBridgeViewController()
     let shell = NativeShellStore()
     private let tabs = UITabBarController()
     private let tabsOverlay = NativeTabsOverlay()
+    private let bottomFade = MoraBottomScrimView()
     private var content: UIViewController?
     private var bar: UIViewController?
     private var observer: AnyCancellable?
@@ -67,6 +97,8 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         tabs.view.backgroundColor = .clear
         tabs.view.isOpaque = false
         tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        view.addSubview(bottomFade)
+        bottomFade.isHidden = true
         tabsOverlay.backgroundColor = .clear
         tabsOverlay.isOpaque = false
         tabsOverlay.frame = view.bounds
@@ -95,6 +127,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         bar?.overrideUserInterfaceStyle = style
         tabs.tabBar.overrideUserInterfaceStyle = style
         tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        bottomFade.updateColors()
         presentedViewController?.overrideUserInterfaceStyle = style
     }
 
@@ -138,7 +171,10 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         bar.view.alpha = 0
         barTargetHidden = true
         shell.presenter = self
-        observer = shell.objectWillChange.sink { [weak self] in DispatchQueue.main.async { self?.layoutShell() } }
+        observer = shell.objectWillChange.sink { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async { self.layoutShell() }
+        }
         layoutShell()
     }
 
@@ -205,6 +241,8 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         webExit.isHidden = !webOnly
         if webOnly { positionWebExit() }
         if tabs.selectedIndex != tabIndex { tabs.selectedIndex = tabIndex }
+        bottomFade.isHidden = tabsHidden
+        view.bringSubviewToFront(bottomFade)
         view.bringSubviewToFront(tabsOverlay)
         view.bringSubviewToFront(bar.view)
         view.bringSubviewToFront(webExit)
@@ -227,8 +265,10 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         tabs.view.layoutIfNeeded()
         let top = tabs.tabBar.convert(tabs.tabBar.bounds, to: view).minY
         let barHidden = self.barTargetHidden
-        let inset = tabsOverlay.isHidden ? 0 : max(0, view.safeAreaLayoutGuide.layoutFrame.maxY - top) + (barHidden ? 0 : bar.view.frame.height + 12)
+        let inset = tabsOverlay.isHidden ? 0 : max(0, view.safeAreaLayoutGuide.layoutFrame.maxY - top) + (barHidden ? 10 : bar.view.frame.height + 24)
         if content.additionalSafeAreaInsets.bottom != inset { content.additionalSafeAreaInsets.bottom = inset }
+        let fadeHeight = (tabsOverlay.isHidden ? 0 : max(0, view.bounds.maxY - top)) + (barHidden ? 16 : bar.view.frame.height + 42)
+        bottomFade.frame = CGRect(x: 0, y: view.bounds.height - fadeHeight, width: view.bounds.width, height: fadeHeight)
     }
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
         guard NativeTab.allCases.indices.contains(tabs.selectedIndex) else { return }
@@ -2257,8 +2297,13 @@ struct NativeCover: View {
     @State private var retryTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static func embeddedKey(_ b64: String) -> String {
+        "emb:\(b64.count):\(b64.hashValue)"
+    }
+
     var body: some View {
-        let cachedHit = image ?? (embedded.flatMap { NativeCovers.cachedEmbedded($0) }) ?? NativeCovers.cached(url)
+        let embKey = embedded.map(Self.embeddedKey)
+        let cachedHit = image ?? embKey.flatMap { NativeCovers.cachedEmbedded($0) } ?? NativeCovers.cached(url)
         let shown = cachedHit ?? loaded
         let artwork = ZStack {
             if let shown {
@@ -2293,10 +2338,10 @@ struct NativeCover: View {
                 retryTick &+= 1
             }
         }
-        .task(id: "\(embedded ?? url ?? "")|\(retryTick)") {
+        .task(id: "\(embKey ?? url ?? "")|\(retryTick)") {
             guard image == nil else { return }
-            if let embedded {
-                loaded = await NativeCovers.embeddedImage(id: embedded, b64: embedded)
+            if let embedded, let embKey {
+                loaded = await NativeCovers.embeddedImage(id: embKey, b64: embedded)
             } else if let url {
                 if let hit = NativeCovers.cached(url) { loaded = hit; return }
                 loaded = await NativeCovers.image(url)

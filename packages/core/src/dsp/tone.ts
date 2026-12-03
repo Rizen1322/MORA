@@ -28,7 +28,7 @@ export interface ToneSettings {
   reverbMix?: number;
 }
 
-export const FLAT_TONE: ToneSettings = { enabled: false, gains: EQ_BANDS.map(() => 0), preampDb: 0, autoHeadroom: true, balance: 0, mono: false, reverbMix: 0 };
+export const FLAT_TONE: ToneSettings = { enabled: false, gains: EQ_BANDS.map(() => 0), preampDb: 0, autoHeadroom: false, balance: 0, mono: false, reverbMix: 0 };
 
 const clamp = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 
@@ -40,7 +40,7 @@ export function sanitizeTone(raw: unknown): ToneSettings {
     enabled: r.enabled === true,
     gains: EQ_BANDS.map((_, i) => Math.round(clamp(gains[i], -EQ_MAX_DB, EQ_MAX_DB, 0) * 10) / 10),
     preampDb: clamp(r.preampDb, -12, 6, 0),
-    autoHeadroom: r.autoHeadroom !== false,
+    autoHeadroom: r.autoHeadroom === true,
     balance: clamp(r.balance, -1, 1, 0),
     mono: r.mono === true,
     reverbMix: clamp(r.reverbMix, 0, .35, 0),
@@ -153,13 +153,22 @@ export class MasterTone {
       const balStep = Math.max(-0.02, Math.min(0.02, balGoal - this.bal)) / (e - s);
       const monoStep = Math.max(-0.02, Math.min(0.02, monoGoal - this.mono)) / (e - s);
       let pre = this.pre, bal = this.bal, mono = this.mono;
+      const hasBoost = on && this.cur.some((g) => g > 0.01);
       for (let i = s; i < e; i++) {
         pre += preStep; bal += balStep; mono += monoStep;
         const l = L[i] * pre, r = R[i] * pre;
         const m = (l + r) * 0.5;
         const ml = l + (m - l) * mono, mr = r + (m - r) * mono;
-        L[i] = ml * Math.min(1, 1 - bal);
-        R[i] = mr * Math.min(1, 1 + bal);
+        let outL = ml * Math.min(1, 1 - bal);
+        let outR = mr * Math.min(1, 1 + bal);
+        if (hasBoost) {
+          if (outL > 0.88) outL = 0.88 + 0.12 * Math.tanh((outL - 0.88) / 0.12);
+          else if (outL < -0.88) outL = -0.88 + 0.12 * Math.tanh((outL + 0.88) / 0.12);
+          if (outR > 0.88) outR = 0.88 + 0.12 * Math.tanh((outR - 0.88) / 0.12);
+          else if (outR < -0.88) outR = -0.88 + 0.12 * Math.tanh((outR + 0.88) / 0.12);
+        }
+        L[i] = outL;
+        R[i] = outR;
       }
       this.pre = Math.abs(this.preTarget - pre) < 1e-6 ? this.preTarget : pre;
       this.bal = Math.abs(balGoal - bal) < 1e-6 ? balGoal : bal;

@@ -368,12 +368,16 @@ struct NativePageView: View {
     // MARK: rows
 
     @ViewBuilder private func sectionView(_ section: NativePageSection, catalog: Bool, pageTitle: String) -> some View {
-        let words = NativeSearchText.normalize(query).split(whereSeparator: \.isWhitespace)
-        let rows = section.rows.enumerated().filter { _, row in
-            if words.isEmpty { return true }
-            if case .track(let id, _) = row { return store.byId[id].map { t in words.allSatisfy { t.key.contains($0) } } ?? false }
-            return row.searchText.map { text in words.allSatisfy { text.contains($0) } } ?? true
-        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rows: [(offset: Int, element: NativePageRow)] = {
+            if trimmed.isEmpty { return Array(section.rows.enumerated()) }
+            let words = NativeSearchText.normalize(trimmed).split(whereSeparator: \.isWhitespace)
+            if words.isEmpty { return Array(section.rows.enumerated()) }
+            return section.rows.enumerated().filter { _, row in
+                if case .track(let id, _) = row { return store.byId[id].map { t in words.allSatisfy { t.key.contains($0) } } ?? false }
+                return row.searchText.map { text in words.allSatisfy { text.contains($0) } } ?? true
+            }
+        }()
         let tracks = rows.compactMap { pair -> NativeTrack? in
             if case .track(let id, _) = pair.element { return store.byId[id] }
             return nil
@@ -389,6 +393,7 @@ struct NativePageView: View {
                         return { from, to in if let first = from.first { run(act, ["from": first, "to": to]) } }
                     })
                     .listRowBackground(catalog ? Color.moraBackground : Color.moraSurface)
+                    .listRowSeparatorTint(Color.white.opacity(0.08))
             } header: {
                 if let title = section.title {
                     if catalog { Text(title).textCase(nil).font(.title3.bold()).foregroundStyle(.white) }
@@ -508,6 +513,7 @@ struct NativePageView: View {
 
         case .button(let title, let symbol, let act, let style, let disabled, let confirmRow, let promptRow):
             let primary = style == "primary", destructive = style == "destructive"
+            let catalogMore = catalog && !primary && !destructive && act.name == "catalogMore"
             let btn = Button(role: destructive ? .destructive : nil) {
                 if let confirmRow { confirm = (confirmRow, act) }
                 else if let promptRow { promptText = promptRow.initial; prompt = (promptRow, act) }
@@ -523,13 +529,25 @@ struct NativePageView: View {
                     Group { if let symbol { Label(title, systemImage: symbol) } else { Text(title) } }
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundStyle(Color.red)
+                } else if catalogMore {
+                    HStack(spacing: 8) {
+                        if let symbol { Image(systemName: symbol).font(.caption.weight(.semibold)) }
+                        Text(title).font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.forward").font(.caption2.weight(.bold)).opacity(0.65)
+                    }
+                    .foregroundStyle(Color.moraMint)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(Color.moraMint.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().stroke(Color.moraMint.opacity(0.25), lineWidth: 0.5))
                 } else if let symbol {
                     HStack(spacing: 12) {
                         NativeIconBadge(symbol: symbol)
                         Text(title).foregroundStyle(.white)
+                            .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                         Spacer(minLength: 0)
                     }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 46)
                     .contentShape(Rectangle())
                 } else {
                     Text(title).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).foregroundStyle(Color.moraMint)
@@ -537,14 +555,15 @@ struct NativePageView: View {
                 }
             }
             Group {
-                if primary {
+                if primary || catalogMore {
                     btn.buttonStyle(MoraPressStyle())
                 } else {
                     btn.buttonStyle(MoraRowPressStyle())
                 }
             }
-            .listRowBackground(primary ? Color.clear : (catalog ? Color.moraBackground : Color.moraSurface))
-            .listRowInsets(primary ? EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0) : EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(primary || catalogMore ? Color.clear : (catalog ? Color.moraBackground : Color.moraSurface))
+            .listRowSeparator(catalogMore || primary ? .hidden : .automatic)
+            .listRowInsets(primary ? EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0) : (catalogMore ? EdgeInsets(top: 2, leading: 16, bottom: 10, trailing: 16) : EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)))
             .disabled(disabled || running)
 
         case .link(let title, let detail, let symbol, let path):
@@ -610,27 +629,33 @@ struct NativePageView: View {
         case .hero(let style, let title, let subtitle, let detail, let cover, let play, let shuffle):
             if style == "artist" {
                 ZStack(alignment: .bottom) {
-                    Color.clear.frame(height: 310).overlay {
+                    Color.clear.frame(height: 324).overlay {
                         GeometryReader { geo in
                             NativeBlurredCover(url: cover, monogram: title)
-                                .frame(width: geo.size.width, height: 310)
+                                .frame(width: geo.size.width, height: 324)
                                 .clipped()
-                                .opacity(0.5)
+                                .opacity(0.46)
                         }
                     }
                     .clipped()
                     LinearGradient(
-                        colors: [Color.moraBackground.opacity(0.1), Color.moraBackground.opacity(0.65), Color.moraBackground],
+                        stops: [
+                            .init(color: Color.moraBackground.opacity(0.05), location: 0.0),
+                            .init(color: Color.moraBackground.opacity(0.38), location: 0.42),
+                            .init(color: Color.moraBackground.opacity(0.84), location: 0.78),
+                            .init(color: Color.moraBackground, location: 1.0),
+                        ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     VStack(spacing: 10) {
                         NativeCover(url: cover, size: 142, radius: 71, monogram: title)
-                            .overlay(Circle().stroke(Color.moraMint.opacity(0.4), lineWidth: 1.5))
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1).padding(2))
-                            .shadow(color: .black.opacity(0.5), radius: 20, y: 8)
+                            .overlay(Circle().stroke(Color.moraMint.opacity(0.32), lineWidth: 1.25))
+                            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75).padding(2))
+                            .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
                         Text(title)
-                            .font(.system(size: 34, weight: .bold))
+                            .font(.system(size: 32, weight: .bold))
+                            .tracking(-0.5)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .minimumScaleFactor(0.65)
@@ -638,8 +663,8 @@ struct NativePageView: View {
                             .onDisappear { setHeroVisible(false) }
                         if let subtitle, !subtitle.isEmpty {
                             Text(subtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.68))
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.66))
                                 .lineLimit(2)
                         }
                         heroButtons(play: play, shuffle: shuffle, capsule: false).padding(.top, 4)
@@ -656,35 +681,40 @@ struct NativePageView: View {
                 let showCollage = playlistId != nil && collage.count >= 4
                 ZStack(alignment: .top) {
                     ZStack(alignment: .bottom) {
-                        Color.clear.frame(height: 320).overlay {
+                        Color.clear.frame(height: 336).overlay {
                             GeometryReader { geo in
                                 NativeBlurredCover(url: cover ?? collage.first, monogram: title)
-                                    .frame(width: geo.size.width, height: 320)
+                                    .frame(width: geo.size.width, height: 336)
                                     .clipped()
-                                    .opacity(0.38)
+                                    .opacity(0.34)
                             }
                         }
                         .clipped()
                         LinearGradient(
-                            colors: [Color.moraBackground.opacity(0.1), Color.moraBackground.opacity(0.75), Color.moraBackground],
+                            stops: [
+                                .init(color: Color.moraBackground.opacity(0.05), location: 0.0),
+                                .init(color: Color.moraBackground.opacity(0.52), location: 0.55),
+                                .init(color: Color.moraBackground, location: 1.0),
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                        .frame(height: 320)
+                        .frame(height: 336)
                     }
                     VStack(spacing: 8) {
                         Group {
                             if showCollage {
-                                NativeCollageCover(urls: collage, size: 220, radius: 14, monogram: title)
+                                NativeCollageCover(urls: collage, size: 216, radius: 16, monogram: title)
                             } else {
-                                NativeCover(url: cover, size: 220, radius: 14, monogram: title)
+                                NativeCover(url: cover, size: 216, radius: 16, monogram: title)
                             }
                         }
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 0.75))
-                        .shadow(color: .black.opacity(0.52), radius: 20, y: 10)
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.55), radius: 24, y: 12)
                         .padding(.bottom, 8)
                         Text(title)
-                            .font(.title2.bold())
+                            .font(.title2.weight(.bold))
+                            .tracking(-0.3)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 16)
                             .onAppear { setHeroVisible(true) }
@@ -698,8 +728,8 @@ struct NativePageView: View {
                         }
                         if let detail, !detail.isEmpty {
                             Text(detail)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.62))
+                                .font(.footnote.monospacedDigit().weight(.medium))
+                                .foregroundStyle(.white.opacity(0.58))
                                 .padding(.horizontal, 16)
                         }
                         heroButtons(play: play, shuffle: shuffle, capsule: true)
@@ -786,13 +816,21 @@ struct NativePageView: View {
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(isRowLoading ? Color.moraMint : .white)
                                 .lineLimit(2)
-                            if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(color(tone) ?? .white.opacity(0.6)).lineLimit(3) }
+                            if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(color(tone) ?? .white.opacity(0.58)).lineLimit(3) }
                         }
+                        .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
                         Spacer(minLength: 0)
                         if let tag {
-                            Text(tag).font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 3)
-                                .foregroundStyle(color(tone) ?? .white.opacity(0.75))
-                                .background((color(tone) ?? .white).opacity(0.14), in: Capsule())
+                            let isDuration = tag.range(of: "^\\d+:\\d{2}(:\\d{2})?$", options: .regularExpression) != nil
+                            if isDuration {
+                                Text(tag)
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.46))
+                            } else {
+                                Text(tag).font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 3)
+                                    .foregroundStyle(color(tone) ?? .white.opacity(0.75))
+                                    .background((color(tone) ?? .white).opacity(0.14), in: Capsule())
+                            }
                         }
                         if path != nil { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.35)) }
                     }

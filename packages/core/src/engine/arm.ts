@@ -4,6 +4,27 @@ import { LANE_INDEX, MixerCore, type ArmedTransition, type MixerEvent } from './
 import { DEFAULT_PLAYBACK, sanitizePlayback, type PlaybackSettings } from '../dsp/playback.ts';
 import { drain } from '../plan/timing.ts';
 
+function armLoopA(loop: NonNullable<TransitionPlan['loopA']>, sampleRate: number): ArmedTransition['loopA'] {
+  const f = (s: number) => Math.round(s * sampleRate);
+  const start = f(loop.start);
+  const roll = loop.roll;
+  // A roll needs whole-frame halves and seam locations at either 44.1 or 48 kHz.
+  // Round the captured length once so each subsequent seam stays on that same grid.
+  const precision = roll?.length ? 2 ** roll.length : 1;
+  const seconds = loop.end - loop.start;
+  const length = Math.round(seconds * sampleRate / precision) * precision;
+  const offset = (t: number) => Math.round((t - loop.start) / seconds * length);
+  return {
+    start,
+    end: roll?.length ? start + length : f(loop.end),
+    until: roll?.length ? start + offset(loop.until) : f(loop.until),
+    fade: Math.max(1, f(loop.crossfade)),
+    roll: roll?.map((step) => ({ at: start + offset(step.at), length: Math.round(step.length / seconds * length) })),
+    equalPower: loop.equalPower,
+    minRollFrames: loop.minRollSeconds !== undefined ? f(loop.minRollSeconds) : undefined,
+  };
+}
+
 /** Converts a planner TransitionPlan (seconds) to engine frames for a sample rate. */
 export function planToArmed(plan: TransitionPlan, sampleRate: number, fromToken: string, toToken: string): ArmedTransition {
   const f = (s: number) => Math.round(s * sampleRate);
@@ -26,15 +47,7 @@ export function planToArmed(plan: TransitionPlan, sampleRate: number, fromToken:
     bDelayFrames: plan.bDelay ? f(plan.bDelay) : undefined,
     tempoB: plan.tempoB.map(([t, r]) => [f(t), r] as [number, number]),
     tempoA: plan.tempoA?.map(([t, r]) => [f(t), r] as [number, number]),
-    loopA: plan.loopA ? {
-      start: f(plan.loopA.start),
-      end: f(plan.loopA.end),
-      until: f(plan.loopA.until),
-      fade: Math.max(1, f(plan.loopA.crossfade)),
-      roll: plan.loopA.roll?.map(x => ({ at: f(x.at), length: f(x.length) })),
-      equalPower: plan.loopA.equalPower,
-      minRollFrames: plan.loopA.minRollSeconds !== undefined ? f(plan.loopA.minRollSeconds) : undefined,
-    } : undefined,
+    loopA: plan.loopA ? armLoopA(plan.loopA, sampleRate) : undefined,
     loopB: plan.loopB ? {
       start: f(plan.loopB.start),
       end: f(plan.loopB.end),

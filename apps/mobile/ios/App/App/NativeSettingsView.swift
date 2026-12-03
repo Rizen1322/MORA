@@ -483,7 +483,7 @@ struct NativeSettingsView: View {
         return NavigationStack {
             List {
                 Section {
-                    Button("Включить все 23 стиля") {
+                    Button("Включить все стили") {
                         save("automix", "disabledDjStyles", [String]())
                     }
                     .disabled(busy || disabledSet.isEmpty)

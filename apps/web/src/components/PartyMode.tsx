@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Pause, Play, SkipBack, SkipForward, X } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
@@ -12,7 +13,16 @@ import { methodShort } from '../lib/format.ts';
 
 /** Fullscreen TV / Party karaoke overlay with synced word-level lyrics and live DJ HUD. */
 export function PartyMode({ onClose }: { onClose: () => void }) {
-  const p = useApp((s) => s.player);
+  const p = useApp(useShallow((s) => ({
+    queue: s.player.queue,
+    index: s.player.index,
+    status: s.player.status,
+    duration: s.player.duration,
+    position: s.player.position,
+    context: s.player.context,
+    nextPlan: s.player.nextPlan,
+    transition: s.player.transition?.active ? s.player.transition : null,
+  })));
   const ready = useApp((s) => s.lyricsReady);
   const t = trackOf(p.queue[p.index]?.trackId);
   const nextTrack = trackOf((p.transition?.active ? p.transition.plan.toTrackId : p.nextPlan?.toTrackId) ?? p.queue[p.index + 1]?.trackId);

@@ -54,8 +54,15 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
   // Rows outside the scrolled view are replaced by spacers, as in TrackList.
   const scrollRef = useRef<HTMLDivElement>(null), listRef = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState<[number, number, number]>([0, 40, 64]);
-  const [, rerender] = useState(0);
+  const [scrollTick, rerender] = useState(0);
   const raf = useRef(0);
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box) return;
+    const ro = new ResizeObserver(() => rerender((x) => x + 1));
+    ro.observe(box);
+    return () => { ro.disconnect(); cancelAnimationFrame(raf.current); };
+  }, []);
   useLayoutEffect(() => {
     const box = scrollRef.current, list = listRef.current;
     if (!box || !list) return;
@@ -64,7 +71,7 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
     const start = Math.max(0, Math.floor(scrolled / row) - 10);
     const end = Math.min(upcoming.length, start + Math.ceil(box.clientHeight / row) + 20);
     if (start !== range[0] || end !== range[1] || row !== range[2]) setRange([start, end, row]);
-  });
+  }, [upcoming.length, scrollTick]);
   const onScroll = () => { cancelAnimationFrame(raf.current); raf.current = requestAnimationFrame(() => rerender((x) => x + 1)); };
   const [a, b, rowH] = range;
 

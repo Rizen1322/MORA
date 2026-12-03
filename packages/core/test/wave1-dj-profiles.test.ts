@@ -39,15 +39,15 @@ describe('DJ profiles, disabled styles, and preferredStyle override', () => {
     expect(plan).not.toBeNull();
     expect((plan!.debug.djLab as { style: string }).style).not.toBe('space-reverb-wash');
 
-    const allExceptOne = DJ_LAB_STYLES.map((s) => s.id).filter((id) => id !== 'air-peel-handoff');
+    const allExceptOne = DJ_LAB_STYLES.map((s) => s.id).filter((id) => id !== 'submerge-emerge');
     const forced = chooseDjLabTransition(a, b, { ...DEFAULT_AUTOMIX_SETTINGS, disabledDjStyles: allExceptOne }, []);
     expect(forced).not.toBeNull();
-    expect((forced!.debug.djLab as { style: string }).style).toBe('air-peel-handoff');
+    expect((forced!.debug.djLab as { style: string }).style).toBe('submerge-emerge');
   });
 
   it('skips shockers and loops in chill profile', () => {
     const blocked = new Set([
-      'backspin-slam', 'club-vinyl-brake', 'beat-gate-cut', 'spiral-echo-launch', 'double-drop',
+      'club-vinyl-brake', 'beat-gate-cut', 'double-drop',
       'club-loop-roll', 'fakeout-drop-swap', 'filter-stutter-drop', 'riser-tension-hijack', 'slam-on-the-one',
       'loop-b-intro-lock',
     ]);
@@ -68,7 +68,7 @@ describe('DJ profiles, disabled styles, and preferredStyle override', () => {
       const trA = creativeTrack(`p-a-${i}`, 122);
       const trB = creativeTrack(`p-b-${i}`, 128);
       const clubPlan = chooseDjLabTransition(trA, trB, { ...DEFAULT_AUTOMIX_SETTINGS, djProfile: 'club' }, []);
-      const chaosPlan = chooseDjLabTransition(trA, trB, { ...DEFAULT_AUTOMIX_SETTINGS, djProfile: 'chaos' }, ['backspin-slam']);
+      const chaosPlan = chooseDjLabTransition(trA, trB, { ...DEFAULT_AUTOMIX_SETTINGS, djProfile: 'chaos' }, ['slam-on-the-one']);
       if (clubPlan) clubSet.add((clubPlan.debug.djLab as { style: string }).style);
       if (chaosPlan) chaosSet.add((chaosPlan.debug.djLab as { style: string }).style);
     }

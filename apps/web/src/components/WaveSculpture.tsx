@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { controller, useApp } from '../store/app.ts';
+import { releaseWaveformAnalyser, retainWaveformAnalyser } from '../audio/desktop-engine.ts';
 import { useReducedMotion } from './common.tsx';
 import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
 import { startSculptureCanvas } from '../lib/sculpture-canvas.ts';
@@ -16,11 +17,12 @@ export function WaveSculpture({ energy }: { energy: number }) {
   useEffect(() => {
     const el = host.current;
     if (!el || reduced || covered) return;
+    retainWaveformAnalyser();
     let disposed = false;
     let cleanup = () => {};
     let fallbackCleanup: (()=>void)|null=null;
     const fallback=()=>{if(!disposed&&!fallbackCleanup){el.classList.remove('is-webgl');fallbackCleanup=startSculptureCanvas(el);}};
-    if(graphics==='canvas'){fallback();return ()=>{disposed=true;fallbackCleanup?.();};}
+    if(graphics==='canvas'){fallback();return ()=>{disposed=true;fallbackCleanup?.();releaseWaveformAnalyser();};}
     void import('three').then((T) => {
       if (disposed) return;
       let renderer: InstanceType<typeof T.WebGLRenderer>;
@@ -168,7 +170,7 @@ export function WaveSculpture({ energy }: { energy: number }) {
         renderer.domElement.remove(); el.classList.remove('is-webgl');if(el.dataset.renderer==='webgl')delete el.dataset.renderer;
       };
     }).catch(fallback);
-    return () => { disposed = true; cleanup();fallbackCleanup?.(); };
+    return () => { disposed = true; cleanup(); fallbackCleanup?.(); releaseWaveformAnalyser(); };
   }, [reduced, covered, graphics]);
   return <div className="wave-sculpture" ref={host} data-motion={reduced ? 'still' : 'full'} aria-hidden="true"><div className="wave-sculpture-fallback"><WaveStill /></div></div>;
 }

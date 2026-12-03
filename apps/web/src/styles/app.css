@@ -1050,6 +1050,7 @@ img.cover {
 
 .tracklist {
   margin-top: 8px;
+  contain: layout style;
 }
 
 .tracklist-head,
@@ -1239,6 +1240,7 @@ img.cover {
   gap: 16px;
   padding: 0 20px;
   background: transparent;
+  contain: layout style paint;
 }
 
 .pb-left {
@@ -1698,7 +1700,7 @@ img.cover {
   z-index: -1;
   border-radius: 24px;
   background: rgb(var(--art));
-  filter: blur(56px);
+  filter: blur(36px);
   opacity: calc(0.35 + var(--beat, 0) * 0.55);
   transform: scale(calc(1 + var(--beat, 0) * 0.12));
   will-change: opacity, transform;
@@ -1771,9 +1773,9 @@ img.cover {
   width: min(380px, calc(100vw - 32px));
   margin: 0;
   border-radius: 24px;
-  background: rgb(6 18 13 / 0.74);
+  background: rgb(6 18 13 / 0.84);
   box-shadow: inset 0 0 0 1px rgba(196, 240, 214, 0.12), 0 24px 64px rgba(0, 8, 4, 0.5);
-  backdrop-filter: blur(28px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.25);
 }
 
 .fp-controls .icon-btn:active,

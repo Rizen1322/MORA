@@ -66,6 +66,74 @@ export function downsamplePeaks(peaks: number[], targetBars: number): number[] {
   return out;
 }
 
+function drawWaveform(
+  canvas: HTMLCanvasElement,
+  bars: number[],
+  pct: number,
+  zone: { l: number; w: number } | null,
+  showPlayhead: boolean,
+  colors: { played: string; unplayed: string; zone: string; zoneBg: string; playhead: string },
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = canvas.width / dpr;
+  const h = canvas.height / dpr;
+  if (w <= 0 || h <= 0) return;
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  if (zone) {
+    const zx = (zone.l / 100) * w;
+    const zw = (zone.w / 100) * w;
+    ctx.fillStyle = colors.zoneBg;
+    ctx.beginPath();
+    ctx.roundRect(zx, 0, zw, h, 3);
+    ctx.fill();
+
+    ctx.strokeStyle = colors.zone;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(zx, 0);
+    ctx.lineTo(zx, h);
+    ctx.stroke();
+  }
+
+  const barCount = bars.length;
+  const step = w / barCount;
+  const barW = Math.max(1.25, step * 0.68);
+  const padX = (step - barW) * 0.5;
+  const radius = Math.min(barW * 0.5, 1.4);
+
+  for (let i = 0; i < barCount; i++) {
+    const barPct = ((i + 0.5) / barCount) * 100;
+    const inZone = zone ? barPct >= zone.l && barPct <= zone.l + zone.w : false;
+    const played = barPct <= pct;
+    const bh = Math.max(2.4, bars[i] * (h - 4));
+    const y = (h - bh) * 0.5;
+    ctx.fillStyle = inZone ? colors.zone : played ? colors.played : colors.unplayed;
+    ctx.globalAlpha = inZone ? 0.72 : 1;
+    ctx.beginPath();
+    ctx.roundRect(i * step + padX, y, barW, bh, radius);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (showPlayhead) {
+    const px = Math.max(1, Math.min(w - 1, (pct / 100) * w));
+    ctx.strokeStyle = colors.playhead;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(px, 1);
+    ctx.lineTo(px, h - 1);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 export function WaveformSeekbar({
   p,
   trackId,
@@ -78,9 +146,13 @@ export function WaveformSeekbar({
   mini?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const [drag, setDrag] = useState<number | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const [size, setSize] = useState({ w: 0, h: 0 });
   const [peaks, setPeaks] = useState<number[] | null>(() => (trackId ? peaksCache.get(trackId) ?? null : null));
   const analysisStatus = useApp((s) => (trackId ? s.tracks.get(trackId)?.analysis.status : undefined));
+  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
 
   useEffect(() => {
     if (!trackId) {
@@ -115,6 +187,56 @@ export function WaveformSeekbar({
 
   const barCount = mini ? 48 : 96;
   const bars = useMemo(() => (peaks?.length ? downsamplePeaks(peaks, barCount) : null), [peaks, barCount]);
+  const quantizedPct = drag !== null || hovered ? pct : Math.round(pct * 2) / 2;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !bars) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      const w = Math.max(0, Math.round(r.width));
+      const h = Math.max(0, Math.round(r.height));
+      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!bars]);
+
+  const colorsRef = useRef({
+    played: '#8bf5be',
+    unplayed: 'rgba(255,255,255,0.16)',
+    zone: '#f5c86e',
+    zoneBg: 'rgba(245,200,110,0.14)',
+    playhead: '#ffffff',
+  });
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const s = getComputedStyle(el);
+    colorsRef.current = {
+      played: s.getPropertyValue('--accent-soft').trim() || '#8bf5be',
+      unplayed: s.getPropertyValue('--tint-track').trim() || 'rgba(255,255,255,0.16)',
+      zone: s.getPropertyValue('--glow').trim() || '#f5c86e',
+      zoneBg: s.getPropertyValue('--glow-wash').trim() || 'rgba(245,200,110,0.14)',
+      playhead: s.getPropertyValue('--text').trim() || '#ffffff',
+    };
+  }, [theme, trackId]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !bars || size.w <= 0 || size.h <= 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pw = Math.round(size.w * dpr);
+    const ph = Math.round(size.h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    drawWaveform(canvas, bars, quantizedPct, zone, dur > 0 && (hovered || drag !== null), colorsRef.current);
+  }, [bars, size.w, size.h, quantizedPct, zone?.l, zone?.w, dur, hovered, drag !== null, theme]);
 
   const at = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect();
@@ -122,54 +244,7 @@ export function WaveformSeekbar({
   };
 
   const seekContent = bars ? (
-    <svg className="wf-svg" viewBox={`0 0 ${barCount * 2} 24`} preserveAspectRatio="none" aria-hidden="true">
-      {zone && (
-        <>
-          <rect
-            className="wf-zone-bg"
-            x={(zone.l / 100) * (barCount * 2)}
-            y={0}
-            width={(zone.w / 100) * (barCount * 2)}
-            height={24}
-            rx={1.5}
-          />
-          <line
-            className="wf-marker"
-            x1={(zone.l / 100) * (barCount * 2)}
-            x2={(zone.l / 100) * (barCount * 2)}
-            y1={0}
-            y2={24}
-          />
-        </>
-      )}
-      {bars.map((amp, i) => {
-        const barPct = ((i + 0.5) / barCount) * 100;
-        const inZone = zone ? barPct >= zone.l && barPct <= zone.l + zone.w : false;
-        const played = barPct <= pct;
-        const h = Math.max(2.4, amp * 20);
-        const y = (24 - h) / 2;
-        return (
-          <rect
-            key={i}
-            x={i * 2 + 0.25}
-            y={y}
-            width={1.35}
-            height={h}
-            rx={0.65}
-            className={inZone ? 'wf-bar-zone' : played ? 'wf-bar-played' : 'wf-bar-unplayed'}
-          />
-        );
-      })}
-      {dur > 0 && (
-        <line
-          className="wf-playhead"
-          x1={(pct / 100) * (barCount * 2)}
-          x2={(pct / 100) * (barCount * 2)}
-          y1={1}
-          y2={23}
-        />
-      )}
-    </svg>
+    <canvas className="wf-canvas" ref={canvasRef} aria-hidden="true" />
   ) : (
     <div className="track">
       {zone && <div className="mix-zone" style={{ left: `${zone.l}%`, width: `${zone.w}%` }} title="Здесь начнётся переход AutoMix" />}
@@ -193,6 +268,8 @@ export function WaveformSeekbar({
         aria-valuenow={Math.round(pos)}
         aria-valuetext={`${fmtTime(pos)} из ${fmtTime(dur)}`}
         title={zone ? `Переход AutoMix в ${fmtTime(plan!.aExit)}` : undefined}
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
         onPointerDown={(e) => {
           if (!dur) return;
           e.currentTarget.setPointerCapture(e.pointerId);

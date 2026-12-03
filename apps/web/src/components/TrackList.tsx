@@ -29,8 +29,8 @@ export interface TrackListProps {
 }
 
 /** `mounted` re-subscribes once the list element exists (an empty list renders no element). */
-function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: boolean) {
-  const [, force] = useState(0);
+function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: boolean): number {
+  const [tick, force] = useState(0);
   useEffect(() => {
     const main = ref.current?.closest('.main') as HTMLElement | null;
     if (!main) return;
@@ -39,14 +39,16 @@ function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: bool
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => force((x) => x + 1));
     };
+    const ro = new ResizeObserver(on);
+    ro.observe(main);
     main.addEventListener('scroll', on, { passive: true });
-    window.addEventListener('resize', on);
     return () => {
+      ro.disconnect();
       main.removeEventListener('scroll', on);
-      window.removeEventListener('resize', on);
       cancelAnimationFrame(raf);
     };
   }, [ref, mounted]);
+  return tick;
 }
 
 export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText = 'Здесь пока пусто', rowKey, playlistId, playlistEntryIds }: TrackListProps) {
@@ -56,7 +58,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
   const playing = player.status === 'playing' || player.status === 'buffering';
   const [menu, setMenu] = useState<{ t: Track; i: number; x: number; y: number } | null>(null);
   const [range, setRange] = useState<[number, number]>([0, 60]);
-  useScrollParent(ref, tracks.length > 0);
+  const scrollTick = useScrollParent(ref, tracks.length > 0);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -66,7 +68,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
     const start = Math.max(0, Math.floor(-top / ROW_H) - 10);
     const end = Math.min(tracks.length, start + Math.ceil(main.clientHeight / ROW_H) + 20);
     if (start !== range[0] || end !== range[1]) setRange([start, end]);
-  });
+  }, [tracks.length, scrollTick]);
 
   const openMenu = useCallback((e: React.MouseEvent, t: Track, i: number) => {
     e.preventDefault();

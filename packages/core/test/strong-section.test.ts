@@ -490,4 +490,40 @@ describe('strong-section detection and entry/exit selection', () => {
     expect(tagPick).not.toBeNull();
     expect(tagPick!.entry).toBeCloseTo(32, 1);
   });
+
+  it('caps bEntry skip at <= 34s and <= 24% on long bassless intros', () => {
+    const beat104 = makeBeatGrid(104, 120, 0);
+    const shortIntroAn = makeCachedAnalysis({
+      duration: 104,
+      audibleStart: 0,
+      audibleEnd: 104,
+      bodyRmsDb: -10,
+      beat: beat104,
+      segments: [
+        { from: 0, to: 44, rmsDb: -16, lowDb: -30 },
+        { from: 44, to: 100, rmsDb: -9, lowDb: -10 },
+        { from: 100, to: 104, rmsDb: -22, lowDb: -30 },
+      ],
+    });
+    const shortPick = pickStrongBEntry(shortIntroAn, beat104, 16, 75);
+    expect(shortPick).not.toBeNull();
+    expect(shortPick!.entry).toBeLessThanOrEqual(28);
+
+    const beat220 = makeBeatGrid(220, 120, 0);
+    const longIntroAn = makeCachedAnalysis({
+      duration: 220,
+      audibleStart: 0,
+      audibleEnd: 220,
+      bodyRmsDb: -10,
+      beat: beat220,
+      segments: [
+        { from: 0, to: 46, rmsDb: -16, lowDb: -30 },
+        { from: 46, to: 210, rmsDb: -9, lowDb: -10 },
+        { from: 210, to: 220, rmsDb: -22, lowDb: -30 },
+      ],
+    });
+    const longPick = pickStrongBEntry(longIntroAn, beat220, 16, 75);
+    expect(longPick).not.toBeNull();
+    expect(longPick!.entry).toBeLessThanOrEqual(34);
+  });
 });

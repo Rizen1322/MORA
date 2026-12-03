@@ -284,7 +284,8 @@
   height: 16px;
 }
 
-.wf-svg {
+.wf-svg,
+.wf-canvas {
   width: 100%;
   height: 100%;
   display: block;

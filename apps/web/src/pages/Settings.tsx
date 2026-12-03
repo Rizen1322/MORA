@@ -28,6 +28,7 @@ import { TransitionSummary } from '../components/TransitionSummary.tsx';
 import { PlaylistBackup } from '../components/PlaylistBackup.tsx';
 import { AppUpdates } from '../components/AppUpdates.tsx';
 import { DiskManagement } from '../components/DiskManagement.tsx';
+import { PlayerCustomizerModal } from '../components/PlayerCustomizerModal.tsx';
 import '../styles/prefs.css';
 
 // iPhone app: no vocal separation model, so no vocal switch (the phone keeps stemMixing on, see apps/mobile worker),
@@ -645,6 +646,7 @@ export function SettingsPage() {
   // Vocal separation needs a configured local model; the iPhone and desktop apps ship none.
   const vocalModel = !mobileApp && !!health?.stems?.available;
   const [confirm, setConfirm] = useState(false);
+  const [customizingPlayer, setCustomizingPlayer] = useState(false);
   useEffect(() => {
     void api.djStyles()
       .then((res) => {
@@ -845,6 +847,9 @@ export function SettingsPage() {
               </button>
             ))}
           </div>
+          <Row title="Кастомизация плеера" desc="Выбрать простую полосу вместо волны, порядок элементов и свой CSS/JSON-стиль.">
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCustomizingPlayer(true)}>Настроить плеер</button>
+          </Row>
           <Row wide title="Анимации" desc="«Минимум движения» заменяет визуализации статичным оформлением.">
             <select className="select" aria-label="Анимации" value={s.ui.motion ?? 'system'} onChange={(e) => void save({ ui: { ...s.ui, motion: e.target.value as 'system' | 'full' | 'reduced' } })}>
               <option value="system">Как в системе</option><option value="full">Полные анимации</option><option value="reduced">Минимум движения</option>
@@ -929,6 +934,7 @@ export function SettingsPage() {
           onClose={() => setConfirm(false)}
         />
       )}
+      {customizingPlayer && <PlayerCustomizerModal onClose={() => setCustomizingPlayer(false)} />}
     </div>
   );
 }

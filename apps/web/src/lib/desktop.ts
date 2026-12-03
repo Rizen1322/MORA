@@ -17,6 +17,7 @@ export interface DesktopBridge {
   audioStop?(): Promise<void>;
   audioDevices?(): Promise<{ deviceId: string; label: string }[]>;
   onAudio?(cb: (event: import('../audio/engine.worklet.ts').EngineEvent | { type: 'fatal'; error: string } | { type: 'waveform'; samples: number[] }) => void): () => void;
+  setWaveformEnabled?(enabled: boolean): void;
   appUpdateStatus(): Promise<AppUpdateStatus>;
   appUpdateCheck(): Promise<AppUpdateStatus>;
   appUpdateDownload(): Promise<AppUpdateStatus>;

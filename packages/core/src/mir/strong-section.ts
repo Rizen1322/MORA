@@ -310,7 +310,7 @@ function collectBoundaryIntervals(an: TrackAnalysis): { start: number; end: numb
 
 function computeActiveEnd(an: TrackAnalysis, bodyLowDb: number): number {
   const audibleLen = Math.max(1, an.audibleEnd - an.audibleStart);
-  const floorPos = Math.min(an.audibleEnd, an.audibleStart + audibleLen * 0.62);
+  const floorPos = Math.min(an.audibleEnd, an.audibleStart + audibleLen * (audibleLen < 90 ? 0.65 : 0.72));
   if (an.audibleEnd <= an.audibleStart || !an.curves?.rmsDb?.length) {
     return r3(clamp(an.audibleEnd, floorPos, an.audibleEnd));
   }
@@ -458,7 +458,7 @@ export function recommendedExitWindow(
   const summary = detectStrongSections(an);
   const anchorEnd = summary.activeEnd;
   const activeLen = Math.max(1, anchorEnd - an.audibleStart);
-  const maxCutFromEnd = Math.min(30, Math.max(14, activeLen * 0.24));
+  const maxCutFromEnd = Math.min(22, Math.max(14, activeLen * 0.18));
   let earliest = Math.max(
     an.audibleStart + minLead + 0.05,
     an.audibleStart + activeLen * 0.74,
@@ -472,7 +472,7 @@ export function recommendedExitWindow(
   if (earliest > latest) {
     earliest = Math.max(
       an.audibleStart + minLead + 0.05,
-      Math.min(latest, an.audibleStart + activeLen * 0.62),
+      Math.min(latest, an.audibleStart + activeLen * 0.72),
     );
     if (earliest > latest) {
       earliest = Math.min(latest, an.audibleStart + minLead + 0.05);
@@ -543,7 +543,9 @@ export function pickStrongBEntry(
     };
   }
 
-  const limit = Math.min(an.audibleStart + maxSkip, maxEnd);
+  const audibleLen = Math.max(1, an.audibleEnd - an.audibleStart);
+  const effectiveMaxSkip = Math.min(maxSkip, 34, Math.max(16, audibleLen * 0.26));
+  const limit = Math.min(an.audibleStart + effectiveMaxSkip, maxEnd);
   const cands = gb.downbeats.filter((d) => d >= an.audibleStart - 0.005 && d <= limit + 0.005);
   if (!cands.length) return null;
 
@@ -597,11 +599,25 @@ export function pickStrongBEntry(
     break;
   }
 
-  // Fallback if strict 1-downbeat lookahead rejected the only valid candidate near maxEnd.
+  // Fallback if strict 1-downbeat lookahead rejected the only valid candidate near maxEnd,
+  // or if the track's intro stays melodic/quiet beyond effectiveMaxSkip (never skip > 28s / 22%).
   if (chosen === null) {
     chosen = cands.find((t) => passes(t)) ?? null;
   }
-  if (chosen === null) return null;
+  if (chosen === null) {
+    const audibleFallback = cands.find((t) => {
+      const winEnd = Math.min(an.audibleEnd, t + 1.5);
+      return winEnd > t + 0.05 && powerMeanDb(an.curves.rmsDb, rate, t, winEnd) >= an.bodyRmsDb - 8.5;
+    });
+    const entry = an.audibleStart;
+    const firstDownbeat = audibleFallback ?? cands[0] ?? entry;
+    return {
+      entry: r3(entry),
+      firstDownbeat: r3(firstDownbeat),
+      pickup: r3(Math.max(0, firstDownbeat - entry)),
+      strongAt: summary.firstStrongAt,
+    };
+  }
 
   if (chosen - an.audibleStart <= 2 * gb.period) {
     const entry = an.audibleStart;

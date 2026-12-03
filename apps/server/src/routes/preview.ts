@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { fallbackWithoutVocalStems, finalistSpans, stepAsync, type PcmSpan, type PhraseMixRecipe, type TransitionPlan } from '@automix/core';
+import { fallbackWithoutVocalStems, finalistSpans, stepAsync, type DjLabStyleId, type PcmSpan, type PhraseMixRecipe, type TransitionPlan } from '@automix/core';
 import { renderTransitionSteps, type StereoPcm } from '@automix/core/engine/arm.ts';
 import type { Services } from '../app.ts';
 import { applySavedRecipe, assertRecordingsUnchanged, compileRecipe, recipeContext, recordingSnapshot, type RecipeContext } from '../phrase-recipes.ts';
@@ -48,15 +48,16 @@ export function registerPreviewRoutes(app: FastifyInstance, s: Services): void {
     return { pcm: { L, R, sampleRate: sr }, start: start / sr };
   };
 
-  type PreviewRequest = { from: string; to: string; sr?: string | number; recipe?: PhraseMixRecipe } & Partial<RecipeContext>;
+  type PreviewRequest = { from: string; to: string; sr?: string | number; style?: string; recipe?: PhraseMixRecipe } & Partial<RecipeContext>;
   const preview = async (input: PreviewRequest, reply: FastifyReply) => {
     const { from, to } = input;
     if (typeof from !== 'string' || typeof to !== 'string' || !from || !to) return reply.code(400).send({ error: 'нужны ID двух треков' });
     const sr = Number(input.sr) === 44100 ? 44100 : 48000;
+    const preferredStyle = input.style && input.style !== 'auto' ? (input.style as DjLabStyleId) : undefined;
     try {
       const context = recipeContext(input);
       const recordings = recordingSnapshot(s, from, to);
-      const planned = await automix.planChecked(lib.mediaId(from), lib.mediaId(to), async () => null);
+      const planned = await automix.planChecked(lib.mediaId(from), lib.mediaId(to), async () => null, preferredStyle);
       assertRecordingsUnchanged(s, from, to, recordings);
       const base = { ...planned.plan, fromTrackId: from, toTrackId: to };
       let plan: TransitionPlan = input.recipe === undefined ? applySavedRecipe(s, base, context) : compileRecipe(s, base, input.recipe);
@@ -67,11 +68,15 @@ export function registerPreviewRoutes(app: FastifyInstance, s: Services): void {
       const shifted = { ...plan, aExit: plan.aExit - a.start, bEntry: plan.bEntry - b.start };
       const r = rustCorePath() ? await renderRust(a.pcm, b.pcm, shifted, PRE, POST) : await stepAsync(renderTransitionSteps(a.pcm as StereoPcm, b.pcm as StereoPcm, shifted, PRE, POST));
       assertRecordingsUnchanged(s, from, to, recordings);
+      const djStyle = (plan.debug?.djLab as { style?: string } | undefined)?.style ?? '';
       return reply.header('Content-Type', 'audio/wav').header('Cache-Control', 'no-store')
         .header('X-Transition-Start', String(Math.max(0, r.transitionStartFrame) / sr)).header('X-Transition-Method', plan.method)
         .header('X-Transition-Start-Seconds', String(Math.max(0, r.transitionStartFrame) / sr))
         .header('X-Transition-Plan', plan.id)
         .header('X-Transition-Duration', String(plan.duration))
+        .header('X-Transition-Style', djStyle)
+        .header('X-Transition-AExit', String(plan.aExit))
+        .header('X-Transition-BEntry', String(plan.bEntry))
         .send(wav(r.L, r.R, sr));
     } catch (e) {
       const err = e as Error & { statusCode?: number };

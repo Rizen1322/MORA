@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { controller, useApp } from '../store/app.ts';
+import { releaseWaveformAnalyser, retainWaveformAnalyser } from '../audio/desktop-engine.ts';
 import { startBackdropCanvas } from '../lib/backdrop-canvas.ts';
 import { useReducedMotion } from './common.tsx';
 import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
@@ -24,11 +25,12 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
     const el = host.current;
     const player = el?.parentElement;
     if (!el || !player || reduced) return;
+    retainWaveformAnalyser();
     let disposed = false;
     let cleanup = () => {};
     let fallbackCleanup:(()=>void)|null=null;
     const useFallback=()=>{if(!disposed&&!fallbackCleanup)fallbackCleanup=startBackdropCanvas(el,player,reduced);};
-    if(graphics==='canvas'){useFallback();return ()=>{disposed=true;fallbackCleanup?.();};}
+    if(graphics==='canvas'){useFallback();return ()=>{disposed=true;fallbackCleanup?.();releaseWaveformAnalyser();};}
     void import('three').then((T) => {
       if (disposed) return;
       let renderer: InstanceType<typeof T.WebGLRenderer>;
@@ -206,7 +208,7 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
         player.style.removeProperty('--beat');
       };
     }).catch(useFallback);
-    return () => { disposed = true; cleanup();fallbackCleanup?.(); };
+    return () => { disposed = true; cleanup(); fallbackCleanup?.(); releaseWaveformAnalyser(); };
   }, [reduced,graphics]);
   return <div className="fp-backdrop" ref={host} aria-hidden="true" />;
 }

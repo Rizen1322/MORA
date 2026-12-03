@@ -31,7 +31,15 @@ describe('listener EQ', () => {
     const neighbours = eqPeakDb(EQ_BANDS.map((_, i) => (i === 1 || i === 2 ? 6 : 0)), FS);
     expect(one).toBeCloseTo(6, 0);
     expect(neighbours).toBeGreaterThan(one + 1);
-    expect(preampFor(on(EQ_BANDS.map((_, i) => (i === 1 || i === 2 ? 6 : 0))), FS)).toBeCloseTo(-neighbours, 5);
+    expect(preampFor(on(EQ_BANDS.map((_, i) => (i === 1 || i === 2 ? 6 : 0)), { autoHeadroom: true }), FS)).toBeCloseTo(-neighbours, 5);
+  });
+
+  it('boosting bass bands (<250 Hz) does not attenuate mid frequencies (1000 Hz)', () => {
+    const tone = new MasterTone(FS);
+    tone.set(on([8, 8, 8, 0, 0, 0, 0, 0, 0, 0]));
+    const L = sine(1000, 0.25, FS), R = L.slice();
+    run(tone, L, R);
+    expect(Math.abs(20 * Math.log10(rms(L, FS / 2) / (0.25 / Math.SQRT2)))).toBeLessThan(0.5);
   });
 
   it('disabled or flat settings leave the signal bit-identical', () => {
@@ -107,7 +115,7 @@ describe('listener EQ', () => {
     const s = sanitizeTone({ enabled: true, gains: [99, -99, 'x', 3.33], preampDb: 50, balance: 4, mono: 'yes' });
     expect(s.gains.slice(0, 4)).toEqual([12, -12, 0, 3.3]);
     expect(s.gains).toHaveLength(10);
-    expect(s).toMatchObject({ preampDb: 6, balance: 1, mono: false, autoHeadroom: true });
+    expect(s).toMatchObject({ preampDb: 6, balance: 1, mono: false, autoHeadroom: false });
   });
 
   it('skips bands at or above 0.45 × sample rate', () => {

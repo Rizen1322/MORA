@@ -408,10 +408,7 @@ pub fn plan_drop_swap(
         }
     }
     let (d, _, phrase, dens) = best?;
-    let looped = rollable && (!phrase || dens > 0.9);
-    if !looped && sweep + tail > max_blend {
-        return None;
-    }
+    let loop_candidate = rollable && (!phrase || dens > 0.9);
     let picked = if n(gb, "downbeatConfidence") >= 0.5 {
         Some(pick_handoff(ctx, a, b, d, 0., tail, true))
     } else {
@@ -431,12 +428,20 @@ pub fn plan_drop_swap(
     let energy_delta = power_level(b, time, time + 8. * bar_b, "rmsDb") + ctx.gain_b()
         - (power_level(a, d - 2. * bar, d, "rmsDb") + ctx.gain_a());
     let calm = n(gb, "bpm") < 0.85 * n(ga, "bpm") && energy_delta <= -3.;
-    let wash = looped && calm;
-    let roll = looped && !calm;
+    let wash = loop_candidate && calm;
+    let rel = tempo_relation(n(ga, "bpm"), n(gb, "bpm"));
+    let rate_b = n(&rel, "ratio");
+    let roll = loop_candidate && !calm && aligned && gb["stable"] == true
+        && n(&rel, "stretchPercent") <= 12f64.min(n(ctx.s, "maxStretchPercent"))
+        && time + tail * rate_b.max(1.) <= n(b, "audibleEnd");
+    let looped = wash || roll;
+    if !looped && sweep + tail > max_blend {
+        return None;
+    }
     // Preserve B's opening pickup after leading silence; Next keeps its energetic arrival.
     let start_b = n(b, "audibleStart");
     let opening = start_b;
-    let b_in = if looped || ctx.requested_at.is_some() {
+    let b_in = if loop_candidate || ctx.requested_at.is_some() {
         entry.clone()
     } else {
         json!({"time":opening,"score":0.6,"kind":"start","tags":["drop-swap-start"]})
@@ -511,6 +516,7 @@ pub fn plan_drop_swap(
             ]),
         ]);
     } else if roll {
+        p["tempoB"] = json!(shape(0., r3(total - t_end), |u| rate_b + (1. - rate_b) * smoothstep(u), 8));
         let s0 = round((d - l) * 300.) / 300.;
         p["aExit"] = json!(r3(s0));
         p["loopA"] = json!({"start":s0,"end":s0 + l,"until":s0 + 3. * l,"crossfade":0.006,
@@ -524,6 +530,16 @@ pub fn plan_drop_swap(
                 vec![[r3(t_end), 0.8], [r3(t_end + 0.02), 0.], [total, 0.]],
             ]),
             lane("B", "gain", vec![vec![[0., 0.], [0.02, 1.], [r3(total - t_end), 1.]]]),
+        ]);
+    } else if loop_candidate {
+        let build = r3((sweep - bar).max(0.));
+        p["aExit"] = json!(r3(d - sweep));
+        p["automation"] = json!([
+            lane("A", "gain", vec![vec![[0., 1.], [r3(sweep - 0.03), 1.], [r3(sweep), 0.], [total, 0.]]]),
+            lane("A", "low", vec![vec![[0., 1.], [build, 1.]], shape(build, sweep - beat, |x| 1. - smoothstep(x), 8), vec![[total, 0.]]]),
+            lane("A", "filter", vec![vec![[0., 0.], [build, 0.]], shape(build, sweep, |x| 0.65 * smoothstep(x), 8), vec![[total, 0.65]]]),
+            lane("A", "echo", vec![vec![[0., 0.], [r3(sweep - beat), 0.], [r3(sweep - 0.05), 0.62], [r3(sweep), 0.62], [r3(sweep + 0.02), 0.], [total, 0.]]]),
+            lane("B", "gain", vec![vec![[0., 0.], [0.02, 0.75], [r3(beat.min(total - t_end)), 1.], [r3(total - t_end), 1.]]]),
         ]);
     } else {
         p["aExit"] = json!(r3(d - sweep));
@@ -557,17 +573,18 @@ pub fn plan_drop_swap(
             )
         } else if roll {
             format!(
-                "петля с ускорением: темпы {} и {} BPM не сводятся — последний такт текущего трека перед границей {} повторяется и дробится до 1/8 такта под нарастающий фильтр, следующий вступает в полную силу на своей сильной доле",
+                "петля с ускорением: темпы {} и {} BPM сведены по ближайшей сетке — последний такт текущего трека перед границей {} повторяется и дробится до 1/8 такта под нарастающий фильтр, следующий вступает в полную силу на своей сильной доле",
                 fixed(n(ga, "bpm"), 0),
                 fixed(n(gb, "bpm"), 0),
                 boundary
             )
         } else {
             format!(
-                "смена на сильной доле: темпы {} и {} BPM не сводятся — текущий трек уходит в эхо на границе {}, следующий входит со своего начала",
+                "смена на сильной доле: темпы {} и {} BPM не сводятся — текущий трек уходит в эхо на границе {}, следующий входит {}",
                 fixed(n(ga, "bpm"), 0),
                 fixed(n(gb, "bpm"), 0),
-                boundary
+                boundary,
+                if s(&b_in, "kind") == "start" { "со своего начала" } else { "на сильной доле" }
             )
         },
         reason,

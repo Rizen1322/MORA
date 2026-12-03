@@ -31,7 +31,7 @@ var MoraCore = (() => {
 
   // packages/core/src/types.ts
   var ANALYZER_VERSION = "am-analyzer-14";
-  var PLANNER_VERSION = "am-planner-v18-echo-entry-2";
+  var PLANNER_VERSION = "am-planner-v19-dj-handoffs";
   var CURVE_RATE = 20;
   var VOICE_LIFT_MAX = 2.5;
   var DEFAULT_AUTOMIX_SETTINGS = {
@@ -332,7 +332,7 @@ var MoraCore = (() => {
   function computeActiveEnd(an, bodyLowDb) {
     var _a, _b, _c;
     const audibleLen = Math.max(1, an.audibleEnd - an.audibleStart);
-    const floorPos = Math.min(an.audibleEnd, an.audibleStart + audibleLen * 0.62);
+    const floorPos = Math.min(an.audibleEnd, an.audibleStart + audibleLen * (audibleLen < 90 ? 0.65 : 0.72));
     if (an.audibleEnd <= an.audibleStart || !((_b = (_a = an.curves) == null ? void 0 : _a.rmsDb) == null ? void 0 : _b.length)) {
       return r3(clamp(an.audibleEnd, floorPos, an.audibleEnd));
     }
@@ -450,7 +450,7 @@ var MoraCore = (() => {
     const summary = detectStrongSections(an);
     const anchorEnd = summary.activeEnd;
     const activeLen = Math.max(1, anchorEnd - an.audibleStart);
-    const maxCutFromEnd = Math.min(30, Math.max(14, activeLen * 0.24));
+    const maxCutFromEnd = Math.min(22, Math.max(14, activeLen * 0.18));
     let earliest = Math.max(
       an.audibleStart + minLead + 0.05,
       an.audibleStart + activeLen * 0.74,
@@ -463,7 +463,7 @@ var MoraCore = (() => {
     if (earliest > latest) {
       earliest = Math.max(
         an.audibleStart + minLead + 0.05,
-        Math.min(latest, an.audibleStart + activeLen * 0.62)
+        Math.min(latest, an.audibleStart + activeLen * 0.72)
       );
       if (earliest > latest) {
         earliest = Math.min(latest, an.audibleStart + minLead + 0.05);
@@ -1084,7 +1084,9 @@ var MoraCore = (() => {
       if (!Number.isFinite(end) || length < 1.2 || length > 8 || Math.abs(length - g.period * 4 * bars) > 0.015 || until - start < length * 1.4 || until - start > length * 3.5 || start < crossfade) continue;
       const level2 = mean(start, end), tail = mean(Math.max(end, until - 1), until);
       if (!Number.isFinite(level2) || !Number.isFinite(tail) || level2 < A.bodyRmsDb - 5 || level2 - tail < 5 || Math.abs(mean(start, start + length / 2) - mean(start + length / 2, end)) > 2) continue;
-      const roll = s.djPhrasing !== false && s.style === "auto" && length >= 1.6 && until - start >= length * 1.875 ? [{ at: end, length: length / 2 }, { at: end + length / 2, length: length / 4 }] : void 0;
+      const gb = B.beat;
+      const clocksAgree = (gb == null ? void 0 : gb.stable) && gb.confidence >= 0.7 && gb.jitterMs <= 16 && tempoRelation(60 / g.period, 60 / gb.period).stretchPercent <= Math.min(2, s.maxStretchPercent);
+      const roll = clocksAgree && s.djPhrasing !== false && s.style === "auto" && length >= 1.6 && until - start >= length * 1.875 ? [{ at: end, length: length / 2 }, { at: end + length / 2, length: length / 4 }] : void 0;
       return {
         ...p,
         id: `${p.id}_loop`,
@@ -3930,16 +3932,20 @@ var MoraCore = (() => {
     }
     if (!best) return null;
     const { d, phrase, dens } = best;
-    const loop = rollable && (!phrase || dens > 0.9);
-    if (!loop && S + tail > ctx.s.maxBlendSeconds) return null;
+    const loopCandidate = rollable && (!phrase || dens > 0.9);
+    const rel = tempoRelation(ga.bpm, gb.bpm);
     const picked = gb.downbeatConfidence >= 0.5 ? pickHandoffEntry(ctx, A, B, d, 0, tail, true) : null;
     const entry = (picked == null ? void 0 : picked.aligned) ? picked.cue : { time: B.audibleStart, score: 0.6, kind: "start", tags: ["drop-swap-start"] };
     if (powerLevel(B, entry.time, entry.time + 1) < B.bodyRmsDb - 6 || entry.time + tail > B.audibleEnd) return null;
     const energyDelta = powerLevel(B, entry.time, entry.time + 8 * barB) + ctx.gainB - (powerLevel(A, d - 2 * bar, d) + ctx.gainA);
     const calm = gb.bpm < 0.85 * ga.bpm && energyDelta <= -3;
-    const wash = loop && calm, roll = loop && !calm;
+    const wash = loopCandidate && calm;
+    const rateB = rel.ratio;
+    const roll = loopCandidate && !calm && !!(picked == null ? void 0 : picked.aligned) && gb.stable && rel.stretchPercent <= Math.min(12, ctx.s.maxStretchPercent) && entry.time + tail * Math.max(1, rateB) <= B.audibleEnd;
+    const loop = wash || roll;
+    if (!loop && S + tail > ctx.s.maxBlendSeconds) return null;
     const opening = B.audibleStart;
-    const bIn = loop || now !== void 0 ? entry : { time: opening, score: 0.6, kind: "start", tags: ["drop-swap-start"] };
+    const bIn = loopCandidate || now !== void 0 ? entry : { time: opening, score: 0.6, kind: "start", tags: ["drop-swap-start"] };
     const echoSpan = loop ? 0 : now !== void 0 ? Math.min(barB, tail) : Math.min(2 * barB, ctx.s.maxBlendSeconds - S);
     const softTail = wash ? Math.min(Math.max(tail, Math.min(8, 3 * barB)), ctx.s.maxBlendSeconds - 2 * L) : Math.max(tail, echoSpan);
     if (wash && (softTail < tail || entry.time + softTail > B.audibleEnd)) return null;
@@ -3969,6 +3975,7 @@ var MoraCore = (() => {
         lane("B", "filter", shape(0, Math.min(barB, D - T), (x) => -0.35 * (1 - smoothstep(x)), 6), [[r33(D - T), 0]])
       ];
     } else if (roll) {
+      p.tempoB = shape(0, r33(D - T), (u) => rateB + (1 - rateB) * smoothstep(u));
       const start = Math.round((d - L) * 300) / 300;
       p.aExit = r33(start);
       p.loopA = {
@@ -3984,6 +3991,16 @@ var MoraCore = (() => {
         // wash-out: the send rises through the last bar of the roll and closes on the one
         lane("A", "echo", [[0, 0], [r33(2 * L), 0]], shape(2 * L, T - 0.05, (x) => 0.8 * smoothstep(x), 6), [[r33(T), 0.8], [r33(T + 0.02), 0], [D, 0]]),
         lane("B", "gain", [[0, 0], [0.02, 1], [r33(D - T), 1]])
+      ];
+    } else if (loopCandidate) {
+      const build = r33(Math.max(0, S - bar));
+      p.aExit = r33(d - S);
+      p.automation = [
+        lane("A", "gain", [[0, 1], [r33(S - 0.03), 1], [r33(S), 0], [D, 0]]),
+        lane("A", "low", [[0, 1], [build, 1]], shape(build, S - beat, (x) => 1 - smoothstep(x), 8), [[D, 0]]),
+        lane("A", "filter", [[0, 0], [build, 0]], shape(build, S, (x) => 0.65 * smoothstep(x), 8), [[D, 0.65]]),
+        lane("A", "echo", [[0, 0], [r33(S - beat), 0], [r33(S - 0.05), 0.62], [r33(S), 0.62], [r33(S + 0.02), 0], [D, 0]]),
+        lane("B", "gain", [[0, 0], [0.02, 0.75], [r33(Math.min(beat, D - T)), 1], [r33(D - T), 1]])
       ];
     } else {
       p.aExit = r33(d - S);
@@ -4008,7 +4025,7 @@ var MoraCore = (() => {
     p.fallbackReason = fallbackReason;
     const cut = Math.max(0, A.audibleEnd - d);
     p.reasons = [
-      wash ? `\u043F\u0435\u0442\u043B\u044F \u0441 \u0440\u0430\u0437\u043C\u044B\u0432\u043E\u043C: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0441\u043F\u043E\u043A\u043E\u0439\u043D\u0435\u0435 \u2014 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0442\u0430\u043A\u0442 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F \u0431\u0435\u0437 \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u044F, \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u0444\u0438\u043B\u044C\u0442\u0440 \u0438 \u044D\u0445\u043E, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043C\u044F\u0433\u043A\u043E \u043F\u043E\u0434\u043D\u0438\u043C\u0430\u0435\u0442\u0441\u044F \u043F\u043E\u0434 \u0445\u0432\u043E\u0441\u0442` : roll ? `\u043F\u0435\u0442\u043B\u044F \u0441 \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u0435\u043C: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F \u2014 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0442\u0430\u043A\u0442 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u0433\u0440\u0430\u043D\u0438\u0446\u0435\u0439 ${phrase ? "\u0444\u0440\u0430\u0437\u044B" : "\u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0442\u0430\u043A\u0442\u043E\u0432"} \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F \u0438 \u0434\u0440\u043E\u0431\u0438\u0442\u0441\u044F \u0434\u043E 1/8 \u0442\u0430\u043A\u0442\u0430 \u043F\u043E\u0434 \u043D\u0430\u0440\u0430\u0441\u0442\u0430\u044E\u0449\u0438\u0439 \u0444\u0438\u043B\u044C\u0442\u0440, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432\u0441\u0442\u0443\u043F\u0430\u0435\u0442 \u0432 \u043F\u043E\u043B\u043D\u0443\u044E \u0441\u0438\u043B\u0443 \u043D\u0430 \u0441\u0432\u043E\u0435\u0439 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435` : `\u0441\u043C\u0435\u043D\u0430 \u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F \u2014 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u044D\u0445\u043E \u043D\u0430 \u0433\u0440\u0430\u043D\u0438\u0446\u0435 ${phrase ? "\u0444\u0440\u0430\u0437\u044B" : "\u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0442\u0430\u043A\u0442\u043E\u0432"}, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432\u0445\u043E\u0434\u0438\u0442 \u0441\u043E \u0441\u0432\u043E\u0435\u0433\u043E \u043D\u0430\u0447\u0430\u043B\u0430`,
+      wash ? `\u043F\u0435\u0442\u043B\u044F \u0441 \u0440\u0430\u0437\u043C\u044B\u0432\u043E\u043C: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0441\u043F\u043E\u043A\u043E\u0439\u043D\u0435\u0435 \u2014 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0442\u0430\u043A\u0442 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F \u0431\u0435\u0437 \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u044F, \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u0444\u0438\u043B\u044C\u0442\u0440 \u0438 \u044D\u0445\u043E, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043C\u044F\u0433\u043A\u043E \u043F\u043E\u0434\u043D\u0438\u043C\u0430\u0435\u0442\u0441\u044F \u043F\u043E\u0434 \u0445\u0432\u043E\u0441\u0442` : roll ? `\u043F\u0435\u0442\u043B\u044F \u0441 \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u0435\u043C: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u0441\u0432\u0435\u0434\u0435\u043D\u044B \u043F\u043E \u0431\u043B\u0438\u0436\u0430\u0439\u0448\u0435\u0439 \u0441\u0435\u0442\u043A\u0435 \u2014 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0442\u0430\u043A\u0442 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u0433\u0440\u0430\u043D\u0438\u0446\u0435\u0439 ${phrase ? "\u0444\u0440\u0430\u0437\u044B" : "\u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0442\u0430\u043A\u0442\u043E\u0432"} \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F \u0438 \u0434\u0440\u043E\u0431\u0438\u0442\u0441\u044F \u0434\u043E 1/8 \u0442\u0430\u043A\u0442\u0430 \u043F\u043E\u0434 \u043D\u0430\u0440\u0430\u0441\u0442\u0430\u044E\u0449\u0438\u0439 \u0444\u0438\u043B\u044C\u0442\u0440, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432\u0441\u0442\u0443\u043F\u0430\u0435\u0442 \u0432 \u043F\u043E\u043B\u043D\u0443\u044E \u0441\u0438\u043B\u0443 \u043D\u0430 \u0441\u0432\u043E\u0435\u0439 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435` : `\u0441\u043C\u0435\u043D\u0430 \u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F \u2014 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u044D\u0445\u043E \u043D\u0430 \u0433\u0440\u0430\u043D\u0438\u0446\u0435 ${phrase ? "\u0444\u0440\u0430\u0437\u044B" : "\u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0442\u0430\u043A\u0442\u043E\u0432"}, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432\u0445\u043E\u0434\u0438\u0442 ${bIn.kind === "start" ? "\u0441\u043E \u0441\u0432\u043E\u0435\u0433\u043E \u043D\u0430\u0447\u0430\u043B\u0430" : "\u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435"}`,
       ...fallbackReason ? [fallbackReason] : [],
       roll || wash ? "\u0434\u0432\u0430 \u0440\u0438\u0442\u043C\u0430 \u043D\u0435 \u0437\u0432\u0443\u0447\u0430\u0442 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E: \u043F\u043E\u0434 \u043F\u0435\u0440\u0432\u044B\u043C \u0442\u0430\u043A\u0442\u043E\u043C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0437\u0432\u0443\u0447\u0438\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0442\u0444\u0438\u043B\u044C\u0442\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 \u0445\u0432\u043E\u0441\u0442 \u044D\u0445\u0430" : "\u0434\u0432\u0430 \u0440\u0438\u0442\u043C\u0430 \u043D\u0435 \u0437\u0432\u0443\u0447\u0430\u0442 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E: \u044D\u0445\u043E \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u043D\u0430 3/4 \u0434\u043E\u043B\u0438, \u043F\u0440\u0438\u0433\u043B\u0443\u0448\u0451\u043D\u043D\u043E\u0435 \u0444\u0438\u043B\u044C\u0442\u0440\u043E\u043C, \u0437\u0432\u0443\u0447\u0438\u0442 \u043F\u043E\u0434 \u043F\u0435\u0440\u0432\u044B\u043C \u0442\u0430\u043A\u0442\u043E\u043C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E",
       cut > 2 ? `\u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F ${Math.round(cut)} \u0441 \u0444\u0438\u043D\u0430\u043B\u0430` : "\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0437\u0432\u0443\u0447\u0438\u0442 \u043F\u043E\u0447\u0442\u0438 \u0434\u043E \u043A\u043E\u043D\u0446\u0430"

@@ -257,8 +257,15 @@ enum NativePlayerSheet {
     }
 }
 
+final class NativePlayerClock: ObservableObject {
+    @Published var position = 0.0
+    @Published var blendProgress = 0.0
+    @Published var receivedAt = Date()
+}
+
 final class NativePlayerModel: ObservableObject {
     @Published var state = NativePlayerState()
+    let clock = NativePlayerClock()
     @Published private(set) var artwork: UIImage?
     @Published private(set) var blurredArtwork: UIImage?
     @Published private(set) var nextArtwork: UIImage?
@@ -311,6 +318,9 @@ final class NativePlayerModel: ObservableObject {
                     "entryId": p.entryId,
                     "currentTrack": ["trackId": p.trackId, "title": p.title, "artist": p.artist],
                 ])
+                self.clock.position = self.state.position
+                self.clock.blendProgress = self.state.blendProgress
+                self.clock.receivedAt = Date()
                 self.artwork = store.artwork ?? store.byId[p.trackId]?.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(p.trackId)
                 if !p.trackId.isEmpty { loadNavigation(p.trackId); loadPeaksIfNeeded(p.trackId) }
@@ -323,6 +333,9 @@ final class NativePlayerModel: ObservableObject {
                     "entryId": now.entryId,
                     "currentTrack": ["trackId": now.id, "title": now.title, "artist": now.artist],
                 ])
+                self.clock.position = self.state.position
+                self.clock.blendProgress = self.state.blendProgress
+                self.clock.receivedAt = Date()
                 self.artwork = now.cover.flatMap { NativeCovers.cached($0) }
                 self.reaction = store.reaction(now.id)
                 if !now.id.isEmpty { loadNavigation(now.id); loadPeaksIfNeeded(now.id) }
@@ -341,6 +354,9 @@ final class NativePlayerModel: ObservableObject {
         state = NativePlayerState(["active": true, "playing": true, "duration": 180.0, "position": 160.0,
             "entryId": "visual-a", "currentTrack": ["title": "MORA · Native Player", "artist": "Проверка интерфейса", "trackId": "visual-a"],
             "blend": ["index": 1, "progress": 0.4], "upcoming": [["entryId": "visual-b", "title": "Следующий трек", "artist": "Очередь AutoMix", "transition": ["method": "beatmatch_blend"]]]])
+        clock.position = state.position
+        clock.blendProgress = state.blendProgress
+        clock.receivedAt = receivedAt
         modes = NativeShellStore.shared?.ui.playback ?? NativePlaybackModes()
         artists = [NativeCatalogLink(["id": "77", "title": "Native Artist", "path": "/catalog/artist/77"])!]
         albumPath = "/catalog/album/88"
@@ -415,7 +431,6 @@ final class NativePlayerModel: ObservableObject {
             if nextReaction != self.reaction { self.reaction = nextReaction }
             if !next.active { self.stop(); self.close("close"); return }
             let wasBlending = self.state.blending
-            let prevBlendStyle = self.lastBlendStyleName
             if next.blending {
                 self.lastBlendStyleName = next.activeMixLabel ?? self.lastBlendStyleName
             }
@@ -427,21 +442,20 @@ final class NativePlayerModel: ObservableObject {
                 UIImpactFeedbackGenerator(style: impact).impactOccurred()
             }
             if next.entryId != self.state.entryId { self.scrub = nil }
-            if next != self.state {
-                self.receivedAt = Date()
-                self.state = next
+            let now = Date()
+            if abs(self.clock.position - next.position) > 0.01 || next.playing != self.state.playing || next.entryId != self.state.entryId {
+                self.receivedAt = now
+                self.clock.receivedAt = now
+                self.clock.position = next.position
             }
-            if !next.blending && wasBlending {
-                self.captureTransitionRatingChip(
-                    logId: next.lastTransitionLogId,
-                    styleName: next.lastTransitionStyleName ?? prevBlendStyle ?? "AutoMix"
-                )
-            } else if let logId = next.lastTransitionLogId,
-                      !next.blending,
-                      next.lastTransitionEntryId == next.entryId,
-                      !self.shownRatingLogIds.contains(logId),
-                      self.ratingChip == nil {
-                self.presentRatingChip(logId: logId, styleName: next.lastTransitionStyleName ?? prevBlendStyle ?? "AutoMix")
+            if abs(self.clock.blendProgress - next.blendProgress) > 0.005 || next.blending != self.state.blending {
+                self.clock.blendProgress = next.blendProgress
+            }
+            var discrete = next
+            discrete.position = self.state.position
+            discrete.blendProgress = self.state.blendProgress
+            if discrete != self.state {
+                self.state = next
             }
             if next.trackId != self.navigationTrack { self.loadNavigation(next.trackId) }
             if next.trackId != self.peaksTrack { self.loadPeaksIfNeeded(next.trackId) }
@@ -1354,17 +1368,13 @@ struct NativePlayerView: View {
                         .transition(.opacity).accessibilityHidden(true)
                 }
                 if s.blending {
-                    transitionHudPill(s)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                } else if let chip = model.ratingChip {
-                    transitionRatingChip(logId: chip.logId, styleName: chip.styleName)
+                    NativeTransitionHudPill(clock: model.clock, label: s.activeMixLabel ?? "AutoMix", primaryInk: primaryInk)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .padding(.top, isLandscape ? 12 : 58)
         }
         .animation(.easeOut(duration: 0.25), value: model.banner)
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.ratingChip?.logId)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.44, dampingFraction: 0.85), value: panel)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: s.blending)
         .onChange(of: panel) { _, next in if next != .cover { coverDragOffset = 0 } }
@@ -1466,7 +1476,7 @@ struct NativePlayerView: View {
                 compactLyricsHeader(s)
                     .padding(.top, 4)
                     .padding(.bottom, 6)
-                NativeLyricsView(model: model, externalRefresh: lyricsRefreshToken)
+                NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 16)))
             } else if queueOpen {
@@ -1485,12 +1495,9 @@ struct NativePlayerView: View {
                 Spacer(minLength: 14)
                 metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
             }
-            NativeScrubber(state: s, receivedAt: model.receivedAt, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
+            NativeScrubber(state: s, clock: model.clock, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
                 .padding(.top, showLyrics ? 8 : 16)
             transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
-            if !showLyrics && !queueOpen {
-                mixNowBar(s)
-            }
             if !showLyrics { Spacer(minLength: 6) }
             NativeSystemVolume().frame(height: 30).padding(.top, showLyrics ? 4 : 8)
             bottomActionsBar
@@ -1533,9 +1540,8 @@ struct NativePlayerView: View {
                     metadata
                 }
                 Spacer(minLength: 2)
-                NativeScrubber(state: s, receivedAt: model.receivedAt, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
+                NativeScrubber(state: s, clock: model.clock, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
                 transport(playing: s.playing, compact: true)
-                mixNowBar(s)
                 bottomActionsBar
             }
             .frame(maxWidth: 360)
@@ -1544,7 +1550,7 @@ struct NativePlayerView: View {
                 if queueOpen {
                     NativeQueueContent(model: model)
                 } else {
-                    NativeLyricsView(model: model, externalRefresh: lyricsRefreshToken)
+                    NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1572,109 +1578,6 @@ struct NativePlayerView: View {
             .foregroundStyle(queueOpen ? Color.moraMint : primaryInk.opacity(0.7))
             .background(Circle().fill(Color.moraMint.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
         }
-    }
-
-    @ViewBuilder private func mixNowBar(_ s: NativePlayerState) -> some View {
-        let disabled = s.upcoming.isEmpty || s.blending || model.mixingNow
-        HStack(spacing: 10) {
-            Button { model.mixNow() } label: {
-                HStack(spacing: 6) {
-                    if model.mixingNow {
-                        ProgressView().controlSize(.mini).tint(.moraMint)
-                    } else {
-                        Image(systemName: "waveform.path.ecg")
-                            .font(.caption.weight(.bold))
-                    }
-                    Text(s.blending ? "Микширование…" : "Свести")
-                        .font(.subheadline.weight(.semibold))
-                }
-                .foregroundStyle(disabled ? primaryInk.opacity(0.4) : Color.moraMint)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color.moraMint.opacity(disabled ? 0.08 : 0.16), in: Capsule())
-                .overlay(Capsule().stroke(Color.moraMint.opacity(disabled ? 0.14 : 0.35), lineWidth: 0.8))
-            }
-            .buttonStyle(MoraPressStyle(scale: 0.94))
-            .disabled(disabled)
-            .accessibilityLabel("Свести сейчас со следующим треком")
-            .accessibilityIdentifier("player.mixnow")
-
-            if let next = s.upcoming.first, let label = next.mixLabel, !s.blending {
-                Text(label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(primaryInk.opacity(0.68))
-                    .lineLimit(1)
-            }
-        }
-        .padding(.bottom, 2)
-    }
-
-    private func transitionHudPill(_ s: NativePlayerState) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 7) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.moraMint)
-                    .symbolEffect(.pulse, value: s.blending)
-                Text(s.activeMixLabel ?? "AutoMix")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(primaryInk)
-                    .lineLimit(1)
-                Text("\(Int((s.blendProgress * 100).rounded()))%")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.moraGold)
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(primaryInk.opacity(0.14))
-                    Capsule()
-                        .fill(LinearGradient(colors: [.moraMint, .moraGold], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(6, geo.size.width * CGFloat(min(1, max(0, s.blendProgress)))))
-                }
-            }
-            .frame(height: 3)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(maxWidth: 260)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraMint.opacity(0.35), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
-        .allowsHitTesting(false)
-    }
-
-    private func transitionRatingChip(logId: Int, styleName: String) -> some View {
-        HStack(spacing: 10) {
-            Text("«\(styleName)»")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(primaryInk)
-                .lineLimit(1)
-            Button { model.rateTransition("good") } label: {
-                Image(systemName: "hand.thumbsup.fill")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.moraMint)
-                    .frame(width: 30, height: 28)
-                    .background(Color.moraMint.opacity(0.16), in: Circle())
-            }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
-            .disabled(model.ratingBusy)
-            .accessibilityLabel("Удачный переход")
-            Button { model.rateTransition("bad") } label: {
-                Image(systemName: "hand.thumbsdown.fill")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.moraGold)
-                    .frame(width: 30, height: 28)
-                    .background(Color.moraGold.opacity(0.16), in: Circle())
-            }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
-            .disabled(model.ratingBusy)
-            .accessibilityLabel("Неудачный переход")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.moraMint.opacity(0.28), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
     }
 
     private func sourceBadge(for trackId: String) -> (text: String, icon: String)? {
@@ -1880,7 +1783,6 @@ struct NativePlayerView: View {
     private var backdrop: some View {
         let paletteA = NativeCoverPalette.colors(for: model.artwork)
         let paletteB = NativeCoverPalette.colors(for: model.nextArtwork)
-        let blendRatio = model.state.blending ? min(1, max(0, model.state.blendProgress)) : 0
         let emeraldHint = Color(red: 0.05, green: 0.16, blue: 0.11)
         return ZStack {
             if isLight {
@@ -1891,18 +1793,14 @@ struct NativePlayerView: View {
                     endPoint: .bottomTrailing
                 )
                 if model.state.blending {
-                    LinearGradient(
-                        colors: [paletteB.accent.opacity(0.20), Color.moraBackground],
-                        startPoint: .topTrailing,
-                        endPoint: .bottomLeading
-                    )
-                    .opacity(blendRatio)
+                    NativeBlendLightLayer(clock: model.clock, accent: paletteB.accent)
                 }
             } else {
                 paletteMesh(paletteA, hint: emeraldHint)
                 if model.state.blending {
-                    paletteMesh(paletteB, hint: emeraldHint)
-                        .opacity(blendRatio)
+                    NativeBlendDarkLayer(clock: model.clock) {
+                        paletteMesh(paletteB, hint: emeraldHint)
+                    }
                 }
             }
         }
@@ -2072,8 +1970,73 @@ struct NativePlayerView: View {
     }
 }
 
+private struct NativeTransitionHudPill: View {
+    @ObservedObject var clock: NativePlayerClock
+    let label: String
+    let primaryInk: Color
+
+    var body: some View {
+        let p = min(1, max(0, clock.blendProgress))
+        VStack(spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Color.moraMint)
+                Text(label)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(1)
+                Text("\(Int((p * 100).rounded()))%")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Color.moraGold)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(primaryInk.opacity(0.14))
+                    Capsule()
+                        .fill(LinearGradient(colors: [.moraMint, .moraGold], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(6, geo.size.width * CGFloat(p)))
+                }
+            }
+            .frame(height: 3)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 260)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraMint.opacity(0.35), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct NativeBlendLightLayer: View {
+    @ObservedObject var clock: NativePlayerClock
+    let accent: Color
+
+    var body: some View {
+        LinearGradient(
+            colors: [accent.opacity(0.20), Color.moraBackground],
+            startPoint: .topTrailing,
+            endPoint: .bottomLeading
+        )
+        .opacity(min(1, max(0, clock.blendProgress)))
+    }
+}
+
+private struct NativeBlendDarkLayer<Content: View>: View {
+    @ObservedObject var clock: NativePlayerClock
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .opacity(min(1, max(0, clock.blendProgress)))
+    }
+}
+
 private struct NativeLyricsView: View {
     @ObservedObject var model: NativePlayerModel
+    @ObservedObject var clockState: NativePlayerClock
     var externalRefresh: Int = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -2088,8 +2051,7 @@ private struct NativeLyricsView: View {
 
     private var activeOffset: Double { offsetMs / 1000.0 }
     private func clock() -> Double {
-        let s = model.state
-        return s.position + (s.playing ? Date().timeIntervalSince(model.receivedAt) : 0) + activeOffset
+        return clockState.position + (model.state.playing ? Date().timeIntervalSince(clockState.receivedAt) : 0) + activeOffset
     }
 
     var body: some View {
@@ -2422,30 +2384,45 @@ private struct NativeQueueContent: View {
         let upcoming = model.state.upcoming
         List {
             Group {
-                NativeQueueModes(model: model).padding(.top, 16)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Продолжение").font(.title2.bold())
+                NativeQueueModes(model: model).padding(.top, 14)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Продолжение").font(.title3.weight(.bold))
                     if let label = NativeShellStore.shared?.ui.now?.label, !label.isEmpty {
-                        Text("Из: \(label)").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Из: \(label)").font(.subheadline).foregroundStyle(.white.opacity(0.55))
                     }
                 }
-                if upcoming.isEmpty { Text("Очередь пуста").foregroundStyle(.secondary) }
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+                if upcoming.isEmpty {
+                    Text("Очередь пуста")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.5))
+                        .padding(.top, 8)
+                }
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets())
             ForEach(upcoming) { row in
                 Button { model.editQueue("jump", row.id) } label: {
-                    HStack(spacing: 12) {
-                        NativeCover(url: row.cover ?? NativeShellStore.shared?.byId[row.trackId]?.cover, size: 48, radius: 7, embedded: row.artwork)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(row.title).font(.body.weight(.medium)).lineLimit(1)
-                            Text(row.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                            if let label = row.mixLabel {
-                                Label(label, systemImage: "sparkles").font(.caption.weight(.medium)).foregroundStyle(Color.moraGold)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            NativeCover(url: row.cover ?? NativeShellStore.shared?.byId[row.trackId]?.cover, size: 46, radius: 9, embedded: row.artwork)
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.title).font(.body.weight(.medium)).lineLimit(1)
+                                Text(row.artist).font(.subheadline).foregroundStyle(.white.opacity(0.58)).lineLimit(1)
+                                if let label = row.mixLabel {
+                                    Label(label, systemImage: "sparkles").font(.caption.weight(.medium)).foregroundStyle(Color.moraGold)
+                                }
                             }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                        Rectangle()
+                            .fill(Color.white.opacity(0.06))
+                            .frame(height: 0.5)
+                            .padding(.leading, 58)
                     }
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
@@ -2460,7 +2437,8 @@ private struct NativeQueueContent: View {
                     Button(role: .destructive) { model.editQueue("remove", row.id) } label: { Label("Убрать", systemImage: "minus.circle") }
                 }
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             }
             // Drag to reorder: the moved entry goes after the row above its new place (or after the current track).
             .onMove { from, to in
@@ -2472,7 +2450,19 @@ private struct NativeQueueContent: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0.0),
+                    .init(color: .black, location: 0.90),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 }
 
@@ -2494,14 +2484,15 @@ private struct NativeQueueModes: View {
             Group {
                 if mode == "automix" {
                     HStack(spacing: -7) {
-                        Circle().stroke(lineWidth: 2.5)
-                        Circle().fill().overlay(Circle().fill(on ? Color.moraMint : Color.moraBackground).frame(width: 4, height: 4))
-                    }.frame(width: 30, height: 19)
-                } else { Image(systemName: symbol).font(.title3.weight(.semibold)).contentTransition(.symbolEffect(.replace)) }
+                        Circle().stroke(lineWidth: 2.2)
+                        Circle().fill().overlay(Circle().fill(on ? Color.moraMint : Color.moraBackground).frame(width: 3.5, height: 3.5))
+                    }.frame(width: 26, height: 17)
+                } else { Image(systemName: symbol).font(.callout.weight(.semibold)).contentTransition(.symbolEffect(.replace)) }
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(on ? Color.moraOnMint : Color.moraTextPrimary.opacity(0.65))
-            .background(on ? Color.moraMint : Color.moraTextPrimary.opacity(0.1), in: Capsule())
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .foregroundStyle(on ? Color.moraMint : Color.moraTextPrimary.opacity(0.72))
+            .background(on ? Color.moraMint.opacity(0.20) : Color.white.opacity(0.08), in: Capsule())
+            .overlay(Capsule().stroke(on ? Color.moraMint.opacity(0.40) : Color.white.opacity(0.10), lineWidth: 0.5))
             .opacity(disabled ? 0.35 : 1)
         }
         .buttonStyle(MoraPressStyle(scale: 0.94)).disabled(disabled)
@@ -2526,26 +2517,27 @@ private struct NativeSystemVolume: UIViewRepresentable {
 
 private struct NativeScrubber: View {
     let state: NativePlayerState
-    let receivedAt: Date
+    @ObservedObject var clock: NativePlayerClock
     let pending: Double?
     var peaks: [Double] = []
     var primaryInk: Color = .white
     let seek: (Double) -> Void
     @GestureState private var drag: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("mora.player.waveformScrubber") private var useWaveformScrubber = false
 
     var body: some View {
         let duration = max(state.duration, 1)
         let isDragging = drag != nil
         TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || isDragging || pending != nil)) { context in
-            let live = min(state.duration, state.position + (state.playing ? max(0, context.date.timeIntervalSince(receivedAt)) : 0))
+            let live = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
             let shown = drag ?? pending ?? live
             let shownFrac = min(1, max(0, shown / duration))
             let inMixZone = state.blending || (state.mixStart.map { shown >= $0 } ?? false)
             let activeFill = inMixZone
                 ? LinearGradient(colors: [.moraMint, .moraGold], startPoint: .leading, endPoint: .trailing)
                 : LinearGradient(
-                    colors: [primaryInk.opacity(isDragging ? 1.0 : 0.90), .moraMint.opacity(isDragging ? 0.95 : 0.72)],
+                    colors: [primaryInk.opacity(isDragging ? 1.0 : 0.92), .moraMint.opacity(isDragging ? 0.95 : 0.78)],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -2565,57 +2557,31 @@ private struct NativeScrubber: View {
                     let bEntryX = state.mixBEntry.map { width * min(1, max(0, $0 / duration)) }
 
                     ZStack(alignment: .leading) {
-                        if !peaks.isEmpty {
-                            let maxBarHeight: CGFloat = isDragging ? 38 : 30
-                            let spacing: CGFloat = 2
-                            let barW = max(1.5, (width - CGFloat(max(0, peaks.count - 1)) * spacing) / CGFloat(peaks.count))
-                            if let mixX, let mixW {
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                Color.moraMint.opacity(state.blending ? 0.28 : 0.14),
-                                                Color.moraGold.opacity(state.blending ? 0.24 : 0.12)
-                                            ],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: mixW, height: maxBarHeight + 4)
-                                    .offset(x: mixX)
-                            }
-                            HStack(alignment: .center, spacing: spacing) {
-                                ForEach(0..<peaks.count, id: \.self) { idx in
-                                    let barFrac = (Double(idx) + 0.5) / Double(peaks.count)
+                        if useWaveformScrubber && !peaks.isEmpty {
+                            let maxBarHeight: CGFloat = isDragging ? 36 : 28
+                            Canvas { ctx, size in
+                                let spacing: CGFloat = 2
+                                let count = peaks.count
+                                let barW = max(1.5, (size.width - CGFloat(max(0, count - 1)) * spacing) / CGFloat(count))
+                                if let mixX, let mixW {
+                                    let rect = CGRect(x: mixX, y: (size.height - maxBarHeight - 4) / 2, width: mixW, height: maxBarHeight + 4)
+                                    ctx.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(Color.moraMint.opacity(state.blending ? 0.24 : 0.12)))
+                                }
+                                for idx in 0..<count {
+                                    let barFrac = (Double(idx) + 0.5) / Double(count)
                                     let played = barFrac <= shownFrac
                                     let inMix = mixStartFrac.flatMap { sFrac in
                                         mixEndFrac.map { eFrac in barFrac >= sFrac && barFrac <= eFrac }
                                     } ?? false
-                                    let barColor: Color = {
-                                        if inMix {
-                                            return played ? Color.moraGold : Color.moraMint.opacity(state.blending ? 0.85 : 0.50)
-                                        }
-                                        return played ? Color.moraMint : primaryInk.opacity(0.22)
-                                    }()
-                                    Capsule()
-                                        .fill(barColor)
-                                        .frame(width: barW, height: max(4, maxBarHeight * CGFloat(min(1, max(0.08, peaks[idx])))))
+                                    let color: Color = inMix
+                                        ? (played ? .moraGold : Color.moraMint.opacity(state.blending ? 0.85 : 0.50))
+                                        : (played ? .moraMint : primaryInk.opacity(0.22))
+                                    let h = max(4, maxBarHeight * CGFloat(min(1, max(0.08, peaks[idx]))))
+                                    let rect = CGRect(x: CGFloat(idx) * (barW + spacing), y: (size.height - h) / 2, width: barW, height: h)
+                                    ctx.fill(Path(roundedRect: rect, cornerRadius: barW * 0.5), with: .color(color))
                                 }
                             }
-                            .frame(width: width, height: maxBarHeight, alignment: .leading)
-                            if let mixX {
-                                Capsule()
-                                    .fill(Color.moraMint)
-                                    .frame(width: 2, height: maxBarHeight + 6)
-                                    .offset(x: min(max(0, mixX - 1), max(0, width - 2)))
-                            }
-                            if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
-                                VStack(spacing: 1) {
-                                    Circle().fill(Color.moraGold).frame(width: 5, height: 5)
-                                    Capsule().fill(Color.moraGold).frame(width: 2, height: maxBarHeight)
-                                }
-                                .offset(x: min(max(0, bEntryX - 2.5), max(0, width - 5)))
-                            }
+                            .frame(width: width, height: maxBarHeight + 8)
                             if isDragging {
                                 Capsule()
                                     .fill(primaryInk)
@@ -2623,7 +2589,7 @@ private struct NativeScrubber: View {
                                     .offset(x: min(max(0, x - 1.25), max(0, width - 2.5)))
                             }
                         } else {
-                            let barHeight: CGFloat = isDragging ? 9 : 5
+                            let barHeight: CGFloat = isDragging ? 8 : 5
                             ZStack(alignment: .leading) {
                                 Capsule().fill(primaryInk.opacity(0.18)).frame(height: barHeight)
                                 if let mixX, let mixW {
@@ -2646,27 +2612,27 @@ private struct NativeScrubber: View {
                             .clipShape(Capsule())
                             Capsule()
                                 .fill(activeFill)
-                                .frame(width: x, height: barHeight)
+                                .frame(width: max(barHeight, x), height: barHeight)
                                 .shadow(color: inMixZone ? Color.moraMint.opacity(0.35) : .clear, radius: 6)
                             if let mixX {
                                 Capsule()
                                     .fill(Color.moraMint)
-                                    .frame(width: 2.5, height: isDragging ? 14 : 10)
+                                    .frame(width: 2.5, height: isDragging ? 13 : 9)
                                     .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
                                     .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
                             }
                             if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
                                 Capsule()
                                     .fill(Color.moraGold)
-                                    .frame(width: 2.5, height: isDragging ? 14 : 10)
+                                    .frame(width: 2.5, height: isDragging ? 13 : 9)
                                     .offset(x: min(max(0, bEntryX - 1.25), max(0, width - 2.5)))
                             }
                             if isDragging {
                                 Circle()
                                     .fill(primaryInk)
-                                    .frame(width: 18, height: 18)
+                                    .frame(width: 16, height: 16)
                                     .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
-                                    .offset(x: min(max(0, x - 9), max(0, width - 18)))
+                                    .offset(x: min(max(0, x - 8), max(0, width - 16)))
                                     .transition(.scale(scale: 0.35).combined(with: .opacity))
                             }
                         }

@@ -1840,8 +1840,8 @@ function planDropSwap(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: Non
   }
   if (!best) return null;
   const { d, phrase, dens } = best;
-  const loop = rollable && (!phrase || dens > 0.9);
-  if (!loop && S + tail > ctx.s.maxBlendSeconds) return null;
+  const loopCandidate = rollable && (!phrase || dens > 0.9);
+  const rel = tempoRelation(ga.bpm, gb.bpm);
   // B lands on its own downbeat at the cut; an unsure bar phase starts B from its opening
   const picked = gb.downbeatConfidence >= 0.5 ? pickHandoffEntry(ctx, A, B, d, 0, tail, true) : null;
   const entry = picked?.aligned ? picked.cue : { time: B.audibleStart, score: 0.6, kind: 'start' as const, tags: ['drop-swap-start'] };
@@ -1849,12 +1849,18 @@ function planDropSwap(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: Non
   // energy context: a slower B whose first 8 bars sit 3 dB under A's last two is calm, not a drop
   const energyDelta = powerLevel(B, entry.time, entry.time + 8 * barB) + ctx.gainB - (powerLevel(A, d - 2 * bar, d) + ctx.gainA);
   const calm = gb.bpm < 0.85 * ga.bpm && energyDelta <= -3;
-  const wash = loop && calm, roll = loop && !calm;
+  const wash = loopCandidate && calm;
+  const rateB = rel.ratio;
+  const roll = loopCandidate && !calm && !!picked?.aligned && gb.stable &&
+    rel.stretchPercent <= Math.min(12, ctx.s.maxStretchPercent) &&
+    entry.time + tail * Math.max(1, rateB) <= B.audibleEnd;
+  const loop = wash || roll;
+  if (!loop && S + tail > ctx.s.maxBlendSeconds) return null;
   // v19.4 soft echo out: B enters from its own opening, never a trimmed intro (landing on B's drop made it
   // "slam in" in every listened variant); preserve pickups even after leading silence.
   // A Next press keeps its v19.2 rule: B arrives at its energetic section, not inside a quiet intro.
   const opening = B.audibleStart;
-  const bIn = loop || now !== undefined ? entry : { time: opening, score: 0.6, kind: 'start' as const, tags: ['drop-swap-start'] };
+  const bIn = loopCandidate || now !== undefined ? entry : { time: opening, score: 0.6, kind: 'start' as const, tags: ['drop-swap-start'] };
   // v19.3 echo out breathes (listener: "too fast, the echo cut short"): B opens from its muffled intro
   // over 2-4 of its bars (about 4 s), and the transition lasts until it is open; a Next keeps one bar
   // v19.4 (listener: "the effect is too loud, it takes you out of the music"): two bars, not 2-4
@@ -1888,6 +1894,7 @@ function planDropSwap(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: Non
       lane('B', 'filter', shape(0, Math.min(barB, D - T), x => -0.35 * (1 - smoothstep(x)), 6), [[r3(D - T), 0]]),
     ];
   } else if (roll) {
+    p.tempoB = shape(0, r3(D - T), u => rateB + (1 - rateB) * smoothstep(u));
     const start = Math.round((d - L) * 300) / 300;
     p.aExit = r3(start);
     p.loopA = { start, end: start + L, until: start + 3 * L, crossfade: 0.006,
@@ -1898,6 +1905,18 @@ function planDropSwap(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: Non
       // wash-out: the send rises through the last bar of the roll and closes on the one
       lane('A', 'echo', [[0, 0], [r3(2 * L), 0]], shape(2 * L, T - 0.05, x => 0.8 * smoothstep(x), 6), [[r3(T), 0.8], [r3(T + 0.02), 0], [D, 0]]),
       lane('B', 'gain', [[0, 0], [0.02, 1], [r3(D - T), 1]]),
+    ];
+  } else if (loopCandidate) {
+    // When the tempos are too far apart for a roll, keep the rhythmic exit dry
+    // of B and pass only the filtered high frequencies of A into the echo.
+    const build = r3(Math.max(0, S - bar));
+    p.aExit = r3(d - S);
+    p.automation = [
+      lane('A', 'gain', [[0, 1], [r3(S - 0.03), 1], [r3(S), 0], [D, 0]]),
+      lane('A', 'low', [[0, 1], [build, 1]], shape(build, S - beat, x => 1 - smoothstep(x), 8), [[D, 0]]),
+      lane('A', 'filter', [[0, 0], [build, 0]], shape(build, S, x => 0.65 * smoothstep(x), 8), [[D, 0.65]]),
+      lane('A', 'echo', [[0, 0], [r3(S - beat), 0], [r3(S - 0.05), 0.62], [r3(S), 0.62], [r3(S + 0.02), 0], [D, 0]]),
+      lane('B', 'gain', [[0, 0], [0.02, 0.75], [r3(Math.min(beat, D - T)), 1], [r3(D - T), 1]]),
     ];
   } else {
     p.aExit = r3(d - S);
@@ -1921,8 +1940,8 @@ function planDropSwap(ctx: Ctx, A: TrackAnalysis, B: TrackAnalysis, keyInfo: Non
     wash
       ? `петля с размывом: темпы ${ga.bpm.toFixed(0)} и ${gb.bpm.toFixed(0)} BPM не сводятся, следующий трек спокойнее — последний такт текущего повторяется без ускорения, уходит в фильтр и эхо, следующий мягко поднимается под хвост`
       : roll
-      ? `петля с ускорением: темпы ${ga.bpm.toFixed(0)} и ${gb.bpm.toFixed(0)} BPM не сводятся — последний такт текущего трека перед границей ${phrase ? 'фразы' : 'четырёх тактов'} повторяется и дробится до 1/8 такта под нарастающий фильтр, следующий вступает в полную силу на своей сильной доле`
-      : `смена на сильной доле: темпы ${ga.bpm.toFixed(0)} и ${gb.bpm.toFixed(0)} BPM не сводятся — текущий трек уходит в эхо на границе ${phrase ? 'фразы' : 'четырёх тактов'}, следующий входит со своего начала`,
+      ? `петля с ускорением: темпы ${ga.bpm.toFixed(0)} и ${gb.bpm.toFixed(0)} BPM сведены по ближайшей сетке — последний такт текущего трека перед границей ${phrase ? 'фразы' : 'четырёх тактов'} повторяется и дробится до 1/8 такта под нарастающий фильтр, следующий вступает в полную силу на своей сильной доле`
+      : `смена на сильной доле: темпы ${ga.bpm.toFixed(0)} и ${gb.bpm.toFixed(0)} BPM не сводятся — текущий трек уходит в эхо на границе ${phrase ? 'фразы' : 'четырёх тактов'}, следующий входит ${bIn.kind === 'start' ? 'со своего начала' : 'на сильной доле'}`,
     ...(fallbackReason ? [fallbackReason] : []),
     roll || wash ? 'два ритма не звучат одновременно: под первым тактом следующего звучит только отфильтрованный хвост эха'
       : 'два ритма не звучат одновременно: эхо текущего на 3/4 доли, приглушённое фильтром, звучит под первым тактом следующего',

@@ -77,14 +77,14 @@ describe('Wave 1 server features', () => {
     const stylesRes = await app.app.inject('/api/automix/dj-styles');
     expect(stylesRes.statusCode).toBe(200);
     const stylesJson = stylesRes.json();
-    expect(stylesJson.styles.length).toBeGreaterThanOrEqual(23);
+    expect(stylesJson.styles).toHaveLength(20);
     expect(stylesJson.profiles.map((p: { id: string }) => p.id)).toEqual(['chill', 'balanced', 'club', 'chaos']);
 
     const put = await app.app.inject({
       method: 'PUT',
       url: '/api/settings',
       payload: {
-        automix: { djProfile: 'club', disabledDjStyles: ['backspin-slam', 'nonexistent-style'] },
+        automix: { djProfile: 'club', disabledDjStyles: ['beat-gate-cut', 'backspin-slam', 'nonexistent-style'] },
         ui: { theme: 'amoled' },
         downloads: { keepLikes: 999, maxCacheGb: 12.5 },
         desktop: { discordRpc: true, globalHotkeys: false },
@@ -93,7 +93,7 @@ describe('Wave 1 server features', () => {
     expect(put.statusCode).toBe(200);
     const saved = put.json();
     expect(saved.automix.djProfile).toBe('club');
-    expect(saved.automix.disabledDjStyles).toEqual(['backspin-slam']);
+    expect(saved.automix.disabledDjStyles).toEqual(['beat-gate-cut']);
     expect(saved.ui.theme).toBe('amoled');
     expect(saved.downloads.keepLikes).toBe(200);
     expect(saved.downloads.maxCacheGb).toBe(12.5);

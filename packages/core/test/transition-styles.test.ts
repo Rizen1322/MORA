@@ -125,24 +125,11 @@ describe('v19 transition styles', () => {
     expect(q.bDelay).toBe(q.swapAt);
   });
 
-  it('loop roll: without a clean exit A’s last bar is caught and rolled 1 → 1/2 → 1/4 → 1/8 bar, B drops on the one', () => {
-    const a = song('a', 124), p = planTransition(a, song('b', 160), S);
-    expect(p.debug.variant).toBe('loop-roll');
-    const loop = p.loopA!, L = loop.end - loop.start;
-    expect(L).toBeCloseTo(4 * 60 / 124, 2);
-    loop.roll!.forEach((r, i) => expect(r.length / L).toBeCloseTo([0.5, 0.25, 0.125][i], 9));
-    // the engine accepts the loop and its rolls at both sample rates (whole-frame grid)
-    for (const sr of [44100, 48000]) {
-      const source = new LoopPcmSource({ totalFrames: 180 * sr, read: () => true }, sr);
-      expect(source.setLoop(planToArmed(p, sr, 'a', 'b').loopA!)).toBe(true);
-    }
-    expect(loop.until - loop.start).toBeCloseTo(3 * L, 9);
-    // the rolled bar is the one before A's phrase boundary; B starts exactly when the roll ends
-    expect(a.analysis!.phrases.some(t => Math.abs(t - loop.end) < 0.004)).toBe(true);
-    expect(p.aExit).toBeCloseTo(loop.start, 3);
-    expect(p.bDelay).toBeCloseTo(3 * L, 3);
-    expect(pointValue(lane(p, 'B', 'gain')!, 0.05)).toBe(1);
-    expect(pointValue(lane(p, 'A', 'filter')!, p.swapAt)).toBeCloseTo(0.6, 3);
+  it('uses the echo handoff for a large tempo gap even without a sparse exit', () => {
+    const p = planTransition(song('a', 124), song('b', 160), S);
+    expect(p.debug.variant).toBe('drop-swap');
+    expect(p.loopA).toBeUndefined();
+    expect(p.bDelay).toBe(p.swapAt);
   });
 
   it('echo out: B has no bass gate and no filter (v19.4 soft)', () => {
@@ -167,8 +154,8 @@ describe('v19 transition styles', () => {
       const source = new LoopPcmSource({ totalFrames: 180 * sr, read: () => true }, sr);
       expect(source.setLoop(planToArmed(p, sr, 'a', 'b').loopA!)).toBe(true);
     }
-    // the same pair with an energetic B keeps the build-up roll
-    expect(planTransition(song('a', 129), song('b', 90), S).debug.variant).toBe('loop-roll');
+    // The energetic version releases the rhythm before the tempo switch.
+    expect(planTransition(song('a', 129), song('b', 90), S).debug.variant).toBe('drop-swap');
   });
 
   it('Next uses the same moves on the next downbeat', () => {

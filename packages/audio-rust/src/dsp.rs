@@ -718,7 +718,7 @@ impl Tone {
         self.gains = std::array::from_fn(|i| {
             round(v["gains"][i].as_f64().unwrap_or(0.).clamp(-12., 12.) * 10.) / 10.
         });
-        let headroom = if v["autoHeadroom"] != false {
+        let headroom = if v["autoHeadroom"] == true {
             let cs: Vec<_> = BANDS
                 .iter()
                 .zip(self.gains)
@@ -805,6 +805,7 @@ impl Tone {
             let dp = (self.pre_target - self.pre) / n;
             let db = (self.bal_target - self.bal).clamp(-0.02, 0.02) / n;
             let dm = (self.mono_target - self.mono).clamp(-0.02, 0.02) / n;
+            let has_boost = self.on && self.cur.iter().any(|&g| g > 0.01);
             for i in s..e {
                 self.pre += dp;
                 self.bal += db;
@@ -812,8 +813,22 @@ impl Tone {
                 let xl = l[i] as f64 * self.pre;
                 let xr = r[i] as f64 * self.pre;
                 let m = (xl + xr) * 0.5;
-                l[i] = ((xl + (m - xl) * self.mono) * (1. - self.bal).min(1.)) as f32;
-                r[i] = ((xr + (m - xr) * self.mono) * (1. + self.bal).min(1.)) as f32;
+                let mut out_l = (xl + (m - xl) * self.mono) * (1. - self.bal).min(1.);
+                let mut out_r = (xr + (m - xr) * self.mono) * (1. + self.bal).min(1.);
+                if has_boost {
+                    if out_l > 0.88 {
+                        out_l = 0.88 + 0.12 * ((out_l - 0.88) / 0.12).tanh();
+                    } else if out_l < -0.88 {
+                        out_l = -0.88 + 0.12 * ((out_l + 0.88) / 0.12).tanh();
+                    }
+                    if out_r > 0.88 {
+                        out_r = 0.88 + 0.12 * ((out_r - 0.88) / 0.12).tanh();
+                    } else if out_r < -0.88 {
+                        out_r = -0.88 + 0.12 * ((out_r + 0.88) / 0.12).tanh();
+                    }
+                }
+                l[i] = out_l as f32;
+                r[i] = out_r as f32;
             }
             if (self.pre_target - self.pre).abs() < 1e-6 {
                 self.pre = self.pre_target;

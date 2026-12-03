@@ -1,4 +1,4 @@
-use super::{common::*, voice_measure::*};
+use super::{common::*, primitives::tempo_relation, voice_measure::*};
 use serde_json::{Value, json};
 fn mean(an: &Value, curve: &str, from: f64, to: f64, clamp_lo: bool) -> f64 {
     let rate = n(&an["curves"], "rate");
@@ -371,7 +371,12 @@ pub fn instrumental_loop(
         {
             continue;
         }
-        let roll = s0["djPhrasing"] != false
+        let gb = &b["beat"];
+        let clocks_agree = gb["stable"] == true && n(gb, "confidence") >= 0.7
+            && n(gb, "jitterMs") <= 16.
+            && n(&tempo_relation(60. / n(g, "period"), 60. / n(gb, "period")), "stretchPercent")
+                <= 2f64.min(n(s0, "maxStretchPercent"));
+        let roll = clocks_agree && s0["djPhrasing"] != false
             && s(s0, "style") == "auto"
             && length >= 1.6
             && until - start >= length * 1.875;

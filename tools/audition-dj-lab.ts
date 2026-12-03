@@ -7,6 +7,7 @@ import {
   DEFAULT_AUTOMIX_SETTINGS,
   finalistSpans,
   planTransition,
+  tempoRelation,
   renderTransitionOffline,
   type OfflineRender,
   type PlannerTrack,
@@ -336,6 +337,7 @@ function renderAndVerify(
     render.metrics.underruns > 0 ||
     !check.finite ||
     check.peak >= 1.0 ||
+    render.metrics.maxLimiterReductionDb > 4 ||
     check.longestSilence >= 1.0
   ) {
     throw new Error(`QC failed: ${JSON.stringify({ ...render.metrics, ...check, events: render.events.map((e) => e.type) })}`);
@@ -482,10 +484,38 @@ document.addEventListener('play', e => {
 `;
 }
 
+function renderListenPage(sections: StyleSection[]): string {
+  return `<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DJ Lab · Переходы</title>
+<style>
+  :root { color-scheme: light dark }
+  body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui }
+  section { border-top: 1px solid GrayText; margin-top: 1.25rem }
+  p { margin: .75rem 0 .25rem }
+  audio { display: block; width: min(100%, 34rem); margin: .25rem 0 1rem }
+</style>
+<h1>Переходы DJ Lab</h1>
+<p>До 6 секунд трека A перед эффектом и 6 секунд трека B после перехода.</p>
+${sections.map((s) => `<section><h2>${esc(s.name)}</h2>
+${s.entries.map((e) => `<p>${esc(e.fromLabel)} → ${esc(e.toLabel)}</p>
+<audio controls preload="none" aria-label="${esc(s.name)} — ${esc(e.fromLabel)} → ${esc(e.toLabel)}" src="${esc(e.afterFile)}"></audio>`).join('') || '<p>Подходящая пара в библиотеке не найдена.</p>'}
+</section>`).join('')}
+<script>
+document.addEventListener('play', (event) => {
+  if (event.target instanceof HTMLAudioElement) {
+    for (const audio of document.querySelectorAll('audio')) if (audio !== event.target) audio.pause();
+  }
+}, true);
+</script>
+</html>`;
+}
+
 function main(): void {
   const dataDir = path.resolve(arg('--data-dir', DEFAULT_DATA_DIR));
   const ffmpeg = arg('--ffmpeg', DEFAULT_FFMPEG);
   const outDir = path.resolve(arg('--out', DEFAULT_OUT));
+  const listenOnly = process.argv.includes('--listen-only');
   const stylesArg = arg('--styles', '');
   const styleFilter = stylesArg
     ? new Set(stylesArg.split(',').map((s) => s.trim()).filter(Boolean) as DjLabStyleId[])
@@ -501,11 +531,13 @@ function main(): void {
   console.log(`Loaded ${tracks.length} tracks from ${dataDir} (cached PCM: ${pcmCache.size})`);
   if (tracks.length < 2) throw new Error('Need at least 2 analyzed cached tracks');
 
-  const cachePath = path.join(outDir, 'features-cache.json');
-  const { features, readableTracks } = loadOrComputeFeatures(tracks, pcmCache, ffmpeg, cachePath);
+  const cachePath = arg('--features-cache', path.join(outDir, 'features-cache.json'));
+  const { features, readableTracks } = listenOnly
+    ? { features: new Map<string, DjTrackFeatures>(), readableTracks: tracks }
+    : loadOrComputeFeatures(tracks, pcmCache, ffmpeg, cachePath);
   console.log(`Readable tracks for audition: ${readableTracks.length}`);
   if (readableTracks.length < 2) throw new Error('Need at least 2 readable tracks with PCM');
-  const djTracks = readableTracks.map((t) => ({ track: t, djTrack: toDjTrack(t, features.get(t.hash)) }));
+  const djTracks = readableTracks.map((t) => ({ track: t, djTrack: listenOnly ? pt(t) : toDjTrack(t, features.get(t.hash)) }));
 
   const styleCandidates = new Map<DjLabStyleId, { a: Track; b: Track; plan: TransitionPlan }[]>();
   for (const s of activeStyles) styleCandidates.set(s.id, []);
@@ -537,29 +569,42 @@ function main(): void {
     const candidateCount = cands.length;
     console.log(`[Style] ${spec.id}: ${candidateCount} candidate pairs`);
 
-    const ranked = [...cands].sort((x, y) => {
-      const score = (c: { a: Track; b: Track; plan: TransitionPlan }) =>
-        c.plan.confidence -
-        0.08 * ((usedTracks.get(c.a.hash) ?? 0) + (usedTracks.get(c.b.hash) ?? 0)) -
-        2 * (usedPairs.get(`${c.a.hash}/${c.b.hash}`) ?? 0);
-      return score(y) - score(x);
-    });
-
+    const ranked = [...cands];
     const entries: AuditionEntry[] = [];
     const rejectReasons: string[] = [];
-
-    for (const c of ranked) {
-      if (entries.length >= 2) break;
+    while (entries.length < 2 && ranked.length) {
+      const score = (c: { a: Track; b: Track; plan: TransitionPlan }) => {
+        const aBpm = c.a.analysis.beat?.bpm ?? 0;
+        const bBpm = c.b.analysis.beat?.bpm ?? 0;
+        let exampleBonus = 0;
+        if (listenOnly && spec.id === 'club-loop-roll') {
+          const rel = tempoRelation(aBpm, bBpm);
+          exampleBonus = entries.length === 0 && rel.m === 2
+            ? 5 / (1 + (Math.abs(aBpm - 130) + 2 * Math.abs(bBpm - 70)) / 7)
+            : entries.length === 1 && rel.m === 1 ? 1 : 0;
+        } else if (listenOnly && spec.id === 'fakeout-drop-swap') {
+          exampleBonus = !!c.plan.loopA === (entries.length === 0) ? 0.6 : 0;
+        }
+        // At the handoff the planned level should follow the musical move, with a little room for a drop.
+        const levelDelta = c.b.analysis.bodyRmsDb + c.plan.gainB - c.a.analysis.bodyRmsDb - c.plan.gainA;
+        const reuse = (usedTracks.get(c.a.hash) ?? 0) + (usedTracks.get(c.b.hash) ?? 0);
+        const sameSection = entries.some((e) => [e.fromHash, e.toHash].includes(c.a.hash) || [e.fromHash, e.toHash].includes(c.b.hash));
+        return c.plan.confidence + exampleBonus - (listenOnly ? 0.04 * Math.abs(levelDelta) + Number(sameSection) * 0.55 : 0)
+          - 0.08 * reuse - 2 * (usedPairs.get(`${c.a.hash}/${c.b.hash}`) ?? 0);
+      };
+      ranked.sort((x, y) => score(y) - score(x));
+      const c = ranked.shift()!;
       if (entries.some((e) => e.fromHash === c.a.hash && e.toHash === c.b.hash)) continue;
       try {
-        const beforePlan = planTransition(ptNoVocals(c.a), ptNoVocals(c.b), DEFAULT_AUTOMIX_SETTINGS);
-        const beforeRes = renderAndVerify(c.a, c.b, beforePlan, pcmCache, ffmpeg);
+        const beforePlan = listenOnly ? null : planTransition(ptNoVocals(c.a), ptNoVocals(c.b), DEFAULT_AUTOMIX_SETTINGS);
+        const beforeRes = beforePlan && renderAndVerify(c.a, c.b, beforePlan, pcmCache, ffmpeg);
         const afterRes = renderAndVerify(c.a, c.b, c.plan, pcmCache, ffmpeg);
+        if (listenOnly && Math.abs(afterRes.handoffJumpDb) > 7) throw new Error('Large level change at handoff');
 
         const idx = entries.length + 1;
         const beforeFile = `before-${spec.id}-${idx}.wav`;
         const afterFile = `after-${spec.id}-${idx}.wav`;
-        fs.writeFileSync(path.join(outDir, beforeFile), encodeWav(beforeRes.render.L, beforeRes.render.R, beforeRes.sampleRate));
+        if (beforeRes) fs.writeFileSync(path.join(outDir, beforeFile), encodeWav(beforeRes.render.L, beforeRes.render.R, beforeRes.sampleRate));
         fs.writeFileSync(path.join(outDir, afterFile), encodeWav(afterRes.render.L, afterRes.render.R, afterRes.sampleRate));
 
         usedPairs.set(`${c.a.hash}/${c.b.hash}`, (usedPairs.get(`${c.a.hash}/${c.b.hash}`) ?? 0) + 1);
@@ -573,17 +618,17 @@ function main(): void {
           toHash: c.b.hash,
           beforeFile,
           afterFile,
-          beforeMethod: beforePlan.method,
-          beforeReasons: beforePlan.reasons,
+          beforeMethod: beforePlan?.method ?? '',
+          beforeReasons: beforePlan?.reasons ?? [],
           afterStyle: spec.id,
           afterReasons: c.plan.reasons,
-          beforeMetrics: {
+          beforeMetrics: beforeRes ? {
             peak: beforeRes.peak,
             limiterDb: beforeRes.render.metrics.maxLimiterReductionDb,
             preRmsDb: beforeRes.preRmsDb,
             postRmsDb: beforeRes.postRmsDb,
             handoffJumpDb: beforeRes.handoffJumpDb,
-          },
+          } : {},
           afterMetrics: {
             peak: afterRes.peak,
             limiterDb: afterRes.render.metrics.maxLimiterReductionDb,
@@ -618,7 +663,7 @@ function main(): void {
   for (const spec of activeStyles) sections.push(sectionById.get(spec.id)!);
 
   // Build 5-transition DJ Director Auto-Set
-  const dir = buildDirectorSequence(readableTracks, features);
+  const dir = listenOnly ? { seq: [], plans: [], styles: [] } : buildDirectorSequence(readableTracks, features);
   const directorEntries: AuditionEntry[] = [];
   for (let i = 0; i < dir.plans.length; i++) {
     const a = dir.seq[i];
@@ -671,7 +716,7 @@ function main(): void {
 
   const upgraded = sections.filter((s) => s.category === 'upgraded');
   const added = sections.filter((s) => s.category === 'new');
-  const html = renderHtml(upgraded, added, directorEntries, readableTracks.length, !!styleFilter);
+  const html = listenOnly ? renderListenPage(sections) : renderHtml(upgraded, added, directorEntries, readableTracks.length, !!styleFilter);
   fs.writeFileSync(path.join(outDir, 'index.html'), html);
   fs.writeFileSync(
     path.join(outDir, 'manifest.json'),

@@ -507,11 +507,11 @@ struct NativeIconBadge: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: size * 0.48, weight: .semibold))
-            .foregroundStyle(tint)
+            .font(.system(size: size * 0.45, weight: .semibold))
+            .foregroundStyle(tint.opacity(0.95))
             .frame(width: size, height: size)
-            .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).stroke(tint.opacity(0.24), lineWidth: 0.75))
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).stroke(tint.opacity(0.18), lineWidth: 0.5))
             .accessibilityHidden(true)
     }
 }
@@ -1461,6 +1461,7 @@ struct NativeSearchView: View {
     @State private var lastSearchedQuery = ""
     @State private var playGeneration = 0
     @State private var failure: String?
+    @State private var localMatches: [NativeTrack] = []
     private var query: String { store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var source: String { store.searchSource }
     private var scope: String { store.searchScope }
@@ -1471,7 +1472,11 @@ struct NativeSearchView: View {
             : ["all", "local"] + Self.publicSources + ["yandex"]
     }
     private var sources: [String] { source == "all" ? Self.publicSources + (store.ui.wave.yandex ? ["yandex"] : []) : source == "local" ? [] : [source] }
-    private var local: [NativeTrack] { query.isEmpty ? [] : NativeSearchText.filter(store.library, query) }
+
+    private func refreshLocalMatches() {
+        let q = query
+        localMatches = q.isEmpty ? [] : NativeSearchText.filter(store.library, q)
+    }
 
     var body: some View {
         List {
@@ -1549,9 +1554,12 @@ struct NativeSearchView: View {
             loadingTrackId = nil
             if value != "yandex" { store.searchScope = "all" }
         }
+        .onAppear { refreshLocalMatches() }
+        .onChange(of: store.library.count) { _, _ in refreshLocalMatches() }
         .onChange(of: store.searchQuery) { _, value in
             loadingTrackId = nil
             if value.count > 200 { store.searchQuery = String(value.prefix(200)) }
+            refreshLocalMatches()
         }
         .alert("Не удалось выполнить", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) { Button("Понятно", role: .cancel) {} } message: { Text(failure ?? "") }
     }
@@ -1577,7 +1585,7 @@ struct NativeSearchView: View {
     }
     private var filters: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(availableSourceChips, id: \.self) { value in
@@ -1590,22 +1598,23 @@ struct NativeSearchView: View {
                                 Text(Self.shortTitle(value))
                                     .font(.subheadline.weight(selected ? .semibold : .medium))
                                     .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .foregroundStyle(selected ? Color.moraBackground : .white.opacity(0.85))
-                                    .background(selected ? Color.moraMint : Color.moraSurface, in: Capsule())
-                                    .overlay(Capsule().stroke(selected ? Color.clear : Color.white.opacity(0.1), lineWidth: 0.75))
+                                    .padding(.vertical, 7)
+                                    .foregroundStyle(selected ? Color.moraBackground : .white.opacity(0.84))
+                                    .background(selected ? Color.moraMint : Color.white.opacity(0.07), in: Capsule())
+                                    .overlay(Capsule().stroke(selected ? Color.clear : Color.white.opacity(0.09), lineWidth: 0.5))
                             }
                             .buttonStyle(MoraPressStyle())
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
+                    .padding(.horizontal, 16)
                 }
                 .accessibilityIdentifier("search.source")
 
                 if source == "yandex" {
                     let scopes: [(String, String)] = [("all", "Всё"), ("track", "Треки"), ("artist", "Артисты"), ("album", "Альбомы"), ("playlist", "Плейлисты")]
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 7) {
                             ForEach(scopes, id: \.0) { value, label in
                                 let selected = store.searchScope == value
                                 Button {
@@ -1614,23 +1623,25 @@ struct NativeSearchView: View {
                                     else { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { store.searchScope = value } }
                                 } label: {
                                     Text(label)
-                                        .font(.caption.weight(selected ? .bold : .semibold))
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 7)
-                                        .foregroundStyle(selected ? Color.moraMint : .white.opacity(0.75))
-                                        .background(selected ? Color.moraMint.opacity(0.18) : Color.moraSurface, in: Capsule())
-                                        .overlay(Capsule().stroke(selected ? Color.moraMint.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 0.75))
+                                        .font(.caption.weight(selected ? .semibold : .medium))
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 6)
+                                        .foregroundStyle(selected ? Color.moraMint : .white.opacity(0.68))
+                                        .background(selected ? Color.moraMint.opacity(0.16) : Color.white.opacity(0.05), in: Capsule())
+                                        .overlay(Capsule().stroke(selected ? Color.moraMint.opacity(0.35) : Color.clear, lineWidth: 0.5))
                                 }
                                 .buttonStyle(MoraPressStyle())
                                 .accessibilityAddTraits(selected ? .isSelected : [])
                             }
                         }
+                        .padding(.horizontal, 16)
                     }
                     .accessibilityIdentifier("search.scope")
                 }
             }
             .padding(.vertical, 2)
         }
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
@@ -1738,7 +1749,7 @@ struct NativeSearchView: View {
         .listRowSeparator(.hidden)
     }
     private var localSection: some View {
-        let matches = local
+        let matches = localMatches
         return Section("Моя музыка") {
             if matches.isEmpty {
                 Text("Ничего не найдено")
@@ -1960,22 +1971,41 @@ struct NativeSearchView: View {
             remember()
             store.openCatalog(item.path, title: item.title, detail: item.detail, cover: item.cover, isArtist: isArtist)
         } label: {
-            HStack(spacing: 12) {
-                NativeCover(url: item.cover, size: isArtist ? 52 : 48, radius: isArtist ? 26 : 8, monogram: item.title)
-                    .overlay(Group {
-                        if isArtist { Circle().stroke(Color.white.opacity(0.16), lineWidth: 1) }
-                        else { RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75) }
-                    })
-                    .shadow(color: .black.opacity(isArtist ? 0.3 : 0), radius: 5, y: 2)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).fontWeight(.semibold).lineLimit(1)
-                    Text(item.detail.isEmpty && isArtist ? "Исполнитель" : item.detail)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            VStack(spacing: 0) {
+                HStack(spacing: 13) {
+                    NativeCover(url: item.cover, size: 52, radius: isArtist ? 26 : 10, monogram: item.title)
+                        .overlay(Group {
+                            if isArtist { Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75) }
+                            else { RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5) }
+                        })
+                        .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(item.detail.isEmpty && isArtist ? "Исполнитель" : item.detail)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.32))
                 }
-                Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.frame(minHeight: 58).contentShape(Rectangle())
-        }.buttonStyle(MoraRowPressStyle()).listRowBackground(Color.clear)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+                Rectangle()
+                    .fill(Color.white.opacity(0.06))
+                    .frame(height: 0.5)
+                    .padding(.leading, 65)
+            }
+        }
+        .buttonStyle(MoraRowPressStyle())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
     }
     @ViewBuilder private func hitContextButtons(_ track: NativeTrack, _ hit: NativeSearchHit, _ source: String, _ session: String) -> some View {
         actionButton("Играть следующим", "text.line.first.and.arrowtriangle.forward", "next", track, source, session)

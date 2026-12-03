@@ -97,7 +97,7 @@ struct NativePlayerState: Equatable {
 
     static func isHardImpact(djStyle: String?, method: String?) -> Bool {
         let hardStyles: Set<String> = [
-            "slam-on-the-one", "backspin-slam", "club-vinyl-brake", "fakeout-drop-swap",
+            "slam-on-the-one", "club-vinyl-brake", "fakeout-drop-swap",
             "double-drop", "riser-tension-hijack", "filter-stutter-drop", "beat-gate-cut", "club-echo-drop"
         ]
         if let djStyle, hardStyles.contains(djStyle) { return true }
@@ -116,8 +116,6 @@ struct NativePlayerState: Equatable {
             "loop-b-intro-lock": "Луп-интро",
             "space-reverb-wash": "Реверб-фриз",
             "cross-filter-x-swap": "Кросс-фильтр",
-            "spiral-echo-launch": "Спиральное эхо",
-            "backspin-slam": "Бэкспин",
             "beat-gate-cut": "Бит-гейт",
             "sidechain-pump-blend": "Сайдчейн-сведение",
             "double-drop": "Дабл-дроп",
@@ -125,7 +123,6 @@ struct NativePlayerState: Equatable {
             "slam-on-the-one": "Слэм в сильную долю",
             "submerge-emerge": "Подводный фильтр",
             "eq-ghost-blend": "Призрачный EQ-микс",
-            "air-peel-handoff": "Воздушный срез верхов",
             "half-double-gearshift": "Двойной / половинный темп",
             "filter-stutter-drop": "Фильтр-чоппер",
             "tempo-ladder-ride": "Разгон темпа",

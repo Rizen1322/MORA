@@ -240,7 +240,7 @@ final class NativeCatalogState {
             let hasMore = data["hasMoreAlbums"] as? Bool == true
             var albumRows = Self.shelf(albums.map { Self.albumLink($0) }, round: false)
             if hasMore {
-                albumRows.append(["kind": "button", "title": "Ещё альбомы", "act": ["name": "catalogMore", "args": ["id": id]]])
+                albumRows.append(["kind": "button", "title": "Показать все альбомы", "symbol": "square.stack", "act": ["name": "catalogMore", "args": ["id": id]]])
             }
             var sections: [[String: Any]] = [
                 ["rows": [Self.hero(style: "artist", title: name, cover: artist["imageUrl"] as? String, subtitle: genres, detail: nil, playable: !popular.isEmpty, items: popular, context: ["type": "artist", "id": id, "label": name])]],
@@ -634,11 +634,12 @@ final class NativeCatalogState {
             actions.append(["title": "Скачать", "symbol": "arrow.down.circle", "act": ["name": "catalogTrack", "args": ["kind": "download", "track": canonicalTrack]]])
             var row: [String: Any] = [
                 "kind": "item",
-                "title": duration > 0 ? "\(title) · \(Self.time(duration))" : title,
+                "title": title,
                 "subtitle": subtitle,
                 "act": ["name": "catalogPlay", "args": playPayload],
                 "actions": actions,
             ]
+            if duration > 0 { row["tag"] = Self.time(duration) }
             if let cover = track["coverUrl"] as? String, !cover.isEmpty { row["cover"] = cover }
             return row
         }
