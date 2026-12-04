@@ -580,7 +580,7 @@ private func eqPeakDb(_ gains: [Double], _ fs: Double) -> Double {
     }
     return best
 }
-private func preampFor(_ s: ToneSettings, _ fs: Double) -> Double { s.preampDb - (s.autoHeadroom ? eqPeakDb(s.gains, fs) : 0) }
+private func preampFor(_ s: ToneSettings, _ fs: Double) -> Double { s.preampDb }
 
 final class MasterTone {
     private var target = ToneSettings(nil)

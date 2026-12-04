@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Pause, Play, SkipBack, SkipForward, Waveform, X } from '@phosphor-icons/react';
+import { Pause, Play, SkipBack, SkipForward, Waveform, CaretDown } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
@@ -26,6 +26,8 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
   const ready = useApp((s) => s.lyricsReady);
   const t = trackOf(p.queue[p.index]?.trackId);
   const nextTrack = trackOf((p.transition?.active ? p.transition.plan.toTrackId : p.nextPlan?.toTrackId) ?? p.queue[p.index + 1]?.trackId);
+  const transitionFrom = p.transition?.active ? trackOf(p.transition.plan.fromTrackId) : undefined;
+  const transitionTo = p.transition?.active ? trackOf(p.transition.plan.toTrackId) : undefined;
   const dialogRef = useRef<HTMLDivElement>(null);
   const lyricsBoxRef = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
@@ -95,8 +97,11 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="party-mode" role="dialog" aria-modal="true" aria-label="Режим вечеринки" ref={dialogRef}>
-      <PlayerBackdrop cover={t.coverUrl} next={nextTrack?.coverUrl ?? null} k={k} />
+      <PlayerBackdrop cover={transitionFrom?.coverUrl ?? t.coverUrl} next={transitionTo?.coverUrl ?? nextTrack?.coverUrl ?? null} k={k} />
       <header className="party-top">
+        <button type="button" className="icon-btn party-close" onClick={onClose} aria-label="Закрыть режим вечеринки" title="Закрыть">
+          <CaretDown size={24} />
+        </button>
         <div className="party-track">
           <div className="caption muted">Режим вечеринки</div>
           <div className="t-title ellipsis">{t.title} — <span className="muted">{t.artist}</span></div>
@@ -111,9 +116,6 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
               <span className="party-next-method">{methodShort(p.nextPlan)}</span>
             </span>
           ) : null}
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Выйти из режима вечеринки">
-            <X size={16} /> Выйти
-          </button>
         </div>
         <WindowControls />
       </header>
@@ -122,9 +124,12 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
         <div className="party-cover-stage">
           <div className={`party-sleeve ${playing ? 'is-playing' : ''}`}>
             <div className="party-vinyl" aria-hidden="true" />
-            <Swap k={t.id}>
-              <Cover url={t.coverUrl} seed={t.album || t.id} alt={`Обложка: ${t.title}`} />
-            </Swap>
+            <div className="party-covers">
+              {transitionFrom && transitionTo ? <>
+                <div className="party-cover-layer"><Cover url={transitionFrom.coverUrl} seed={transitionFrom.album || transitionFrom.id} alt={`Обложка: ${transitionFrom.title}`} /></div>
+                <div className="party-cover-layer" style={{ opacity: k }}><Cover url={transitionTo.coverUrl} seed={transitionTo.album || transitionTo.id} alt={`Обложка: ${transitionTo.title}`} /></div>
+              </> : <div className="party-cover-layer"><Swap k={t.id}><Cover url={t.coverUrl} seed={t.album || t.id} alt={`Обложка: ${t.title}`} /></Swap></div>}
+            </div>
           </div>
           {nextTrack && (
             <div className="caption muted ellipsis" style={{ maxWidth: '100%' }}>

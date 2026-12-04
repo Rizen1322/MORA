@@ -194,22 +194,42 @@ body::after {
     transition: grid-template-columns 260ms var(--ease);
   }
   .app.sidebar-collapsed {
-    --sidebar-w: 0px;
+    --sidebar-w: 76px;
   }
   .app.sidebar-collapsed .sidebar {
-    width: 0;
-    min-width: 0;
-    padding: 0;
+    width: 76px;
+    min-width: 76px;
+    padding: 12px 10px;
     overflow: hidden;
-    opacity: 0;
-    pointer-events: none;
-    visibility: hidden;
+    opacity: 1;
+    pointer-events: auto;
+    visibility: visible;
+  }
+  .app.sidebar-collapsed .sidebar .label-text,
+  .app.sidebar-collapsed .sidebar .side-section,
+  .app.sidebar-collapsed .sidebar .nav-group-label,
+  .app.sidebar-collapsed .sidebar .brand span,
+  .app.sidebar-collapsed .sidebar .sidebar-collapse-btn {
+    display: none;
+  }
+  .app.sidebar-collapsed .sidebar-brand-row,
+  .app.sidebar-collapsed .sidebar .nav a {
+    justify-content: center;
+  }
+  .app.sidebar-collapsed .sidebar .nav a {
+    padding-inline: 10px;
+  }
+  .app.sidebar-collapsed .sidebar .nav a .wave-dot {
+    position: absolute;
+    top: 8px;
+    right: 7px;
+    margin: 0;
   }
   .app.sidebar-collapsed .main {
-    margin-left: 10px;
+    margin-left: 0;
   }
   .app.sidebar-collapsed .upload-card {
-    left: 24px;
+    left: 92px;
   }
   .sidebar-collapse-btn {
     display: inline-grid;
@@ -3338,3 +3358,19 @@ button:disabled { cursor: default; }
 .source-check input, .source-row-check { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 
 :root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after { animation-duration:1ms!important; animation-iteration-count:1!important; transition-duration:1ms!important; scroll-behavior:auto!important; }
+
+/* Album pages: one switch for the whole album's joins. */
+.album-transitions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 8px 0 18px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-2);
+}
+.album-transitions-row > span { display: grid; gap: 3px; min-width: 0; }
+.album-transitions-row strong { font-size: 13px; font-weight: 600; }
+@media (max-width: 600px) { .album-transitions-row { align-items: flex-start; } }

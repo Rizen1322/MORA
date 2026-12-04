@@ -29,6 +29,7 @@
     "allowToChangeInstallationDirectory": true,
     "deleteAppDataOnUninstall": false,
     "shortcutName": "MORA",
+    "include": "installer.nsh",
     "artifactName": "MORA-Setup-${version}.exe"
   }
 }

@@ -7,7 +7,7 @@ import { api, type AnalysisBatchStatus, type FuzzyDuplicateGroup, type SmartPlay
 import { fmtTotal, tracksWord } from '../lib/format.ts';
 import { albumHref, artistHref, searchHref, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
-import { Cover, Modal, PromptModal } from '../components/common.tsx';
+import { Cover, Modal, PromptModal, Switch } from '../components/common.tsx';
 import { SleeveScene } from '../components/SleeveScene.tsx';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { TrackList, type SortKey } from '../components/TrackList.tsx';
@@ -756,6 +756,8 @@ export function AlbumPage() {
   const [artist, album] = [parts[1], parts[2]];
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
+  const automix = useApp((s) => s.settings?.automix);
+  const saveSettings = useApp((s) => s.saveSettings);
   const list = useMemo(
     () =>
       sortTracks(
@@ -774,6 +776,11 @@ export function AlbumPage() {
   return (
     <div className="main-inner">
       <CollectionHeader kind="Альбом" title={album} sub={`${artist} · ${t.year ?? ''} ${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, x) => a + x.duration, 0))}`} cover={t.coverUrl} seed={album} onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}><LikeAllTracks tracks={list} /></CollectionHeader>
+      <div className="album-transitions-row">
+        <span><strong>Переходы между треками</strong><span className="caption muted">Выключите, чтобы альбом звучал подряд, без наложения.</span></span>
+        <Switch checked={automix?.respectAlbums !== true} label="Переходы между треками"
+          onChange={(on) => { if (automix) void saveSettings({ automix: { ...automix, respectAlbums: !on } }); }} />
+      </div>
       <TrackList tracks={list} showAlbum={false} onPlay={(i) => play(i)} />
     </div>
   );

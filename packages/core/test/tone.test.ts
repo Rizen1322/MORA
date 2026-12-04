@@ -31,7 +31,7 @@ describe('listener EQ', () => {
     const neighbours = eqPeakDb(EQ_BANDS.map((_, i) => (i === 1 || i === 2 ? 6 : 0)), FS);
     expect(one).toBeCloseTo(6, 0);
     expect(neighbours).toBeGreaterThan(one + 1);
-    expect(preampFor(on(EQ_BANDS.map((_, i) => (i === 1 || i === 2 ? 6 : 0)), { autoHeadroom: true }), FS)).toBeCloseTo(-neighbours, 5);
+    expect(preampFor(on(EQ_BANDS.map((_, i) => (i === 1 || i === 2 ? 6 : 0)), { autoHeadroom: true }), FS)).toBe(0);
   });
 
   it('boosting bass bands (<250 Hz) does not attenuate mid frequencies (1000 Hz)', () => {

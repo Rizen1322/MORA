@@ -360,10 +360,11 @@ describe('transition planner', () => {
     expect(p.automation).toHaveLength(0);
   });
 
-  it('plays tracks in sequence when AutoMix is disabled', () => {
+  it('uses a plain crossfade when AutoMix is disabled', () => {
     const p = planTransition(plannerTrack('a', house124a()), plannerTrack('b', house124b()), { ...S, enabled: false });
-    expect(p.method).toBe('gapless');
+    expect(p.method).toBe('fallback_crossfade');
     expect(p.bEntry).toBe(0);
+    expect(p.duration).toBeGreaterThan(0.5);
   });
 
   it('is deterministic (same inputs, same plan id and points)', () => {

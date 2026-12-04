@@ -534,7 +534,7 @@ function buildTransition(a: PlannerTrack, b: PlannerTrack, settings: AutoMixSett
     fixed,
   };
   if (s.maxBlendSeconds < 0.03) return planSequential(ctx, 'наложение выключено в настройках длительности');
-  if (!settings.enabled) return planSequential(ctx, 'AutoMix выключен: треки играют подряд');
+  if (!settings.enabled) return planFallbackCrossfade(ctx, 'AutoMix выключен: плавный кроссфейд');
   if (!a.mixingAllowed || !b.mixingAllowed) {
     ctx.gainA=0;ctx.gainB=0;
     return planSequential(ctx, 'источник не разрешает обработку звука: без наложения');

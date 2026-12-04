@@ -237,7 +237,7 @@ function NextCountdown({ aExit, prefix, method }: { aExit: number; prefix: strin
 
 export function AutoMixStatus({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
   const enabled = useApp((s) => s.settings?.automix.enabled ?? true);
-  if (!enabled) return <span className="automix-pill off">AutoMix выключен</span>;
+  if (!enabled) return null;
   const tr = p.transition;
   if (tr?.active) {
     return <TransitionMomentHud transition={tr} compact={compact} />;
@@ -253,6 +253,8 @@ export function AutoMixStatus({ p, compact = false }: { p: Pick<PlayerSnapshot, 
 }
 
 function MixActions({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
+  const enabled = useApp((s) => s.settings?.automix.enabled ?? true);
+  if (!enabled) return null;
   return <div className="player-mix-actions">
     <AutoMixStatus p={p} compact={compact} />
   </div>;
@@ -452,6 +454,7 @@ export function MiniPlayer() {
     plan: s.player.transition?.active ? s.player.transition.plan : undefined,
   })));
   const setFull = useApp((s) => s.setFullPlayer);
+  const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
   const t = useApp((s) => p.trackId ? s.tracks.get(p.trackId) : undefined);
   // In the desktop mini-player the cover brings the full window back.
   const open = () => (document.documentElement.classList.contains('compact') ? void desktop?.setCompact(false) : setFull(true));
@@ -468,7 +471,7 @@ export function MiniPlayer() {
         <div className="t-title ellipsis" style={{ fontSize: 14 }}>
           <Swap k={t.id}>{t.title}</Swap>
         </div>
-        <div className="caption muted ellipsis"><Swap k={p.plan ? 'mix' : t.id}>{p.plan ? `AutoMix · ${methodShort(p.plan)}` : t.artist}</Swap></div>
+        <div className="caption muted ellipsis"><Swap k={p.plan && automixEnabled ? 'mix' : t.id}>{p.plan && automixEnabled ? `AutoMix · ${methodShort(p.plan)}` : t.artist}</Swap></div>
       </button>
       <div style={{ display: 'flex', alignItems: 'center' }}>
         <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-label="Нравится" aria-pressed={t.reaction > 0} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
@@ -550,6 +553,7 @@ export function FullPlayer() {
     continuation: player.continuation,
   })));
   const setFull = useApp((s) => s.setFullPlayer);
+  const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
   const custom = usePlayerCustom();
   const t = trackOf(p.queue[p.index]?.trackId);
   const plan = p.transition?.active ? p.transition.plan : p.nextPlan;
@@ -624,7 +628,7 @@ export function FullPlayer() {
           </div>
         );
       case 'automix':
-        return custom.layout.showAutomixPill ? (
+        return automixEnabled && custom.layout.showAutomixPill ? (
           <div key="automix" className="fp-block" data-player-block="automix">
             <MixActions p={p} />
           </div>
@@ -667,10 +671,10 @@ export function FullPlayer() {
           </div>
         );
       case 'next':
-        return next ? <section key={id} className={`fp-up-next ${p.transition?.active ? 'is-mixing' : ''}`} data-player-block={id} aria-label={p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
+        return next ? <section key={id} className={`fp-up-next ${automixEnabled && p.transition?.active ? 'is-mixing' : ''}`} data-player-block={id} aria-label={automixEnabled && p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
           <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${next.title}`}>
             <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
-            <span><span className="fp-next-label">{p.transition?.active ? 'Уже входит в микс' : 'Далее'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
+            <span><span className="fp-next-label">{automixEnabled && p.transition?.active ? 'Уже входит в микс' : 'Далее'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
             <CaretRight size={18} aria-hidden="true" />
           </button>
         </section> : p.continuation ? <section key={id} className="fp-up-next" data-player-block={id} aria-label="Следующий трек">

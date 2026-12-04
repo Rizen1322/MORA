@@ -256,6 +256,7 @@ extension NativeLibraryStore.Snapshot {
             ]
             return ["title": album, "style": "catalog", "search": "Найти в альбоме", "menu": menu, "sections": [
                 ["rows": [hero]],
+                ["title": "Переходы", "rows": [["kind": "toggle", "title": "Переходы между треками", "detail": "Выключите, чтобы альбом звучал подряд, без наложения", "on": true, "act": ["name": "albumTransitions"]]]],
                 ["play": ctx, "rows": list.map { track -> Row in ["kind": "track", "id": track.id] }]]]
         }
         if parts.first == "artist", parts.count == 2 {

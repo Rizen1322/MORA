@@ -16,7 +16,7 @@
 .home-wave-source button[aria-pressed=true] { color:var(--text); background:var(--wave-source-active); box-shadow:inset 0 0 0 1px var(--line); }
 .home-wave-source button:disabled { opacity:.4; cursor:default; }
 .home-page .home-wave-signature { bottom:18px; right:24px; font-size:9px; opacity:.6; }
-.home-page .home-session { width:min(620px,100%); justify-self:center; padding:15px 19px; border-radius:18px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:9px 18px; background:var(--session-bg); }
+.home-page .home-session { width:100%; max-width:none; justify-self:stretch; padding:15px 19px; border-radius:18px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:9px 18px; background:var(--session-bg); }
 .home-page .home-session-heading { grid-column:1/-1; font-size:10px; margin:0; }
 .home-page .home-session-track { flex-direction:row; align-items:center; gap:13px; margin:0; min-width:0; }
 .home-page .home-session-track>div { min-width:0; }
@@ -27,7 +27,7 @@
 .home-page .home-session-progress { grid-column:1/-1; grid-row:3; height:2px; margin:1px 0 0; }
 .home-page .home-session-footer { grid-column:2; grid-row:2; margin:0; }
 .home-page .home-session-footer>span { display:none; }
-.home-page .home-discover { padding:18px 22px; min-height:0; display:flex; align-items:center; gap:18px; max-width:620px; justify-self:center; }
+.home-page .home-discover { padding:18px 22px; min-height:0; display:flex; align-items:center; gap:18px; max-width:none; width:100%; justify-self:stretch; }
 .home-page .home-discover h2 { font-size:17px; margin:4px 0; }.home-page .home-discover p { font-size:12px; margin:0; }
 .home-page .home-shortcuts { justify-content:center; margin:23px 0 34px; }
 .home-page .rail { grid-auto-columns:152px; gap:20px; }

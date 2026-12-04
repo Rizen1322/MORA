@@ -33,7 +33,7 @@ pub fn build(
         );
     }
     if settings["enabled"] != true {
-        return simple::sequential(a, b, &clean, "AutoMix выключен: треки играют подряд");
+        return simple::fallback(a, b, &clean, "AutoMix выключен: плавный кроссфейд");
     }
     if a["mixingAllowed"] != true || b["mixingAllowed"] != true {
         return simple::sequential(

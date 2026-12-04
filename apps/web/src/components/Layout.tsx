@@ -32,12 +32,11 @@ export function Sidebar() {
   const searchPath = useApp(defaultSearchPath);
   const playlists = useApp((s) => s.playlists);
   const contextType = useApp((s) => s.player.context?.type);
-  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const [creating, setCreating] = useState(false);
   const waveOn = contextType === 'wave' || contextType === 'yandex-wave';
   return (
-    <nav className="sidebar" aria-label="Разделы" inert={sidebarCollapsed || undefined} aria-hidden={sidebarCollapsed || undefined}>
+    <nav className="sidebar" aria-label="Разделы">
       <div className="sidebar-brand-row">
         <a className="brand" href="#/" aria-label="MORA — главная">
           <img className="brand-logo" src="/logo-mark.png" alt="" aria-hidden="true" />

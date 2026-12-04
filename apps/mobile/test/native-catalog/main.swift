@@ -93,9 +93,9 @@ check(requests.contains { $0.1 == "/api/catalog/yandex/artists/42?page=1&sort=ra
 let album = try await state.page("/catalog/album/43", request: request)
 check(album["title"] as? String == "Album", "album title")
 let albumSections = sections(album)
-check(albumSections.count == 3, "hero, tracks and artists")
+check(albumSections.count == 4, "hero, transitions, tracks and artists")
 check((rows(albumSections[0]).first?["detail"] as? String) == "2021 · 2 трека", "year and track count")
-let numbered = rows(albumSections[1])
+let numbered = rows(albumSections[2])
 check(numbered.count == 2 && (numbered[0]["subtitle"] as? String) == "1. Artist", "album tracks are numbered")
 check(((numbered[0]["act"] as? [String: Any])?["args"] as? [String: Any])?["context"] as? [String: Any] != nil, "album context")
 
@@ -282,7 +282,7 @@ let afterMoreAlbumRows = rows(sections(afterMore)[2])
 check(afterMoreAlbumRows.count == 1 && (afterMoreAlbumRows[0]["items"] as? [[String: Any]])?.count == 2, "native yandex catalogMore merges without duplicates")
 
 let nativeAlbum = try await nativeState.page("/catalog/album/500", request: failRequest, localLookup: lookup)
-check(nativeAlbum["title"] as? String == "LP 1" && rows(sections(nativeAlbum)[1]).count == 1, "native yandex album rendered without JSC")
+check(nativeAlbum["title"] as? String == "LP 1" && rows(sections(nativeAlbum)[2]).count == 1, "native yandex album rendered without JSC")
 
 // Native Yandex search, pagination, empty-query home, session update & fixtures
 let s0 = try await nativeState.searchYandex(query: "hello", scope: "all", more: false, previousSession: nil, request: failRequest, localLookup: lookup)
@@ -316,7 +316,7 @@ do {
 let nativePubArtist = try await nativeState.page("/public/artist/\(ucArtistId)", request: failRequest)
 check(nativePubArtist["title"] as? String == "Native Public Artist" && rows(sections(nativePubArtist)[1]).count == 1, "native public artist without JSC")
 let nativePubAlbum = try await nativeState.page("/public/album/\(mpreAlbumId)", request: failRequest)
-check(nativePubAlbum["title"] as? String == "Public LP" && rows(sections(nativePubAlbum)[1]).count == 1, "native public album without JSC")
+check(nativePubAlbum["title"] as? String == "Public LP" && rows(sections(nativePubAlbum)[2]).count == 1, "native public album without JSC")
 
 // SoundCloud raw track key normalization
 let scNormalized = NativeCatalogState.enrichTracks([[

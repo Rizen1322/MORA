@@ -718,28 +718,8 @@ impl Tone {
         self.gains = std::array::from_fn(|i| {
             round(v["gains"][i].as_f64().unwrap_or(0.).clamp(-12., 12.) * 10.) / 10.
         });
-        let headroom = if v["autoHeadroom"] == true {
-            let cs: Vec<_> = BANDS
-                .iter()
-                .zip(self.gains)
-                .filter(|(f, g)| **f < self.sr * 0.45 && g.abs() > 0.01)
-                .map(|(f, g)| peaking(self.sr, *f, g))
-                .collect();
-            (0..=480)
-                .map(|k| {
-                    let f = 20. * (20000f64.min(0.45 * self.sr) / 20.).powf(k as f64 / 480.);
-                    20. * cs
-                        .iter()
-                        .map(|c| magnitude(*c, self.sr, f))
-                        .product::<f64>()
-                        .log10()
-                })
-                .fold(0., f64::max)
-        } else {
-            0.
-        };
         let pre = pre
-            .unwrap_or(number(v, "preampDb", 0.).clamp(-12., 6.) - headroom)
+            .unwrap_or(number(v, "preampDb", 0.).clamp(-12., 6.))
             .clamp(-36., 6.);
         self.pre_target = if self.on { 10f64.powf(pre / 20.) } else { 1. };
         self.bal_target = if self.on {

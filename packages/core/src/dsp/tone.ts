@@ -71,9 +71,10 @@ export function eqPeakDb(gains: readonly number[], fs: number): number {
   return max;
 }
 
-/** Effective pre-gain in dB for given settings. */
-export function preampFor(s: ToneSettings, fs: number): number {
-  return s.preampDb - (s.autoHeadroom ? eqPeakDb(s.gains, fs) : 0);
+/** Effective pre-gain in dB. Auto-headroom is intentionally not applied: it lowered
+ * every other band when one slider was boosted. The true-peak limiter handles peaks. */
+export function preampFor(s: ToneSettings, _fs: number): number {
+  return s.preampDb;
 }
 
 const BLOCK = 64;

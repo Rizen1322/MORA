@@ -70,6 +70,7 @@ struct NativePageView: View {
     @State private var importingFile: String?
     @State private var importPick: NativeImportPick?
     @State private var heroVisible = true
+    @State private var albumTransitions: Bool?
 
     private var activePath: String { routePath ?? store.path }
 
@@ -508,9 +509,14 @@ struct NativePageView: View {
 
         case .toggle(let title, let detail, let on, let act, let disabled):
             let key = "\(act.name)|\(act.args["key"] as? String ?? title)"
-            Toggle(isOn: Binding(get: { pendingToggles[key] ?? on }, set: { newValue in
-                pendingToggles[key] = newValue
-                run(act, ["value": newValue])
+            let albumSwitch = act.name == "albumTransitions"
+            Toggle(isOn: Binding(get: { albumSwitch ? (albumTransitions ?? on) : pendingToggles[key] ?? on }, set: { newValue in
+                if albumSwitch {
+                    saveAlbumTransitions(newValue)
+                } else {
+                    pendingToggles[key] = newValue
+                    run(act, ["value": newValue])
+                }
             })) { labelled(title, detail) }
                 .disabled(disabled || running)
 
@@ -968,12 +974,42 @@ struct NativePageView: View {
             else { value = try await store.call(waveSource == nil ? "page" : "waveSettings", waveSource.map { ["source": $0.wrappedValue.rawValue] } ?? [:]) }
             guard !Task.isCancelled else { return }
             page = NativePage(value)
+            await loadAlbumTransitions(page)
             pendingToggles.removeAll()
             pendingChoices.removeAll()
             failure = nil
         } catch {
             guard !Task.isCancelled else { return }
             failure = Self.message(error)
+        }
+    }
+
+    /// Album pages expose one switch for their joins. The actual setting is global:
+    /// `respectAlbums` is what makes consecutive tracks of the same album play through.
+    @MainActor private func loadAlbumTransitions(_ page: NativePage?) {
+        let hasSwitch = page?.sections.contains { section in
+            section.rows.contains { row in
+                if case .toggle(_, _, _, let act, _) = row { return act.name == "albumTransitions" }
+                return false
+            }
+        } ?? false
+        guard hasSwitch else { albumTransitions = nil; return }
+        Task { @MainActor in
+            guard let raw = try? await NativeServerApp.request("GET", "/api/settings"),
+                  let automix = raw["automix"] as? [String: Any] else { return }
+            albumTransitions = (automix["respectAlbums"] as? Bool) != true
+        }
+    }
+
+    @MainActor private func saveAlbumTransitions(_ on: Bool) {
+        albumTransitions = on
+        Task { @MainActor in
+            do {
+                _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": ["respectAlbums": !on]])
+            } catch {
+                albumTransitions = !on
+                store.show("Не удалось сохранить переходы: \(error.localizedDescription)")
+            }
         }
     }
 

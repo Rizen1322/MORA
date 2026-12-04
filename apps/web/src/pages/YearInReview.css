@@ -3,6 +3,7 @@
   grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 16px;
+  margin-top: 22px;
   padding: 18px 22px;
   border: 1px solid var(--accent-wash);
   border-radius: 20px;

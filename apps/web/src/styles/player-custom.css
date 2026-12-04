@@ -206,9 +206,9 @@
 }
 
 .full-player[data-cover-pos="ambient"] .fp-art {
-  width: 148px;
+  width: min(56vw, 310px);
   margin-top: 0;
-  opacity: 0.92;
+  opacity: 1;
 }
 
 :where(.fp-info) .fp-block {

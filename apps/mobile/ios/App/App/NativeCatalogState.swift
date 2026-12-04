@@ -7,6 +7,13 @@ final class NativeCatalogState {
     typealias Request = (_ method: String, _ path: String, _ body: [String: Any]?) async throws -> [String: Any]
     typealias LocalTrackLookup = (_ provider: String, _ externalId: String) -> (trackId: String, saved: Bool, reaction: Int)?
 
+    /// Album pages let the listener turn transitions off for the album as a whole.
+    static let albumTransitionsRow: [String: Any] = [
+        "kind": "toggle", "title": "Переходы между треками",
+        "detail": "Выключите, чтобы альбом звучал подряд, без наложения",
+        "on": true, "act": ["name": "albumTransitions"],
+    ]
+
     struct SearchSession {
         let id: String
         let source: String
@@ -213,6 +220,7 @@ final class NativeCatalogState {
                     "style": "catalog",
                     "sections": [
                         ["rows": [Self.hero(style: "album", title: title, cover: album["imageUrl"] as? String, subtitle: subtitle, detail: detail, playable: !tracks.isEmpty, items: tracks, context: ["type": "album", "id": id, "label": title])]],
+                        ["title": "Переходы", "rows": [Self.albumTransitionsRow]],
                         ["rows": Self.trackRows(tracks, numbered: true, source: "yandex", context: ["type": "album", "id": id, "label": title])],
                         ["title": "Исполнители", "rows": Self.shelf(artists.map { Self.artistLink($0, pathPrefix: "/catalog/artist/") }, round: true)],
                     ],
@@ -310,6 +318,7 @@ final class NativeCatalogState {
             ["rows": [Self.hero(style: isArtist ? "artist" : "album", title: title, cover: data["coverUrl"] as? String, subtitle: heroSub, detail: heroDetail, playable: !tracks.isEmpty, items: tracks, context: context)]],
             trackSection,
         ]
+        if !isArtist { sections.insert(["title": "Переходы", "rows": [Self.albumTransitionsRow]], at: 1) }
         if !albums.isEmpty {
             let links: [[String: Any]] = albums.compactMap { album in
                 guard let aid = album["id"] as? String, let atitle = album["title"] as? String else { return nil }

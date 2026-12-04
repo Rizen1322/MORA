@@ -167,6 +167,11 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
 - Пластинку в полном плеере: --fp-vinyl-label (цвет пятачка), --fp-vinyl-outer и --fp-vinyl-groove (цвет и бороздки), --fp-vinyl-sheen (блик).
 - Стеклянную панель: --fp-panel-bg, --fp-panel-border, --fp-panel-shadow, --fp-panel-padding.
 
+ЧЕГО НЕЛЬЗЯ ДЕЛАТЬ
+- Не меняй display, position, inset, top/left/right/bottom, width/height, margin/padding, transform, overflow, pointer-events, z-index, grid/flex, order и content. Из-за них интерфейс разъезжается, кнопки пропадают и перестают нажиматься.
+- Не прячь кнопки и блоки через display: none или visibility: hidden. Для скрытия блоков есть hiddenBlocks/home.hidden в JSON.
+- Только цвета, фон, рамки, радиусы, тени, шрифты, прозрачность и переменные. Никаких сетевых ресурсов, @import и url().
+
 СЕЛЕКТОРЫ
 - .app — всё приложение, .sidebar — меню, .main — содержимое, .titlebar — верхняя панель.
 - .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки.
@@ -246,6 +251,9 @@ function isLocalCssValue(value: string): boolean {
   return !/\\|\/\*|(?:url|src|(?:-webkit-)?image-set|image)\s*\(/i.test(value);
 }
 
+/** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
+const SAFE_CSS_PROPERTY = /^(?:--|color$|background(?:-.+)?$|border(?:-.+)?$|box-shadow$|text-shadow$|font(?:-.+)?$|letter-spacing$|word-spacing$|line-height$|text-transform$|text-decoration(?:-.+)?$|opacity$|backdrop-filter$|accent-color$|fill$|stroke(?:-.+)?$|outline(?:-.+)?$|transition(?:-.+)?$|animation(?:-.+)?$|mix-blend-mode$)/i;
+
 function boolChoice(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
@@ -289,7 +297,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showAutomixPill: boolChoice(lay?.showAutomixPill, base.layout.showAutomixPill),
       showBackdrop: boolChoice(lay?.showBackdrop, base.layout.showBackdrop),
       showVolume: boolChoice(lay?.showVolume, base.layout.showVolume),
-      showControlPanel: boolChoice(lay?.showControlPanel, !customCss.trim() && base.layout.showControlPanel),
+      showControlPanel: boolChoice(lay?.showControlPanel, base.layout.showControlPanel),
     },
     home: {
       order: [...new Set([...sanitizeIds(r.home?.order, homeIds), ...homeIds])],
@@ -380,7 +388,10 @@ function localCss(raw: string): { scoped: string; rootTokens: string } {
       if (tokensOnly && !documentSelector) return '';
       const properties = Object.fromEntries(Array.from(style).flatMap((name) => {
         const value = style.getPropertyValue(name);
-        const keep = tokensOnly === (documentSelector && name.startsWith('--'));
+        const custom = name.startsWith('--');
+        const keep = tokensOnly
+          ? documentSelector && custom
+          : custom || SAFE_CSS_PROPERTY.test(name);
         return keep && isLocalCssValue(value)
           ? [[name, style.getPropertyPriority(name) ? value + ' !important' : value]]
           : [];

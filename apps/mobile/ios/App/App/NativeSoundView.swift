@@ -34,8 +34,6 @@ struct NativeSoundView: View {
                     sliderRow("Предусиление", detail: String(format: "%+.1f дБ", draftPreamp ?? sound.preamp),
                               draft: $draftPreamp, committed: sound.preamp, range: NativeSoundState.preampRange,
                               step: 0.5, identifier: "native-sound-preamp") { .preamp($0) }
-                    Toggle("Автоматический запас", isOn: Binding(get: { sound.autoHeadroom }, set: { save(.autoHeadroom($0)) }))
-                        .disabled(busy || editing)
                 }.listRowBackground(Color.moraSurface)
                 playbackSection(sound)
                 stageSection(sound)

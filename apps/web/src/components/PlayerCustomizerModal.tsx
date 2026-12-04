@@ -402,6 +402,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   <li>Вставьте ответ в поле ниже — CSS или JSON определяется сам — и нажмите «Применить».</li>
                 </ol>
                 <p className="caption muted">Промпт уже объясняет нейросети, какие цвета, селекторы и формат ответа использовать. Можно вставить и свой готовый CSS.</p>
+                <p className="caption muted">Безопасно менять только цвета, фон, рамки, радиусы, тени и шрифты. Размеры, отступы, позиционирование и display приложение не применяет — иначе кнопки и сетка ломаются.</p>
               </div>
               <div className="pc-code-actions">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyPrompt()}>
