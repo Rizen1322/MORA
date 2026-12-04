@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { FfmpegTools } from '../src/ffmpeg.ts';
 import { YandexAudio, type YandexAudioSubstitutes } from '../src/providers/yandex-audio.ts';
+import { configureRustNetwork } from '../src/rust-network.ts';
 
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -98,6 +99,19 @@ describe('YandexAudio restored-recording fallback', () => {
     expect(media.origin).toBe('yandex');
     expect(failed).toEqual([`${base}/tracks/long`]);
     expect(requests).toContain('/normal/long-id.mp3');
+  });
+
+  it('keeps the restored recording if the native helper cannot write its temporary file', async () => {
+    configureRustNetwork({
+      fetch: (url, init) => fetch(url, init),
+      download: async () => { throw new Error('cannot create download file'); },
+      close: async () => {},
+    });
+    try {
+      const media = await audio('disk-fallback', [`${base}/tracks/good`]).prepare('107:10', 3);
+      expect(media.origin).toBe('uncensored');
+      expect(requests).not.toContain('/normal/disk-fallback.mp3');
+    } finally { configureRustNetwork(null); }
   });
 
   it('falls back when the restored file is missing', async () => {

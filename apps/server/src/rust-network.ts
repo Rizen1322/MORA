@@ -15,7 +15,7 @@ export interface NetworkOptions {
   allowedOrigin?: string;
 }
 
-export type NetworkFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], maxBytes?: number) => ReturnType<typeof fetch>;
+export type NetworkFetch = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], maxBytes?: number, priority?: NetworkOptions['priority']) => ReturnType<typeof fetch>;
 
 export interface RustNetwork {
   readonly pid?: number;
@@ -28,7 +28,8 @@ export interface RustNetwork {
 let active: RustNetwork | null = null;
 export function configureRustNetwork(network: RustNetwork | null): void { active = network; }
 export function rustNetworkEnabled(): boolean { return active !== null && active.nativeDownloads !== false; }
-export const networkFetch: typeof fetch = (input, init) => (active?.fetch ?? fetch)(input, init);
+export const networkFetch: NetworkFetch = (input, init, maxBytes, priority) =>
+  active ? active.fetch(input, init, maxBytes, priority) : fetch(input, init);
 /** Null keeps the browser/server installation on its existing transport. */
 export function nativeDownload(url: string, file: string, options: NetworkOptions): Promise<{ bytes: number; status: number }> | null {
   return rustNetworkEnabled() ? active!.download(url, file, options) : null;
@@ -100,7 +101,7 @@ async function startRustNetwork(executable: string, proxies: { youtube?: string;
     pid: child.pid,
     alive: () => !stopped,
     nativeDownloads: true,
-    fetch: async (input, init, maxBytes) => {
+    fetch: async (input, init, maxBytes, priority) => {
       if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) throw new Error('Invalid HTTP response size limit');
       const req = new Request(input, init);
       const body = req.body ? Buffer.from(await req.arrayBuffer()).toString('base64') : undefined;
@@ -109,7 +110,7 @@ async function startRustNetwork(executable: string, proxies: { youtube?: string;
         : /(^|\.)soundcloud\.com$/.test(host) ? proxies.soundcloud : proxies.default;
       let response: Response;
       try {
-        response = await request({ url: req.url, method: req.method, headers: Object.fromEntries(req.headers), body, redirect: req.redirect, proxy, maxBytes }, req.signal);
+        response = await request({ url: req.url, method: req.method, headers: Object.fromEntries(req.headers), body, redirect: req.redirect, proxy, maxBytes, priority }, req.signal);
       } catch (error) {
         if (fallbackFetch && error instanceof Error && /^system proxy /.test(error.message)) {
           return fallbackFetch(req.url, { method: req.method, headers: req.headers, body: body ? Buffer.from(body, 'base64') : undefined, redirect: req.redirect, signal: req.signal });

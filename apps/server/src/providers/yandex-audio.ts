@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { AppConfig } from '../config.ts';
 import type { FfmpegTools, ProbeResult } from '../ffmpeg.ts';
 import { sha256File } from '../library.ts';
-import { nativeDownload, networkFetch } from '../rust-network.ts';
+import { nativeDownload, networkFetch, type NetworkOptions } from '../rust-network.ts';
 import { SharedPreparation } from '../public/shared-preparation.ts';
 import { growingAudioInput, type GrowingAudio } from '../public/growing-audio.ts';
 import { validateUncensoredMediaUrl } from './yandex-uncensored.ts';
@@ -84,11 +84,11 @@ export class YandexAudio {
     /** Production always uses validateUncensoredMediaUrl; tests may point at a local fixture. */
     private acceptSubstitute: (value: string, expectedId?: string) => URL = validateUncensoredMediaUrl) {}
 
-  private async response(url: string, timeout = 120000, signal?: AbortSignal): Promise<Response> {
+  private async response(url: string, timeout = 120000, signal?: AbortSignal, maxBytes?: number, priority?: 0 | 1 | 2 | 3): Promise<Response> {
     let current = validateYandexMediaUrl(url, this.apiBase);
     for (let redirects = 0; redirects <= 3; redirects++) {
       let r: Response;
-      try { r = await networkFetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) }); }
+      try { r = await networkFetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) }, maxBytes, priority); }
       catch { throw new Error('Не удалось загрузить аудио Яндекса: проверьте подключение'); }
       if (r.status >= 300 && r.status < 400) {
         await r.body?.cancel();
@@ -206,12 +206,11 @@ export class YandexAudio {
     const temp = staging ? path.join(staging, 'track.mp3') : path.join(dir, `incoming-${crypto.randomUUID()}.mp3`);
     try {
       const checked = validateYandexMediaUrl(directUrl, this.apiBase);
-      const native = !staging && nativeDownload(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 120000, priority, signal,
+      const native = !staging && await this.downloadWithHelper(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 120000, priority, signal,
         allowedDomains: ['yandex.net', 'yandex.ru', 'yandex.com', 'yandexmusic.net', 'yandexmusic.ru'],
         allowedOrigin: ['127.0.0.1', '[::1]', 'localhost'].includes(new URL(this.apiBase).hostname) ? new URL(this.apiBase).origin : undefined });
-      if (native) await native;
-      else {
-        const r = await this.response(directUrl, 120000, signal);
+      if (!native) {
+        const r = await this.response(directUrl, 120000, signal, MAX_AUDIO_BYTES, priority);
         const reader = r.body!.getReader();
         const out = await fsp.open(temp, 'wx'); let bytes = 0;
         try {
@@ -259,11 +258,10 @@ export class YandexAudio {
     const temp = path.join(dir, `incoming-${crypto.randomUUID()}.mp3`);
     try {
       const checked = this.acceptSubstitute(url, id);
-      const native = nativeDownload(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 90000, priority, signal,
+      const native = await this.downloadWithHelper(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 90000, priority, signal,
         allowedDomains: ['githubusercontent.com', 'github.com'] });
-      if (native) await native;
-      else {
-        const r = await this.substituteResponse(checked, id, 90000, signal);
+      if (!native) {
+        const r = await this.substituteResponse(checked, id, 90000, signal, priority);
         const reader = r.body!.getReader();
         const out = await fsp.open(temp, 'wx'); let bytes = 0;
         try {
@@ -279,11 +277,21 @@ export class YandexAudio {
     } finally { await fsp.rm(temp, { force: true }); }
   }
 
-  private async substituteResponse(input: URL, id: string, timeout: number, signal?: AbortSignal): Promise<Response> {
+  private async downloadWithHelper(url: string, temp: string, options: NetworkOptions): Promise<boolean> {
+    const pending = nativeDownload(url, temp, options);
+    if (!pending) return false;
+    try { await pending; return true; }
+    catch (error) {
+      if (error instanceof Error && error.message === 'cannot create download file') return false;
+      throw error;
+    }
+  }
+
+  private async substituteResponse(input: URL, id: string, timeout: number, signal: AbortSignal | undefined, priority: 0 | 1 | 2 | 3): Promise<Response> {
     let current = this.acceptSubstitute(input.href, id);
     for (let redirects = 0; redirects <= 2; redirects++) {
       let r: Response;
-      try { r = await networkFetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) }); }
+      try { r = await networkFetch(current, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) }, MAX_AUDIO_BYTES, priority); }
       catch { throw new Error('Не удалось загрузить восстановленный трек'); }
       if (r.status >= 300 && r.status < 400) {
         await r.body?.cancel();
