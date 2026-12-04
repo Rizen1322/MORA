@@ -81,6 +81,17 @@ describe('YandexAudio restored-recording fallback', () => {
     expect(requests.filter((url) => url.startsWith('/normal/')).length).toBe(normalBefore);
   });
 
+  it('verifies a restored recording before exposing playable bytes on the progressive path', async () => {
+    const normalBefore = requests.filter(url => url.startsWith('/normal/')).length;
+    let origin: string | undefined;
+    const input = await audio('progressive-restore', [`${base}/tracks/good`]).playbackInput(
+      '105:10', 3, new AbortController().signal, 0, media => { origin = media.origin; },
+    );
+    expect(typeof input).toBe('string');
+    expect(origin).toBe('uncensored');
+    expect(requests.filter(url => url.startsWith('/normal/'))).toHaveLength(normalBefore);
+  });
+
   it('rejects a restored recording with a different duration and falls back to the account stream', async () => {
     const failed: string[] = [];
     const media = await audio('long-id', [`${base}/tracks/long`], failed).prepare('101:10', 3);

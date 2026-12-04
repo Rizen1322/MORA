@@ -7,6 +7,7 @@ import type { FfmpegTools, ProbeResult } from '../ffmpeg.ts';
 import { sha256File } from '../library.ts';
 import { nativeDownload, networkFetch } from '../rust-network.ts';
 import { SharedPreparation } from '../public/shared-preparation.ts';
+import { growingAudioInput, type GrowingAudio } from '../public/growing-audio.ts';
 import { validateUncensoredMediaUrl } from './yandex-uncensored.ts';
 
 export interface YandexDownloadVariant {
@@ -75,6 +76,7 @@ export function parseYandexDownloadXml(xml: string, apiBase: string): string {
 
 export class YandexAudio {
   private pending = new SharedPreparation<PreparedYandexAudio>();
+  private growing = new WeakMap<AbortSignal, GrowingAudio>();
 
   constructor(private cfg: AppConfig, private ff: FfmpegTools, private apiBase: string,
     private variants: (id: string) => Promise<YandexDownloadVariant[]>,
@@ -105,10 +107,39 @@ export class YandexAudio {
   }
 
   prepare(id: string, duration: number, expectedHash?: string, options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3 } = {}): Promise<PreparedYandexAudio> {
+    return this.acquire(id, duration, expectedHash, options);
+  }
+
+  async playbackInput(id: string, duration: number, signal: AbortSignal, priority: 0 | 1 | 2 | 3,
+    verified: (media: PreparedYandexAudio) => void) {
+    let worker: AbortSignal | undefined;
+    const result = this.acquire(id, duration, undefined, { signal, priority, onJoin: joined => { worker = joined; } })
+      .then(media => { verified(media); return media.file; });
+    void result.catch(() => {});
+    await Promise.resolve();
+    const transfer = worker && this.growing.get(worker);
+    return transfer ? growingAudioInput({ get staging() { return transfer.staging; },
+      get done() { return transfer.done; }, get error() { return transfer.error; }, result }, signal) : result;
+  }
+
+  private acquire(id: string, duration: number, expectedHash: string | undefined,
+    options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; onJoin?: (signal: AbortSignal) => void }) {
     if (!isYandexTrackId(id)) return Promise.reject(new Error('Некорректный ID трека Яндекса'));
     if (expectedHash && !/^[a-f\d]{64}$/.test(expectedHash)) return Promise.reject(new Error('Некорректный хеш аудио'));
     const key = `${id}:${expectedHash ?? ''}`;
-    return this.pending.run(key, options, signal => this.run(id, duration, expectedHash, signal, options.priority ?? 2));
+    return this.pending.run(key, options, signal => {
+      const priority = options.priority ?? 2;
+      if (expectedHash) return this.run(id, duration, expectedHash, signal, priority);
+      const staging = path.join(this.cfg.dataDir, 'remote', 'yandex', `incoming-${crypto.randomUUID()}`);
+      const task = this.run(id, duration, undefined, signal, priority, staging);
+      const transfer: GrowingAudio = { staging, done: false, error: null, result: task.then(media => media.file) };
+      this.growing.set(signal, transfer);
+      void transfer.result.then(() => { transfer.done = true; }, (error: Error) => {
+        transfer.error = error;
+        transfer.done = true;
+      });
+      return task;
+    });
   }
 
   async cover(url: string): Promise<{ data: Buffer; type: string } | null> {
@@ -128,7 +159,8 @@ export class YandexAudio {
     } catch { return null; }
   }
 
-  private async run(id: string, duration: number, expectedHash?: string, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 2): Promise<PreparedYandexAudio> {
+  private async run(id: string, duration: number, expectedHash: string | undefined, signal: AbortSignal,
+    priority: 0 | 1 | 2 | 3, staging?: string): Promise<PreparedYandexAudio> {
     signal?.throwIfAborted();
     const dir = path.join(this.cfg.dataDir, 'remote', 'yandex');
     await fsp.mkdir(dir, { recursive: true });
@@ -170,7 +202,8 @@ export class YandexAudio {
       } finally { await reader.cancel().catch(() => {}); }
       directUrl = parseYandexDownloadXml(Buffer.concat(parts).toString('utf8'), this.apiBase);
     }
-    const temp = path.join(dir, `incoming-${crypto.randomUUID()}.mp3`);
+    if (staging) await fsp.mkdir(staging, { recursive: false });
+    const temp = staging ? path.join(staging, 'track.mp3') : path.join(dir, `incoming-${crypto.randomUUID()}.mp3`);
     try {
       const checked = validateYandexMediaUrl(directUrl, this.apiBase);
       const native = nativeDownload(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 120000, priority, signal,
@@ -190,8 +223,11 @@ export class YandexAudio {
           }
         } finally { await out.close(); await reader.cancel().catch(() => {}); }
       }
-      return await this.finish(temp, duration, 'yandex', choice.bitrateInKbps, signal);
-    } finally { await fsp.rm(temp, { force: true }); }
+      return await this.finish(temp, duration, 'yandex', choice.bitrateInKbps, signal, dir);
+    } finally {
+      await fsp.rm(temp, { force: true });
+      if (staging) await fsp.rmdir(staging);
+    }
   }
 
   /** A restored recording is accepted only after the same MP3 and duration checks as the account stream. */
@@ -265,7 +301,8 @@ export class YandexAudio {
     throw new Error('Слишком много перенаправлений восстановленного трека');
   }
 
-  private async finish(temp: string, duration: number, origin: 'yandex' | 'uncensored', bitrate?: number, signal?: AbortSignal): Promise<PreparedYandexAudio> {
+  private async finish(temp: string, duration: number, origin: 'yandex' | 'uncensored', bitrate?: number, signal?: AbortSignal,
+    dir = path.dirname(temp)): Promise<PreparedYandexAudio> {
     const [format, bytes] = await Promise.allSettled([this.ff.probe(temp), sha256File(temp)]);
     if (format.status === 'rejected') throw new Error(origin === 'yandex'
       ? 'Яндекс вернул файл, который не удалось декодировать' : 'Восстановленный трек не удалось декодировать');
@@ -274,7 +311,6 @@ export class YandexAudio {
     if (bytes.status === 'rejected') throw bytes.reason;
     const content = bytes.value;
     signal?.throwIfAborted();
-    const dir = path.dirname(temp);
     const file = path.join(dir, `${content.hash}.mp3`);
     if (!fs.existsSync(file)) {
       try { await fsp.rename(temp, file); }

@@ -41,6 +41,7 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
   let changedDownload = false;
   let fullTrack: ExternalTrack;
   let importedId: string;
+  let releaseTail: (() => void) | undefined;
   const digest = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex');
   const trackId = (id: string) => String(id).split(':')[0];
   const track = (id: string) => ({
@@ -135,6 +136,12 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
       if (audio[1] === '102' && url.pathname.startsWith('/get-mp3/')) { res.writeHead(302, { location: `${base}/audio/102.mp3` }); res.end(); return; }
       const bytes = changedDownload ? replacementMp3 : mp3;
       res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length });
+      if (audio[1] === '901') {
+        const split = bytes.length - 20000;
+        releaseTail = () => res.end(bytes.subarray(split));
+        res.write(bytes.subarray(0, split));
+        return;
+      }
       if (audio[1] === '400') {
         res.flushHeaders(); res.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
         setImmediate(() => res.destroy()); return;
@@ -181,6 +188,36 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
     expect(rejected.statusCode).toBe(422);
     expect((await a.services.providers.yandex.info(true)).status).toBe('connected');
   });
+
+  it('starts desktop PCM before the Yandex download finishes and keeps the same source through verification', async () => {
+    const secret = 'fixture-desktop-pcm-token';
+    const desktop = await createApp({ dataDir: path.join(dataDir, 'desktop'), stemsPython: null, accessToken: null,
+      port: 0, analysisWorkers: 1, desktopPlaybackToken: secret }, { startWorkers: false });
+    const before = seen.length;
+    try {
+      desktop.services.providers.store.save('yandex', {}, { token: TOKEN }, true);
+      const imported = await desktop.app.inject({ method: 'POST', url: '/api/providers/yandex/import',
+        payload: { track: external('901'), playback: true } });
+      expect(imported.statusCode, imported.body).toBe(200);
+      const { trackId } = imported.json() as { trackId: string };
+      expect(desktop.services.lib.get(trackId)).toMatchObject({ title: 'Fixture 901', content_hash: 'remote:yandex:901:10' });
+      expect(seen.slice(before).some(request => request.path.includes('/download-info'))).toBe(false);
+      const pcm = (frames: number, start = 0) => desktop.app.inject({ method: 'POST', url: '/internal/desktop/pcm-source',
+        headers: { 'x-mora-desktop-token': secret }, payload: { trackId, sampleRate: 48000, role: 'current', start, frames } });
+      const first = await pcm(32768);
+      expect(first.statusCode, first.body).toBe(200);
+      expect(first.json()).toMatchObject({ complete: false, availableFrames: expect.any(Number) });
+      expect(first.json().availableFrames).toBeGreaterThanOrEqual(32768);
+      expect(desktop.services.lib.get(trackId)?.content_hash).toBe('remote:yandex:901:10');
+      releaseTail!();
+      releaseTail = undefined;
+      const final = await pcm(32768, 140000);
+      expect(final.statusCode, final.body).toBe(200);
+      expect(final.json()).toMatchObject({ sourceId: first.json().sourceId, complete: true });
+      expect(desktop.services.lib.get(trackId)?.content_hash).toBe(digest(mp3));
+      expect(seen.slice(before).filter(request => request.path.endsWith('/audio/901.mp3'))).toHaveLength(1);
+    } finally { releaseTail?.(); releaseTail = undefined; await desktop.close(); seen.splice(before); }
+  }, 35000);
 
   it('loads genuine provider choices, validates them, preserves them on local edits and sends session seeds', async () => {
     const response = await a.app.inject('/api/providers/yandex/wave/settings');

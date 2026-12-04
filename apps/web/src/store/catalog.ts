@@ -9,8 +9,8 @@ export const catalogPlayer = new CatalogPlayer({
   known: (track) => track.libraryTrackId,
   exists: (id) => useApp.getState().tracks.get(id)?.status === 'ok',
   prepare: async (track) => {
-    const result = await api.providerImport('yandex', track);
-    await useApp.getState().loadLibrary();
+    const result = await api.providerImport('yandex', track, true);
+    useApp.getState().upsertTrack(await api.track(result.trackId));
     return result.trackId;
   },
   notify: (message) => useApp.getState().toast(message),

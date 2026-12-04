@@ -2,11 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ReactionValue } from '@automix/core';
 import type { AppConfig } from '../config.ts';
 import { FfmpegTools } from '../ffmpeg.ts';
-import type { Library, SourceRow } from '../library.ts';
+import type { Library, SourceRow, TrackRow } from '../library.ts';
 import type { YandexReactionSession } from '../yandex-reactions.ts';
 import { ProviderStore, StatusCache, makeInfo, type InfoParts } from './base.ts';
 import { httpJson, normKey, type Capabilities, type ExternalTrack, type Provider, type ProviderInfo } from './types.ts';
-import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type YandexDownloadVariant } from './yandex-audio.ts';
+import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type PreparedYandexAudio, type YandexDownloadVariant } from './yandex-audio.ts';
 import { YandexCatalog } from './yandex-catalog.ts';
 import { YandexUncensored, validateUncensoredMediaUrl, type UncensoredStatus } from './yandex-uncensored.ts';
 
@@ -73,6 +73,7 @@ export class YandexProvider implements Provider {
   private cache = new StatusCache();
   private readonly base = process.env.YANDEX_API_BASE || 'https://api.music.yandex.net';
   private audio: YandexAudio;
+  private readonly progressivePlayback: boolean;
   private readonly uncensored: YandexUncensored;
   private imports = new Map<string, Promise<string>>();
   private covers = new Map<string, Promise<string | null>>();
@@ -92,6 +93,7 @@ export class YandexProvider implements Provider {
     ff = new FfmpegTools(cfg.ffmpeg, cfg.ffprobe, cfg.decoderRust),
     options: { uncensoredEnabled?: () => boolean } = {},
   ) {
+    this.progressivePlayback = Boolean(cfg.desktopPlaybackToken);
     this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: options.uncensoredEnabled ?? (() => false) });
     this.audio = new YandexAudio(cfg, ff, this.base, (id) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`), {
       candidates: (id, signal) => this.uncensored.candidates(id, signal),
@@ -372,9 +374,12 @@ export class YandexProvider implements Provider {
       attempts += size;
       await Promise.all(batch.map(async (item) => {
         try {
-          const known = this.metadataOnlyImport && tracks.find(track => String(track.id).split(':')[0] === item.yandexId.split(':')[0]);
-          item.trackId = known ? await this.saveTrack(known, item.yandexId.split(':')[1]) : await this.importTrack({ externalId: item.yandexId, title: item.title, artist: item.artist,
-            album: '', duration: 0, coverUrl: null, pageUrl: null, license: null, playable: true });
+          const deferAudio = this.metadataOnlyImport || this.progressivePlayback;
+          const known = deferAudio && tracks.find(track => String(track.id).split(':')[0] === item.yandexId.split(':')[0]);
+          const request: ExternalTrack = { externalId: item.yandexId, title: item.title, artist: item.artist,
+            album: '', duration: 0, coverUrl: null, pageUrl: null, license: null, playable: true };
+          if (known) item.trackId = await this.saveTrack(known, item.yandexId.split(':')[1], true);
+          else item.trackId = await (deferAudio ? this.importForPlayback(request) : this.importTrack(request));
           ready++;
         } catch (e) { item.error = (e as Error).message; }
       }));
@@ -654,11 +659,20 @@ export class YandexProvider implements Provider {
   }
 
   importTrack(t: ExternalTrack): Promise<string> {
-    const id = this.checkedId(String(t.externalId));
-    const pending = this.imports.get(id);
+    return this.importById(String(t.externalId), this.metadataOnlyImport);
+  }
+
+  importForPlayback(t: ExternalTrack): Promise<string> {
+    return this.importById(String(t.externalId), this.progressivePlayback || this.metadataOnlyImport);
+  }
+
+  private importById(externalId: string, metadataOnly: boolean): Promise<string> {
+    const id = this.checkedId(externalId);
+    const key = `${id}:${metadataOnly}`;
+    const pending = this.imports.get(key);
     if (pending) return pending;
-    const job = this.importOne(id).finally(() => this.imports.delete(id));
-    this.imports.set(id, job);
+    const job = this.importOne(id, metadataOnly).finally(() => this.imports.delete(key));
+    this.imports.set(key, job);
     return job;
   }
 
@@ -714,13 +728,13 @@ export class YandexProvider implements Provider {
     return trackId;
   }
 
-  private async importOne(id: string): Promise<string> {
+  private async importOne(id: string, metadataOnly: boolean): Promise<string> {
     const found = this.lib.tracksBySource(this.id, id).find((t) => t.provider === this.id);
     if (found) return found.id;
     // Trust server-side metadata, not the title/duration/URLs supplied by a browser.
     const [track] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
     if (!track) throw new Error('Трек Яндекса не найден');
-    return this.saveTrack(track, id.split(':')[1]);
+    return this.saveTrack(track, id.split(':')[1], metadataOnly);
   }
 
   private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport): Promise<string> {
@@ -786,10 +800,22 @@ export class YandexProvider implements Provider {
     const media = verified
       ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority })
       : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, undefined, { signal, priority });
-    if (media.hash !== track.content_hash) {
-      this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
-        { id: src.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });
-    }
+    this.bindPrepared(track, src, media, meta);
     return media.file;
+  }
+
+  playbackInput(track: TrackRow, source: SourceRow, signal: AbortSignal, priority: 0 | 1 | 2 | 3, verified: (hash: string) => void) {
+    const id = this.checkedId(String(source.external_id));
+    return this.audio.playbackInput(id, track.duration, signal, priority, media => {
+      verified(media.hash);
+      this.bindPrepared(track, source, media, JSON.parse(source.meta || '{}'));
+    });
+  }
+
+  private bindPrepared(track: TrackRow, source: SourceRow, media: PreparedYandexAudio, meta: Record<string, unknown>) {
+    if (media.hash !== track.content_hash && this.lib.get(track.id)?.content_hash === track.content_hash) {
+      this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
+        { id: source.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });
+    }
   }
 }

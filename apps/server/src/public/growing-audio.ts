@@ -29,11 +29,12 @@ export async function growingAudioInput(state: GrowingAudio, signal?: AbortSigna
         // from the published file at the same position.
         let position = 0, file = staged, published = false;
         while (!stream.destroyed) {
+          signal?.throwIfAborted();
           if (state.error) throw state.error;
           const handle = await fs.open(file, 'r').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return null; throw e; });
           if (!handle) {
             if (file !== staged) throw new Error('файл записи пропал');
-            while (!state.done) { if (state.error) throw state.error; await wait(); }
+            while (!state.done) { signal?.throwIfAborted(); if (state.error) throw state.error; await wait(); }
             file = await state.result;
             published = true;
             continue;

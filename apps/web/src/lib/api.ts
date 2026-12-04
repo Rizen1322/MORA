@@ -595,7 +595,7 @@ export const api = {
   connectProvider: (id: string, config: Record<string, string>, secret: Record<string, string>) => req<{ ok: boolean }>('POST', `/api/providers/${id}/connect`, { config, secret }),
   disconnectProvider: (id: string) => req('POST', `/api/providers/${id}/disconnect`),
   providerSearch: (id: string, q: string) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`),
-  providerImport: (id: string, track: ExternalTrack) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track }),
+  providerImport: (id: string, track: ExternalTrack, playback?: boolean) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track, playback }),
   yandexWaveSettings: () => req<{ groups: { id: string; name: string; values: { name: string; seed: string }[] }[] }>('GET', '/api/providers/yandex/wave/settings'),
   yandexWave: (session?: string | null, options: { queue?: string[]; count?: number } = {}) =>
     req<{ sessionId: string; batchId: string | null; items: { yandexId: string; title: string; artist: string; trackId: string | null }[] }>(

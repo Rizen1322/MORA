@@ -16,7 +16,6 @@ export const PLAYER_BLOCKS = {
 
 export const HOME_BLOCKS = {
   featured: 'Волна и текущее прослушивание',
-  year: 'Итоги года',
   shortcuts: 'Быстрые ссылки',
   recent: 'Недавно добавленные',
   liked: 'Любимое',
@@ -192,7 +191,7 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
   "preset": "custom",
   "scrubberStyle": "bar",
   "layout": { "showControlPanel": true, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next"], "hiddenBlocks": [] },
-  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import", "year"], "hidden": [] },
+  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import"], "hidden": [] },
   "blocks": [{ "id": "custom-note", "area": "player", "title": "Мой блок", "text": "Подпись", "href": "#/library" }],
   "customVars": { "--accent": "#ff6b8b" },
   "customCss": "[data-custom-block=custom-note] { border-radius: 0; }"

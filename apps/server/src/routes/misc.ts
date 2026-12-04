@@ -212,13 +212,16 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { track: ExternalTrack } }>('/api/providers/:id/import', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { track: ExternalTrack; playback?: boolean } }>('/api/providers/:id/import', async (req, reply) => {
     const p = providers.get(req.params.id);
     if (!p?.importTrack || !req.body?.track) return reply.code(400).send({ error: 'импорт не поддерживается' });
     try {
       if (req.params.id === 'yandex' && hasNativeInternalAuth(req.headers as Record<string, unknown>)) {
         const fast = providers.yandex.fastImportMetadata(req.body.track);
         if (fast) return { trackId: fast };
+      }
+      if (req.params.id === 'yandex' && req.body.playback === true && s.cfg.desktopPlaybackToken) {
+        return { trackId: await providers.yandex.importForPlayback(req.body.track) };
       }
       return { trackId: await p.importTrack(req.body.track) };
     } catch (e) {

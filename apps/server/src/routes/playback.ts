@@ -19,14 +19,38 @@ const DJ_PROFILES = [
 
 export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void {
   const { lib, pcm, analysis, automix, wave, db, providers } = s;
+  const yandexPcm = new Map<string, { key: string; initial: string; verified?: string }>();
 
   // Media routes serve the recording that actually plays (a chosen alternative or the track itself).
-  const pcmEntry = async (trackId: string, sr: number) => {
+  const pcmEntry = async (trackId: string, sr: number, desktopRole?: string) => {
     let t = lib.media(trackId);
     if (!t) throw Object.assign(new Error('трек не найден'), { statusCode: 404 });
     if (t.status === 'missing') throw Object.assign(new Error(t.error ?? 'файл не найден'), { statusCode: 410 });
     const caps = providers.caps(t.provider);
     if (!caps?.playback) throw Object.assign(new Error('источник не поддерживает воспроизведение'), { statusCode: 409 });
+    if (desktopRole && t.provider === 'yandex') {
+      const current = t;
+      const previous = yandexPcm.get(t.id);
+      if (previous && (previous.initial === t.content_hash || previous.verified === t.content_hash) && pcm.status(previous.key, sr)) {
+        return { t, key: previous.key, entry: pcm.open(previous.key, sr, signal => lib.resolveMediaPath(current.id, signal), current.duration, true) };
+      }
+      if (t.content_hash.startsWith('remote:yandex:')) {
+        const sources = lib.sources(t.id);
+        const remote = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
+        if (remote && !sources.some(src => (src.kind === 'managed' || src.kind === 'linked') && src.path && fs.existsSync(src.path))) {
+          // Keep the first decode under a session key until the final MP3 has passed validation.
+          const transfer = previous?.initial === t.content_hash ? previous : {
+            key: `yandex_start_${t.id.replace(/[^a-zA-Z0-9]/g, '_')}`, initial: t.content_hash,
+          };
+          yandexPcm.delete(t.id);
+          yandexPcm.set(t.id, transfer);
+          if (yandexPcm.size > 256) yandexPcm.delete(yandexPcm.keys().next().value!);
+          const entry = pcm.open(transfer.key, sr, signal => providers.yandex.playbackInput(current, remote, signal,
+            desktopRole === 'candidate' ? 3 : desktopRole === 'next' ? 1 : 0, hash => { transfer.verified = hash; }), t.duration, true);
+          return { t, key: transfer.key, entry };
+        }
+      }
+    }
     let input: string | undefined;
     const cached = pcm.status(t.content_hash, sr);
     if (t.provider === 'yandex' && (!cached || cached.error)) {
@@ -48,7 +72,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
       !Number.isSafeInteger(start) || start < 0 || start > Number.MAX_SAFE_INTEGER / 8 ||
       !Number.isSafeInteger(frames) || frames < 1 || frames > 32768) return reply.code(400).send({ error: 'Некорректный источник' });
     try {
-      const { t, key, entry } = await pcmEntry(body.trackId, sr!);
+      const { t, key, entry } = await pcmEntry(body.trackId, sr!, body.role ?? 'current');
       pcm.pin(key, sr!, body.role === 'candidate' ? 30000 : 10 * 60000);
       analysis.prioritize([t.id], body.role === 'current' ? PRIORITY.current : body.role === 'next' ? PRIORITY.next : PRIORITY.wave);
       const source = await pcm.nativeSource(entry, start, frames);
@@ -136,7 +160,10 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const next=nextIds[0]?lib.media(nextIds[0]):undefined;
     const playbackHashes = new Set<string>();
     for (const t of [current,next]) {
-      if (t) playbackHashes.add(s.publicMusic.pcmKey(t.id, t.content_hash));
+      if (!t) continue;
+      const growing = yandexPcm.get(t.id);
+      playbackHashes.add(growing && (growing.initial === t.content_hash || growing.verified === t.content_hash)
+        ? growing.key : s.publicMusic.pcmKey(t.id, t.content_hash));
     }
     pcm.focus(playbackHashes);
     if(getSettings(db).automix.enabled){

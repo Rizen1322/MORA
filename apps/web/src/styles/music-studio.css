@@ -120,6 +120,10 @@
   .studio-dock .pb-left .thumb { width: 60px; height: 60px; border-radius: inherit; box-shadow: none; }
   .studio-dock .thumb > svg { width: 24px; height: 24px; }
   .pb-track-info { min-width: 0; }
+  .studio-dock .pb-left:not(:has(> .player-mix-actions > *)) > .pb-track-info {
+    grid-row: 1 / 3;
+    align-self: center;
+  }
   .pb-track-info .t-title { font-size: 16px; line-height: 1.35; }
   .pb-track-info .small { font-size: 12px; line-height: 1.45; }
   .studio-dock .pb-left > .icon-btn { width: 30px; height: 30px; }
