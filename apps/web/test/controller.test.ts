@@ -670,7 +670,6 @@ describe('playback preparation and queue changes', () => {
   });
 
   it.each([
-    ['AutoMix is off', { ...DEFAULT_AUTOMIX_SETTINGS, enabled: false }, {}],
     ['album order is respected', { ...DEFAULT_AUTOMIX_SETTINGS, respectAlbums: true }, { album: 'Альбом', albumArtist: 'X', discNo: 1 }],
   ])('keeps gapless playback near the end when %s', async (_, settings, album) => {
     const { controller, h } = setup();
@@ -684,6 +683,20 @@ describe('playback preparation and queue changes', () => {
     expect(h.next!.plan.method).toBe('gapless');
     expect(h.next!.plan.duration).toBe(0);
     expect(h.next!.plan.fallbackReason).toBeUndefined();
+  });
+
+  it('uses a plain crossfade near the end when AutoMix is off', async () => {
+    const { controller, h } = setup();
+    const crossfade = planTransition(
+      { id: 'a', duration: 180, mixingAllowed: true, analysis: null },
+      { id: 'b', duration: 180, mixingAllowed: true, analysis: null },
+      { ...DEFAULT_AUTOMIX_SETTINGS, enabled: false });
+    expect(crossfade.method).toBe('fallback_crossfade');
+    vi.mocked(api.plan).mockResolvedValueOnce({ plan: crossfade, pending: [], cached: false });
+    controller.state.position = 179;
+    await h.prepareNext();
+    expect(h.next!.plan.method).toBe('fallback_crossfade');
+    expect(h.next!.plan.duration).toBeGreaterThan(0);
   });
 
   it('remembers a repeated Next even while the spare deck is still being prepared', async () => {
