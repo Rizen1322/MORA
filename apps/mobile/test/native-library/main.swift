@@ -83,7 +83,7 @@ if let first = albumPage.sections.first?.rows.first, case .hero(let style, let t
 require(!albumPage.menu.isEmpty, "Album page exposes actions in the toolbar menu")
 let artistPage = NativePage(try first.page("/artist/\(encoded("Артист"))"))!
 require(artistPage.title == "Артист" && artistPage.style == "catalog" && artistPage.sections.last?.rows.count == 1, "Artist page lists the artist's saved tracks")
-require(artistPage.sections.count == 3, "Artist page has a hero, controls and tracks")
+require(artistPage.sections.count == 4 && artistPage.sections[2].title == "Альбомы", "Artist page has a hero, controls, albums and tracks")
 if let first = artistPage.sections.first?.rows.first, case .hero(let style, let title, let subtitle, _, _, let play, let shuffle) = first {
     require(style == "artist" && title == "Артист", "Artist hero carries the name")
     require((subtitle ?? "").contains("1 трек"), "Artist hero shows the track count")
