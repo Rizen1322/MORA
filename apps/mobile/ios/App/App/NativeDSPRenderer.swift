@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 // Swift port of packages/core/src/engine/mixer.ts and its DSP (dsp/*.ts), compiled for the
@@ -543,11 +544,20 @@ struct ToneSettings {
     /** sanitizeTone(): anything from the page becomes valid settings. */
     init(_ raw: [String: Any]?) {
         let r = raw ?? [:]
+        // JSONSerialization hands numbers over as NSNumber, not Double. A plain `as? Double`
+        // silently turns every EQ band into 0 on the real bridge.
+        func number(_ v: Any?) -> Double? {
+            if let x = v as? Double { return x.isFinite ? x : nil }
+            if let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+                return n.doubleValue.isFinite ? n.doubleValue : nil
+            }
+            return nil
+        }
         func clamp(_ v: Any?, _ lo: Double, _ hi: Double, _ d: Double) -> Double {
-            guard let x = v as? Double, x.isFinite else { return d }
+            guard let x = number(v) else { return d }
             return min(hi, max(lo, x))
         }
-        enabled = r["enabled"] as? Bool == true
+        enabled = r["enabled"] as? Bool == true || (r["enabled"] as? NSNumber).map { $0.boolValue } == true
         let g = r["gains"] as? [Any] ?? []
         gains = (0..<10).map { jsRound(clamp($0 < g.count ? g[$0] : nil, -12, 12, 0) * 10) / 10 }
         preampDb = clamp(r["preampDb"], -12, 6, 0)

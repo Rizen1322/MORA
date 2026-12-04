@@ -46,7 +46,6 @@ import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './com
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
-import { LyricsPanel } from './LyricsPanel.tsx';
 import { usePlayerLayout } from '../lib/player-layout.ts';
 import { usePlayerCustom } from '../lib/player-custom.ts';
 import { openAppearanceEditor } from './PlayerCustomizerModal.tsx';
@@ -54,6 +53,7 @@ import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
+import { PartyMode } from './PartyMode.tsx';
 
 type Rgb = [number, number, number];
 const SPRUCE: [Rgb, Rgb] = [[28, 74, 52], [8, 26, 18]];
@@ -571,12 +571,7 @@ export function FullPlayer() {
   const swipeCover = useSwipe(() => ({ left: () => void controller.nextTrack(), right: () => void controller.prevTrack(), ...(atTop() ? { down: close } : {}) }));
   const reduced = useReducedMotion();
   const [showQueue, setShowQueue] = useState(false);
-  const [showLyrics, setShowLyrics] = useState(false);
-  const [lyricsOpened, setLyricsOpened] = useState(false);
-  const toggleLyrics = () => {
-    if (!showLyrics) { setLyricsOpened(true); useApp.getState().setPanel(null); }
-    setShowLyrics(!showLyrics);
-  };
+  const [partyMode, setPartyMode] = useState(false);
   usePlayerLayout(dialogRef, reduced);
   // Caption buttons are native and paint above the page: make their strip
   // transparent here, otherwise its fixed dark color shows as a box over the
@@ -653,8 +648,8 @@ export function FullPlayer() {
               <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
                 <Heart size={23} weight={t.reaction > 0 ? 'fill' : 'regular'} />
               </button>
-              <button className="icon-btn fp-lyrics-toggle" aria-label={showLyrics ? 'Показать обложку' : 'Показать текст песни'} title="Текст песни" aria-pressed={showLyrics} onClick={toggleLyrics}>
-                <TextAa size={23} weight={showLyrics ? 'bold' : 'regular'} />
+              <button className="icon-btn fp-party-toggle" aria-label="Режим вечеринки" title="Режим вечеринки и караоке" onClick={() => setPartyMode(true)}>
+                <TextAa size={23} />
               </button>
               {!desktop && <button className="icon-btn" aria-pressed={t.reaction < 0} aria-label="Не нравится" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}>
                 <HeartBreak size={23} weight={t.reaction < 0 ? 'fill' : 'regular'} />
@@ -705,7 +700,7 @@ export function FullPlayer() {
       }}>
       {custom.layout.showBackdrop && <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />}
       <div className="fp-top" {...swipeTop}>
-        <WindowControls />
+        {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label="Свернуть" onClick={close}>
           <CaretDown size={24} />
         </button>
@@ -724,14 +719,13 @@ export function FullPlayer() {
       </div>
       {showQueue && <QueuePanel className="fp-queue" onClose={() => setShowQueue(false)} />}
       <div className="fp-body" ref={bodyRef}>
-        <div className={`fp-art-stage ${showLyrics ? 'shows-lyrics' : ''}`}>
-          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} inert={showLyrics} aria-hidden={showLyrics} onPointerMove={tilt} onPointerLeave={untilt} {...(showLyrics ? {} : swipeCover)}>
+        <div className="fp-art-stage">
+          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} {...swipeCover}>
             {custom.layout.showVinyl && <div className="fp-vinyl" aria-hidden="true" />}
             <div className="fp-cover-transition" data-player-cover>
               <CoverStack current={t} from={blend.from} to={blend.to} k={blend.k} />
             </div>
           </div>
-          {lyricsOpened && <div className="fp-lyrics-layer" inert={!showLyrics} aria-hidden={!showLyrics}><LyricsPanel embedded onClose={() => setShowLyrics(false)} /></div>}
         </div>
         <div className="fp-info">
           {custom.layout.controlsOrder.map(renderBlock)}
@@ -739,6 +733,7 @@ export function FullPlayer() {
         </div>
       </div>
       <div />
+      {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
     </div>
   );
 }
