@@ -349,7 +349,9 @@ export class DesktopPlayback {
     snapshot = { ...snapshot, queue: snapshot.queue.filter((e, i) => i < next || !this.dislikes.has(e.trackId)), index: next,
       position: next === snapshot.index ? snapshot.position : 0, loop: snapshot.loop?.filter(e => !this.dislikes.has(e.trackId)) };
     await this.setDevice(snapshot.device);
-    await this.startSource(snapshot.queue[snapshot.index], { ...snapshot.settings, sampleRate: this.sampleRate, position: snapshot.position });
+    // Restore the queue and position, but never resume playback just because MORA
+    // was closed while music was playing. The listener presses Play explicitly.
+    await this.startSource(snapshot.queue[snapshot.index], { ...snapshot.settings, sampleRate: this.sampleRate, position: snapshot.position, paused: true });
     if (!this.current) return;
     this.current.index = snapshot.index;
     this.history = snapshot.queue.slice(0, snapshot.index + 1);
