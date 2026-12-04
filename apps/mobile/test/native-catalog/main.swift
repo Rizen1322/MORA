@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 
 // Self-check for NativeCatalogState.swift: artist/album/public/soundcloud pages built from the JSC API,
 // pagination and strict id encoding, without a page description. Run by .github/workflows/ios.yml.
@@ -19,14 +19,14 @@ var requests: [(String, String)] = []
 let track: [String: Any] = ["id": "tr1", "title": "Song", "artist": "Artist", "duration": 185.0, "coverUrl": "https://img/1"]
 let request: NativeCatalogState.Request = { method, path, _ in
     requests.append((method, path))
-    if path == "/api/catalog/yandex/artists/42?page=0" {
+    if path == "/api/catalog/yandex/artists/42?page=0&sort=rating" {
         return ["artist": ["name": "Artist", "imageUrl": "https://img/a", "genres": ["rock", "pop"], "description": "About"],
                 "popularTracks": [track, ["id": "tr2", "title": "Two", "artist": "Artist", "duration": 200.0]],
                 "albums": [["id": "al1", "title": "First", "year": 2020, "imageUrl": "https://img/al1"]],
                 "similarArtists": [["id": "77", "name": "Similar", "imageUrl": "https://img/s"]],
                 "hasMoreAlbums": true]
     }
-    if path == "/api/catalog/yandex/artists/42?page=1" {
+    if path == "/api/catalog/yandex/artists/42?page=1&sort=rating" {
         return ["albums": [["id": "al1", "title": "First"], ["id": "al2", "title": "Second", "year": 2022]], "hasMoreAlbums": false]
     }
     if path == "/api/catalog/yandex/albums/43" {
@@ -63,7 +63,7 @@ check(artistSections.count == 5, "hero, popular, albums, similar and description
 let hero = rows(artistSections[0]).first ?? [:]
 check((hero["play"] as? [String: Any])?["name"] as? String == "catalogPlay", "hero plays the popular tracks")
 check(((hero["play"] as? [String: Any])?["args"] as? [String: Any])?["tracks"] as? [[String: Any]] != nil, "hero sends its tracks")
-check((hero["subtitle"] as? String) == "rock · pop", "genres in the subtitle")
+check((hero["subtitle"] as? String) == "rock В· pop", "genres in the subtitle")
 let popular = rows(artistSections[1])
 check(popular.count == 2 && actRows(popular, "catalogPlay").count == 2, "popular track rows play the catalog")
 let firstTrackAct = popular[0]["act"] as? [String: Any]
@@ -86,7 +86,7 @@ let albumsAfter = rows(sections(paginated)[2])
 check(albumsAfter.count == 1, "the more button disappears once albums end")
 let shelf = albumsAfter[0]["items"] as? [[String: Any]] ?? []
 check(shelf.count == 2 && shelf[1]["title"] as? String == "Second", "albums are merged without duplicates")
-check(requests.contains { $0.1 == "/api/catalog/yandex/artists/42?page=1" }, "the next page is requested")
+check(requests.contains { $0.1 == "/api/catalog/yandex/artists/42?page=1&sort=rating" }, "the next page is requested")
 
 // MARK: yandex album
 
@@ -94,7 +94,7 @@ let album = try await state.page("/catalog/album/43", request: request)
 check(album["title"] as? String == "Album", "album title")
 let albumSections = sections(album)
 check(albumSections.count == 3, "hero, tracks and artists")
-check((rows(albumSections[0]).first?["detail"] as? String) == "2021 · 2 трека", "year and track count")
+check((rows(albumSections[0]).first?["detail"] as? String) == "2021 В· 2 С‚СЂРµРєР°", "year and track count")
 let numbered = rows(albumSections[1])
 check(numbered.count == 2 && (numbered[0]["subtitle"] as? String) == "1. Artist", "album tracks are numbered")
 check(((numbered[0]["act"] as? [String: Any])?["args"] as? [String: Any])?["context"] as? [String: Any] != nil, "album context")
@@ -109,7 +109,7 @@ check(publicAlbums.first?["path"] as? String == "/public/album/pa", "public albu
 
 let soundcloud = try await state.page("/soundcloud/artist/sc", request: request)
 check(soundcloud["title"] as? String == "SC Artist", "soundcloud title")
-check((sections(soundcloud)[1]["footer"] as? String) == "Показаны записи, доступные в этом источнике.", "limited catalogue note")
+check((sections(soundcloud)[1]["footer"] as? String) == "РџРѕРєР°Р·Р°РЅС‹ Р·Р°РїРёСЃРё, РґРѕСЃС‚СѓРїРЅС‹Рµ РІ СЌС‚РѕРј РёСЃС‚РѕС‡РЅРёРєРµ.", "limited catalogue note")
 
 // MARK: fixtures and strict ids
 
@@ -267,14 +267,14 @@ let popRows = rows(sections(nativeArtist)[1])
 check(popRows.count == 2, "native yandex artist popular tracks")
 let savedActs = (popRows[0]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
 let unsavedActs = (popRows[1]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
-check(!savedActs.contains("Сохранить в медиатеку") && savedActs.contains("Убрать лайк"), "saved track uses local lookup state")
-check(unsavedActs.contains("Сохранить в медиатеку") && unsavedActs.contains("Нравится"), "unsaved track offers save and like")
+check(!savedActs.contains("РЎРѕС…СЂР°РЅРёС‚СЊ РІ РјРµРґРёР°С‚РµРєСѓ") && savedActs.contains("РЈР±СЂР°С‚СЊ Р»Р°Р№Рє"), "saved track uses local lookup state")
+check(unsavedActs.contains("РЎРѕС…СЂР°РЅРёС‚СЊ РІ РјРµРґРёР°С‚РµРєСѓ") && unsavedActs.contains("РќСЂР°РІРёС‚СЃСЏ"), "unsaved track offers save and like")
 
 let fetchesAfterArtist = yandexFetchCount
 nativeState.setExternalReaction(provider: "yandex", externalId: "102:500", value: 1)
 let withPending = try await nativeState.page("/catalog/artist/42", request: failRequest, localLookup: lookup)
 let unsavedAfterReact = (rows(sections(withPending)[1])[1]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
-check(yandexFetchCount == fetchesAfterArtist && unsavedAfterReact.contains("Убрать лайк"), "external reaction applies from cache without refetch")
+check(yandexFetchCount == fetchesAfterArtist && unsavedAfterReact.contains("РЈР±СЂР°С‚СЊ Р»Р°Р№Рє"), "external reaction applies from cache without refetch")
 
 try await nativeState.execute("catalogMore", ["id": "42"], request: failRequest)
 let afterMore = try await nativeState.page("/catalog/artist/42", request: failRequest, localLookup: lookup)
@@ -300,8 +300,8 @@ let homeRes = try await nativeState.searchYandex(query: "  ", scope: "all", more
 check((homeRes["tracks"] as? [[String: Any]])?.count == 1, "blank query loads yandex home feed")
 
 nativeState.installSearchFixture("yandex", ["session": "fix", "tracks": [], "artists": [], "albums": [], "more": false])
-_ = try await nativeState.searchYandex(query: "Запрос", scope: "all", more: false, previousSession: nil, request: failRequest)
-check(nativeState.recordedSearchQueries == ["Запрос"], "search fixture records query")
+_ = try await nativeState.searchYandex(query: "Р—Р°РїСЂРѕСЃ", scope: "all", more: false, previousSession: nil, request: failRequest)
+check(nativeState.recordedSearchQueries == ["Р—Р°РїСЂРѕСЃ"], "search fixture records query")
 nativeState.removeSearchFixtures()
 check(nativeState.recordedSearchQueries.isEmpty, "removeSearchFixtures clears history")
 
@@ -419,7 +419,7 @@ check(ytmTracks[0]["id"] as? String == "vid12345678"
     && (ytmTracks[0]["reaction"] as? NSNumber)?.intValue == 1
     && ytmTracks[0]["localTrackId"] as? String == "loc-yt-1"
     && ytmTracks[0]["explicit"] as? Bool == true
-    && ytmTracks[0]["tags"] as? String == "remix · explicit", "searchPublic normalizes labels, explicit, and localLookup state")
+    && ytmTracks[0]["tags"] as? String == "remix В· explicit", "searchPublic normalizes labels, explicit, and localLookup state")
 check(ytmTracks[1]["ok"] as? Bool == false && ytmTracks[1]["localTrackId"] == nil, "searchPublic preserves playable=false and omits missing localTrackId")
 let storedYtmSession = nativeState.searchSession(ytmSid)
 check(storedYtmSession?.source == "ytmusic" && storedYtmSession?.items.count == 2, "searchPublic stores SearchSession with source and items")
