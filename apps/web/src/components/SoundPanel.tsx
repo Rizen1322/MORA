@@ -62,9 +62,11 @@ export function SoundPanel() {
             return <div className="eq-band" key={f}>
               <input className="eq-value tnum" aria-label={`${bandLabel(f)} Гц, дБ`} type="number" min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} value={tone.gains[i]} disabled={!usable}
                 onChange={(e) => setBand(i, Number(e.target.value))} />
-              <input className="eq-slider" type="range" min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} value={tone.gains[i]} disabled={!usable}
-                aria-label={`${bandLabel(f)} Гц`} aria-valuetext={`${fmtDb(tone.gains[i])} дБ`} title="Двойной щелчок — сбросить"
-                onChange={(e) => setBand(i, Number(e.target.value))} onDoubleClick={() => setBand(i, 0)} />
+              <div className="eq-track">
+                <input className="eq-slider" type="range" min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} value={tone.gains[i]} disabled={!usable}
+                  aria-label={`${bandLabel(f)} Гц`} aria-valuetext={`${fmtDb(tone.gains[i])} дБ`} title="Двойной щелчок — сбросить"
+                  onChange={(e) => setBand(i, Number(e.target.value))} onDoubleClick={() => setBand(i, 0)} />
+              </div>
               <span className="eq-freq">{bandLabel(f)}</span>
             </div>;
           })}

@@ -91,8 +91,52 @@
   font-family: var(--font-ui);
 }
 
-:where(:root[data-app-radius] .app) :is(.card, .studio-playlist-card, .player-bar, .mini-player, .wave-hero, .home-session, .home-discover, .empty, .fp-up-next) {
-  border-radius: var(--mora-radius);
+:root[data-app-radius] .app :is(.card, .studio-playlist-card, .player-bar, .mini-player, .wave-hero, .home-session, .home-discover, .empty, .fp-up-next, .queue-panel, .settings-context, .modal, .pc-modal, .playlist-create-card) {
+  border-radius: var(--mora-radius) !important;
+}
+
+.pc-slider-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 240px);
+  align-items: center;
+  gap: 18px;
+}
+
+.pc-slider-row > label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pc-slider-control {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 58px 32px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pc-slider-control .range {
+  min-width: 0;
+  width: 100%;
+}
+
+.pc-slider-value {
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pc-slider-row .icon-btn {
+  width: 30px;
+  height: 30px;
+}
+
+@media (max-width: 560px) {
+  .pc-slider-row { grid-template-columns: 1fr; gap: 10px; }
+  .pc-slider-control { grid-template-columns: minmax(0, 1fr) 52px 30px; }
 }
 
 :where(.full-player) .fp-info {
@@ -109,8 +153,8 @@
   }
 }
 
-:where(.full-player .fp-art) .cover {
-  border-radius: var(--fp-cover-radius, 20px);
+.full-player .fp-art .cover {
+  border-radius: var(--fp-cover-radius, 20px) !important;
 }
 
 :where(.full-player) .fp-title {
@@ -443,6 +487,31 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.pc-ai-help {
+  display: grid;
+  gap: 7px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.pc-ai-help strong {
+  font-size: 14px;
+}
+
+.pc-ai-help ol {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-2);
+}
+
+.pc-ai-help p {
+  margin: 2px 0 0;
 }
 
 .pc-textarea {

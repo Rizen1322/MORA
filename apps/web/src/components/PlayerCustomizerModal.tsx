@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, Download, PaintBrush, Plus, Sliders, Trash, Upload, X } from '@phosphor-icons/react';
 import {
@@ -29,6 +29,7 @@ const FONTS: Record<PlayerFontFamily, string> = {
   mono: 'Моноширинный',
   serif: 'Антиква',
 };
+const fill = (value: number, min: number, max: number) => ({ '--fill': `${(value - min) / (max - min) * 100}%` } as CSSProperties);
 
 export const OPEN_APPEARANCE_EDITOR = 'mora:open-appearance-editor';
 
@@ -214,13 +215,15 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   {Object.entries(FONTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
                 </select>
               </label>
-              <div className="pc-row">
-                <label htmlFor="app-radius">Скругление карточек и панелей</label>
-                <div className="pc-order-btns">
-                  <input id="app-radius" className="range" type="range" min={0} max={36} value={cfg.app.radius ?? 14}
+              <div className="pc-row pc-slider-row">
+                <label htmlFor="app-radius"><span className="pc-row-title">Скругление карточек и панелей</span><span className="caption muted">Влияет на карточки, панели и док</span></label>
+                <div className="pc-slider-control">
+                  <input id="app-radius" className="range" type="range" min={0} max={36} step={1}
+                    value={cfg.app.radius ?? 14} style={fill(cfg.app.radius ?? 14, 0, 36)}
+                    aria-valuetext={cfg.app.radius === null ? 'По теме' : `${cfg.app.radius} пикселей`}
                     onChange={(event) => savePlayerCustom({ ...cfg, app: { ...cfg.app, radius: Number(event.target.value) } })} />
-                  <span>{cfg.app.radius === null ? 'По теме' : `${cfg.app.radius} px`}</span>
-                  <button type="button" className="icon-btn" aria-label="Сбросить скругление приложения" disabled={cfg.app.radius === null}
+                  <span className="pc-slider-value">{cfg.app.radius === null ? 'По теме' : `${cfg.app.radius} px`}</span>
+                  <button type="button" className="icon-btn" aria-label="Сбросить скругление приложения" title="По теме" disabled={cfg.app.radius === null}
                     onClick={() => savePlayerCustom({ ...cfg, app: { ...cfg.app, radius: null } })}>
                     <ArrowCounterClockwise size={16} />
                   </button>
@@ -277,21 +280,25 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 </select>
               </div>
 
-              <div className="pc-row">
+              <div className="pc-row pc-slider-row">
                 <div>
                   <div className="pc-row-title">Скругление обложки</div>
-                  <div className="caption muted">{cfg.layout.coverRadius} px</div>
+                  <div className="caption muted">Обложка в полном плеере</div>
                 </div>
-                <input
-                  className="range"
-                  style={{ width: 160 }}
-                  type="range"
-                  min={0}
-                  max={36}
-                  step={2}
-                  value={cfg.layout.coverRadius}
-                  onChange={(e) => patchLayout({ coverRadius: Number(e.target.value) })}
-                />
+                <div className="pc-slider-control">
+                  <input
+                    className="range"
+                    type="range"
+                    min={0}
+                    max={36}
+                    step={2}
+                    value={cfg.layout.coverRadius}
+                    style={fill(cfg.layout.coverRadius, 0, 36)}
+                    aria-valuetext={`${cfg.layout.coverRadius} пикселей`}
+                    onChange={(e) => patchLayout({ coverRadius: Number(e.target.value) })}
+                  />
+                  <span className="pc-slider-value">{cfg.layout.coverRadius} px</span>
+                </div>
               </div>
             </div>
           )}
@@ -387,6 +394,15 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
 
           {tab === 'code' && (
             <div className="pc-section">
+              <div className="pc-ai-help">
+                <strong>Как оформить приложение через нейросеть</strong>
+                <ol>
+                  <li>Скопируйте промпт кнопкой ниже.</li>
+                  <li>Вставьте его в нейросеть и допишите, что хотите изменить.</li>
+                  <li>Вставьте ответ в поле ниже — CSS или JSON определяется сам — и нажмите «Применить».</li>
+                </ol>
+                <p className="caption muted">Промпт уже объясняет нейросети, какие цвета, селекторы и формат ответа использовать. Можно вставить и свой готовый CSS.</p>
+              </div>
               <div className="pc-code-actions">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyPrompt()}>
                   {copiedPrompt ? <Check size={15} /> : <Copy size={15} />}

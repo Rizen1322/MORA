@@ -30,7 +30,7 @@ import {
   ArrowsOut,
   PushPin,
   DotsThree,
-  Television,
+  TextAa,
   PaintBrush,
 } from '@phosphor-icons/react';
 import { desktop } from '../lib/desktop.ts';
@@ -54,7 +54,6 @@ import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
-import { PartyMode } from './PartyMode.tsx';
 
 type Rgb = [number, number, number];
 const SPRUCE: [Rgb, Rgb] = [[28, 74, 52], [8, 26, 18]];
@@ -574,7 +573,10 @@ export function FullPlayer() {
   const [showQueue, setShowQueue] = useState(false);
   const [showLyrics, setShowLyrics] = useState(false);
   const [lyricsOpened, setLyricsOpened] = useState(false);
-  const [partyMode, setPartyMode] = useState(false);
+  const toggleLyrics = () => {
+    if (!showLyrics) { setLyricsOpened(true); useApp.getState().setPanel(null); }
+    setShowLyrics(!showLyrics);
+  };
   usePlayerLayout(dialogRef, reduced);
   // Caption buttons are native and paint above the page: make their strip
   // transparent here, otherwise its fixed dark color shows as a box over the
@@ -651,10 +653,9 @@ export function FullPlayer() {
               <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
                 <Heart size={23} weight={t.reaction > 0 ? 'fill' : 'regular'} />
               </button>
-              <button className="icon-btn" aria-label="Режим вечеринки" title="Режим вечеринки и караоке" onClick={() => setPartyMode(true)}>
-                <Television size={23} />
+              <button className="icon-btn fp-lyrics-toggle" aria-label={showLyrics ? 'Показать обложку' : 'Показать текст песни'} title="Текст песни" aria-pressed={showLyrics} onClick={toggleLyrics}>
+                <TextAa size={23} weight={showLyrics ? 'bold' : 'regular'} />
               </button>
-              {!desktop && <button className="icon-btn fp-lyrics-toggle" aria-label={showLyrics ? 'Показать обложку' : 'Показать текст песни'} title="Текст песни" aria-pressed={showLyrics} onClick={() => { if (!showLyrics) { setLyricsOpened(true); useApp.getState().setPanel(null); } setShowLyrics(!showLyrics); }}><MicrophoneStage size={23} /></button>}
               {!desktop && <button className="icon-btn" aria-pressed={t.reaction < 0} aria-label="Не нравится" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}>
                 <HeartBreak size={23} weight={t.reaction < 0 ? 'fill' : 'regular'} />
               </button>}
@@ -662,7 +663,6 @@ export function FullPlayer() {
               {desktop && <details className="fp-more" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); e.currentTarget.open = false; e.currentTarget.querySelector('summary')?.focus(); } }}>
                 <summary className="icon-btn" aria-label="Ещё действия с треком" title="Ещё действия"><DotsThree size={23} /></summary>
                 <div role="menu" onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; }}>
-                  <button role="menuitem" onClick={() => { if (!showLyrics) { setLyricsOpened(true); useApp.getState().setPanel(null); } setShowLyrics(!showLyrics); }}><MicrophoneStage size={18} /> {showLyrics ? 'Показать обложку' : 'Текст песни'}</button>
                   <button role="menuitem" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}><HeartBreak size={18} /> {t.reaction < 0 ? 'Отменить «Не нравится»' : 'Не нравится'}</button>
                   <button role="menuitem" disabled={t.reaction < 0} onClick={() => void startSimilar(t)}><Radio size={18} /> Похожее на этот трек</button>
                 </div>
@@ -692,10 +692,14 @@ export function FullPlayer() {
   };
 
   return (
-    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef}>
+    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef} tabIndex={-1}
+      onPointerDown={(event) => {
+        if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
+        dialogRef.current?.focus({ preventScroll: true });
+      }}>
       {custom.layout.showBackdrop && <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />}
       <div className="fp-top" {...swipeTop}>
-        {!partyMode && <WindowControls />}
+        <WindowControls />
         <button className="icon-btn" aria-label="Свернуть" onClick={close}>
           <CaretDown size={24} />
         </button>
@@ -729,7 +733,6 @@ export function FullPlayer() {
         </div>
       </div>
       <div />
-      {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
     </div>
   );
 }

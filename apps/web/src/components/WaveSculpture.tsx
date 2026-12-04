@@ -37,12 +37,17 @@ export function WaveSculpture({ energy }: { energy: number }) {
       const group = new T.Group();
       group.rotation.set(0.38, -0.2, -0.35);
       scene.add(group);
+      const accentProbe = document.createElement('span');
+      accentProbe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;color:var(--accent-soft,#8bf5be)';
+      el.appendChild(accentProbe);
+      const accentColor = new T.Color(getComputedStyle(accentProbe).color || '#8bf5be');
+      accentProbe.remove();
       const material = new T.ShaderMaterial({
         transparent: true, depthWrite: false, blending: T.AdditiveBlending,
         uniforms: {
           time: { value: 0 }, energy: { value: energyRef.current },
           bass: { value: 0 }, mid: { value: 0 }, high: { value: 0 }, kick: { value: 0 }, blend: { value: 0 },
-          bands: { value: new Float32Array(16) }, level: { value: 0 },
+          bands: { value: new Float32Array(16) }, level: { value: 0 }, accent: { value: accentColor },
         },
         vertexShader: `uniform float time; uniform float energy; uniform float bass; uniform float mid; uniform float high; uniform float kick; uniform float bands[16]; uniform float level;
           varying float glow; varying float depth; varying float lift;
@@ -62,10 +67,10 @@ export function WaveSculpture({ energy }: { energy: number }) {
             depth = p.z;
             gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
           }`,
-        fragmentShader: `uniform float kick; uniform float mid; uniform float blend;
+        fragmentShader: `uniform float kick; uniform float mid; uniform float blend; uniform vec3 accent;
           varying float glow; varying float depth; varying float lift;
           void main() {
-            vec3 mint = vec3(.38, .94, .69);
+            vec3 mint = accent;
             vec3 pearl = vec3(.88, 1.0, .9);
             vec3 amber = vec3(.96, .78, .43);
             vec3 c = mix(mint, pearl, clamp(smoothstep(-.3, .5, depth) + kick * .45, 0.0, 1.0));

@@ -163,3 +163,17 @@
   .library-studio .toolbar>.btn-secondary { min-width:44px; width:44px; padding:10px; font-size:0; }
   .studio-playlists:has(>.playlist-create-card:only-child) { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Physical sleeves, records and playlist layers follow the active theme accent. */
+.sleeve-scene::before { background:radial-gradient(ellipse,color-mix(in srgb,var(--accent) 9%,transparent),transparent 70%); }
+.sleeve-front,.sleeve-mid,.sleeve-back { box-shadow:inset 0 1px 0 color-mix(in srgb,var(--accent-soft) 24%,transparent),0 13px 22px #010b0735; }
+.sleeve-back { background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 34%,#10251b),#0b1d14); border-color:color-mix(in srgb,var(--accent) 20%,transparent); }
+.sleeve-mid { background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 50%,#163323),#10251b); }
+.sleeve-front { background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 28%,#0c1c14),#08130e); border-color:color-mix(in srgb,var(--accent) 18%,transparent); }
+.sleeve-front>svg { color:var(--accent-soft); filter:drop-shadow(0 7px 7px #03180f80); }
+.sleeve-disc { background:repeating-radial-gradient(circle,color-mix(in srgb,var(--accent) 10%,#08120d) 0 1px,color-mix(in srgb,var(--accent) 26%,#0c1c14) 1.4px 2px,#07100c 2.4px 4px); box-shadow:0 15px 30px #0005,inset 0 0 0 1px color-mix(in srgb,var(--accent) 22%,transparent); }
+.sleeve-disc>span { background:linear-gradient(135deg,color-mix(in srgb,var(--accent-soft) 82%,#d9f3cf),color-mix(in srgb,var(--accent) 55%,#2c5840)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent-soft) 45%,transparent); }
+.sleeve-liked .sleeve-front { background:radial-gradient(ellipse at 20% 10%,color-mix(in srgb,var(--accent) 38%,transparent),transparent 60%),linear-gradient(145deg,color-mix(in srgb,var(--accent) 34%,#143222),#10251b); }
+.sleeve-liked .sleeve-front>svg { color:var(--accent-soft); }
+.collection-record { background:repeating-radial-gradient(circle,color-mix(in srgb,var(--accent) 14%,#08120d) 0 1px,color-mix(in srgb,var(--accent) 28%,#0c1c14) 2px 4px,#07100c 4px 6px); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 22%,transparent); }
+.playlist-card-layer { background:color-mix(in srgb,var(--accent) 22%,#0d1d15); }

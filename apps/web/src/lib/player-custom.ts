@@ -156,33 +156,46 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   customVars: {},
 };
 
-export const AI_STYLE_PROMPT_TEMPLATE = `Оформи существующий интерфейс приложения MORA для десктопа. Сохрани его разметку и рабочие кнопки.
+export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформить приложение MORA для Windows. Ниже — готовое задание для нейросети. Скопируй его целиком, допиши в конце свои пожелания и попроси вернуть CSS или JSON.
 
-Селекторы:
-- :root — переменные темы, .app — приложение, .sidebar — навигация, .main — содержимое, .titlebar — верхняя панель
-- .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки
-- .track-row, .btn, .icon-btn, .input, .select — строки треков и общие элементы
-- .player-bar, .pb-left, .pb-center, .pb-right, .mini-player — нижний и мини-плееры
-- .full-player, .fp-backdrop, .fp-top, .fp-body, .fp-art .cover, .fp-vinyl — фон, сетка и обложка большого плеера
-- .fp-info, .fp-title, .fp-artist, .fp-controls, .play-circle, .fp-listening-tools, .volume, .fp-up-next — панель и управление
-- .simple-seek, .simple-seek-fill — линейная полоса, .wf-seekbar — волна
-- [data-custom-block="custom-note"] — добавленный блок с таким id
+ЗАДАЧА
+Измени только внешний вид интерфейса. Не переписывай разметку, не удаляй кнопки, не добавляй скрипты, ссылки на сайты, картинки из интернета и шрифты по URL. Интерфейс должен остаться рабочим.
 
-Переменные темы: --accent, --accent-soft, --accent-wash, --on-accent, --bg, --surface-1, --surface-2, --text, --text-2, --glow, --font-ui, --font-display, --radius-card, --radius-panel, --fp-cover-radius, --fp-font, --fp-panel-bg, --fp-panel-radius.
-Шрифты берутся из установленных в системе. Используй CSS без сетевых ресурсов. Для скрытия раздела можно использовать display: none.
+ЧТО МОЖНО МЕНЯТЬ
+- Цвет акцента и фона: --accent, --accent-soft, --accent-wash, --on-accent, --bg, --surface-1, --surface-2, --text, --text-2, --glow.
+- Форму: --radius-card, --radius-panel, --fp-cover-radius, --fp-panel-radius; шрифты: --font-ui, --font-display, --fp-font.
+- Пластинку в полном плеере: --fp-vinyl-label (цвет пятачка), --fp-vinyl-outer и --fp-vinyl-groove (цвет и бороздки), --fp-vinyl-sheen (блик).
+- Стеклянную панель: --fp-panel-bg, --fp-panel-border, --fp-panel-shadow, --fp-panel-padding.
 
-Верни чистый CSS или JSON, без Markdown. Для макета и новых блоков используй JSON:
+СЕЛЕКТОРЫ
+- .app — всё приложение, .sidebar — меню, .main — содержимое, .titlebar — верхняя панель.
+- .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки.
+- .track-row, .btn, .icon-btn, .input, .select — строки и элементы управления.
+- .player-bar, .mini-player — нижний и мини-плеер.
+- .full-player, .fp-backdrop, .fp-top, .fp-body, .fp-art .cover, .fp-vinyl, .fp-info, .fp-title, .fp-artist, .fp-controls, .play-circle, .fp-listening-tools, .volume, .fp-up-next — полный плеер.
+- .simple-seek, .simple-seek-fill — полоса прогресса; .wf-seekbar — волна.
+- [data-custom-block="custom-note"] — твой блок с id custom-note.
+
+ФОРМАТ ОТВЕТА
+Верни только один блок без Markdown и без пояснений.
+1) Если нужен новый вид без своих блоков — верни CSS. Пример:
+:root { --accent: #ff6b8b; --fp-vinyl-label: #ffd166; }
+.full-player .fp-info { background: transparent; }
+2) Если нужны новые блоки или другой порядок — верни JSON. Пример:
 {
   "version": 1,
   "preset": "custom",
   "scrubberStyle": "bar",
-  "layout": { "showControlPanel": false, "showBackdrop": false, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next", "automix"], "hiddenBlocks": ["automix"] },
-  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import", "year"], "hidden": ["year"] },
+  "layout": { "showControlPanel": true, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next"], "hiddenBlocks": [] },
+  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import", "year"], "hidden": [] },
   "blocks": [{ "id": "custom-note", "area": "player", "title": "Мой блок", "text": "Подпись", "href": "#/library" }],
-  "customVars": { "--accent": "#ff6b8b", "--radius-card": "4px" },
+  "customVars": { "--accent": "#ff6b8b" },
   "customCss": "[data-custom-block=custom-note] { border-radius: 0; }"
 }
-У блоков area может быть "player" или "home", href — необязательная ссылка на раздел MORA. Порядок задаётся массивами order и controlsOrder. Для привычной полосы оставь scrubberStyle "bar". Добавь мои пожелания к стилю:
+У блока area: "player" или "home"; href — необязательная ссылка вида "#/library". Порядок блоков задают controlsOrder и home.order, скрытие — hiddenBlocks и home.hidden.
+
+МОИ ПОЖЕЛАНИЯ (допиши здесь):
+Сделай стиль спокойным и аккуратным, сохрани читаемость текста.
 `;
 
 const FONT_STACKS: Record<PlayerFontFamily, string> = {

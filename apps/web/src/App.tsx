@@ -115,15 +115,25 @@ function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target;
-      if (e.defaultPrevented || !(el instanceof Element) || el.closest('dialog, [role="menu"], [role="dialog"]')) return;
+      if (e.defaultPrevented || !(el instanceof Element)) return;
       if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
-      if (el.closest('[role="slider"]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
-      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (e.key === 'Escape') {
+        if (document.querySelector('.queue-panel, .modal-back, .pc-modal')) return;
+        if (useApp.getState().fullPlayer) {
+          e.preventDefault();
+          useApp.getState().setFullPlayer(false);
+        }
+        return;
+      }
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !el.closest('[role="menu"]')) {
         e.preventDefault();
         if (e.key === 'ArrowLeft') history.back();
         else history.forward();
         return;
       }
+      const fullPlayer = useApp.getState().fullPlayer;
+      if (el.closest('[role="menu"]') || (el.closest('dialog, [role="dialog"]') && !(fullPlayer && el.closest('.full-player')))) return;
+      if (el.closest('[role="slider"]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
       const combo = comboOf(e);
       const action = combo && actionFor(combo);
       // queue moves belong to the focused queue row

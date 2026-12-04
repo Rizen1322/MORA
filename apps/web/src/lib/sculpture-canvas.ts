@@ -42,7 +42,9 @@ export function startSculptureCanvas(el:HTMLElement):()=>void {
     if(an&&playing){an.getFloatFrequencyData(bins);an.getFloatTimeDomainData(waveform);motion.update(bins,waveform,an.context.sampleRate,an.fftSize,dt,now/1000,audibleDelay(an.context,now));}
     else motion.update(null,null,48000,2048,dt,now/1000,0);
     projectSculpture(vertices,time,motion,width,height);ctx.clearRect(0,0,width,height);
-    ctx.lineWidth=.65+motion.kick*.2;ctx.strokeStyle='#8bf5be';
+    ctx.lineWidth=.65+motion.kick*.2;
+    // The canvas is inside .wave-sculpture, so it inherits the theme's accent override.
+    ctx.strokeStyle=getComputedStyle(el).getPropertyValue('--accent-soft').trim()||'#8bf5be';
     let at=0;
     for(let j=0;j<SCULPTURE_RINGS;j++){
       ctx.globalAlpha=.2+.2*(.5+.5*Math.cos(j/SCULPTURE_RINGS*Math.PI*2))+motion.level*.15;

@@ -109,7 +109,8 @@
 .eq-value { width: 100%; max-width: 40px; padding: 2px 0; border: 0; border-radius: 6px; background: none; color: var(--text-2); font-size: 10px; text-align: center; appearance: textfield; }
 .eq-value::-webkit-inner-spin-button { display: none; }
 .eq-value:focus { background: var(--surface-3); outline: 2px solid var(--accent); }
-.eq-slider { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 132px; accent-color: var(--accent); cursor: pointer; }
+.eq-track { position: relative; width: 22px; height: 132px; flex: none; }
+.eq-slider { position: absolute; left: 50%; top: 50%; width: 132px; height: 22px; margin: 0; transform: translate(-50%, -50%) rotate(-90deg); accent-color: var(--accent); cursor: pointer; }
 .eq-slider:disabled { opacity: 0.3; cursor: default; }
 .eq-freq { font-size: 10px; color: var(--text-3); }
 

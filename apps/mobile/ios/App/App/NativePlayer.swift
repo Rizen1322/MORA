@@ -503,7 +503,7 @@ final class NativePlayerModel: ObservableObject {
     /// The same command path as the lock screen.
     private func send(_ action: String, time: Double? = nil, style: String? = nil, then: (() -> Void)? = nil) {
         // `then` runs once the post-command state is shown, so a seek target never flashes back to the old position.
-        let nextInWaveRepeat = action == "nexttrack" && NativeQueueController.shared.repeatsWaveTrack
+        let nextInWaveRepeat = action == "nexttrack" && MainActor.assumeIsolated { NativeQueueController.shared.repeatsWaveTrack }
         if (!host.active || nextInWaveRepeat), let store = NativeShellStore.shared {
             Task { @MainActor in
                 do {

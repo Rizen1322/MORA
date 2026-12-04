@@ -2104,7 +2104,7 @@ final class NativeShellStore: ObservableObject {
     func next() {
         if nativePlaying, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            if NativeQueueController.shared.repeatsWaveTrack { run("next") }
+            if MainActor.assumeIsolated({ NativeQueueController.shared.repeatsWaveTrack }) { run("next") }
             else { host.command("nexttrack", source: "player") { [weak self] _ in self?.refreshPlayer() } }
         } else { run("next") }
     }
