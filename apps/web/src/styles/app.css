@@ -196,37 +196,29 @@ body::after {
   .app.sidebar-collapsed {
     --sidebar-w: 76px;
   }
-  .app.sidebar-collapsed .sidebar {
-    width: 76px;
-    min-width: 76px;
-    padding: 12px 10px;
-    overflow: hidden;
-    opacity: 1;
-    pointer-events: auto;
-    visibility: visible;
-    background: var(--surface-1);
-    border-right: 1px solid var(--line);
-  }
-  .app.sidebar-collapsed .sidebar .brand {
-    justify-content: center;
-    padding-inline: 0;
-  }
-  .app.sidebar-collapsed .sidebar .brand-logo {
-    margin: 0 auto;
-  }
   .app.sidebar-collapsed .sidebar .label-text,
   .app.sidebar-collapsed .sidebar .side-section,
-  .app.sidebar-collapsed .sidebar .nav-group-label,
   .app.sidebar-collapsed .sidebar .brand span,
   .app.sidebar-collapsed .sidebar .sidebar-collapse-btn {
     display: none;
   }
-  .app.sidebar-collapsed .sidebar-brand-row,
+  .app.sidebar-collapsed .sidebar-brand-row {
+    justify-content: center;
+  }
+  .app.sidebar-collapsed .sidebar .nav .label-text {
+    display: block;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .app.sidebar-collapsed .sidebar .nav a {
     justify-content: center;
   }
-  .app.sidebar-collapsed .sidebar .nav a {
-    padding-inline: 10px;
+  .app.sidebar-collapsed .sidebar .nav a > svg {
+    flex: 0 0 auto;
   }
   .app.sidebar-collapsed .sidebar .nav a .wave-dot {
     position: absolute;
@@ -234,11 +226,28 @@ body::after {
     right: 7px;
     margin: 0;
   }
-  .app.sidebar-collapsed .main {
-    margin-left: 0;
-  }
   .app.sidebar-collapsed .upload-card {
-    left: 92px;
+    left: 96px;
+  }
+  .app.sidebar-collapsed .nav-group-label {
+    height: 1px;
+    background: var(--line);
+    margin: 16px 10px;
+    overflow: hidden;
+    color: transparent;
+  }
+  .app.sidebar-collapsed .brand {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .app.sidebar-collapsed .nav-utility {
+    margin-top: auto;
+  }
+  .app.sidebar-collapsed .nav-utility a {
+    min-height: 44px;
+  }
+  .app.sidebar-collapsed .nav a[aria-current='page']::before {
+    left: -14px;
   }
   .sidebar-collapse-btn {
     display: inline-grid;
