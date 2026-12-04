@@ -81,6 +81,11 @@ import Foundation
         yandexQueueIds = Array((UserDefaults.standard.stringArray(forKey: Self.yandexQueueKey) ?? []).suffix(60))
         yandexSessionId = UserDefaults.standard.string(forKey: Self.yandexSessionKey)
         yandexBatchId = UserDefaults.standard.string(forKey: Self.yandexBatchKey)
+        NativeMixHost.shared.onRemoteNext = { [weak self] in
+            guard let self, self.repeatsWaveTrack else { return false }
+            try? await self.command("nexttrack")
+            return true
+        }
     }
 
     var currentEntry: Entry? { entries.indices.contains(index) ? entries[index] : nil }

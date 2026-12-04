@@ -84,6 +84,7 @@ final class NativeMixHost {
     var onReaction: ((String, Int) -> Int)?
     var reactionState: ((String) -> Int)?
     var onTransitionCompleted: (@MainActor ([String: Any], String) -> Void)?
+    @MainActor var onRemoteNext: (@MainActor () async -> Bool)?
     private var pendingMixNowStyle: String?
     private var pendingMixNow = false
     private var loggedTransitionEntries: Set<String> = []
@@ -1326,9 +1327,9 @@ final class NativeMixHost {
                     if action == "nexttrack" {
                         Task { @MainActor in
                             guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
-                            let queue = NativeQueueController.shared
-                            if queue.repeatsWaveTrack { try? await queue.command(action) }
-                            else { self.command(action, source: "remote", id: id, owner: owner) { _ in } }
+                            if await self.onRemoteNext?() != true {
+                                self.command(action, source: "remote", id: id, owner: owner) { _ in }
+                            }
                         }
                     } else {
                         self.command(action, time: time, source: "remote", id: id, owner: owner) { _ in }
