@@ -8,11 +8,12 @@ if (!loopback && !cfg.accessToken) {
   process.exit(1);
 }
 
-const { app, services, close } = await createApp({}, { logger: process.env.LOG_REQUESTS === '1' });
+const { app, services, close } = await createApp({}, { logger: process.env.LOG_REQUESTS === '1', deferVerifySources: true });
 if (!services.ffmpegVersion) {
   console.warn('ВНИМАНИЕ: ffmpeg не найден. Установите ffmpeg или задайте FFMPEG_PATH и FFPROBE_PATH в .env — без него импорт и воспроизведение не работают.');
 }
 await app.listen({ host: cfg.host, port: cfg.port });
+void services.lib.verifySources().then(() => services.events.emit({ type: 'library', reason: 'sources-verified' })).catch(() => {});
 const url = `http://${loopback ? 'localhost' : cfg.host}:${cfg.port}`;
 console.log(`AutoMix запущен: ${url}`);
 console.log(`Данные: ${cfg.dataDir}`);

@@ -163,13 +163,13 @@ struct NativeSettingsView: View {
             .disabled(busy || off)
             .opacity(off ? 0.48 : 1)
             toggle("Сводить по «Следующий»", "automix", "mixOnNext", true, "Первое нажатие — короткий переход, второе — сразу", disabled: off)
-        } header: { Text("Переходы") } footer: { Text(off ? "AutoMix выключен: треки играют подряд без наложения." : "AutoMix сводит песни в темп и по фразам.") }
+        } header: { Text("Переходы") } footer: { Text(off ? "AutoMix выключен: между треками играет обычный кроссфейд." : "AutoMix сводит песни в темп и по фразам.") }
             .listRowBackground(Color.moraSurface)
     }
     private var playback: some View {
         Section("Воспроизведение") {
             toggle("Радио после очереди", "wave", "continueRadio", true, "Когда альбом или плейлист закончился, играет похожая музыка")
-            toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор", disabled: off)
+            toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
             picker("Громкость", "automix", "loudnessTarget", "-16", [("off", "Выключено"), ("-14", "Громче (−14 LUFS)"), ("-16", "Обычно (−16 LUFS)"), ("-18", "Тише, больше запаса (−18 LUFS)")], "Выравнивает громкость разных треков", numeric: true)
         }.listRowBackground(Color.moraSurface)
     }
@@ -291,7 +291,7 @@ struct NativeSettingsView: View {
             }
             slider("Изменение темпа", "maxStretchPercent", 12, 0...16, 0.5, "%", "Предел для трека, высота тона сохраняется")
             slider("Длина перехода", "maxBlendSeconds", 32, 8...48, 1, "с", "Сколько максимум звучат два трека вместе")
-            slider("Резервный кроссфейд", "fallbackSeconds", 6, 1...12, 1, "с", "Пока анализ трека не готов")
+            slider("Кроссфейд", "fallbackSeconds", 6, 1...12, 1, "с", "Когда AutoMix выключен или анализ трека ещё не готов")
         } header: { Text("Пределы переходов") } footer: { Text("Точные точки и длину AutoMix выбирает по анализу музыки.") }
             .listRowBackground(Color.moraSurface)
     }
@@ -363,8 +363,8 @@ struct NativeSettingsView: View {
             }).accessibilityLabel(title)
             Text(detail).font(.caption).foregroundStyle(.secondary)
         }
-        .disabled(busy || off)
-        .opacity(off ? 0.48 : 1)
+        .disabled(busy || (off && key != "fallbackSeconds"))
+        .opacity(off && key != "fallbackSeconds" ? 0.48 : 1)
     }
     private func link(_ title: String, _ path: String, _ symbol: String, detail: String? = nil, tint: Color = .moraMint) -> some View {
         Button { store.go(path) } label: {

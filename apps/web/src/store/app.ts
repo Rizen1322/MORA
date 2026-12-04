@@ -472,7 +472,6 @@ export function connectEvents(): () => void {
           const t = st.tracks.get(e.trackId);
           if (t) st.patchTrack(e.trackId, { analysis: { ...t.analysis, status: e.status, progress: e.progress, error: e.error } });
           if (e.status === 'done' || e.status === 'error') {
-            reloadLib();
             if (e.status === 'done') {
               if (e.asset === 'vocals' && typeof e.revision === 'string') controller.onVocalsChanged(e.trackId, e.revision);
               else {

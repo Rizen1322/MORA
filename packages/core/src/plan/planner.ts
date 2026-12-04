@@ -174,8 +174,8 @@ function planSequential(ctx: Ctx, reason: string, method: TransitionMethod = 'ga
   return p;
 }
 
-function planFallbackCrossfade(ctx: Ctx, reason: string): TransitionPlan {
-  const p = basePlan(ctx, 'fallback_crossfade');
+function planFallbackCrossfade(ctx: Ctx, reason: string, method: 'fallback_crossfade' | 'crossfade' = 'fallback_crossfade'): TransitionPlan {
+  const p = basePlan(ctx, method);
   const L = Math.min(ctx.s.fallbackSeconds, ctx.s.maxBlendSeconds, ctx.a.duration * 0.15, ctx.b.duration * 0.35);
   if (L < 0.03) return planSequential(ctx, reason);
   p.aExit = r3(Math.max(0, ctx.a.duration - L));
@@ -183,8 +183,8 @@ function planFallbackCrossfade(ctx: Ctx, reason: string): TransitionPlan {
   p.duration = r3(L);
   p.swapAt = r3(L / 2);
   p.automation = [lane('A', 'gain', shape(0, L, cosDown)), lane('B', 'gain', shape(0, L, sinUp))];
-  p.confidence = 0.3;
-  p.fallbackReason = reason;
+  p.confidence = method === 'crossfade' ? 0.8 : 0.3;
+  if (method === 'fallback_crossfade') p.fallbackReason = reason;
   p.reasons.push(reason, 'мягкий кроссфейд по длительности файла');
   return p;
 }
@@ -534,13 +534,13 @@ function buildTransition(a: PlannerTrack, b: PlannerTrack, settings: AutoMixSett
     fixed,
   };
   if (s.maxBlendSeconds < 0.03) return planSequential(ctx, 'наложение выключено в настройках длительности');
-  if (!settings.enabled) return planFallbackCrossfade(ctx, 'AutoMix выключен: плавный кроссфейд');
+  if (settings.respectAlbums && isConsecutiveAlbum(a, b)) {
+    return planSequential(ctx, 'треки одного альбома идут подряд: без паузы и без наложения');
+  }
+  if (!settings.enabled) return planFallbackCrossfade(ctx, 'Плавный кроссфейд', 'crossfade');
   if (!a.mixingAllowed || !b.mixingAllowed) {
     ctx.gainA=0;ctx.gainB=0;
     return planSequential(ctx, 'источник не разрешает обработку звука: без наложения');
-  }
-  if (settings.respectAlbums && isConsecutiveAlbum(a, b)) {
-    return planSequential(ctx, 'треки одного альбома идут подряд: без паузы и без наложения');
   }
   const A = a.analysis;
   const B = b.analysis;

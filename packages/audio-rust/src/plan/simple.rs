@@ -30,6 +30,12 @@ pub(super) fn sequential(a: &Value, b: &Value, settings: &Value, reason: &str) -
     p
 }
 pub(super) fn fallback(a: &Value, b: &Value, settings: &Value, reason: &str) -> Value {
+    crossfade(a, b, settings, reason, "fallback_crossfade", true)
+}
+pub(super) fn plain_crossfade(a: &Value, b: &Value, settings: &Value) -> Value {
+    crossfade(a, b, settings, "Плавный кроссфейд", "crossfade", false)
+}
+fn crossfade(a: &Value, b: &Value, settings: &Value, reason: &str, method: &str, diagnostic: bool) -> Value {
     let length = n(settings, "fallbackSeconds")
         .min(n(settings, "maxBlendSeconds"))
         .min(n(a, "duration") * 0.15)
@@ -37,7 +43,7 @@ pub(super) fn fallback(a: &Value, b: &Value, settings: &Value, reason: &str) -> 
     if length < 0.03 {
         return sequential(a, b, settings, reason);
     }
-    let mut p = base_plan(a, b, settings, "fallback_crossfade");
+    let mut p = base_plan(a, b, settings, method);
     p["aExit"] = json!(r3((n(a, "duration") - length).max(0.)));
     p["duration"] = json!(r3(length));
     p["swapAt"] = json!(r3(length / 2.));
@@ -45,8 +51,10 @@ pub(super) fn fallback(a: &Value, b: &Value, settings: &Value, reason: &str) -> 
         lane("A", "gain", vec![shape(0., length, cos_down, 8)]),
         lane("B", "gain", vec![shape(0., length, sin_up, 8)])
     ]);
-    p["confidence"] = json!(0.3);
-    p["fallbackReason"] = json!(reason);
+    p["confidence"] = json!(if diagnostic { 0.3 } else { 0.8 });
+    if diagnostic {
+        p["fallbackReason"] = json!(reason);
+    }
     p["reasons"] = json!([reason, "мягкий кроссфейд по длительности файла"]);
     p
 }

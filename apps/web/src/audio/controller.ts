@@ -2388,10 +2388,11 @@ export class PlayerController {
     const dur = this.track(plan.fromTrackId)?.duration ?? pos + 4;
     const D = Math.min(3, Math.max(0.5, dur - pos - 1));
     const aExit = Math.max(pos + 0.5, dur - D - 0.3);
+    const plainCrossfade = plan.method === 'crossfade';
     return {
       ...skipPlanFrom(plan, aExit),
       id: `${plan.id}_late`,
-      method: 'fallback_crossfade',
+      method: plainCrossfade ? 'crossfade' : 'fallback_crossfade',
       duration: D,
       swapAt: D / 2,
       automation: [
@@ -2399,7 +2400,7 @@ export class PlayerController {
         { deck: 'B', lane: 'gain', points: Array.from({ length: 9 }, (_, i) => [(D * i) / 8, Math.sin(((i / 8) * Math.PI) / 2)] as [number, number]) },
       ],
       reasons: ['точка перехода уже пройдена: короткий кроссфейд в конце трека'],
-      fallbackReason: 'позиция после точки выхода',
+      ...(plainCrossfade ? {} : { fallbackReason: 'позиция после точки выхода' }),
     };
   }
 

@@ -498,7 +498,7 @@ async function settings(): Promise<Screen> {
   const pick = (title: string, key: string, value: string, options: [string, string][], detail: string, group = 'automix', disabled = false, num = false): Row =>
     ({ kind: 'choice', title, detail, value, options, disabled, act: { name: 'set', args: { group, key, num } } });
   const slide = (title: string, key: string, value: number, min: number, max: number, step: number, unit: string, detail: string): Row =>
-    ({ kind: 'slider', title, detail, value, min, max, step, unit, disabled: off, act: { name: 'set', args: { group: 'automix', key } } });
+    ({ kind: 'slider', title, detail, value, min, max, step, unit, disabled: off && key !== 'fallbackSeconds', act: { name: 'set', args: { group: 'automix', key } } });
   const backupRows: Row[] = [
     button('Экспорт медиатеки', 'exportLibraryBackup', {}, { symbol: 'square.and.arrow.up' }),
     { kind: 'link', title: 'Автоматические копии', symbol: 'clock.arrow.circlepath', path: '/backups' },
@@ -509,14 +509,14 @@ async function settings(): Promise<Screen> {
     button('Восстановить', 'restoreBackup', {}, { style: 'primary' }), button('Отмена', 'cancelBackup'));
   if (backupMessage) backupRows.push(text(backupMessage));
   const sections: Section[] = [
-    { title: 'Переходы', footer: off ? 'AutoMix выключен: треки играют подряд без наложения.' : 'AutoMix сводит песни в темп и по фразам.', rows: [
+    { title: 'Переходы', footer: off ? 'AutoMix выключен: между треками играет обычный кроссфейд.' : 'AutoMix сводит песни в темп и по фразам.', rows: [
       sw('AutoMix', 'enabled', a.enabled, 'Плавные переходы между треками'),
       pick('Характер', 'style', a.style, [['auto', 'Авто · рекомендуется'], ['smooth', 'Длинные и плавные'], ['tight', 'Короткие, по фразе']], 'В режиме «Авто» зависит от музыки', 'automix', off),
       sw('Сводить по «Следующий»', 'mixOnNext', a.mixOnNext ?? true, 'Первое нажатие — короткий переход, второе — сразу', off),
     ] },
     { title: 'Воспроизведение', rows: [
       sw('Радио после очереди', 'continueRadio', s.wave.continueRadio !== false, 'Когда альбом или плейлист закончился, играет похожая музыка', false, 'wave'),
-      sw('Альбомы без наложения', 'respectAlbums', a.respectAlbums, 'Треки одного альбома идут подряд, как задумал автор', off),
+      sw('Альбомы без наложения', 'respectAlbums', a.respectAlbums, 'Треки одного альбома идут подряд, как задумал автор'),
       pick('Громкость', 'loudnessTarget', a.loudnessTarget === null ? 'off' : String(a.loudnessTarget),
         [['off', 'Выключено'], ['-14', 'Громче (−14 LUFS)'], ['-16', 'Обычно (−16 LUFS) · рекомендуется'], ['-18', 'Тише, больше запаса (−18 LUFS)']], 'Выравнивает громкость разных треков', 'automix', false, true),
     ] },
@@ -553,7 +553,7 @@ async function settings(): Promise<Screen> {
       ...((a.entryMode ?? 'smart') === 'smart' ? [slide('Пропуск вступления', 'maxEntrySkipSeconds', a.maxEntrySkipSeconds ?? 45, 0, 75, 1, 'с', 'Насколько глубоко входить в следующий трек')] : []),
       slide('Изменение темпа', 'maxStretchPercent', a.maxStretchPercent, 0, 16, 0.5, '%', 'Предел для трека, высота тона сохраняется'),
       slide('Длина перехода', 'maxBlendSeconds', a.maxBlendSeconds, 8, 48, 1, 'с', 'Сколько максимум звучат два трека вместе'),
-      slide('Резервный кроссфейд', 'fallbackSeconds', a.fallbackSeconds, 1, 12, 1, 'с', 'Пока анализ трека не готов'),
+      slide('Кроссфейд', 'fallbackSeconds', a.fallbackSeconds, 1, 12, 1, 'с', 'Когда AutoMix выключен или анализ трека ещё не готов'),
     ] },
   );
   if (health && showAdvanced) sections.push({ title: 'Служебные сведения', rows: [
@@ -620,7 +620,7 @@ function healthChecks(health: HealthStatus | null, audio: { pcmUnderruns: number
   const out: { tone?: 'ok' | 'warn'; text: string }[] = [];
   if (!health) out.push({ tone: 'warn', text: 'Нет связи со встроенным сервером MORA. Перезапустите приложение, если это не пройдёт.' });
   if (health && !health.ffmpeg) out.push({ tone: 'warn', text: 'Декодер звука не найден — файлы не воспроизводятся.' });
-  if (!automixOn) out.push({ text: 'AutoMix выключен в настройках: треки играют подряд без переходов.' });
+  if (!automixOn) out.push({ text: 'AutoMix выключен в настройках: между треками играет обычный кроссфейд.' });
   if (audio) out.push(audio.pcmUnderruns > 0 ? { tone: 'warn', text: `Звук прерывался: ${audio.pcmUnderruns} ${plural(audio.pcmUnderruns, 'раз', 'раза', 'раз')} с запуска.` } : { tone: 'ok', text: 'Звук идёт без пропусков.' });
   if (health) {
     const pending = health.analysis.running + health.analysis.queued;

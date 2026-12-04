@@ -475,7 +475,7 @@ function healthChecks(health: HealthStatus | null, offline: boolean, audio: { pc
   const out: Check[] = [];
   if (offline) out.push({ level: 'warn', text: 'Нет связи со встроенным сервером MORA. Перезапустите приложение, если это не пройдёт.' });
   if (health && !health.ffmpeg) out.push({ level: 'warn', text: 'Декодер звука не найден — файлы не воспроизводятся.' });
-  if (!automixOn) out.push({ level: 'info', text: 'AutoMix выключен в настройках: треки играют подряд без переходов.' });
+  if (!automixOn) out.push({ level: 'info', text: 'AutoMix выключен в настройках: между треками играет обычный кроссфейд.' });
   if (audio) out.push(audio.pcmUnderruns > 0
     ? { level: 'warn', text: `Звук прерывался: ${audio.pcmUnderruns} ${plural(audio.pcmUnderruns, 'раз', 'раза', 'раз')} с запуска. Обычно это нехватка памяти или медленный диск.` }
     : { level: 'ok', text: 'Звук идёт без пропусков.' });

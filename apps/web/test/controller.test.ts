@@ -691,11 +691,11 @@ describe('playback preparation and queue changes', () => {
       { id: 'a', duration: 180, mixingAllowed: true, analysis: null },
       { id: 'b', duration: 180, mixingAllowed: true, analysis: null },
       { ...DEFAULT_AUTOMIX_SETTINGS, enabled: false });
-    expect(crossfade.method).toBe('fallback_crossfade');
+    expect(crossfade.method).toBe('crossfade');
     vi.mocked(api.plan).mockResolvedValueOnce({ plan: crossfade, pending: [], cached: false });
     controller.state.position = 179;
     await h.prepareNext();
-    expect(h.next!.plan.method).toBe('fallback_crossfade');
+    expect(h.next!.plan.method).toBe('crossfade');
     expect(h.next!.plan.duration).toBeGreaterThan(0);
   });
 

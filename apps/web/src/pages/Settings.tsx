@@ -688,7 +688,7 @@ export function SettingsPage() {
       <p className="page-intro">Как звучат переходы, что играет после конца очереди и какая музыка хранится на устройстве.</p>
       <div className="settings-layout">
       <div className="prefs">
-        <Group title="Переходы" footer={off ? 'AutoMix выключен: треки играют подряд без наложения.' : 'AutoMix ищет в следующем треке подходящую фразу и сводит песни в темп.'}>
+        <Group title="Переходы" footer={off ? 'AutoMix выключен: между треками играет обычный кроссфейд.' : 'AutoMix ищет в следующем треке подходящую фразу и сводит песни в темп.'}>
           <Row title="AutoMix" desc="Плавные музыкальные переходы между треками.">
             <Switch checked={a.enabled} onChange={(v) => set({ enabled: v })} label="AutoMix" />
           </Row>
@@ -762,7 +762,7 @@ export function SettingsPage() {
             <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
           </Row>
           <Row title="Альбомы без наложения" desc="Соседние треки одного альбома играют подряд, как задумал автор.">
-            <Switch checked={a.respectAlbums} disabled={off} onChange={(v) => set({ respectAlbums: v })} label="Альбомы без наложения" />
+            <Switch checked={a.respectAlbums} onChange={(v) => set({ respectAlbums: v })} label="Альбомы без наложения" />
           </Row>
           <Row wide title="Выравнивание громкости" desc="Треки звучат одинаково громко, без перегрузки.">
             <select
@@ -898,8 +898,8 @@ export function SettingsPage() {
             <Row wide title="Длина перехода" desc="Сколько максимум звучат два трека вместе.">
               <Slider label="Максимальная длина перехода" value={a.maxBlendSeconds} min={8} max={48} step={1} disabled={off} onChange={(v) => set({ maxBlendSeconds: v })} format={(v) => `${v} с`} />
             </Row>
-            <Row wide title="Резервный кроссфейд" desc="Пока анализ трека не готов.">
-              <Slider label="Резервный кроссфейд" value={a.fallbackSeconds} min={1} max={12} step={1} disabled={off} onChange={(v) => set({ fallbackSeconds: v })} format={(v) => `${v} с`} />
+            <Row wide title="Кроссфейд" desc="Когда AutoMix выключен или анализ трека ещё не готов.">
+              <Slider label="Кроссфейд" value={a.fallbackSeconds} min={1} max={12} step={1} onChange={(v) => set({ fallbackSeconds: v })} format={(v) => `${v} с`} />
             </Row>
           </Group>
           {health && <Group title="Служебные сведения">

@@ -362,7 +362,8 @@ describe('transition planner', () => {
 
   it('uses a plain crossfade when AutoMix is disabled', () => {
     const p = planTransition(plannerTrack('a', house124a()), plannerTrack('b', house124b()), { ...S, enabled: false });
-    expect(p.method).toBe('fallback_crossfade');
+    expect(p.method).toBe('crossfade');
+    expect(p.fallbackReason).toBeUndefined();
     expect(p.bEntry).toBe(0);
     expect(p.duration).toBeGreaterThan(0.5);
   });

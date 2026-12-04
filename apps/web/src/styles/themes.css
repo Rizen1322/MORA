@@ -550,12 +550,12 @@
 .party-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: flex-start;
+  gap: 12px;
   padding: 18px 28px;
 }
 
-.party-track { min-width: 0; }
+.party-track { min-width: 0; margin-right: auto; }
 .party-track .caption { margin-bottom: 4px; }
 .party-track .t-title { font-size: 18px; }
 .party-actions { display: flex; align-items: center; gap: 12px; min-width: 0; }

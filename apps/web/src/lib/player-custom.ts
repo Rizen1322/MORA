@@ -252,7 +252,10 @@ function isLocalCssValue(value: string): boolean {
 }
 
 /** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
-const SAFE_CSS_PROPERTY = /^(?:--|color$|background(?:-.+)?$|border(?:-.+)?$|box-shadow$|text-shadow$|font(?:-.+)?$|letter-spacing$|word-spacing$|line-height$|text-transform$|text-decoration(?:-.+)?$|opacity$|backdrop-filter$|accent-color$|fill$|stroke(?:-.+)?$|outline(?:-.+)?$|transition(?:-.+)?$|animation(?:-.+)?$|mix-blend-mode$)/i;
+const SAFE_CSS_PROPERTY = /^(?:--|color$|background(?:-.+)?$|border(?:-.+)?$|box-shadow$|text-shadow$|font(?:-family|-weight|-style|-variant.*)?$|letter-spacing$|word-spacing$|line-height$|text-transform$|text-decoration(?:-.+)?$|opacity$|backdrop-filter$|accent-color$|fill$|stroke(?:-.+)?$|outline(?:-.+)?$|transition(?:-.+)?$|animation(?:-.+)?$|mix-blend-mode$)/i;
+/** Shell geometry must never come from an AI-generated theme. */
+const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|safe-)/i;
+const isSafeVar = (name: string) => !LAYOUT_VAR.test(name);
 
 function boolChoice(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
@@ -277,7 +280,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const customVars: Record<string, string> = {};
   if (r.customVars && typeof r.customVars === 'object') {
     for (const [k, v] of Object.entries(r.customVars)) {
-      if (/^--[a-zA-Z0-9_-]+$/.test(k) && typeof v === 'string' && v.length < 320 && isLocalCssValue(v) && !/[;{}<>]/.test(v)) {
+      if (/^--[a-zA-Z0-9_-]+$/.test(k) && isSafeVar(k) && typeof v === 'string' && v.length < 320 && isLocalCssValue(v) && !/[;{}<>]/.test(v)) {
         customVars[k] = v;
       }
     }
@@ -388,7 +391,7 @@ function localCss(raw: string): { scoped: string; rootTokens: string } {
       if (tokensOnly && !documentSelector) return '';
       const properties = Object.fromEntries(Array.from(style).flatMap((name) => {
         const value = style.getPropertyValue(name);
-        const custom = name.startsWith('--');
+        const custom = name.startsWith('--') && isSafeVar(name);
         const keep = tokensOnly
           ? documentSelector && custom
           : custom || SAFE_CSS_PROPERTY.test(name);

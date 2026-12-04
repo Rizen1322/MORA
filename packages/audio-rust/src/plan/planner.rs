@@ -32,8 +32,16 @@ pub fn build(
             "наложение выключено в настройках длительности",
         );
     }
+    if settings["respectAlbums"] == true && consecutive_album(a, b) {
+        return simple::sequential(
+            a,
+            b,
+            &clean,
+            "треки одного альбома идут подряд: без паузы и без наложения",
+        );
+    }
     if settings["enabled"] != true {
-        return simple::fallback(a, b, &clean, "AutoMix выключен: плавный кроссфейд");
+        return simple::plain_crossfade(a, b, &clean);
     }
     if a["mixingAllowed"] != true || b["mixingAllowed"] != true {
         return simple::sequential(
@@ -41,14 +49,6 @@ pub fn build(
             b,
             &clean,
             "источник не разрешает обработку звука: без наложения",
-        );
-    }
-    if settings["respectAlbums"] == true && consecutive_album(a, b) {
-        return simple::sequential(
-            a,
-            b,
-            &clean,
-            "треки одного альбома идут подряд: без паузы и без наложения",
         );
     }
     let aa = &a["analysis"];

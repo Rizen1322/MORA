@@ -99,7 +99,7 @@ final class NativeDiagnosticsState {
             rows.append(["kind": "text", "title": "Нет связи со встроенным сервером MORA. Перезапустите приложение, если это не пройдёт.", "tone": "warn"])
         }
         if !automix {
-            rows.append(["kind": "text", "title": "AutoMix выключен в настройках: треки играют подряд без переходов."])
+            rows.append(["kind": "text", "title": "AutoMix выключен в настройках: между треками играет обычный кроссфейд."])
         }
         if let health {
             let analysis = health["analysis"] as? Row ?? [:]

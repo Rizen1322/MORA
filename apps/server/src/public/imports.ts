@@ -135,11 +135,17 @@ export class Imports {
         while (next < j.rows.length) {
           const row = j.rows[next++];
           if (row.status !== 'pending') continue;
-          try { await this.matchRow(row); } catch { row.status = 'missing'; row.confidence = 0; }
-          if (++since % 10 === 0) { this.save(); this.progress(j); }
+          try { await this.matchRow(row); }
+          catch {
+            // A transient source timeout/429 should not silently become "not found".
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            try { await this.matchRow(row); }
+            catch { row.status = 'missing'; row.confidence = 0; }
+          }
+          if (++since % 50 === 0) { this.save(); this.progress(j); }
         }
       };
-      await Promise.all([worker(), worker(), worker()]);
+      await Promise.all([worker(), worker(), worker(), worker()]);
       j.state = j.playlistId ? 'done' : 'ready';
     } catch (e) {
       j.state = 'failed'; j.error = (e as Error).message;

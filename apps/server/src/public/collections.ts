@@ -28,7 +28,17 @@ async function fetchText(url: string, init: RequestInit = {}, maxBytes = 6 << 20
   let u = new URL(url);
   for (let hop = 0; hop < 4; hop++) {
     if (u.protocol !== 'https:' || !ALLOWED.some((re) => re.test(u.hostname))) throw new Error('Адрес не относится к поддерживаемому сервису');
-    const res = await fetch(u, { ...init, redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': UA, 'accept-language': 'ru,en;q=0.8', ...(init.headers ?? {}) } });
+    const request = { ...init, redirect: 'manual' as const, signal: AbortSignal.timeout(15000), headers: { 'user-agent': UA, 'accept-language': 'ru,en;q=0.8', ...(init.headers ?? {}) } };
+    let res: Response;
+    try {
+      res = await fetch(u, request);
+    } catch (error) {
+      // The bundled Rust helper can lose its TLS/proxy route while Node still has
+      // a working connection (VPN, corporate proxy, IPv6-only Spotify). Metadata
+      // import is read-only, so retry the same allowlisted URL through Node once.
+      if (typeof globalThis.fetch !== 'function' || !/HTTP connection failed|Rust HTTP helper|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT|certificate|TLS/i.test(String(error))) throw error;
+      res = await globalThis.fetch(u, request);
+    }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { u = new URL(res.headers.get('location')!, u); continue; }
     const body = await res.text();
     if (body.length > maxBytes) throw new Error('Слишком большой ответ сервиса');
@@ -85,6 +95,7 @@ async function spotify(kind: 'playlist' | 'album', id: string): Promise<Collecti
     } catch { /* fall back to what the embed page lists */ }
   }
   const declared = Number(entity.trackCount ?? entity.totalTracks ?? NaN);
+  if (!embedItems.length) throw new Error('Плейлист пуст или закрыт');
   return {
     source: 'spotify', name, cover, total: Number.isFinite(declared) ? declared : null, items: embedItems,
     complete: Number.isFinite(declared) ? embedItems.length >= declared : kind === 'album',
@@ -137,10 +148,12 @@ async function applePlaylist(url: string): Promise<Collection> {
 async function viaYtdlp(ytdlp: YtDlp, url: string, source: 'youtube' | 'soundcloud'): Promise<Collection> {
   const raw = await ytdlp.run(['--flat-playlist', '--yes-playlist', '-J', '--', url], { priority: 2, timeoutMs: 120000, maxBytes: 32 << 20 });
   const j = JSON.parse(raw) as { title?: string; playlist_count?: number; entries?: Any[]; thumbnails?: { url: string }[] };
-  const items: CollectionItem[] = (j.entries ?? []).filter(Boolean).map((e, i) => {
+  const unavailable = /^\[(?:deleted|private|unavailable) video\]$/i;
+  const items: CollectionItem[] = (j.entries ?? []).filter(Boolean).filter((e) => !unavailable.test(String(e.title ?? '').trim())).map((e, i) => {
     const id = source === 'youtube' ? String(e.id ?? '') : (/(\d{1,20})$/.exec(decodeURIComponent(String(e.url ?? e.id ?? '')))?.[1] ?? '');
     return { position: i, title: String(e.title ?? ''), artist: String(e.uploader ?? e.channel ?? '').replace(/\s*-\s*Topic$/i, ''), duration: Number(e.duration) || undefined, source: id ? { provider: source, externalId: id } : undefined };
   });
+  if (!items.length) throw new Error('Плейлист пуст, закрыт или все записи недоступны');
   return { source, name: j.title ?? 'Плейлист', cover: j.thumbnails?.at(-1)?.url ?? null, total: j.playlist_count ?? items.length, items, complete: items.length >= (j.playlist_count ?? items.length) };
 }
 
@@ -225,7 +238,9 @@ export function parseCollectionFile(name: string, text: string): Collection {
       }
     }
   } else if (/^\s*[[{]/.test(text)) {
-    const j = JSON.parse(text);
+    let j: Any;
+    try { j = JSON.parse(text); }
+    catch { throw new Error('Не удалось разобрать JSON-файл плейлиста'); }
     const arr: Any[] = Array.isArray(j) ? j : j.tracks ?? j.items ?? [];
     for (const x of arr) {
       const t = x?.track ?? x;

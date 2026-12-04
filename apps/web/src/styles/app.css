@@ -204,6 +204,15 @@ body::after {
     opacity: 1;
     pointer-events: auto;
     visibility: visible;
+    background: var(--surface-1);
+    border-right: 1px solid var(--line);
+  }
+  .app.sidebar-collapsed .sidebar .brand {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .app.sidebar-collapsed .sidebar .brand-logo {
+    margin: 0 auto;
   }
   .app.sidebar-collapsed .sidebar .label-text,
   .app.sidebar-collapsed .sidebar .side-section,
@@ -1260,7 +1269,10 @@ img.cover {
   gap: 16px;
   padding: 0 20px;
   background: transparent;
-  contain: layout style paint;
+  /* `paint` containment clipped the transition-style popover to the dock. */
+  contain: layout style;
+  position: relative;
+  z-index: 30;
 }
 
 .pb-left {
