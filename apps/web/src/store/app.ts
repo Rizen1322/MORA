@@ -148,9 +148,10 @@ export const useApp = create<AppState>((set, get) => ({
       await settingsSaves.catch(() => {});
       const revision = settingsRevision;
       const s = await api.settings();
+      // Server settings are the source of truth for tone and speed/pitch. desktop.json's audio
+      // block is a native-playback mirror and can lag behind a change made while Web Audio was
+      // active; reading it here used to reset the equalizer on every launch.
       const audio = (await desktop?.getSettings().catch(() => null))?.audio;
-      if (audio?.tone) s.sound.tone = audio.tone;
-      if (audio?.playback) s.sound.playback = audio.playback;
       if (audio) controller.outputDevice = audio.outputDevice;
       if (revision !== settingsRevision || request !== settingsLoadRevision) return;
       const changed = get().settings !== null && JSON.stringify(get().settings?.automix) !== JSON.stringify(s.automix);

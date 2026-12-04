@@ -334,8 +334,6 @@ export class PlayerController {
       if (!audio) return;
       this.outputDevice = audio.outputDevice;
       if (typeof audio.volume === 'number') this.set({ volume: audio.volume, muted: !!audio.muted });
-      if (audio.tone) this.setTone(audio.tone);
-      if (audio.playback) this.setPlayback(audio.playback);
     })();
   }
 

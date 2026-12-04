@@ -805,7 +805,6 @@ impl Tone {
             let dp = (self.pre_target - self.pre) / n;
             let db = (self.bal_target - self.bal).clamp(-0.02, 0.02) / n;
             let dm = (self.mono_target - self.mono).clamp(-0.02, 0.02) / n;
-            let has_boost = self.on && self.cur.iter().any(|&g| g > 0.01);
             for i in s..e {
                 self.pre += dp;
                 self.bal += db;
@@ -813,20 +812,9 @@ impl Tone {
                 let xl = l[i] as f64 * self.pre;
                 let xr = r[i] as f64 * self.pre;
                 let m = (xl + xr) * 0.5;
-                let mut out_l = (xl + (m - xl) * self.mono) * (1. - self.bal).min(1.);
-                let mut out_r = (xr + (m - xr) * self.mono) * (1. + self.bal).min(1.);
-                if has_boost {
-                    if out_l > 0.88 {
-                        out_l = 0.88 + 0.12 * ((out_l - 0.88) / 0.12).tanh();
-                    } else if out_l < -0.88 {
-                        out_l = -0.88 + 0.12 * ((out_l + 0.88) / 0.12).tanh();
-                    }
-                    if out_r > 0.88 {
-                        out_r = 0.88 + 0.12 * ((out_r - 0.88) / 0.12).tanh();
-                    } else if out_r < -0.88 {
-                        out_r = -0.88 + 0.12 * ((out_r + 0.88) / 0.12).tanh();
-                    }
-                }
+                // Keep the EQ linear; the true-peak limiter after the tone stage handles boosts.
+                let out_l = (xl + (m - xl) * self.mono) * (1. - self.bal).min(1.);
+                let out_r = (xr + (m - xr) * self.mono) * (1. + self.bal).min(1.);
                 l[i] = out_l as f32;
                 r[i] = out_r as f32;
             }

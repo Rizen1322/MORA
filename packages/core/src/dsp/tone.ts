@@ -153,22 +153,15 @@ export class MasterTone {
       const balStep = Math.max(-0.02, Math.min(0.02, balGoal - this.bal)) / (e - s);
       const monoStep = Math.max(-0.02, Math.min(0.02, monoGoal - this.mono)) / (e - s);
       let pre = this.pre, bal = this.bal, mono = this.mono;
-      const hasBoost = on && this.cur.some((g) => g > 0.01);
       for (let i = s; i < e; i++) {
         pre += preStep; bal += balStep; mono += monoStep;
         const l = L[i] * pre, r = R[i] * pre;
         const m = (l + r) * 0.5;
         const ml = l + (m - l) * mono, mr = r + (m - r) * mono;
-        let outL = ml * Math.min(1, 1 - bal);
-        let outR = mr * Math.min(1, 1 + bal);
-        if (hasBoost) {
-          if (outL > 0.88) outL = 0.88 + 0.12 * Math.tanh((outL - 0.88) / 0.12);
-          else if (outL < -0.88) outL = -0.88 + 0.12 * Math.tanh((outL + 0.88) / 0.12);
-          if (outR > 0.88) outR = 0.88 + 0.12 * Math.tanh((outR - 0.88) / 0.12);
-          else if (outR < -0.88) outR = -0.88 + 0.12 * Math.tanh((outR + 0.88) / 0.12);
-        }
-        L[i] = outL;
-        R[i] = outR;
+        // Keep the EQ linear. A tanh knee here distorted loud boosted material before the
+        // true-peak limiter and made the same curve sound different at different levels.
+        L[i] = ml * Math.min(1, 1 - bal);
+        R[i] = mr * Math.min(1, 1 + bal);
       }
       this.pre = Math.abs(this.preTarget - pre) < 1e-6 ? this.preTarget : pre;
       this.bal = Math.abs(balGoal - bal) < 1e-6 ? balGoal : bal;

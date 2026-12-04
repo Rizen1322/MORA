@@ -66,6 +66,21 @@ describe('listener EQ', () => {
     expect(Math.abs(20 * Math.log10(rms(L2, FS / 2) / (0.1 / Math.SQRT2)))).toBeLessThan(0.3);
   });
 
+  it('a loud boosted band stays linear; the final limiter, not the EQ, controls peaks', () => {
+    const tone = new MasterTone(FS);
+    tone.set(on(gainsAt(5, 6), { autoHeadroom: false }));
+    const amp = 0.5, gain = 10 ** (6 / 20);
+    const L = sine(1000, amp, FS), R = L.slice(), source = L.slice();
+    run(tone, L, R);
+    let error = 0, reference = 0;
+    for (let i = FS / 2; i < FS; i++) {
+      const expected = source[i] * gain;
+      error += (L[i] - expected) ** 2;
+      reference += expected ** 2;
+    }
+    expect(Math.sqrt(error / reference)).toBeLessThan(1e-6);
+  });
+
   it('a 12 dB jump glides without clicks or NaN', () => {
     const tone = new MasterTone(FS);
     const L = sine(62, 0.4, FS), R = sine(62, 0.4, FS);

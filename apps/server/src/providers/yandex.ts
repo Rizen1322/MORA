@@ -134,7 +134,8 @@ export class YandexProvider implements Provider {
     const baseId = String(src.external_id).split(':')[0];
     // A verified content hash means this recording is already fixed; the phone must not
     // silently swap it for another version when a cached file was evicted.
-    const verified = /^[a-f\d]{64}$/.test(this.lib.get(src.track_id)?.content_hash ?? '');
+    const verified = typeof src.track_id === 'string'
+      && /^[a-f\d]{64}$/.test(this.lib.get(src.track_id)?.content_hash ?? '');
     let substitutes: string[] = [];
     if (!verified) {
       try { substitutes = await this.uncensored.nativeCandidates(baseId, AbortSignal.timeout(1800)); } catch { substitutes = []; }

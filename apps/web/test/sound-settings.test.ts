@@ -5,10 +5,25 @@ import { useApp, controller } from '../src/store/app.ts';
 
 vi.mock('../src/audio/engine.worklet.ts?worker&url', () => ({ default: '/engine.js' }));
 vi.mock('../src/lib/api.ts', async (original) => ({ ...await original<typeof import('../src/lib/api.ts')>(), api: { saveSettings: vi.fn(), settings: vi.fn() } }));
+vi.mock('../src/lib/desktop.ts', () => ({ desktop: { getSettings: async () => ({ audio: {
+  tone: { enabled: false, gains: Array(10).fill(0), preampDb: 0, autoHeadroom: false, balance: 0, mono: false, reverbMix: 0 },
+  playback: { speed: 1, semitones: 0 }, outputDevice: 'desktop-device',
+} }) } }));
 const settings = (): AppSettings => ({ automix: { ...DEFAULT_AUTOMIX_SETTINGS }, wave: { mood: 'any', diversity: 'balanced' }, ui: { showDiagnostics: false }, sound: sanitizeSound(undefined) });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('sound settings persistence', () => {
+  it('keeps the saved equalizer instead of the stale desktop audio mirror', async () => {
+    const saved = settings();
+    saved.sound.tone = { ...saved.sound.tone, enabled: true, gains: [6, 4, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -3 };
+    useApp.setState({ settings: null });
+    vi.mocked(api.settings).mockResolvedValueOnce(saved);
+    const tone = vi.spyOn(controller, 'setTone');
+    await useApp.getState().loadSettings();
+    expect(useApp.getState().settings?.sound.tone).toEqual(saved.sound.tone);
+    expect(tone).toHaveBeenLastCalledWith(saved.sound.tone);
+    expect(controller.outputDevice).toBe('desktop-device');
+  });
   it('applies native settings changes to playback without writing them back', async () => {
     const initial = settings(); useApp.setState({ settings: initial });
     const updated = { ...initial, automix: { ...initial.automix, enabled: false, mixOnNext: false } };
