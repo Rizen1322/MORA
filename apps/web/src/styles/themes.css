@@ -93,6 +93,10 @@
 }
 
 :root[data-theme="dynamic"] {
+  --accent: var(--art-accent, #4ade9a);
+  --accent-soft: var(--art-accent-soft, #93f2c0);
+  --accent-wash: var(--art-accent-wash, rgba(74, 222, 154, 0.14));
+  --on-accent: var(--art-on-accent, #04150d);
   color-scheme: dark;
   --bg: #07090b;
   --surface-1: #0c1014;
@@ -198,8 +202,7 @@
 }
 
 /* FullPlayer & PartyMode sit over the WebGL cover backdrop, so they always keep dark legible inks. */
-:root[data-theme="light"] .full-player,
-:root[data-theme="light"] .party-mode {
+:where(:root[data-theme="light"]) :where(.full-player, .party-mode) {
   --text: #f3f7f4;
   --text-2: #c4d1c9;
   --text-3: #9eb0a6;
@@ -210,9 +213,9 @@
   --tint-subtle: rgba(255, 255, 255, 0.08);
   --tint-hover: rgba(255, 255, 255, 0.14);
   --tint-track: rgba(255, 255, 255, 0.2);
-  --accent: #4ade9a;
-  --accent-soft: #93f2c0;
-  --on-accent: #04150d;
+  --accent: var(--mora-accent-override, #4ade9a);
+  --accent-soft: var(--mora-accent-soft-override, #93f2c0);
+  --on-accent: var(--mora-on-accent-override, #04150d);
   --glow: #f5c86e;
   --glow-wash: rgba(245, 200, 110, 0.16);
   --lyrics-bg: rgba(5, 12, 9, 0.84);

@@ -1,6 +1,7 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private struct NativeVersionChoice: Identifiable {
     let id: String, track: NativeTrack, source: String, tags: String
@@ -30,6 +31,7 @@ private enum NativeVersionSource {
     private let store: NativeShellStore
     @Published var rows: [NativeVersionChoice] = []
     @Published var errors: [String] = []
+    @Published var fileError: String?
     @Published var loading = false
     @Published var busy: String?
     @Published var selected: String?
@@ -53,6 +55,7 @@ private enum NativeVersionSource {
 
     init(target: NativeTrack, store: NativeShellStore) { self.target = target; self.store = store }
     private var usesNativeLibrary: Bool { store.sharedLibrary && store.byId[target.id] != nil }
+    var canRestoreFromFile: Bool { usesNativeLibrary && target.provider == "yandex" }
     private func args(_ key: String) -> [String: Any] { ["target": target.id, "session": session, "key": key] }
 
     nonisolated private static func enc(_ value: String) -> String {
@@ -408,24 +411,38 @@ private enum NativeVersionSource {
                     return true
                 }
                 let assetId: Any = mode == "restore" ? NSNull() : try await resolveChoice(selected!)
-                _ = try await NativeServerApp.request("POST", "/api/tracks/\(Self.enc(target.id))/binding", body: ["assetId": assetId])
-                try await store.refreshLibraryAfterMutation()
-                let qc = NativeQueueController.shared
-                if qc.currentEntry?.trackId == target.id, let current = qc.currentEntry {
-                    paused = nil
-                    if qc.shuffle {
-                        try await qc.editQueue(action: "jump", entryId: current.entryId)
-                        if !resume { try? await qc.command("pause") }
-                    } else {
-                        try await qc.play(trackIds: qc.entries.map(\.trackId), at: qc.index, context: qc.context, startPaused: !resume, keepWave: qc.isWave)
-                    }
-                }
+                try await bindRecording(assetId, playing: resume)
             } else {
                 _ = try await store.call("versionApply", args(selected ?? "").merging(["mode": mode, "resume": resume]) { _, new in new }, timeout: 180)
             }
             store.show(mode == "restore" ? "Вернули исходную запись" : mode == "separate" ? "Версия добавлена отдельно" : "Запись заменена. Название и обложка сохранены")
             return true
         } catch { errors = [error.localizedDescription]; return false }
+    }
+
+    func restoreFromFile(_ url: URL) async -> Bool {
+        guard canRestoreFromFile, busy == nil else { return false }
+        fileError = nil
+        stopPreview(resume: false)
+        busy = "apply"
+        defer { stopPreview() }
+        do {
+            let root = NativeServerApp.root
+            let staged = try await Task.detached(priority: .userInitiated) { try NativeImportFiles.stage(url, root: root) }.value
+            let result = try await NativeServerApp.request("POST", "/api/mobile/import-file", body: ["file": staged.file, "name": staged.name, "saved": false], timeout: 300)
+            guard let id = result["trackId"] as? String, !id.isEmpty else { throw NativeShellError.page }
+            try await bindRecording(id, playing: paused != nil || store.miniPlaying)
+            store.show("Запись заменена. Название и обложка сохранены")
+            return true
+        } catch { fileError = error.localizedDescription; return false }
+    }
+
+    private func bindRecording(_ assetId: Any, playing: Bool) async throws {
+        _ = try await NativeServerApp.request("POST", "/api/tracks/\(Self.enc(target.id))/binding", body: ["assetId": assetId])
+        try await store.refreshLibraryAfterMutation()
+        let queue = NativeQueueController.shared
+        if queue.currentEntry?.trackId == target.id { paused = nil }
+        try await queue.reloadRecording(for: target.id, playing: playing)
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -440,6 +457,7 @@ private enum NativeVersionSource {
     @State private var query: String
     @State private var variant = ""
     @State private var source = "all"
+    @State private var filePickerOpen = false
     private let yandex: Bool
     init(track: NativeTrack, store: NativeShellStore) {
         yandex = store.ui.wave.yandex
@@ -470,6 +488,14 @@ private enum NativeVersionSource {
                     }
                 }
                 .listRowBackground(Color.moraSurface)
+                if model.canRestoreFromFile {
+                    Section("Восстановленный трек") {
+                        Button("Заменить аудио своим файлом", systemImage: "folder") { filePickerOpen = true }
+                            .disabled(model.busy != nil)
+                        if let error = model.fileError { Text(error).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    .listRowBackground(Color.moraSurface)
+                }
                 Section("Другие записи") {
                     if model.loading {
                         MoraSearchSkeleton(rows: 4)
@@ -515,6 +541,15 @@ private enum NativeVersionSource {
         .presentationBackground(Color.moraBackground)
         .preferredColorScheme(.dark)
         .tint(.moraMint)
+        .fileImporter(isPresented: $filePickerOpen,
+                      allowedContentTypes: [.audio] + NativeImportFiles.audioExtensions.compactMap { UTType(filenameExtension: $0) }) { result in
+            switch result {
+            case .success(let url):
+                Task { @MainActor in if await model.restoreFromFile(url) { dismiss() } }
+            case .failure(let error):
+                model.fileError = error.localizedDescription
+            }
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.selected)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: model.rows.map(\.id))
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: model.previewing)

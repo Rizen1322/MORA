@@ -72,7 +72,7 @@
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--accent-soft);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   transform: translate(-50%, -50%) scale(0);
   transition: transform 140ms ease;
@@ -85,14 +85,40 @@
   transform: translate(-50%, -50%) scale(1);
 }
 
-/* Customizer layout variants in FullPlayer */
-.full-player .fp-art .cover {
+/* Defaults use low specificity so the editor can target a component by class. */
+.app {
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+:where(:root[data-app-radius] .app) :is(.card, .studio-playlist-card, .player-bar, .mini-player, .wave-hero, .home-session, .home-discover, .empty, .fp-up-next) {
+  border-radius: var(--mora-radius);
+}
+
+:where(.full-player) .fp-info {
+  gap: 12px;
+}
+
+@media (min-width: 768px) {
+  :where(.full-player[data-control-panel="glass"]) .fp-info {
+    padding: var(--fp-panel-padding, clamp(18px, 2.3vw, 36px));
+    border: var(--fp-panel-border, 1px solid var(--line));
+    border-radius: var(--fp-panel-radius, var(--radius-panel));
+    background: var(--fp-panel-bg, linear-gradient(140deg, rgb(var(--art-2) / .24), transparent 62%), color-mix(in srgb, var(--bg) 90%, black));
+    box-shadow: var(--fp-panel-shadow, 0 22px 65px -36px rgb(0 0 0 / .7));
+  }
+}
+
+:where(.full-player .fp-art) .cover {
   border-radius: var(--fp-cover-radius, 20px);
 }
 
-.full-player .fp-title,
-.full-player .fp-artist {
-  font-family: var(--fp-font, inherit);
+:where(.full-player) .fp-title {
+  font-family: var(--fp-font, var(--font-display));
+}
+
+:where(.full-player) .fp-artist {
+  font-family: var(--fp-font, var(--font-ui));
 }
 
 .full-player[data-cover-pos="center"] .fp-body {
@@ -119,19 +145,9 @@
 }
 
 .full-player[data-cover-pos="center"] .fp-mix,
-.full-player[data-cover-pos="center"] .fp-controls,
-.full-player[data-cover-pos="center"] .fp-listening-tools {
+.full-player[data-cover-pos="center"] .fp-controls {
   justify-content: center;
   align-self: center;
-}
-
-/* Keep the volume beside the track actions instead of letting the generic
-   .fp-block column push it onto a lonely, off-centre row. */
-.full-player[data-cover-pos="center"] .fp-listening-tools {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 28px;
 }
 
 .full-player[data-cover-pos="ambient"] .fp-body {
@@ -151,7 +167,7 @@
   opacity: 0.92;
 }
 
-.fp-info .fp-block {
+:where(.fp-info) .fp-block {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -161,12 +177,52 @@
   align-items: center;
 }
 
+:where(.fp-info) .fp-listening-tools {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+:where(.full-player[data-cover-pos="center"], .full-player[data-cover-pos="ambient"]) .fp-listening-tools {
+  justify-content: center;
+}
+
+:where(.fp-listening-tools) .volume {
+  flex: 0 1 auto;
+  margin: 0;
+}
+
+:where(.full-player) .volume input[type='range'].range::-webkit-slider-thumb {
+  background-color: var(--accent-soft);
+}
+
+:where(.full-player) .volume input[type='range'].range::-moz-range-thumb {
+  background-color: var(--accent-soft);
+}
+
+.mora-custom-block {
+  max-width: 100%;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.home-page .mora-custom-block { margin-block: 18px; }
+.mora-custom-block h2 { font-size: 15px; margin: 0; }
+.mora-custom-block p { color: var(--text-2); white-space: pre-wrap; margin: 6px 0; }
+
 /* Player Customizer Modal */
 .pc-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
-  display: grid;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
   place-items: center;
   padding: 20px;
   background: rgba(3, 6, 8, 0.76);
@@ -175,7 +231,33 @@
   overscroll-behavior: none;
 }
 
+.pc-backdrop[open] { display: grid; }
+.pc-backdrop::backdrop { background: transparent; }
+
 .pc-modal {
+  color-scheme: dark;
+  --surface-2: #131d20;
+  --surface-3: #1d292d;
+  --surface-4: #29373d;
+  --text: #eaf3ef;
+  --text-2: #c0cec7;
+  --text-3: #98ada2;
+  --accent: #85d9bd;
+  --accent-soft: #b6efdb;
+  --accent-wash: rgb(133 217 189 / .18);
+  --on-accent: #092119;
+  --line: rgb(255 255 255 / .12);
+  --line-strong: rgb(255 255 255 / .22);
+  --tint-subtle: rgb(255 255 255 / .06);
+  --tint-hover: rgb(255 255 255 / .1);
+  --tint-track: rgb(255 255 255 / .18);
+  --tint-accent-line: #85d9bd;
+  --btn-primary-bg: var(--accent);
+  --btn-primary-hover: var(--accent-soft);
+  --btn-primary-shadow: none;
+  --radius-pill: 20px;
+  --font-ui: system-ui, sans-serif;
+  font-family: var(--font-ui);
   width: min(640px, 100%);
   max-height: min(86vh, 720px);
   display: flex;
@@ -344,8 +426,18 @@
 
 .pc-order-btns {
   display: flex;
+  align-items: center;
   gap: 4px;
 }
+
+.pc-areas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pc-block-visibility { display: flex; align-items: center; gap: 8px; }
+.pc-block-visibility input { accent-color: var(--accent); }
+.pc-block-editor { display: grid; gap: 10px; padding: 10px 12px 16px; }
+.pc-block-editor label { display: grid; gap: 4px; font-size: 13px; }
+.pc-block-editor .pc-textarea { min-height: 75px; }
+.pc-block-editor code { overflow-wrap: anywhere; color: var(--text-3); font-size: 11px; }
+.pc-block-editor button, .pc-add-block { justify-self: start; align-self: flex-start; }
 
 .pc-code-actions {
   display: flex;

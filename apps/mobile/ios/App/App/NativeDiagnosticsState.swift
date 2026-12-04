@@ -216,6 +216,8 @@ final class NativeDiagnosticsState {
             "filter-stutter-drop": "Фильтр-чоппер",
             "tempo-ladder-ride": "Разгон темпа",
             "riser-tension-hijack": "Райзер-дроп",
+            "phrase-bass-relay": "Эстафета баса",
+            "last-beat-dub": "Даб-эхо последней доли",
         ]
         if let label = djNames[djStyle] { return label }
         return ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа",

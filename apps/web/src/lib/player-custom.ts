@@ -1,19 +1,53 @@
 import { useSyncExternalStore } from 'react';
+import { desktop } from './desktop.ts';
 
 export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'center' | 'ambient';
 export type PlayerFontFamily = 'inherit' | 'system' | 'grotesk' | 'mono' | 'serif';
-export type PlayerBlockId = 'meta' | 'automix' | 'scrubber' | 'transport' | 'extras';
+export const PLAYER_BLOCKS = {
+  meta: 'Название, артист и альбом',
+  automix: 'AutoMix',
+  scrubber: 'Полоса прогресса',
+  transport: 'Кнопки воспроизведения',
+  extras: 'Действия с треком и громкость',
+  next: 'Следующий трек',
+} as const;
+
+export const HOME_BLOCKS = {
+  featured: 'Волна и текущее прослушивание',
+  year: 'Итоги года',
+  shortcuts: 'Быстрые ссылки',
+  recent: 'Недавно добавленные',
+  liked: 'Любимое',
+  playlists: 'Плейлисты',
+  albums: 'Альбомы',
+  forgotten: 'Давно не звучали',
+  import: 'Добавление музыки',
+} as const;
+
+export type PlayerBlockId = keyof typeof PLAYER_BLOCKS;
+export type HomeBlockId = keyof typeof HOME_BLOCKS;
+export type CustomBlockId = `custom-${string}`;
+
+export interface CustomBlock {
+  id: CustomBlockId;
+  area: 'player' | 'home';
+  title: string;
+  text: string;
+  href?: string;
+}
 
 export interface PlayerCustomLayout {
   coverPosition: CoverPosition;
   coverRadius: number;
-  controlsOrder: PlayerBlockId[];
+  controlsOrder: (PlayerBlockId | CustomBlockId)[];
+  hiddenBlocks: (PlayerBlockId | CustomBlockId)[];
   showVinyl: boolean;
   showAutomixPill: boolean;
   showBackdrop: boolean;
   showVolume: boolean;
+  showControlPanel: boolean;
   fontFamily: PlayerFontFamily;
 }
 
@@ -22,13 +56,17 @@ export interface PlayerCustomConfig {
   preset: PlayerPresetId;
   scrubberStyle: ScrubberStyle;
   layout: PlayerCustomLayout;
+  home: { order: (HomeBlockId | CustomBlockId)[]; hidden: (HomeBlockId | CustomBlockId)[] };
+  app: { fontFamily: PlayerFontFamily; radius: number | null };
+  blocks: CustomBlock[];
   customCss: string;
   customVars: Record<string, string>;
 }
 
 const STORAGE_KEY = 'mora.playerCustom.v1';
 const STYLE_EL_ID = 'mora-custom-player-css';
-const ALL_BLOCKS: PlayerBlockId[] = ['meta', 'automix', 'scrubber', 'transport', 'extras'];
+const ALL_BLOCKS = Object.keys(PLAYER_BLOCKS) as PlayerBlockId[];
+const ALL_HOME_BLOCKS = Object.keys(HOME_BLOCKS) as HomeBlockId[];
 
 export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
   label: string;
@@ -38,16 +76,18 @@ export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
 }> = {
   studio: {
     label: 'MORA Studio',
-    desc: 'Волна, винил, живой фон и баланс',
-    scrubberStyle: 'waveform',
+    desc: 'Полоса, винил и живой фон',
+    scrubberStyle: 'bar',
     layout: {
       coverPosition: 'left',
       coverRadius: 20,
-      controlsOrder: ['meta', 'automix', 'scrubber', 'transport', 'extras'],
+      controlsOrder: ALL_BLOCKS,
+      hiddenBlocks: [],
       showVinyl: true,
       showAutomixPill: true,
       showBackdrop: true,
       showVolume: true,
+      showControlPanel: true,
       fontFamily: 'inherit',
     },
   },
@@ -58,11 +98,13 @@ export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
     layout: {
       coverPosition: 'center',
       coverRadius: 18,
-      controlsOrder: ['meta', 'scrubber', 'transport', 'extras', 'automix'],
+      controlsOrder: ['meta', 'scrubber', 'transport', 'extras', 'automix', 'next'],
+      hiddenBlocks: [],
       showVinyl: false,
       showAutomixPill: true,
       showBackdrop: true,
       showVolume: true,
+      showControlPanel: true,
       fontFamily: 'system',
     },
   },
@@ -73,11 +115,13 @@ export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
     layout: {
       coverPosition: 'left',
       coverRadius: 24,
-      controlsOrder: ['meta', 'scrubber', 'transport', 'automix', 'extras'],
+      controlsOrder: ['meta', 'scrubber', 'transport', 'automix', 'extras', 'next'],
+      hiddenBlocks: [],
       showVinyl: true,
       showAutomixPill: true,
       showBackdrop: true,
       showVolume: true,
+      showControlPanel: true,
       fontFamily: 'grotesk',
     },
   },
@@ -88,11 +132,13 @@ export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
     layout: {
       coverPosition: 'ambient',
       coverRadius: 28,
-      controlsOrder: ['meta', 'scrubber', 'transport', 'extras', 'automix'],
+      controlsOrder: ['meta', 'scrubber', 'transport', 'extras', 'automix', 'next'],
+      hiddenBlocks: [],
       showVinyl: false,
       showAutomixPill: false,
       showBackdrop: false,
       showVolume: false,
+      showControlPanel: false,
       fontFamily: 'system',
     },
   },
@@ -103,28 +149,41 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   preset: 'studio',
   scrubberStyle: PLAYER_PRESETS.studio.scrubberStyle,
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
+  home: { order: ALL_HOME_BLOCKS, hidden: [] },
+  app: { fontFamily: 'inherit', radius: null },
+  blocks: [],
   customCss: '',
   customVars: {},
 };
 
-export const AI_STYLE_PROMPT_TEMPLATE = `Сделай кастомный CSS/JSON-стиль для полноэкранного плеера MORA (Desktop WebView).
-Доступные селекторы:
-- .full-player — корневой контейнер полноэкранного плеера
-- .fp-backdrop — анимированный фон за плеером
-- .fp-body — основная сетка (обложка + блок управления)
-- .fp-art, .fp-cover-transition .cover — обложка трека (радиус задаётся --fp-cover-radius)
-- .fp-vinyl — виниловая пластинка за обложкой
-- .fp-info — колонка с метаданными, скраббером и кнопками
-- .fp-title, .fp-artist — заголовок и исполнитель (шрифт --fp-font)
-- .fp-controls, .play-circle — кнопки управления и главная кнопка Play
-- .simple-seek, .simple-seek-fill — классическая полоса прогресса
-- .wf-seekbar — скраббер-волна
-- .player-bar — нижняя панель плеера
+export const AI_STYLE_PROMPT_TEMPLATE = `Оформи существующий интерфейс приложения MORA для десктопа. Сохрани его разметку и рабочие кнопки.
 
-CSS-переменные темы:
---accent, --accent-soft, --accent-wash, --bg, --text, --text-2, --glow, --fp-cover-radius, --fp-font.
+Селекторы:
+- :root — переменные темы, .app — приложение, .sidebar — навигация, .main — содержимое, .titlebar — верхняя панель
+- .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки
+- .track-row, .btn, .icon-btn, .input, .select — строки треков и общие элементы
+- .player-bar, .pb-left, .pb-center, .pb-right, .mini-player — нижний и мини-плееры
+- .full-player, .fp-backdrop, .fp-top, .fp-body, .fp-art .cover, .fp-vinyl — фон, сетка и обложка большого плеера
+- .fp-info, .fp-title, .fp-artist, .fp-controls, .play-circle, .fp-listening-tools, .volume, .fp-up-next — панель и управление
+- .simple-seek, .simple-seek-fill — линейная полоса, .wf-seekbar — волна
+- [data-custom-block="custom-note"] — добавленный блок с таким id
 
-Верни чистый CSS (или JSON вида { "version": 1, "preset": "custom", "scrubberStyle": "bar", "customVars": { "--accent": "#ff5a7a" }, "customCss": "..." }).`;
+Переменные темы: --accent, --accent-soft, --accent-wash, --on-accent, --bg, --surface-1, --surface-2, --text, --text-2, --glow, --font-ui, --font-display, --radius-card, --radius-panel, --fp-cover-radius, --fp-font, --fp-panel-bg, --fp-panel-radius.
+Шрифты берутся из установленных в системе. Используй CSS без сетевых ресурсов. Для скрытия раздела можно использовать display: none.
+
+Верни чистый CSS или JSON, без Markdown. Для макета и новых блоков используй JSON:
+{
+  "version": 1,
+  "preset": "custom",
+  "scrubberStyle": "bar",
+  "layout": { "showControlPanel": false, "showBackdrop": false, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next", "automix"], "hiddenBlocks": ["automix"] },
+  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import", "year"], "hidden": ["year"] },
+  "blocks": [{ "id": "custom-note", "area": "player", "title": "Мой блок", "text": "Подпись", "href": "#/library" }],
+  "customVars": { "--accent": "#ff6b8b", "--radius-card": "4px" },
+  "customCss": "[data-custom-block=custom-note] { border-radius: 0; }"
+}
+У блоков area может быть "player" или "home", href — необязательная ссылка на раздел MORA. Порядок задаётся массивами order и controlsOrder. Для привычной полосы оставь scrubberStyle "bar". Добавь мои пожелания к стилю:
+`;
 
 const FONT_STACKS: Record<PlayerFontFamily, string> = {
   inherit: 'inherit',
@@ -134,46 +193,71 @@ const FONT_STACKS: Record<PlayerFontFamily, string> = {
   serif: 'Georgia, "Times New Roman", serif',
 };
 
-function sanitizeOrder(raw: unknown): PlayerBlockId[] {
-  const arr = Array.isArray(raw) ? raw.filter((x): x is PlayerBlockId => ALL_BLOCKS.includes(x as PlayerBlockId)) : [];
-  const seen = new Set<PlayerBlockId>();
-  const out: PlayerBlockId[] = [];
-  for (const item of arr) {
-    if (!seen.has(item)) {
-      seen.add(item);
-      out.push(item);
-    }
+function sanitizeIds<T extends string>(raw: unknown, allowed: T[]): T[] {
+  return Array.isArray(raw)
+    ? [...new Set(raw.filter((id): id is T => allowed.includes(id)))]
+    : [];
+}
+
+function sanitizeBlocks(raw: unknown): CustomBlock[] {
+  if (!Array.isArray(raw)) return [];
+  const blocks = new Map<string, CustomBlock>();
+  for (const item of raw.slice(0, 24)) {
+    if (!item || typeof item !== 'object') continue;
+    const { id, area, title, text, href } = item as Partial<CustomBlock>;
+    if (typeof id !== 'string' || !/^custom-[a-z0-9-]{1,40}$/.test(id) || blocks.has(id)) continue;
+    if (area !== 'player' && area !== 'home') continue;
+    blocks.set(id, {
+      id,
+      area,
+      title: typeof title === 'string' ? title.slice(0, 80) : '',
+      text: typeof text === 'string' ? text.slice(0, 1200) : '',
+      href: typeof href === 'string' && /^#\/(?!\/)[^\s<>"\\]{0,300}$/.test(href) ? href : undefined,
+    });
   }
-  for (const item of ALL_BLOCKS) {
-    if (!seen.has(item)) out.push(item);
-  }
-  return out;
+  return [...blocks.values()];
+}
+
+function fontChoice(value: unknown): PlayerFontFamily {
+  return typeof value === 'string' && Object.hasOwn(FONT_STACKS, value) ? value as PlayerFontFamily : 'inherit';
+}
+
+function radiusChoice(value: unknown, max: number): number | null {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.min(max, Math.round(value)))
+    : null;
+}
+
+function isLocalCssValue(value: string): boolean {
+  // Escaped function names and resource-loading functions are excluded.
+  return !/\\|\/\*|(?:url|src|(?:-webkit-)?image-set|image)\s*\(/i.test(value);
+}
+
+function boolChoice(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
 }
 
 export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<PlayerCustomConfig>;
   const preset: PlayerPresetId =
-    r.preset && (r.preset === 'custom' || r.preset in PLAYER_PRESETS) ? r.preset : 'studio';
+    r.preset && (r.preset === 'custom' || Object.hasOwn(PLAYER_PRESETS, r.preset)) ? r.preset : 'studio';
+  const base = PLAYER_PRESETS[preset === 'custom' ? 'studio' : preset];
   const scrubberStyle: ScrubberStyle =
     r.scrubberStyle === 'bar' || r.scrubberStyle === 'waveform' || r.scrubberStyle === 'minimal'
       ? r.scrubberStyle
-      : DEFAULT_PLAYER_CUSTOM.scrubberStyle;
-  const lay = (r.layout && typeof r.layout === 'object' ? r.layout : {}) as Partial<PlayerCustomLayout>;
-  const coverPosition: CoverPosition =
-    lay.coverPosition === 'left' || lay.coverPosition === 'center' || lay.coverPosition === 'ambient'
-      ? lay.coverPosition
-      : 'left';
-  const fontFamily: PlayerFontFamily =
-    lay.fontFamily && lay.fontFamily in FONT_STACKS ? lay.fontFamily : 'inherit';
-  const coverRadius =
-    typeof lay.coverRadius === 'number' && Number.isFinite(lay.coverRadius)
-      ? Math.max(0, Math.min(36, Math.round(lay.coverRadius)))
-      : 20;
+      : base.scrubberStyle;
+  const lay = r.layout;
+  const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
+    ? lay.coverPosition
+    : base.layout.coverPosition;
+  const blocks = sanitizeBlocks(r.blocks);
+  const controlIds = [...base.layout.controlsOrder, ...blocks.filter((block) => block.area === 'player').map((block) => block.id)];
+  const homeIds = [...ALL_HOME_BLOCKS, ...blocks.filter((block) => block.area === 'home').map((block) => block.id)];
   const customVars: Record<string, string> = {};
   if (r.customVars && typeof r.customVars === 'object') {
     for (const [k, v] of Object.entries(r.customVars)) {
-      if (typeof k === 'string' && /^--[a-zA-Z0-9_-]+$/.test(k) && typeof v === 'string' && v.length < 180) {
-        customVars[k] = v.replace(/[;{}<>]/g, '');
+      if (/^--[a-zA-Z0-9_-]+$/.test(k) && typeof v === 'string' && v.length < 320 && isLocalCssValue(v) && !/[;{}<>]/.test(v)) {
+        customVars[k] = v;
       }
     }
   }
@@ -184,14 +268,22 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
     scrubberStyle,
     layout: {
       coverPosition,
-      coverRadius,
-      controlsOrder: sanitizeOrder(lay.controlsOrder),
-      showVinyl: lay.showVinyl !== false,
-      showAutomixPill: lay.showAutomixPill !== false,
-      showBackdrop: lay.showBackdrop !== false,
-      showVolume: lay.showVolume !== false,
-      fontFamily,
+      coverRadius: radiusChoice(lay?.coverRadius, 36) ?? base.layout.coverRadius,
+      fontFamily: fontChoice(lay?.fontFamily ?? base.layout.fontFamily),
+      controlsOrder: [...new Set([...sanitizeIds(lay?.controlsOrder, controlIds), ...controlIds])],
+      hiddenBlocks: sanitizeIds(lay?.hiddenBlocks, controlIds),
+      showVinyl: boolChoice(lay?.showVinyl, base.layout.showVinyl),
+      showAutomixPill: boolChoice(lay?.showAutomixPill, base.layout.showAutomixPill),
+      showBackdrop: boolChoice(lay?.showBackdrop, base.layout.showBackdrop),
+      showVolume: boolChoice(lay?.showVolume, base.layout.showVolume),
+      showControlPanel: boolChoice(lay?.showControlPanel, !customCss.trim() && base.layout.showControlPanel),
     },
+    home: {
+      order: [...new Set([...sanitizeIds(r.home?.order, homeIds), ...homeIds])],
+      hidden: sanitizeIds(r.home?.hidden, homeIds),
+    },
+    app: { fontFamily: fontChoice(r.app?.fontFamily), radius: radiusChoice(r.app?.radius, 36) },
+    blocks,
     customCss,
     customVars,
   };
@@ -201,62 +293,151 @@ let currentConfig: PlayerCustomConfig = (() => {
   if (typeof localStorage === 'undefined') return DEFAULT_PLAYER_CUSTOM;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? sanitizePlayerCustom(JSON.parse(raw)) : DEFAULT_PLAYER_CUSTOM;
+    if (!raw) return DEFAULT_PLAYER_CUSTOM;
+    const saved: Partial<PlayerCustomConfig> | null = JSON.parse(raw);
+    // The old Studio preset selected the waveform implicitly. Other presets
+    // and saved custom choices retain their existing progress display.
+    if (!saved?.app && saved?.preset === 'studio' && saved.scrubberStyle === 'waveform') {
+      return sanitizePlayerCustom({ ...saved, scrubberStyle: 'bar' });
+    }
+    return sanitizePlayerCustom(saved);
   } catch {
     return DEFAULT_PLAYER_CUSTOM;
   }
 })();
 
 const listeners = new Set<() => void>();
+let appearanceRevision = 0;
+let appearanceWrites = Promise.resolve<unknown>(undefined);
+
+function saveDesktopAppearance(cfg: PlayerCustomConfig): void {
+  const save = desktop?.saveAppearance;
+  if (!save) return;
+  appearanceWrites = appearanceWrites.catch(() => {}).then(() => save(cfg));
+  void appearanceWrites.catch(() => {});
+}
+
+export async function restoreDesktopAppearance(): Promise<void> {
+  if (!desktop?.getAppearance) return;
+  const revision = appearanceRevision;
+  try {
+    const saved = await desktop.getAppearance();
+    if (revision !== appearanceRevision) return;
+    if (saved) setPlayerCustom(sanitizePlayerCustom(saved));
+    else if (currentConfig !== DEFAULT_PLAYER_CUSTOM) saveDesktopAppearance(currentConfig);
+  } catch { /* The locally cached appearance remains usable when the backend is restarting. */ }
+}
 
 export function getPlayerCustom(): PlayerCustomConfig {
   return currentConfig;
 }
 
-export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  if (!root) return;
-  root.style.setProperty('--fp-cover-radius', `${cfg.layout.coverRadius}px`);
-  if (cfg.layout.fontFamily === 'inherit') {
-    root.style.removeProperty('--fp-font');
-  } else {
-    root.style.setProperty('--fp-font', FONT_STACKS[cfg.layout.fontFamily]);
-  }
-  const customEntries = Object.entries(cfg.customVars);
-  const accent = cfg.customVars['--accent'];
-  const derived: [string, string][] = accent
-    ? [
-        ...(cfg.customVars['--accent-soft'] ? [] : [['--accent-soft', `color-mix(in srgb, ${accent} 72%, white)`] as [string, string]]),
-        ...(cfg.customVars['--accent-wash'] ? [] : [['--accent-wash', `color-mix(in srgb, ${accent} 18%, transparent)`] as [string, string]]),
-      ]
-    : [];
-  const varLines = [...customEntries, ...derived]
-    .map(([k, v]) => `  ${k}: ${v};`)
-    .join('\n');
-  const safeUserCss = cfg.customCss.replace(/<\/style/gi, '/* blocked */');
-  const combined = [
-    varLines ? `.full-player, .player-bar, .pc-modal {\n${varLines}\n}` : '',
-    safeUserCss,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+function accentVars(vars: Record<string, string>): Record<string, string> {
+  if (!vars['--accent']) return vars;
+  return {
+    '--mora-accent-override': 'var(--accent)',
+    '--mora-accent-soft-override': 'var(--accent-soft)',
+    '--mora-on-accent-override': 'var(--on-accent)',
+    '--accent-soft': 'color-mix(in srgb, var(--accent) 72%, white)',
+    '--accent-wash': 'color-mix(in srgb, var(--accent) 18%, transparent)',
+    '--btn-primary-bg': 'linear-gradient(180deg, var(--accent-soft), var(--accent))',
+    '--btn-primary-hover': 'var(--accent-soft)',
+    '--btn-primary-shadow': '0 10px 24px -10px var(--accent)',
+    '--play-circle-bg': 'linear-gradient(145deg, var(--accent-soft), var(--accent))',
+    '--play-circle-shadow': '0 12px 26px -10px var(--accent)',
+    '--tint-accent-line': 'var(--accent-soft)',
+    ...vars,
+  };
+}
 
-  let el = document.getElementById(STYLE_EL_ID) as HTMLStyleElement | null;
-  if (!combined.trim()) {
-    el?.remove();
-    return;
+function declarations(vars: Record<string, string>): string {
+  return Object.entries(vars).map(([name, value]) => name + ': ' + value + ';').join('\n');
+}
+
+function localCss(raw: string): { scoped: string; rootTokens: string } {
+  if (!raw.trim() || typeof CSSStyleSheet === 'undefined') return { scoped: '', rootTokens: '' };
+  const sheet = new CSSStyleSheet();
+  // Parsing in an unattached sheet keeps resource-loading rules inactive.
+  sheet.replaceSync(raw);
+  function clean(rule: CSSRule, tokensOnly: boolean): string {
+    if (rule instanceof CSSStyleRule || rule instanceof CSSKeyframeRule) {
+      const style = rule.style;
+      const authoredSelector = rule instanceof CSSStyleRule ? rule.selectorText : rule.keyText;
+      const documentSelector = /^(?::root|html|body)(?:,\s*(?::root|html|body))*$/.test(authoredSelector);
+      if (tokensOnly && !documentSelector) return '';
+      const properties = Object.fromEntries(Array.from(style).flatMap((name) => {
+        const value = style.getPropertyValue(name);
+        const keep = tokensOnly === (documentSelector && name.startsWith('--'));
+        return keep && isLocalCssValue(value)
+          ? [[name, style.getPropertyPriority(name) ? value + ' !important' : value]]
+          : [];
+      }));
+      const selector = documentSelector
+        ? tokensOnly ? ':root[data-mora-personalized]' : '.app'
+        : authoredSelector;
+      const nested = !tokensOnly && rule instanceof CSSStyleRule
+        ? Array.from(rule.cssRules ?? [], (child) => clean(child, false)).join('\n')
+        : '';
+      const body = [declarations(accentVars(properties)), nested].filter(Boolean).join('\n');
+      return body ? selector + ' {\n' + body + '\n}' : '';
+    }
+    const header = rule.cssText.slice(0, rule.cssText.indexOf('{')).trim();
+    if ((rule instanceof CSSGroupingRule && /^@(media|supports|container|layer)\b/i.test(header))
+      || (!tokensOnly && rule instanceof CSSKeyframesRule)) {
+      const body = Array.from(rule.cssRules, (child) => clean(child, tokensOnly)).filter(Boolean).join('\n');
+      return body ? header + ' {\n' + body + '\n}' : '';
+    }
+    return '';
   }
+  const rules = Array.from(sheet.cssRules);
+  return {
+    scoped: rules.map((rule) => clean(rule, false)).filter(Boolean).join('\n'),
+    rootTokens: rules.map((rule) => clean(rule, true)).filter(Boolean).join('\n'),
+  };
+}
+
+export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  const vars = {
+    '--fp-cover-radius': cfg.layout.coverRadius + 'px',
+    ...(cfg.layout.fontFamily === 'inherit' ? {} : { '--fp-font': FONT_STACKS[cfg.layout.fontFamily] }),
+    ...(cfg.app.fontFamily === 'inherit' ? {} : {
+      '--font-ui': FONT_STACKS[cfg.app.fontFamily],
+      '--font-display': FONT_STACKS[cfg.app.fontFamily],
+    }),
+    ...(cfg.app.radius === null ? {} : {
+      '--mora-radius': cfg.app.radius + 'px',
+      '--radius-card': cfg.app.radius + 'px',
+      '--radius-panel': cfg.app.radius + 'px',
+      '--radius-art': cfg.app.radius + 'px',
+    }),
+    ...accentVars(cfg.customVars),
+  };
+  document.documentElement.setAttribute('data-mora-personalized', '');
+  document.documentElement.toggleAttribute('data-app-radius', cfg.app.radius !== null);
+  let el = document.getElementById(STYLE_EL_ID) as HTMLStyleElement | null;
   if (!el) {
     el = document.createElement('style');
     el.id = STYLE_EL_ID;
     document.head.appendChild(el);
   }
+  // The editor is portalled outside #root so a theme can always be repaired.
+  const { scoped, rootTokens } = localCss(cfg.customCss);
+  const combined = ':root[data-mora-personalized] {\n' + declarations(vars) + '\n}\n'
+    + rootTokens
+    + (scoped ? '\n@scope (#root, [data-mora-app-overlay]) {\n' + scoped + '\n}' : '');
   if (el.textContent !== combined) el.textContent = combined;
 }
 
 export function savePlayerCustom(next: PlayerCustomConfig): PlayerCustomConfig {
   const clean = sanitizePlayerCustom(next);
+  appearanceRevision++;
+  setPlayerCustom(clean);
+  saveDesktopAppearance(clean);
+  return clean;
+}
+
+function setPlayerCustom(clean: PlayerCustomConfig): void {
   currentConfig = clean;
   if (typeof localStorage !== 'undefined') {
     try {
@@ -265,7 +446,6 @@ export function savePlayerCustom(next: PlayerCustomConfig): PlayerCustomConfig {
   }
   applyPlayerCustomCss(clean);
   for (const fn of listeners) fn();
-  return clean;
 }
 
 export function applyPlayerPreset(presetId: Exclude<PlayerPresetId, 'custom'>): PlayerCustomConfig {
@@ -274,7 +454,11 @@ export function applyPlayerPreset(presetId: Exclude<PlayerPresetId, 'custom'>): 
     ...currentConfig,
     preset: presetId,
     scrubberStyle: p.scrubberStyle,
-    layout: { ...p.layout, controlsOrder: [...p.layout.controlsOrder] },
+    layout: {
+      ...p.layout,
+      controlsOrder: [...p.layout.controlsOrder, ...currentConfig.layout.controlsOrder.filter((id) => id.startsWith('custom-'))],
+      hiddenBlocks: currentConfig.layout.hiddenBlocks.filter((id) => id.startsWith('custom-')),
+    },
   });
 }
 
@@ -291,6 +475,7 @@ export function exportPlayerCustomJson(cfg: PlayerCustomConfig): string {
 
 export function importPlayerCustomJson(raw: string): PlayerCustomConfig {
   const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('Expected a theme object');
   return sanitizePlayerCustom({ ...parsed, preset: parsed?.preset ?? 'custom' });
 }
 

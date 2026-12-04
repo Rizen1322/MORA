@@ -105,14 +105,6 @@
   .pb-next-preview strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
   .pb-next-preview svg { flex: none; }
 
-  .full-player .fp-info {
-    gap: 12px;
-    padding: clamp(20px, 2.3vw, 36px);
-    border: 1px solid rgba(233, 255, 242, .12);
-    border-radius: 26px;
-    background: linear-gradient(140deg, rgb(var(--art-2) / .32), transparent 62%), rgb(9 17 14 / .9);
-    box-shadow: 0 22px 65px -36px rgba(0, 0, 0, .7);
-  }
   .fp-track-heading { padding-bottom: 6px; }
   .full-player .fp-eyebrow { margin-bottom: 12px; }
   .full-player .fp-title { letter-spacing: -.045em; }

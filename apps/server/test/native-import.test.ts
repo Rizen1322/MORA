@@ -17,7 +17,8 @@ function fixture() {
     expect(fs.readFileSync(file, 'utf8')).toBe('fixture audio');
     return { track: { id: 'saved', title: 'Song' }, duplicate: false };
   });
-  return { root, folder, file, staged, original, importFile, services: { cfg: { dataDir: root }, lib: { importFile } } as unknown as Services };
+  const setSaved = vi.fn();
+  return { root, folder, file, staged, original, importFile, setSaved, services: { cfg: { dataDir: root }, lib: { importFile, setSaved } } as unknown as Services };
 }
 it('imports a private staged copy and leaves the original untouched', async () => {
   const f = fixture();
@@ -25,6 +26,15 @@ it('imports a private staged copy and leaves the original untouched', async () =
   expect(f.importFile).toHaveBeenCalledWith(f.staged, 'Артист — Песня.wav', 'managed');
   expect(fs.existsSync(f.staged)).toBe(false);
   expect(fs.readFileSync(f.original, 'utf8')).toBe('fixture audio');
+});
+it('keeps new replacement files out of the library while preserving an existing track on duplicate import', async () => {
+  for (const duplicate of [false, true]) {
+    const f = fixture();
+    f.importFile.mockResolvedValue({ track: { id: 'saved', title: 'Song' }, duplicate });
+    await importNativeFile(f.services, { file: f.file, name: 'Song.wav', saved: false });
+    if (duplicate) expect(f.setSaved).not.toHaveBeenCalled();
+    else expect(f.setSaved).toHaveBeenCalledWith('saved', false);
+  }
 });
 it('cleans the copy after a duplicate or decoder failure without deleting the original', async () => {
   for (const duplicate of [true, false]) {

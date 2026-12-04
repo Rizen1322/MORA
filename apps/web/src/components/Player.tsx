@@ -48,8 +48,9 @@ import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
 import { LyricsPanel } from './LyricsPanel.tsx';
 import { usePlayerLayout } from '../lib/player-layout.ts';
-import { usePlayerCustom, type PlayerBlockId } from '../lib/player-custom.ts';
-import { PlayerCustomizerModal } from './PlayerCustomizerModal.tsx';
+import { usePlayerCustom } from '../lib/player-custom.ts';
+import { openAppearanceEditor } from './PlayerCustomizerModal.tsx';
+import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
@@ -75,7 +76,7 @@ async function artPair(url: string | null | undefined, dynamicTheme = false): Pr
   }
 }
 
-const DYNAMIC_ACCENT_PROPS = ['--accent', '--accent-soft', '--accent-wash', '--on-accent'] as const;
+const DYNAMIC_ACCENT_PROPS = ['--art-accent', '--art-accent-soft', '--art-accent-wash', '--art-on-accent'] as const;
 
 function clearDynamicAccentVars(): void {
   const style = document.documentElement.style;
@@ -143,10 +144,10 @@ export function useArtColor(url: string | null | undefined, nextUrl?: string | n
     const blended = lerp(pairs[0][0], pairs[1][0], e);
     const tokens = deriveDynamicAccent(blended);
     const style = document.documentElement.style;
-    style.setProperty('--accent', tokens.accent);
-    style.setProperty('--accent-soft', tokens.accentSoft);
-    style.setProperty('--accent-wash', tokens.accentWash);
-    style.setProperty('--on-accent', tokens.onAccent);
+    style.setProperty('--art-accent', tokens.accent);
+    style.setProperty('--art-accent-soft', tokens.accentSoft);
+    style.setProperty('--art-accent-wash', tokens.accentWash);
+    style.setProperty('--art-on-accent', tokens.onAccent);
     return () => {
       if (useApp.getState().settings?.ui.theme !== 'dynamic') clearDynamicAccentVars();
     };
@@ -574,7 +575,6 @@ export function FullPlayer() {
   const [showLyrics, setShowLyrics] = useState(false);
   const [lyricsOpened, setLyricsOpened] = useState(false);
   const [partyMode, setPartyMode] = useState(false);
-  const [customizing, setCustomizing] = useState(false);
   usePlayerLayout(dialogRef, reduced);
   // Caption buttons are native and paint above the page: make their strip
   // transparent here, otherwise its fixed dark color shows as a box over the
@@ -604,11 +604,12 @@ export function FullPlayer() {
     e.currentTarget.style.removeProperty('--py');
   };
 
-  const renderBlock = (id: PlayerBlockId) => {
+  const renderBlock = (id: (typeof custom.layout.controlsOrder)[number]) => {
+    if (custom.layout.hiddenBlocks.includes(id)) return null;
     switch (id) {
       case 'meta':
         return (
-          <div key="meta" className="fp-block fp-track-heading">
+          <div key="meta" className="fp-block fp-track-heading" data-player-block="meta">
             <p className="fp-eyebrow"><span className="session-dot" data-playing={p.status === 'playing' || p.status === 'buffering'} aria-hidden="true" />{p.status === 'playing' || p.status === 'buffering' ? 'Сейчас играет' : 'На паузе'}</p>
             <h1 className="fp-title" data-length={t.title.length > 60 ? 'long' : t.title.length > 45 ? 'medium' : undefined}>
               <Swap k={t.id}>
@@ -627,25 +628,25 @@ export function FullPlayer() {
         );
       case 'automix':
         return custom.layout.showAutomixPill ? (
-          <div key="automix" className="fp-block">
+          <div key="automix" className="fp-block" data-player-block="automix">
             <MixActions p={p} />
           </div>
         ) : null;
       case 'scrubber':
         return (
-          <div key="scrubber" className="fp-block">
+          <div key="scrubber" className="fp-block" data-player-block="scrubber">
             <SeekSlot trackId={t.id} />
           </div>
         );
       case 'transport':
         return (
-          <div key="transport" className="fp-block">
+          <div key="transport" className="fp-block" data-player-block="transport">
             <Controls p={p} big />
           </div>
         );
       case 'extras':
         return (
-          <div key="extras" className="fp-block fp-listening-tools">
+          <div key="extras" className="fp-block fp-listening-tools" data-player-block="extras">
             <div className="fp-reactions" role="group" aria-label="Действия с треком">
               <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
                 <Heart size={23} weight={t.reaction > 0 ? 'fill' : 'regular'} />
@@ -670,11 +671,28 @@ export function FullPlayer() {
             {custom.layout.showVolume && <Volume p={p} />}
           </div>
         );
+      case 'next':
+        return next ? <section key={id} className={`fp-up-next ${p.transition?.active ? 'is-mixing' : ''}`} data-player-block={id} aria-label={p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
+          <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${next.title}`}>
+            <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
+            <span><span className="fp-next-label">{p.transition?.active ? 'Уже входит в микс' : 'Далее'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
+            <CaretRight size={18} aria-hidden="true" />
+          </button>
+        </section> : p.continuation ? <section key={id} className="fp-up-next" data-player-block={id} aria-label="Следующий трек">
+          <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${p.continuation}`}>
+            <span><span className="fp-next-label">Далее</span><Swap k="continuation" className="fp-next-copy"><span><strong className="ellipsis">{p.continuation}</strong><span className="caption muted ellipsis">Подбираю похожую музыку…</span></span></Swap></span>
+            <CaretRight size={18} aria-hidden="true" />
+          </button>
+        </section> : null;
+      default: {
+        const block = custom.blocks.find((entry) => entry.id === id);
+        return block ? <CustomLayoutBlock key={id} block={block} onNavigate={close} /> : null;
+      }
     }
   };
 
   return (
-    <div className="full-player" data-cover-pos={custom.layout.coverPosition} role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef}>
+    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef}>
       {custom.layout.showBackdrop && <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />}
       <div className="fp-top" {...swipeTop}>
         {!partyMode && <WindowControls />}
@@ -686,7 +704,7 @@ export function FullPlayer() {
           <div style={{ fontWeight: 700 }}>{p.context?.label ?? 'Очередь'}</div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, gridColumn: 3, justifySelf: 'end' }}>
-          <button className="icon-btn" aria-label="Кастомизация плеера" title="Стиль и редактор плеера" onClick={() => setCustomizing(true)}>
+          <button className="icon-btn" aria-label="Оформление приложения" title="Оформление приложения" onClick={openAppearanceEditor}>
             <PaintBrush size={20} />
           </button>
           <button className="icon-btn" aria-label="Очередь" aria-pressed={showQueue} onClick={() => setShowQueue(!showQueue)}>
@@ -707,25 +725,11 @@ export function FullPlayer() {
         </div>
         <div className="fp-info">
           {custom.layout.controlsOrder.map(renderBlock)}
-          {next && <section className={`fp-up-next ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
-            <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${next.title}`}>
-              <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
-              <span><span className="fp-next-label">{p.transition?.active ? 'Уже входит в микс' : 'Далее'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
-              <CaretRight size={18} aria-hidden="true" />
-            </button>
-          </section>}
-          {!next && p.continuation && <section className="fp-up-next" aria-label="Следующий трек">
-            <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${p.continuation}`}>
-              <span><span className="fp-next-label">Далее</span><Swap k="continuation" className="fp-next-copy"><span><strong className="ellipsis">{p.continuation}</strong><span className="caption muted ellipsis">Подбираю похожую музыку…</span></span></Swap></span>
-              <CaretRight size={18} aria-hidden="true" />
-            </button>
-          </section>}
           {p.transition?.fallback && (desktop ? <div className="caption player-next-help">Звук продолжается с простым переходом. <button className="link" onClick={() => setShowQueue(true)}>Проверить следующий трек</button><details><summary>Подробнее</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}
         </div>
       </div>
       <div />
       {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
-      {customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}
     </div>
   );
 }

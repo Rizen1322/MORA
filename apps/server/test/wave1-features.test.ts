@@ -77,7 +77,7 @@ describe('Wave 1 server features', () => {
     const stylesRes = await app.app.inject('/api/automix/dj-styles');
     expect(stylesRes.statusCode).toBe(200);
     const stylesJson = stylesRes.json();
-    expect(stylesJson.styles).toHaveLength(20);
+    expect(stylesJson.styles).toHaveLength(22);
     expect(stylesJson.profiles.map((p: { id: string }) => p.id)).toEqual(['chill', 'balanced', 'club', 'chaos']);
 
     const put = await app.app.inject({

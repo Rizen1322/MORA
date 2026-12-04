@@ -71,6 +71,8 @@ export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
   'filter-stutter-drop': 'Фильтр-чоппер',
   'tempo-ladder-ride': 'Разгон темпа',
   'riser-tension-hijack': 'Райзер-дроп',
+  'phrase-bass-relay': 'Эстафета баса',
+  'last-beat-dub': 'Даб-эхо последней доли',
 };
 
 export function methodShort(p: { method: string; beatAlign?: { overlapBeats: number; glide?:boolean; bridge?:unknown }; duration: number; debug?: Record<string, unknown> }): string {

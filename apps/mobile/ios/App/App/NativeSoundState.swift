@@ -5,6 +5,7 @@ import CoreFoundation
 struct NativeSoundState {
     static let bands = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
     static let maxDB = 12.0
+    static let preampRange: ClosedRange<Double> = -12.0...6.0
     static let balanceRange: ClosedRange<Double> = -1.0...1.0
     static let reverbRange: ClosedRange<Double> = 0.0...0.35
     static let speedRange: ClosedRange<Double> = 0.8...1.2
@@ -23,6 +24,8 @@ struct NativeSoundState {
         case enabled(Bool)
         case band(Int, Double)
         case preset(Preset)
+        case preamp(Double)
+        case autoHeadroom(Bool)
         case balance(Double)
         case mono(Bool)
         case reverbMix(Double)
@@ -36,6 +39,7 @@ struct NativeSoundState {
         var errorDescription: String? { message }
     }
     let enabled: Bool, gains: [Double], presets: [Preset]
+    let preamp: Double, autoHeadroom: Bool
     let balance: Double, mono: Bool, reverbMix: Double
     let speed: Double, semitones: Double
 
@@ -46,6 +50,8 @@ struct NativeSoundState {
             throw Failure(message: "Сервер вернул неполные настройки звука")
         }
         self.enabled = enabled.boolValue; self.gains = gains
+        preamp = Self.readNumber(tone["preampDb"], in: Self.preampRange, fallback: 0.0)
+        autoHeadroom = Self.readBool(tone["autoHeadroom"])
         balance = Self.readNumber(tone["balance"], in: Self.balanceRange, fallback: 0.0)
         mono = Self.readBool(tone["mono"], fallback: false)
         reverbMix = Self.readNumber(tone["reverbMix"], in: Self.reverbRange, fallback: 0.0)
@@ -99,6 +105,12 @@ struct NativeSoundState {
         case .preset(let preset):
             guard Self.readGains(preset.gains) != nil else { throw Failure(message: "Некорректный пресет эквалайзера") }
             return ["sound": ["tone": ["enabled": true, "gains": preset.gains]]]
+        case .preamp(let value):
+            guard value.isFinite else { throw Failure(message: "Некорректное предусиление") }
+            let clamped = Self.roundStep(min(Self.preampRange.upperBound, max(Self.preampRange.lowerBound, value)), scale: 2)
+            return ["sound": ["tone": ["enabled": true, "preampDb": clamped]]]
+        case .autoHeadroom(let value):
+            return ["sound": ["tone": ["autoHeadroom": value]]]
         case .balance(let value):
             guard value.isFinite else { throw Failure(message: "Некорректный баланс звука") }
             let clamped = Self.roundStep(min(Self.balanceRange.upperBound, max(Self.balanceRange.lowerBound, value)), scale: 20)

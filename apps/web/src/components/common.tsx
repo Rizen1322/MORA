@@ -60,7 +60,7 @@ export function Modal({ title, children, onClose, actions }: { title: string; ch
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocus(ref, onClose);
   return createPortal(
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-back" data-mora-app-overlay onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <h2>{title}</h2>
         {children}
@@ -195,7 +195,7 @@ export function Menu({ x, y, onClose, children }: { x: number; y: number; onClos
     }
   };
   return createPortal(
-    <div className="menu" role="menu" ref={ref} style={{ left: pos.x, top: pos.y }} onKeyDown={onKey} onClick={onClose}>
+    <div className="menu" data-mora-app-overlay role="menu" ref={ref} style={{ left: pos.x, top: pos.y }} onKeyDown={onKey} onClick={onClose}>
       {children}
     </div>, document.body,
   );

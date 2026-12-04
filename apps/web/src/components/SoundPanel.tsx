@@ -26,8 +26,9 @@ export function SoundPanel() {
   if (!settings) return null;
   const tone = settings.sound.tone;
   const presets = settings.sound.presets;
-  const update = (patch: Partial<ToneSettings>) => setTone({ ...tone, ...patch });
-  const setBand = (i: number, v: number) => update({ enabled: true, gains: tone.gains.map((g, j) => (j === i ? Math.max(-EQ_MAX_DB, Math.min(EQ_MAX_DB, Math.round(v * 2) / 2)) : g)) });
+  const liveTone = () => useApp.getState().settings?.sound.tone ?? tone;
+  const update = (patch: Partial<ToneSettings>) => setTone({ ...liveTone(), ...patch });
+  const setBand = (i: number, v: number) => update({ enabled: true, gains: liveTone().gains.map((g, j) => (j === i ? Math.max(-EQ_MAX_DB, Math.min(EQ_MAX_DB, Math.round(v * 2) / 2)) : g)) });
   const peak = eqPeakDb(tone.gains, sampleRate);
   const all = [...BUILTIN_PRESETS, ...presets];
   const current = all.find((p) => p.gains.every((g, i) => Math.abs(g - tone.gains[i]) < 0.05))?.name ?? '';
@@ -71,7 +72,7 @@ export function SoundPanel() {
         <div className="sound-row"><button className="btn btn-ghost btn-sm" onClick={() => update({ gains: [...FLAT_TONE.gains] })}>Сбросить в ровный</button></div>
         <div className="sound-field">
           <div className="sound-row"><span>Предусиление</span><span className="tnum small">{fmtDb(tone.preampDb)} дБ</span></div>
-          <input className="range" type="range" min={-12} max={6} step={0.5} value={tone.preampDb} style={rangeFill(tone.preampDb, -12, 6)} aria-label="Предусиление" onChange={(e) => update({ preampDb: Number(e.target.value) })} onDoubleClick={() => update({ preampDb: 0 })} />
+          <input className="range" type="range" min={-12} max={6} step={0.5} value={tone.preampDb} style={rangeFill(tone.preampDb, -12, 6)} aria-label="Предусиление" onChange={(e) => update({ enabled: true, preampDb: Number(e.target.value) })} onDoubleClick={() => update({ preampDb: 0 })} />
         </div>
         <div className="sound-row"><span>Автоматический запас<br /><span className="caption muted">{tone.autoHeadroom && peak > 0.05 ? `снижает на ${peak.toFixed(1).replace('.', ',')} дБ — по измеренной кривой` : 'перед финальным ограничителем'}</span></span>
           <Switch checked={tone.autoHeadroom} onChange={(v) => update({ autoHeadroom: v })} label="Автоматический запас" /></div>

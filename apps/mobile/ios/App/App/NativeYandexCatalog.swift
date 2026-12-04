@@ -263,7 +263,7 @@ final class NativeYandexCatalog {
         }
         return try await cached("artist:\(cleanId):\(page)") { apiBase in
             async let briefLoad: Any = self.call(method: "GET", path: "/artists/\(cleanId)/brief-info")
-            let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "year")])
+            let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "rating")])
             async let directLoad = self.callResult(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)")
 
             let brief = Self.object(try await briefLoad)
@@ -288,7 +288,7 @@ final class NativeYandexCatalog {
             return [
                 "artist": artist,
                 "popularTracks": popularTracks,
-                "albums": albums,
+                "albums": direct == nil ? Self.sortedByLikes(albums) : albums,
                 "similarArtists": similarArtists,
                 "page": page,
                 "hasMoreAlbums": hasMoreAlbums,

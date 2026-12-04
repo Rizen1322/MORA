@@ -127,6 +127,8 @@ struct NativePlayerState: Equatable {
             "filter-stutter-drop": "Фильтр-чоппер",
             "tempo-ladder-ride": "Разгон темпа",
             "riser-tension-hijack": "Райзер-дроп",
+            "phrase-bass-relay": "Эстафета баса",
+            "last-beat-dub": "Даб-эхо последней доли",
         ]
         if let label = djNames[djStyle] { return label }
         let method = mixMethod(item) ?? ""

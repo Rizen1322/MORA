@@ -1,6 +1,8 @@
 import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
+import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
 import { RadioTuning } from '../components/RadioTuning.tsx';
@@ -118,6 +120,7 @@ function HomeSessionTime() {
 }
 
 export function HomePage() {
+  const custom = usePlayerCustom();
   const order = useApp((s) => s.order);
   const tracksMap = useApp((s) => s.tracks);
   const playlists = useApp((s) => s.playlists);
@@ -145,15 +148,8 @@ export function HomePage() {
     return [...m.values()].slice(0, 16);
   }, [all]);
 
-  return (
-    <div className="main-inner home-page">
-      <header className="home-heading">
-        <div>
-          <p className="eyebrow">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <h1 className="page-title home-greeting">{greeting()}<span className="studio-period">.</span></h1>
-        </div>
-        <a className="btn btn-ghost home-search-link" href="#/search" aria-label="Найти музыку"><MagnifyingGlass size={18} /> Найти музыку</a>
-      </header>
+  const blocks: Record<HomeBlockId, ReactNode> = {
+    featured: (
       <div className="home-featured">
         <WaveHero />
         {current ? (
@@ -181,37 +177,30 @@ export function HomePage() {
           </a>
         )}
       </div>
+    ),
+    year: (
       <a className="year-review-entry" href="#/year-in-review">
         <VinylRecord size={28} weight="duotone" aria-hidden="true" />
         <div><h2>Итоги года</h2><p>Ваше время, любимые треки и артисты</p></div>
         <ArrowUpRight size={20} aria-hidden="true" />
       </a>
-      {all.length > 0 && <nav className="home-shortcuts" aria-label="Ваша музыка"><a href="#/library"><Books size={19} /> Медиатека <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> Любимое <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> Плейлисты <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> Статистика<ArrowUpRight size={15} aria-hidden="true" /></a></nav>}
-      {loaded && all.length === 0 && (
-        <section className="section">
-          <div className="empty">
-            <h2>Добавьте свою музыку</h2>
-            <p>Перетащите файлы или целую папку в это окно либо выберите их вручную. Приложение прочитает теги и обложки, проанализирует темп, тональность и структуру треков, чтобы сводить их между собой.</p>
-            <ImportActions />
-            <p className="caption dim">Не знаете, с чего начать? В папке проекта examples/library есть демонстрационные треки, синтезированные самим приложением.</p>
-          </div>
-        </section>
-      )}
-      {recent.length > 0 && (
+    ),
+    shortcuts: all.length > 0 && <nav className="home-shortcuts" aria-label="Ваша музыка"><a href="#/library"><Books size={19} /> Медиатека <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> Любимое <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> Плейлисты <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> Статистика<ArrowUpRight size={15} aria-hidden="true" /></a></nav>,
+    recent: recent.length > 0 && (
         <Rail title="Недавно добавленные" href="#/library">
           {recent.map((t, i) => (
             <TrackCard key={t.id} t={t} list={recent} index={i} label="Недавно добавленные" />
           ))}
         </Rail>
-      )}
-      {liked.length > 0 && (
+      ),
+    liked: liked.length > 0 && (
         <Rail title="Любимое" href="#/liked">
           {liked.map((t, i) => (
             <TrackCard key={t.id} t={t} list={liked} index={i} label="Любимое" />
           ))}
         </Rail>
-      )}
-      {playlists.length > 0 && (
+      ),
+    playlists: playlists.length > 0 && (
         <Rail title="Плейлисты">
           {playlists.map((p) => (
             <a key={p.id} className="card" href={`#/playlist/${p.id}`}>
@@ -223,8 +212,8 @@ export function HomePage() {
             </a>
           ))}
         </Rail>
-      )}
-      {albums.length > 0 && (
+      ),
+    albums: albums.length > 0 && (
         <Rail title="Альбомы" href="#/library/albums">
           {albums.map((list) => {
             const t = list[0];
@@ -239,22 +228,46 @@ export function HomePage() {
             );
           })}
         </Rail>
-      )}
-      {forgotten.length > 0 && (
+      ),
+    forgotten: forgotten.length > 0 && (
         <Rail title="Давно не звучали">
           {forgotten.map((t, i) => (
             <TrackCard key={t.id} t={t} list={forgotten} index={i} label="Давно не звучали" />
           ))}
         </Rail>
-      )}
-      {all.length > 0 && (
+      ),
+    import: loaded && all.length === 0 ? (
+      <section className="section">
+          <div className="empty">
+            <h2>Добавьте свою музыку</h2>
+            <p>Перетащите файлы или целую папку в это окно либо выберите их вручную. Приложение прочитает теги и обложки, проанализирует темп, тональность и структуру треков, чтобы сводить их между собой.</p>
+            <ImportActions />
+            <p className="caption dim">Не знаете, с чего начать? В папке проекта examples/library есть демонстрационные треки, синтезированные самим приложением.</p>
+          </div>
+      </section>
+    ) : all.length > 0 && (
         <section className="section">
           <div className="section-head">
             <h2 className="section-title">Добавить ещё</h2>
           </div>
           <ImportActions compact />
         </section>
-      )}
+      ),
+  };
+  return (
+    <div className="main-inner home-page">
+      <header className="home-heading">
+        <div>
+          <p className="eyebrow">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+          <h1 className="page-title home-greeting">{greeting()}<span className="studio-period">.</span></h1>
+        </div>
+        <a className="btn btn-ghost home-search-link" href="#/search" aria-label="Найти музыку"><MagnifyingGlass size={18} /> Найти музыку</a>
+      </header>
+      {custom.home.order.filter((id) => !custom.home.hidden.includes(id)).map((id) => {
+        if (id in blocks) return <Fragment key={id}>{blocks[id as HomeBlockId]}</Fragment>;
+        const block = custom.blocks.find((entry) => entry.id === id);
+        return block ? <CustomLayoutBlock key={id} block={block} /> : null;
+      })}
     </div>
   );
 }

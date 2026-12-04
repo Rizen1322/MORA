@@ -107,6 +107,8 @@
     },
     setWaveformEnabled: enabled => { waveformWanted = enabled === true; updateWaveforms(); },
     getSettings: async () => ({ ...await invoke('/api/desktop/settings'), ...await shell('window-settings') }),
+    getAppearance: async () => (await invoke('/api/desktop/appearance')).config,
+    saveAppearance: config => invoke('/api/desktop/appearance', config),
     appUpdateStatus: () => invoke('/api/desktop/app-update'), appUpdateCheck: updateAction('check'), appUpdateDownload: updateAction('download'),
     appUpdateCancel: updateAction('cancel'), onAppUpdate: subscribe(updateListeners),
     appUpdateInstall: async () => {

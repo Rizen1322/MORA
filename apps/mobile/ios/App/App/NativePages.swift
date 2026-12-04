@@ -98,6 +98,46 @@ struct NativePageView: View {
         if case .hero = current?.sections.first?.rows.first { return true }
         return false
     }
+    private var isProfile: Bool {
+        let parts = activePath.split(separator: "/")
+        guard waveSource == nil, let first = parts.first else { return false }
+        if first == "artist" || first == "album" { return true }
+        return ["catalog", "public", "soundcloud"].contains(first) && parts.count > 1
+            && (parts[1] == "artist" || parts[1] == "album")
+    }
+
+    @ViewBuilder private func profileBackdrop(_ current: NativePage?) -> some View {
+        if isProfile && heroVisible {
+            let preview = store.catalogPreview?.path == activePath ? store.catalogPreview : nil
+            let art: (String, String?) = {
+                if case .hero(_, let title, _, _, let cover, _, _) = current?.sections.first?.rows.first {
+                    return (title, cover)
+                }
+                return (preview?.title ?? "", preview?.cover)
+            }()
+            ZStack(alignment: .top) {
+                Color.moraBackground
+                GeometryReader { geo in
+                    NativeBlurredCover(url: art.1, monogram: art.0)
+                        .frame(width: geo.size.width, height: 420)
+                        .clipped()
+                        .opacity(0.52)
+                        .overlay {
+                            LinearGradient(stops: [
+                                .init(color: Color.moraBackground.opacity(0.26), location: 0),
+                                .init(color: Color.moraBackground.opacity(0.35), location: 0.26),
+                                .init(color: Color.moraBackground.opacity(0.78), location: 0.69),
+                                .init(color: Color.moraBackground, location: 1)
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+            .accessibilityHidden(true)
+        } else {
+            Color.moraBackground
+        }
+    }
     private var currentPlaylistId: String? {
         guard activePath.hasPrefix("/playlist/") else { return nil }
         let raw = String(activePath.dropFirst("/playlist/".count))
@@ -130,7 +170,7 @@ struct NativePageView: View {
                        (section.rows.count >= 6 || !query.isEmpty) {
                         pageSearchField(prompt)
                     }
-                    sectionView(section, catalog: catalog, pageTitle: current.title)
+                    sectionView(section, catalog: catalog, pageTitle: current.title, transparent: isProfile && hero && index == 0)
                 }
             } else if let failure {
                 ContentUnavailableView("Не удалось открыть", systemImage: "exclamationmark.triangle", description: Text(failure))
@@ -138,7 +178,7 @@ struct NativePageView: View {
                 Button("Повторить") { reload &+= 1 }
                     .listRowBackground(Color.moraSurface)
             } else if waveSource == nil && NativeCatalogState.handles(activePath) {
-                MoraCatalogSkeleton(preview: store.catalogPreview?.path == activePath ? store.catalogPreview : nil)
+                MoraCatalogSkeleton(preview: store.catalogPreview?.path == activePath ? store.catalogPreview : nil, showsBackdrop: !isProfile)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -146,12 +186,14 @@ struct NativePageView: View {
                 ProgressView(waveSource == nil ? "Загрузка…" : "Загружаем настройки…").frame(maxWidth: .infinity).listRowBackground(Color.clear)
             }
         }, catalog: catalog)
+        .contentMargins(.top, isProfile ? 0 : nil, for: .scrollContent)
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .background { profileBackdrop(current) }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: page != nil)
         // Only full-bleed hero pages carry their title inside the scroll header; library lists keep navigation titles.
         .navigationTitle(hero ? "" : current?.title ?? "")
-        .navigationBarTitleDisplayMode(waveSource == nil && !hero ? .automatic : .inline)
+        .navigationBarTitleDisplayMode(waveSource == nil && !hero && !isProfile ? .automatic : .inline)
+        .toolbarBackground(isProfile && heroVisible ? .hidden : .automatic, for: .navigationBar)
         .toolbar { toolbar(current) }
     }
 
@@ -367,7 +409,7 @@ struct NativePageView: View {
 
     // MARK: rows
 
-    @ViewBuilder private func sectionView(_ section: NativePageSection, catalog: Bool, pageTitle: String) -> some View {
+    @ViewBuilder private func sectionView(_ section: NativePageSection, catalog: Bool, pageTitle: String, transparent: Bool) -> some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows: [(offset: Int, element: NativePageRow)] = {
             if trimmed.isEmpty { return Array(section.rows.enumerated()) }
@@ -392,7 +434,7 @@ struct NativePageView: View {
                         guard query.isEmpty else { return nil }
                         return { from, to in if let first = from.first { run(act, ["from": first, "to": to]) } }
                     })
-                    .listRowBackground(catalog ? Color.moraBackground : Color.moraSurface)
+                    .listRowBackground(transparent ? Color.clear : catalog ? Color.moraBackground : Color.moraSurface)
                     .listRowSeparatorTint(Color.white.opacity(0.08))
             } header: {
                 if let title = section.title {
@@ -628,85 +670,68 @@ struct NativePageView: View {
 
         case .hero(let style, let title, let subtitle, let detail, let cover, let play, let shuffle):
             if style == "artist" {
-                ZStack(alignment: .bottom) {
-                    Color.clear.frame(height: 324).overlay {
-                        GeometryReader { geo in
-                            NativeBlurredCover(url: cover, monogram: title)
-                                .frame(width: geo.size.width, height: 324)
-                                .clipped()
-                                .opacity(0.46)
-                        }
-                    }
-                    .clipped()
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.moraBackground.opacity(0.05), location: 0.0),
-                            .init(color: Color.moraBackground.opacity(0.38), location: 0.42),
-                            .init(color: Color.moraBackground.opacity(0.84), location: 0.78),
-                            .init(color: Color.moraBackground, location: 1.0),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    VStack(spacing: 10) {
-                        NativeCover(url: cover, size: 142, radius: 71, monogram: title)
-                            .overlay(Circle().stroke(Color.moraMint.opacity(0.32), lineWidth: 1.25))
-                            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75).padding(2))
-                            .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
-                        Text(title)
-                            .font(.system(size: 32, weight: .bold))
-                            .tracking(-0.5)
-                            .multilineTextAlignment(.center)
+                VStack(spacing: 8) {
+                    NativeCover(url: cover, size: 132, radius: 66, monogram: title)
+                        .overlay(Circle().stroke(Color.moraMint.opacity(0.32), lineWidth: 1.25))
+                        .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75).padding(2))
+                        .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
+                    Text(title)
+                        .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.5)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.65)
+                        .onAppear { setHeroVisible(true) }
+                        .onDisappear { setHeroVisible(false) }
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.66))
                             .lineLimit(2)
-                            .minimumScaleFactor(0.65)
-                            .onAppear { setHeroVisible(true) }
-                            .onDisappear { setHeroVisible(false) }
-                        if let subtitle, !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.66))
-                                .lineLimit(2)
-                        }
-                        heroButtons(play: play, shuffle: shuffle, capsule: false).padding(.top, 4)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 18)
+                    heroButtons(play: play, shuffle: shuffle, capsule: false).padding(.top, 4)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 18)
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
-                .listRowBackground(Color.moraBackground)
+                .listRowBackground(isProfile ? Color.clear : Color.moraBackground)
             } else {
                 let playlistId = currentPlaylistId
                 let collage = playlistId.map { store.playlistCovers(for: $0) } ?? []
                 let showCollage = playlistId != nil && collage.count >= 4
                 ZStack(alignment: .top) {
-                    ZStack(alignment: .bottom) {
-                        Color.clear.frame(height: 336).overlay {
-                            GeometryReader { geo in
-                                NativeBlurredCover(url: cover ?? collage.first, monogram: title)
-                                    .frame(width: geo.size.width, height: 336)
-                                    .clipped()
-                                    .opacity(0.34)
+                    if !isProfile {
+                        ZStack(alignment: .bottom) {
+                            Color.clear.frame(height: 336).overlay {
+                                GeometryReader { geo in
+                                    NativeBlurredCover(url: cover ?? collage.first, monogram: title)
+                                        .frame(width: geo.size.width, height: 336)
+                                        .clipped()
+                                        .opacity(0.34)
+                                }
                             }
+                            .clipped()
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.moraBackground.opacity(0.05), location: 0.0),
+                                    .init(color: Color.moraBackground.opacity(0.52), location: 0.55),
+                                    .init(color: Color.moraBackground, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 336)
                         }
-                        .clipped()
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.moraBackground.opacity(0.05), location: 0.0),
-                                .init(color: Color.moraBackground.opacity(0.52), location: 0.55),
-                                .init(color: Color.moraBackground, location: 1.0),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 336)
                     }
                     VStack(spacing: 8) {
                         Group {
                             if showCollage {
                                 NativeCollageCover(urls: collage, size: 216, radius: 16, monogram: title)
                             } else {
-                                NativeCover(url: cover, size: 216, radius: 16, monogram: title)
+                                NativeCover(url: cover, size: isProfile ? 196 : 216, radius: 16, monogram: title)
                             }
                         }
                         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
@@ -737,7 +762,7 @@ struct NativePageView: View {
                             .padding(.top, 8)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
+                    .padding(.top, isProfile ? 4 : 10)
                     .padding(.bottom, 16)
                 }
                 .listRowInsets(EdgeInsets())

@@ -48,6 +48,8 @@ struct NativeSettingsState {
         ("filter-stutter-drop", "Фильтр-чоппер", "Фильтры", "Пульсация резонансным фильтром без зацикливания аудио."),
         ("tempo-ladder-ride", "Разгон темпа (Pitch-Ride)", "Темп", "Совместное ведение темпа от BPM A к BPM B."),
         ("riser-tension-hijack", "Райзер-дроп", "Клуб", "Нарастающий HPF + NoiseRiser с раскрытием дропа B."),
+        ("phrase-bass-relay", "Эстафета баса", "Классика", "Верх B появляется первым, а бас переходит к B на общей сильной доле."),
+        ("last-beat-dub", "Даб-эхо последней доли", "Атмосфера", "Короткий посыл A оставляет пару тёплых триольных повторов, пока раскрывается B."),
     ]
     func number(_ group: String, _ key: String, fallback: Double) -> Double {
         guard let value = value(group, key) as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return fallback }

@@ -133,7 +133,7 @@ final class NativeCatalogState {
         if let yandex {
             more = try await yandex.artistPage(id, page: nextPage + 1)
         } else {
-            more = try await request("GET", "/api/catalog/yandex/artists/\(Self.enc(id))?page=\(nextPage + 1)", nil)
+            more = try await request("GET", "/api/catalog/yandex/artists/\(Self.enc(id))?page=\(nextPage + 1)&sort=rating", nil)
         }
         guard yandexGeneration == account else { throw CancellationError() }
         let existing = data["albums"] as? [[String: Any]] ?? []
@@ -225,7 +225,7 @@ final class NativeCatalogState {
             else {
                 var loaded: [String: Any]
                 if let yandex { loaded = try await yandex.artistPage(id, page: 0) }
-                else { loaded = try await request("GET", "/api/catalog/yandex/artists/\(enc)?page=0", nil) }
+                else { loaded = try await request("GET", "/api/catalog/yandex/artists/\(enc)?page=0&sort=rating", nil) }
                 guard yandexGeneration == account else { throw CancellationError() }
                 loaded["page"] = 0
                 if pageGen == pageGeneration { store(key, data: loaded) }
@@ -632,6 +632,9 @@ final class NativeCatalogState {
                 actions.append(["title": "Сохранить в медиатеку", "symbol": "plus", "act": ["name": "catalogTrack", "args": ["kind": "save", "track": canonicalTrack]]])
             }
             actions.append(["title": "Скачать", "symbol": "arrow.down.circle", "act": ["name": "catalogTrack", "args": ["kind": "download", "track": canonicalTrack]]])
+            if provider == "yandex" {
+                actions.append(["title": "Заменить аудио", "symbol": "arrow.triangle.swap", "act": ["name": "catalogTrack", "args": ["kind": "versions", "track": canonicalTrack]]])
+            }
             var row: [String: Any] = [
                 "kind": "item",
                 "title": title,

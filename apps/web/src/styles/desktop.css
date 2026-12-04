@@ -219,9 +219,8 @@
 .compact .mini-player .mini-play-btn { width: 42px; height: 42px; border-radius: 14px; background: var(--accent-soft); color: var(--on-accent) !important; }
 
 /* A fixed dark surface keeps text readable even when cover colours are almost white. */
-.desktop .full-player { color:#f8faf9; --text-2:#c0c9c4; --text-3:#acb7b0; }
+.desktop .full-player { color: var(--text); }
 @media (max-width: 767px) {
-  .desktop .full-player .fp-info { border-radius: 20px; background: rgb(9 17 14 / .9); padding: 18px; }
 }
 .desktop .fp-title[data-length="medium"] { font-size:clamp(28px,3vw,44px); }
 .desktop .fp-title[data-length="long"] { font-size:clamp(26px,2.5vw,36px); }

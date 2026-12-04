@@ -28,6 +28,8 @@ const DJ_STYLE_LABELS = {
   'filter-stutter-drop': 'Фильтр-чоппер',
   'tempo-ladder-ride': 'Разгон темпа',
   'riser-tension-hijack': 'Райзер-дроп',
+  'phrase-bass-relay': 'Эстафета баса',
+  'last-beat-dub': 'Даб-эхо последней доли',
   'vocal-accompaniment-bridge': 'Вокальный мост',
   beatmatch_blend: 'Сведение по битам',
   tempo_bridge: 'Мост темпа',

@@ -431,12 +431,13 @@ struct MoraSearchSkeleton: View {
 
 struct MoraCatalogSkeleton: View {
     let preview: NativeCatalogPreview?
+    var showsBackdrop = true
 
     var body: some View {
         let isArtist = preview?.isArtist == true
         VStack(spacing: 22) {
             ZStack(alignment: .bottom) {
-                if let preview, let cover = preview.cover {
+                if showsBackdrop, let preview, let cover = preview.cover {
                     Color.clear.frame(height: 280).overlay {
                         GeometryReader { geo in
                             NativeBlurredCover(url: cover, monogram: preview.title)

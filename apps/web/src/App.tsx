@@ -7,6 +7,7 @@ import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard }
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
+import { OPEN_APPEARANCE_EDITOR, PlayerCustomizerModal } from './components/PlayerCustomizerModal.tsx';
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { react } from './components/TrackList.tsx';
 import { HomePage } from './pages/Home.tsx';
@@ -113,8 +114,8 @@ function PageContent() {
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (e.defaultPrevented || el.closest('[role="menu"], [role="dialog"]')) return;
+      const el = e.target;
+      if (e.defaultPrevented || !(el instanceof Element) || el.closest('dialog, [role="menu"], [role="dialog"]')) return;
       if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
       if (el.closest('[role="slider"]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
       if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -180,6 +181,22 @@ function OfflineNotice() {
 
 export function App() {
   const { path, query } = useRoute();
+  const [customizing, setCustomizing] = useState(false);
+  useEffect(() => {
+    const open = () => setCustomizing(true);
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'Comma') {
+        event.preventDefault();
+        open();
+      }
+    };
+    window.addEventListener(OPEN_APPEARANCE_EDITOR, open);
+    window.addEventListener('keydown', shortcut, true);
+    return () => {
+      window.removeEventListener(OPEN_APPEARANCE_EDITOR, open);
+      window.removeEventListener('keydown', shortcut, true);
+    };
+  }, []);
   const motion = useApp((s) => s.settings?.ui.motion ?? 'system');
   const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
   useEffect(() => { document.documentElement.dataset.motion = motion; }, [motion]);
@@ -202,7 +219,7 @@ export function App() {
   }, []);
   if (path === '/year-in-review') {
     const from = query.get('from');
-    return <div className="app"><TitleBar /><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></div>;
+    return <div className="app"><TitleBar /><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} />{customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}</div>;
   }
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -226,6 +243,7 @@ export function App() {
       {showMini && <MiniPlayer />}
       <TabBar />
       {full && <FullPlayer />}
+      {customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}
       <VersionPanel />
       <Toasts />
       <UploadCard />

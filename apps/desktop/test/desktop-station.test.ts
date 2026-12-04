@@ -134,6 +134,27 @@ it('refills a station through several native skips with no page producer', async
   } finally { await host.stop(); }
 });
 
+it('repeats the current station track at its end and still honors Next with repeat-one on', async () => {
+  const { host, audio } = setup();
+  try {
+    await host.startStation({ kind: 'yandex' }, { position: 0, sampleRate: 48000 });
+    await vi.waitFor(() => expect(host.state().nextTrack?.trackId).toBe('radio-2'));
+    const first = host.state();
+    await host.prepareQueue(1, first.queue!.slice(1), 'radio-1', [first.queue![0]], true);
+    await vi.waitFor(() => expect(host.state().nextTrack?.trackId).toBe('radio-1'));
+    expect(host.state().queue).toEqual(first.queue);
+    const firstStart = audio.command.mock.calls.map(([value]) => value).find(value => value.cmd === 'start');
+    host.onEvent({ type: 'ended', token: firstStart.token });
+    await vi.waitFor(() => expect(audio.command.mock.calls.filter(([value]) => value.cmd === 'start')).toHaveLength(2));
+    expect(host.state()).toMatchObject({ index: 0, entryId: first.entryId, playing: true, repeat: 'one' });
+    await host.command('nexttrack');
+    expect(host.state()).toMatchObject({ index: 1, currentTrack: { trackId: 'radio-2' }, repeat: 'one', station: { kind: 'yandex' } });
+    await vi.waitFor(() => expect(host.state().nextTrack?.trackId).toBe('radio-2'));
+    await host.command('nexttrack');
+    expect(host.state()).toMatchObject({ index: 2, currentTrack: { trackId: 'radio-3' }, repeat: 'one' });
+  } finally { await host.stop(); }
+});
+
 it('does not start a late station response after the listener starts a playlist', async () => {
   const { host, fetcher } = setup();
   let resolve!: (r: Response) => void;

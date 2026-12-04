@@ -9,6 +9,8 @@ export interface AppUpdateStatus {
   error: string | null;
 }
 export interface DesktopBridge {
+  getAppearance?(): Promise<unknown>;
+  saveAppearance?(config: unknown): Promise<unknown>;
   exportPlaylists?(playlist?: string): Promise<boolean>;
   windowCommand?(action: 'minimize' | 'maximize' | 'close'): Promise<void>;
   nativeMix?: Pick<import('./native-mix.ts').NativeMix, 'startSource' | 'startStation' | 'setStation' | 'prepareQueue' | 'settings' | 'stop' | 'state' | 'command'>;

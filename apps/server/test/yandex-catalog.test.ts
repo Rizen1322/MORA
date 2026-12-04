@@ -232,6 +232,18 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     expect(countTracks()).toBe(before);
   });
 
+  it('requests rating order from Yandex on every page of the popular discography', async () => {
+    const before = requests('/artists/7/direct-albums').length;
+    for (const page of [0, 1]) {
+      const response = await a.app.inject(`${CATALOG}/artists/7?page=${page}&sort=rating`);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().page).toBe(page);
+    }
+    const orders = requests('/artists/7/direct-albums').slice(before)
+      .map(request => new URL(request.path, base).searchParams.get('sort-by'));
+    expect(orders).toEqual(['rating', 'rating']);
+  });
+
   it('maps album discs and explicit positions, using the selected album for canonical track IDs', async () => {
     const before = countTracks();
     const response = await a.app.inject(`${CATALOG}/albums/10`);

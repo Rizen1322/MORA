@@ -162,6 +162,28 @@ extension NativeLibraryStore.Snapshot {
             return names.isEmpty ? ["Неизвестный исполнитель"] : names
         }
         func total(_ list: [NativeTrack]) -> String { time(list.reduce(0) { $0 + $1.duration }) }
+        func albums(_ tracks: [NativeTrack]) -> [Row] {
+            struct AlbumKey: Hashable { let artist: String, album: String }
+            let groups = Dictionary(grouping: tracks.filter { !$0.album.isEmpty }) { track in
+                AlbumKey(artist: track.albumArtist.isEmpty ? track.artist : track.albumArtist, album: track.album)
+            }
+            return groups.map { key, list in
+                (key: key, tracks: list, plays: list.reduce(0) { $0 + $1.playCount }, likes: list.filter(\.liked).count)
+            }.sorted { lhs, rhs in
+                if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
+                if lhs.likes != rhs.likes { return lhs.likes > rhs.likes }
+                let titleOrder = lhs.key.album.localizedStandardCompare(rhs.key.album)
+                if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+                return lhs.key.artist.localizedStandardCompare(rhs.key.artist) == .orderedAscending
+            }.map { group in
+                let first = group.tracks.first { $0.cover != nil } ?? group.tracks[0]
+                let subtitle = (first.year.map { "\($0) · " } ?? "") + group.key.artist
+                let path = "/album/\(encode(group.key.artist))/\(encode(group.key.album))"
+                var row: Row = ["kind": "item", "id": path, "title": group.key.album, "subtitle": subtitle, "detail": subtitle, "path": path]
+                row["cover"] = first.cover.map { $0 as Any } ?? NSNull()
+                return row
+            }
+        }
         if path == "/library/playlists" {
             let rows: [Row] = playlists.map { p in
                 var row: Row = ["kind": "item", "title": p.name, "subtitle": NativeText.tracks(p.count), "path": "/playlist/\(p.id)"]
@@ -173,20 +195,7 @@ extension NativeLibraryStore.Snapshot {
                 ["title": "Собрано вами", "footer": rows.isEmpty ? "Добавляйте музыку в плейлист через меню трека." : "", "rows": rows]]]
         }
         if path == "/library/albums" {
-            struct AlbumKey: Hashable { let artist: String, album: String }
-            var groups: [AlbumKey: [NativeTrack]] = [:]
-            for track in library where !track.album.isEmpty {
-                groups[AlbumKey(artist: track.albumArtist.isEmpty ? track.artist : track.albumArtist, album: track.album), default: []].append(track)
-            }
-            let rows: [Row] = groups.keys.sorted { $0.album.localizedStandardCompare($1.album) == .orderedAscending }.map { key in
-                let list = groups[key] ?? []
-                let first = list.first { $0.cover != nil } ?? list[0]
-                let subtitle = (first.year.map { "\($0) · " } ?? "") + key.artist
-                var row: Row = ["kind": "item", "title": key.album, "subtitle": subtitle,
-                                "path": "/album/\(encode(key.artist))/\(encode(key.album))"]
-                row["cover"] = first.cover.map { $0 as Any } ?? NSNull()
-                return row
-            }
+            let rows = albums(library)
             return ["title": "Альбомы", "style": "catalog", "search": "Альбом или исполнитель",
                     "sections": [["rows": rows.isEmpty ? [text("У треков нет сведений об альбоме.")] : rows]]]
         }
@@ -271,10 +280,14 @@ extension NativeLibraryStore.Snapshot {
                 button("Радио по исполнителю", "artistRadio", ["artist": name], ["symbol": "dot.radiowaves.left.and.right"]),
                 link("Найти в каталоге Яндекса", "/search?q=\(encode(name))&type=artist", "magnifyingglass"),
             ]
-            return ["title": name, "style": "catalog", "search": "Найти у исполнителя", "sections": [
+            let releases = albums(all)
+            var sections: [Row] = [
                 ["rows": [hero]],
-                ["rows": controls],
-                ["play": ctx, "rows": list.map { track -> Row in ["kind": "track", "id": track.id] }]]]
+                ["rows": controls]
+            ]
+            if !releases.isEmpty { sections.append(["title": "Альбомы", "rows": [["kind": "shelf", "items": releases]]]) }
+            sections.append(["play": ctx, "rows": list.map { track -> Row in ["kind": "track", "id": track.id] }])
+            return ["title": name, "style": "catalog", "search": "Найти у исполнителя", "sections": sections]
         }
         if parts.first == "track-edit", parts.count == 2 {
             let id = decode(parts[1])

@@ -69,6 +69,8 @@ it('keeps control events connected while the hidden window drops waveform traffi
   expect(streams.map(stream => stream.url)).toEqual(['/api/desktop/audio-events?stream=control']);
   document.hidden = false;
   visibilityChange!();
+  expect(streams).toHaveLength(1);
+  window.automixDesktop.setWaveformEnabled(true);
   expect(streams[1].url).toBe('/api/desktop/audio-events?stream=waveform');
   streams[1].onmessage?.({ data: '{"type":"waveform","samples":[0]}' });
   expect(listen).toHaveBeenLastCalledWith({ type: 'waveform', samples: [0] });

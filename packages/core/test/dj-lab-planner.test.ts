@@ -127,12 +127,12 @@ function assertValidPlan(plan: TransitionPlan, fxA: SynthDjFixture, fxB: SynthDj
   }
 }
 
-describe('DJ Lab Planner (all 20 styles)', () => {
-  it('defines exactly 20 unique styles (5 upgraded + 15 new)', () => {
-    expect(DJ_LAB_STYLES).toHaveLength(20);
+describe('DJ Lab Planner', () => {
+  it('defines 22 unique styles', () => {
+    expect(DJ_LAB_STYLES).toHaveLength(22);
     expect(DJ_LAB_STYLES.filter((s) => s.category === 'upgraded')).toHaveLength(5);
-    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(15);
-    expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(20);
+    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(17);
+    expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(DJ_LAB_STYLES.length);
   });
 
   const houseA = () =>
@@ -175,6 +175,8 @@ describe('DJ Lab Planner (all 20 styles)', () => {
     { style: 'filter-stutter-drop', getA: houseA, getB: dnbB },
     { style: 'tempo-ladder-ride', getA: pop105, getB: house118 },
     { style: 'riser-tension-hijack', getA: houseA, getB: dnbB },
+    { style: 'phrase-bass-relay', getA: houseA, getB: houseB },
+    { style: 'last-beat-dub', getA: houseA, getB: hiphopB },
   ];
 
   for (const { style, getA, getB } of stylePairs) {
@@ -221,14 +223,22 @@ describe('DJ Lab Planner (all 20 styles)', () => {
     }
     expect(rollPlan.loopA!.until - rollPlan.loopA!.start).toBeCloseTo(4 * L, 3);
 
-    // Space Reverb Wash: even during the brief gap between A fading out and B rising in, frozen reverb tail is clearly audible
     const washPlan = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, 'space-reverb-wash')!;
-    expect(washPlan?.reverb?.freezeAt).toBeDefined();
+    expect(washPlan?.reverb?.freezeAt).toBe(washPlan.swapAt);
+    const washGain = washPlan.automation.find((l) => l.deck === 'A' && l.lane === 'gain')!;
+    expect(washGain.points.find(([t, v]) => t > 0 && v === 0)?.[0]).toBe(washPlan.swapAt);
     const washRes = renderTransitionOffline(fxA.pcm, fxB.pcm, washPlan, 4, 4);
+    const dryWash = renderTransitionOffline(fxA.pcm, fxB.pcm, {
+      ...washPlan,
+      reverb: undefined,
+      automation: washPlan.automation.filter((lane) => lane.lane !== 'reverb'),
+    }, 4, 4);
     const freezeOutFrame = washRes.transitionStartFrame + Math.round(washPlan.reverb!.freezeAt! * SR);
-    const wetGapRms = rms(washRes.L, freezeOutFrame + 100, freezeOutFrame + Math.round(SR * 0.25));
+    const wetStart = freezeOutFrame + 100, wetEnd = freezeOutFrame + Math.round(SR * 0.25);
+    const wetTail = washRes.L.slice(wetStart, wetEnd).map((sample, i) => sample - dryWash.L[wetStart + i]);
     const dryPreRms = rms(washRes.L, washRes.transitionStartFrame, washRes.transitionStartFrame + SR);
-    expect(20 * Math.log10(wetGapRms / dryPreRms)).toBeGreaterThan(-15);
+    expect(20 * Math.log10(rms(wetTail) / dryPreRms)).toBeGreaterThan(-24);
+    expect(20 * Math.log10(rms(washRes.L, wetStart, wetEnd) / dryPreRms)).toBeGreaterThan(-15);
   });
 
   it('matches a 130 → 70 loop by doubling the incoming grid, then eases back to 70', () => {
@@ -253,7 +263,7 @@ describe('DJ Lab Planner (all 20 styles)', () => {
     expect(planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'loop-b-intro-lock')).toBeNull();
   });
 
-  it('prevents premature <75% exits on standard (160s) and short (100s) tracks, and enforces B.gain[0]===0 across all 20 styles', () => {
+  it('prevents premature <75% exits on standard (160s) and short (100s) tracks, and starts B gain at zero', () => {
     const mkAnalysisTrack = (id: string, duration: number, bpm: number, earlyOutroAt: number): DjLabTrack => {
       const period = 60 / bpm;
       const beats: number[] = [];
@@ -475,6 +485,10 @@ describe('DJ Lab Planner (all 20 styles)', () => {
     }
     expect(stutterPlan.echo).toBeDefined();
     expect(stutterPlan.reverb).toBeDefined();
+    expect(aFilter.points[1][0]).toBeGreaterThan(stutterPlan.swapAt - 8 * halfBeat);
+    const stutterGain = stutterPlan.automation.find((l) => l.deck === 'A' && l.lane === 'gain')!;
+    expect(stutterGain.points.filter(([, gain]) => gain === 0.52).length).toBeGreaterThanOrEqual(4);
+    expect(stutterGain.points.find(([, gain]) => gain === 0)?.[0]).toBe(stutterPlan.swapAt);
 
     const slowPlan = planDjLabTransition(fxA.track, fxHip.track, DEFAULT_AUTOMIX_SETTINGS, 'club-slowing-echo')!;
     expect(slowPlan).not.toBeNull();
@@ -483,6 +497,34 @@ describe('DJ Lab Planner (all 20 styles)', () => {
     expect(slowPlan.tempoA).toBeUndefined();
     expect(slowPlan.reverb).toBeDefined();
 
+  });
+
+  it('opens the echo under a filtered B, retaining more repeats than the short dub throw', () => {
+    const a = creativeTrack('echo-a', 124);
+    const b = creativeTrack('echo-b', 90);
+    const echo = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
+    const dub = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'last-beat-dub')!;
+    const bFilter = echo.automation.find((l) => l.deck === 'B' && l.lane === 'filter')!;
+    const bGain = echo.automation.find((l) => l.deck === 'B' && l.lane === 'gain')!;
+    expect(bFilter.points[0][1]).toBeLessThan(-0.5);
+    expect(bFilter.points.find(([, v]) => v === 0)?.[0]).toBeGreaterThan(3 * b.analysis!.beat!.period);
+    expect(bGain.points.find(([, v]) => v === 1)?.[0]).toBeGreaterThan(b.analysis!.beat!.period);
+    expect(echo.echo!.clearAt! - echo.swapAt).toBeGreaterThanOrEqual(8 * echo.echo!.delay);
+    expect(dub.echo!.delay).toBeCloseTo(a.analysis!.beat!.period * 2 / 3, 3);
+    expect(dub.echo!.feedback).toBeLessThan(echo.echo!.feedback);
+    expect(dub.echo!.clearAt! - dub.swapAt).toBeLessThan(echo.echo!.clearAt! - echo.swapAt);
+  });
+
+  it('preserves a recorded pickup for slam and reaches full B gain on the downbeat', () => {
+    const a = creativeTrack('slam-a', 124);
+    const b = creativeTrack('slam-b', 120);
+    b.analysis!.audibleStart = 0.2;
+    const plan = planDjLabTransition(a, b, { ...DEFAULT_AUTOMIX_SETTINGS, entryMode: 'preserve' }, 'slam-on-the-one')!;
+    expect(plan.bEntry).toBe(0.2);
+    expect(plan.entrySelection?.arrivalTime).toBe(2);
+    expect(plan.bDelay! + (2 - plan.bEntry)).toBeCloseTo(plan.swapAt, 3);
+    const bGain = plan.automation.find((l) => l.deck === 'B' && l.lane === 'gain')!;
+    expect(bGain.points.find(([, gain]) => gain === 1)?.[0]).toBe(1.8);
   });
 });
 
@@ -547,7 +589,7 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     const driftedPlan = chooseDjLabTransition(aDrifted, bNoDj, DEFAULT_AUTOMIX_SETTINGS, []);
     expect(driftedPlan).not.toBeNull();
 
-    const echoFamily = new Set<DjLabStyleId>(['club-echo-drop', 'club-slowing-echo', 'space-reverb-wash']);
+    const echoFamily = new Set<DjLabStyleId>(['club-echo-drop', 'club-slowing-echo', 'space-reverb-wash', 'last-beat-dub']);
     const pool = [
       makeDjFixture('m1', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 311 }).track,
       makeDjFixture('m2', { style: 'hiphop', bpm: 92, tonic: 5, mode: 'minor', bars: 32, seed: 312 }).track,
@@ -577,7 +619,7 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
 
   it('prevents loop domination and achieves broad variety across a 16-track mixed-BPM set', () => {
     const loopFamily = new Set<DjLabStyleId>(['club-loop-roll', 'fakeout-drop-swap', 'loop-b-intro-lock']);
-    const echoFamily = new Set<DjLabStyleId>(['club-echo-drop', 'club-slowing-echo', 'space-reverb-wash']);
+    const echoFamily = new Set<DjLabStyleId>(['club-echo-drop', 'club-slowing-echo', 'space-reverb-wash', 'last-beat-dub']);
     const basePool = [
       makeDjFixture('house-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 101, introBars: 8, outroBars: 8 }).track,
       makeDjFixture('hiphop-90', { style: 'hiphop', bpm: 90, tonic: 5, mode: 'minor', bars: 32, seed: 106, introBars: 4, outroBars: 4 }).track,
@@ -640,6 +682,7 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
       'club-vinyl-brake',
       'beat-gate-cut',
       'filter-stutter-drop',
+      'last-beat-dub',
     ]);
     const filterFamily = new Set<DjLabStyleId>(['cross-filter-x-swap', 'submerge-emerge', 'filter-stutter-drop']);
     const makeUnstable = (id: string, style: 'house' | 'hiphop' | 'techno' | 'dnb', bpm: number, seed: number, tonic: number): DjLabTrack => {

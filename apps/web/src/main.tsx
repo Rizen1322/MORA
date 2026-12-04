@@ -10,9 +10,10 @@ import './styles/desktop.css';
 import './styles/search.css';
 import './styles/listening.css';
 import './styles/player-custom.css';
-import { applyPlayerCustomCss, getPlayerCustom } from './lib/player-custom.ts';
+import { applyPlayerCustomCss, getPlayerCustom, restoreDesktopAppearance } from './lib/player-custom.ts';
 
 applyPlayerCustomCss(getPlayerCustom());
+void restoreDesktopAppearance();
 import { App } from './App.tsx';
 import { controller, trackOf, useApp } from './store/app.ts';
 import { desktop } from './lib/desktop.ts';

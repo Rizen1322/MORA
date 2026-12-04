@@ -726,6 +726,7 @@ struct NativeCatalogPreview: Equatable {
 /// Swift reads library data from the server's SQLite; the page still owns routing and commands.
 final class NativeShellStore: ObservableObject {
     static weak var shared: NativeShellStore?
+    private static let yandexLinkedKey = "mora.yandexLinked.v1"
     /// Screens drawn in Swift: a page view left over from a route change must not ask WebContent for them.
     static let ownScreens: Set<String> = ["/settings", "/sources", "/downloads", "/sound", "/backups", "/statistics", "/lan-sync"]
     @Published private(set) var library: [NativeTrack] = []
@@ -881,6 +882,10 @@ final class NativeShellStore: ObservableObject {
     /// No usable network path: online searches and streams fail, downloads still play.
     @Published private(set) var offline = false
     private let network = NWPathMonitor()
+    private var nativeYandexLinked: Bool?
+    private var nativeYandexLinkChecked = false
+    private var yandexLinkChecking = false
+    private var yandexLinkVersion = 0
     @MainActor var nativeContentVisible: Bool { shown && !ui.overlay && screen != .web && !NativeDeepLink.splashVisible }
     var screen: NativeScreen { NativeRoute.screen(path) }
     var tab: NativeTab { NativeRoute.tab(path) }
@@ -1059,6 +1064,8 @@ final class NativeShellStore: ObservableObject {
     }
 
     init() {
+        nativeYandexLinked = UserDefaults.standard.object(forKey: Self.yandexLinkedKey) as? Bool
+        ui.wave.yandex = nativeYandexLinked ?? false
         catalog.yandex = NativeYandexCatalog(credentialsLoader: {
             let res = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials")
             guard let token = res["token"] as? String, !token.isEmpty else {
@@ -1077,7 +1084,7 @@ final class NativeShellStore: ObservableObject {
             self?.stopPolling()
             Task { @MainActor in NativeQueueController.shared.saveCurrentPosition() }
         }
-        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in self?.startPolling(); self?.flushReactions(); self?.sendNetwork() }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in self?.startPolling(); self?.refreshYandexLink(); self?.flushReactions(); self?.sendNetwork() }
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.flushReactions() }
         network.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
@@ -1207,10 +1214,28 @@ final class NativeShellStore: ObservableObject {
     }
 
     func updateYandexConnection(_ linked: Bool) {
+        yandexLinkVersion &+= 1
+        nativeYandexLinkChecked = true
+        nativeYandexLinked = linked
+        UserDefaults.standard.set(linked, forKey: Self.yandexLinkedKey)
+        guard ui.wave.yandex != linked else { return }
         ui.wave.yandex = linked
         syncDefaultSearchSource(yandexLinked: linked)
         if !linked && waveSource == .yandex { waveSource = nil }
         catalog.clearYandex()
+        if linked { prefetchArtistPhotosIfNeeded() }
+    }
+
+    private func refreshYandexLink() {
+        guard sharedLibrary, !yandexLinkChecking else { return }
+        yandexLinkChecking = true
+        let version = yandexLinkVersion
+        Task { @MainActor in
+            defer { yandexLinkChecking = false }
+            guard let result = try? await NativeServerApp.request("GET", "/api/mobile/yandex-link", timeout: 3),
+                  version == yandexLinkVersion, let linked = result["linked"] as? Bool else { return }
+            updateYandexConnection(linked)
+        }
     }
 
     func localCatalogTrack(provider: String, externalId: String) -> (trackId: String, saved: Bool, reaction: Int)? {
@@ -1387,6 +1412,8 @@ final class NativeShellStore: ObservableObject {
         case "download":
             _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": trackId])
             show("Добавлено в загрузки")
+        case "versions":
+            presentVersions(id: trackId)
         default:
             throw NativeLibraryActions.Failure(message: "Неизвестное действие каталога")
         }
@@ -1553,7 +1580,8 @@ final class NativeShellStore: ObservableObject {
             let nextQueue = rows.compactMap(NativeQueuedTrack.init)
             if nextQueue != queue { queue = nextQueue }
         }
-        let next = NativeUiState(value)
+        var next = NativeUiState(value)
+        if sharedLibrary, let nativeYandexLinked { next.wave.yandex = nativeYandexLinked }
         if next.loaded && !ui.loaded && (!sharedLibrary || librarySnapshot != nil) { offerBackupRestore() }
         let widgetChanged = value["library"] != nil || value["playlists"] != nil || Self.trackChanged(ui.now, next.now)
         if next.loaded && !ui.loaded && offline { sendNetwork() } // a page that (re)loaded without a network
@@ -1938,11 +1966,15 @@ final class NativeShellStore: ObservableObject {
         }
         refreshPlayer()
         refreshLibrary()
+        refreshYandexLink()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.refreshPlayer()
             self.libraryPollTick &+= 1
             if self.libraryPollTick % 6 == 0 { self.refreshLibrary() }
+            if self.libraryPollTick % 30 == 0 || !self.nativeYandexLinkChecked && self.libraryPollTick % 3 == 0 {
+                self.refreshYandexLink()
+            }
         }
         RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
@@ -2072,7 +2104,8 @@ final class NativeShellStore: ObservableObject {
     func next() {
         if nativePlaying, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            host.command("nexttrack", source: "player") { [weak self] _ in self?.refreshPlayer() }
+            if NativeQueueController.shared.repeatsWaveTrack { run("next") }
+            else { host.command("nexttrack", source: "player") { [weak self] _ in self?.refreshPlayer() } }
         } else { run("next") }
     }
     func previous() {

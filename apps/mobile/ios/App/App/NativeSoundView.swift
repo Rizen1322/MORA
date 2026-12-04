@@ -6,6 +6,7 @@ struct NativeSoundView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sound: NativeSoundState?
     @State private var draft: [Int: Double] = [:]
+    @State private var draftPreamp: Double?
     @State private var draftSpeed: Double?
     @State private var draftSemitones: Double?
     @State private var draftBalance: Double?
@@ -29,6 +30,13 @@ struct NativeSoundView: View {
             if let sound {
                 let eqActive = pendingEnabled ?? sound.enabled
                 controls(sound)
+                Section("Уровень эквалайзера") {
+                    sliderRow("Предусиление", detail: String(format: "%+.1f дБ", draftPreamp ?? sound.preamp),
+                              draft: $draftPreamp, committed: sound.preamp, range: NativeSoundState.preampRange,
+                              step: 0.5, identifier: "native-sound-preamp") { .preamp($0) }
+                    Toggle("Автоматический запас", isOn: Binding(get: { sound.autoHeadroom }, set: { save(.autoHeadroom($0)) }))
+                        .disabled(busy || editing)
+                }.listRowBackground(Color.moraSurface)
                 playbackSection(sound)
                 stageSection(sound)
                 Section("Полосы") {
@@ -228,6 +236,7 @@ struct NativeSoundView: View {
     }
     @MainActor private func clearDrafts() {
         draft = [:]
+        draftPreamp = nil
         draftSpeed = nil
         draftSemitones = nil
         draftBalance = nil
@@ -269,11 +278,8 @@ struct NativeSoundView: View {
                 let latest = try await NativeServerApp.request("GET", "/api/settings")
                 let state = try NativeSoundState(latest)
                 let response = try await NativeServerApp.request("PUT", "/api/settings", body: state.patch(edit))
-                if let sound = response["sound"] as? [String: Any], let tone = sound["tone"] {
-                    NativeMixHost.shared.settings(["tone": tone]) { _ in }
-                }
                 sound = try NativeSoundState(response)
-                if NativeMixHost.shared.active, let soundObj = response["sound"] as? [String: Any] {
+                if let soundObj = response["sound"] as? [String: Any] {
                     var mixValues: [String: Any] = [:]
                     if let tone = soundObj["tone"] as? [String: Any] { mixValues["tone"] = tone }
                     if let playback = soundObj["playback"] as? [String: Any] { mixValues["playback"] = playback }

@@ -324,6 +324,9 @@ export class PlayerController {
   /** The native host plays the queue: whole tracks are uploaded to it with their planned blends. */
   get native(): boolean { return (!!desktop?.nativeMix || nativeWanted) && !!nativePlaybackControls()?.mix; }
   get autonomousRadio(): boolean { return !!desktop?.nativeMix?.startStation; }
+  private get hasDesktopStation(): boolean {
+    return this.autonomousRadio && (this.isWave() || this.state.context?.type === 'online-radio');
+  }
   private desktopAudioReady: Promise<void> | null = null;
   private hydrateDesktopAudio(): Promise<void> {
     return this.desktopAudioReady ??= (async () => {
@@ -558,7 +561,7 @@ export class PlayerController {
       if (key === this.nativeManifestKey) return;
       const current = this.state.queue[this.state.index];
       if (!current) return;
-      const entries = this.state.repeat === 'one' ? [] : this.state.queue.slice(this.state.index + 1);
+      const entries = this.state.repeat === 'one' && !this.hasDesktopStation ? [] : this.state.queue.slice(this.state.index + 1);
       const loop = this.state.repeat === 'one' ? [current] : this.state.repeat === 'all' ? this.state.queue : [];
       this.set({ nextPending: ['Подготовка очереди для фонового воспроизведения'] });
       try {
@@ -1505,6 +1508,17 @@ export class PlayerController {
         if (n !== null) await this.startAt(n, 0, reason, this.state.status === 'paused');
         return;
       }
+      if (this.hasDesktopStation && this.nativeAt >= 0) {
+        const revision = this.nativeRevision;
+        await this.nativeSyncing;
+        if (revision !== this.nativeRevision) return;
+        this.nativeSkip = true;
+        try {
+          const state = await this.nativeMix.command('nexttrack');
+          if (revision === this.nativeRevision && intent === this.previewRevision) this.onNativeState(state);
+        } catch { this.nativeSkip = false; }
+        return;
+      }
       if (n === null && this.isWave()) { await this.topUpWave(); if (intent !== this.previewRevision) return; n = this.nextIndex(true); }
       if (n === null) return;
       if (this.nativeAt >= 0 && this.nativeTracks[this.nativeAt + 1]?.entryId === this.state.queue[n].entryId) {
@@ -2188,7 +2202,7 @@ export class PlayerController {
   cycleRepeat(): void {
     const order: RepeatMode[] = ['off', 'all', 'one'];
     this.set({ repeat: order[(order.indexOf(this.state.repeat) + 1) % 3] });
-    this.onQueueChanged();
+    this.onQueueChanged(!this.hasDesktopStation);
   }
 
   /** After any queue edit: if the prepared next track changed, cancel it and prepare again.

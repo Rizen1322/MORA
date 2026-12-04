@@ -128,7 +128,7 @@ struct NativeWave: Equatable {
 
     var sources: [NativeWaveSource] { yandex ? [.own, .online, .yandex] : [.own, .online] }
     /// The switch position before the listener picks one (as on the web Home).
-    var preferred: NativeWaveSource { active ?? (yandex ? .yandex : own ? .own : .online) }
+    var preferred: NativeWaveSource { active.flatMap { sources.contains($0) ? $0 : nil } ?? (yandex ? .yandex : own ? .own : .online) }
 
     /// The hero's Play button for the selected source.
     func button(_ source: NativeWaveSource) -> (title: String, symbol: String, enabled: Bool) {

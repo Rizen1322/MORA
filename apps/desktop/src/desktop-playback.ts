@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, fallbackWithoutVocalStems, planToArmed, planTransition, skipPlanFrom, type MixerEvent, type TransitionPlan } from '@automix/core';
+import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, fallbackWithoutVocalStems, planToArmed, planTransition, preampFor, sanitizeTone, skipPlanFrom, type MixerEvent, type TransitionPlan } from '@automix/core';
 import type { NativeMixSettings, NativeMixState, NativeMixTrack, NativeQueueEntry, NativeSourceConfig, NativeRadioConfig, NativeRecoverySnapshot } from '../../web/src/lib/native-mix.ts';
 import { PreparationBudget } from './preparation-budget.ts';
 import { NativeListening } from './native-listening.ts';
@@ -113,7 +113,8 @@ export class DesktopPlayback {
   private stationAbort = new AbortController();
   /** Starts still choosing their first track: their station is newer than anything the page can sync. */
   private stationStarts = 0;
-  private stationLoading = false;
+  private stationRefill: Promise<void> | null = null;
+  private stationAdvanceToken: string | null = null;
   private stationRetryAt = 0;
   private stationOfflineUntil = 0;
   private offlineSkipping = false;
@@ -161,7 +162,8 @@ export class DesktopPlayback {
 
   private resetStation(): void {
     this.stationRevision++; this.stationAbort.abort(); this.stationAbort = new AbortController();
-    this.station = null; this.stationLoading = false; this.stationRetryAt = 0; this.stationOfflineUntil = 0;
+    this.station = null; this.stationRetryAt = 0; this.stationOfflineUntil = 0;
+    this.stationRefill = null; this.stationAdvanceToken = null;
     this.cachedQueue = undefined;
     this.stationSkipped.clear();
   }
@@ -227,8 +229,11 @@ export class DesktopPlayback {
       if (station.seed && !station.anchor) delete next.anchor;
     }
     if (JSON.stringify(next) !== JSON.stringify(this.station)) {
-      const skipped = this.station?.kind === next?.kind ? new Set(this.stationSkipped) : null;
+      const sameProvider = this.station?.kind === next?.kind;
+      const skipped = sameProvider ? new Set(this.stationSkipped) : null;
+      const advanceToken = sameProvider ? this.stationAdvanceToken : null;
       this.resetStation(); this.station = next ? { ...next } : null;
+      this.stationAdvanceToken = advanceToken;
       if (skipped) this.stationSkipped = skipped;
     }
     if (context) this.context = { ...context };
@@ -292,11 +297,18 @@ export class DesktopPlayback {
       return this.state();
     } finally { this.stationStarts--; }
   }
-  private async refillStation(): Promise<void> {
+  private refillStation(): Promise<void> {
+    if (this.stationRefill) return Promise.resolve();
+    const request = this.doRefillStation().finally(() => {
+      if (this.stationRefill === request) this.stationRefill = null;
+    });
+    this.stationRefill = request;
+    return request;
+  }
+  private async doRefillStation(): Promise<void> {
     const station = this.station, current = this.current, revision = this.stationRevision;
     const reserve = 2 + this.budget.candidates();
-    if (!station || !current || this.starting || this.stationLoading || this.future.length >= reserve || Date.now() < this.stationRetryAt) return;
-    this.stationLoading = true;
+    if (!station || !current || this.starting || this.future.length >= reserve || Date.now() < this.stationRetryAt) return;
     try {
       const recent = this.history.slice(-200);
       const result = await this.stationBatch(station, { currentId: this.future.at(-1)?.trackId ?? current.trackId,
@@ -320,7 +332,7 @@ export class DesktopPlayback {
       if (this.dislikes.has(this.current?.trackId ?? '')) void this.applyDislikes([...this.dislikes]).catch(e => this.preparationError(e));
     } catch {
       if (revision === this.stationRevision) this.stationRetryAt = Date.now() + 15000;
-    } finally { if (revision === this.stationRevision) this.stationLoading = false; }
+    }
   }
   recoverySnapshot(): NativeRecoverySnapshot | null {
     if (!this.current) return null;
@@ -362,7 +374,15 @@ export class DesktopPlayback {
     this.manifestRevision++; clearTimeout(this.refreshTimer);
     this.future = []; this.loop = []; this.ended = false; this.failed = false; this.error = undefined; this.failureStreak = 0;
     this.starting = true; this.paused = !!config.paused; this.resumeAfterDislike = false;
-    this.values = { volume: config.volume, userVolume: config.userVolume, muted: config.muted, tone: config.tone, preDb: config.preDb, playback: config.playback };
+    const { volume, userVolume, muted, tone, playback } = config;
+    this.values = {
+      ...this.values,
+      ...(volume === undefined ? {} : { volume }),
+      ...(userVolume === undefined ? {} : { userVolume }),
+      ...(muted === undefined ? {} : { muted }),
+      ...(tone === undefined ? {} : { tone }),
+      ...(playback === undefined ? {} : { playback }),
+    };
     try {
       if (!this.audio.process) {
         const ready = await this.audio.start(this.device);
@@ -423,8 +443,10 @@ export class DesktopPlayback {
     this.loop = loop.map(e => ({ ...e }));
     this.cachedQueue = undefined;
     this.manifestRevision++;
-    if (this.incoming && this.future[0]?.entryId !== this.incoming.entryId && !this.tick?.transition?.active) {
-      await this.audio.command({ cmd: 'disarm' }); this.incoming.abort.abort(); this.incoming = null;
+    const incoming = this.incoming;
+    if (incoming && (this.stationRepeatEntry() ?? this.future[0])?.entryId !== incoming.entryId && !this.tick?.transition?.active) {
+      await this.audio.command({ cmd: 'disarm' });
+      if (this.incoming === incoming && this.current !== incoming) { incoming.abort.abort(); this.incoming = null; }
     }
     if (this.incoming && this.future[0]?.entryId === this.incoming.entryId && this.incoming.styleOverride) {
       this.future[0].styleOverride = this.incoming.styleOverride;
@@ -504,24 +526,65 @@ export class DesktopPlayback {
       if (generation === this.generation && revision === this.manifestRevision) throw error;
     }).finally(() => {
       this.preparing = null;
-      if ((revision !== this.manifestRevision || current !== this.current) && this.current && !this.incoming && this.future.length && !this.error && !this.starting)
+      if ((revision !== this.manifestRevision || current !== this.current) && this.current && !this.incoming &&
+          (this.future.length || this.stationRepeatEntry()) && !this.error && !this.starting)
         void this.prepare().catch(e => this.preparationError(e));
     });
     return this.preparing;
+  }
+  private stationRepeatsCurrent(cur = this.current): boolean {
+    return !!this.station && !!cur && this.loop.length === 1 && this.loop[0].entryId === cur.entryId && !this.dislikes.has(cur.trackId);
+  }
+  private stationRepeatEntry(): NativeQueueEntry | undefined {
+    if (this.stationRepeatsCurrent() && this.stationAdvanceToken !== this.current?.token) return this.loop[0];
+  }
+  private async prepareStationAdvance(cur: Item): Promise<void> {
+    if (!this.stationRepeatsCurrent(cur)) {
+      if (!this.incoming && this.station && !this.future.length) await (this.stationRefill ?? this.refillStation());
+      if (!this.incoming) await this.prepare();
+      return;
+    }
+    if (this.stationAdvanceToken !== cur.token) {
+      this.stationAdvanceToken = cur.token;
+      this.manifestRevision++;
+      if (this.incoming?.entryId === cur.entryId) {
+        this.incoming.abort.abort();
+        this.incoming = null;
+      }
+    }
+    try {
+      if (!this.future.length) await (this.stationRefill ?? this.refillStation());
+      await this.prepare();
+      if (this.current === cur && !this.incoming && this.future.length) await this.prepare();
+    } finally {
+      if (this.current === cur && !this.incoming) {
+        this.stationAdvanceToken = null;
+        this.manifestRevision++;
+        void this.prepare().catch(e => this.preparationError(e));
+      }
+    }
   }
   private async doPrepare(): Promise<void> {
     const cur = this.current;
     if (!cur || this.incoming || this.starting) return;
     const allowed = this.future.filter(e => !this.dislikes.has(e.trackId));
     if (allowed.length !== this.future.length) { this.future = allowed; this.cachedQueue = undefined; }
-    if (!this.future.length && this.loop.length) {
+    const repeat = this.stationRepeatEntry();
+    if (!this.future.length && this.loop.length && !this.stationRepeatsCurrent(cur)) {
       this.future = this.loop.filter(e => !this.dislikes.has(e.trackId)).map(e => ({ ...e }));
       this.cachedQueue = undefined;
     }
-    const entry = this.future[0];
+    const entry = repeat ?? this.future[0];
     if (!entry) return;
     const generation = this.generation, revision = this.manifestRevision;
     const relevant = () => this.current === cur && generation === this.generation && revision === this.manifestRevision && !this.dislikes.has(entry.trackId);
+    if (repeat) {
+      const item = await this.load(repeat, cur.index, 1 - cur.deck, generation, cur.gainDb);
+      if (!relevant()) { item.abort.abort(); return; }
+      this.incoming = item;
+      if (this.waiting) await this.advance(false);
+      return;
+    }
     // v19.4: the real (usually cached) plan is asked for while B loads. Arming the no-analysis fallback
     // first lost the race after a seek near the end: утекай → ДИНАСТИЯ played it (#114-#116) although
     // its echo out was cached.
@@ -695,6 +758,8 @@ export class DesktopPlayback {
   }
   private adopt(item: Item): void {
     if (this.current === item) return;
+    if (this.stationRepeatsCurrent()) this.loop = [this.queueEntry(item)];
+    this.stationAdvanceToken = null;
     this.current = item; this.waiting = false; this.ended = false;
     this.listening.start({ ...item, binding: item.source.track.binding }, this.position(item), 'transition');
     this.history[item.index] = item;
@@ -795,7 +860,7 @@ export class DesktopPlayback {
       if (this.tick?.transition?.active) await this.audio.command({ cmd: 'finish', fade: .15 });
       else {
         this.error = undefined; this.failureStreak = 0;
-        if (!this.incoming) await this.prepare();
+        if (cur) await this.prepareStationAdvance(cur);
         const item = this.incoming;
         if (!item || !cur || this.current !== cur) return this.state();
         const style = typeof arg === 'string'
@@ -816,7 +881,7 @@ export class DesktopPlayback {
       if (this.tick?.transition?.active) await this.audio.command({ cmd: 'finish', fade: .15 });
       else {
         this.error = undefined; this.failureStreak = 0;
-        if (!this.incoming) await this.prepare();
+        if (cur) await this.prepareStationAdvance(cur);
         const item = this.incoming;
         if (!item || !cur || this.current !== cur) return this.state();
         const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
@@ -840,7 +905,8 @@ export class DesktopPlayback {
         if (previous) {
           const history = this.history.slice(0, previousIndex + 1);
           const future = [cur, ...this.future].map(e => this.queueEntry(e));
-          const loop = this.loop, station = this.station, context = this.context, manifest = this.manifest;
+          const loop = this.stationRepeatsCurrent(cur) ? [this.queueEntry(previous)] : this.loop;
+          const station = this.station, context = this.context, manifest = this.manifest;
           await this.startSource(previous, { sampleRate: this.sampleRate, position: 0, paused: this.paused, ...this.values });
           if (this.current) { this.current.index = previousIndex; history[previousIndex] = this.current; this.history = history; }
           this.future = future; this.loop = loop; this.manifest = manifest; this.cachedQueue = undefined;
@@ -893,7 +959,10 @@ export class DesktopPlayback {
     if (this.audio.process) {
       if (values.volume !== undefined) await this.audio.command({ cmd: 'volume', value: values.volume });
       if (values.playback) await this.audio.command({ cmd: 'playback', settings: values.playback });
-      if (values.tone) await this.audio.command({ cmd: 'tone', settings: values.tone, preDb: values.preDb });
+      if (values.tone) {
+        const tone = sanitizeTone(values.tone);
+        await this.audio.command({ cmd: 'tone', settings: tone, preDb: preampFor(tone, this.sampleRate) });
+      }
       if (values.gainDb !== undefined && this.current) {
         this.current.gainDb = values.gainDb;
         await this.audio.command({ cmd: 'gain', deck: this.current.deck, gainDb: values.gainDb });

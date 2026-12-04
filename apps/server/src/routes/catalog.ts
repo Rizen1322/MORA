@@ -64,7 +64,7 @@ export function registerCatalogRoutes(app: FastifyInstance, services: Services):
     if (typeof type !== 'string' || !['all', 'track', 'artist', 'album', 'playlist'].includes(type)) throw new CatalogError(400, 'Некорректный тип поиска');
     return catalog.search(q.trim(), pageOf(req.query.page), type as CatalogSearchType, signal);
   }));
-  app.get<{ Params: { id: string }; Querystring: { page?: unknown } }>('/api/catalog/yandex/artists/:id', async (req, reply) => readCatalog(reply, signal => catalog.artistPage(idOf(req.params.id), pageOf(req.query.page), signal)));
+  app.get<{ Params: { id: string }; Querystring: { page?: unknown; sort?: unknown } }>('/api/catalog/yandex/artists/:id', async (req, reply) => readCatalog(reply, signal => catalog.artistPage(idOf(req.params.id), pageOf(req.query.page), signal, req.query.sort === 'rating' ? 'rating' : 'year')));
   app.get<{ Params: { id: string } }>('/api/catalog/yandex/albums/:id', async (req, reply) => readCatalog(reply, signal => catalog.albumPage(idOf(req.params.id), signal)));
   app.get<{ Params: { uid: string; kind: string } }>('/api/catalog/yandex/playlists/:uid/:kind', async (req, reply) => readCatalog(reply, signal => catalog.playlistPage(idOf(req.params.uid), idOf(req.params.kind), signal)));
 }

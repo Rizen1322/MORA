@@ -1323,7 +1323,16 @@ final class NativeMixHost {
                     let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
                     let id = UUID().uuidString
                     MoraPlaybackJournal.record("native.mix.callback", ["id": id, "action": action, "seekTime": time ?? -1])
-                    self.command(action, time: time, source: "remote", id: id, owner: owner) { _ in }
+                    if action == "nexttrack" {
+                        Task { @MainActor in
+                            guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
+                            let queue = NativeQueueController.shared
+                            if queue.repeatsWaveTrack { try? await queue.command(action) }
+                            else { self.command(action, source: "remote", id: id, owner: owner) { _ in } }
+                        }
+                    } else {
+                        self.command(action, time: time, source: "remote", id: id, owner: owner) { _ in }
+                    }
                     return .success
                 }
                 self.targets.append((command, target))

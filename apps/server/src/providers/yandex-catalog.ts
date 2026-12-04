@@ -306,18 +306,21 @@ export class YandexCatalog {
     return { ...result, tracks: await this.markKnown(result.tracks, true) };
   }
 
-  async artistPage(id: string, page = 0, signal?: AbortSignal): Promise<CatalogArtistPage> {
-    const result = await this.cached(`artist:${id}:${page}`, signal, async (upstream) => {
+  async artistPage(id: string, page = 0, signal?: AbortSignal, sort: 'year' | 'rating' = 'year'): Promise<CatalogArtistPage> {
+    const result = await this.cached(`artist:${id}:${page}:${sort}`, signal, async (upstream) => {
       const [briefResult, albumsResult] = await Promise.allSettled([
         this.api('GET', `/artists/${id}/brief-info`, undefined, false, upstream),
-        this.api('GET', `/artists/${id}/direct-albums?${new URLSearchParams({ page: String(page), 'page-size': '20', 'sort-by': 'year' })}`, undefined, false, upstream),
+        this.api('GET', `/artists/${id}/direct-albums?${new URLSearchParams({ page: String(page), 'page-size': '20', 'sort-by': sort })}`, undefined, false, upstream),
       ]);
       if (briefResult.status === 'rejected') throw briefResult.reason;
       const brief = object(briefResult.value), artist = this.artist(brief.artist, brief.stats);
       if (!artist) throw new CatalogError(404, 'Артист не найден');
       if (albumsResult.status === 'rejected' && page > 0) throw albumsResult.reason;
       const direct = albumsResult.status === 'fulfilled' ? object(albumsResult.value) : null;
-      const albums = compact(list(direct?.albums ?? brief.albums, 50).map((album) => this.album(album)));
+      const rawAlbums = list(direct?.albums ?? brief.albums, 50);
+      const albums = !direct && sort === 'rating'
+        ? this.sortByLikes(rawAlbums, (album) => this.album(album))
+        : compact(rawAlbums.map((album) => this.album(album)));
       return { artist, popularTracks: compact(list(brief.popularTracks ?? object(brief.artist).popularTracks, 30).map((track) => this.track(track))),
         albums, similarArtists: compact(list(brief.similarArtists, 12).map((artist) => this.artist(artist))), page,
         hasMoreAlbums: direct ? this.more(direct, page) : false };

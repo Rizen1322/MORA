@@ -47,7 +47,7 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
       const identity = s.lib.get(entry.trackId) ?? track;
       const sources = s.lib.sources(track.id), remote = sources.find(source => source.kind === 'remote');
       const resolving = (async (): Promise<NativeMediaSource> => {
-        if (native.has(entry.trackId)) return { kind: 'upload', trackId: entry.trackId };
+        if (native.has(track.id)) return { kind: 'upload', trackId: track.id };
         const local = localFile(s, track.id);
         if (local && await fs.stat(local).then(stat => stat.isFile()).catch(() => false))
           return { kind: 'upload', trackId: track.id, ...(local.startsWith('/data/') ? { serverPath: local } : {}) };
@@ -125,6 +125,11 @@ export function hasNativeInternalAuth(headers: Record<string, unknown> | undefin
 
 /** Mobile worker only. These private handoff routes are never registered by the desktop server. */
 export function registerNativeSources(app: FastifyInstance, services: Services) {
+  app.get('/api/mobile/yandex-link', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
+    return { linked: services.providers.yandex.nativeCredentials() !== null };
+  });
   app.get('/api/mobile/yandex-credentials', async (req: any, reply: any) => {
     reply.header('Cache-Control', 'no-store');
     if (!hasNativeInternalAuth(req.headers)) {
@@ -140,7 +145,9 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
     return { ok: true };
   });
   app.post('/api/mobile/import-file', async (req: any, reply: any) => {
-    if (req.body?.hash !== undefined && !hasNativeInternalAuth(req.headers)) return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
+    if ((req.body?.hash !== undefined || req.body?.saved === false) && !hasNativeInternalAuth(req.headers)) {
+      return reply.code(403).send({ error: 'Доступ разрешён только нативному клиенту' });
+    }
     try { return await importNativeFile(services, req.body); }
     catch (error) { return reply.code(422).send({ error: (error as Error).message }); }
   });
@@ -177,7 +184,7 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
 
 /** Swift stages a private copy, never an arbitrary path or a provider's original document. */
 export async function importNativeFile(s: Services, body: unknown) {
-  const { file, name, hash, analysis } = (body ?? {}) as { file?: unknown; name?: unknown; hash?: unknown; analysis?: unknown };
+  const { file, name, hash, analysis, saved } = (body ?? {}) as { file?: unknown; name?: unknown; hash?: unknown; analysis?: unknown; saved?: unknown };
   if (typeof file !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[a-z0-9]{1,8}$/i.test(file)
     || typeof name !== 'string' || !name || name.length > 200 || path.basename(name) !== name || /[\x00-\x1f]/.test(name)) throw Error('Некорректный файл импорта');
   const root = path.resolve(s.cfg.dataDir, 'incoming', 'native'), staged = path.join(root, file);
@@ -193,6 +200,7 @@ export async function importNativeFile(s: Services, body: unknown) {
       saveLanTrackAnalysis(s, hash, analysis);
     }
     const result = verified ? await s.lib.importFile(staged, name, 'managed', verified) : await s.lib.importFile(staged, name, 'managed');
+    if (saved === false && !result.duplicate) s.lib.setSaved(result.track.id, false);
     return { trackId: result.track.id, duplicate: result.duplicate, title: result.track.title };
   } finally { await fs.rm(staged, { force: true }); }
 }

@@ -2679,6 +2679,13 @@ pre.json {
   .nav a {
     justify-content: center;
   }
+  .sidebar .nav a > svg { flex: 0 0 auto; }
+  .sidebar .nav a .wave-dot {
+    position: absolute;
+    top: 8px;
+    right: 7px;
+    margin: 0;
+  }
   .upload-card {
     left: 96px;
   }

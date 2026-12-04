@@ -122,7 +122,7 @@ it('hands off a bound local recording by its virtual server path', async () => {
   services.lib.sources = vi.fn(() => [{ kind: 'managed', path: '/data/library/song.mp3' }]) as any;
   const stat = vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => true } as any);
   try {
-    const manifest = await nativeSources(services, [{ trackId: 'original', entryId: 'entry', file: 7 }], 'original');
+    const manifest = await nativeSources(services, [{ trackId: 'original', entryId: 'entry', file: 7 }], 'original', ['original']);
     expect(manifest.items[0]).toMatchObject({ trackId: 'original', title: 'Original', duration: 240,
       source: { kind: 'upload', trackId: 'replacement', serverPath: '/data/library/song.mp3' } });
     expect(resolve).not.toHaveBeenCalled();
@@ -166,14 +166,20 @@ it('serves yandex credentials only when x-mora-native matches moraHost.internalT
   g.moraHost = { internalToken: 'secret-mobile-token' };
   try {
     expect((await app.inject('/api/mobile/yandex-credentials')).statusCode).toBe(403);
+    expect((await app.inject('/api/mobile/yandex-link')).statusCode).toBe(403);
     expect((await app.inject({ url: '/api/mobile/yandex-credentials', headers: { 'x-mora-native': 'wrong' } })).statusCode).toBe(403);
     const missing = await app.inject({ url: '/api/mobile/yandex-credentials', headers: { 'x-mora-native': 'secret-mobile-token' } });
     expect(missing.statusCode).toBe(409);
+    const link = { url: '/api/mobile/yandex-link', headers: { 'x-mora-native': 'secret-mobile-token' } };
+    expect((await app.inject(link)).json()).toEqual({ linked: false });
     creds = { token: 'oauth-123', apiBase: 'https://api.music.yandex.net' };
     const ok = await app.inject({ url: '/api/mobile/yandex-credentials', headers: { 'x-mora-native': 'secret-mobile-token' } });
     expect(ok.statusCode).toBe(200);
     expect(ok.headers['cache-control']).toBe('no-store');
     expect(ok.json()).toEqual({ token: 'oauth-123', apiBase: 'https://api.music.yandex.net' });
+    const linked = await app.inject(link);
+    expect(linked.headers['cache-control']).toBe('no-store');
+    expect(linked.json()).toEqual({ linked: true });
   } finally {
     await app.close();
     g.moraHost = prevHost;
