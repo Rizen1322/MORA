@@ -696,6 +696,12 @@ export function FullPlayer() {
       onPointerDown={(event) => {
         if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
         dialogRef.current?.focus({ preventScroll: true });
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 3 && event.button !== 4) return;
+        event.preventDefault();
+        if (event.button === 3) history.back();
+        else history.forward();
       }}>
       {custom.layout.showBackdrop && <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />}
       <div className="fp-top" {...swipeTop}>
