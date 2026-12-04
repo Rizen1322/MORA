@@ -267,13 +267,10 @@ fn restart_child(state: &Session, stop: bool) -> Result<(), String> {
     Ok(())
 }
 fn offer_recovery(child: &mut Child, recovery: bool) {
-    if recovery && env::var_os("AUTOMIX_TEST").is_none() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONQUESTION, MB_DEFBUTTON2, IDYES, IDNO};
-        let message: Vec<u16> = "Восстановить очередь и позицию после неожиданного завершения?\0".encode_utf16().collect();
-        let title: Vec<u16> = "Восстановление MORA\0".encode_utf16().collect();
-        let answer = unsafe { MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
-        if answer == IDYES || answer == IDNO {
-            if let Some(stdin) = child.stdin.as_mut() { let _ = writeln!(stdin, "{}", json!({"type":"recovery", "restore":answer == IDYES})); }
+    // The queue is checkpointed continuously; restoring it is the normal path, not a question.
+    if recovery {
+        if let Some(stdin) = child.stdin.as_mut() {
+            let _ = writeln!(stdin, "{}", json!({"type":"recovery", "restore":true}));
         }
     }
 }

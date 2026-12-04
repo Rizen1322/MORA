@@ -162,20 +162,12 @@ function checkpointPlayback() {
 async function offerRecovery() {
   if (!pendingRecovery) return;
   const snapshot = pendingRecovery;
-  const answer = await dialog.showMessageBox({ type: 'question', title: 'Восстановление MORA',
-    message: 'Восстановить воспроизведение после неожиданного завершения?',
-    detail: 'Сохранились очередь и позиция последнего трека. Продолжить с этого места?',
-    buttons: ['Продолжить', 'Не восстанавливать'], defaultId: 1, cancelId: 1 });
   if (quitting) return;
-  if (answer.response === 0) {
-    try {
-      await (await playbackHost()).restoreRecovery({ ...snapshot, device: settings.audio.outputDevice,
-        settings: { ...snapshot.settings, ...audioOutputSettings(settings.audio) } });
-    } catch (error) {
-      log(`playback recovery failed: ${error.message}`);
-      await dialog.showMessageBox({ type: 'error', title: 'Восстановление MORA',
-        message: 'Не удалось восстановить воспроизведение', detail: error.message });
-    }
+  try {
+    await (await playbackHost()).restoreRecovery({ ...snapshot, device: settings.audio.outputDevice,
+      settings: { ...snapshot.settings, ...audioOutputSettings(settings.audio) } });
+  } catch (error) {
+    log(`playback recovery failed: ${error.message}`);
   }
   pendingRecovery = null;
   try { recovery.checkpoint(desktopPlayback?.recoverySnapshot() ?? null); }
