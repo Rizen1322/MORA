@@ -708,9 +708,11 @@
   translate: 24% 0;
   animation: spin 7s linear infinite paused;
   background:
-    conic-gradient(from 25deg, transparent 10deg, #a5ccb219 40deg, transparent 75deg 185deg, #a5ccb219 220deg, transparent 260deg),
-    repeating-radial-gradient(circle, #0b140f 0 2px, #192b21 2.5px 4px);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    conic-gradient(from 25deg, transparent 10deg, var(--fp-vinyl-sheen-soft, rgba(255, 255, 255, 0.07)) 40deg, transparent 75deg 185deg, var(--fp-vinyl-sheen-soft, rgba(255, 255, 255, 0.07)) 220deg, transparent 260deg),
+    radial-gradient(circle, var(--fp-vinyl-label, color-mix(in srgb, var(--accent) 72%, white)) 0 15%, var(--fp-vinyl-gap, #07100c) 15.5% 17%, transparent 17.5%),
+    repeating-radial-gradient(circle, var(--fp-vinyl-outer, color-mix(in srgb, var(--accent) 8%, #07100c)) 0 1px, var(--fp-vinyl-groove, color-mix(in srgb, var(--accent) 22%, #0e1c15)) 2.5px 4px),
+    var(--fp-vinyl-outer, color-mix(in srgb, var(--accent) 8%, #07100c));
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .party-lyrics-box {
