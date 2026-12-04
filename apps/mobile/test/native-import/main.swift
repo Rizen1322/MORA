@@ -55,7 +55,7 @@ api.response = job
 try run { try await state.start(body, request: api.request) }
 require(api.calls.last?.method == "POST" && api.calls.last?.path == "/api/imports", "File metadata uses the direct import API")
 let page = try run { try await state.page("/import", request: api.request) }
-require(api.calls.last?.path == "/api/imports/job%2Fid", "Job identifiers cannot change the request path")
+require(api.calls.count == 1, "A ready report does not download the full job again")
 let rendered = NativePage(page)!
 require(rendered.sections[2].rows.count == 3, "Report preserves order and intentional repeated tracks")
 require(String(describing: page).contains("Partial source"), "Partial collections stay visibly partial")
@@ -67,8 +67,10 @@ require(api.calls.count == before, "A stale sheet cannot edit a different import
 _ = try run { try await state.execute("resolveImport", ["job": "job/id", "position": 2, "choice": ["trackId": "x"]], request: api.request) }
 require(api.calls.last?.path == "/api/imports/job%2Fid/resolve" && api.calls.last?.body?["position"] as? Int == 2, "Manual resolution uses the original position")
 _ = try run { try await state.execute("importUncertain", ["value": true], request: api.request) }
+_ = try run { try await state.execute("importPartial", ["value": true], request: api.request) }
 _ = try run { try await state.execute("importPlaylist", [:], request: api.request) }
 require(api.calls.last?.body?["includeUncertain"] as? Bool == true, "Uncertain matches require the listener's explicit choice")
+require(api.calls.last?.body?["allowPartial"] as? Bool == true, "Creating a partial list passes a separate explicit choice")
 _ = try run { try await state.execute("closeImport", [:], request: api.request) }
 require(state.job == nil && !state.includeUncertain, "Closing clears only the selection")
 rejects { _ = try run { try await state.execute("importUrl", ["form": ["url": "file:///private/file"]], request: api.request) } }

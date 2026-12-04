@@ -6,6 +6,7 @@ export function registerImportRoutes(app: FastifyInstance, s: Services): void {
   const { imports } = s;
   app.get('/api/imports', async () => ({ jobs: imports.list() }));
   app.get<{ Params: { id: string } }>('/api/imports/:id', async (req, reply) => imports.get(req.params.id) ?? reply.code(404).send({ error: 'импорт не найден' }));
+  app.get<{ Params: { id: string } }>('/api/imports/:id/status', async (req, reply) => imports.status(req.params.id) ?? reply.code(404).send({ error: 'импорт не найден' }));
   app.post<{ Body: { url?: string; file?: { name?: string; text?: string } } }>('/api/imports', async (req, reply) => {
     try {
       if (req.body?.url) return await imports.fromUrl(String(req.body.url).slice(0, 2000));
@@ -17,8 +18,8 @@ export function registerImportRoutes(app: FastifyInstance, s: Services): void {
     try { return imports.resolve(req.params.id, Number(req.body?.position), req.body?.choice ?? null); }
     catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
   });
-  app.post<{ Params: { id: string }; Body: { includeUncertain?: boolean } }>('/api/imports/:id/playlist', async (req, reply) => {
-    try { return imports.createPlaylist(req.params.id, req.body?.includeUncertain === true); }
+  app.post<{ Params: { id: string }; Body: { includeUncertain?: boolean; allowPartial?: boolean } }>('/api/imports/:id/playlist', async (req, reply) => {
+    try { return imports.createPlaylist(req.params.id, req.body?.includeUncertain === true, req.body?.allowPartial === true); }
     catch (e) { return reply.code(409).send({ error: (e as Error).message }); }
   });
   app.delete<{ Params: { id: string } }>('/api/imports/:id', async (req) => { imports.remove(req.params.id); return { ok: true }; });

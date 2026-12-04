@@ -9,7 +9,7 @@ export function Cover({ url, seed, alt = '', className = '', round = false, size
   useEffect(() => setFailed(false), [url]);
   // YouTube Music artwork (googleusercontent) refuses requests that carry a foreign Referer.
   if (url && !failed) {
-    return <img className={`cover ${round ? 'round' : ''} ${className}`} src={url} alt={alt} referrerPolicy="no-referrer" loading="lazy" decoding="async" onError={() => setFailed(true)} style={size ? { width: size, height: size } : undefined} />;
+    return <img className={`cover ${round ? 'round' : ''} ${className}`} src={url} alt={alt} draggable={false} referrerPolicy="no-referrer" loading="lazy" decoding="async" onError={() => setFailed(true)} style={size ? { width: size, height: size } : undefined} />;
   }
   const [a, b] = seedColors(seed);
   return (
@@ -28,6 +28,7 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
   closeRef.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const showReturnFocus = previous?.matches(':focus-visible');
     const dialog = ref.current;
     const selector = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
     // Focusing the first control must not scroll the full-player page to the top.
@@ -51,7 +52,14 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
     dialog?.addEventListener('keydown', onKey);
     return () => {
       dialog?.removeEventListener('keydown', onKey);
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
+      if (previous?.isConnected) {
+        if (!showReturnFocus) {
+          previous.setAttribute('data-pointer-restore', '');
+          previous.addEventListener('blur', () => previous.removeAttribute('data-pointer-restore'), { once: true });
+          previous.addEventListener('keydown', () => previous.removeAttribute('data-pointer-restore'), { once: true });
+        }
+        previous.focus({ preventScroll: true });
+      }
     };
   }, [ref]);
 }

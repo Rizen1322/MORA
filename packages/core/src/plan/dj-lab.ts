@@ -350,7 +350,7 @@ function makeBasePlan(
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
   return {
-    id: `djlab_${fnv1a('djlab-v3|' + keyStr)}`,
+    id: `djlab_${fnv1a(`${styleId === 'beat-gate-cut' || styleId === 'last-beat-dub' ? 'djlab-v4' : 'djlab-v3'}|${keyStr}`)}`,
     version: PLANNER_VERSION,
     fromTrackId: a.id,
     toTrackId: b.id,
@@ -978,7 +978,7 @@ function planClubEchoDrop(
   const barB = 4 * gb.period;
   const maxBlend = Math.min(48, settings.maxBlendSeconds);
   const pre = r3(barA >= 1.8 ? barA : 2 * barA);
-  const tail = r3(dub ? Math.max(3 * delay, barB) : clamp(Math.max(2 * barB, 9 * delay), 3.2, 8));
+  const tail = r3(dub ? Math.max(6 * delay, barB) : clamp(Math.max(2 * barB, 9 * delay), 3.2, 8));
   const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
   const bInfo = pickCleanBEntry(b, B, gb, tail, maxSkip);
   if (!bInfo) return null;
@@ -996,9 +996,9 @@ function planClubEchoDrop(
     const plan = makeBasePlan(a, b, A, B, settings, style, 'echo_out', aExit, bInfo.entry, D, effectivePre, bDelay);
     plan.echo = {
       delay,
-      feedback: dub ? 0.29 : 0.76,
-      width: dub ? 0.50 : 0.80,
-      lowpassHz: dub ? 2600 : 4600,
+      feedback: dub ? 0.54 : 0.76,
+      width: dub ? 0.72 : 0.80,
+      lowpassHz: dub ? 3900 : 4600,
       interp: 'hermite',
       saturation: 0.12,
       sidechainDuck: dub ? 0.18 : 0.26,
@@ -1015,9 +1015,9 @@ function planClubEchoDrop(
     };
 
     const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 : 2) * ga.period));
-    const echoFullAt = r3(effectivePre - (dub ? 0.9 : 0.75) * ga.period);
+    const echoFullAt = r3(effectivePre - (dub ? 0.98 : 0.75) * ga.period);
     const aSnapStart = r3(Math.max(0, effectivePre - 0.028));
-    const send = dub ? 0.46 : 0.65;
+    const send = dub ? 0.82 : 0.65;
 
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', [[0, 1], [aSnapStart, 1], [effectivePre, 0], [D, 0]]);
@@ -1026,11 +1026,11 @@ function planClubEchoDrop(
       [0, 0],
       [echoStart, 0],
       [echoFullAt, send],
-      [effectivePre, send],
-      [Math.min(D, effectivePre + 0.02), 0],
+      [dub ? effectivePre - 0.48 * ga.period : effectivePre, send],
+      [dub ? effectivePre - 0.33 * ga.period : Math.min(D, effectivePre + 0.02), 0],
       [D, 0],
     ]);
-    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, dub ? -0.33 : -0.64, dub ? 1 : 3.5, dub ? 0.38 : 1.15);
+    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, dub ? -0.26 : -0.64, dub ? 0.85 : 3.5, dub ? 0.35 : 1.15);
     plan.automation = lb.build();
     plan.confidence = dub ? 0.82 : 0.84;
     return plan;
@@ -1498,7 +1498,7 @@ function planBeatGateCut(
 ): TransitionPlan | null {
   const barA = 4 * ga.period;
   const barB = 4 * gb.period;
-  const basePre = 3 * barA;
+  const basePre = barA;
   const tail = r3(clamp(1.5 * barB, 2.2, 4.5));
   const maxBlend = Math.min(48, settings.maxBlendSeconds);
   const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
@@ -1510,7 +1510,7 @@ function planBeatGateCut(
   const D = r3(Math.max(pre + tail, bDelay + bInfo.pickup + tail));
   if (D > maxBlend || bInfo.entry + D - bDelay > B.audibleEnd) return null;
 
-  const rateHz = r3(2 / ga.period);
+  const rateHz = 2 / ga.period;
   const handoffs = findHandoffs(a, A, ga, pre, 0.05, preferredHandoffA, 0.5);
   for (const handoff of handoffs) {
     const aExit = handoff - pre;
@@ -1528,7 +1528,7 @@ function planBeatGateCut(
       clearAt: fxClear,
     };
     plan.djDsp = {
-      gaterA: { rateHz, duty: 0.5, autoPan: 0.5 },
+      gaterA: { rateHz, duty: 0.62, autoPan: 0 },
       filterQ: { A: 1.35 },
       softClipMaster: true,
     };
@@ -1541,12 +1541,13 @@ function planBeatGateCut(
 
     const echoStart = Math.max(0, pre - ga.period);
     const lb = new LaneBuilder(D, bDelay);
-    lb.set('A', 'gate', [[0, 0], ...smoothCurve(0, ga.period, (u) => 0.56 * smoothstep(u)), [pre - barA, 0.56], [pre, 0.86], [D, 0.86]]);
+    const gateStart = Math.max(0, pre - barA);
+    lb.set('A', 'gate', [[0, 0], [gateStart, 0], [gateStart + ga.period * 0.22, 0.74], [pre - ga.period, 0.88], [pre, 0.95], [D, 0.95]]);
     lb.set('A', 'low', [[0, 1], ...smoothCurve(0, pre, (u) => 1 - 0.45 * smoothstep(u)), [D, 0.55]]);
     lb.set('A', 'filter', [[0, 0], ...smoothCurve(0, pre, (u) => 0.36 * smoothstep(u)), [D, 0.36]]);
     lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, pre - 0.02), 0.42], [pre, 0], [D, 0]]);
     lb.set('A', 'gain', [[0, 1], [Math.max(0, pre - 0.025), 1], [pre, 0], [D, 0]]);
-    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.63, 2, 0.55);
+    applyPunchBEntry(lb, D, bDelay, bInfo, true);
     plan.automation = lb.build();
     plan.confidence = 0.80;
     return plan;

@@ -58,6 +58,7 @@ enum NativeMixTimeline {
         guard before["mixingAllowed"] as? Bool == true, next["mixingAllowed"] as? Bool == true,
               let a = before["duration"] as? Double, a.isFinite, a > 0, frames > 0 else { return nil }
         let plain = settings["enabled"] as? Bool == false
+        if plain && settings["crossfadeEnabled"] as? Bool == false { return nil }
         let method = plain ? "crossfade" : "fallback_crossfade"
         func limit(_ name: String, _ fallback: Double, _ maximum: Double) -> Double {
             guard let v = (settings[name] as? NSNumber)?.doubleValue, v.isFinite else { return fallback }

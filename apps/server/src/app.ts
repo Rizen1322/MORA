@@ -99,6 +99,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   providers.yandex.catalog.localReactionFor = providers.yandex.localReactionFor;
   lib.reactionSyncFor = (trackId) => yandexReactions.status(trackId);
   lib.displayReactionFor = (trackId, local) => yandexReactions.displayReaction(trackId, local);
+  lib.yandexReactionSnapshot = () => yandexReactions.snapshot();
   analysis.vocalActivityFor=(hash)=>process.env.AUTOMIX_DESKTOP === '1' ? undefined : stems.activity(hash);
   analysis.setPower({ onlyWhenIdle: getSettings(db).analysis.onlyWhenIdle });
   lib.onTrackAdded = (t) => {analysis.ensure(t, 5);yandexReactions.attachTrack(t.id);};

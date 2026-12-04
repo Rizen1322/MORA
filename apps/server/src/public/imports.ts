@@ -49,6 +49,7 @@ const KEEP_JOBS = 20;
 export class Imports {
   private jobs = new Map<string, ImportJob>();
   private running = new Set<string>();
+  private reading = new Map<string, Promise<ImportJob>>();
   /** One search per distinct song across all imports in this session. */
   private searchCache = new Map<string, Promise<PublicTrack[]>>();
 
@@ -62,6 +63,10 @@ export class Imports {
     return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt).map(({ rows, ...rest }) => ({ ...rest, counts: counts(rows) } as Omit<ImportJob, 'rows'>));
   }
   get(id: string): ImportJob | undefined { return this.jobs.get(id); }
+  status(id: string) {
+    const job = this.get(id);
+    return job && { state: job.state, counts: counts(job.rows) };
+  }
 
   private save(): void {
     const jobs = [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -69,9 +74,9 @@ export class Imports {
     for (const old of jobs.slice(KEEP_JOBS)) if (!this.running.has(old.id)) this.jobs.delete(old.id);
     kvSet(this.db, 'imports.jobs', jobs.slice(0, KEEP_JOBS));
   }
-  private progress(j: ImportJob): void {
+  private progress(j: ImportJob, rows: ImportRow[]): void {
     const done = j.rows.filter((r) => r.status !== 'pending').length;
-    this.events.emit({ type: 'import', jobId: j.id, done, total: j.rows.length, errors: j.rows.filter((r) => r.status === 'missing').length, finished: j.state !== 'matching' });
+    this.events.emit({ type: 'import', jobId: j.id, done, total: j.rows.length, errors: j.rows.filter((r) => r.status === 'missing').length, finished: j.state !== 'matching', rows, state: j.state, error: j.error });
   }
 
   /** Same link or same file returns the existing job (no duplicate imports). */
@@ -79,7 +84,11 @@ export class Imports {
     const key = `url:${url.trim()}`;
     const existing = [...this.jobs.values()].find((j) => j.key === key && j.state !== 'failed');
     if (existing) return existing;
-    return this.create(key, await fetchCollection(url, this.ytdlp));
+    const pending = this.reading.get(key);
+    if (pending) return pending;
+    const read = fetchCollection(url, this.ytdlp).then(collection => this.create(key, collection)).finally(() => this.reading.delete(key));
+    this.reading.set(key, read);
+    return read;
   }
 
   fromFile(name: string, text: string): ImportJob {
@@ -129,6 +138,10 @@ export class Imports {
   private async match(j: ImportJob): Promise<void> {
     if (this.running.has(j.id)) return;
     this.running.add(j.id);
+    const changed: ImportRow[] = [];
+    const publish = () => this.progress(j, changed.splice(0));
+    const ticker = setInterval(() => { if (changed.length) publish(); }, 420);
+    ticker.unref?.();
     try {
       let next = 0, since = 0;
       const worker = async () => {
@@ -142,7 +155,8 @@ export class Imports {
             try { await this.matchRow(row); }
             catch { row.status = 'missing'; row.confidence = 0; }
           }
-          if (++since % 50 === 0) { this.save(); this.progress(j); }
+          changed.push(row);
+          if (++since % 50 === 0) { this.save(); publish(); }
         }
       };
       await Promise.all([worker(), worker(), worker(), worker()]);
@@ -150,11 +164,12 @@ export class Imports {
     } catch (e) {
       j.state = 'failed'; j.error = (e as Error).message;
     } finally {
+      clearInterval(ticker);
       this.running.delete(j.id);
       // Search results are shared only between imports matching at the same time.
       if (!this.running.size) this.searchCache.clear();
       this.save();
-      this.progress(j);
+      publish();
     }
   }
 
@@ -207,10 +222,11 @@ export class Imports {
   }
 
   /** Creates the playlist once; later calls fill in rows resolved since. */
-  createPlaylist(id: string, includeUncertain: boolean): ImportJob {
+  createPlaylist(id: string, includeUncertain: boolean, allowPartial = false): ImportJob {
     const j = this.jobs.get(id);
     if (!j) throw new Error('Импорт не найден');
     if (j.state === 'matching') throw new Error('Сопоставление ещё идёт');
+    if (j.complete === false && !allowPartial) throw new Error('Подтвердите создание плейлиста из доступной части списка');
     j.state = 'creating';
     tx(this.db, () => {
       if (!j.playlistId || !q(this.db, 'SELECT 1 FROM playlists WHERE id = ?').get(j.playlistId)) {

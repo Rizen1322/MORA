@@ -351,6 +351,7 @@ const IMPORT_SOURCE: Record<string, string> = { spotify: 'Spotify', apple: 'Appl
 const IMPORT_STATUS: Record<ImportRow['status'], string> = { matched: 'Найдено', uncertain: 'Проверьте', missing: 'Не найдено', pending: 'Ищем…' };
 let importJob: ImportJob | null = null;
 let importUncertain = false;
+let partialImportId: string | undefined;
 
 async function importPage(): Promise<Screen> {
   const audio: Section = { title: 'Музыка с iPhone', footer: 'Файлы из «Файлов» и iCloud Drive копируются в приложение и играют без интернета.', rows: [
@@ -362,7 +363,14 @@ async function importPage(): Promise<Screen> {
     button('Прочитать', 'importUrl', {}, { symbol: 'link', style: 'primary' }),
     { kind: 'file', title: 'Файл плейлиста (CSV, M3U, JSON)', symbol: 'doc', types: ['csv', 'json', 'm3u', 'm3u8', 'txt'], act: { name: 'importFile' } },
   ] };
-  if (importJob) importJob = await api.importJob(importJob.id).catch(() => importJob);
+  if (importJob?.state === 'matching') {
+    const active = importJob;
+    const status = await api.importStatus(active.id).catch(() => null);
+    if (status && importJob === active) {
+      if (status.state === 'matching') importJob = { ...active, counts: status.counts };
+      else importJob = await api.importJob(active.id).catch(() => importJob);
+    }
+  }
   const job = importJob;
   if (!job) {
     const { jobs } = await api.imports().catch(() => ({ jobs: [] as ImportJob[] }));
@@ -370,7 +378,7 @@ async function importPage(): Promise<Screen> {
       kind: 'item', title: j.name, cover: j.cover, act: { name: 'openImport', args: { id: j.id } }, actions: [{ title: 'Удалить отчёт', symbol: 'trash', destructive: true, act: { name: 'deleteImport', args: { id: j.id } } }],
       subtitle: `${IMPORT_SOURCE[j.source] ?? j.source} · ${j.state === 'matching' ? 'сопоставляется' : j.state === 'done' ? 'плейлист создан' : 'ждёт подтверждения'}${j.counts ? ` · ${j.counts.matched} найдено, ${j.counts.uncertain} проверить, ${j.counts.missing} нет` : ''}` })) }] };
   }
-  const c = job.rows.reduce((a, r) => ({ ...a, [r.status]: a[r.status] + 1 }), { matched: 0, uncertain: 0, missing: 0, pending: 0 });
+  const c = job.state === 'matching' && job.counts ? job.counts : job.rows.reduce((a, r) => { a[r.status]++; return a; }, { matched: 0, uncertain: 0, missing: 0, pending: 0 });
   const count = c.matched + (importUncertain ? c.uncertain : 0);
   const head: Row[] = [
     { kind: 'item', title: job.name, cover: job.cover, subtitle: `${IMPORT_SOURCE[job.source] ?? job.source} · прочитано ${job.rows.length}${job.total !== null ? ` из ${job.total}` : ''}` },
@@ -379,7 +387,7 @@ async function importPage(): Promise<Screen> {
   if (!job.complete) head.push(text(`${job.note ?? 'Источник показал не весь список.'} Проверьте список, прежде чем создавать плейлист.`, undefined, undefined, 'warn'));
   if (job.state === 'matching') head.push({ kind: 'progress', title: 'Сопоставление', value: (job.rows.length - c.pending) / Math.max(1, job.rows.length) });
   head.push(button('Закрыть отчёт', 'closeImport', {}, { symbol: 'xmark' }));
-  const rows: Row[] = job.rows.map((r) => {
+  const rows: Row[] = (job.state === 'matching' ? [] : job.rows).map((r) => {
     const resolve = (choice: unknown): Act => ({ name: 'resolveImport', args: { position: r.position, choice } });
     const actions: ItemAction[] = [];
     if (r.status === 'uncertain') actions.push({ title: 'Принять', symbol: 'checkmark', act: resolve(r.candidate) });
@@ -392,7 +400,8 @@ async function importPage(): Promise<Screen> {
   });
   const footer: Row[] = [
     { kind: 'toggle', title: `Добавить и непроверенные (${c.uncertain})`, on: importUncertain, act: { name: 'importUncertain' } },
-    button(job.playlistId ? 'Обновить плейлист' : `Создать плейлист · ${count}`, 'importPlaylist', {}, { style: 'primary', disabled: job.state === 'matching' || !count }),
+    ...(!job.complete ? [{ kind: 'toggle' as const, title: 'Создать из доступной части списка', on: partialImportId === job.id, act: { name: 'importPartial' } }] : []),
+    button(job.playlistId ? 'Обновить плейлист' : `Создать плейлист · ${count}`, 'importPlaylist', {}, { style: 'primary', disabled: job.state === 'matching' || (!job.complete && partialImportId !== job.id) || !count }),
   ];
   if (job.playlistId) footer.push({ kind: 'link', title: 'Открыть плейлист', path: `/playlist/${job.playlistId}` });
   return { title: 'Импорт', refresh: job.state === 'matching' ? 1.2 : undefined, search: 'Найти в отчёте', sections: [audio,
@@ -498,7 +507,7 @@ async function settings(): Promise<Screen> {
   const pick = (title: string, key: string, value: string, options: [string, string][], detail: string, group = 'automix', disabled = false, num = false): Row =>
     ({ kind: 'choice', title, detail, value, options, disabled, act: { name: 'set', args: { group, key, num } } });
   const slide = (title: string, key: string, value: number, min: number, max: number, step: number, unit: string, detail: string): Row =>
-    ({ kind: 'slider', title, detail, value, min, max, step, unit, disabled: off && key !== 'fallbackSeconds', act: { name: 'set', args: { group: 'automix', key } } });
+    ({ kind: 'slider', title, detail, value, min, max, step, unit, disabled: off && (key !== 'fallbackSeconds' || a.crossfadeEnabled === false), act: { name: 'set', args: { group: 'automix', key } } });
   const backupRows: Row[] = [
     button('Экспорт медиатеки', 'exportLibraryBackup', {}, { symbol: 'square.and.arrow.up' }),
     { kind: 'link', title: 'Автоматические копии', symbol: 'clock.arrow.circlepath', path: '/backups' },
@@ -509,14 +518,16 @@ async function settings(): Promise<Screen> {
     button('Восстановить', 'restoreBackup', {}, { style: 'primary' }), button('Отмена', 'cancelBackup'));
   if (backupMessage) backupRows.push(text(backupMessage));
   const sections: Section[] = [
-    { title: 'Переходы', footer: off ? 'AutoMix выключен: между треками играет обычный кроссфейд.' : 'AutoMix сводит песни в темп и по фразам.', rows: [
+    { title: 'AutoMix', rows: [
       sw('AutoMix', 'enabled', a.enabled, 'Плавные переходы между треками'),
+      sw('Кроссфейд без AutoMix', 'crossfadeEnabled', a.crossfadeEnabled !== false, 'Смешивать конец текущего и начало следующего трека, когда AutoMix выключен'),
+      slide('Длительность кроссфейда', 'fallbackSeconds', a.fallbackSeconds, 1, 12, 1, 'с', 'Для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ'),
+      sw('Альбомы без наложения', 'respectAlbums', a.respectAlbums, 'Треки одного альбома идут подряд, как задумал автор'),
       pick('Характер', 'style', a.style, [['auto', 'Авто · рекомендуется'], ['smooth', 'Длинные и плавные'], ['tight', 'Короткие, по фразе']], 'В режиме «Авто» зависит от музыки', 'automix', off),
       sw('Сводить по «Следующий»', 'mixOnNext', a.mixOnNext ?? true, 'Первое нажатие — короткий переход, второе — сразу', off),
     ] },
     { title: 'Воспроизведение', rows: [
       sw('Радио после очереди', 'continueRadio', s.wave.continueRadio !== false, 'Когда альбом или плейлист закончился, играет похожая музыка', false, 'wave'),
-      sw('Альбомы без наложения', 'respectAlbums', a.respectAlbums, 'Треки одного альбома идут подряд, как задумал автор'),
       pick('Громкость', 'loudnessTarget', a.loudnessTarget === null ? 'off' : String(a.loudnessTarget),
         [['off', 'Выключено'], ['-14', 'Громче (−14 LUFS)'], ['-16', 'Обычно (−16 LUFS) · рекомендуется'], ['-18', 'Тише, больше запаса (−18 LUFS)']], 'Выравнивает громкость разных треков', 'automix', false, true),
     ] },
@@ -553,7 +564,6 @@ async function settings(): Promise<Screen> {
       ...((a.entryMode ?? 'smart') === 'smart' ? [slide('Пропуск вступления', 'maxEntrySkipSeconds', a.maxEntrySkipSeconds ?? 45, 0, 75, 1, 'с', 'Насколько глубоко входить в следующий трек')] : []),
       slide('Изменение темпа', 'maxStretchPercent', a.maxStretchPercent, 0, 16, 0.5, '%', 'Предел для трека, высота тона сохраняется'),
       slide('Длина перехода', 'maxBlendSeconds', a.maxBlendSeconds, 8, 48, 1, 'с', 'Сколько максимум звучат два трека вместе'),
-      slide('Кроссфейд', 'fallbackSeconds', a.fallbackSeconds, 1, 12, 1, 'с', 'Когда AutoMix выключен или анализ трека ещё не готов'),
     ] },
   );
   if (health && showAdvanced) sections.push({ title: 'Служебные сведения', rows: [
@@ -928,9 +938,10 @@ export const actions: Record<string, (a: Args) => unknown> = {
       .then((j) => { importJob = j; }, (e: Error) => st().toast(e.message, 'error')) });
   },
   importUncertain: (a) => { importUncertain = a.value === true; },
+  importPartial: (a) => { partialImportId = a.value === true ? importJob?.id : undefined; },
   importPlaylist: async () => {
     if (!importJob) return;
-    importJob = await api.importPlaylist(importJob.id, importUncertain);
+    importJob = await api.importPlaylist(importJob.id, importUncertain, partialImportId === importJob.id);
     await Promise.all([st().loadPlaylists(), st().loadLibrary()]);
     st().toast('Плейлист готов', 'success');
   },

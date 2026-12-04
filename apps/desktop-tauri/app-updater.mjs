@@ -32,7 +32,16 @@ export class GithubNsisUpdater {
     this.info = { version, file, sha512, size };
     const controller = new AbortController();
     const cancellationToken = { cancelled: false, signal: controller.signal, cancel() { this.cancelled = true; controller.abort(); } };
-    return { isUpdateAvailable: true, cancellationToken, updateInfo: { version, files: [{ url: file, size }] } };
+    const installedFile = path.join(this.directory, file);
+    this.ready = null;
+    try {
+      if ((await fs.promises.stat(installedFile)).size === size) {
+        const digest = crypto.createHash('sha512');
+        for await (const chunk of fs.createReadStream(installedFile)) digest.update(chunk);
+        if (digest.digest('base64') === sha512) this.ready = { version, file };
+      }
+    } catch { /* Missing or unreadable cached installer can be downloaded again. */ }
+    return { isUpdateAvailable: true, cancellationToken, updateInfo: { version, files: [{ url: file, size }] }, cached: !!this.ready };
   }
 
   async downloadUpdate(token) {

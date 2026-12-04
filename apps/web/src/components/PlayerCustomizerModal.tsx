@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, Download, PaintBrush, Plus, Sliders, Trash, Upload, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, DotsSixVertical, Download, Eye, PaintBrush, Plus, Sliders, Trash, Upload, X } from '@phosphor-icons/react';
 import {
   AI_STYLE_PROMPT_TEMPLATE,
   applyPlayerPreset,
   exportPlayerCustomJson,
   HOME_BLOCKS,
   importPlayerCustomJson,
+  inspectPlayerCss,
   PLAYER_BLOCKS,
   PLAYER_PRESETS,
   resetPlayerCustom,
@@ -15,6 +16,7 @@ import {
   type CoverPosition,
   type CustomBlock,
   type PlayerFontFamily,
+  type PlayerCustomConfig,
   type PlayerPresetId,
   type ScrubberStyle,
 } from '../lib/player-custom.ts';
@@ -51,6 +53,39 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
   const [cssDraft, setCssDraft] = useState(cfg.customCss);
   const [accentVar, setAccentVar] = useState(cfg.customVars['--accent'] ?? '');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const [dragged, setDragged] = useState<string>();
+  const [dropTarget, setDropTarget] = useState<string>();
+  const [status, setStatus] = useState('');
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [undo, setUndo] = useState<PlayerCustomConfig[]>([]);
+  const [redo, setRedo] = useState<PlayerCustomConfig[]>([]);
+  const lastChange = useRef<{ group: string; at: number } | undefined>(undefined);
+
+  const remember = (change: () => PlayerCustomConfig, group?: string) => {
+    const saved = change();
+    const now = performance.now();
+    if (!group || group !== lastChange.current?.group || now - lastChange.current.at > 700) {
+      setUndo(history => [...history.slice(-39), cfg]);
+    }
+    lastChange.current = group ? { group, at: now } : undefined;
+    setRedo([]);
+    return saved;
+  };
+  const commit = (next: PlayerCustomConfig, group?: string) => remember(() => savePlayerCustom(next), group);
+  const jump = (direction: 'undo' | 'redo') => {
+    const from = direction === 'undo' ? undo : redo;
+    const value = from.at(-1);
+    if (!value) return;
+    (direction === 'undo' ? setUndo : setRedo)(from.slice(0, -1));
+    (direction === 'undo' ? setRedo : setUndo)(history => [...history, cfg]);
+    lastChange.current = undefined;
+    const saved = savePlayerCustom(value);
+    setCssDraft(saved.customCss);
+    setAccentVar(saved.customVars['--accent'] ?? '');
+    setSkipped([]);
+    setStatus(direction === 'undo' ? 'Изменение отменено' : 'Изменение возвращено');
+  };
 
   useEffect(() => {
     const dialog = backdropRef.current;
@@ -63,26 +98,27 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     };
   }, []);
   const patchLayout = (patch: Partial<typeof cfg.layout>) => {
-    savePlayerCustom({
+    commit({
       ...cfg,
       preset: 'custom',
       layout: { ...cfg.layout, ...patch },
-    });
+    }, patch.coverRadius === undefined ? undefined : 'cover-radius');
   };
 
   const order = area === 'player' ? cfg.layout.controlsOrder : cfg.home.order;
   const hidden = new Set<string>(area === 'player' ? cfg.layout.hiddenBlocks : cfg.home.hidden);
-  const moveBlock = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
+  const moveBlock = (index: number, target: number) => {
+    if (index === target || index < 0 || target < 0 || target >= order.length) return;
     if (area === 'player') {
       const next = [...cfg.layout.controlsOrder];
-      [next[index], next[target]] = [next[target], next[index]];
+      next.splice(target, 0, ...next.splice(index, 1));
       patchLayout({ controlsOrder: next });
     } else {
       const next = [...cfg.home.order];
-      [next[index], next[target]] = [next[target], next[index]];
-      savePlayerCustom({ ...cfg, home: { ...cfg.home, order: next } });
+      next.splice(target, 0, ...next.splice(index, 1));
+      commit({ ...cfg, home: { ...cfg.home, order: next } });
     }
+    setStatus(`Блок перемещён на позицию ${target + 1} из ${order.length}`);
   };
 
   const toggleBlock = (index: number) => {
@@ -93,22 +129,24 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     } else {
       const id = cfg.home.order[index];
       const next = cfg.home.hidden;
-      savePlayerCustom({ ...cfg, home: { ...cfg.home, hidden: next.includes(id) ? next.filter((item) => item !== id) : [...next, id] } });
+      commit({ ...cfg, home: { ...cfg.home, hidden: next.includes(id) ? next.filter((item) => item !== id) : [...next, id] } });
     }
   };
 
   const addBlock = () => {
     const id = `custom-${crypto.randomUUID()}` as const;
-    savePlayerCustom({ ...cfg, blocks: [...cfg.blocks, { id, area, title: 'Новый блок', text: '' }] });
+    commit({ ...cfg, blocks: [...cfg.blocks, { id, area, title: 'Новый блок', text: '' }] });
     setEditing(id);
   };
 
   const patchBlock = (id: CustomBlock['id'], patch: Partial<CustomBlock>) => {
-    savePlayerCustom({ ...cfg, blocks: cfg.blocks.map((block) => block.id === id ? { ...block, ...patch } : block) });
+    commit({ ...cfg, blocks: cfg.blocks.map((block) => block.id === id ? { ...block, ...patch } : block) }, `${id}:${Object.keys(patch)[0]}`);
   };
 
   const acceptConfig = (text: string) => {
-    const imported = savePlayerCustom(importPlayerCustomJson(text));
+    const imported = commit(importPlayerCustomJson(text));
+    const incoming = JSON.parse(text) as { customVars?: Record<string, unknown> };
+    setSkipped([...inspectPlayerCss(imported.customCss).skipped, ...Object.keys(incoming.customVars ?? {}).filter(key => !(key in imported.customVars))]);
     setCssDraft(imported.customCss);
     setAccentVar(imported.customVars['--accent'] ?? '');
   };
@@ -132,7 +170,13 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     }
     if (accent) vars['--accent'] = accent;
     else delete vars['--accent'];
-    savePlayerCustom({
+    const report = inspectPlayerCss(source);
+    setSkipped(report.skipped);
+    if (source && !report.applied) {
+      setStatus('CSS не применён. Проверьте синтаксис и список пропущенных правил.');
+      return;
+    }
+    commit({
       ...cfg,
       preset: 'custom',
       customCss: source,
@@ -140,7 +184,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
       layout: { ...cfg.layout, showControlPanel: source && !cfg.customCss ? false : cfg.layout.showControlPanel },
     });
     setCssDraft(source);
-    toast('Оформление применено');
+    setStatus(report.skipped.length ? `Оформление применено частично. Пропущено: ${report.skipped.length}.` : 'Оформление применено');
   };
 
   const copyPrompt = async () => {
@@ -176,11 +220,11 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
 
   const content = (
     <dialog
-      className="pc-backdrop"
+      className={`pc-backdrop${peek ? ' pc-peek' : ''}`}
       aria-label="Оформление приложения"
       ref={backdropRef}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      onMouseDown={(e) => !peek && e.target === e.currentTarget && onClose()}
     >
       <div className="pc-modal" ref={dialogRef}>
         <header className="pc-head">
@@ -188,12 +232,16 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
             <h2>Оформление приложения</h2>
             <p className="caption muted">Открыть редактор в любой момент · Ctrl+Shift+,</p>
           </div>
+          <div className="pc-head-actions">
+          <button type="button" className="icon-btn" aria-label="Посмотреть изменения в приложении" aria-pressed={peek} title="Посмотреть изменения в приложении" onClick={() => setPeek(!peek)}><Eye size={20} /></button>
           <button type="button" className="icon-btn" aria-label="Закрыть" onClick={onClose} autoFocus>
             <X size={20} />
           </button>
+          </div>
         </header>
+        {peek && <button className="btn btn-primary pc-return" type="button" onClick={() => setPeek(false)}>Вернуться в редактор</button>}
 
-        <div className="pc-tabs" role="tablist">
+        <div className="pc-tabs" role="tablist" hidden={peek}>
           <button type="button" role="tab" aria-selected={tab === 'style'} className={`pc-tab ${tab === 'style' ? 'active' : ''}`} onClick={() => setTab('style')}>
             <PaintBrush size={16} /> Стиль
           </button>
@@ -205,13 +253,13 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
 
-        <div className="pc-body">
+        <div className="pc-body" hidden={peek}>
           {tab === 'style' && (
             <div className="pc-section">
               <label className="pc-row">
                 <span>Шрифт приложения</span>
                 <select className="select" value={cfg.app.fontFamily}
-                  onChange={(event) => savePlayerCustom({ ...cfg, app: { ...cfg.app, fontFamily: event.target.value as PlayerFontFamily } })}>
+                  onChange={(event) => commit({ ...cfg, app: { ...cfg.app, fontFamily: event.target.value as PlayerFontFamily } })}>
                   {Object.entries(FONTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
                 </select>
               </label>
@@ -221,10 +269,10 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   <input id="app-radius" className="range" type="range" min={0} max={36} step={1}
                     value={cfg.app.radius ?? 14} style={fill(cfg.app.radius ?? 14, 0, 36)}
                     aria-valuetext={cfg.app.radius === null ? 'По теме' : `${cfg.app.radius} пикселей`}
-                    onChange={(event) => savePlayerCustom({ ...cfg, app: { ...cfg.app, radius: Number(event.target.value) } })} />
+                    onChange={(event) => commit({ ...cfg, app: { ...cfg.app, radius: Number(event.target.value) } }, 'app-radius')} />
                   <span className="pc-slider-value">{cfg.app.radius === null ? 'По теме' : `${cfg.app.radius} px`}</span>
                   <button type="button" className="icon-btn" aria-label="Сбросить скругление приложения" title="По теме" disabled={cfg.app.radius === null}
-                    onClick={() => savePlayerCustom({ ...cfg, app: { ...cfg.app, radius: null } })}>
+                    onClick={() => commit({ ...cfg, app: { ...cfg.app, radius: null } })}>
                     <ArrowCounterClockwise size={16} />
                   </button>
                 </div>
@@ -239,7 +287,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                       key={id}
                       type="button"
                       className={`pc-preset-card ${active ? 'active' : ''}`}
-                      onClick={() => applyPlayerPreset(id)}
+                      onClick={() => remember(() => applyPlayerPreset(id))}
                     >
                       <strong>{p.label}</strong>
                       <span className="caption muted">{p.desc}</span>
@@ -259,7 +307,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                     key={id}
                     type="button"
                     className={`pc-seg-btn ${cfg.scrubberStyle === id ? 'active' : ''}`}
-                    onClick={() => savePlayerCustom({ ...cfg, preset: 'custom', scrubberStyle: id })}
+                    onClick={() => commit({ ...cfg, preset: 'custom', scrubberStyle: id })}
                   >
                     {label}
                   </button>
@@ -358,18 +406,27 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   const block = cfg.blocks.find((entry) => entry.id === id);
                   const names: Record<string, string> = area === 'player' ? PLAYER_BLOCKS : HOME_BLOCKS;
                   const label = names[id] ?? (block?.title || 'Свой блок');
-                  return <div key={id} className="pc-block-row">
+                  return <div key={id} className="pc-block-row" data-drop-target={dropTarget === id || undefined}
+                    onDragOver={event => { if (dragged && dragged !== id) { event.preventDefault(); setDropTarget(id); } }}
+                    onDrop={event => {
+                      event.preventDefault();
+                      if (dragged) moveBlock(order.findIndex(blockId => blockId === dragged), idx);
+                      setDragged(undefined); setDropTarget(undefined);
+                    }}>
                     <div className="pc-order-item">
+                      <span className="pc-drag" draggable title="Перетащить блок" aria-hidden="true"
+                        onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', id); setDragged(id); }}
+                        onDragEnd={() => { setDragged(undefined); setDropTarget(undefined); }}><DotsSixVertical size={17} /></span>
                       <label className="pc-block-visibility">
                         <input type="checkbox" checked={!hidden.has(id)} onChange={() => toggleBlock(idx)} aria-label={`Показывать «${label}»`} />
                         {label}
                       </label>
                       <div className="pc-order-btns">
                         {block && <button type="button" className="btn btn-ghost btn-sm" aria-expanded={editing === id} onClick={() => setEditing(editing === id ? null : block.id)}>Изменить</button>}
-                        <button type="button" className="icon-btn" disabled={idx === 0} onClick={() => moveBlock(idx, -1)} aria-label={`Выше «${label}»`}>
+                        <button type="button" className="icon-btn" disabled={idx === 0} onClick={() => moveBlock(idx, idx - 1)} aria-label={`Выше «${label}»`}>
                           <ArrowUp size={16} />
                         </button>
-                        <button type="button" className="icon-btn" disabled={idx === order.length - 1} onClick={() => moveBlock(idx, 1)} aria-label={`Ниже «${label}»`}>
+                        <button type="button" className="icon-btn" disabled={idx === order.length - 1} onClick={() => moveBlock(idx, idx + 1)} aria-label={`Ниже «${label}»`}>
                           <ArrowDown size={16} />
                         </button>
                       </div>
@@ -381,7 +438,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                         onBlur={(event) => patchBlock(block.id, { href: event.target.value.trim() })} /></label>
                       <code>[data-custom-block="{block.id}"]</code>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
-                        savePlayerCustom({ ...cfg, blocks: cfg.blocks.filter((entry) => entry.id !== id) });
+                        commit({ ...cfg, blocks: cfg.blocks.filter((entry) => entry.id !== id) });
                         setEditing(null);
                       }}><Trash size={16} /> Удалить блок</button>
                     </div>}
@@ -438,10 +495,11 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 id="pc-css-editor"
                 className="pc-textarea"
                 spellCheck={false}
-                placeholder={':root { --accent: #ff6b8b; --radius-card: 4px; }\n.fp-info { background: transparent; }\n.home-shortcuts { display: none; }'}
+                placeholder={':root { --accent: #ff6b8b; --radius-card: 4px; }\n.fp-info { background: transparent; }'}
                 value={cssDraft}
                 onChange={(e) => setCssDraft(e.target.value)}
               />
+              {skipped.length > 0 && <p className="caption">Пропущенные свойства и правила ({skipped.length}) · {[...new Set(skipped)].join(', ')}</p>}
               <div className="pc-code-footer">
                 <button type="button" className="btn btn-primary btn-sm" onClick={applyCustomCss}>
                   Применить
@@ -451,12 +509,17 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
-        <footer className="pc-foot">
+        <p className="caption pc-status" role="status" hidden={peek || !status}>{status}</p>
+        <footer className="pc-foot" hidden={peek}>
+          <div className="pc-head-actions">
+            <button type="button" className="icon-btn" disabled={!undo.length} aria-label="Отменить изменение" title="Отменить изменение" onClick={() => jump('undo')}><ArrowCounterClockwise size={16} /></button>
+            <button type="button" className="icon-btn" disabled={!redo.length} aria-label="Вернуть изменение" title="Вернуть изменение" onClick={() => jump('redo')}><ArrowClockwise size={16} /></button>
+          </div>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
             onClick={() => {
-              const def = resetPlayerCustom();
+              const def = remember(resetPlayerCustom);
               setCssDraft(def.customCss);
               setAccentVar('');
               toast('Оформление сброшено');

@@ -168,9 +168,13 @@ export class YandexProvider implements Provider {
   }
 
   cachedReactionFor(externalId: string): ReactionValue | undefined {
+    return this.cachedReactions()(externalId);
+  }
+
+  cachedReactions(): (id: string) => ReactionValue | undefined {
     const cached = this.reactionSnapshot;
-    if (!isYandexTrackId(externalId) || cached?.key !== this.reactionKey() || cached.expiresAt <= Date.now()) return undefined;
-    return cached.values.get(externalId.split(':')[0]) ?? 0;
+    if (!cached || cached.expiresAt <= Date.now() || cached.key !== this.reactionKey()) return () => undefined;
+    return id => isYandexTrackId(id) ? cached.values.get(id.split(':')[0]) ?? 0 : undefined;
   }
 
   /** Capture an account connection without exposing its credential to callers. */
@@ -781,7 +785,7 @@ export class YandexProvider implements Provider {
     if (verified && meta.audioHash && meta.audioHash !== track.content_hash) throw new Error('Версия аудио Яндекса не совпадает с сохранённым анализом');
     const media = verified
       ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority })
-      : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration);
+      : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, undefined, { signal, priority });
     if (media.hash !== track.content_hash) {
       this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
         { id: src.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });

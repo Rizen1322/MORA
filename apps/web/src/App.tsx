@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
 import { connectEvents, controller, trackOf, useApp } from './store/app.ts';
@@ -16,18 +16,20 @@ import { AlbumPage, ArtistPage, LibraryPage } from './pages/Library.tsx';
 import { HistoryPage, LikedPage, PlaylistPage } from './pages/Collections.tsx';
 import { SourcesPage } from './pages/Sources.tsx';
 import { MorePage, SETTINGS_PATHS, SettingsPage, SettingsTabs } from './pages/Settings.tsx';
-import { DiagnosticsPage } from './pages/Diagnostics.tsx';
 import { YandexSearchPage, CatalogArtistPage, CatalogAlbumPage, CatalogPlaybackNotice } from './pages/Catalog.tsx';
 import { SearchPage } from './pages/Search.tsx';
 import { PublicCatalogPage } from './pages/PublicCatalog.tsx';
-import { SoundCloudArtistPage } from './pages/SoundCloudArtist.tsx';
-import { DownloadsPage } from './pages/Downloads.tsx';
-import { ImportPage } from './pages/Import.tsx';
 import { VersionPanel } from './components/VersionPanel.tsx';
 import { SoundPanel } from './components/SoundPanel.tsx';
 import { LyricsPanel } from './components/LyricsPanel.tsx';
-import { YearInReviewPage } from './pages/YearInReview.tsx';
-import { StatsPage } from './pages/StatsPage.tsx';
+
+const DiagnosticsPage = lazy(() => import('./pages/Diagnostics.tsx').then(m => ({ default: m.DiagnosticsPage })));
+const SoundCloudArtistPage = lazy(() => import('./pages/SoundCloudArtist.tsx').then(m => ({ default: m.SoundCloudArtistPage })));
+const DownloadsPage = lazy(() => import('./pages/Downloads.tsx').then(m => ({ default: m.DownloadsPage })));
+const ImportPage = lazy(() => import('./pages/Import.tsx').then(m => ({ default: m.ImportPage })));
+const YearInReviewPage = lazy(() => import('./pages/YearInReview.tsx').then(m => ({ default: m.YearInReviewPage })));
+const StatsPage = lazy(() => import('./pages/StatsPage.tsx').then(m => ({ default: m.StatsPage })));
+const loadingPage = <div className="main-inner caption muted" role="status">Загрузка…</div>;
 
 function useShowMiniPlayer(): boolean {
   const [show, setShow] = useState(() => {
@@ -50,7 +52,7 @@ function useShowMiniPlayer(): boolean {
 
 function Page() {
   const { path } = useRoute();
-  const content = <PageContent key={path} />;
+  const content = <Suspense fallback={loadingPage}><PageContent key={path} /></Suspense>;
   if (!SETTINGS_PATHS.some((p) => path === p || path.startsWith(`${p}/`))) return content;
   return <div className="settings-shell"><SettingsTabs path={path} />{content}</div>;
 }
@@ -91,7 +93,7 @@ function PageContent() {
     case 'sources':
       return <SourcesPage />;
     case 'settings':
-      return <SettingsPage />;
+      return <SettingsPage mix={parts[1] === 'automix'} />;
     case 'stats':
     case 'statistics':
       return <StatsPage />;
@@ -118,7 +120,7 @@ function useShortcuts() {
       if (e.defaultPrevented || !(el instanceof Element)) return;
       if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Escape') {
-        if (document.querySelector('.queue-panel, .modal-back, .pc-modal')) return;
+        if (document.querySelector('.queue-panel, .modal-back, dialog[open]')) return;
         if (useApp.getState().fullPlayer) {
           e.preventDefault();
           useApp.getState().setFullPlayer(false);
@@ -229,7 +231,7 @@ export function App() {
   }, []);
   if (path === '/year-in-review') {
     const from = query.get('from');
-    return <div className="app"><TitleBar /><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} />{customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}</div>;
+    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}</div>;
   }
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>

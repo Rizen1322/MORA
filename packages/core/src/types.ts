@@ -454,6 +454,8 @@ export interface AutoMixSettings {
   style: 'auto' | 'smooth' | 'tight';
   /** Fallback crossfade length when analysis is missing, seconds. */
   fallbackSeconds: number;
+  /** Use a plain crossfade for automatic track changes while AutoMix is off. */
+  crossfadeEnabled?: boolean;
   /** Preserve every musical opening, or allow analysis to choose a later entry. */
   entryMode?: 'smart' | 'preserve';
   /** Maximum music skipped before an automatic entry (silence does not count). */
@@ -483,6 +485,7 @@ export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
   loudnessTarget: -16,
   style: 'auto',
   fallbackSeconds: 6,
+  crossfadeEnabled: true,
   entryMode: 'smart',
   maxEntrySkipSeconds: 45,
   mixOnNext: true,

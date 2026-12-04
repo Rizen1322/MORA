@@ -190,8 +190,7 @@ export class YandexAudio {
           }
         } finally { await out.close(); await reader.cancel().catch(() => {}); }
       }
-      const probe = await this.ff.probe(temp).catch(() => { throw new Error('Яндекс вернул файл, который не удалось декодировать'); });
-      return await this.finish(temp, probe, duration, choice.bitrateInKbps, 'yandex', signal);
+      return await this.finish(temp, duration, 'yandex', choice.bitrateInKbps, signal);
     } finally { await fsp.rm(temp, { force: true }); }
   }
 
@@ -240,8 +239,7 @@ export class YandexAudio {
           }
         } finally { await out.close(); await reader.cancel().catch(() => {}); }
       }
-      const probe = await this.ff.probe(temp).catch(() => { throw new Error('Восстановленный трек не удалось декодировать'); });
-      return await this.finish(temp, probe, duration, Math.round((probe.bitrate ?? 0) / 1000), 'uncensored', signal);
+      return await this.finish(temp, duration, 'uncensored', undefined, signal);
     } finally { await fsp.rm(temp, { force: true }); }
   }
 
@@ -267,10 +265,14 @@ export class YandexAudio {
     throw new Error('Слишком много перенаправлений восстановленного трека');
   }
 
-  private async finish(temp: string, probe: ProbeResult, duration: number, bitrate: number,
-    origin: 'yandex' | 'uncensored', signal?: AbortSignal): Promise<PreparedYandexAudio> {
+  private async finish(temp: string, duration: number, origin: 'yandex' | 'uncensored', bitrate?: number, signal?: AbortSignal): Promise<PreparedYandexAudio> {
+    const [format, bytes] = await Promise.allSettled([this.ff.probe(temp), sha256File(temp)]);
+    if (format.status === 'rejected') throw new Error(origin === 'yandex'
+      ? 'Яндекс вернул файл, который не удалось декодировать' : 'Восстановленный трек не удалось декодировать');
+    const probe = format.value;
     this.validateAudio(probe, duration);
-    const content = await sha256File(temp);
+    if (bytes.status === 'rejected') throw bytes.reason;
+    const content = bytes.value;
     signal?.throwIfAborted();
     const dir = path.dirname(temp);
     const file = path.join(dir, `${content.hash}.mp3`);
@@ -284,7 +286,7 @@ export class YandexAudio {
         if (existing?.hash !== content.hash) throw error;
       }
     }
-    return { file, ...content, probe, bitrate, origin };
+    return { file, ...content, probe, bitrate: bitrate ?? Math.round((probe.bitrate ?? 0) / 1000), origin };
   }
 
   private validateAudio(probe: ProbeResult, expectedDuration: number): void {

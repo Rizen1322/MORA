@@ -252,7 +252,7 @@ function isLocalCssValue(value: string): boolean {
 }
 
 /** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
-const SAFE_CSS_PROPERTY = /^(?:--|color$|background(?:-.+)?$|border(?:-.+)?$|box-shadow$|text-shadow$|font(?:-family|-weight|-style|-variant.*)?$|letter-spacing$|word-spacing$|line-height$|text-transform$|text-decoration(?:-.+)?$|opacity$|backdrop-filter$|accent-color$|fill$|stroke(?:-.+)?$|outline(?:-.+)?$|transition(?:-.+)?$|animation(?:-.+)?$|mix-blend-mode$)/i;
+const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|box-shadow|text-shadow|font-(?:family|weight|style|variant.*)|letter-spacing|word-spacing|text-transform|text-decoration(?:-.+)?|opacity|backdrop-filter|accent-color|fill|stroke(?:-.+)?|outline(?:-.+)?|transition(?:-.+)?|animation(?:-.+)?|mix-blend-mode)$/i;
 /** Shell geometry must never come from an AI-generated theme. */
 const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|safe-)/i;
 const isSafeVar = (name: string) => !LAYOUT_VAR.test(name);
@@ -332,13 +332,23 @@ let currentConfig: PlayerCustomConfig = (() => {
 
 const listeners = new Set<() => void>();
 let appearanceRevision = 0;
-let appearanceWrites = Promise.resolve<unknown>(undefined);
+let pendingAppearance: PlayerCustomConfig | undefined;
+let savingAppearance = false;
 
 function saveDesktopAppearance(cfg: PlayerCustomConfig): void {
   const save = desktop?.saveAppearance;
   if (!save) return;
-  appearanceWrites = appearanceWrites.catch(() => {}).then(() => save(cfg));
-  void appearanceWrites.catch(() => {});
+  pendingAppearance = cfg;
+  if (savingAppearance) return;
+  savingAppearance = true;
+  void (async () => {
+    while (pendingAppearance) {
+      const next = pendingAppearance;
+      pendingAppearance = undefined;
+      try { await save(next); } catch { /* localStorage already holds the latest edit */ }
+    }
+    savingAppearance = false;
+  })();
 }
 
 export async function restoreDesktopAppearance(): Promise<void> {
@@ -378,9 +388,12 @@ function declarations(vars: Record<string, string>): string {
   return Object.entries(vars).map(([name, value]) => name + ': ' + value + ';').join('\n');
 }
 
-function localCss(raw: string): { scoped: string; rootTokens: string } {
-  if (!raw.trim() || typeof CSSStyleSheet === 'undefined') return { scoped: '', rootTokens: '' };
+function localCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
+  if (!raw.trim() || typeof CSSStyleSheet === 'undefined') return { scoped: '', rootTokens: '', skipped: [] };
   const sheet = new CSSStyleSheet();
+  const skipped: string[] = [];
+  const withoutComments = raw.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const _ of withoutComments.matchAll(/(?:^|[;}])\s*@import\b/gi)) skipped.push('@import');
   // Parsing in an unattached sheet keeps resource-loading rules inactive.
   sheet.replaceSync(raw);
   function clean(rule: CSSRule, tokensOnly: boolean): string {
@@ -392,12 +405,10 @@ function localCss(raw: string): { scoped: string; rootTokens: string } {
       const properties = Object.fromEntries(Array.from(style).flatMap((name) => {
         const value = style.getPropertyValue(name);
         const custom = name.startsWith('--') && isSafeVar(name);
-        const keep = tokensOnly
-          ? documentSelector && custom
-          : custom || SAFE_CSS_PROPERTY.test(name);
-        return keep && isLocalCssValue(value)
-          ? [[name, style.getPropertyPriority(name) ? value + ' !important' : value]]
-          : [];
+        const allowed = (custom || SAFE_CSS_PROPERTY.test(name)) && isLocalCssValue(value);
+        if (!allowed && !tokensOnly) skipped.push(name);
+        if (!allowed || (tokensOnly ? !documentSelector || !custom : documentSelector && custom)) return [];
+        return [[name, style.getPropertyPriority(name) ? value + ' !important' : value]];
       }));
       const selector = documentSelector
         ? tokensOnly ? ':root[data-mora-personalized]' : '.app'
@@ -414,13 +425,20 @@ function localCss(raw: string): { scoped: string; rootTokens: string } {
       const body = Array.from(rule.cssRules, (child) => clean(child, tokensOnly)).filter(Boolean).join('\n');
       return body ? header + ' {\n' + body + '\n}' : '';
     }
+    if (!tokensOnly) skipped.push(header.split(/\s/)[0] || rule.cssText.split(/\s/)[0] || 'правило');
     return '';
   }
   const rules = Array.from(sheet.cssRules);
   return {
     scoped: rules.map((rule) => clean(rule, false)).filter(Boolean).join('\n'),
     rootTokens: rules.map((rule) => clean(rule, true)).filter(Boolean).join('\n'),
+    skipped,
   };
+}
+
+export function inspectPlayerCss(raw: string) {
+  const { scoped, rootTokens, skipped } = localCss(raw);
+  return { applied: !!(scoped || rootTokens), skipped };
 }
 
 export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {

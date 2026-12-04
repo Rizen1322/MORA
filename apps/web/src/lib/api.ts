@@ -446,7 +446,8 @@ export const api = {
   importJob: (id: string) => req<ImportJob>('GET', `/api/imports/${id}`),
   startImport: (body: { url?: string; file?: { name: string; text: string } }) => req<ImportJob>('POST', '/api/imports', body),
   resolveImport: (id: string, position: number, choice: { trackId: string } | ImportCandidate | null) => req<ImportJob>('POST', `/api/imports/${id}/resolve`, { position, choice }),
-  importPlaylist: (id: string, includeUncertain: boolean) => req<ImportJob>('POST', `/api/imports/${id}/playlist`, { includeUncertain }),
+  importPlaylist: (id: string, includeUncertain: boolean, allowPartial = false) => req<ImportJob>('POST', `/api/imports/${id}/playlist`, { includeUncertain, allowPartial }),
+  importStatus: (id: string) => req<{ state: ImportJob['state']; counts: NonNullable<ImportJob['counts']> }>('GET', `/api/imports/${id}/status`),
   deleteImport: (id: string) => req<{ ok: true }>('DELETE', `/api/imports/${id}`),
   downloads: async () => {
     const result = await req<{ jobs: DownloadJob[]; usage: DownloadUsage }>('GET', '/api/downloads');

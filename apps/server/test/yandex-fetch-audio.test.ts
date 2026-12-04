@@ -22,7 +22,7 @@ it('verifies a row imported without audio instead of asking to re-add the track'
   const prepare = vi.fn(async () => ({ file: '/tmp/audio.mp3', hash: HASH, size: 42, probe: PROBE, bitrate: 320 }));
   const { provider, lib } = setup({ id: 'track', content_hash: 'remote:yandex:100:10', duration: 3 }, prepare);
   await expect(provider.fetchAudio(source(undefined, '{"audioHash":"stale"}'))).resolves.toBe('/tmp/audio.mp3');
-  expect(prepare).toHaveBeenCalledWith('100:10', 3);
+  expect(prepare).toHaveBeenCalledWith('100:10', 3, undefined, { signal: undefined, priority: 0 });
   expect(lib.rebindContent).toHaveBeenCalledWith('track', HASH, 42, PROBE, { id: 7, meta: { audioHash: HASH, bitrate: 320 } });
 });
 

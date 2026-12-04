@@ -4,7 +4,7 @@ import { Pause, Play, SkipBack, SkipForward, Waveform, CaretDown } from '@phosph
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { useDialogFocus, useReducedMotion } from './common.tsx';
-import { CoverStack } from './CoverTransition.tsx';
+import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
@@ -28,8 +28,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
   const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
   const t = trackOf(p.queue[p.index]?.trackId);
   const nextTrack = trackOf((p.transition?.active ? p.transition.plan.toTrackId : p.nextPlan?.toTrackId) ?? p.queue[p.index + 1]?.trackId);
-  const transitionFrom = p.transition?.active ? trackOf(p.transition.plan.fromTrackId) : undefined;
-  const transitionTo = p.transition?.active ? trackOf(p.transition.plan.toTrackId) : undefined;
+  const blend = useBlend(p);
   const dialogRef = useRef<HTMLDivElement>(null);
   const lyricsBoxRef = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
@@ -95,11 +94,10 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
 
   if (!t) return null;
   const playing = p.status === 'playing' || p.status === 'buffering';
-  const k = p.transition?.active ? p.transition.progress : 0;
 
   return (
     <div className="party-mode" role="dialog" aria-modal="true" aria-label="Режим вечеринки" ref={dialogRef}>
-      <PlayerBackdrop cover={transitionFrom?.coverUrl ?? t.coverUrl} next={transitionTo?.coverUrl ?? nextTrack?.coverUrl ?? null} k={k} />
+      <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} />
       <header className="party-top">
         <button type="button" className="icon-btn party-close" onClick={onClose} aria-label="Закрыть режим вечеринки" title="Закрыть">
           <CaretDown size={24} />
@@ -127,7 +125,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
           <div className={`party-sleeve ${playing ? 'is-playing' : ''}`}>
             <div className="party-vinyl" aria-hidden="true" />
             <div className="party-covers">
-              <CoverStack current={t} from={transitionFrom ?? t} to={transitionTo && transitionTo.id !== t.id ? transitionTo : undefined} k={k} />
+              <CoverStack current={t} from={blend.from} to={blend.to} k={blend.k} />
             </div>
           </div>
           {nextTrack && (

@@ -67,6 +67,8 @@ let disabled = NativeMixTimeline.reserve(before: previous, next: candidate, fram
 let disabledPlan = disabled["plan"] as! [String: Any]
 precondition(disabledPlan["method"] as? String == "crossfade")
 precondition(disabledPlan["fallbackReason"] == nil)
+precondition(NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["enabled": false, "crossfadeEnabled": false]) == nil)
+precondition(NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["enabled": true, "crossfadeEnabled": false]) != nil)
 precondition(NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["fallbackSeconds": 0]) == nil)
 precondition(NativeMixTimeline.reserve(before: previous, next: ["mixingAllowed": false], frames: 48000, settings: [:]) == nil)
 precondition(NativeMixTimeline.reserve(before: ["duration": Double.nan, "mixingAllowed": true], next: candidate, frames: 48000, settings: [:]) == nil)

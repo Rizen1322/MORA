@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify';
+import type { ImportJob, ImportRow } from './public/imports.ts';
 
 export interface HandoffSnapshot {
   trackId: string;
@@ -16,7 +17,7 @@ export type ServerEvent =
   | { type: 'lyrics'; trackId:string; hash:string }
   | { type: 'library'; reason: string; trackId?: string }
   | { type: 'analysis'; trackId: string | null; hash: string; status: string; progress?: number; error?: string;asset?:'vocals';revision?:string }
-  | { type: 'import'; jobId: string; done: number; total: number; current?: string; errors: number; finished?: boolean }
+  | { type: 'import'; jobId: string; done: number; total: number; current?: string; errors: number; finished?: boolean; rows?: ImportRow[]; state?: ImportJob['state']; error?: string | null }
   | { type: 'providers' }
   | { type: 'settings' }
   | { type: 'playlists'; playlistId?: string }

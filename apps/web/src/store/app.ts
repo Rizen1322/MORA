@@ -415,6 +415,7 @@ export function connectEvents(): () => void {
       void useApp.getState().loadSettings(); // Native screens may have saved while WebContent was suspended.
       const reconnect=!useApp.getState().serverOnline;
       useApp.setState({serverOnline:true});
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('mora:events-connected'));
       if(reconnect)void useApp.getState().loadLibrary().then(()=>{
         const p=useApp.getState().player,ids=p.queue.slice(Math.max(0,p.index),p.index+2).map(e=>e.trackId);
         for(const id of ids)controller.onAnalysisDone(id);
@@ -424,7 +425,8 @@ export function connectEvents(): () => void {
     es.onmessage = (m) => {
       const e = JSON.parse(m.data);
       const st = useApp.getState();
-      if (e.type === 'library') reloadLib();
+      if (e.type === 'import' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mora:import-progress', { detail: e }));
+      else if (e.type === 'library') reloadLib();
       else if (e.type === 'settings') void st.loadSettings();
       else if(e.type==='lyrics'&&typeof e.trackId==='string'&&typeof e.hash==='string')useApp.setState({lyricsReady:{trackId:e.trackId,hash:e.hash}});
       else if (e.type === 'download') {

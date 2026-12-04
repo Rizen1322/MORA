@@ -110,7 +110,7 @@ describe('MORA application updates', () => {
     try {
       const f = fixture();
       f.updates.start(); f.updates.start();
-      await vi.advanceTimersByTimeAsync(14_999);
+      await vi.advanceTimersByTimeAsync(2_999);
       expect(f.updater.checkForUpdates).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(f.updater.checkForUpdates).toHaveBeenCalledTimes(1);

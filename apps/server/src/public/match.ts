@@ -1,3 +1,5 @@
+import { normalizeTrackText, trackWords as tokens, trackTerms as termSet, trackTermScore as termScore } from '@automix/core';
+
 /**
  * Text normalisation, version labels and ranking for search results and
  * collection matching. Labels keep their origin: what the source declares
@@ -39,11 +41,7 @@ export const TAG_LABELS: Record<VersionTag, string> = {
 };
 
 /** Lowercase, NFKC, ё→е, punctuation and repeated spaces folded; "feat." spelt one way. */
-export function normalize(text: string): string {
-  return text.normalize('NFKC').toLowerCase().replace(/ё/g, 'е')
-    .replace(/\b(featuring|feat\.?|ft\.?)\b/g, ' feat ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
-}
+export const normalize = normalizeTrackText;
 
 export function versionLabels(title: string, sourceExplicit = false): VersionLabel[] {
   const labels: VersionLabel[] = sourceExplicit ? [{ tag: 'explicit', origin: 'source' }] : [];
@@ -56,7 +54,6 @@ const ALTERNATE: VersionTag[] = ['slowed', 'sped-up', 'reverb', 'nightcore', 're
 
 export interface Rankable { title: string; artist: string; album?: string; duration?: number; kind?: 'song' | 'video' | 'track'; labels: VersionLabel[] }
 
-const tokens = (s: string) => normalize(s).split(' ').filter((t) => t && t !== 'feat');
 
 /**
  * Relevance of one result to a free-text query: how much of the query the title
@@ -66,14 +63,14 @@ const tokens = (s: string) => normalize(s).split(' ').filter((t) => t && t !== '
 export function relevance(query: string, r: Rankable): number {
   const q = tokens(query);
   if (!q.length) return 0;
-  const title = new Set(tokens(r.title)), artist = new Set(tokens(r.artist)), album = new Set(tokens(r.album ?? ''));
+  const title = termSet(r.title), artist = termSet(r.artist), album = termSet(r.album ?? ''), queryTerms = termSet(query);
   let hit = 0;
-  for (const t of q) hit += title.has(t) || artist.has(t) ? 1 : album.has(t) ? 0.5 : 0;
+  for (const t of q) hit += Math.max(termScore(t, title), termScore(t, artist), 0.5 * termScore(t, album));
   let score = hit / q.length;
   const qtags = new Set(versionLabels(query).map((l) => l.tag));
   for (const l of r.labels) if (l.origin === 'title' && ALTERNATE.includes(l.tag) && !qtags.has(l.tag)) score -= 0.35;
   // Extra words in the title that the query lacks hint at a different song.
-  const extra = [...title].filter((t) => !q.includes(t) && !artist.has(t)).length;
+  const extra = [...title.exact].filter((t) => !termScore(t, queryTerms) && !termScore(t, artist)).length;
   score -= Math.min(0.2, extra * 0.03);
   if (r.kind === 'song') score += 0.08;
   if (r.duration && (r.duration < 45 || r.duration > 15 * 60)) score -= 0.3;
@@ -93,10 +90,10 @@ export interface MatchTarget { title: string; artist: string; album?: string; du
  */
 export function matchConfidence(target: MatchTarget, c: Rankable & { isrc?: string | null }): number {
   if (target.isrc && c.isrc) return target.isrc.toUpperCase() === c.isrc.toUpperCase() ? 1 : 0.1;
-  const tt = tokens(target.title), ct = new Set(tokens(c.title));
-  const ta = tokens(target.artist), ca = new Set([...tokens(c.artist), ...ct]);
-  const titleCover = tt.length ? tt.filter((t) => ct.has(t)).length / tt.length : 0;
-  const artistCover = ta.length ? ta.filter((t) => ca.has(t)).length / ta.length : 0.5;
+  const tt = tokens(target.title), ct = termSet(c.title);
+  const ta = tokens(target.artist), ca = termSet(`${c.artist} ${c.title}`);
+  const titleCover = tt.length ? tt.reduce((sum, t) => sum + termScore(t, ct), 0) / tt.length : 0;
+  const artistCover = ta.length ? ta.reduce((sum, t) => sum + termScore(t, ca), 0) / ta.length : 0.5;
   let s = titleCover * 0.55 + artistCover * 0.3;
   if (target.duration && c.duration) {
     const d = Math.abs(target.duration - c.duration);

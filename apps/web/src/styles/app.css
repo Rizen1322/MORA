@@ -2362,6 +2362,22 @@ img.cover {
   gap: 10px;
 }
 
+.update-prompt {
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: clamp(18px, 5vw, 26px);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 24px;
+  background: linear-gradient(160deg, var(--accent-wash), transparent 70%), var(--surface-2);
+  box-shadow: var(--shadow-lg);
+}
+.update-prompt::backdrop { background: var(--modal-back-bg); backdrop-filter: blur(6px); }
+.update-prompt h2 { margin: 0; font: 600 21px var(--font-display); letter-spacing: -0.035em; }
+.update-prompt-message { margin: 12px 0; color: var(--text-2); line-height: 1.5; }
+.update-prompt progress { display: block; width: 100%; margin: 0 0 14px; accent-color: var(--accent); }
+.update-prompt .modal-actions { margin-top: 20px; flex-wrap: wrap; }
+
 /* --------------------------------------------------------- library header */
 
 .page-head {

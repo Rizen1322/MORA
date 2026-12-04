@@ -76,8 +76,10 @@
     if (key !== lastUpdate) { lastUpdate = key; for (const fn of updateListeners) fn(status); }
     clearTimeout(updateTimer);
     // shortcut: polling instead of a push channel; 1 s while busy is enough for a progress bar.
-    updateTimer = setTimeout(() => void invoke('/api/desktop/app-update').then(publishUpdate, () => publishUpdate(status)),
-      ['checking', 'downloading'].includes(status.phase) ? 1000 : 60000);
+    if (status.phase !== 'disabled') updateTimer = setTimeout(
+      () => void invoke('/api/desktop/app-update').then(publishUpdate, () => publishUpdate(status)),
+      ['idle', 'checking', 'downloading'].includes(status.phase) ? 1000 : 60000,
+    );
     return status;
   };
   const updateAction = action => () => {
@@ -116,7 +118,13 @@
       if (status.phase !== 'downloaded') throw Error('Сначала скачайте обновление');
       if (!window.confirm(`Установить MORA ${status.version}?\n\nМузыка остановится, MORA закроется и запустится после установки. Медиатека и настройки сохранятся.`)) return status;
       const installing = publishUpdate(await invoke('/api/desktop/app-update/install', {}));
-      if (installing.phase === 'installing') await shell('install-update');
+      if (installing.phase === 'installing') {
+        try { await shell('install-update'); }
+        catch (error) {
+          await invoke('/api/desktop/app-update/install-failed', {}).then(publishUpdate, () => {});
+          throw error;
+        }
+      }
       return installing;
     },
     resolverStatus: () => invoke('/api/desktop/resolver'), resolverCheck: () => invoke('/api/desktop/resolver/check', {}),

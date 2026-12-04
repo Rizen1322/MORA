@@ -38,6 +38,28 @@ it('reports current for the same or older feed version', async () => {
   finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+it('reuses a verified installer on restart and keeps the install button available after a launch failure', async () => {
+  const installer = Buffer.from('MZ installer');
+  const { directory, updates } = setup(feed(installer));
+  const fetcher = vi.fn(feed(installer));
+  const restart = () => new AppUpdates({
+    updater: new GithubNsisUpdater({ directory, currentVersion: '0.4.2', fetcher, feed: 'https://feed.test/' }),
+    currentVersion: '0.4.2', enabled: true,
+  });
+  try {
+    await updates.check();
+    await updates.download();
+    const restarted = restart();
+    expect(await restarted.check()).toMatchObject({ phase: 'downloaded', percent: 100 });
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://feed.test/latest.yml']);
+    expect(restarted.install().phase).toBe('installing');
+    expect(restarted.installFailed()).toMatchObject({ phase: 'downloaded', error: expect.any(String) });
+    expect(restarted.install()).toMatchObject({ phase: 'installing', error: null });
+    fs.writeFileSync(path.join(directory, 'MORA-Setup-0.4.3.exe'), Buffer.alloc(installer.length, 42));
+    expect(await restart().check()).toMatchObject({ phase: 'available', percent: 0 });
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 it('rejects a download whose checksum does not match and keeps nothing to install', async () => {
   const { directory, updates } = setup(feed(Buffer.from('MZ tampered'), '0.4.3', crypto.createHash('sha512').update('other').digest('base64')));
   try {

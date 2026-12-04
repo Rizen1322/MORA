@@ -9,7 +9,8 @@ const smooth = (k: number) => k * k * (3 - 2 * k);
 /** Covers and colour of the current moment: during a blend, from A to B by its progress. */
 export function useBlend(p: Pick<PlayerSnapshot, 'queue' | 'index' | 'transition'>) {
   const tr = p.transition?.active ? p.transition : null;
-  const from = tr ? trackOf(tr.plan.fromTrackId) : trackOf(p.queue[p.index]?.trackId);
+  const current = trackOf(p.queue[p.index]?.trackId);
+  const from = tr ? trackOf(tr.plan.fromTrackId) ?? current : current;
   const to = tr ? trackOf(tr.plan.toTrackId) : undefined;
   return { from, to: to && to.id !== from?.id ? to : undefined, k: tr ? tr.progress : 0 };
 }

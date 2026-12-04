@@ -25,6 +25,7 @@ struct NativeSettingsView: View {
     @State private var shareCleanup: URL?
 
     private var off: Bool { settings?.bool("automix", "enabled", fallback: true) == false }
+    private var crossfade: Bool { settings?.bool("automix", "crossfadeEnabled", fallback: true) != false }
     private var stems: Bool { settings?.bool("automix", "stemMixing", fallback: true) != false }
     private var handoff: Bool { settings?.bool("automix", "eqHandoff", fallback: true) != false }
 
@@ -39,7 +40,13 @@ struct NativeSettingsView: View {
             if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.moraSurface) }
             if settings != nil {
                 overview
-                transitions
+                Section {
+                    NavigationLink {
+                        autoMixSettings
+                    } label: {
+                        label("AutoMix", "Переходы, DJ-приёмы и кроссфейд")
+                    }
+                }.listRowBackground(Color.moraSurface)
                 playback
                 downloads
                 appearance
@@ -47,9 +54,9 @@ struct NativeSettingsView: View {
                 backups
                 Section {
                     Toggle("Расширенные настройки", isOn: $advanced)
-                } footer: { Text("DJ-приёмы, пределы переходов и служебные сведения.") }
+                } footer: { Text("Служебные сведения и кэш звука.") }
                     .listRowBackground(Color.moraSurface)
-                if advanced { advancedTransitions; services }
+                if advanced { services }
             } else if failure == nil { ProgressView("Загружаем настройки…").listRowBackground(Color.clear) }
         }
         .scrollContentBackground(.hidden)
@@ -88,7 +95,6 @@ struct NativeSettingsView: View {
         } message: { Text("Декодированный звук и сохранённые планы переходов будут созданы заново при воспроизведении. Медиатека, анализ и история сохранятся.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false, onCompletion: inspectBackup)
         .sheet(item: $share, onDismiss: discardShare) { NativeSettingsShareSheet(url: $0.url) }
-        .sheet(isPresented: $showDjStylesSheet) { djStylesSheet }
     }
 
     private var overview: some View {
@@ -122,6 +128,25 @@ struct NativeSettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
     }
 
+    private var autoMixSettings: some View {
+        Form {
+            if let failure {
+                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.moraSurface)
+            }
+            transitions
+            advancedTransitions
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.moraBackground)
+        .tint(Color.moraMint)
+        .navigationTitle("AutoMix")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDjStylesSheet) { djStylesSheet }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: off)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: crossfade)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: settings?.string("automix", "entryMode", fallback: "smart"))
+    }
+
     private var transitions: some View {
         let disabledSet = Set(settings?.stringArray("automix", "disabledDjStyles") ?? [])
         let enabledCount = max(0, NativeSettingsState.djStyles.count - disabledSet.count)
@@ -129,6 +154,9 @@ struct NativeSettingsView: View {
         let profileDetail = NativeSettingsState.djProfiles.first(where: { $0.id == selectedProfile })?.subtitle ?? ""
         return Section {
             toggle("AutoMix", "automix", "enabled", true, "Плавные переходы между треками")
+            toggle("Кроссфейд без AutoMix", "automix", "crossfadeEnabled", true, "Смешивать конец текущего и начало следующего трека, когда AutoMix выключен")
+            slider("Длительность кроссфейда", "fallbackSeconds", 6, 1...12, 1, "с", "Для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ")
+            toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
             picker("Характер", "automix", "style", "auto", [("auto", "Авто"), ("smooth", "Длинные и плавные"), ("tight", "Короткие, по фразе")], "В режиме «Авто» зависит от музыки", disabled: off)
             VStack(alignment: .leading, spacing: 6) {
                 Text("DJ-профиль").foregroundStyle(Color.moraTextPrimary)
@@ -163,13 +191,12 @@ struct NativeSettingsView: View {
             .disabled(busy || off)
             .opacity(off ? 0.48 : 1)
             toggle("Сводить по «Следующий»", "automix", "mixOnNext", true, "Первое нажатие — короткий переход, второе — сразу", disabled: off)
-        } header: { Text("Переходы") } footer: { Text(off ? "AutoMix выключен: между треками играет обычный кроссфейд." : "AutoMix сводит песни в темп и по фразам.") }
+        } header: { Text("Переходы") }
             .listRowBackground(Color.moraSurface)
     }
     private var playback: some View {
         Section("Воспроизведение") {
             toggle("Радио после очереди", "wave", "continueRadio", true, "Когда альбом или плейлист закончился, играет похожая музыка")
-            toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
             picker("Громкость", "automix", "loudnessTarget", "-16", [("off", "Выключено"), ("-14", "Громче (−14 LUFS)"), ("-16", "Обычно (−16 LUFS)"), ("-18", "Тише, больше запаса (−18 LUFS)")], "Выравнивает громкость разных треков", numeric: true)
         }.listRowBackground(Color.moraSurface)
     }
@@ -291,7 +318,6 @@ struct NativeSettingsView: View {
             }
             slider("Изменение темпа", "maxStretchPercent", 12, 0...16, 0.5, "%", "Предел для трека, высота тона сохраняется")
             slider("Длина перехода", "maxBlendSeconds", 32, 8...48, 1, "с", "Сколько максимум звучат два трека вместе")
-            slider("Кроссфейд", "fallbackSeconds", 6, 1...12, 1, "с", "Когда AutoMix выключен или анализ трека ещё не готов")
         } header: { Text("Пределы переходов") } footer: { Text("Точные точки и длину AutoMix выбирает по анализу музыки.") }
             .listRowBackground(Color.moraSurface)
     }
@@ -355,7 +381,8 @@ struct NativeSettingsView: View {
         .opacity(disabled ? 0.48 : 1)
     }
     private func slider(_ title: String, _ key: String, _ fallback: Double, _ range: ClosedRange<Double>, _ step: Double, _ unit: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let disabled = off && (key != "fallbackSeconds" || !crossfade)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack { Text(title); Spacer(); Text("\((settings?.number("automix", key, fallback: fallback) ?? fallback).formatted(.number.precision(.fractionLength(0...1)))) \(unit)").monospacedDigit().foregroundStyle(.secondary) }
             Slider(value: Binding(get: { settings?.number("automix", key, fallback: fallback) ?? fallback }, set: { settings = try? settings?.replacing("automix", key, with: $0) }), in: range, step: step, onEditingChanged: { editing in
                 editingSlider = editing
@@ -363,8 +390,8 @@ struct NativeSettingsView: View {
             }).accessibilityLabel(title)
             Text(detail).font(.caption).foregroundStyle(.secondary)
         }
-        .disabled(busy || (off && key != "fallbackSeconds"))
-        .opacity(off && key != "fallbackSeconds" ? 0.48 : 1)
+        .disabled(busy || disabled)
+        .opacity(disabled ? 0.48 : 1)
     }
     private func link(_ title: String, _ path: String, _ symbol: String, detail: String? = nil, tint: Color = .moraMint) -> some View {
         Button { store.go(path) } label: {

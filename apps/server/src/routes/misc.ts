@@ -93,6 +93,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         loudnessTarget: a.loudnessTarget === null ? null : clampNum(a.loudnessTarget, -24, -8, -14),
         style: ['auto', 'smooth', 'tight'].includes(a.style) ? a.style : 'auto',
         fallbackSeconds: clampNum(a.fallbackSeconds, 1, 15, cur.automix.fallbackSeconds),
+        crossfadeEnabled: a.crossfadeEnabled !== false,
         entryMode: a.entryMode === 'preserve' ? 'preserve' : 'smart',
         maxEntrySkipSeconds: clampNum(a.maxEntrySkipSeconds, 0, 75, cur.automix.maxEntrySkipSeconds ?? 45),
         mixOnNext: a.mixOnNext !== false,

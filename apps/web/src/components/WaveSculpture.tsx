@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { controller, useApp } from '../store/app.ts';
 import { releaseWaveformAnalyser, retainWaveformAnalyser } from '../audio/desktop-engine.ts';
 import { useReducedMotion } from './common.tsx';
@@ -14,9 +14,29 @@ export function WaveSculpture({ energy }: { energy: number }) {
   const reduced = useReducedMotion();
   const covered = useApp(s => s.fullPlayer);
   const graphics = useApp(s => s.settings?.ui.graphics ?? 'auto');
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     const el = host.current;
-    if (!el || reduced || covered) return;
+    if (!el || ready || reduced || covered) return;
+    let cancel = () => {};
+    const start = () => {
+      if (typeof requestIdleCallback === 'function') {
+        const id = requestIdleCallback(() => setReady(true), { timeout: 1500 });
+        cancel = () => cancelIdleCallback(id);
+      } else {
+        const id = setTimeout(() => setReady(true), 250);
+        cancel = () => clearTimeout(id);
+      }
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); start(); }
+    });
+    observer.observe(el);
+    return () => { observer.disconnect(); cancel(); };
+  }, [ready, reduced, covered]);
+  useEffect(() => {
+    const el = host.current;
+    if (!el || !ready || reduced || covered) return;
     retainWaveformAnalyser();
     let disposed = false;
     let cleanup = () => {};
@@ -176,6 +196,6 @@ export function WaveSculpture({ energy }: { energy: number }) {
       };
     }).catch(fallback);
     return () => { disposed = true; cleanup(); fallbackCleanup?.(); releaseWaveformAnalyser(); };
-  }, [reduced, covered, graphics]);
+  }, [ready, reduced, covered, graphics]);
   return <div className="wave-sculpture" ref={host} data-motion={reduced ? 'still' : 'full'} aria-hidden="true"><div className="wave-sculpture-fallback"><WaveStill /></div></div>;
 }

@@ -49,3 +49,4 @@ export { AnalysisAccumulator, analyzePcm } from './mir/analyzePcm.ts';
 export { synthesize, toAnalysisMono, type SynthSpec, type SynthResult, type SynthStyle } from './synth/synth.ts';
 export { fullMixCost, fullMixPair, voiceUnknown, type FullMixCost } from './plan/fullmix.ts';
 export { chooseByRender, finalistSpans, renderMetrics, stepAsync, type PcmSpan, type RenderMetrics } from './engine/render-check.ts';
+export { normalizeTrackText, trackWords, trackTerms, trackTermScore } from './search-text.ts';

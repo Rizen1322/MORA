@@ -537,6 +537,7 @@ function buildTransition(a: PlannerTrack, b: PlannerTrack, settings: AutoMixSett
   if (settings.respectAlbums && isConsecutiveAlbum(a, b)) {
     return planSequential(ctx, 'треки одного альбома идут подряд: без паузы и без наложения');
   }
+  if (!settings.enabled && settings.crossfadeEnabled === false) return planSequential(ctx, 'обычный кроссфейд выключен');
   if (!settings.enabled) return planFallbackCrossfade(ctx, 'Плавный кроссфейд', 'crossfade');
   if (!a.mixingAllowed || !b.mixingAllowed) {
     ctx.gainA=0;ctx.gainB=0;

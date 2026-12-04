@@ -308,6 +308,7 @@ function Hotkeys() {
 
 const SETTINGS_TABS = [
   { href: '#/settings', path: '/settings', label: 'Основные', Icon: GearSix },
+  { href: '#/settings/automix', path: '/settings/automix', label: 'AutoMix', Icon: Waveform },
   { href: '#/downloads', path: '/downloads', label: 'Загрузки', Icon: DownloadSimple },
   { href: '#/sources', path: '/sources', label: 'Источники', Icon: Plugs },
   { href: '#/history', path: '/history', label: 'История', Icon: ClockCounterClockwise },
@@ -329,7 +330,7 @@ export function SettingsTabs({ path }: { path: string }) {
   return (
     <nav className="settings-tabs" aria-label="Разделы настроек">
       {SETTINGS_TABS.map(({ href, path: p, label, Icon }) => (
-        <a key={p} href={href} aria-current={path === p || path.startsWith(`${p}/`) ? 'page' : undefined}>
+        <a key={p} href={href} aria-current={path === p || (p !== '/settings' && path.startsWith(`${p}/`)) ? 'page' : undefined}>
           <Icon size={18} aria-hidden="true" /> {label}
         </a>
       ))}
@@ -629,7 +630,7 @@ function LanSyncGroup() {
 
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} МБ`;
 
-export function SettingsPage() {
+export function SettingsPage({ mix = false }: { mix?: boolean }) {
   const s = useApp((st) => st.settings);
   const save = useApp((st) => st.saveSettings);
   const toast = useApp((st) => st.toast);
@@ -647,13 +648,14 @@ export function SettingsPage() {
   const vocalModel = !mobileApp && !!health?.stems?.available;
   const [confirm, setConfirm] = useState(false);
   useEffect(() => {
+    if (!mix) return;
     void api.djStyles()
       .then((res) => {
         if (res.styles?.length) setDjStyles(res.styles);
         if (res.profiles?.length) setDjProfiles(res.profiles);
       })
       .catch(() => {});
-  }, []);
+  }, [mix]);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -674,6 +676,7 @@ export function SettingsPage() {
   const a = s.automix;
   const set = (patch: Partial<typeof a>) => void save({ automix: { ...a, ...patch } });
   const off = !a.enabled;
+  const crossfade = a.crossfadeEnabled !== false;
   const disabledSet = new Set(a.disabledDjStyles ?? []);
   const toggleDjStyle = (styleId: string) => {
     const next = new Set(disabledSet);
@@ -684,13 +687,22 @@ export function SettingsPage() {
   const currentTheme: UiTheme = s.ui.theme ?? 'emerald';
   return (
     <div className="main-inner prefs-page">
-      <h1 className="page-title">Настройки</h1>
-      <p className="page-intro">Как звучат переходы, что играет после конца очереди и какая музыка хранится на устройстве.</p>
-      <div className="settings-layout">
+      <h1 className="page-title">{mix ? 'AutoMix' : 'Настройки'}</h1>
+      <p className="page-intro">{mix ? 'Переходы между треками, DJ-приёмы и обычный кроссфейд.' : 'Воспроизведение, оформление и хранение музыки на устройстве.'}</p>
+      <div className={mix ? 'settings-layout' : undefined}>
       <div className="prefs">
-        <Group title="Переходы" footer={off ? 'AutoMix выключен: между треками играет обычный кроссфейд.' : 'AutoMix ищет в следующем треке подходящую фразу и сводит песни в темп.'}>
+        {mix && <Group title="Переходы">
           <Row title="AutoMix" desc="Плавные музыкальные переходы между треками.">
             <Switch checked={a.enabled} onChange={(v) => set({ enabled: v })} label="AutoMix" />
+          </Row>
+          <Row title="Кроссфейд без AutoMix" desc="Смешивать конец текущего и начало следующего трека, когда AutoMix выключен.">
+            <Switch checked={crossfade} onChange={(v) => set({ crossfadeEnabled: v })} label="Кроссфейд без AutoMix" />
+          </Row>
+          <Row wide title="Длительность кроссфейда" desc="Используется для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ.">
+            <Slider label="Длительность кроссфейда" value={a.fallbackSeconds} min={1} max={12} step={1} disabled={off && !crossfade} onChange={(v) => set({ fallbackSeconds: v })} format={(v) => `${v} с`} />
+          </Row>
+          <Row title="Альбомы без наложения" desc="Соседние треки одного альбома играют подряд, как задумал автор.">
+            <Switch checked={a.respectAlbums} onChange={(v) => set({ respectAlbums: v })} label="Альбомы без наложения" />
           </Row>
           <Row title="Сводить по кнопке «Следующий»" desc="Первое нажатие — короткий переход, второе переключает сразу.">
             <Switch checked={a.mixOnNext ?? true} disabled={off} onChange={(v) => set({ mixOnNext: v })} label="Сводить по кнопке «Следующий»" />
@@ -755,14 +767,11 @@ export function SettingsPage() {
               })}
             </div>
           </details>
-        </Group>
+        </Group>}
 
-        <Group title="Воспроизведение">
+        {!mix && <><Group title="Воспроизведение">
           <Row title="Продолжать радио после конца очереди" desc="Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.">
             <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
-          </Row>
-          <Row title="Альбомы без наложения" desc="Соседние треки одного альбома играют подряд, как задумал автор.">
-            <Switch checked={a.respectAlbums} onChange={(v) => set({ respectAlbums: v })} label="Альбомы без наложения" />
           </Row>
           <Row wide title="Выравнивание громкости" desc="Треки звучат одинаково громко, без перегрузки.">
             <select
@@ -807,8 +816,8 @@ export function SettingsPage() {
           </Row>
         </Group>
 
-        {desktop && <DiskManagement />}
-        <Group title="DJ-приёмы" footer={off ? 'Включите AutoMix, чтобы использовать DJ-приёмы.' : undefined}>
+        {desktop && <DiskManagement />}</>}
+        {mix && <Group title="DJ-приёмы" footer={off ? 'Включите AutoMix, чтобы использовать DJ-приёмы.' : undefined}>
           <Row title="Обмен басом" desc="Бас двух треков не звучит одновременно, середина приглушается при конфликте мелодий.">
             <Switch checked={a.eqHandoff} disabled={off} onChange={(v) => set({ eqHandoff: v })} label="Обмен басом и EQ" />
           </Row>
@@ -825,9 +834,9 @@ export function SettingsPage() {
             <Switch checked={a.loopBridges ?? true} disabled={off || !a.eqHandoff || a.stemMixing === false} onChange={(v) => set({ loopBridges: v })} label="Инструментальные петли" />
           </Row>
           {vocalModel && (a.stemMixing ?? true) && <VocalPreparation stems={health?.stems} offline={healthOffline} loading={!health} onChange={() => void api.health().then(setHealth, () => {})} />}
-        </Group>
+        </Group>}
 
-        <Group title="Оформление">
+        {!mix && <><Group title="Оформление">
           <div className="theme-swatches" role="group" aria-label="Тема оформления">
             {THEME_OPTIONS.map((th) => (
               <button
@@ -881,12 +890,11 @@ export function SettingsPage() {
         </Group>
         <PlaylistBackup />
 
-        {desktop && <DesktopSettings />}
+        {desktop && <DesktopSettings />}</>}
 
-        <details className="pref-more">
+        {mix ? <details className="pref-more">
           <summary>
-            <span className="pref-title">Дополнительно</span>
-            <span className="pref-desc">{desktop ? 'Необязательные пределы AutoMix, служебные сведения и клавиши. Для обычного прослушивания менять не нужно.' : 'Тонкая настройка переходов, кэш и служебные сведения'}</span>
+            <span className="pref-title">Пределы переходов</span>
           </summary>
           <Group title="Тонкая настройка переходов" footer="Это пределы: точные точки и длину AutoMix выбирает по анализу музыки.">
             {(a.entryMode ?? 'smart') === 'smart' && <Row wide title="Пропуск вступления" desc="Насколько глубоко можно войти в следующий трек.">
@@ -898,10 +906,9 @@ export function SettingsPage() {
             <Row wide title="Длина перехода" desc="Сколько максимум звучат два трека вместе.">
               <Slider label="Максимальная длина перехода" value={a.maxBlendSeconds} min={8} max={48} step={1} disabled={off} onChange={(v) => set({ maxBlendSeconds: v })} format={(v) => `${v} с`} />
             </Row>
-            <Row wide title="Кроссфейд" desc="Когда AutoMix выключен или анализ трека ещё не готов.">
-              <Slider label="Кроссфейд" value={a.fallbackSeconds} min={1} max={12} step={1} onChange={(v) => set({ fallbackSeconds: v })} format={(v) => `${v} с`} />
-            </Row>
           </Group>
+        </details> : <details className="pref-more">
+          <summary><span className="pref-title">Дополнительно</span><span className="pref-desc">Служебные сведения, кэш и клавиши.</span></summary>
           {health && <Group title="Служебные сведения">
             <Row title="Декодер" desc={health.decoder ? `${health.decoder} (Rust). Для AAC и M4A — ${health.ffmpeg ?? 'ffmpeg не найден'}` : health.ffmpeg ?? 'ffmpeg не найден: установите его или укажите FFMPEG_PATH в .env'}>
               <span className={`tag ${health.ffmpeg ? 'ok' : 'warn'}`}>{health.ffmpeg ? 'Готов' : 'Нет'}</span>
@@ -914,12 +921,12 @@ export function SettingsPage() {
             </Row>
           </Group>}
           {!mobileApp && <Hotkeys />}
-        </details>
+        </details>}
       </div>
-      <aside className="settings-context">
+      {mix && <aside className="settings-context">
         {player.plan ? <TransitionSummary plan={player.plan} active={player.active} details /> : <div className="mix-explainer"><Waveform size={26} aria-hidden="true" /><h2>Переход начинается с музыки</h2><p>AutoMix ищет подходящий участок следующего трека и может начать с него, пропустив часть вступления.</p><p>Включите несколько треков — здесь появятся реальные точки входа и выхода.</p></div>}
         <a className="context-link" href="#/diagnostics"><ChartLine size={17} aria-hidden="true" /> Посмотреть, как сводятся треки</a>
-      </aside>
+      </aside>}
       </div>
       {confirm && (
         <ConfirmModal

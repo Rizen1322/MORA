@@ -243,3 +243,7 @@
 .desktop .queue-readiness.ready { color:#a7dabb; }
 .desktop .queue-readiness.unavailable { color:#ffc4a5; }
 .desktop .menu { background:#19382b; backdrop-filter:none; max-height:calc(100dvh - 16px); max-width:calc(100vw - 16px); overflow-y:auto; }
+.desktop .app { user-select: none; }
+.desktop .app :is(input, textarea, [contenteditable], [data-selectable], pre, code, .lyrics-line) { user-select: text; }
+.desktop :is(.main, .full-player)[tabindex='-1']:focus,
+.desktop [data-pointer-restore]:focus { outline: none; }

@@ -40,7 +40,7 @@ import { systemVolume, type PlayerSnapshot } from '../audio/controller.ts';
 import { artColors, deriveDynamicAccent, rawArtColors } from '../lib/color.ts';
 import { fmtTime, methodShort } from '../lib/format.ts';
 import { trackAlbumHref, go } from '../lib/router.ts';
-import { CoverStack } from './CoverTransition.tsx';
+import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
@@ -156,14 +156,6 @@ export function useArtColor(url: string | null | undefined, nextUrl?: string | n
     const e = smooth(Math.max(0, Math.min(1, k)));
     glideArt([lerp(pairs[0][0], pairs[1][0], e), lerp(pairs[0][1], pairs[1][1], e)], reduced);
   }, [pairs, k, reduced]);
-}
-
-/** Covers and colour of the current moment: during a blend, from A to B by its progress. */
-export function useBlend(p: Pick<PlayerSnapshot, 'queue' | 'index' | 'transition'>) {
-  const tr = p.transition?.active ? p.transition : null;
-  const from = tr ? trackOf(tr.plan.fromTrackId) : trackOf(p.queue[p.index]?.trackId);
-  const to = tr ? trackOf(tr.plan.toTrackId) : undefined;
-  return { from, to: to && to.id !== from?.id ? to : undefined, k: tr ? tr.progress : 0 };
 }
 
 export function Seekbar({ p, compact = false }: { p: Pick<PlayerSnapshot, 'duration' | 'position' | 'nextPlan' | 'transition'>; compact?: boolean }) {
@@ -514,7 +506,6 @@ export function FullPlayer() {
   const blend = useBlend(p);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, () => setFull(false));
   // Swipe down closes only from the top, so it never fights scrolling back up.
   const atTop = () => (bodyRef.current?.scrollTop ?? 0) <= 0 && (dialogRef.current?.scrollTop ?? 0) <= 0;
   // Phone layout: slide down (.is-closing in apps/mobile), then unmount.
@@ -529,6 +520,12 @@ export function FullPlayer() {
   const reduced = useReducedMotion();
   const [showQueue, setShowQueue] = useState(false);
   const [partyMode, setPartyMode] = useState(false);
+  useDialogFocus(dialogRef, () => {
+    if (showQueue) {
+      setShowQueue(false);
+      dialogRef.current?.querySelector<HTMLElement>('.fp-top [aria-pressed][aria-label="Очередь"]')?.focus({ preventScroll: true });
+    } else close();
+  });
   usePlayerLayout(dialogRef, reduced);
   // Caption buttons are native and paint above the page: make their strip
   // transparent here, otherwise its fixed dark color shows as a box over the
@@ -643,8 +640,8 @@ export function FullPlayer() {
     }
   };
 
-  return (
-    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef} tabIndex={-1}
+  return (<>
+    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label="Сейчас играет" ref={dialogRef} tabIndex={-1}
       onPointerDown={(event) => {
         if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
         dialogRef.current?.focus({ preventScroll: true });
@@ -655,7 +652,7 @@ export function FullPlayer() {
         if (event.button === 3) history.back();
         else history.forward();
       }}>
-      {custom.layout.showBackdrop && <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />}
+      {custom.layout.showBackdrop && <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} />}
       <div className="fp-top" {...swipeTop}>
         {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label="Свернуть" onClick={close}>
@@ -690,7 +687,7 @@ export function FullPlayer() {
         </div>
       </div>
       <div />
-      {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
     </div>
-  );
+    {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
+  </>);
 }

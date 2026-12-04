@@ -15,7 +15,7 @@ import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
  * 30 fps, low internal resolution, stops while hidden. Reduced motion uses
  * the player's artwork-coloured CSS gradient without creating a renderer.
  */
-export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | null; next?: string | null; k?: number }) {
+export function PlayerBackdrop({ cover, next, k = 0 }: { cover: string | null; next?: string | null; k?: number }) {
   const host = useRef<HTMLDivElement>(null);
   const props = useRef({ cover, next, k });
   props.current = { cover, next, k };
@@ -135,7 +135,7 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
 
       const bins = new Float32Array(1024), waveform = new Float32Array(2048);
       const lv = new AudibleMotion();
-      const view = { a: props.current.cover, b: null as string | null, f: 0 };
+      const view = { a: props.current.cover, b: undefined as string | null | undefined, f: 0 };
       let raf = 0, last = 0, lastBeat = -1, visible = true, tintWait = 0;
       let resizeRaf = 0, viewW = 0, viewH = 0;
 
@@ -149,9 +149,16 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
         } else lv.update(null, null, 48000, 2048, dt, performance.now() / 1000, 0);
         // Cover flow: follow an AutoMix blend exactly, otherwise crossfade on change.
         const { cover: cur, next: nxt, k } = props.current;
-        if (nxt && nxt !== cur) { view.a = cur; view.b = nxt; view.f = Math.min(1, Math.max(0, k)); }
-        else if (view.b === cur && view.f > .98) { view.a = cur; view.b = null; view.f = 0; }
-        else if (view.a !== cur) { if (view.b !== cur) { view.b = cur; view.f = 0; } view.f = Math.min(1, view.f + dt / 1.1); if (view.f >= 1) { view.a = cur; view.b = null; view.f = 0; } }
+        if (nxt !== undefined && nxt !== cur) {
+          view.a = cur; view.b = nxt; view.f = Math.min(1, Math.max(0, k));
+        } else if (view.a !== cur) {
+          if (view.b !== cur) { view.b = cur; view.f = 0; }
+          view.f = Math.min(1, view.f + dt / 1.1);
+          if (view.f >= .999) { view.a = cur; view.b = undefined; view.f = 0; }
+        } else if (view.b !== undefined) {
+          view.f = Math.max(0, view.f - dt / 1.1);
+          if (view.f === 0) view.b = undefined;
+        }
         const u = material.uniforms;
         tintWait -= dt;
         if (tintWait <= 0) {
@@ -160,8 +167,8 @@ export function PlayerBackdrop({ cover, next = null, k = 0 }: { cover: string | 
           tintWait = .5;
         }
         u.texA.value = texture(view.a);
-        u.texB.value = texture(view.b ?? view.a);
-        u.fade.value = view.b ? view.f : 0;
+        u.texB.value = texture(view.b === undefined ? view.a : view.b);
+        u.fade.value = view.f;
         u.time.value += dt * .7;
         u.bass.value = Math.min(1, lv.bass * 1.4); u.mid.value = lv.mid; u.kick.value = lv.kick;
         const beat = Math.round(Math.min(1, lv.kick * .8 + lv.level * .25) * 100) / 100;

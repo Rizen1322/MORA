@@ -20,6 +20,13 @@ describe('text and versions', () => {
     expect(versionLabels('Song (Clean Radio Edit)').map((l) => l.tag).sort()).toEqual(['clean', 'radio-edit']);
   });
 
+  it('finds apostrophe-free romanizations while giving exact-script matches priority', () => {
+    const same = { title: 'Ночной дозор', artist: 'Сплин', labels: [], duration: 180 };
+    expect(relevance('Nochnoy Dozor — Splin', same)).toBeCloseTo(0.9);
+    expect(relevance('Ночной дозор Сплин', same)).toBeGreaterThan(relevance('Nochnoy Dozor Splin', same));
+    expect(relevance('Beyonce feat. Jay Z', { title: 'Beyoncé', artist: 'Jay-Z', labels: [] })).toBe(1);
+  });
+
   it('ranks the plain recording above covers, remixes and slowed uploads the query did not ask for', () => {
     const items = [
       { title: 'Верить (slowed + reverb)', artist: 'fan', labels: versionLabels('Верить (slowed + reverb)'), kind: 'video' as const, duration: 240 },

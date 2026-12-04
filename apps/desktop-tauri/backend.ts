@@ -114,6 +114,7 @@ try {
   created.app.get('/api/desktop/app-update', async () => updates.status());
   created.app.post<{ Params: { action: string } }>('/api/desktop/app-update/:action', async (request, reply) => {
     const action = request.params.action;
+    if (action === 'install-failed') return updates.installFailed();
     if (action === 'check' || action === 'download' || action === 'cancel' || action === 'install') return updates[action]();
     return reply.code(400).send({ error: 'Некорректная команда' });
   });

@@ -142,6 +142,7 @@ export class Library {
   onTrackAdded: ((t: TrackRow) => void) | null = null;
   reactionSyncFor: ((trackId: string) => ReactionSync) | null = null;
   displayReactionFor: ((trackId: string, local: number) => number) | null = null;
+  yandexReactionSnapshot: (() => (externalIds: readonly string[] | undefined, local: number) => { reaction: number; sync: ReactionSync }) | null = null;
 
   constructor(
     private readonly db: Db,
@@ -485,7 +486,7 @@ export class Library {
     return this.get(id);
   }
 
-  dto(t: TrackRow, reaction: number, analysis: AnalysisSummary, src: SourceRow | undefined = this.sources(t.id)[0]): TrackDTO {
+  dto(t: TrackRow, reaction: number, analysis: AnalysisSummary, src: SourceRow | null | undefined = this.sources(t.id)[0], remote?: { reaction: number; sync: ReactionSync }): TrackDTO {
     let sourceUrl: string | null = null;
     let catalog: Pick<TrackDTO, 'catalogArtists' | 'catalogAlbumId'> = {};
     let origin: TrackDTO['origin'];
@@ -535,8 +536,8 @@ export class Library {
       skipCount: t.skip_count,
       lastPlayedAt: t.last_played_at,
       // Only Yandex tracks carry a remote reaction; skipping the hook keeps lists free of per-track queries.
-      reaction: (t.provider === 'yandex' ? this.displayReactionFor?.(t.id, reaction) : undefined) ?? reaction,
-      ...(t.provider === 'yandex' && this.reactionSyncFor ? { reactionSync: this.reactionSyncFor(t.id) } : {}),
+      reaction: remote?.reaction ?? (t.provider === 'yandex' ? this.displayReactionFor?.(t.id, reaction) : undefined) ?? reaction,
+      ...(remote ? { reactionSync: remote.sync } : t.provider === 'yandex' && this.reactionSyncFor ? { reactionSync: this.reactionSyncFor(t.id) } : {}),
       analysis,
       mixingAllowed: this.mixingPolicy.get(t.provider) ?? false,
       ...catalog,
@@ -555,6 +556,7 @@ export class Library {
   /** All tracks (or the given rows) as DTOs; related tables are read in bulk, not per track. */
   listDTO(only?: TrackRow[]): TrackDTO[] {
     const rows = only ?? this.all();
+    if (!rows.length) return [];
     // A short list reads only its own rows; the whole library reads each table once.
     const ids = only ? rows.map((t) => t.id) : null;
     const where = (column: string) => (ids ? ` WHERE ${column} IN (${ids.map(() => '?').join(',')})` : '');
@@ -563,11 +565,24 @@ export class Library {
     );
     const byId = new Map(rows.map((t) => [t.id, t]));
     const bindings = new Map((q(this.db, `SELECT track_id, asset_id FROM track_bindings${where('track_id')}`).all(...(ids ?? [])) as { track_id: string; asset_id: string }[]).map((r) => [r.track_id, r.asset_id]));
-    if (ids) for (const assetId of bindings.values()) if (!byId.has(assetId)) { const asset = this.get(assetId); if (asset) byId.set(assetId, asset); }
+    if (ids) {
+      const missing = [...new Set(bindings.values())].filter(id => !byId.has(id));
+      if (missing.length) {
+        const assets = q(this.db, `SELECT * FROM tracks WHERE id IN (${missing.map(() => '?').join(',')})`).all(...missing) as unknown as TrackRow[];
+        for (const asset of assets) byId.set(asset.id, asset);
+      }
+    }
     const sources = new Map<string, SourceRow>();
+    const yandexIds = new Map<string, string[]>();
+    const snapshot = rows.length > 1 && [...byId.values()].some(t => t.provider === 'yandex') ? this.yandexReactionSnapshot?.() : undefined;
     const sourceIds = ids ? [...byId.keys()] : null;
     for (const s of q(this.db, `SELECT * FROM track_sources${sourceIds ? ` WHERE track_id IN (${sourceIds.map(() => '?').join(',')})` : ''} ORDER BY id`).all(...(sourceIds ?? [])) as unknown as SourceRow[]) {
       if (!sources.has(s.track_id)) sources.set(s.track_id, s);
+      if (snapshot && s.provider === 'yandex' && s.kind === 'remote' && s.external_id) {
+        const ids = yandexIds.get(s.track_id);
+        if (ids) ids.push(s.external_id);
+        else yandexIds.set(s.track_id, [s.external_id]);
+      }
     }
     const hashes = ids ? [...new Set([...byId.values()].map((t) => t.content_hash))] : null;
     const an = new Map(
@@ -593,12 +608,14 @@ export class Library {
         if (a.error) summary.error = a.error;
       }
       const reaction = reactions.get(t.id);
-      const dto = this.dto(t, reaction?.value ?? 0, summary, sources.get(t.id));
+      const forTrack = (track: TrackRow, value: number) => track.provider === 'yandex'
+        ? snapshot?.(/^[a-f\d]{64}$/.test(track.content_hash) ? yandexIds.get(track.id) : undefined, value) : undefined;
+      const dto = this.dto(t, reaction?.value ?? 0, summary, sources.get(t.id) ?? null, forTrack(t, reaction?.value ?? 0));
       if (reaction?.value === 1) dto.likedAt = reaction.updated_at;
       if (!asset) return dto;
       // Timeline facts follow the recording that plays; identity stays with the track.
       return { ...dto, duration: asset.duration, codec: asset.codec, sampleRate: asset.sample_rate, bitrate: asset.bitrate,
-        binding: { assetId: asset.id, provider: asset.provider, title: asset.title, artist: asset.artist, origin: this.dto(asset, 0, summary, sources.get(asset.id)).origin } };
+        binding: { assetId: asset.id, provider: asset.provider, title: asset.title, artist: asset.artist, origin: this.dto(asset, 0, summary, sources.get(asset.id) ?? null, forTrack(asset, 0)).origin } };
     });
   }
 }

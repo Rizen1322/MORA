@@ -15,6 +15,7 @@ import { applyPlayerCustomCss, getPlayerCustom, restoreDesktopAppearance } from 
 applyPlayerCustomCss(getPlayerCustom());
 void restoreDesktopAppearance();
 import { App } from './App.tsx';
+import { StartupUpdatePrompt } from './components/AppUpdates.tsx';
 import { controller, trackOf, useApp } from './store/app.ts';
 import { desktop } from './lib/desktop.ts';
 import { startNativeUi } from './lib/native-ui.ts';
@@ -28,16 +29,6 @@ if (desktop) {
   watchNetwork();
   document.documentElement.classList.add('desktop');
   desktop.onCompact((on) => document.documentElement.classList.toggle('compact', on));
-  let updateNotice = '';
-  desktop.onAppUpdate?.((state) => {
-    if (state.phase !== 'available' && state.phase !== 'downloaded') return;
-    const key = `${state.phase}:${state.version}`;
-    if (key === updateNotice) return;
-    updateNotice = key;
-    useApp.getState().toast(state.phase === 'downloaded'
-      ? `MORA ${state.version} готова к установке. Откройте настройки приложения, когда закончите слушать.`
-      : `Доступна MORA ${state.version}. Обновление — в настройках приложения.`);
-  });
   // Tray, taskbar and sleep commands go to the one existing controller.
   desktop.onCommand((cmd) => {
     if (cmd === 'toggle') controller.toggle();
@@ -72,5 +63,6 @@ startNativeUi();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
+    {desktop && <StartupUpdatePrompt />}
   </StrictMode>,
 );

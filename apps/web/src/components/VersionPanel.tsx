@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
+import { trackWords, trackTerms, trackTermScore } from '@automix/core';
 import { ArrowCounterClockwise, Check, MagnifyingGlass, Pause, Play, Plus, SpinnerGap, X } from '@phosphor-icons/react';
 import { api, type PublicSource, type PublicTrack, type Track } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
@@ -25,13 +26,12 @@ const VARIANTS: [string, string][] = [['', 'Как есть'], ['explicit', 'Exp
 
 interface Candidate { key: string; local?: Track; remote?: PublicTrack }
 
-const words = (s: string) => s.normalize('NFKC').toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/\(.*?\)|\[.*?\]/g, ' ').split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 || /\d/.test(w));
 /** A version of the same song keeps the core title words; the artist's other songs do not. */
 export function sameSong(original: string, candidate: string): boolean {
-  const core = words(original);
+  const core = trackWords(original.replace(/\(.*?\)|\[.*?\]/g, ' ')).filter(w => w.length > 1 || /\d/.test(w));
   if (!core.length) return true;
-  const have = new Set(candidate.normalize('NFKC').toLocaleLowerCase('ru').replace(/ё/g, 'е').split(/[^\p{L}\p{N}]+/u));
-  return core.filter((w) => have.has(w)).length / core.length >= 0.6;
+  const have = trackTerms(candidate);
+  return core.reduce((sum, word) => sum + trackTermScore(word, have), 0) / core.length >= 0.6;
 }
 
 /**
@@ -65,15 +65,17 @@ function Panel({ target }: { target: VersionTarget }) {
 
   useEffect(() => {
     const ctl = new AbortController();
-    setResults({});
-    for (const src of sources) {
-      setResults((r) => ({ ...r, [src]: { loading: true, items: [] } }));
-      api.publicSearch(src, full, ctl.signal)
-        .then((x) => { if (!ctl.signal.aborted) setResults((r) => ({ ...r, [src]: { loading: false, items: x.items.filter((i) => sameSong(target.title, i.title)).slice(0, 8) } })); })
-        .catch((e) => { if (!ctl.signal.aborted) setResults((r) => ({ ...r, [src]: { loading: false, items: [], error: (e as Error).message } })); });
-    }
-    return () => ctl.abort();
-  }, [full, [...sources].join()]);
+    setResults(Object.fromEntries([...sources].map(src => [src, { loading: !!full, items: [] }])));
+    if (!full) return;
+    const timer = setTimeout(() => {
+      for (const src of sources) {
+        api.publicSearch(src, full, ctl.signal)
+          .then((x) => { if (!ctl.signal.aborted) setResults((r) => ({ ...r, [src]: { loading: false, items: x.items.filter((i) => sameSong(target.title, i.title)).slice(0, 8) } })); })
+          .catch((e) => { if (!ctl.signal.aborted) setResults((r) => ({ ...r, [src]: { loading: false, items: [], error: (e as Error).message } })); });
+      }
+    }, 300);
+    return () => { clearTimeout(timer); ctl.abort(); };
+  }, [full, sources, target.title]);
 
   const locals = useMemo(() => {
     return order.map((id) => tracks.get(id)!).filter((x) => x && x.id !== target.trackId && sameSong(target.title, x.title));

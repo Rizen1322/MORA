@@ -16,10 +16,11 @@ final class NativeImportState {
     }
     private(set) var job: Row?
     private(set) var includeUncertain = false
+    private var allowPartial = false
     private var generation = 0
     static func handles(_ path: String) -> Bool { path == "/import" || path == "/yandex-playlists" }
     static func supports(_ name: String) -> Bool {
-        ["importUrl", "openImport", "closeImport", "deleteImport", "resolveImport", "importUncertain", "importPlaylist", "importYandexPlaylist"].contains(name)
+        ["importUrl", "openImport", "closeImport", "deleteImport", "resolveImport", "importUncertain", "importPartial", "importPlaylist", "importYandexPlaylist"].contains(name)
     }
     static func component(_ value: Any?) throws -> String {
         guard let value = value as? String, !value.isEmpty, value.count <= 512,
@@ -45,6 +46,7 @@ final class NativeImportState {
         generation &+= 1
         job = try Self.checked(await request("POST", "/api/imports", body))
         includeUncertain = false
+        allowPartial = false
     }
     func pick(_ position: Int) throws -> NativeImportPick {
         guard let job, let id = job["id"] as? String,
@@ -61,12 +63,13 @@ final class NativeImportState {
             guard text.count <= 2000, let url = URL(string: text), (url.scheme?.lowercased() == "https" && url.host != nil || spotify), url.user == nil, url.password == nil else { throw Failure(message: "Вставьте ссылку на плейлист") }
             try await start(["url": text], request: request)
         case "openImport":
-            job = try Self.checked(await request("GET", "/api/imports/" + Self.component(args["id"]), nil)); includeUncertain = false
-        case "closeImport": job = nil; includeUncertain = false
+            job = try Self.checked(await request("GET", "/api/imports/" + Self.component(args["id"]), nil)); includeUncertain = false; allowPartial = false
+        case "closeImport": job = nil; includeUncertain = false; allowPartial = false
         case "deleteImport":
             _ = try await request("DELETE", "/api/imports/" + Self.component(args["id"]), nil)
             if args["id"] as? String == job?["id"] as? String { job = nil }
         case "importUncertain": includeUncertain = args["value"] as? Bool == true
+        case "importPartial": allowPartial = args["value"] as? Bool == true
         case "resolveImport", "importPlaylist":
             guard let job, let id = job["id"] as? String else { throw Failure(message: "Откройте отчёт импорта") }
             let path = "/api/imports/" + (try Self.component(id))
@@ -77,7 +80,8 @@ final class NativeImportState {
                 self.job = try Self.checked(await request("POST", path + "/resolve", ["position": position, "choice": args["choice"] ?? NSNull()]))
             } else {
                 guard job["state"] as? String != "matching" else { throw Failure(message: "Сопоставление ещё идёт") }
-                self.job = try Self.checked(await request("POST", path + "/playlist", ["includeUncertain": includeUncertain]))
+                guard job["complete"] as? Bool != false || allowPartial else { throw Failure(message: "Подтвердите создание из доступной части списка") }
+                self.job = try Self.checked(await request("POST", path + "/playlist", ["includeUncertain": includeUncertain, "allowPartial": allowPartial]))
             }
             return Result(mutated: true)
         case "importYandexPlaylist":
@@ -94,10 +98,16 @@ final class NativeImportState {
             guard let playlists = result["playlists"] as? [Row] else { throw Failure(message: "Не удалось прочитать плейлисты") }
             return ["title": "Плейлисты Яндекса", "sections": [["footer": "Импортируется состав плейлиста. Звук скачивается отдельно; места недоступных треков сохраняются.", "rows": playlists.isEmpty ? [text("Плейлистов пока нет")] : playlists.map { button(($0["name"] as? String ?? "Плейлист") + " · \(($0["count"] as? Int) ?? 0)", "importYandexPlaylist", ["kind": $0["kind"] ?? ""]) }]]]
         }
-        if let id = job?["id"] as? String {
+        if let id = job?["id"] as? String, job?["state"] as? String == "matching" {
             let current = generation
-            let fresh = try Self.checked(await request("GET", "/api/imports/" + Self.component(id), nil))
-            if !Task.isCancelled && current == generation && job?["id"] as? String == id { job = fresh }
+            let route = "/api/imports/" + (try Self.component(id))
+            let status = try await request("GET", route + "/status", nil)
+            if status["state"] as? String == "matching" {
+                if !Task.isCancelled && current == generation && job?["id"] as? String == id { job?["counts"] = status["counts"] }
+            } else {
+                let fresh = try Self.checked(await request("GET", route, nil))
+                if !Task.isCancelled && current == generation && job?["id"] as? String == id { job = fresh }
+            }
         }
         if let job { return report(job) }
         let result = try await request("GET", "/api/imports", nil)
@@ -123,14 +133,15 @@ final class NativeImportState {
     }
     private func report(_ job: Row) -> Row {
         let rows = job["rows"] as? [Row] ?? [], matching = job["state"] as? String == "matching"
-        let matched = rows.filter { $0["status"] as? String == "matched" }.count, uncertain = rows.filter { $0["status"] as? String == "uncertain" }.count
-        let pending = rows.filter { $0["status"] as? String == "pending" }.count, missing = rows.filter { $0["status"] as? String == "missing" }.count
+        let progress = matching ? job["counts"] as? [String: Int] : nil
+        func count(_ status: String) -> Int { progress?[status] ?? rows.filter { $0["status"] as? String == status }.count }
+        let matched = count("matched"), uncertain = count("uncertain"), pending = count("pending"), missing = count("missing")
         var header: [Row] = [text(job["name"] as? String ?? "Импорт"), text("Найдено \(matched) · проверьте \(uncertain) · не найдено \(missing) · ищем \(pending)")]
         if job["complete"] as? Bool != true { header.append(text((job["note"] as? String ?? "Источник показал не весь список.") + " Проверьте список перед созданием плейлиста.")) }
         if let error = job["error"] as? String, !error.isEmpty { header.append(text(error)) }
         if matching { header.append(["kind": "progress", "title": "Сопоставление", "value": Double(rows.count - pending) / Double(max(1, rows.count))]) }
         header.append(button("Закрыть отчёт", "closeImport"))
-        let items: [Row] = rows.map { row in
+        let items: [Row] = (matching ? [] : rows).map { row in
             let position = row["position"] as? Int ?? 0, status = row["status"] as? String ?? "pending", candidate = row["candidate"] as? Row
             var actions: [Row] = []
             func action(_ title: String, _ symbol: String, _ name: String, _ extra: Row = [:]) -> Row {
@@ -149,8 +160,10 @@ final class NativeImportState {
                     "tag": ["matched": "Найдено", "uncertain": "Проверьте", "missing": "Не найдено", "pending": "Ищем…"][status] ?? status, "actions": actions]
         }
         var footer: [Row] = [["kind": "toggle", "title": "Добавить и непроверенные (\(uncertain))", "on": includeUncertain, "act": act("importUncertain")]]
+        let incomplete = job["complete"] as? Bool == false
+        if incomplete { footer.append(["kind": "toggle", "title": "Создать из доступной части списка", "on": allowPartial, "act": act("importPartial")]) }
         var create = button(job["playlistId"] is String ? "Обновить плейлист" : "Создать плейлист · \(matched + (includeUncertain ? uncertain : 0))", "importPlaylist")
-        create["disabled"] = matching || matched + (includeUncertain ? uncertain : 0) == 0
+        create["disabled"] = matching || (incomplete && !allowPartial) || matched + (includeUncertain ? uncertain : 0) == 0
         footer.append(create)
         if let id = job["playlistId"] as? String, let encoded = try? Self.component(id) { footer.append(["kind": "link", "title": "Открыть плейлист", "path": "/playlist/" + encoded]) }
         var page: Row = ["title": "Импорт", "search": "Найти в отчёте", "sections": [audio, ["rows": header], ["rows": items], ["rows": footer, "footer": "Ненайденные треки можно выбрать вручную — они встанут на своё место."]]]

@@ -277,6 +277,20 @@
 
 .pc-backdrop[open] { display: grid; }
 .pc-backdrop::backdrop { background: transparent; }
+.pc-modal [hidden] { display: none !important; }
+.pc-backdrop.pc-peek {
+  place-items: start end;
+  padding: calc(var(--titlebar-h, 32px) + 10px) 16px 16px;
+  background: transparent;
+  backdrop-filter: none;
+}
+.pc-peek .pc-modal { width: min(390px, 100%); }
+.pc-return { margin: 0 16px 16px; }
+.pc-head-actions { display: flex; align-items: center; gap: 5px; }
+.pc-status { margin: 0 18px 8px; color: var(--text-2); }
+.pc-block-row[data-drop-target] { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+.pc-drag { display: grid; flex: none; place-items: center; width: 25px; padding-block: 4px; cursor: grab; color: var(--text-2); }
+.pc-drag:active { cursor: grabbing; }
 
 .pc-modal {
   color-scheme: dark;

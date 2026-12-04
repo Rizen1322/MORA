@@ -49,8 +49,9 @@ export class AppUpdates {
         this.token = result?.isUpdateAvailable ? result.cancellationToken : null;
         const info = result?.isUpdateAvailable ? result.updateInfo : null;
         const file = info?.files?.find((f) => /\.exe$/i.test(f.url));
-        this.set({ phase: info ? 'available' : 'current', version: info?.version ?? null,
-          size: Number.isFinite(file?.size) && file.size > 0 ? file.size : null, percent: 0, error: null });
+        const cached = info && result?.cached;
+        this.set({ phase: cached ? 'downloaded' : info ? 'available' : 'current', version: info?.version ?? null,
+          size: Number.isFinite(file?.size) && file.size > 0 ? file.size : null, percent: cached ? 100 : 0, error: null });
       } catch (error) { this.fail(error); }
       finally { this.pending = null; }
       return this.status();
@@ -92,10 +93,17 @@ export class AppUpdates {
     return this.status();
   }
 
+  installFailed() {
+    if (this.state.phase === 'installing') {
+      this.set({ phase: 'downloaded', error: 'Не удалось запустить установщик. Попробуйте ещё раз.' });
+    }
+    return this.status();
+  }
+
   start() {
     if (this.state.phase === 'disabled' || this.timers.length) return;
     const check = () => { void this.check(); };
-    this.timers.push(setTimeout(check, 15_000), setInterval(check, 6 * 3600_000));
+    this.timers.push(setTimeout(check, 3_000), setInterval(check, 6 * 3600_000));
     for (const timer of this.timers) timer.unref?.();
   }
 

@@ -101,4 +101,23 @@ describe('import jobs', () => {
     expect(a.services.imports.list()).toHaveLength(20);
     expect((a.services.imports as unknown as { searchCache: Map<string, unknown> }).searchCache.size).toBe(0);
   });
+
+  it('publishes progress rows and requires explicit confirmation for partial lists', async () => {
+    const updates: Array<{ positions: number[]; finished?: boolean }> = [];
+    const stop = a.services.events.on(event => {
+      if (event.type === 'import') updates.push({ positions: event.rows?.map(row => row.position) ?? [], finished: event.finished });
+    });
+    try {
+      const active = a.services.imports.fromFile('partial.csv', 'Title,Artist,Duration\nВерить,Yanix,209\nMissing,Nobody,130\n');
+      const job = await wait(active.id);
+      job.complete = false;
+      expect(updates.flatMap(event => event.positions).sort()).toEqual([0, 1]);
+      expect(updates.at(-1)?.finished).toBe(true);
+      const status = await a.app.inject({ method: 'GET', url: `/api/imports/${job.id}/status` });
+      expect(status.json()).toEqual({ state: 'ready', counts: { matched: 1, missing: 1, uncertain: 0, pending: 0 } });
+      const request = { method: 'POST' as const, url: `/api/imports/${job.id}/playlist` };
+      expect((await a.app.inject({ ...request, payload: {} })).statusCode).toBe(409);
+      expect((await a.app.inject({ ...request, payload: { allowPartial: true } })).statusCode).toBe(200);
+    } finally { stop(); }
+  });
 });

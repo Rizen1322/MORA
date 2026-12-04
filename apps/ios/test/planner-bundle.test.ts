@@ -36,6 +36,14 @@ describe('static iOS planner bundle', () => {
     const settings = { ...DEFAULT_AUTOMIX_SETTINGS, fallbackSeconds: 3 };
     expect(JSON.parse(bridge.planJSON(JSON.stringify({ a, b, position: 70, settings })))).toEqual(planRequestedTransition(a, b, 70, settings));
   });
+  it('can play tracks sequentially with AutoMix and ordinary crossfade off', () => {
+    const settings = { ...DEFAULT_AUTOMIX_SETTINGS, enabled: false, crossfadeEnabled: false };
+    const expected = planTransition(a, b, settings);
+    expect(expected).toMatchObject({ method: 'gapless', aExit: a.duration, bEntry: 0, duration: 0 });
+    expect(JSON.parse(bridge.planJSON(JSON.stringify({ a, b, settings })))).toEqual(expected);
+    expect(planTransition(a, b, { ...settings, crossfadeEnabled: true }).method).toBe('crossfade');
+    expect(planTransition(a, b, { ...settings, enabled: true }).method).toBe('fallback_crossfade');
+  });
   it('rejects malformed track and playback inputs', () => {
     expect(() => bridge.planJSON(JSON.stringify({ a: { ...a, duration: -1 }, b }))).toThrow('Invalid planner track');
     expect(() => bridge.planJSON(JSON.stringify({ a, b, position: -1 }))).toThrow('Invalid playback position');
