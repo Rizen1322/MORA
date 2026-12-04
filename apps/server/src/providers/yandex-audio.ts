@@ -206,7 +206,7 @@ export class YandexAudio {
     const temp = staging ? path.join(staging, 'track.mp3') : path.join(dir, `incoming-${crypto.randomUUID()}.mp3`);
     try {
       const checked = validateYandexMediaUrl(directUrl, this.apiBase);
-      const native = nativeDownload(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 120000, priority, signal,
+      const native = !staging && nativeDownload(checked.href, temp, { maxBytes: MAX_AUDIO_BYTES, timeoutMs: 120000, priority, signal,
         allowedDomains: ['yandex.net', 'yandex.ru', 'yandex.com', 'yandexmusic.net', 'yandexmusic.ru'],
         allowedOrigin: ['127.0.0.1', '[::1]', 'localhost'].includes(new URL(this.apiBase).hostname) ? new URL(this.apiBase).origin : undefined });
       if (native) await native;
