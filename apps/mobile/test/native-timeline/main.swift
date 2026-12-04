@@ -63,7 +63,10 @@ precondition(transition["durationFrames"] as? Double == 6 * 48000)
 let lanes = transition["lanes"] as! [[String: Any]]
 let outgoing = lanes[0]["points"] as! [[Double]], incoming = lanes[1]["points"] as! [[Double]]
 for i in outgoing.indices { precondition(abs(pow(outgoing[i][1], 2) + pow(incoming[i][1], 2) - 1) < 1e-12) }
-precondition(NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["enabled": false]) == nil)
+let disabled = NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["enabled": false])!
+let disabledPlan = disabled["plan"] as! [String: Any]
+precondition(disabledPlan["method"] as? String == "crossfade")
+precondition(disabledPlan["fallbackReason"] == nil)
 precondition(NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["fallbackSeconds": 0]) == nil)
 precondition(NativeMixTimeline.reserve(before: previous, next: ["mixingAllowed": false], frames: 48000, settings: [:]) == nil)
 precondition(NativeMixTimeline.reserve(before: ["duration": Double.nan, "mixingAllowed": true], next: candidate, frames: 48000, settings: [:]) == nil)

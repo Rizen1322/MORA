@@ -3,7 +3,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { Pause, Play, SkipBack, SkipForward, Waveform, CaretDown } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
-import { Cover, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
+import { useDialogFocus, useReducedMotion } from './common.tsx';
+import { CoverStack } from './CoverTransition.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
@@ -24,6 +25,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
     transition: s.player.transition?.active ? s.player.transition : null,
   })));
   const ready = useApp((s) => s.lyricsReady);
+  const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
   const t = trackOf(p.queue[p.index]?.trackId);
   const nextTrack = trackOf((p.transition?.active ? p.transition.plan.toTrackId : p.nextPlan?.toTrackId) ?? p.queue[p.index + 1]?.trackId);
   const transitionFrom = p.transition?.active ? trackOf(p.transition.plan.fromTrackId) : undefined;
@@ -107,7 +109,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
           <div className="t-title ellipsis">{t.title} — <span className="muted">{t.artist}</span></div>
         </div>
         <div className="party-actions">
-          {p.transition?.active ? (
+          {automixEnabled && (p.transition?.active ? (
             <TransitionMomentHud transition={p.transition} compact />
           ) : p.nextPlan ? (
             <span className="party-next-transition" title={`Следующий переход: ${methodShort(p.nextPlan)}`}>
@@ -115,7 +117,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
               <span className="party-next-label">Далее</span>
               <span className="party-next-method">{methodShort(p.nextPlan)}</span>
             </span>
-          ) : null}
+          ) : null)}
         </div>
         <WindowControls />
       </header>
@@ -125,10 +127,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
           <div className={`party-sleeve ${playing ? 'is-playing' : ''}`}>
             <div className="party-vinyl" aria-hidden="true" />
             <div className="party-covers">
-              {transitionFrom && transitionTo ? <>
-                <div className="party-cover-layer"><Cover url={transitionFrom.coverUrl} seed={transitionFrom.album || transitionFrom.id} alt={`Обложка: ${transitionFrom.title}`} /></div>
-                <div className="party-cover-layer" style={{ opacity: k }}><Cover url={transitionTo.coverUrl} seed={transitionTo.album || transitionTo.id} alt={`Обложка: ${transitionTo.title}`} /></div>
-              </> : <div className="party-cover-layer"><Swap k={t.id}><Cover url={t.coverUrl} seed={t.album || t.id} alt={`Обложка: ${t.title}`} /></Swap></div>}
+              <CoverStack current={t} from={transitionFrom ?? t} to={transitionTo && transitionTo.id !== t.id ? transitionTo : undefined} k={k} />
             </div>
           </div>
           {nextTrack && (

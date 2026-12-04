@@ -40,7 +40,7 @@ import { systemVolume, type PlayerSnapshot } from '../audio/controller.ts';
 import { artColors, deriveDynamicAccent, rawArtColors } from '../lib/color.ts';
 import { fmtTime, methodShort } from '../lib/format.ts';
 import { trackAlbumHref, go } from '../lib/router.ts';
-import type { Track } from '../lib/api.ts';
+import { CoverStack } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
@@ -486,53 +486,6 @@ export function MiniPlayer() {
       <div className="mini-wave-strip">
         <SeekSlot trackId={t.id} compact mini />
       </div>
-    </div>
-  );
-}
-
-type Layer = { track: Track; opacity?: number; enter?: boolean };
-
-/**
- * Cover crossfade: during an AutoMix blend B's cover fades in at the blend's own pace.
- * Keys are track ids, so the incoming layer stays the same element after the swap and
- * never flashes; a plain skip fades the new cover over the old one.
- */
-function CoverStack({ current, from, to, k }: { current: Track; from?: Track; to?: Track; k: number }) {
-  const blended = useRef<string | null>(null);
-  if (to) blended.current = to.id;
-  // Derived during render, so the old cover never disappears for a frame.
-  const [shown, setShown] = useState<{ cur: Track; leaving: Track | null }>({ cur: current, leaving: null });
-  if (shown.cur.id !== current.id) setShown({ cur: current, leaving: blended.current === current.id ? null : shown.cur });
-  const leaving = shown.leaving;
-  useEffect(() => {
-    if (!leaving) return;
-    const t = setTimeout(() => setShown((s) => ({ ...s, leaving: null })), 900);
-    return () => clearTimeout(t);
-  }, [leaving]);
-  // When a blend ends early, B is not fully opaque yet: keep A underneath until it is.
-  const [blendFrom, setBlendFrom] = useState<Track | null>(null);
-  const [hold, setHold] = useState<Track | null>(null);
-  if (to && from && blendFrom?.id !== from.id) setBlendFrom(from);
-  if (!(to && from) && blendFrom) {
-    setHold(blendFrom);
-    setBlendFrom(null);
-  }
-  useEffect(() => {
-    if (!hold) return;
-    const t = setTimeout(() => setHold(null), 700);
-    return () => clearTimeout(t);
-  }, [hold]);
-  const under = leaving ?? hold;
-  const layers: Layer[] = to && from
-    ? [{ track: from }, { track: to, opacity: smooth(Math.max(0, Math.min(1, k))) }]
-    : [...(under && under.id !== current.id ? [{ track: under }] : []), { track: current, enter: !!leaving }];
-  return (
-    <div className="fp-covers">
-      {layers.map(({ track, opacity, enter }) => (
-        <div key={track.id} className={`fp-cover-layer ${enter ? 'enter' : ''}`} style={opacity === undefined ? undefined : { opacity }}>
-          <Cover url={track.coverUrl} seed={track.album || track.id} alt={track.id === current.id ? `Обложка: ${track.album || track.title}` : ''} />
-        </div>
-      ))}
     </div>
   );
 }
