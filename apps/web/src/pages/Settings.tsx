@@ -608,6 +608,29 @@ function LanSyncGroup() {
 
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} МБ`;
 
+function HiResOutput() {
+  const [output, setOutput] = useState<{ enabled: boolean; sampleRate: number | null }>();
+  const [busy, setBusy] = useState(false);
+  const status = useApp(state => state.player.status);
+  const toast = useApp(state => state.toast);
+  useEffect(() => {
+    let active = true;
+    if (!busy) void desktop?.audioQuality?.().then(value => { if (active) setOutput(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [status, busy]);
+  const change = async (enabled: boolean) => {
+    setBusy(true);
+    try { setOutput(await desktop!.audioQuality!(enabled)); }
+    catch (error) { toast((error as Error).message, 'error'); }
+    finally { setBusy(false); }
+  };
+  const rate = output?.sampleRate ? `${(output.sampleRate / 1000).toLocaleString('ru-RU')} кГц` : null;
+  return <Row title="Hi‑Res Lossless" desc={<>До 24 бит / 192 кГц для файлов без потерь. Доступную частоту определяет формат вывода Windows.
+    {rate && <> Сейчас выводится {rate}.</>}</>}>
+    <Switch checked={output?.enabled ?? false} disabled={busy || !output} onChange={(enabled) => void change(enabled)} label="Hi‑Res Lossless" />
+  </Row>;
+}
+
 export function SettingsPage({ mix = false }: { mix?: boolean }) {
   const s = useApp((st) => st.settings);
   const save = useApp((st) => st.saveSettings);
@@ -763,6 +786,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
         </Group>}
 
         {!mix && <><Group title="Воспроизведение" id="prefs-playback">
+          {desktop?.audioQuality && <HiResOutput />}
           <Row title="Продолжать радио после конца очереди" desc="Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.">
             <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
           </Row>

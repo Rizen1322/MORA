@@ -2,6 +2,48 @@ import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, planRequestedTransition, planTr
 import { expect, it, vi } from 'vitest';
 import { DesktopPlayback } from '../src/desktop-playback.ts';
 
+it('restarts playback at the selected PCM rate while preserving position and pause', async () => {
+  let host: DesktopPlayback;
+  let rate = 48000;
+  const audio = {
+    process: null as object | null,
+    start: vi.fn(async (_device?: string, hires?: boolean) => {
+      rate = hires ? 192000 : 48000;
+      audio.process = {};
+      return { sampleRate: rate, queueFrames: rate / 24 };
+    }),
+    stop: vi.fn(async () => { audio.process = null; }),
+    feedFile: vi.fn(async () => {}),
+    command: vi.fn(async (value: any) => {
+      if (value.cmd !== 'start') return;
+      queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: true, main: value.deck,
+        decks: [0, 1].map(deck => ({ token: deck === value.deck ? value.token : null, playing: deck === value.deck,
+          position: value.frame, totalFrames: rate * 20, starved: false, ratio: 1, bufferedAhead: rate * 2 })),
+        transition: null, limiterDb: 0, peak: 0 }));
+    }),
+  };
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (new URL(url).pathname !== '/internal/desktop/pcm-source') return Response.json({});
+    const body = JSON.parse(String(init?.body));
+    return Response.json({ path: 'music.f32', finalPath: 'music.f32', format: 'f32le', totalFrames: body.sampleRate * 20,
+      availableFrames: body.sampleRate * 20, complete: true, track: { trackId: body.trackId, title: 'Track', artist: '',
+        duration: 20, coverUrl: '', mixingAllowed: true } });
+  });
+  host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: 'test' }),
+    ready: vi.fn(), track: vi.fn(), fetch: fetcher as typeof fetch });
+  try {
+    const entry = { trackId: 'hires-track', entryId: 'same-entry' };
+    await host.startSource(entry, { sampleRate: 48000, position: 3.25, paused: true });
+    expect(await host.setHiRes(true)).toBe(192000);
+    expect(host.state()).toMatchObject({ sampleRate: 192000, position: 3.25, playing: false, currentTrack: entry });
+    expect(audio.start).toHaveBeenLastCalledWith('', true);
+    const pcmCalls = fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/internal/desktop/pcm-source');
+    expect(JSON.parse(String(pcmCalls.at(-1)?.[1]?.body)).sampleRate).toBe(192000);
+    expect(await host.setHiRes(false)).toBe(48000);
+    expect(host.state()).toMatchObject({ sampleRate: 48000, position: 3.25, playing: false, currentTrack: entry });
+  } finally { await host.stop(); }
+});
+
 it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an estimated length of %i frames until the real end', async (estimate) => {
   const chunk = Math.max(2, Math.floor(estimate / CHUNK_FRAMES));
   const total = (chunk + 2) * CHUNK_FRAMES + 123;

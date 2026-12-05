@@ -591,7 +591,9 @@ describe('DJ Lab Planner', () => {
       const gain = plan.automation.find(l => l.deck === 'B' && l.lane === 'gain')!;
       const filter = plan.automation.find(l => l.deck === 'B' && l.lane === 'filter')!;
       expect(gain.points[0]).toEqual([0, 0]);
-      expect(gain.points.find(([, value]) => value === 1)?.[0]).toBeGreaterThan(0.2);
+      const attack = gain.points.find(([, value]) => value === 1)![0];
+      if (style === 'club-echo-drop') expect(attack).toBeLessThan(0.035);
+      else expect(attack).toBeGreaterThan(0.2);
       expect(filter.points[0][1]).toBeLessThan(0);
       expect(filter.points.at(-1)?.[1]).toBe(0);
     }

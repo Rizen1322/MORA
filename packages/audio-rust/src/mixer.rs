@@ -1518,7 +1518,7 @@ pub struct Mixer {
 }
 impl Mixer {
     pub fn new(sr: u32) -> Result<Self, String> {
-        if ![44100, 48000, 88200, 96000].contains(&sr) {
+        if ![44100, 48000, 88200, 96000, 176400, 192000].contains(&sr) {
             return Err("Unsupported sample rate".into());
         }
         let sr = sr as f64;

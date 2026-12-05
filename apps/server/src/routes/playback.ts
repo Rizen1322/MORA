@@ -8,7 +8,7 @@ import { getSettings } from '../automix.ts';
 import { kvGet, kvSet, q } from '../db.ts';
 import { applySavedRecipe, assertRecordingsUnchanged, recipeContext, recordingSnapshot, type RecipeContext } from '../phrase-recipes.ts';
 
-const ALLOWED_RATES = new Set([22050, 32000, 44100, 48000, 88200, 96000]);
+const ALLOWED_RATES = new Set([22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000]);
 const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
 const DJ_PROFILES = [
   { id: 'chill', name: 'Чилл / Лаунж', description: 'Мягкие переходы без резких трюков и луп-роллов' },
@@ -271,7 +271,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const t = lib.media(trackId);
     if (!t) return null;
     const key = s.publicMusic.pcmKey(t.id, t.content_hash);
-    const sr = [48000, 44100, 96000, 88200, 32000, 22050].find(rate => { const st = pcm.status(key, rate); return st && !st.error; });
+    const sr = [48000, 44100, 96000, 88200, 192000, 176400, 32000, 22050].find(rate => { const st = pcm.status(key, rate); return st && !st.error; });
     if (!sr) return null;
     const { entry } = await pcmEntry(trackId, sr);
     const start = Math.floor(from * sr), frames = Math.ceil((to - from) * sr);

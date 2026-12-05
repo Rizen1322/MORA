@@ -41,14 +41,17 @@ fn select(id: &str) -> Result<cpal::Device, String> {
             .ok_or("Audio output is no longer available".into())
     }
 }
-fn config(device: &cpal::Device, sr: Option<u32>) -> Result<cpal::SupportedStreamConfig, String> {
+fn config(device: &cpal::Device, sr: Option<u32>, hires: bool) -> Result<cpal::SupportedStreamConfig, String> {
     let ranges: Vec<_> = device
         .supported_output_configs()
         .map_err(|e| e.to_string())?
         .collect();
     // Stereo first; a surround device (e.g. a 7.1 headset in shared mode) gets L/R on its front pair.
+    let standard = [48000, 44100, 96000, 88200, 192000, 176400];
+    let high_resolution = [192000, 176400, 96000, 88200, 48000, 44100];
+    let rates = if hires { high_resolution } else { standard };
     for stereo_only in [true, false] {
-        for rate in sr.map_or(vec![48000, 44100, 96000, 88200], |s| vec![s]) {
+        for rate in sr.map_or_else(|| rates.to_vec(), |s| vec![s]) {
             if let Some(r) = ranges.iter().find(|r| {
                 (if stereo_only { r.channels() == 2 } else { r.channels() > 2 })
                     && r.min_sample_rate().0 <= rate
@@ -59,7 +62,7 @@ fn config(device: &cpal::Device, sr: Option<u32>) -> Result<cpal::SupportedStrea
             }
         }
     }
-    Err("Audio output must support float PCM with at least two channels at 44.1, 48, 88.2 or 96 kHz".into())
+    Err("Audio output must support stereo float PCM at a supported rate from 44.1 to 192 kHz".into())
 }
 struct Output {
     _stream: cpal::Stream,
@@ -68,9 +71,11 @@ struct Output {
     underruns: Arc<AtomicU64>,
     presented: Arc<AtomicU64>,
     error: Arc<std::sync::Mutex<Option<String>>>,
+    queue_frames: usize,
 }
 fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig) -> Result<Output, String> {
-    let (mut producer, mut consumer) = rtrb::RingBuffer::<[f32; 2]>::new(4096);
+    let queue_frames = (c.sample_rate().0 as usize / 24).max(2048).next_multiple_of(128);
+    let (mut producer, mut consumer) = rtrb::RingBuffer::<[f32; 2]>::new(queue_frames * 2);
     let (mut monitor, capture) = rtrb::RingBuffer::<[f32; 2]>::new(8192);
     let underruns = Arc::new(AtomicU64::new(0));
     let u = underruns.clone();
@@ -107,11 +112,12 @@ fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig) -> Result<Outp
             None,
         )
         .map_err(|e| e.to_string())?;
-    for _ in 0..2048 {
+    for _ in 0..queue_frames {
         producer.push([0., 0.]).map_err(|e| e.to_string())?;
     }
     stream.play().map_err(|e| e.to_string())?;
     Ok(Output {
+        queue_frames,
         _stream: stream,
         producer,
         capture,
@@ -188,9 +194,9 @@ fn flush_control(pending: &mut VecDeque<Value>, wire: &mpsc::SyncSender<Value>) 
     Ok(())
 }
 
-fn realtime(id: &str) -> Result<(), String> {
+fn realtime(id: &str, hires: bool) -> Result<(), String> {
     let device = select(id)?;
-    let c = config(&device, None)?;
+    let c = config(&device, None, hires)?;
     let sr = c.sample_rate().0;
     let mut sink = output(&device, &c)?;
     let mut mixer = Mixer::new(sr)?;
@@ -207,7 +213,7 @@ fn realtime(id: &str) -> Result<(), String> {
             }
         }
     });
-    wire.send(json!({"type":"ready","sampleRate":sr,"engine":"rust","queueFrames":2048}))
+    wire.send(json!({"type":"ready","sampleRate":sr,"engine":"rust","queueFrames":sink.queue_frames}))
         .map_err(|e| e.to_string())?;
     thread::spawn(move || {
         let stdin = io::stdin();
@@ -273,7 +279,7 @@ fn realtime(id: &str) -> Result<(), String> {
                 Some("output") => {
                     let id = v["device"].as_str().unwrap_or("");
                     select(id)
-                        .and_then(|d| config(&d, Some(sr)).and_then(|c| output(&d, &c)))
+                        .and_then(|d| config(&d, Some(sr), hires).and_then(|c| output(&d, &c)))
                         .map(|o| {
                             sink = o;
                             suspended = false;
@@ -292,7 +298,7 @@ fn realtime(id: &str) -> Result<(), String> {
         if let Some(error) = sink.error.lock().map_err(|e| e.to_string())?.take() {
             return Err(format!("Audio device error: {error}"));
         }
-        while !suspended && sink.producer.slots() >= 128 && sink.producer.slots() > 4096 - 2048 {
+        while !suspended && sink.producer.slots() > sink.queue_frames {
             let (mut l, mut r) = ([0.; 128], [0.; 128]);
             let start = Instant::now();
             mixer.process(&mut l, &mut r);
@@ -442,7 +448,7 @@ fn main() {
     let result=match args.get(1).map(String::as_str) {
         Some("--offline") if args.len()==5=>offline(&args[2],&args[3],&args[4]),
         Some("--devices")=>devices().and_then(|ds| { let list:Vec<_>=ds.iter().map(|(id,name,_)|json!({"deviceId":id,"label":name})).collect();serde_json::to_writer(io::stdout(),&list).map_err(|e|e.to_string()) }),
-        Some("--realtime")=>realtime(args.get(2).map_or("",String::as_str)),
+        Some("--realtime")=>realtime(args.get(2).map_or("",String::as_str), args.get(3).is_some_and(|v| v == "--hi-res")),
         Some("--analyze") if args.len()>=4=>analyze(&args[2],&args[3],args.get(4).and_then(|v|v.parse().ok()).unwrap_or(300.)),
         Some("--compute")=>compute(),
         Some("--compute-server")=>mora_audio::compute::server(),

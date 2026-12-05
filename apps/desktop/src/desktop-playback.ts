@@ -6,7 +6,7 @@ import { NativeListening } from './native-listening.ts';
 
 interface Audio {
   process: unknown;
-  start(device?: string): Promise<{ sampleRate: number; queueFrames: number }>;
+  start(device?: string, hires?: boolean): Promise<{ sampleRate: number; queueFrames: number }>;
   command(value: object): Promise<void>;
   feedFile(value: object): Promise<void>;
   stop(): Promise<void>;
@@ -101,6 +101,7 @@ export class DesktopPlayback {
   private failureStreak = 0;
   private values: NativeMixSettings = {};
   private device = '';
+  private hires = false;
   private retireUntil = [0, 0];
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private confirmations = new Map<string, () => void>();
@@ -351,7 +352,12 @@ export class DesktopPlayback {
     await this.setDevice(snapshot.device);
     // Restore the queue and position, but never resume playback just because MORA
     // was closed while music was playing. The listener presses Play explicitly.
-    await this.startSource(snapshot.queue[snapshot.index], { ...snapshot.settings, sampleRate: this.sampleRate, position: snapshot.position, paused: true });
+    await this.restoreSession(snapshot, true, false);
+  }
+
+  private async restoreSession(snapshot: NativeRecoverySnapshot, paused: boolean, allowDisliked: boolean): Promise<void> {
+    await this.startSource(snapshot.queue[snapshot.index], { ...snapshot.settings, sampleRate: this.sampleRate,
+      position: snapshot.position, paused, allowDisliked });
     if (!this.current) return;
     this.current.index = snapshot.index;
     this.history = snapshot.queue.slice(0, snapshot.index + 1);
@@ -387,7 +393,7 @@ export class DesktopPlayback {
     };
     try {
       if (!this.audio.process) {
-        const ready = await this.audio.start(this.device);
+        const ready = await this.audio.start(this.device, this.hires);
         if (generation !== this.generation) throw Error('Запуск отменён');
         this.sampleRate = ready.sampleRate; this.options.ready(this.sampleRate);
       }
@@ -979,6 +985,31 @@ export class DesktopPlayback {
     if (typeof device !== 'string' || device.length > 4096) throw Error('Некорректное устройство');
     if (this.audio.process) await this.audio.command({ cmd: 'output', device });
     this.device = device;
+  }
+
+  setHiRes(enabled: boolean): Promise<number | null> {
+    const change = this.commandTail.then(async () => {
+      if (enabled === this.hires) return this.audio.process ? this.sampleRate : null;
+      if (this.starting) throw Error('Дождитесь загрузки текущего трека');
+      const previous = this.hires;
+      const snapshot = this.recoverySnapshot();
+      const paused = this.paused || this.ended;
+      const allowDisliked = !!this.current && this.manualDislikedEntryId === this.current.entryId;
+      await this.stop();
+      this.hires = enabled;
+      if (!snapshot) return null;
+      try {
+        await this.restoreSession(snapshot, paused, allowDisliked);
+        return this.sampleRate;
+      } catch (error) {
+        await this.stop();
+        this.hires = previous;
+        await this.restoreSession(snapshot, paused, allowDisliked).catch(() => {});
+        throw error;
+      }
+    });
+    this.commandTail = change.catch(() => {});
+    return change;
   }
   private emitSnapshot(): void {
     if (!this.starting) this.options.snapshot?.(this.snapshot());

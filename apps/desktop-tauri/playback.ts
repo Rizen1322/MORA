@@ -30,7 +30,8 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   let settings: any;
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { settings = {}; }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
-  settings.audio = { ...audioPreferences(settings.audio), outputDevice: typeof settings.audio?.outputDevice === 'string' && settings.audio.outputDevice.length <= 4096 ? settings.audio.outputDevice : '' };
+  settings.audio = { ...audioPreferences(settings.audio), hires: settings.audio?.hires === true,
+    outputDevice: typeof settings.audio?.outputDevice === 'string' && settings.audio.outputDevice.length <= 4096 ? settings.audio.outputDevice : '' };
   const saveDesktopJson = () => {
     fs.mkdirSync(profile, { recursive: true });
     const temp = `${file}.${process.pid}.tmp`;
@@ -256,6 +257,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   });
   await syncDislikes();
   await playback.setDevice(settings.audio.outputDevice);
+  await playback.setHiRes(settings.audio.hires);
   await playback.settings(audioOutputSettings(settings.audio));
   const timer = setInterval(() => { void checkpoint(); syncPlaybackPresence(false); }, 2000);
   timer.unref();
@@ -273,7 +275,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     if (playback.state().active) throw Error('Аудиопоток уже управляется нативным плеером');
     const device = request.body?.device ?? '';
     if (typeof device !== 'string' || device.length > 4096) throw Error('Некорректное устройство');
-    media.reset(); const ready = await audio.start(device); media.start(ready.sampleRate); saveAudio({}, device); return ready;
+    media.reset(); const ready = await audio.start(device, settings.audio.hires); media.start(ready.sampleRate); saveAudio({}, device); return ready;
   });
   app.post<{ Body: { cmd?: unknown; device?: unknown; L?: unknown; R?: unknown } }>('/api/desktop/audio-command', { bodyLimit: 1024 * 1024 }, async request => {
     const command = request.body;
@@ -305,6 +307,20 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       globalHotkeys: desktopSettings.globalHotkeys,
       audio: settings.audio,
     };
+  });
+  app.get('/api/desktop/audio-quality', async () => ({
+    enabled: settings.audio.hires,
+    sampleRate: playback.state().active ? playback.state().sampleRate : null,
+  }));
+  app.post<{ Body: { enabled?: unknown } }>('/api/desktop/audio-quality', async (request, reply) => {
+    const enabled = request.body?.enabled;
+    if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Некорректная настройка качества' });
+    try {
+      const sampleRate = await playback.setHiRes(enabled);
+      settings.audio.hires = enabled;
+      saveDesktopJson();
+      return { enabled, sampleRate };
+    } catch (error) { return reply.code(502).send({ error: (error as Error).message }); }
   });
   app.get('/api/desktop/discord-rpc', async () => discord.status());
   app.get('/api/desktop/appearance', async () => ({ config: settings.appearance ?? null }));

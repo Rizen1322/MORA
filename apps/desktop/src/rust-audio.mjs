@@ -25,13 +25,13 @@ export class RustAudio {
       });
     });
   }
-  async start(device = '') {
+  async start(device = '', hires = false) {
     if (typeof device !== 'string' || device.length > 4096) throw new Error('Некорректное аудиоустройство');
     const generation = ++this.generation;
     await this.stopProcess();
     if (generation !== this.generation) throw new Error('Запуск аудиодвижка отменён');
     return new Promise((resolve, reject) => {
-      const proc = this.launch(this.executable, ['--realtime', device], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = this.launch(this.executable, ['--realtime', device, ...(hires ? ['--hi-res'] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       this.process = proc;
       let ready = false, finished = false;
       const timer = setTimeout(() => fail(new Error('Rust-аудиодвижок не ответил при запуске')), 10000);
@@ -58,7 +58,7 @@ export class RustAudio {
         let event;
         try { event = JSON.parse(line); } catch { return fail(new Error('Некорректный ответ аудиодвижка')); }
         if (event.type === 'ready' && !ready) {
-          if (![44100, 48000, 88200, 96000].includes(event.sampleRate)) return fail(new Error('Некорректная частота аудиодвижка'));
+          if (![44100, 48000, 88200, 96000, 176400, 192000].includes(event.sampleRate)) return fail(new Error('Некорректная частота аудиодвижка'));
           ready = true;
           clearTimeout(timer);
           if (this.cancelStartup === cancelStartup) this.cancelStartup = null;

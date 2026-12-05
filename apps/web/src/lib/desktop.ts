@@ -18,6 +18,7 @@ export interface DesktopBridge {
   audioCommand?(command: import('../audio/engine.worklet.ts').EngineCommand | { cmd: 'output'; device: string } | { cmd: 'suspend' | 'resume' }): Promise<void>;
   audioStop?(): Promise<void>;
   audioDevices?(): Promise<{ deviceId: string; label: string }[]>;
+  audioQuality?(enabled?: boolean): Promise<{ enabled: boolean; sampleRate: number | null }>;
   onAudio?(cb: (event: import('../audio/engine.worklet.ts').EngineEvent | { type: 'fatal'; error: string } | { type: 'waveform'; samples: number[] }) => void): () => void;
   setWaveformEnabled?(enabled: boolean): void;
   appUpdateStatus(): Promise<AppUpdateStatus>;
