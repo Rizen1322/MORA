@@ -844,12 +844,13 @@ export class YandexProvider implements Provider {
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {
     const track = this.lib.get(src.track_id);
     if (!track) throw new Error('Трек не найден');
-    const meta = JSON.parse(src.meta || '{}') as { audioHash?: string };
+    const meta = JSON.parse(src.meta || '{}') as { audioHash?: string; bitrate?: number };
     // A row imported without audio has no verified hash yet: download the recording and rebind the library to what arrived.
     const verified = /^[a-f\d]{64}$/.test(track.content_hash);
     if (verified && meta.audioHash && meta.audioHash !== track.content_hash) throw new Error('Версия аудио Яндекса не совпадает с сохранённым анализом');
     const media = verified
-      ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority })
+      ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority,
+        expectedBitrate: Number.isFinite(meta.bitrate) && meta.bitrate! > 0 ? meta.bitrate : undefined })
       : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, undefined, { signal, priority });
     this.bindPrepared(track, src, media, meta);
     return media.file;

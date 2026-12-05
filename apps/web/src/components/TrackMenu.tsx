@@ -1,17 +1,18 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowBendDownRight, Heart, HeartBreak, ListPlus, MusicNotesPlus, PencilSimple, Play, Trash, User, VinylRecord, ChartLine, ArrowSquareOut, Waveform, Swap, DownloadSimple, Radio, CaretRight, ArrowLeft } from '@phosphor-icons/react';
+import { ArrowBendDownRight, Heart, HeartBreak, ListPlus, MusicNotesPlus, PencilSimple, Play, Trash, User, VinylRecord, ChartLine, ArrowSquareOut, Waveform, Swap, DownloadSimple, Radio, CaretRight, ArrowLeft, Tag } from '@phosphor-icons/react';
 import { startArtistRadio, startSimilar } from '../lib/radio.ts';
 import { openVersionPanel } from './VersionPanel.tsx';
 import { api, type Track } from '../lib/api.ts';
 import { trackAlbumHref, trackArtistLinks, go } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
 import { ConfirmModal, Cover, Menu, Modal, PromptModal } from './common.tsx';
+import { AutoTagModal } from './AutoTagModal.tsx';
 import { react } from './TrackList.tsx';
 import { desktop } from '../lib/desktop.ts';
 
 export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Track; x: number; y: number; onClose: () => void; onPlay: () => void; extra?: ReactNode }) {
-  const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | null>(null);
+  const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | 'autotag' | null>(null);
   const [section, setSection] = useState<'discover' | 'info' | 'manage' | null>(null);
   const returnFocus = useRef(document.activeElement as HTMLElement | null);
   const toast = useApp((s) => s.toast);
@@ -117,6 +118,15 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
             role="menuitem"
             onClick={(e) => {
               e.stopPropagation();
+              setModal('autotag');
+            }}
+          >
+            <Tag size={18} /> Найти метаданные
+          </button>
+          <button
+            role="menuitem"
+            onClick={(e) => {
+              e.stopPropagation();
               setModal('edit');
             }}
           >
@@ -138,6 +148,7 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
       )}
       {modal === 'playlist' && <PlaylistPicker trackIds={[track.id]} onClose={close} />}
       {modal === 'edit' && <EditTrack track={track} onClose={close} />}
+      {modal === 'autotag' && <AutoTagModal track={track} onClose={close} />}
       {modal === 'delete' && (
         <ConfirmModal
           title="Удалить трек?"

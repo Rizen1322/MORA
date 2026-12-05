@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
-import { RustAudio } from '../src/rust-audio.mjs';
+import { RustAudio } from '../../desktop-tauri/lib/rust-audio.mjs';
 
 function process() {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: null as unknown as Writable, kill: vi.fn() });

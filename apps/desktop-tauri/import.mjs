@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { publishLibrary } from '../desktop/src/publish.mjs';
+import { publishLibrary } from './lib/publish.mjs';
 import { openSecret, sealSecret } from '../server/src/providers/base.ts';
 
 const [source, dataDir] = process.argv.slice(2);

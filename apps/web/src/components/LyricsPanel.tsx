@@ -80,7 +80,8 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
       <div className="queue-head">
         <div><h2 className="section-title">Текст</h2>{!embedded && <p className="caption dim queue-subtitle ellipsis">{t ? `${t.artist} — ${t.title}` : 'Ничего не играет'}</p>}</div>
         <div className="playlist-refresh-actions">
-          {t && <button className="icon-btn" aria-label="Редактировать текст" onClick={() => setEditing(recording)}><PencilSimple size={19} /></button>}
+          {t && <button className="btn btn-ghost btn-sm" aria-label="Редактировать текст" disabled={!current?.data && !current?.error}
+            onClick={() => setEditing(recording)}><PencilSimple size={17} />Редактировать</button>}
           <button className="icon-btn" aria-label={embedded ? 'Вернуться к обложке' : 'Закрыть'} onClick={() => onClose ? onClose() : setPanel(null)}><X size={20} /></button>
         </div>
       </div>

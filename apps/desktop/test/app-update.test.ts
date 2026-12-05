@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error desktop shell modules are plain ESM JavaScript
-import { AppUpdates } from '../src/app-update.mjs';
+import { AppUpdates } from '../../desktop-tauri/lib/app-update.mjs';
 
 function fixture(enabled = true) {
   const token = { cancelled: false, cancel() { this.cancelled = true; } };

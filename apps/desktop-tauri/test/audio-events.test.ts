@@ -9,7 +9,7 @@ import type { DesktopBridge } from '../../web/src/lib/desktop.ts';
 import { createPlaybackHost } from '../playback.ts';
 
 const capture = vi.hoisted(() => ({ emit: (_event: unknown) => {} }));
-vi.mock('../../desktop/src/rust-audio.mjs', () => ({ RustAudio: class {
+vi.mock('../lib/rust-audio.mjs', () => ({ RustAudio: class {
   process = null;
   constructor(_file: string, emit: (e: unknown) => void) { capture.emit = emit; }
   stop = async () => {};

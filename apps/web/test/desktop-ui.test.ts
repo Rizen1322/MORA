@@ -52,6 +52,7 @@ import { TrackList } from '../src/components/TrackList.tsx';
 import { WordLyricLine } from '../src/components/WordLyricLine.tsx';
 import { ConfirmModal, PromptModal } from '../src/components/common.tsx';
 import { LyricsPanel } from '../src/components/LyricsPanel.tsx';
+import { retimeLyricLine } from '../src/components/LyricsEditor.tsx';
 import { PlaylistBackup } from '../src/components/PlaylistBackup.tsx';
 import { TrackMenu } from '../src/components/TrackMenu.tsx';
 
@@ -75,6 +76,12 @@ function find(node: any, predicate: (node: any) => boolean): any {
 }
 const inputOf = (node: any) => find(node, child => child.type === 'input');
 const track = { id: 'a', title: 'song', artist: '', album: '', albumArtist: '', genre: '', duration: 100, status: 'ok', reaction: 0, analysis: {}, addedAt: 0 } as any;
+
+it('moves repeated LRC timestamps and preserves the gaps between words', () => {
+  expect(retimeLyricLine('[00:01.000][00:11.000]<00:01.050>Hello<00:01.350><00:01.500> world<00:01.900>', 3.25))
+    .toBe('[00:03.250][00:13.250]<00:03.300>Hello<00:03.600><00:03.750> world<00:04.150>');
+  expect(retimeLyricLine('New line', 5)).toBe('[00:05.000]New line');
+});
 beforeEach(() => {
   h.values = []; h.cursor = 0; h.effects = []; h.dirty = false;
   h.state = { tracks: new Map([['a', track]]), hiddenTracks: new Set<string>(), order: ['a'], providers: [], toast: h.toast,

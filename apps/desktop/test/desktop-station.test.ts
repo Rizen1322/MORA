@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { DEFAULT_AUTOMIX_SETTINGS } from '@automix/core';
-import { DesktopPlayback } from '../src/desktop-playback.ts';
+import { DesktopPlayback } from '../../desktop-tauri/lib/desktop-playback.ts';
 
 function setup() {
   let host: DesktopPlayback, stationId = 0, playId = 0;

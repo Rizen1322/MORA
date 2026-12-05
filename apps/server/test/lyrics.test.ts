@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findLyrics, parseLrc, parseWhisperLyrics } from '../src/lyrics.ts';
+import { findLyrics, lyricsFromText, parseLrc, parseWhisperLyrics, sanitizeLyrics } from '../src/lyrics.ts';
 import { registerLyricsRoutes } from '../src/routes/lyrics.ts';
 import type { Services } from '../src/app.ts';
 
@@ -146,5 +146,23 @@ describe('lyrics first-load recovery', () => {
       expect(reply.statusCode).toBe(200);expect(offline).not.toHaveBeenCalled();
       expect(reply.json().wordLines[0].words[1]).toEqual({ t: 1.35, end: 1.7, text: ' world.' });
     } finally { await app.close(); await fs.rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('strips NetEase JSON credit lines from plain, LRC, and cached lyrics', () => {
+    const jsonCredit1 = '{"t":-1,"c":[{"tx":"作词: "},{"tx":"Rejoice Zandile Mazithulela"}]}';
+    const jsonCredit2 = '{"t":-1,"c":[{"tx":"作曲: "},{"tx":"Rejoice Zandile Mazithulela"}]}';
+    expect(lyricsFromText(`${jsonCredit1}\n${jsonCredit2}`, 'netease').status).toBe('none');
+    const mixed = lyricsFromText(`[00:00.00]${jsonCredit1}\n[00:12.50]Real lyric line\n${jsonCredit2}`, 'netease');
+    expect(mixed.status).toBe('synced');
+    expect(mixed.lines).toEqual([{ t: 12.5, text: 'Real lyric line' }]);
+    expect(mixed.plain).toBe('Real lyric line');
+    const cleaned = sanitizeLyrics({
+      status: 'plain',
+      lines: [],
+      plain: `${jsonCredit1}\nReal plain line\n${jsonCredit2}`,
+      source: 'netease',
+    });
+    expect(cleaned.status).toBe('plain');
+    expect(cleaned.plain).toBe('Real plain line');
   });
 });

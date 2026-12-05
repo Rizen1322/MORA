@@ -1,11 +1,18 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import path from 'node:path';
 
-const SCHEMA = `
+/** Connection pragmas; they must run outside a transaction. */
+const PRAGMAS = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+`;
 
+/**
+ * v1: the schema of the first release. `CREATE ... IF NOT EXISTS` keeps it a safe
+ * baseline for databases created by a build that did not track a schema version.
+ */
+const BASELINE = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS tracks (
@@ -202,19 +209,58 @@ CREATE TABLE IF NOT EXISTS watch_folders (
 
 export type Db = DatabaseSync;
 
+interface Migration {
+  version: number;
+  name: string;
+  up(db: Db): void;
+}
+
+function hasColumn(db: Db, table: string, column: string): boolean {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+}
+
+/** Forward-only migrations, applied in order and tracked by PRAGMA user_version. */
+const MIGRATIONS: Migration[] = [
+  { version: 1, name: 'baseline schema', up: (db) => db.exec(BASELINE) },
+  {
+    version: 2,
+    name: 'listener ratings, saved and pinned',
+    up: (db) => {
+      // A database created by an older build may already have some of these columns
+      // from the former ad-hoc ALTERs, so add only the missing ones.
+      const additive: [table: string, column: string, definition: string][] = [
+        ['transition_log', 'rating', 'TEXT'],
+        ['transition_log', 'rating_reason', 'TEXT'],
+        ['transition_log', 'rated_at', 'INTEGER'],
+        // saved = the listener added it to the collection; 0 = a technical row created to play a search result.
+        // pinned = an explicit offline download, never removed by cache eviction.
+        ['tracks', 'saved', 'INTEGER NOT NULL DEFAULT 1'],
+        ['tracks', 'pinned', 'INTEGER NOT NULL DEFAULT 0'],
+      ];
+      for (const [table, column, definition] of additive)
+        if (!hasColumn(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    },
+  },
+];
+
+/** Applies every pending migration; each migration, its version bump and meta.schema commit atomically. */
+function migrate(db: Db): void {
+  const applied = (db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined)?.user_version ?? 0;
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= applied) continue;
+    tx(db, () => {
+      migration.up(db);
+      db.exec(`PRAGMA user_version = ${migration.version}`);
+      // meta.schema predates PRAGMA user_version; keep it in sync for older readers.
+      db.prepare("INSERT INTO meta(key, value) VALUES ('schema', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(migration.version));
+    });
+  }
+}
+
 export function openDb(dataDir: string): Db {
   const db = new DatabaseSync(path.join(dataDir, 'automix.sqlite'));
-  db.exec(SCHEMA);
-  // Additive columns for databases created before listener ratings existed.
-  const logCols = new Set((db.prepare('PRAGMA table_info(transition_log)').all() as { name: string }[]).map((c) => c.name));
-  for (const [col, type] of [['rating', 'TEXT'], ['rating_reason', 'TEXT'], ['rated_at', 'INTEGER']])
-    if (!logCols.has(col)) db.exec(`ALTER TABLE transition_log ADD COLUMN ${col} ${type}`);
-  // saved = the listener added it to the collection; 0 = a technical row created to play a search result.
-  // pinned = an explicit offline download, never removed by cache eviction.
-  const trackCols = new Set((db.prepare('PRAGMA table_info(tracks)').all() as { name: string }[]).map((c) => c.name));
-  for (const [col, type] of [['saved', 'INTEGER NOT NULL DEFAULT 1'], ['pinned', 'INTEGER NOT NULL DEFAULT 0']])
-    if (!trackCols.has(col)) db.exec(`ALTER TABLE tracks ADD COLUMN ${col} ${type}`);
-  db.prepare("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', '1')").run();
+  db.exec(PRAGMAS);
+  migrate(db);
   return db;
 }
 

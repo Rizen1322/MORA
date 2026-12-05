@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 // @ts-expect-error desktop shell modules are plain ESM JavaScript
-import { AppUpdates } from '../src/app-update.mjs';
+import { AppUpdates } from '../../desktop-tauri/lib/app-update.mjs';
 
 const require = createRequire(import.meta.url);
 const { NsisUpdater } = require('electron-updater');

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 // @ts-expect-error desktop shell modules are plain ESM JavaScript
-import { ResolverUpdater } from '../src/resolver-update.mjs';
+import { ResolverUpdater } from '../../desktop-tauri/lib/resolver-update.mjs';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });

@@ -14,6 +14,11 @@ vi.mock('../src/components/TransitionSummary.tsx', () => ({ TransitionSummary: (
 vi.mock('../src/components/PlaylistBackup.tsx', () => ({ PlaylistBackup: () => null }));
 vi.mock('../src/components/AppUpdates.tsx', () => ({ AppUpdates: () => null }));
 vi.mock('../src/components/DiskManagement.tsx', () => ({ DiskManagement: () => null }));
+vi.mock('../src/i18n/index.ts', async () => {
+  const { dictionaries } = await import('../src/i18n/dictionary.ts');
+  const t = (key: keyof typeof dictionaries.ru) => dictionaries.ru[key] ?? key;
+  return { t, useT: () => ({ t, language: 'ru', setLanguage: vi.fn() }) };
+});
 import { MorePage } from '../src/pages/Settings.tsx';
 
 beforeEach(() => { h.phone = true; h.nativeShell = true; h.enable.mockClear(); });

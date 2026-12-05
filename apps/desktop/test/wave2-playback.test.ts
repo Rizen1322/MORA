@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, planRequestedTransition, planTransition } from '@automix/core';
 import { describe, expect, it, vi } from 'vitest';
 import { EventHub } from '../../server/src/events.ts';
-import { DesktopPlayback } from '../src/desktop-playback.ts';
+import { DesktopPlayback } from '../../desktop-tauri/lib/desktop-playback.ts';
 import { createPlaybackHost } from '../../desktop-tauri/playback.ts';
 
 describe('Wave 2 DesktopPlayback mixnow & snapshot', () => {
@@ -179,7 +179,7 @@ const mocks = vi.hoisted(() => ({
   onSnapshot: null as ((s: any) => void) | null,
 }));
 
-vi.mock('../src/rust-audio.mjs', () => ({
+vi.mock('../../desktop-tauri/lib/rust-audio.mjs', () => ({
   RustAudio: class {
     process = {};
     stop = async () => {};
@@ -188,7 +188,7 @@ vi.mock('../src/rust-audio.mjs', () => ({
   },
 }));
 
-vi.mock('../src/windows-media.mjs', () => ({
+vi.mock('../../desktop-tauri/lib/windows-media.mjs', () => ({
   WindowsMedia: class {
     start() {}
     track() {}

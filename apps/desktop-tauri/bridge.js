@@ -101,7 +101,7 @@
       command: (action, value) => value === undefined ? native('command')(action) : native('command')(action, value),
     },
     audioStart: device => invoke('/api/desktop/audio-start', { device }),
-    audioQuality: enabled => invoke('/api/desktop/audio-quality', enabled === undefined ? undefined : { enabled }),
+    audioQuality: mode => invoke('/api/desktop/audio-quality', mode === undefined ? undefined : { mode }),
     audioCommand: command => invoke('/api/desktop/audio-command', command), audioStop: () => invoke('/api/desktop/audio-stop', {}),
     audioDevices: () => invoke('/api/desktop/audio-devices'), onAudio: callback => {
       const unsubscribe = subscribe(audioListeners)(callback);

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
-import { IDLE_SECONDS, watchPower } from '../src/idle-power.mjs';
+import { IDLE_SECONDS, watchPower } from '../../desktop-tauri/lib/idle-power.mjs';
 
 afterEach(() => { vi.useRealTimers(); });
 

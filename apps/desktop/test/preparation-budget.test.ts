@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PreparationBudget } from '../src/preparation-budget.ts';
+import { PreparationBudget } from '../../desktop-tauri/lib/preparation-budget.ts';
 
 describe('preparation budget', () => {
   it('increases the reserve for slow preparation and recovers as preparation speeds up', () => {

@@ -24,7 +24,7 @@
 ## Публикация
 
 1. Увеличить версию в `apps/desktop-tauri/src-tauri/tauri.conf.json`, `apps/desktop-tauri/src-tauri/Cargo.toml` и записи приложения в `Cargo.lock`.
-2. Прогнать тесты и typecheck, собрать общие ресурсы, Tauri и unified installer по [инструкции](../apps/desktop-tauri/README.md). Не использовать корневой `desktop:package`: он собирает старую Electron-оболочку.
+2. Прогнать тесты и typecheck, собрать общие ресурсы, Tauri и unified installer по [инструкции](../apps/desktop-tauri/README.md). Корневой `desktop:package` удалён вместе с Electron-оболочкой.
 3. Проверить `apps/desktop-tauri/dist-unified/latest.yml`: его версия, имя, размер и SHA-512 должны соответствовать готовому `MORA-Setup-<версия>.exe` из той же папки. Канал адаптера должен оставаться `https://github.com/Rizen1322/MORA/releases/latest/download/`.
 4. Создать тег и **черновик** GitHub Release. Загрузить `MORA-Setup-<версия>.exe`, его `.blockmap`, `latest.yml` и контрольную сумму `.sha256`.
 5. Проверить загрузку всех файлов и только затем опубликовать обычный release как latest. Не включать предварительную версию в стабильный канал и не заменять файлы уже опубликованной версии.

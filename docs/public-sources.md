@@ -60,6 +60,6 @@
 
 ## Следующему разработчику
 
-- Сборка: подготовить FFmpeg и yt-dlp соответствующими скриптами, затем `node apps/desktop/scripts/fetch-vocals.mjs --python <Python 3.12>` и `npm run desktop:package`. Python нужен машине сборки; слушатель получает зависимости внутри приложения.
+- Сборка: подготовить FFmpeg и yt-dlp соответствующими скриптами, затем `node apps/desktop-tauri/package.mjs` и `node apps/desktop-tauri/unified-installer.mjs` по [инструкции Tauri](../apps/desktop-tauri/README.md). `desktop:package` удалён вместе с Electron-оболочкой. Python нужен машине сборки; слушатель получает зависимости внутри приложения.
 - Браузерный режим: сервер сам найдёт `apps/desktop/vendor/yt-dlp` или `yt-dlp` в PATH (`YTDLP_PATH`), JS-runtime — текущий Node.
 - Приоритеты: оценка сохранённых примеров на слух, качество сложного вокала; возможное ускорение SoundCloud и ранний старт M4A/MP4. Обновление yt-dlp, ранний старт последовательных контейнеров, скорость/тон и автономный вокальный комплект реализованы, см. отчёты 0.1.2–0.3.0.

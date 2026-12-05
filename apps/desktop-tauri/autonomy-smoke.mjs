@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect, waitForPage } from '../desktop/scripts/cdp.mjs';
+import { connect, waitForPage } from './scripts/cdp.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 fs.mkdirSync(path.join(here, 'probe-profile'), { recursive: true });

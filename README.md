@@ -10,7 +10,7 @@
 
 Без аккаунтов: поиск и прослушивание публичных записей YouTube Music, YouTube и SoundCloud, импорт плейлистов Spotify/Apple Music/YouTube/файлов, загрузки для офлайна, тексты, 10-полосный эквалайзер, онлайн-радио. Подробно: [docs/public-sources.md](docs/public-sources.md).
 
-Исторические проверки: [поиск и каталог 0.3.7](docs/pc-release-0.3.7.md), [AutoMix 0.3.8](docs/pc-release-0.3.8.md). Каталог `apps/desktop` также содержит общие ресурсы и код воспроизведения, используемые Tauri; его прежняя Electron-оболочка больше не является текущим приложением. Корневые команды `desktop:dev` и `desktop:package` относятся к этой старой оболочке; для Tauri используйте [инструкцию сборки](apps/desktop-tauri/README.md).
+Исторические проверки: [поиск и каталог 0.3.7](docs/pc-release-0.3.7.md), [AutoMix 0.3.8](docs/pc-release-0.3.8.md). Каталог `apps/desktop` больше не содержит исходников приложения: здесь остались упаковочные ресурсы и legacy-тесты, а общий runtime живёт в `apps/desktop-tauri/lib`. Команды `desktop:dev` и `desktop:package` удалены; для сборки используйте [инструкцию Tauri](apps/desktop-tauri/README.md).
 
 В 0.3.0: независимые скорость и высота тона, автономный вокальный компонент и проверки реальных переходов. [Отчёт](docs/mora-audit-0.3.0.md).
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
-import { AppUpdates } from '../../desktop/src/app-update.mjs';
+import { AppUpdates } from '../lib/app-update.mjs';
 import { GithubNsisUpdater } from '../app-updater.mjs';
 
 const feed = (installer: Buffer, version = '0.4.3', sha512 = crypto.createHash('sha512').update(installer).digest('base64')) =>

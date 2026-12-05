@@ -6,7 +6,7 @@ import { parseFile } from 'music-metadata';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../app.ts';
 import { kvGet, kvSet } from '../db.ts';
-import { findLyrics, lyricsFromText, sidecarLyrics, type Lyrics, type TimedLyricLine } from '../lyrics.ts';
+import { findLyrics, lyricsFromText, sanitizeLyrics, sidecarLyrics, type Lyrics, type TimedLyricLine } from '../lyrics.ts';
 import { YandexProvider } from '../providers/yandex.ts';
 
 const lyricKey = (hash: string) => hash.replace(/[^a-zA-Z0-9]/g, '_');
@@ -18,7 +18,8 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
   const { lib, db } = s;
   const dir = path.join(s.cfg.dataDir, 'cache', 'lyrics');
   const pending = new Map<string, Promise<Lyrics>>();
-  const present = (lyrics: Lyrics, hash: string, offsetMs: number) => {
+  const present = (rawLyrics: Lyrics, hash: string, offsetMs: number) => {
+    const lyrics = sanitizeLyrics(rawLyrics);
     const wordLines: TimedLyricLine[] | null = lyrics.source === 'edit' || lyrics.lines.some(line => line.words?.length)
       ? null : s.stems.wordLyrics(hash);
     return { ...lyrics, ...(wordLines?.length ? { wordLines } : {}), offsetMs };
@@ -44,9 +45,10 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
       try {
         const c = JSON.parse(await fsp.readFile(file, 'utf8')) as { at: number; lyrics: Lyrics; version?: number };
         const oldWordTags = (c.version ?? 0) < 2 && c.lyrics.lines.some(line => /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/.test(line.text));
-        if (!oldWordTags && (c.lyrics.status === 'synced' || (c.version === 3 && Date.now() - c.at < NONE_TTL)))
+        const hasNeteaseJson = (c.version ?? 0) < 4 && (c.lyrics.plain.includes('{"t":') || c.lyrics.lines.some(line => line.text.includes('{"t":')));
+        if (!oldWordTags && !hasNeteaseJson && (c.lyrics.status === 'synced' || ((c.version ?? 0) >= 3 && Date.now() - c.at < NONE_TTL)))
           return present(c.lyrics, media.content_hash, offsetMs);
-        if (c.lyrics.status === 'plain') cached = c.lyrics;
+        if (c.lyrics.status === 'plain') cached = sanitizeLyrics(c.lyrics);
       } catch { /* rebuilt below */ }
     }
     // Ready local words must not wait behind a cold/offline LRCLIB lookup.
@@ -71,8 +73,8 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
       } : undefined);
       await fsp.mkdir(dir, { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
-      if (lyrics.status === 'none' && cached) lyrics = cached;
-      await fsp.writeFile(tmp, JSON.stringify({ at: Date.now(), version: 3, lyrics }));
+      if (lyrics.status === 'none' && cached && cached.status !== 'none') lyrics = cached;
+      await fsp.writeFile(tmp, JSON.stringify({ at: Date.now(), version: 4, lyrics }));
       await fsp.rename(tmp, file);
       return lyrics;
     };

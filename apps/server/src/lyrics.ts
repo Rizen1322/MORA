@@ -50,17 +50,44 @@ export function parseWhisperLyrics(raw: unknown, duration: number): TimedLyricLi
 const UA = 'MORA/0.1 (local desktop music player)';
 const NONE: Lyrics = { status: 'none', lines: [], plain: '', source: null };
 
+function isNeteaseJsonLine(line: string): boolean {
+  const stripped = line.replace(/^\s*(?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+\s*/, '').trim();
+  if (!stripped.startsWith('{') || !stripped.endsWith('}') || !stripped.includes('"t"') || !stripped.includes('"c"')) return false;
+  try {
+    const parsed = JSON.parse(stripped) as { t?: unknown; c?: unknown };
+    return typeof parsed?.t === 'number' && Array.isArray(parsed.c);
+  } catch {
+    return false;
+  }
+}
+
+export function stripNeteaseMetadata(text: string): string {
+  return text.split(/\r?\n/).filter(line => !isNeteaseJsonLine(line)).join('\n');
+}
+
+export function sanitizeLyrics(lyrics: Lyrics): Lyrics {
+  const lines = lyrics.lines.filter(line => !isNeteaseJsonLine(line.text));
+  const plain = lines.length && lines.length !== lyrics.lines.length
+    ? lines.map(line => line.text).join('\n')
+    : stripNeteaseMetadata(lyrics.plain).trim();
+  const lrc = lyrics.lrc !== undefined ? stripNeteaseMetadata(lyrics.lrc) : undefined;
+  const status: Lyrics['status'] = lines.length ? 'synced' : plain.trim() ? 'plain' : 'none';
+  return { ...lyrics, status, lines, plain, ...(lrc !== undefined ? { lrc } : {}) };
+}
+
 export function lyricsFromText(text: string, source: Lyrics['source']): Lyrics {
-  const lines = parseLrc(text);
-  return { status: lines.length ? 'synced' : text.trim() ? 'plain' : 'none', lines,
-    plain: lines.length ? lines.map(line => line.text).join('\n') : text, source, ...(lines.length ? { lrc: text } : {}) };
+  const cleaned = stripNeteaseMetadata(text);
+  const lines = parseLrc(cleaned);
+  return { status: lines.length ? 'synced' : cleaned.trim() ? 'plain' : 'none', lines,
+    plain: lines.length ? lines.map(line => line.text).join('\n') : cleaned.trim(), source, ...(lines.length ? { lrc: cleaned } : {}) };
 }
 
 /** Parses LRC: [mm:ss.xx] lines, several stamps per line, [offset:+/-ms]. */
 export function parseLrc(text: string): LyricLine[] {
-  const offset = Number(/\[offset:\s*([+-]?\d+)\s*\]/i.exec(text)?.[1] ?? 0) / 1000;
+  const cleaned = stripNeteaseMetadata(text);
+  const offset = Number(/\[offset:\s*([+-]?\d+)\s*\]/i.exec(cleaned)?.[1] ?? 0) / 1000;
   const out: LyricLine[] = [];
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of cleaned.split(/\r?\n/)) {
     const stamps = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
     if (!stamps.length) continue;
     const body = raw.replace(/\[[^\]]*\]/g, '');
@@ -131,6 +158,7 @@ function fromRow(r: LrclibRow): Lyrics {
 export function parseYrc(raw: string, duration: number): TimedLyricLine[] {
   const lines: TimedLyricLine[] = [];
   for (const line of raw.split(/\r?\n/)) {
+    if (isNeteaseJsonLine(line)) continue;
     const header = /^\[(\d+),(\d+)\]/.exec(line);
     if (!header) continue;
     const t = Number(header[1]) / 1000;

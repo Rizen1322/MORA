@@ -363,10 +363,10 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
-  const revision = styleId === 'club-echo-drop' ? 'djlab-v7'
+  const revision = styleId === 'club-echo-drop' ? 'djlab-v8'
     : styleId === 'slam-on-the-one' ? 'djlab-v6'
     : styleId === 'space-reverb-wash' ? 'djlab-v5'
-    : ['beat-gate-cut', 'last-beat-dub'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
+    : ['beat-gate-cut', 'last-beat-dub', 'club-slowing-echo', 'filter-stutter-drop'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
   return {
     id: `djlab_${fnv1a(`${revision}|${keyStr}`)}`,
     version: PLANNER_VERSION,
@@ -1014,12 +1014,12 @@ function planClubEchoDrop(
     const plan = makeBasePlan(a, b, A, B, settings, style, 'echo_out', aExit, bInfo.entry, D, effectivePre, bDelay);
     plan.echo = {
       delay,
-      feedback: dub ? 0.54 : 0.61,
+      feedback: dub ? 0.54 : 0.65,
       width: dub ? 0.72 : 0.56,
       lowpassHz: dub ? 3900 : 4000,
       interp: 'hermite',
       saturation: 0.12,
-      sidechainDuck: dub ? 0.18 : 0.38,
+      sidechainDuck: dub ? 0.18 : 0.22,
       clearAt: D,
     };
     plan.djDsp = {
@@ -1032,19 +1032,18 @@ function planClubEchoDrop(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    // Capture the last outgoing beat even when the delay follows a faster incoming grid.
-    // Lead a short ramp into that beat so the first post-cut tap already has signal.
-    const capture = dub ? ga.period : Math.max(ga.period, delay);
+    // Never open the send earlier than one delay period before the cut so the first repeat lands after A cuts out.
+    const capture = dub ? ga.period : Math.min(ga.period, delay);
     const echoStart = r3(Math.max(0, effectivePre - capture - (dub ? 0.05 * ga.period : 0.045)));
     const echoFullAt = r3(effectivePre - (dub ? 0.98 * ga.period : capture));
     const releaseStart = r3(Math.max(0, effectivePre - (dub ? 0.028 : Math.min(0.055, 0.12 * ga.period))));
-    const send = dub ? 0.82 : 0.58;
+    const send = dub ? 0.82 : 0.76;
 
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', dub ? [[0, 1], [releaseStart, 1], [effectivePre, 0], [D, 0]]
       : [[0, 1], ...smoothCurve(releaseStart, effectivePre, u => Math.cos(u * Math.PI / 2)), [D, 0]]);
     lb.set('A', 'low', dub ? [[0, 1], [echoFullAt, 1], [effectivePre, 0.28], [D, 0]]
-      : [[0, 1], [Math.max(0, echoStart - 0.15 * ga.period), 1], [echoFullAt, 0.42], [effectivePre, 0.24], [D, 0]]);
+      : [[0, 1], [Math.max(0, echoStart - 0.15 * ga.period), 1], [echoFullAt, 0.45], [effectivePre, 0.30], [D, 0]]);
     lb.set('A', 'echo', [
       [0, 0],
       [echoStart, 0],
@@ -1071,9 +1070,10 @@ function planClubSlowingEcho(
   gb: BeatGrid,
   settings: AutoMixSettings,
   preferredHandoffA?: number,
+  forced = false,
 ): TransitionPlan | null {
   // Slow the wet repeats across the handoff while the dry deck reaches its real downbeat.
-  if (gb.bpm >= ga.bpm * 0.94) return null;
+  if (!forced && gb.bpm >= ga.bpm * 0.94) return null;
 
   const beatA = ga.period;
   const beatB = gb.period;
@@ -1097,24 +1097,25 @@ function planClubSlowingEcho(
     if (aExit < A.audibleStart + 0.02 || aExit + pre + 0.05 > A.audibleEnd) continue;
 
     const plan = makeBasePlan(a, b, A, B, settings, 'club-slowing-echo', 'echo_out', aExit, bInfo.entry, D, pre, bDelay);
-    const slowStart = r3(Math.max(0, pre - beatA));
+    const slowStart = r3(pre);
     const d0 = clampEchoDelay(0.75 * beatA);
-    const d1 = clampEchoDelay(Math.max(d0, 0.75 * beatB));
+    const d1 = clampEchoDelay(Math.max(d0 * 1.48, 0.75 * beatB));
+    const slowEnd = Math.min(D, pre + 2.2 * beatB);
     const slowDelayPts: Points = [[0, d0], [slowStart, d0]];
     for (let i = 1; i <= 6; i++) {
       const u = i / 6;
-      const t = r3(slowStart + (Math.min(D, pre + 1.5 * beatB) - slowStart) * u);
+      const t = r3(slowStart + (slowEnd - slowStart) * u);
       slowDelayPts.push([t, r3(clamp(d0 + (d1 - d0) * smoothstep(u), 0.04, 2.35))]);
     }
     slowDelayPts.push([D, r3(clamp(d1, 0.04, 2.35))]);
     plan.echo = {
       delay: d0,
-      feedback: 0.65,
+      feedback: 0.68,
       width: 0.82,
       lowpassHz: 3800,
       interp: 'hermite',
       saturation: 0.16,
-      sidechainDuck: 0.30,
+      sidechainDuck: 0.22,
       clearAt: D,
       delayPoints: buildPoints(slowDelayPts, D, 0.04, 2.35),
     };
@@ -1135,11 +1136,12 @@ function planClubSlowingEcho(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    const echoStart = Math.max(0, pre - 2.5 * beatA);
+    const echoStart = r3(Math.max(0, pre - beatA - 0.045));
+    const echoFullAt = r3(Math.max(echoStart + 0.02, pre - beatA));
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', [[0, 1], [Math.max(0, pre - 0.025), 1], [pre, 0], [D, 0]]);
     lb.set('A', 'low', [[0, 1], [Math.max(0, pre - beatA), 1], [pre, 0.35], [D, 0]]);
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, pre - 0.75 * beatA), 0.62], [pre, 0.62], [Math.min(D, pre + 0.02), 0], [D, 0]]);
+    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [echoFullAt, 0.78], [Math.max(echoFullAt, pre - 0.015), 0.78], [pre, 0], [D, 0]]);
     lb.set('A', 'reverb', [[0, 0], [Math.max(0, pre - 0.5 * beatA), 0], [Math.max(0.02, pre - 0.02), 0.12], [Math.min(D, pre + 0.02), 0], [D, 0]]);
     applyWarmBEntry(lb, D, bDelay, beatB, bInfo, -0.45, 1.4, 0.35);
     plan.automation = lb.build();
@@ -2270,7 +2272,7 @@ function planFilterStutterDrop(
       clearAt: fxClear,
     };
     plan.djDsp = {
-      filterQ: { A: 1.5 },
+      filterQ: { A: 2.0 },
       softClipMaster: true,
     };
     plan.entrySelection = {
@@ -2280,19 +2282,19 @@ function planFilterStutterDrop(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    // Choke the offbeats in A's final bar. The level dip keeps the pattern audible on bass-light tracks.
+    // Choke the offbeats in A's final bar with a resonant low-pass sweep and deep level chop.
     const halfBeat = 0.5 * beatA;
     const stutterPts: Points = [[0, 0]];
     const gainPts: Points = [[0, 1]];
     for (let subdivisionsLeft = 7; subdivisionsLeft >= 1; subdivisionsLeft--) {
       const t = r3(cutAt - subdivisionsLeft * halfBeat);
       const closed = subdivisionsLeft % 2 === 1;
-      const depth = 0.49 + 0.02 * (7 - subdivisionsLeft);
-      stutterPts.push([t - 0.025, stutterPts.at(-1)![1]], [t, closed ? depth : 0]);
-      gainPts.push([t - 0.025, gainPts.at(-1)![1]], [t, closed ? 0.52 : 1]);
+      const depth = -(0.68 + 0.02 * (7 - subdivisionsLeft));
+      stutterPts.push([t - 0.015, stutterPts.at(-1)![1]], [t, closed ? depth : 0]);
+      gainPts.push([t - 0.015, gainPts.at(-1)![1]], [t, closed ? 0.18 : 1]);
     }
     stutterPts.push([D, stutterPts.at(-1)![1]]);
-    gainPts.push([cutAt - 0.012, 0.52], [cutAt, 0], [D, 0]);
+    gainPts.push([cutAt - 0.012, 0.18], [cutAt, 0], [D, 0]);
     const echoStart = Math.max(0, cutAt - ga.period);
     const lowStart = Math.max(0, cutAt - 1.5 * ga.period);
     const lb = new LaneBuilder(D, bDelay);
@@ -2404,6 +2406,7 @@ export function planDjLabTransition(
   settings: AutoMixSettings,
   styleId: DjLabStyleId,
   preferredHandoffA?: number,
+  forced = false,
 ): TransitionPlan | null {
   if (!settings.enabled || !Number.isFinite(settings.maxBlendSeconds) || settings.maxBlendSeconds <= 0) return null;
   const A = validAnalysis(a);
@@ -2427,7 +2430,7 @@ export function planDjLabTransition(
     case 'last-beat-dub':
       return planClubEchoDrop(a, b, A, B, ga, gb, settings, preferredHandoffA, styleId);
     case 'club-slowing-echo':
-      return planClubSlowingEcho(a, b, A, B, ga, gb, settings, preferredHandoffA);
+      return planClubSlowingEcho(a, b, A, B, ga, gb, settings, preferredHandoffA, forced);
     case 'club-vinyl-brake':
       return planClubVinylBrake(a, b, A, B, ga, gb, settings, preferredHandoffA);
     case 'fakeout-drop-swap':
@@ -2602,7 +2605,7 @@ export function chooseDjLabTransition(
 ): TransitionPlan | null {
   const disabledSet = new Set(settings.disabledDjStyles ?? []);
   if (preferredStyle && !disabledSet.has(preferredStyle)) {
-    const preferred = planDjLabTransition(a, b, settings, preferredStyle, preferredHandoffA);
+    const preferred = planDjLabTransition(a, b, settings, preferredStyle, preferredHandoffA, true);
     if (preferred) {
       const djMeta = (preferred.debug.djLab as Record<string, unknown>) ?? {};
       djMeta.directorReasons = ['выбрано вручную'];

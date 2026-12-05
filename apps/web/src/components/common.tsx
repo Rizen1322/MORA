@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom';
 import { MusicNotesSimple } from '@phosphor-icons/react';
 import { seedColors } from '../lib/color.ts';
+import { t } from '../i18n/index.ts';
 import { useApp } from '../store/app.ts';
 
 export function Cover({ url, seed, alt = '', className = '', round = false, size }: { url: string | null | undefined; seed: string; alt?: string; className?: string; round?: boolean; size?: number }) {
@@ -13,7 +14,7 @@ export function Cover({ url, seed, alt = '', className = '', round = false, size
   }
   const [a, b] = seedColors(seed);
   return (
-    <div className={`cover cover-fallback ${round ? 'round' : ''} ${className}`} role="img" aria-label={alt || 'Нет обложки'} style={{ '--fb1': a, '--fb2': b, ...(size ? { width: size, height: size } : {}) } as CSSProperties}>
+    <div className={`cover cover-fallback ${round ? 'round' : ''} ${className}`} role="img" aria-label={alt || t('common.noCover')} style={{ '--fb1': a, '--fb2': b, ...(size ? { width: size, height: size } : {}) } as CSSProperties}>
       <MusicNotesSimple size={size ? Math.max(14, size * 0.35) : 40} weight="duotone" />
     </div>
   );
@@ -64,12 +65,13 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
   }, [ref]);
 }
 
-export function Modal({ title, children, onClose, actions }: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+export function Modal({ title, children, onClose, actions, className }: { title: string; children: ReactNode; onClose: () => void;
+  actions?: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocus(ref, onClose);
   return createPortal(
     <div className="modal-back" data-mora-app-overlay onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div className={className ? `modal ${className}` : 'modal'} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <h2>{title}</h2>
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
@@ -104,7 +106,7 @@ export function PromptModal({ title, label, initial = '', confirm, onSubmit, onC
       actions={
         <>
           <button className="btn btn-ghost" onClick={onClose}>
-            Отмена
+            {t('common.cancel')}
           </button>
           <button className="btn btn-primary" disabled={!v.trim() || busy} onClick={submit}>
             {confirm}
@@ -130,7 +132,7 @@ export function ConfirmModal({ title, text, confirm, danger, onConfirm, onClose 
       actions={
         <>
           <button className="btn btn-ghost" onClick={onClose}>
-            Отмена
+            {t('common.cancel')}
           </button>
           <button
             className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}

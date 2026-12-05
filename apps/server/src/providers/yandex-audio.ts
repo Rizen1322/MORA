@@ -106,7 +106,7 @@ export class YandexAudio {
     throw new Error('Слишком много перенаправлений аудио Яндекса');
   }
 
-  prepare(id: string, duration: number, expectedHash?: string, options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3 } = {}): Promise<PreparedYandexAudio> {
+  prepare(id: string, duration: number, expectedHash?: string, options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; expectedBitrate?: number } = {}): Promise<PreparedYandexAudio> {
     return this.acquire(id, duration, expectedHash, options);
   }
 
@@ -123,13 +123,13 @@ export class YandexAudio {
   }
 
   private acquire(id: string, duration: number, expectedHash: string | undefined,
-    options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; onJoin?: (signal: AbortSignal) => void }) {
+    options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; expectedBitrate?: number; onJoin?: (signal: AbortSignal) => void }) {
     if (!isYandexTrackId(id)) return Promise.reject(new Error('Некорректный ID трека Яндекса'));
     if (expectedHash && !/^[a-f\d]{64}$/.test(expectedHash)) return Promise.reject(new Error('Некорректный хеш аудио'));
     const key = `${id}:${expectedHash ?? ''}`;
     return this.pending.run(key, options, signal => {
       const priority = options.priority ?? 2;
-      if (expectedHash) return this.run(id, duration, expectedHash, signal, priority);
+      if (expectedHash) return this.run(id, duration, expectedHash, signal, priority, undefined, options.expectedBitrate);
       const staging = path.join(this.cfg.dataDir, 'remote', 'yandex', `incoming-${crypto.randomUUID()}`);
       const task = this.run(id, duration, undefined, signal, priority, staging);
       const transfer: GrowingAudio = { staging, done: false, error: null, result: task.then(media => media.file) };
@@ -160,8 +160,9 @@ export class YandexAudio {
   }
 
   private async run(id: string, duration: number, expectedHash: string | undefined, signal: AbortSignal,
-    priority: 0 | 1 | 2 | 3, staging?: string): Promise<PreparedYandexAudio> {
+    priority: 0 | 1 | 2 | 3, staging?: string, expectedBitrate?: number): Promise<PreparedYandexAudio> {
     signal?.throwIfAborted();
+    const economy = !expectedHash && this.cfg.desktopAudioQuality === 'economy';
     const dir = path.join(this.cfg.dataDir, 'remote', 'yandex');
     await fsp.mkdir(dir, { recursive: true });
     const cached = expectedHash ? path.join(dir, `${expectedHash}.mp3`) : null;
@@ -181,7 +182,11 @@ export class YandexAudio {
     const all = await this.variants(id);
     signal?.throwIfAborted();
     const choices = all.filter((v) => v.codec === 'mp3' && v.preview === false && (!v.transport || v.transport === 'raw') && !!v.downloadInfoUrl)
-      .sort((a, b) => (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0));
+      .sort((a, b) => {
+        if (expectedBitrate) return Math.abs(a.bitrateInKbps - expectedBitrate) - Math.abs(b.bitrateInKbps - expectedBitrate);
+        if (economy) return (a.bitrateInKbps || Infinity) - (b.bitrateInKbps || Infinity);
+        return (b.bitrateInKbps || 0) - (a.bitrateInKbps || 0);
+      });
     if (!choices.length) throw new Error(all.some((v) => v.preview)
       ? 'Яндекс отдаёт только превью. Для AutoMix нужен полный трек, доступный вашему аккаунту.'
       : 'Полный MP3-поток этого трека недоступен. Зашифрованные форматы в этом адаптере не поддерживаются.');

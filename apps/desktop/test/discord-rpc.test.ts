@@ -8,7 +8,7 @@ import {
   buildActivity,
   decodeIpcFrames,
   encodeIpcFrame,
-} from '../src/discord-rpc.mjs';
+} from '../../desktop-tauri/lib/discord-rpc.mjs';
 
 class FakePipeSocket extends EventEmitter {
   writes: Buffer[] = [];

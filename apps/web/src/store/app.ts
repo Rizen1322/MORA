@@ -390,11 +390,23 @@ function handleRemoteEvent(e: Record<string, unknown>): void {
   const cmd = typeof e.command === 'string' ? e.command : typeof e.action === 'string' ? e.action : null;
   if (!cmd) return;
   const p = controller.state;
+  // MCP tools and other remote clients may send ids either as the value itself or as { trackIds }.
+  const trackIds = ((): string[] => {
+    const value = e.value;
+    const raw = Array.isArray(value) ? value
+      : value && typeof value === 'object' && Array.isArray((value as { trackIds?: unknown }).trackIds) ? (value as { trackIds: unknown[] }).trackIds
+      : [];
+    return raw.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 160).slice(0, 100);
+  })();
   switch (cmd) {
     case 'play': if (p.status === 'paused') controller.resume(); break;
+    case 'resume': if (p.status === 'paused') controller.resume(); break;
     case 'pause': if (p.status === 'playing' || p.status === 'buffering') controller.pause(); break;
     case 'toggle': controller.toggle(); break;
     case 'next': void controller.nextTrack(); break;
+    case 'play-track': if (trackIds.length) void controller.playTracks(trackIds, 0, { type: 'queue', label: 'MCP' }); break;
+    case 'queue-add': if (trackIds.length) controller.addToQueue(trackIds); break;
+    case 'queue-clear': controller.clearUpcoming(); break;
     case 'prev': void controller.prevTrack(); break;
     case 'mixnow': void controller.mixNow(typeof e.style === 'string' ? e.style : undefined); break;
     case 'seek': if (typeof e.position === 'number') controller.seek(e.position); break;

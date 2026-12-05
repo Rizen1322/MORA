@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
-import { WindowsMedia } from '../src/windows-media.mjs';
+import { WindowsMedia } from '../../desktop-tauri/lib/windows-media.mjs';
 
 function fixture() {
   const values: any[] = [];

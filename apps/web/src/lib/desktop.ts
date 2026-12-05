@@ -1,4 +1,5 @@
-/** Bridge to the Windows shell (apps/desktop/src/preload.cjs); null in a browser. */
+/** Bridge to the desktop shell (Tauri IPC); null in a browser. */
+import type { DesktopAudioQuality } from '@automix/core';
 export interface ResolverStatus { selected: string; latest: string | null; canRollback: boolean; busy: boolean }
 export interface AppUpdateStatus {
   phase: 'disabled' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error';
@@ -18,7 +19,7 @@ export interface DesktopBridge {
   audioCommand?(command: import('../audio/engine.worklet.ts').EngineCommand | { cmd: 'output'; device: string } | { cmd: 'suspend' | 'resume' }): Promise<void>;
   audioStop?(): Promise<void>;
   audioDevices?(): Promise<{ deviceId: string; label: string }[]>;
-  audioQuality?(enabled?: boolean): Promise<{ enabled: boolean; sampleRate: number | null }>;
+  audioQuality?(mode?: DesktopAudioQuality): Promise<{ mode: DesktopAudioQuality; sampleRate: number | null }>;
   onAudio?(cb: (event: import('../audio/engine.worklet.ts').EngineEvent | { type: 'fatal'; error: string } | { type: 'waveform'; samples: number[] }) => void): () => void;
   setWaveformEnabled?(enabled: boolean): void;
   appUpdateStatus(): Promise<AppUpdateStatus>;

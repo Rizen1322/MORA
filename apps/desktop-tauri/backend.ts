@@ -7,8 +7,8 @@ import { createRustNetwork, configureRustNetwork, type RustNetwork } from '../se
 import { setSoundCloudTransport } from '../server/src/public/soundcloud.ts';
 import { setYtmTransport } from '../server/src/public/ytmusic.ts';
 import { createPlaybackHost } from './playback.ts';
-import { ResolverUpdater } from '../desktop/src/resolver-update.mjs';
-import { AppUpdates } from '../desktop/src/app-update.mjs';
+import { ResolverUpdater } from './lib/resolver-update.mjs';
+import { AppUpdates } from './lib/app-update.mjs';
 import { GithubNsisUpdater } from './app-updater.mjs';
 import { startLanListener } from './lan.ts';
 import { registerLanAudioRoutes } from './lan-audio.ts';

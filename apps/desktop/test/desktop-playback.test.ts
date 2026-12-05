@@ -1,6 +1,6 @@
 import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, planRequestedTransition, planTransition } from '@automix/core';
 import { expect, it, vi } from 'vitest';
-import { DesktopPlayback } from '../src/desktop-playback.ts';
+import { DesktopPlayback } from '../../desktop-tauri/lib/desktop-playback.ts';
 
 it('restarts playback at the selected PCM rate while preserving position and pause', async () => {
   let host: DesktopPlayback;

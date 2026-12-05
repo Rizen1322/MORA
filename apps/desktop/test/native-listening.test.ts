@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { NativeListening } from '../src/native-listening.ts';
+import { NativeListening } from '../../desktop-tauri/lib/native-listening.ts';
 
 it('closes a delayed history start once, tracks bounded audible position, and attributes Yandex feedback', async () => {
   let resolveStart!: (value: { id: number }) => void;

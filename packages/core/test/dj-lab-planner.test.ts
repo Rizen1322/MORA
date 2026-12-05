@@ -480,14 +480,15 @@ describe('DJ Lab Planner', () => {
     expect(interior.length).toBeGreaterThanOrEqual(4);
     for (const [t] of interior) {
       const edge = Math.round(t / halfBeat) * halfBeat;
-      const dist = Math.min(Math.abs(t - edge), Math.abs(t - edge + 0.025));
+      const dist = Math.min(Math.abs(t - edge), Math.abs(t - edge + 0.015));
       expect(dist).toBeLessThan(0.002);
     }
+    expect(interior.some(([, depth]) => depth <= -0.68)).toBe(true);
     expect(stutterPlan.echo).toBeDefined();
     expect(stutterPlan.reverb).toBeDefined();
     expect(aFilter.points[1][0]).toBeGreaterThan(stutterPlan.swapAt - 8 * halfBeat);
     const stutterGain = stutterPlan.automation.find((l) => l.deck === 'A' && l.lane === 'gain')!;
-    expect(stutterGain.points.filter(([, gain]) => gain === 0.52).length).toBeGreaterThanOrEqual(4);
+    expect(stutterGain.points.filter(([, gain]) => gain === 0.18).length).toBeGreaterThanOrEqual(4);
     expect(stutterGain.points.find(([, gain]) => gain === 0)?.[0]).toBe(stutterPlan.swapAt);
 
     const slowPlan = planDjLabTransition(fxA.track, fxHip.track, DEFAULT_AUTOMIX_SETTINGS, 'club-slowing-echo')!;
@@ -496,6 +497,22 @@ describe('DJ Lab Planner', () => {
     expect(slowPlan.echo!.delayPoints!.at(-1)![1]).toBeGreaterThan(slowPlan.echo!.delayPoints![0][1]);
     expect(slowPlan.tempoA).toBeUndefined();
     expect(slowPlan.reverb).toBeDefined();
+
+    // Forced club-slowing-echo works even when B is faster than A and delays start slowing at swapAt.
+    const forcedSlow = chooseDjLabTransition(fxHip.track, fxA.track, DEFAULT_AUTOMIX_SETTINGS, [], 'club-slowing-echo')!;
+    expect(forcedSlow).not.toBeNull();
+    expect((forcedSlow.debug.djLab as { style?: string }).style).toBe('club-slowing-echo');
+    const dp = forcedSlow.echo!.delayPoints!;
+    expect(dp[0][1]).toBeCloseTo(dp.find(([t]) => t === forcedSlow.swapAt)![1], 3);
+    expect(dp.at(-1)![1]).toBeGreaterThan(dp[0][1] * 1.4);
+
+    // Echo drop does not trigger pre-cut flam repeats when B is faster than A.
+    const fastB = creativeTrack('echo-fast-b', 128);
+    const slowA = creativeTrack('echo-slow-a', 95);
+    const fastEcho = planDjLabTransition(slowA, fastB, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
+    const fastSend = fastEcho.automation.find((l) => l.lane === 'echo')!;
+    const sendStart = fastSend.points.find(([, v]) => v > 0)![0];
+    expect(sendStart).toBeGreaterThanOrEqual(fastEcho.swapAt - fastEcho.echo!.delay - 0.05);
 
   });
 
@@ -558,7 +575,7 @@ describe('DJ Lab Planner', () => {
     const a = creativeTrack('fx-a'), b = creativeTrack('fx-b');
     const echo = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
     const send = echo.automation.find(l => l.lane === 'echo')!;
-    expect(send.points).toContainEqual([echo.swapAt - 0.5, 0.58]);
+    expect(send.points).toContainEqual([echo.swapAt - 0.5, 0.76]);
     expect(send.points).toContainEqual([echo.swapAt, 0]);
     expect(echo.automation.find(l => l.deck === 'A' && l.lane === 'gain')!.points).toContainEqual([echo.swapAt, 0]);
     a.analysis!.local!.keyConfidence.fill(0.9);

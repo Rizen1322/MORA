@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { DesktopAudioQuality } from '@automix/core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The desktop shell points ROOT at its resources folder (bundled tools/*.py).
@@ -21,6 +22,7 @@ if (!process.env.AUTOMIX_DESKTOP) loadDotEnv(path.join(ROOT, '.env'));
 export interface AppConfig {
   /** Host-only capability, never injected into renderer requests or cookies. */
   desktopPlaybackToken?: string;
+  desktopAudioQuality?: DesktopAudioQuality;
   dataDir: string;
   host: string;
   port: number;

@@ -514,6 +514,23 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
     expect(fs.existsSync(cache) ? fs.readdirSync(cache).filter((file) => file.startsWith('incoming-')) : []).toEqual([]);
   });
 
+  it('downloads the smallest available full stream in economy mode and keeps the best stream in high mode', async () => {
+    const previous = a.services.cfg.desktopAudioQuality;
+    try {
+      a.services.cfg.desktopAudioQuality = 'economy';
+      const start = seen.length;
+      const economy = await importViaApi(external('1071'));
+      expect(economy.statusCode, economy.body).toBe(200);
+      expect(seen.slice(start).map(request => request.path)).toContain('/xml/1071/128');
+      expect(JSON.parse(a.services.lib.sources(economy.json().trackId)[0].meta).bitrate).toBe(128);
+      a.services.cfg.desktopAudioQuality = 'high';
+      const high = await importViaApi(external('1072'));
+      expect(high.statusCode, high.body).toBe(200);
+      expect(seen.map(request => request.path)).toContain('/xml/1072/320');
+      expect(JSON.parse(a.services.lib.sources(high.json().trackId)[0].meta).bitrate).toBe(320);
+    } finally { a.services.cfg.desktopAudioQuality = previous; }
+  });
+
   it('repairs damaged audio and refreshes changed audio before choosing the playback cache key', async () => {
     const id = (await importViaApi(external('104'))).json().trackId as string;
     const src = a.services.lib.sources(id)[0];

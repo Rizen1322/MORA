@@ -32,6 +32,9 @@ import { PublicMusic } from './public/provider.ts';
 import { YtDlp } from './public/ytdlp.ts';
 import { registerSearchRoutes } from './routes/search.ts';
 import { registerLyricsRoutes } from './routes/lyrics.ts';
+import { registerAutoTagRoutes } from './routes/autotag.ts';
+import { registerMcpRoutes } from './mcp/index.ts';
+import { registerScrobbleRoutes, startScrobbler, stopScrobbler } from './routes/scrobble.ts';
 import { registerDownloadRoutes } from './routes/downloads.ts';
 import { registerListeningPreparationRoutes } from './routes/listening-preparation.ts';
 import { Downloads } from './public/downloads.ts';
@@ -195,6 +198,9 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   registerBackupRoutes(app, services);
   registerSearchRoutes(app, services);
   registerLyricsRoutes(app, services);
+  registerAutoTagRoutes(app, services);
+  registerMcpRoutes(app, services);
+  registerScrobbleRoutes(app, services);
   registerDownloadRoutes(app, services);
   registerListeningPreparationRoutes(app, services);
   registerImportRoutes(app, services);
@@ -212,7 +218,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   }
 
   if (!opts.deferVerifySources) await lib.verifySources();
-  if (opts.startWorkers !== false) {analysis.start();stems.start();downloads.start();imports.start();watchFolders.start();}
+  if (opts.startWorkers !== false) {analysis.start();stems.start();downloads.start();imports.start();watchFolders.start();startScrobbler(services);}
   yandexReactions.start();
 
   const timers = [
@@ -222,6 +228,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
 
   const close = async () => {
     stopRustCompute();
+    await stopScrobbler(services);
     for (const t of timers) clearInterval(t);
     watchFolders.close();
     await mixExports.close();

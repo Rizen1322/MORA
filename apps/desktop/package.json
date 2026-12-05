@@ -2,15 +2,11 @@
   "name": "@automix/desktop",
   "version": "0.3.31-preview.1",
   "private": true,
-  "description": "MORA — музыка с AutoMix-переходами для Windows",
+  "description": "Packaging assets, build scripts and legacy tests for MORA; the desktop app is apps/desktop-tauri",
   "author": "MORA",
   "type": "module",
-  "main": "src/main.mjs",
   "scripts": {
-    "dev": "node scripts/build.mjs --dev && electron .",
-    "build": "node scripts/build.mjs",
-    "package": "node scripts/package.mjs",
-    "package:dir": "node scripts/package.mjs --dir"
+    "build": "node scripts/build.mjs"
   },
   "devDependencies": {
     "electron": "44.9.2",

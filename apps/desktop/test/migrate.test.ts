@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 
-const script = fileURLToPath(new URL('../src/migrate.mjs', import.meta.url));
+const script = fileURLToPath(new URL('../../desktop-tauri/migrate-wrapper.mjs', import.meta.url));
 let root = '';
 afterEach(() => { if (root) fs.rmSync(root, { recursive: true, force: true }); });
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import type { DesktopAudioQuality } from '@automix/core';
 import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowsClockwise,
@@ -29,7 +30,10 @@ import { PlaylistBackup } from '../components/PlaylistBackup.tsx';
 import { AppUpdates } from '../components/AppUpdates.tsx';
 import { DiskManagement } from '../components/DiskManagement.tsx';
 import { DjGenreRules } from '../components/DjGenreRules.tsx';
+import { McpSettings } from '../components/McpSettings.tsx';
+import { ScrobbleSettings } from '../components/ScrobbleSettings.tsx';
 import { openAppearanceEditor } from '../components/PlayerCustomizerModal.tsx';
+import { useT } from '../i18n/index.ts';
 import '../styles/prefs.css';
 
 // iPhone app: no vocal separation model, so no vocal switch (the phone keeps stemMixing on, see apps/mobile worker),
@@ -608,8 +612,14 @@ function LanSyncGroup() {
 
 const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} МБ`;
 
-function HiResOutput() {
-  const [output, setOutput] = useState<{ enabled: boolean; sampleRate: number | null }>();
+const AUDIO_QUALITIES = [
+  { mode: 'economy', title: 'Экономия трафика', description: 'Меньше данных при новых загрузках из Яндекс Музыки.' },
+  { mode: 'high', title: 'Хорошее', description: 'Максимальный доступный битрейт Яндекс Музыки.' },
+  { mode: 'lossless', title: 'Lossless', description: 'Вывод до 24 бит / 192 кГц для файлов без потерь.' },
+] as const;
+
+function AudioQuality() {
+  const [output, setOutput] = useState<{ mode: DesktopAudioQuality; sampleRate: number | null }>();
   const [busy, setBusy] = useState(false);
   const status = useApp(state => state.player.status);
   const toast = useApp(state => state.toast);
@@ -618,16 +628,20 @@ function HiResOutput() {
     if (!busy) void desktop?.audioQuality?.().then(value => { if (active) setOutput(value); }).catch(() => {});
     return () => { active = false; };
   }, [status, busy]);
-  const change = async (enabled: boolean) => {
+  const change = async (mode: DesktopAudioQuality) => {
     setBusy(true);
-    try { setOutput(await desktop!.audioQuality!(enabled)); }
+    try { setOutput(await desktop!.audioQuality!(mode)); }
     catch (error) { toast((error as Error).message, 'error'); }
     finally { setBusy(false); }
   };
   const rate = output?.sampleRate ? `${(output.sampleRate / 1000).toLocaleString('ru-RU')} кГц` : null;
-  return <Row title="Hi‑Res Lossless" desc={<>До 24 бит / 192 кГц для файлов без потерь. Доступную частоту определяет формат вывода Windows.
-    {rate && <> Сейчас выводится {rate}.</>}</>}>
-    <Switch checked={output?.enabled ?? false} disabled={busy || !output} onChange={(enabled) => void change(enabled)} label="Hi‑Res Lossless" />
+  return <Row title="Качество звука" wide desc={rate ? `Текущий вывод Windows · ${rate}` : 'Частота появится при воспроизведении.'}>
+    <fieldset className="audio-quality-options" aria-label="Качество звука" disabled={busy || !output}>
+      {AUDIO_QUALITIES.map(({ mode, title, description }) => <label key={mode}>
+        <input type="radio" name="audio-quality" checked={output?.mode === mode} onChange={() => void change(mode)} />
+        <span><strong>{title}</strong><small>{description}</small></span>
+      </label>)}
+    </fieldset>
   </Row>;
 }
 
@@ -786,7 +800,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
         </Group>}
 
         {!mix && <><Group title="Воспроизведение" id="prefs-playback">
-          {desktop?.audioQuality && <HiResOutput />}
+          {desktop?.audioQuality && <AudioQuality />}
           <Row title="Продолжать радио после конца очереди" desc="Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.">
             <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
           </Row>
@@ -907,6 +921,11 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
         </Group>
         <PlaylistBackup />
 
+        <Group title="Интеграции" id="prefs-integrations" footer="Скробблинг и MCP работают локально. Секреты Last.fm и ListenBrainz хранятся зашифрованными и не возвращаются в интерфейс.">
+          <ScrobbleSettings />
+          <McpSettings />
+        </Group>
+
         {desktop && <DesktopSettings />}</>}
 
         {mix ? <details className="pref-more" id="mix-limits" tabIndex={-1}>
@@ -962,31 +981,32 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
 }
 
 export function MorePage() {
+  const { t } = useT();
   const items = [
-    { href: '#/wave', label: 'Моя волна', hint: 'Бесконечный поток под ваше настроение', Icon: Waveform },
-    { href: '#/stats', label: 'Статистика', hint: 'Топ треков, BPM, тональности и переходы', Icon: ChartBar },
-    { href: '#/history', label: 'История', hint: 'Что звучало и как сменялись треки', Icon: ClockCounterClockwise },
-    { href: '#/sources', label: 'Источники музыки', hint: 'Свои файлы, YouTube Music, SoundCloud и Яндекс', Icon: Plugs },
-    { href: '#/diagnostics', label: 'Диагностика AutoMix', hint: 'Всё ли в порядке со звуком и переходами', Icon: ChartLine },
-    { href: '#/settings', label: 'Настройки', hint: 'Переходы, громкость и офлайн', Icon: GearSix },
-  ];
+    { href: '#/wave', labelKey: 'more.wave', hintKey: 'more.waveHint', Icon: Waveform },
+    { href: '#/stats', labelKey: 'more.stats', hintKey: 'more.statsHint', Icon: ChartBar },
+    { href: '#/history', labelKey: 'more.history', hintKey: 'more.historyHint', Icon: ClockCounterClockwise },
+    { href: '#/sources', labelKey: 'more.sources', hintKey: 'more.sourcesHint', Icon: Plugs },
+    { href: '#/diagnostics', labelKey: 'more.diagnostics', hintKey: 'more.diagnosticsHint', Icon: ChartLine },
+    { href: '#/settings', labelKey: 'more.settings', hintKey: 'more.settingsHint', Icon: GearSix },
+  ] as const;
   const playlists = useApp((s) => s.playlists);
   return (
     <div className="main-inner">
-      <h1 className="page-title">Ещё</h1>
+      <h1 className="page-title">{t('more.title')}</h1>
       {phone && nativePlaybackControls()?.uiState && <button className="btn btn-secondary" style={{ marginBottom: 16 }} onClick={enableNativeUi}>Включить нативный интерфейс</button>}
       <div className="more-grid">
-        {items.map(({ href, label, hint, Icon }) => (
+        {items.map(({ href, labelKey, hintKey, Icon }) => (
           <a key={href} href={href} className="more-tile">
             <span className="more-icon" aria-hidden="true"><Icon size={22} weight="duotone" /></span>
-            <span className="more-label">{label}</span>
-            <span className="more-hint">{hint}</span>
+            <span className="more-label">{t(labelKey)}</span>
+            <span className="more-hint">{t(hintKey)}</span>
           </a>
         ))}
       </div>
       {playlists.length > 0 && (
         <section className="section">
-          <h2 className="section-title">Плейлисты</h2>
+          <h2 className="section-title">{t('playlists.title')}</h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
             {playlists.map((p) => (
               <a key={p.id} href={`#/playlist/${p.id}`} className="side-item" style={{ padding: 12, color: 'var(--text)' }}>

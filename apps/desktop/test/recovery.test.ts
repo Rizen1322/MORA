@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PlaybackRecovery, recoverySnapshot, soundSettings, audioPreferences, audioOutputSettings } from '../src/recovery.mjs';
+import { PlaybackRecovery, recoverySnapshot, soundSettings, audioPreferences, audioOutputSettings } from '../../desktop-tauri/lib/recovery.mjs';
 
 const folders: string[] = [];
 afterEach(() => {

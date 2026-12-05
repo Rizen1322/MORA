@@ -5,16 +5,17 @@ import type { FastifyInstance } from 'fastify';
 import type { Services } from '../server/src/app.ts';
 import { getSettings } from '../server/src/automix.ts';
 import { kvSet } from '../server/src/db.ts';
-import { DesktopPlayback } from '../desktop/src/desktop-playback.ts';
-import { DiscordRpc } from '../desktop/src/discord-rpc.mjs';
-import { RustAudio } from '../desktop/src/rust-audio.mjs';
-import { WindowsMedia } from '../desktop/src/windows-media.mjs';
-import { PlaybackRecovery, audioPreferences, audioOutputSettings } from '../desktop/src/recovery.mjs';
+import { DesktopPlayback } from './lib/desktop-playback.ts';
+import { DiscordRpc } from './lib/discord-rpc.mjs';
+import { RustAudio } from './lib/rust-audio.mjs';
+import { WindowsMedia } from './lib/windows-media.mjs';
+import { PlaybackRecovery, audioPreferences, audioOutputSettings } from './lib/recovery.mjs';
+import type { DesktopAudioQuality } from '@automix/core';
 
 /** The renderer can invoke only these playback operations; PCM credentials stay here. */
 export async function createPlaybackHost(app: FastifyInstance, profile: string, resources: string,
   backend: () => { origin: string; accessToken: string; pcmToken: string },
-  services: Pick<Services, 'events' | 'lib'> & Partial<Pick<Services, 'db' | 'onRemoteCommand'>>) {
+  services: Pick<Services, 'events' | 'lib'> & Partial<Pick<Services, 'cfg' | 'db' | 'onRemoteCommand'>>) {
   const clients = new Map<import('node:http').ServerResponse, 'control' | 'waveform' | 'all'>();
   const emit = (event: { type?: string; [key: string]: unknown }) => {
     const waveform = event.type === 'waveform';
@@ -30,7 +31,11 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   let settings: any;
   try { settings = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { settings = {}; }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
-  settings.audio = { ...audioPreferences(settings.audio), hires: settings.audio?.hires === true,
+  const savedQuality = settings.audio?.quality;
+  let audioQuality: DesktopAudioQuality = savedQuality === 'economy' || savedQuality === 'high' || savedQuality === 'lossless'
+    ? savedQuality : settings.audio?.hires === true ? 'lossless' : 'high';
+  if (services.cfg) services.cfg.desktopAudioQuality = audioQuality;
+  settings.audio = { ...audioPreferences(settings.audio), quality: audioQuality,
     outputDevice: typeof settings.audio?.outputDevice === 'string' && settings.audio.outputDevice.length <= 4096 ? settings.audio.outputDevice : '' };
   const saveDesktopJson = () => {
     fs.mkdirSync(profile, { recursive: true });
@@ -257,7 +262,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   });
   await syncDislikes();
   await playback.setDevice(settings.audio.outputDevice);
-  await playback.setHiRes(settings.audio.hires);
+  await playback.setHiRes(audioQuality === 'lossless');
   await playback.settings(audioOutputSettings(settings.audio));
   const timer = setInterval(() => { void checkpoint(); syncPlaybackPresence(false); }, 2000);
   timer.unref();
@@ -275,7 +280,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     if (playback.state().active) throw Error('Аудиопоток уже управляется нативным плеером');
     const device = request.body?.device ?? '';
     if (typeof device !== 'string' || device.length > 4096) throw Error('Некорректное устройство');
-    media.reset(); const ready = await audio.start(device, settings.audio.hires); media.start(ready.sampleRate); saveAudio({}, device); return ready;
+    media.reset(); const ready = await audio.start(device, audioQuality === 'lossless'); media.start(ready.sampleRate); saveAudio({}, device); return ready;
   });
   app.post<{ Body: { cmd?: unknown; device?: unknown; L?: unknown; R?: unknown } }>('/api/desktop/audio-command', { bodyLimit: 1024 * 1024 }, async request => {
     const command = request.body;
@@ -309,17 +314,31 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     };
   });
   app.get('/api/desktop/audio-quality', async () => ({
-    enabled: settings.audio.hires,
+    mode: audioQuality,
     sampleRate: playback.state().active ? playback.state().sampleRate : null,
   }));
-  app.post<{ Body: { enabled?: unknown } }>('/api/desktop/audio-quality', async (request, reply) => {
-    const enabled = request.body?.enabled;
-    if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Некорректная настройка качества' });
+  let qualityChange = Promise.resolve();
+  app.post<{ Body: { mode?: unknown } }>('/api/desktop/audio-quality', async (request, reply) => {
+    const mode = request.body?.mode;
+    if (mode !== 'economy' && mode !== 'high' && mode !== 'lossless') return reply.code(400).send({ error: 'Некорректная настройка качества' });
+    const change = qualityChange.then(async () => {
+      if (services.cfg) services.cfg.desktopAudioQuality = mode;
+      try {
+        const sampleRate = await playback.setHiRes(mode === 'lossless');
+        settings.audio.quality = mode;
+        saveDesktopJson();
+        audioQuality = mode;
+        return { mode, sampleRate };
+      } catch (error) {
+        if (services.cfg) services.cfg.desktopAudioQuality = audioQuality;
+        settings.audio.quality = audioQuality;
+        if ((mode === 'lossless') !== (audioQuality === 'lossless')) await playback.setHiRes(audioQuality === 'lossless').catch(() => {});
+        throw error;
+      }
+    });
+    qualityChange = change.then(() => {}, () => {});
     try {
-      const sampleRate = await playback.setHiRes(enabled);
-      settings.audio.hires = enabled;
-      saveDesktopJson();
-      return { enabled, sampleRate };
+      return await change;
     } catch (error) { return reply.code(502).send({ error: (error as Error).message }); }
   });
   app.get('/api/desktop/discord-rpc', async () => discord.status());
