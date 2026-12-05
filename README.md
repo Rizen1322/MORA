@@ -1,65 +1,191 @@
-# AutoMix
+<div align="center">
 
-Музыкальный плеер для своих файлов с DJ-переходами (AutoMix) и персональной «Моей волной». Интерфейс на русском.
+<img src="logo.png" width="116" alt="MORA" />
 
-## Приложение MORA для Windows (Tauri)
+# MORA
 
-Текущий десктоп использует Tauri 2 и WebView2, отдельный Node-сервер и Rust-аудиодвижок. Автообновление работает через GitHub Releases: проверка, загрузка по кнопке и установка после подтверждения перезапуска. [Поведение и выпуск обновлений](docs/desktop-auto-update.md).
+**Музыкальный плеер нового поколения с DJ-сведением (AutoMix), персональной «Моей волной» и Hi-Res аудиодвижком**
 
-Приложение поставляет Node, декодеры и FFmpeg; для запуска нужен системный WebView2. Установщик текущей версии — `apps/desktop-tauri/dist-unified/MORA-Setup-<версия>.exe`. Версия задана в `apps/desktop-tauri/src-tauri/tauri.conf.json`. Вокальной модели в установщике нет: переходы строятся по полному миксу. Для сборки нужны Rust GNU, CMake и Node; [полная инструкция](apps/desktop-tauri/README.md).
+*Desktop music player built with Tauri 2, Rust DSP engine, and 26 intelligent AutoMix DJ transitions*
 
-Без аккаунтов: поиск и прослушивание публичных записей YouTube Music, YouTube и SoundCloud, импорт плейлистов Spotify/Apple Music/YouTube/файлов, загрузки для офлайна, тексты, 10-полосный эквалайзер, онлайн-радио. Подробно: [docs/public-sources.md](docs/public-sources.md).
+<p>
+  <a href="https://github.com/Rizen1322/MORA/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Rizen1322/MORA?style=for-the-badge&color=4ade80&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/Rizen1322/MORA/releases">
+    <img src="https://img.shields.io/github/downloads/Rizen1322/MORA/total?style=for-the-badge&color=2dd4bf&label=Downloads" alt="Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/Tauri%202%20%2B%20Rust-Native%20Audio-f97316?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri 2 + Rust" />
+  <img src="https://img.shields.io/badge/UI-RU%20%2F%20EN-6366f1?style=for-the-badge" alt="Languages RU / EN" />
+</p>
 
-Исторические проверки: [поиск и каталог 0.3.7](docs/pc-release-0.3.7.md), [AutoMix 0.3.8](docs/pc-release-0.3.8.md). Каталог `apps/desktop` больше не содержит исходников приложения: здесь остались упаковочные ресурсы и legacy-тесты, а общий runtime живёт в `apps/desktop-tauri/lib`. Команды `desktop:dev` и `desktop:package` удалены; для сборки используйте [инструкцию Tauri](apps/desktop-tauri/README.md).
+**[Скачать](#-скачать) · [Возможности](#-возможности) · [AutoMix](#-automix-и-dj-переходы) · [Галерея](#-галерея) · [Архитектура](#-архитектура) · [Сборка](#-быстрый-старт-и-сборка)**
 
-В 0.3.0: независимые скорость и высота тона, автономный вокальный компонент и проверки реальных переходов. [Отчёт](docs/mora-audit-0.3.0.md).
+<br />
 
-Медиатека приложения хранится в `%LOCALAPPDATA%\MORA\data`; прежнюю папку (`data-dev`) можно перенести в «Настройки → Перенести медиатеку». Архитектура, проверки и ограничения: [docs/desktop-windows.md](docs/desktop-windows.md).
+<img src="docs/screenshots/v0.4/home.png" alt="MORA — Главный экран и Моя волна" width="100%" />
 
-## Запуск (Windows, macOS, Linux)
+</div>
 
-Нужны Node.js ≥ 22.13 и ffmpeg/ffprobe в PATH (или пути в `.env`).
+---
+
+## 📥 Скачать
+
+> [!TIP]
+> Готовый установщик для Windows (`MORA-Setup-<версия>.exe`) доступен в разделе **[GitHub Releases](https://github.com/Rizen1322/MORA/releases/latest)**.  
+> Внутри уже собраны **Node.js, Rust-аудиодвижок, декодеры и FFmpeg** — требуется только системный WebView2. Автообновление работает из приложения с проверкой SHA-256 и `.blockmap` ([подробнее](docs/desktop-auto-update.md)).
+
+---
+
+## ✨ Возможности
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎛️ AutoMix и 26 DJ-переходов</h3>
+      <ul>
+        <li><strong>Умный планировщик <code>TransitionPlan</code></strong> — подбирает метод, точки входа/выхода, сдвиг темпа и кривые автоматизации по BPM, фразам, энергии и тональности.</li>
+        <li><strong>26 фирменных стилей DJ Lab</strong> — сведение по битам с tempo glide, 3-полосный LR4-изолятор (250 Гц), моно-бас (&lt;120 Гц), DJ Drop, замедляющееся эхо, эхо-дроп, фильтр-чоппер.</li>
+        <li><strong>Бит-гейт и вариации</strong> — ритмический gate-срез с авто-панорамой и две 4-тактовые ступенчатые схемы: <em>«вокал → бит»</em> и <em>«бит → вокал»</em>.</li>
+        <li><strong>«Умный вход»</strong> — пропуск затяжных интро (0–75 сек) или режим «Сохранять начало» для альбомов и любимых треков.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🌊 Моя волна и источники</h3>
+      <ul>
+        <li><strong>Персональная «Моя волна»</strong> — бесконечный микс по медиатеке и Яндекс Музыке с настройкой энергии, характера подборки и защитой от дизлайков.</li>
+        <li><strong>Работа без аккаунтов</strong> — поиск и воспроизведение публичных треков <strong>YouTube Music</strong>, <strong>YouTube</strong> и <strong>SoundCloud</strong>, онлайн-радио и офлайн-кэш.</li>
+        <li><strong>Яндекс Музыка и Spotify</strong> — полный каталог артистов, волна, лайки, подмена на восстановленные записи и импорт плейлистов из Spotify, Apple Music и файлов.</li>
+        <li><strong>Гибкая медиатека</strong> — локальные папки, дедупликация, версии треков, история, плейлисты и перенос базы.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔊 Звук, тексты и DSP</h3>
+      <ul>
+        <li><strong>Нативный Rust-аудиодвижок</strong> — раздельная регулировка скорости и высоты тона (WSOLA с защитой атак), точный счётчик сэмплов, лимитер без клиппинга.</li>
+        <li><strong>10-полосный эквалайзер</strong> — пресеты, баланс, моно-режим и автоматический запас по усилению (auto-headroom) поверх переходов AutoMix.</li>
+        <li><strong>Синхронизированные тексты</strong> — поиск по LRCLIB и NetEase с очисткой служебных метаданных и режимом караоке на весь экран.</li>
+        <li><strong>Hi-Res форматы</strong> — FLAC, WAV, ALAC, MP3, AAC/M4A, OGG/Opus, WavPack и другие форматы через нативный декодер и FFmpeg.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔌 Экосистема и интеграции</h3>
+      <ul>
+        <li><strong>MCP-сервер</strong> — встроенный Model Context Protocol для AI-ассистентов: поиск, управление очередью, playback и «собери сет по настроению».</li>
+        <li><strong>Скробблинг</strong> — нативная интеграция с <strong>Last.fm</strong> и <strong>ListenBrainz</strong> (Now Playing + отложенная очередь при офлайне).</li>
+        <li><strong>Авто-тегирование</strong> — параллельный поиск метаданных и обложек высокого разрешения через <strong>MusicBrainz</strong> и <strong>YT Music</strong> в один клик.</li>
+        <li><strong>Discord Rich Presence &amp; i18n</strong> — отображение текущего трека и стиля AutoMix в Discord, полный интерфейс на <strong>русском и английском (RU / EN)</strong>.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📸 Галерея
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/v0.4/wave.png" alt="Моя волна" width="100%" />
+      <br /><sub><strong>Моя волна</strong> — адаптивный поток с тонкой настройкой энергии, характера и подбора для сведения</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/v0.4/sound.png" alt="10-полосный эквалайзер и DSP" width="100%" />
+      <br /><sub><strong>Звук и DSP</strong> — скорость, высота тона и 10-полосный эквалайзер с авто-запасом поверх AutoMix</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/v0.4/library.png" alt="Медиатека и альбомы" width="100%" />
+      <br /><sub><strong>Медиатека</strong> — альбомы, исполнители, жанры, анализ BPM/тональности и быстрый микс</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/v0.4/player.png" alt="Полноэкранный плеер MORA" width="100%" />
+      <br /><sub><strong>Полноэкранный плеер</strong> — обложка, очередь «Далее», тексты и управление переходом</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🎧 AutoMix и DJ-переходы
+
+Ядро [`packages/core`](packages/core) анализирует каждый трек без внешних системных зависимостей:
+
+- **MIR-анализ:** BPM (с проверкой half/double), сетка долей и фраз (4/4), тональность, громкость BS.1770, тишина в начале/конце, профиль середины и баса.
+- **Методы сведения:** плавный сдвиг темпа обеих дек (*tempo glide*, до ±12% по умолчанию), переходный темп-мост, **DJ Drop**, эхо-переходы, **Бит-гейт** (классический срез и ступенчатые варианты *«вокал → бит»* / *«бит → вокал»*), фильтр-чоппер, адаптивный кроссфейд и *gapless* для альбомов.
+- **Управление в реальном времени:** настройки применяются даже к уже подготовленной паре, первое нажатие «Следующий» может запускать короткое сведение с текущей секунды, а перемотка во время наложения сохраняет затухание второй деки.
+
+---
+
+## 🧱 Архитектура
+
+| Модуль | Назначение |
+| --- | --- |
+| [`packages/core`](packages/core) | Pure TypeScript DSP/MIR-ядро: анализ ритма/тональности/громкости, планировщик `TransitionPlan`, 2-дековый микшер, 26 DJ Lab стилей, рекомендатель «Моей волны». |
+| [`apps/server`](apps/server) | Fastify + версионированная `node:sqlite` + worker threads: импорт, метаданные, авто-тегирование (MusicBrainz / YT Music), тексты, Last.fm / ListenBrainz, адаптеры каталогов и MCP-сервер. |
+| [`apps/web`](apps/web) | React + Vite + Zustand: единый интерфейс для Windows-окна и локальной сети, RU/EN i18n, редактор переходов и AudioWorklet-микшер для браузера. |
+| [`apps/desktop-tauri`](apps/desktop-tauri) | Оболочка Tauri 2 + WebView2, встроенный Node runtime (`apps/desktop-tauri/lib`), Discord RPC, автообновление и паковка единого установщика. |
+| `crates/` / `audio-rust` | Нативный аудиодвижок на Rust, декодер форматов и сетевой слой без GIL и задержек браузера. |
+
+> [!NOTE]
+> Медиатека Windows-приложения хранится в `%LOCALAPPDATA%\MORA\data`; прежнюю папку (`data-dev`) можно перенести прямо в **Настройки → Перенести медиатеку**. Каталог `apps/desktop` содержит только упаковочные скрипты и утилиты сборки для Tauri.
+
+---
+
+## 🚀 Быстрый старт и сборка
+
+### Веб-сервер и режим разработки (Windows, macOS, Linux)
+
+Требуются **Node.js ≥ 22.13** и `ffmpeg` / `ffprobe` в `PATH` (или в `.env`):
 
 ```bash
-npm install
+git clone https://github.com/Rizen1322/MORA.git
+cd MORA
+
+npm ci
+npm run demo:tracks   # синтетические демо-треки → examples/library
 npm run build
-npm start
+npm start             # откройте http://localhost:4730
 ```
 
-Откройте http://localhost:4730 и перетащите в окно файлы или папку. Демо-треки (синтезированы самим проектом): `npm run demo:tracks` → `examples/library`.
+Для разработки с hot-reload:
 
-В этой рабочей папке `.env` указывает на существующую медиатеку `data-dev`, чтобы сохранить импортированные ранее треки. При новой установке путь по умолчанию — `data`; его можно изменить через `AUTOMIX_DATA_DIR`. Режим разработки: `npm run dev` (backend 4730, Vite 5173).
+```bash
+npm run dev           # backend :4730 + Vite :5173
+npm run typecheck     # проверка типов по всему монорепозиторию
+npm test              # полный набор тестов
+```
 
-Тесты: `npm test`. Оценка переходов: `npm run eval:transitions -- --json docs/validation-matrix.json` (или передайте папку со своими файлами). Примеры переходов: `npm run demo:transitions` → `examples/transitions`. Проверка типов: `npm run typecheck`.
+### Десктопный установщик для Windows (Tauri 2)
 
-## Что внутри
+Требуются **Rust (GNU toolchain)**, **CMake**, **LLVM/Clang** и **Node.js ≥ 22.13**. Подробная пошаговая инструкция — в [`apps/desktop-tauri/README.md`](apps/desktop-tauri/README.md).
 
-- `packages/core` — DSP/MIR-ядро без зависимостей: анализ (BPM с half/double, биты, доли, фразы, тональность, громкость BS.1770, тишина, эвристика плотности середины — не детектор голоса), планировщик `TransitionPlan`, микшер на двух деках (WSOLA с сохранением тона и защитой атак, 3-полосный LR4-изолятор, эхо, лимитер), рекомендатель «Моей волны».
-- `apps/server` — Fastify + `node:sqlite` + ffmpeg: импорт, метаданные и обложки, кэш PCM, фоновый анализ в worker threads, планы и журнал переходов, плейлисты, история, очередь, адаптеры источников.
-- `apps/web` — React + Vite; тот же микшер работает в AudioWorklet, переходы считаются по счётчику сэмплов.
+```bash
+npm run demo:tracks
+node apps/desktop/scripts/fetch-ytdlp.mjs
+node apps/desktop-tauri/scripts/unified-installer.mjs
+```
 
-Методы переходов: сведение по битам с плавным переходом темпа обеих дек (tempo glide, по умолчанию до 12 % для каждой деки, 1–16 тактов, обмен басом), мост к промежуточному темпу с возвратом следующего трека к исходному BPM, **DJ drop** с инструментальной подводкой и сменой баса на сильной доле, эхо-переход, адаптивный кроссфейд, без паузы для альбомов, короткий срез в режиме «Короткие».
+---
 
-«Умный вход» оценивает начало, фразы и структурные границы следующего трека, включая участки на 20–30 секунде. По умолчанию можно пропустить до 45 секунд вступления; предел настраивается от 0 до 75 секунд. «Сохранять начало» оставляет слышимое начало трека. В плеере и диагностике видны реальные точки входа/выхода и объяснение выбора.
+## 📚 Документация и проверки
 
-Настройки применяются и к уже подготовленной паре. Изменения очереди отменяют устаревшую подготовку; перемотка назад повторно загружает вытесненный PCM. Skip и seek во время наложения сохраняют затухание второй деки.
+- **Сборка и обновление десктопа:** [`apps/desktop-tauri/README.md`](apps/desktop-tauri/README.md) · [`docs/desktop-auto-update.md`](docs/desktop-auto-update.md) · [`docs/desktop-windows.md`](docs/desktop-windows.md)
+- **Источники и интеграции:** [`docs/public-sources.md`](docs/public-sources.md) · [`docs/yandex-integration.md`](docs/yandex-integration.md) · [`docs/yandex-uncensored.md`](docs/yandex-uncensored.md)
+- **Аудиоанализ и валидация:** [`docs/apple-automix.md`](docs/apple-automix.md) · [`docs/validation.md`](docs/validation.md) · [`docs/real-library-validation.md`](docs/real-library-validation.md)
+- **Релизы:** [`docs/release-notes-0.4.49.md`](docs/release-notes-0.4.49.md)
 
-Первое нажатие «Следующий» запускает короткое сведение из текущего места. Повторное нажатие или «Не нравится» переключает быстро. Поведение можно отключить настройкой «Сводить по кнопке “Следующий”». Новая точка входа загружается до запуска перехода.
+### 📱 Доступ с телефона и локальная сеть
 
-Проверка импортированной библиотеки: `npx tsx tools/audit-library.ts --analyze --render --pairs 64 --tag current`. Планируются все направленные пары; рендер ограничен равномерной выборкой с покрытием библиотеки. Демо исключаются по хешу содержимого, отчёт сохраняется в папке данных `reports/`. Для проверки кнопки Next добавьте `--manual --at 0.5`; `--pairs all` рендерит всю матрицу, `--resume` продолжает контрольные точки. Исходные пользовательские файлы не копируются в примеры. Исторический разбор первых пяти треков: [docs/real-library-validation.md](docs/real-library-validation.md).
+Веб-интерфейс адаптирован для мобильных экранов: достаточно запустить сервер с `HOST=0.0.0.0` и `ACCESS_TOKEN` для доступа по локальной сети (с поддержкой MediaSession на экране блокировки). Нативный клиент для iOS развивается в отдельной ветке `ios`.
 
-Исследование Apple: [docs/apple-automix.md](docs/apple-automix.md). Apple подтверждает AI-анализ, beat matching и time stretching, но не публикует внутренние модели и точные алгоритмы AutoMix. Здесь собственный DSP/MIR с необязательным локальным нейросетевым разделением вокала. Базовый плеер работает без Python/GPU; расширенное DJ-сведение требует готовых партий. Границы секций не являются распознаванием припева; плотность середины не является детектором вокала. Сетка фраз предполагает 4/4. Сложное сведение выбирается по уверенности, поэтому каждая пара проходит планировщик, но не каждая растягивается по BPM.
+---
 
-Проверки и ограничения: [docs/validation.md](docs/validation.md). Аудиопримеры синтетические; численная проверка и работа браузера не заменяют прослушивание реальной библиотеки человеком.
+## 📄 Лицензии
 
-## Источники
-
-Свои файлы — полностью. **Яндекс Музыка — экспериментальный импорт полного MP3, поиск/лайки/ссылки, подготовка волны и AutoMix с локальными вокальными партиями**. Нужен доступ к полной записи в аккаунте; превью и зашифрованные варианты не поддерживаются. Есть необязательная подмена на неофициальный каталог восстановленных записей с возвратом к обычному потоку при любой ошибке; тумблер в настройках десктопа и iPhone: [yandex-uncensored.md](docs/yandex-uncensored.md). Реальный импорт, анализ и PCM-перемотка проверены: [инструкция](docs/yandex-integration.md). Spotify подключён через официальный Web API: поиск по каталогу и импорт публичных плейлистов и альбомов по своему Client ID; звук Spotify защищён DRM, поэтому играют найденные публичные записи, а не сам поток. Исходный обзор: `docs/research.md`.
-
-## Лицензии
-
-Собственный код проекта. Зависимости: React, Vite, Fastify, music-metadata, zustand (MIT), Phosphor Icons (MIT), шрифты Inter и Oswald (SIL OFL), ffmpeg (системный, LGPL/GPL в зависимости от сборки — не входит в репозиторий). Необязательные PyTorch/Torchaudio поставляются отдельно; используется официальный bundle Hybrid Demucs (код Demucs — MIT). Коэффициенты K-фильтра по схеме libebur128 (MIT). GPL/AGPL-компоненты (Mixxx, Essentia, Rubber Band, MATLAB Tempogram Toolbox) не включаются.
-
-## Телефон
-
-Сейчас: адаптивный веб-интерфейс, доступ из локальной сети через `HOST=0.0.0.0` и `ACCESS_TOKEN`; MediaSession даёт кнопки на экране блокировки в Android Chrome. Надёжный фоновый AutoMix в PWA/WebView не гарантирован: для iOS/Android нужен нативный аудиодвижок (AVAudioEngine / Oboe), куда переносится `packages/core` (чистый TS без зависимостей, контракт `TransitionPlan`), а backend остаётся как сервер медиатеки или переносится анализ на устройство.
+Собственный код проекта распространяется под лицензией проекта. Основные открытые зависимости: React, Vite, Fastify, music-metadata, zustand, Phosphor Icons (MIT), шрифты Inter и Oswald (SIL OFL), коэффициенты K-фильтра по схеме libebur128 (MIT), необязательный Hybrid Demucs (MIT). GPL/AGPL-аудиобиблиотеки (Mixxx, Essentia, Rubber Band) в кодовую базу не включаются; системный FFmpeg используется как внешний бинарный инструмент.

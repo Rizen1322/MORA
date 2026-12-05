@@ -387,6 +387,6 @@ describe('extractDjFeatures (MIR 2.0)', () => {
     const dj3m = extractDjFeatures({ L: L3, R: R3, sampleRate: SR }, mockAnalysis);
     const elapsedMs = performance.now() - t0;
     expect(dj3m.subDb).toHaveLength(nCurve3m);
-    expect(elapsedMs).toBeLessThan(750);
+    expect(elapsedMs).toBeLessThan(process.env.CI ? 2000 : 750);
   });
 });
