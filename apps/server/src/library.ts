@@ -8,8 +8,10 @@ import type { AppConfig } from './config.ts';
 import { q, tx, type Db } from './db.ts';
 import type { EventHub } from './events.ts';
 import type { FfmpegTools, ProbeResult } from './ffmpeg.ts';
+import type { AudioTagPatch } from './file-tags.ts';
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.oga', '.opus', '.m4a', '.aac', '.alac', '.aif', '.aiff', '.wma', '.wv', '.ape', '.mka', '.webm']);
+const TAG_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.oga', '.opus', '.m4a', '.aac']);
 
 export class ImportError extends Error {
   constructor(
@@ -95,6 +97,9 @@ export interface TrackDTO {
   status: string;
   error: string | null;
   addedAt: number;
+  updatedAt: number;
+  folder?: string;
+  writableTags?: boolean;
   playCount: number;
   skipCount: number;
   lastPlayedAt: number | null;
@@ -136,6 +141,7 @@ function parseFilename(name: string): { title: string; artist: string } {
 }
 
 export class Library {
+  private readonly tagWrites = new Set<string>();
   /** provider id -> is mixing allowed (set by the provider registry). */
   mixingPolicy = new Map<string, boolean>([['local', true]]);
   remoteFetcher: ((src: SourceRow, signal?: AbortSignal, priority?: 0 | 1 | 2 | 3) => Promise<string>) | null = null;
@@ -153,6 +159,70 @@ export class Library {
 
   get(id: string): TrackRow | null {
     return (q(this.db, 'SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow) ?? null;
+  }
+
+  async writeTags(id: string, patch: AudioTagPatch): Promise<void> {
+    const track = this.get(id);
+    const sources = this.sources(id).filter(source => source.kind !== 'remote' && source.path);
+    const source = sources[0], file = source?.path;
+    if (!track || track.provider !== 'local' || sources.length !== 1 || !file ||
+        !TAG_EXTENSIONS.has(path.extname(file).toLowerCase()) || typeof this.ff.writeTags !== 'function')
+      throw Error('Запись тегов доступна для трека с одним поддерживаемым локальным файлом');
+    if (this.tagWrites.has(id)) throw Error('Теги этого трека уже сохраняются');
+    this.tagWrites.add(id);
+    const directory = path.dirname(file), extension = path.extname(file);
+    const tmp = path.join(directory, `.mora-tags-${crypto.randomUUID()}${extension}`);
+    const backup = `${tmp}.backup`;
+    // Managed imports use the original content hash as their filename. Release that
+    // path after editing so a later import of the original bytes cannot replace this track.
+    const managedPath = source.kind === 'managed' && !path.basename(file).startsWith(`track-${id}-`)
+      ? path.join(directory, `track-${id}-${crypto.randomUUID()}${extension}`) : null;
+    let keepBackup = false;
+    try {
+      const stat = await fsp.lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw Error('Для записи тегов нужен обычный файл');
+      await fsp.copyFile(file, tmp);
+      await this.ff.writeTags(tmp, patch);
+      const { hash, size } = await sha256File(tmp);
+      const output = await fsp.stat(tmp);
+      const art = patch.artwork;
+      const cover = art ? await this.saveCover(Buffer.from(art.data), art.mime.split('/')[1]) : art === null ? null : track.cover_id;
+      if (!managedPath) await fsp.link(file, backup).catch(() => fsp.copyFile(file, backup, fs.constants.COPYFILE_EXCL));
+      const current = await fsp.lstat(file);
+      if (stat.size !== current.size || stat.mtimeMs !== current.mtimeMs || stat.ino !== current.ino ||
+          this.get(id)?.updated_at !== track.updated_at) throw Error('Файл или запись медиатеки изменились во время редактирования');
+      await fsp.rename(tmp, managedPath ?? file);
+      try { tx(this.db, () => {
+        q(this.db, `UPDATE tracks SET content_hash=?, size=?, title=?, artist=?, album=?, album_artist=?, genre=?, year=?,
+          track_no=?, disc_no=?, cover_id=?, updated_at=? WHERE id=?`).run(hash, size, patch.title ?? track.title,
+          patch.artist ?? track.artist, patch.album ?? track.album, patch.albumArtist ?? track.album_artist, patch.genre ?? track.genre,
+          patch.year === undefined ? track.year : patch.year, patch.trackNo === undefined ? track.track_no : patch.trackNo,
+          patch.discNo === undefined ? track.disc_no : patch.discNo, cover, Date.now(), id);
+        q(this.db, 'UPDATE track_sources SET path=?,size=?,mtime=? WHERE id=?').run(managedPath ?? file, size, Math.round(output.mtimeMs), source.id);
+        q(this.db, `INSERT OR IGNORE INTO analysis SELECT ?,version,status,data,summary,error,elapsed_ms,updated_at
+          FROM analysis WHERE content_hash=? AND status='done'`).run(hash, track.content_hash);
+        for (const prefix of ['lyricsEdit:', 'lyricsOffset:']) {
+          q(this.db, 'INSERT OR IGNORE INTO kv (key,value,updated_at) SELECT ?,value,updated_at FROM kv WHERE key=?').run(prefix + hash, prefix + track.content_hash);
+        }
+      }); } catch (error) {
+        try {
+          if (managedPath) await fsp.unlink(managedPath);
+          else await fsp.rename(backup, file);
+        }
+        catch {
+          if (managedPath) throw error;
+          keepBackup = true;
+          throw new Error(`Не удалось восстановить исходный файл. Резервная копия: ${backup}`, { cause: error });
+        }
+        throw error;
+      }
+      if (managedPath) await fsp.unlink(file).catch(() => {});
+      this.events.emit({ type: 'library', reason: 'tags', trackId: id });
+    } finally {
+      this.tagWrites.delete(id);
+      await fsp.unlink(tmp).catch(() => {});
+      if (!keepBackup) await fsp.unlink(backup).catch(() => {});
+    }
   }
 
   byHash(hash: string): TrackRow[] {
@@ -549,6 +619,11 @@ export class Library {
       status: t.status,
       error: t.error,
       addedAt: t.added_at,
+      updatedAt: t.updated_at,
+      ...(src?.kind !== 'remote' && src?.path ? {
+        folder: src.kind === 'managed' ? 'Файлы MORA' : path.dirname(src.path),
+        writableTags: t.provider === 'local' && TAG_EXTENSIONS.has(path.extname(src.path).toLowerCase()) && typeof this.ff.writeTags === 'function',
+      } : {}),
       playCount: t.play_count,
       skipCount: t.skip_count,
       lastPlayedAt: t.last_played_at,
@@ -598,11 +673,13 @@ export class Library {
       }
     }
     const sources = new Map<string, SourceRow>();
+    const localSourceCounts = new Map<string, number>();
     const yandexIds = new Map<string, string[]>();
     const snapshot = (!only || rows.length >= 32) && [...byId.values()].some(t => t.provider === 'yandex') ? this.yandexReactionSnapshot?.() : undefined;
     const sourceIds = ids ? [...byId.keys()] : null;
     for (const s of q(this.db, `SELECT * FROM track_sources${sourceIds ? ` WHERE track_id IN (${sourceIds.map(() => '?').join(',')})` : ''} ORDER BY id`).all(...(sourceIds ?? [])) as unknown as SourceRow[]) {
       if (!sources.has(s.track_id)) sources.set(s.track_id, s);
+      if (s.kind !== 'remote' && s.path) localSourceCounts.set(s.track_id, (localSourceCounts.get(s.track_id) ?? 0) + 1);
       if (snapshot && s.provider === 'yandex' && s.kind === 'remote' && s.external_id) {
         const ids = yandexIds.get(s.track_id);
         if (ids) ids.push(s.external_id);
@@ -636,6 +713,7 @@ export class Library {
       const forTrack = (track: TrackRow, value: number) => track.provider === 'yandex'
         ? snapshot?.(/^[a-f\d]{64}$/.test(track.content_hash) ? yandexIds.get(track.id) : undefined, value) : undefined;
       const dto = this.dto(t, reaction?.value ?? 0, summary, sources.get(t.id) ?? null, forTrack(t, reaction?.value ?? 0));
+      if (dto.writableTags && localSourceCounts.get(t.id) !== 1) dto.writableTags = false;
       if (reaction?.value === 1) dto.likedAt = reaction.updated_at;
       if (!asset) return dto;
       // Timeline facts follow the recording that plays; identity stays with the track.

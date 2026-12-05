@@ -199,6 +199,7 @@ export function YandexSearchPage() {
   const searchRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const providers = useApp((s) => s.providers), tracks = useApp((s) => s.tracks);
+  const hidden = useApp(s => s.hiddenTracks);
   const connected = providers.find((p) => p.id === 'yandex')?.status === 'connected';
   const routeQuery = route.query.get('q') ?? '';
   useEffect(() => { searchRef.current?.focus(); }, []);
@@ -212,7 +213,8 @@ export function YandexSearchPage() {
   const result = resource.data ? more && more.key === resource.dataKey ? mergeSearch(resource.data, more.result) : resource.data : null;
   const shownQuery = resource.dataKey?.startsWith(prefix) ? resource.dataKey.slice(prefix.length) : '';
   const waiting = scope !== 'local' && (query.trim() !== settled || resource.loading);
-  const local = useMemo(() => [...tracks.values()].filter((t) => query.trim().toLowerCase().split(/\s+/).every((part) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(part))), [tracks, query]);
+  const local = useMemo(() => [...tracks.values()].filter((t) => t.saved !== false && !hidden.has(t.id)
+    && query.trim().toLowerCase().split(/\s+/).every((part) => `${t.title} ${t.artist} ${t.album}`.toLowerCase().includes(part))), [tracks, query, hidden]);
   const remember = () => rememberQuery(shownQuery);
   const moveResultFocus = (event: KeyboardEvent) => {
     if (waiting || event.nativeEvent.isComposing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
@@ -308,11 +310,17 @@ export function CatalogArtistPage() {
     <header className="catalog-hero artist"><Cover url={data.artist.imageUrl} seed={id} round /><div className="catalog-hero-content"><p className="catalog-eyebrow">Исполнитель</p><h1>{data.artist.name}</h1>
       {data.artist.listeners != null && <p className="muted">{data.artist.listeners.toLocaleString('ru-RU')} слушателей в месяц</p>}
       {data.artist.genres.length > 0 && <p className="catalog-genres">{data.artist.genres.slice(0, 4).join(' · ')}</p>}
-      <div className="catalog-hero-actions"><button className="btn btn-primary" disabled={!data.popularTracks.some((t) => t.playable)} onClick={() => play()}><Play size={19} weight="fill" />Слушать</button>
-        <button className="btn btn-ghost" onClick={toggleSaved} aria-pressed={saved.some((a) => a.id === id)}><BookmarkSimple size={19} weight={saved.some((a) => a.id === id) ? 'fill' : 'regular'} />{saved.some((a) => a.id === id) ? 'В сохранённых' : 'Сохранить артиста'}</button>
-        <button className="icon-btn" aria-label="Слушать исполнителя вперемешку" disabled={!data.popularTracks.length} onClick={() => play(true)}><Shuffle size={22} /></button>
-        <button className="btn btn-ghost" onClick={() => void startArtistRadio(data.artist.name, data.popularTracks)}><Radio size={19} />Радио по исполнителю</button>
-        {data.popularTracks.length > 0 && <CatalogLikeAll tracks={data.popularTracks} />}</div>
+      <div className="catalog-hero-actions catalog-artist-actions">
+        <div className="catalog-play-actions">
+          <button className="btn btn-primary" disabled={!data.popularTracks.some((t) => t.playable)} onClick={() => play()}><Play size={19} weight="fill" />Слушать</button>
+          <button className="btn btn-ghost" aria-label="Слушать исполнителя вперемешку" disabled={!data.popularTracks.length} onClick={() => play(true)}><Shuffle size={19} /></button>
+        </div>
+        <button className="btn btn-ghost" onClick={() => void startArtistRadio(data.artist.name, data.popularTracks)}><Radio size={19} />Радио артиста</button>
+        <div className="catalog-artist-library-actions">
+          <button className="btn btn-ghost" onClick={toggleSaved} aria-label="Сохранить исполнителя" aria-pressed={saved.some((a) => a.id === id)}><BookmarkSimple size={19} weight={saved.some((a) => a.id === id) ? 'fill' : 'regular'} />{saved.some((a) => a.id === id) ? 'Сохранён' : 'Сохранить'}</button>
+          {data.popularTracks.length > 0 && <CatalogLikeAll tracks={data.popularTracks} />}
+        </div>
+      </div>
     </div></header>
     <Section title="Популярное">{data.popularTracks.length ? <><CatalogTracks tracks={showTracks ? data.popularTracks : data.popularTracks.slice(0, 5)} label={data.artist.name} queueTracks={data.popularTracks} context={{ type: 'artist', id, label: data.artist.name }} />{data.popularTracks.length > 5 && <button className="catalog-text-button" onClick={() => setShowTracks((v) => !v)}>{showTracks ? 'Свернуть' : 'Показать все треки'}</button>}</> : <p className="muted">У этого исполнителя пока нет доступных треков.</p>}</Section>
     {albums.length > 0 && <Section title="Дискография"><div className="catalog-card-grid">{albums.map((album) => <AlbumCard key={album.id} album={album} />)}</div>

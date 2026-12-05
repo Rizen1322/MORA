@@ -22,6 +22,11 @@ export class FfmpegTools {
     readonly decoder?: string,
   ) {}
 
+  async writeTags(file: string, patch: import('./file-tags.ts').AudioTagPatch): Promise<void> {
+    const { writeFileTags } = await import('./file-tags.ts');
+    writeFileTags(file, patch);
+  }
+
   version(): Promise<string | null> {
     return new Promise((resolve) => {
       execFile(this.ffmpeg, ['-version'], { timeout: 8000, windowsHide: true }, (err, out) => {

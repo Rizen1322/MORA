@@ -185,3 +185,23 @@
 .sleep-menu > div > button:hover { background: rgba(196, 240, 214, 0.07); }
 .sleep-menu form { padding: 4px 6px; }
 .sleep-menu .input { width: 100%; }
+
+.desktop .search-page { max-width: 1140px; }
+.desktop .search-page .search-bar { margin-top: 20px; border-radius: 14px; }
+.desktop .search-filters { margin: 12px 0 0; gap: 6px; }
+.desktop .search-section { padding: clamp(12px, 2vw, 22px); border: 1px solid var(--line); border-radius: 18px; background: var(--surface-1); }
+.desktop .search-row { min-height: 60px; padding: 5px 8px; gap: 12px; border-radius: 10px; }
+.desktop .search-row + .search-row { border-top: 1px solid var(--line); }
+.desktop .search-row-text strong { overflow: hidden; text-overflow: ellipsis; display: block; white-space: nowrap; }
+.desktop .search-row-text .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop .search-row-actions .icon-btn { width: 36px; height: 36px; }
+.lyrics-editor-input { resize: vertical; width: 100%; min-height: 74px; line-height: 1.5; }
+.lyrics-editor-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.lyrics-editor-transport > span { margin-inline-start: 6px; }
+.library-selection { flex-wrap: wrap; align-items: center; gap: 8px; }
+.library-facet { margin-top: 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px; }
+.library-facet button { display: flex; align-items: center; gap: 12px; text-align: left; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); transition: background .16s ease; }
+.library-facet button:hover { background: var(--surface-3); }
+.library-facet button > span { min-width: 0; }
+.library-facet :is(strong,small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-facet small { color: var(--text-2); margin-top: 4px; }

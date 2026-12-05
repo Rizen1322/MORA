@@ -6,17 +6,41 @@ import { pipeline } from 'node:stream/promises';
 import { Transform, type Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../app.ts';
-import { q, tx } from '../db.ts';
+import { kvGet, kvSet, q, tx } from '../db.ts';
 import { ImportError, listAudioFiles } from '../library.ts';
 import { getSettings } from '../automix.ts';
 import { orderMixSet, type MixSetItem, type ReactionValue } from '@automix/core';
 
 const MAX_UPLOAD = 2 * 1024 * 1024 * 1024;
+function artwork(value: unknown) {
+  if (typeof value !== 'string' || value.length > 7 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) throw Error('Некорректная обложка');
+  const data = Buffer.from(value, 'base64');
+  const format = data.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? 'png'
+    : data[0] === 255 && data[1] === 216 && data[2] === 255 ? 'jpeg'
+    : data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : null;
+  if (!format || data.length > 5 * 1024 * 1024) throw Error('Выберите JPEG, PNG или WebP до 5 МБ');
+  return { data, mime: 'image/' + format, format };
+}
 
 export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   const { lib, db, events, analysis } = s;
 
-  app.get('/api/library', async () => ({ tracks: lib.listDTO() }));
+  const hiddenKey = 'library:hidden';
+  app.get('/api/library', async () => {
+    const hiddenTrackIds = kvGet<string[]>(db, hiddenKey, []);
+    return { tracks: lib.listDTO(), ...(hiddenTrackIds.length ? { hiddenTrackIds } : {}) };
+  });
+  app.patch<{ Body: { ids?: unknown; hidden?: unknown } }>('/api/library/hidden', { bodyLimit: 8 * 1024 * 1024 }, async (req, reply) => {
+    const { ids, hidden } = req.body ?? {};
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50_000 || typeof hidden !== 'boolean'
+        || ids.some(id => typeof id !== 'string' || id.length < 1 || id.length > 160))
+      return reply.code(400).send({ error: 'Укажите треки, которые нужно скрыть или вернуть' });
+    const result = new Set(kvGet<string[]>(db, hiddenKey, []));
+    for (const id of ids) { if (hidden) result.add(id); else result.delete(id); }
+    const hiddenTrackIds = [...result];
+    kvSet(db, hiddenKey, hiddenTrackIds);
+    return { hiddenTrackIds };
+  });
   app.post<{ Body: { ids?: unknown } }>('/api/library/changes', async (req, reply) => {
     const ids = req.body?.ids;
     if (!Array.isArray(ids) || !ids.length || ids.length > 128 ||
@@ -50,6 +74,26 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     return lib.trackDTO(t.id);
   });
 
+  app.put<{ Params: { id: string }; Body: { title?: string; artist?: string; album?: string; albumArtist?: string; genre?: string;
+      year?: number | null; trackNo?: number | null; discNo?: number | null; artwork?: string | null } }>
+    ('/api/tracks/:id/file-tags', { bodyLimit: 8 * 1024 * 1024 }, async (req, reply) => {
+    const b = req.body ?? {};
+    for (const [value, max] of [[b.year, 3000], [b.trackNo, 9999], [b.discNo, 9999]]) {
+      if (value !== undefined && value !== null && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > Number(max)))
+        return reply.code(400).send({ error: 'Некорректный год, номер трека или диска' });
+    }
+    const field = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 300) : undefined;
+    try {
+      const cover = b.artwork === undefined || b.artwork === null ? b.artwork : artwork(b.artwork);
+      if (cover?.format === 'webp') return reply.code(400).send({ error: 'Для записи обложки в аудиофайл выберите JPEG или PNG' });
+      await lib.writeTags(req.params.id, { title: field(b.title) || undefined, artist: field(b.artist),
+        album: field(b.album), albumArtist: field(b.albumArtist), genre: field(b.genre)?.slice(0, 100),
+        year: b.year, trackNo: b.trackNo, discNo: b.discNo,
+        artwork: cover });
+      return lib.trackDTO(req.params.id);
+    } catch (error) { return reply.code(422).send({ error: (error as Error).message }); }
+  });
+
   app.patch<{ Params: { id: string }; Body: { title?: string; artist?: string; album?: string; genre?: string; albumArtist?: string; year?: number | null } }>('/api/tracks/:id', async (req, reply) => {
     const b = req.body ?? {};
     if (b.year !== undefined && b.year !== null && (!Number.isInteger(b.year) || b.year < 1 || b.year > 3000)) return reply.code(400).send({ error: 'Год должен быть от 1 до 3000' });
@@ -68,13 +112,10 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   app.post<{ Params: { id: string }; Body: { base64?: string } }>('/api/tracks/:id/artwork', { bodyLimit: 8 * 1024 * 1024 }, async (req, reply) => {
     const track = lib.get(req.params.id);
     if (!track || track.provider !== 'local') return reply.code(400).send({ error: 'Обложку можно менять только у своих файлов' });
-    const text = req.body?.base64;
-    if (typeof text !== 'string' || text.length > 7 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return reply.code(400).send({ error: 'Некорректная обложка' });
-    const data = Buffer.from(text, 'base64');
-    const format = data.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? 'png'
-      : data[0] === 255 && data[1] === 216 && data[2] === 255 ? 'jpeg'
-      : data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : null;
-    if (!format || data.length > 5 * 1024 * 1024) return reply.code(400).send({ error: 'Выберите JPEG, PNG или WebP до 5 МБ' });
+    let image;
+    try { image = artwork(req.body?.base64); }
+    catch (error) { return reply.code(400).send({ error: (error as Error).message }); }
+    const { data, format } = image;
     const cover = await lib.saveCover(data, format);
     q(db, 'UPDATE tracks SET cover_id=?,updated_at=? WHERE id=?').run(cover, Date.now(), track.id);
     events.emit({ type: 'library', reason: 'cover', trackId: track.id });

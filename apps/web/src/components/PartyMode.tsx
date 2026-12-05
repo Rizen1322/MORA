@@ -32,7 +32,19 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const lyricsBoxRef = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
-  useDialogFocus(dialogRef, onClose);
+  const [leaving, setLeaving] = useState(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const beginClose = useCallback(() => {
+    if (reduced) closeRef.current();
+    else setLeaving(true);
+  }, [reduced]);
+  useDialogFocus(dialogRef, beginClose);
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => closeRef.current(), 220);
+    return () => clearTimeout(timer);
+  }, [leaving]);
 
   const [lyrics, setLyrics] = useState<{ id: string; data?: Lyrics }>({ id: '' });
   const recording = `${t?.id ?? ''}/${t?.binding?.assetId ?? ''}`;
@@ -96,10 +108,10 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
   const playing = p.status === 'playing' || p.status === 'buffering';
 
   return (
-    <div className="party-mode" role="dialog" aria-modal="true" aria-label="Режим вечеринки" ref={dialogRef}>
+    <div className={`party-mode${leaving ? ' is-leaving' : ''}`} role="dialog" aria-modal="true" aria-label="Режим вечеринки" ref={dialogRef}>
       <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} />
       <header className="party-top">
-        <button type="button" className="icon-btn party-close" onClick={onClose} aria-label="Закрыть режим вечеринки" title="Закрыть">
+        <button type="button" className="icon-btn party-close" onClick={beginClose} aria-label="Закрыть режим вечеринки" title="Закрыть">
           <CaretDown size={24} />
         </button>
         <div className="party-track">

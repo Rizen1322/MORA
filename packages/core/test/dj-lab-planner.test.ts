@@ -510,9 +510,11 @@ describe('DJ Lab Planner', () => {
     const dubGain = dub.automation.find((l) => l.deck === 'B' && l.lane === 'gain')!;
     expect(bFilter.points[0][1]).toBeLessThan(dubFilter.points[0][1]);
     expect(bFilter.points.find(([, v]) => v === 0)![0]).toBeGreaterThan(dubFilter.points.find(([, v]) => v === 0)![0]);
-    expect(bGain.points.find(([, v]) => v === 1)![0]).toBeGreaterThan(0.7 * b.analysis!.beat!.period);
-    expect(bGain.points.find(([, v]) => v === 1)![0]).toBeGreaterThanOrEqual(dubGain.points.find(([, v]) => v === 1)![0]);
-    expect(echo.echo!.clearAt! - echo.swapAt).toBeGreaterThanOrEqual(8 * echo.echo!.delay);
+    const pickup = echo.swapAt - echo.bDelay!;
+    expect(bGain.points.find(([, v]) => v === 1)![0]).toBeLessThanOrEqual(Math.max(pickup, 0.045 * b.analysis!.beat!.period) + 0.002);
+    expect(bGain.points.find(([, v]) => v === 1)![0]).toBeLessThan(dubGain.points.find(([, v]) => v === 1)![0]);
+    expect(echo.echo!.delay).toBeCloseTo(b.analysis!.beat!.period, 3);
+    expect(echo.echo!.clearAt! - echo.swapAt + 0.001).toBeGreaterThanOrEqual(8 * echo.echo!.delay);
     expect(dub.echo!.delay).toBeCloseTo(a.analysis!.beat!.period * 2 / 3, 3);
     expect(dub.echo!.feedback).toBeLessThan(echo.echo!.feedback);
     expect(dub.echo!.clearAt! - dub.swapAt).toBeLessThan(echo.echo!.clearAt! - echo.swapAt);
@@ -555,7 +557,10 @@ describe('DJ Lab Planner', () => {
   it('catches the last beat at full echo send and limits a harmonically clashing freeze', () => {
     const a = creativeTrack('fx-a'), b = creativeTrack('fx-b');
     const echo = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
-    expect(echo.automation.find(l => l.lane === 'echo')!.points).toContainEqual([echo.swapAt - 0.5, 0.65]);
+    const send = echo.automation.find(l => l.lane === 'echo')!;
+    expect(send.points).toContainEqual([echo.swapAt - 0.5, 0.58]);
+    expect(send.points).toContainEqual([echo.swapAt, 0]);
+    expect(echo.automation.find(l => l.deck === 'A' && l.lane === 'gain')!.points).toContainEqual([echo.swapAt, 0]);
     a.analysis!.local!.keyConfidence.fill(0.9);
     b.analysis!.local!.keyConfidence.fill(0.9);
     a.analysis!.local!.camelot.fill('8A');

@@ -70,7 +70,7 @@ export class WatchFolderService {
       const watcher = fs.watch(dirPath, { recursive: true }, (_eventType, filename) => {
         if (!filename || this.closed) return;
         const fullPath = path.join(dirPath, filename.toString());
-        if (!AUDIO_EXTENSIONS.has(path.extname(fullPath).toLowerCase())) return;
+        if (path.basename(fullPath).startsWith('.mora-tags-') || !AUDIO_EXTENSIONS.has(path.extname(fullPath).toLowerCase())) return;
         const prev = this.pending.get(fullPath);
         if (prev) clearTimeout(prev);
         const timer = setTimeout(() => {

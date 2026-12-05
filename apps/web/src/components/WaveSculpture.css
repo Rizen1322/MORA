@@ -1,0 +1,6 @@
+.wave-sculpture { position: absolute; inset: 0; overflow: hidden; }
+.wave-sculpture-fallback { position: absolute; inset: 0; pointer-events: none; }
+.wave-still { display: block; width: 100%; height: 100%; }
+.wave-sculpture canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wave-sculpture:is(.is-canvas, .is-webgl) .wave-sculpture-fallback { visibility: hidden; }
+.wave-sculpture.is-canvas .wave-webgl-canvas { display: none; }

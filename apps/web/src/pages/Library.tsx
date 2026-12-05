@@ -5,7 +5,7 @@ import { LikeAllTracks } from '../components/LikeAll.tsx';
 import { startArtistRadio } from '../lib/radio.ts';
 import { api, type AnalysisBatchStatus, type FuzzyDuplicateGroup, type SmartPlaylistPreset, type SmartRules, type Track } from '../lib/api.ts';
 import { fmtTotal, tracksWord } from '../lib/format.ts';
-import { albumHref, artistHref, searchHref, useRoute } from '../lib/router.ts';
+import { albumHref, artistHref, go, searchHref, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Cover, Modal, PromptModal, Switch } from '../components/common.tsx';
 import { SleeveScene } from '../components/SleeveScene.tsx';
@@ -262,6 +262,12 @@ export function sortTracks(list: Track[], key: SortKey, dir: 1 | -1): Track[] {
         return (a.analysis.bpm ?? 0) - (b.analysis.bpm ?? 0);
       case 'plays':
         return a.playCount - b.playCount;
+      case 'updated':
+        return (a.updatedAt ?? a.addedAt) - (b.updatedAt ?? b.addedAt);
+      case 'skipRate': {
+        const rate = (t: Track) => t.skipCount / Math.max(1, t.playCount + t.skipCount);
+        return rate(a) - rate(b);
+      }
       case 'added':
       default:
         return a.addedAt - b.addedAt;
@@ -272,8 +278,27 @@ export function sortTracks(list: Track[], key: SortKey, dir: 1 | -1): Track[] {
 }
 
 export function LibraryPage() {
-  const { parts } = useRoute();
+  const { parts, query } = useRoute();
   const tab = parts[1] ?? 'tracks';
+  const group = query.get('group') ?? '';
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [anchor, setAnchor] = useState<string>();
+  const [playlist, setPlaylist] = useState('');
+  const [savingHidden, setSavingHidden] = useState(false);
+  const playlists = useApp(state => state.playlists);
+  const blocked = useApp(state => state.hiddenTracks);
+  const blacklist = tab === 'blacklist';
+  const facet = tab === 'genres' ? 'genre' : tab === 'folders' ? 'folder' : null;
+  const setBlockedTracks = async (ids: string[]) => {
+    setSavingHidden(true);
+    try {
+      await useApp.getState().setTracksHidden(ids, !blacklist);
+      setSelected(new Set()); setAnchor(undefined);
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
+    } finally { setSavingHidden(false); }
+  };
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
   const loaded = useApp((s) => s.loaded);
@@ -298,7 +323,8 @@ export function LibraryPage() {
   }, [all]);
 
   const filtered = useMemo(() => {
-    let l = all.filter((t) => matches(t, q));
+    let l = all.filter(t => (blacklist ? blocked.has(t.id) : !blocked.has(t.id)) &&
+      (!facet || !group || libraryFacet(t, facet).includes(group)) && matches(t, q));
     if (filters.has('liked')) l = l.filter((t) => t.reaction > 0);
     if (filters.has('nodislike')) l = l.filter((t) => t.reaction >= 0);
     if (filters.has('analyzed')) l = l.filter((t) => t.analysis.status === 'done');
@@ -313,7 +339,28 @@ export function LibraryPage() {
     else if (energyBand === 'high') l = l.filter((t) => typeof t.analysis.energy === 'number' && t.analysis.energy >= 0.7);
     if (camelotFilter) l = l.filter((t) => t.analysis.camelot === camelotFilter);
     return sortTracks(l, sort.key, sort.dir);
-  }, [all, q, filters, bpmMin, bpmMax, energyBand, camelotFilter, sort]);
+  }, [all, q, filters, bpmMin, bpmMax, energyBand, camelotFilter, sort, blacklist, blocked, facet, group]);
+  useEffect(() => { setSelected(new Set()); setAnchor(undefined); }, [tab, group]);
+  const visibleSelected = filtered.filter(t => selected.has(t.id)).map(t => t.id);
+  const selection = selecting ? {
+    ids: selected,
+    toggle: (id: string, range: boolean) => {
+      const a = anchor ? filtered.findIndex(t => t.id === anchor) : -1;
+      const b = filtered.findIndex(t => t.id === id);
+      const ids = range && a >= 0 ? filtered.slice(Math.min(a, b), Math.max(a, b) + 1).map(t => t.id) : [id];
+      setSelected(previous => {
+        const next = new Set(previous);
+        for (const key of ids) { if (previous.has(id)) next.delete(key); else next.add(key); }
+        return next;
+      });
+      setAnchor(id);
+    },
+    toggleAll: () => setSelected(previous => {
+      const next = new Set(previous), remove = filtered.every(t => previous.has(t.id));
+      for (const track of filtered) { if (remove) next.delete(track.id); else next.add(track.id); }
+      return next;
+    }),
+  } : undefined;
 
   const activeFilterCount = filters.size + (bpmMin.trim() ? 1 : 0) + (bpmMax.trim() ? 1 : 0) + (energyBand ? 1 : 0) + (camelotFilter ? 1 : 0);
 
@@ -342,7 +389,10 @@ export function LibraryPage() {
           ['tracks', 'Треки'],
           ['albums', 'Альбомы'],
           ['artists', 'Исполнители'],
+          ['genres', 'Жанры'],
+          ['folders', 'Папки'],
           ['playlists', 'Плейлисты'],
+          ['blacklist', 'Скрытые'],
         ].map(([id, label]) => (
           <a key={id} role="tab" aria-selected={tab === id || (id === 'tracks' && tab === 'search')} className={`chip ${tab === id || (id === 'tracks' && tab === 'search') ? 'on' : ''}`} href={`#/library/${id}`}>
             {label}
@@ -356,11 +406,14 @@ export function LibraryPage() {
           <ImportActions />
         </div>
       ) : tab === 'albums' ? (
-        <Albums all={all} />
+        <><PotentialDuplicateNames tracks={all} kind="album" /><Albums all={all.filter(t => !blocked.has(t.id))} /></>
       ) : tab === 'artists' ? (
-        <Artists all={all} />
+        <><PotentialDuplicateNames tracks={all} kind="artist" /><Artists all={all.filter(t => !blocked.has(t.id))} /></>
+      ) : facet && !group ? (
+        <LibraryGroups all={all.filter(t => !blocked.has(t.id))} facet={facet} />
       ) : (
         <>
+          {facet && group && <a className="context-link" href={`#/library/${tab}`}>← {facet === 'genre' ? 'Все жанры' : 'Все папки'} · {group}</a>}
           <div className="toolbar">
             <label className="search">
               <MagnifyingGlass size={18} />
@@ -373,12 +426,14 @@ export function LibraryPage() {
             }}>
               <option value="added:-1">Сначала новые</option>
               <option value="added:1">Сначала старые</option>
+              <option value="updated:-1">Недавно изменённые</option>
               <option value="title:1">По названию</option>
               <option value="artist:1">По исполнителю</option>
               <option value="album:1">По альбому</option>
               <option value="bpm:1">По темпу</option>
               <option value="duration:1">По длительности</option>
               <option value="plays:-1">Чаще слушаю</option>
+              <option value="skipRate:-1">Чаще пропускаю</option>
             </select>
             <button className="btn btn-primary btn-sm" disabled={!playable.length} onClick={() => void controller.playTracks(playable.map((t) => t.id), 0, { type: 'library', label: q ? `Поиск «${q}»` : 'Медиатека' })}>
               <Play size={16} weight="fill" /> Слушать
@@ -490,11 +545,28 @@ export function LibraryPage() {
             </div>
           </details>
           {dupsOpen && <DuplicatesModal onClose={() => setDupsOpen(false)} />}
+          <div className="library-selection toolbar">
+            <button type="button" className="btn btn-ghost btn-sm" aria-pressed={selecting} onClick={() => {
+              setSelecting(!selecting); setSelected(new Set()); setAnchor(undefined);
+            }}>{selecting ? 'Готово' : 'Выбрать треки'}</button>
+            {selecting && <><span className="caption muted">Выбрано {visibleSelected.length}</span>
+              {!blacklist && <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length} onClick={() => controller.addToQueue(visibleSelected)}>В очередь</button>}
+              <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length || savingHidden} onClick={() => void setBlockedTracks(visibleSelected)}>
+                {blacklist ? 'Вернуть в медиатеку' : 'Скрыть из медиатеки'}
+              </button>
+              {!blacklist && playlists.length > 0 && <><select className="select" aria-label="Плейлист для выбранных треков" value={playlist} onChange={event => setPlaylist(event.target.value)}>
+                <option value="">Выбрать плейлист</option>{playlists.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select><button className="btn btn-secondary btn-sm" disabled={!playlist || !visibleSelected.length} onClick={() => void api.addToPlaylist(playlist, visibleSelected)
+                .then(() => useApp.getState().toast('Треки добавлены в плейлист', 'success'))
+                .catch(error => useApp.getState().toast((error as Error).message, 'error'))}>Добавить</button></>}
+            </>}
+          </div>
           <p className="caption dim" style={{ margin: '10px 0 0' }}>
             {tracksWord(filtered.length)} · {fmtTotal(total)}
           </p>
           <TrackList
             tracks={filtered}
+            selection={selection}
             sort={sort}
             onSort={onSort}
             numbered={false}
@@ -505,6 +577,45 @@ export function LibraryPage() {
       )}
     </div>
   );
+}
+
+function libraryFacet(track: Track, facet: 'genre' | 'folder'): string[] {
+  if (facet === 'folder') return track.folder ? [track.folder] : [];
+  const genres = track.genre?.split(/\s*;\s*/).filter(Boolean);
+  return genres?.length ? genres : ['Без жанра'];
+}
+
+function LibraryGroups({ all, facet }: { all: Track[]; facet: 'genre' | 'folder' }) {
+  const groups = new Map<string, Track[]>();
+  for (const track of all) for (const value of libraryFacet(track, facet)) {
+    const items = groups.get(value) ?? [];
+    items.push(track); groups.set(value, items);
+  }
+  return <section className="library-facet">
+    {groups.size ? [...groups].sort(([a], [b]) => a.localeCompare(b, 'ru')).map(([name, tracks]) =>
+      <button key={name} title={name} onClick={() => go(`/library/${facet === 'genre' ? 'genres' : 'folders'}?${new URLSearchParams({group: name})}`)}>
+        <Cover url={tracks.find(t => t.coverUrl)?.coverUrl} seed={name} size={48} />
+        <span><strong>{facet === 'folder' ? name.split(/[\\/]/).at(-1) || name : name}</strong><small>{tracksWord(tracks.length)}</small></span>
+      </button>) : <p className="muted">Здесь появятся папки с локальными треками.</p>}
+  </section>;
+}
+
+function PotentialDuplicateNames({ tracks, kind }: { tracks: Track[]; kind: 'artist' | 'album' }) {
+  const names = new Map<string, Set<string>>();
+  const normalized = (name: string) => name.normalize('NFKD').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
+  for (const track of tracks) for (const name of kind === 'artist' ? trackArtists(track).map(item => item.name) : [track.album]) {
+    const key = normalized(name);
+    if (!key || kind === 'album' && !track.artist) continue;
+    const scoped = kind === 'album' ? normalized(track.albumArtist || track.artist) + '/' + key : key;
+    const list = names.get(scoped) ?? new Set<string>();
+    list.add(name); names.set(scoped, list);
+  }
+  const duplicates = [...names.values()].filter(group => group.size > 1);
+  return duplicates.length ? <details className="studio-filters">
+    <summary>Похожие названия · {duplicates.length}</summary>
+    <ul>{duplicates.slice(0, 30).map((group, i) => <li key={i}>{[...group].map((name, k) =>
+      <span key={name}>{k > 0 ? ' / ' : ''}<a href={`#/search?${new URLSearchParams({q: name, src: 'local'})}`}>{name}</a></span>)}</li>)}</ul>
+  </details> : null;
 }
 
 function Albums({ all }: { all: Track[] }) {
@@ -757,15 +868,16 @@ export function AlbumPage() {
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
   const automix = useApp((s) => s.settings?.automix);
+  const hidden = useApp(s => s.hiddenTracks);
   const saveSettings = useApp((s) => s.saveSettings);
   const list = useMemo(
     () =>
       sortTracks(
-        order.map((id) => map.get(id)!).filter((t) => t && t.album === album && ((t.albumArtist || t.artist) === artist || artist === '—')),
+        order.map((id) => map.get(id)!).filter((t) => t && !hidden.has(t.id) && t.album === album && ((t.albumArtist || t.artist) === artist || artist === '—')),
         'album',
         1,
       ),
-    [order, map, album, artist],
+    [order, map, album, artist, hidden],
   );
   const play = (i: number, shuffle = false) => {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
@@ -791,7 +903,9 @@ export function ArtistPage() {
   const artist = parts[1];
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
-  const list = useMemo(() => sortTracks(order.map((id) => map.get(id)!).filter((t) => t && hasTrackArtist(t, artist)), 'album', 1), [order, map, artist]);
+  const hidden = useApp(s => s.hiddenTracks);
+  const list = useMemo(() => sortTracks(order.map((id) => map.get(id)!).filter((t) => t && !hidden.has(t.id) && hasTrackArtist(t, artist)), 'album', 1),
+    [order, map, artist, hidden]);
   const play = (i: number, shuffle = false) => {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
     void controller.playTracks(list.map((t) => t.id), i, { type: 'artist', id: artist, label: artist });

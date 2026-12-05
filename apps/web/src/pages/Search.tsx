@@ -58,6 +58,7 @@ export function SearchPage() {
   const providers = useApp((s) => s.providers);
   const yandex = providers.find((p) => p.id === 'yandex')?.status === 'connected';
   const tracks = useApp((s) => s.tracks), order = useApp((s) => s.order);
+  const hidden = useApp(s => s.hiddenTracks);
 
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => { setQuery(routeQuery); setSettled(routeQuery.trim()); setFilter(routeFilter); }, [route.query]);
@@ -86,8 +87,9 @@ export function SearchPage() {
   const local = useMemo(() => {
     const parts = settled.toLocaleLowerCase('ru').replace(/ё/g, 'е').split(/\s+/).filter(Boolean);
     if (!parts.length || (filter !== 'all' && filter !== 'local')) return [] as Track[];
-    return order.map((id) => tracks.get(id)!).filter((t) => t && parts.every((p) => `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase('ru').replace(/ё/g, 'е').includes(p)));
-  }, [settled, filter, order, tracks]);
+    return order.map((id) => tracks.get(id)!).filter((t) => t && !hidden.has(t.id)
+      && parts.every((p) => `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase('ru').replace(/ё/g, 'е').includes(p)));
+  }, [settled, filter, order, tracks, hidden]);
 
   // One flat list for the keyboard, in the same fixed section order as on screen.
   const limit = filter === 'all' ? 6 : 50;

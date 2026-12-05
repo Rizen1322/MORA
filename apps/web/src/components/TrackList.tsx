@@ -9,7 +9,7 @@ import { controller, useApp } from '../store/app.ts';
 import { Cover, Equalizer } from './common.tsx';
 import { TrackMenu } from './TrackMenu.tsx';
 
-export type SortKey = 'title' | 'artist' | 'album' | 'added' | 'duration' | 'bpm' | 'plays';
+export type SortKey = 'title' | 'artist' | 'album' | 'added' | 'updated' | 'duration' | 'bpm' | 'plays' | 'skipRate';
 
 const ROW_H = 56;
 
@@ -26,6 +26,7 @@ export interface TrackListProps {
   rowKey?: (t: Track, i: number) => string;
   playlistId?: string;
   playlistEntryIds?: number[];
+  selection?: { ids: ReadonlySet<string>; toggle: (id: string, range: boolean) => void; toggleAll: () => void };
 }
 
 /** `mounted` re-subscribes once the list element exists (an empty list renders no element). */
@@ -51,7 +52,7 @@ function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: bool
   return tick;
 }
 
-export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText = 'Здесь пока пусто', rowKey, playlistId, playlistEntryIds }: TrackListProps) {
+export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText = 'Здесь пока пусто', rowKey, playlistId, playlistEntryIds, selection }: TrackListProps) {
   const ref = useRef<HTMLDivElement>(null);
   const player = useApp(useShallow((s) => ({ queue: s.player.queue, index: s.player.index, status: s.player.status })));
   const curId = player.queue[player.index]?.trackId;
@@ -94,7 +95,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
   return (
     <div className="tracklist" ref={ref} role="table" aria-label="Список треков" aria-rowcount={tracks.length}>
       <div className="tracklist-head" role="row">
-        <span className="t-num">#</span>
+        <span className="t-num">{selection ? <input type="checkbox" aria-label="Выбрать все видимые треки" checked={tracks.every(track => selection.ids.has(track.id))} onChange={selection.toggleAll} /> : '#'}</span>
         {head('title', 'Название')}
         {showAlbum ? head('album', 'Альбом', 'col-album') : head('artist', 'Исполнитель', 'col-album')}
         {head('bpm', 'BPM · тон', 'col-bpm col-key')}
@@ -120,7 +121,8 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
             onContextMenu={(e) => openMenu(e, t, i)}
           >
             <span className="t-num muted">
-              {isCur ? (
+              {selection ? <input type="checkbox" aria-label={`Выбрать ${t.title}`} checked={selection.ids.has(t.id)}
+                onClick={event => selection.toggle(t.id, event.shiftKey)} readOnly /> : isCur ? (
                 <span className="n">
                   <Equalizer playing={playing} />
                 </span>

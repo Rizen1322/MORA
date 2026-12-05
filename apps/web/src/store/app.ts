@@ -49,6 +49,7 @@ function writeSidebarCollapsed(collapsed: boolean): void {
 
 interface AppState {
   tracks: Map<string, Track>;
+  hiddenTracks: ReadonlySet<string>;
   order: string[];
   loaded: boolean;
   loadError: string | null;
@@ -70,6 +71,7 @@ interface AppState {
   analysisTick: number;
   remoteClients: number;
   loadLibrary: () => Promise<void>;
+  setTracksHidden: (ids: string[], hidden: boolean) => Promise<void>;
   refreshTracks: (ids: string[]) => Promise<void>;
   loadPlaylists: () => Promise<void>;
   loadProviders: (force?: boolean) => Promise<void>;
@@ -109,6 +111,7 @@ function readLibrary(work: () => Promise<void>): Promise<void> {
 
 export const useApp = create<AppState>((set, get) => ({
   tracks: new Map(),
+  hiddenTracks: new Set(),
   order: [],
   loaded: false,
   loadError: null,
@@ -131,12 +134,17 @@ export const useApp = create<AppState>((set, get) => ({
 
   loadLibrary: () => readLibrary(async () => {
     try {
-      const { tracks } = await api.library();
+      const { tracks, hiddenTrackIds } = await api.library();
       // Search results that were only played stay playable (map) but out of the collection (order).
-      set({ tracks: new Map(tracks.map((t) => [t.id, t])), order: tracks.filter((t) => t.saved !== false).map((t) => t.id), loaded: true, loadError: null, serverOnline: true });
+      set({ tracks: new Map(tracks.map((t) => [t.id, t])), hiddenTracks: new Set(hiddenTrackIds),
+        order: tracks.filter((t) => t.saved !== false).map((t) => t.id), loaded: true, loadError: null, serverOnline: true });
     } catch (e) {
       set({ loaded: true, loadError: (e as Error).message, serverOnline: false });
     }
+  }),
+  setTracksHidden: (ids, hidden) => readLibrary(async () => {
+    const { hiddenTrackIds } = await api.setTracksHidden(ids, hidden);
+    set({ hiddenTracks: new Set(hiddenTrackIds) });
   }),
   refreshTracks: async (ids) => {
     if (!get().loaded || get().loadError) return get().loadLibrary();

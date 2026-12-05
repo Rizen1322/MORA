@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowClockwise, Crosshair, Minus, Plus, X } from '@phosphor-icons/react';
+import { ArrowClockwise, Crosshair, Minus, PencilSimple, Plus, X } from '@phosphor-icons/react';
 import { api, type Lyrics } from '../lib/api.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { useReducedMotion } from './common.tsx';
 import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
+import { LyricsEditor } from './LyricsEditor.tsx';
 
 /**
  * Synced lyrics: the current line is highlighted and followed; a click seeks.
@@ -25,6 +26,8 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
   const [offset, setOffset] = useState(0);
   const seekLine=useCallback((time:number)=>{setFollow(true);controller.seek(Math.max(0,time-offset));},[offset]);
   const [follow, setFollow] = useState(true);
+  const [editing, setEditing] = useState<string>();
+  const [variant, setVariant] = useState<'original' | 'translation' | 'romanized'>('original');
   const box = useRef<HTMLDivElement>(null);
   const programmatic = useRef(false);
   const request = useRef<AbortController | null>(null);
@@ -41,7 +44,7 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
       .catch((e) => { if (!ctl.signal.aborted) setState({ id: recording, error: (e as Error).message }); });
     return ctl;
   };
-  useEffect(() => { if (!t) return; setFollow(true); load(t.id); return () => request.current?.abort(); }, [t?.id, t?.binding?.assetId]);
+  useEffect(() => { if (!t) return; setFollow(true); setVariant('original'); load(t.id); return () => request.current?.abort(); }, [t?.id, t?.binding?.assetId]);
   useEffect(()=>{
     if(t&&ready&&(ready.trackId===t.id||ready.trackId===t.binding?.assetId))load(t.id);
   },[ready]);
@@ -76,8 +79,14 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
     <aside className={embedded ? 'lyrics-panel lyrics-stage' : 'queue-panel lyrics-panel'} aria-label="Текст песни">
       <div className="queue-head">
         <div><h2 className="section-title">Текст</h2>{!embedded && <p className="caption dim queue-subtitle ellipsis">{t ? `${t.artist} — ${t.title}` : 'Ничего не играет'}</p>}</div>
-        <button className="icon-btn" aria-label={embedded ? 'Вернуться к обложке' : 'Закрыть'} onClick={() => onClose ? onClose() : setPanel(null)}><X size={20} /></button>
+        <div className="playlist-refresh-actions">
+          {t && <button className="icon-btn" aria-label="Редактировать текст" onClick={() => setEditing(recording)}><PencilSimple size={19} /></button>}
+          <button className="icon-btn" aria-label={embedded ? 'Вернуться к обложке' : 'Закрыть'} onClick={() => onClose ? onClose() : setPanel(null)}><X size={20} /></button>
+        </div>
       </div>
+      {(data?.translation || data?.romanized) && <select className="select" aria-label="Версия текста" value={variant} onChange={event => setVariant(event.target.value as typeof variant)}>
+        <option value="original">Оригинал</option>{data.translation && <option value="translation">Перевод</option>}{data.romanized && <option value="romanized">Романизация</option>}
+      </select>}
       {current?.data?.status === 'synced' && <div className="lyrics-tools">
         <button className="icon-btn" aria-label="Текст раньше на 0,25 с" onClick={() => shift(0.25)}><Minus size={16} /></button>
         <span className="small tnum" title="Сдвиг сохраняется для этой записи">сдвиг {offset > 0 ? '+' : ''}{offset.toFixed(2).replace('.', ',')} с</span>
@@ -88,7 +97,8 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
         onWheel={() => setFollow(false)} onTouchMove={() => setFollow(false)}
         onKeyDown={(e) => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(e.key)) setFollow(false); }}
         onScroll={() => { if (!programmatic.current && document.activeElement === box.current) setFollow(false); }} tabIndex={0}>
-        {!t ? <p className="muted">Включите трек, чтобы увидеть текст.</p>
+        {variant !== 'original' && data?.[variant] ? <div className="lyrics-plain">{data[variant]!.replace(/^\[[^\]]+\]/gm, '')}</div>
+          : !t ? <p className="muted">Включите трек, чтобы увидеть текст.</p>
           : !current?.data && !current?.error ? <div className="lyrics-empty lyrics-loading" role="status"><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><p>Ищем текст…</p></div>
           : current.error ? <div className="lyrics-empty"><p>{current.error}</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id)}><ArrowClockwise size={15} /> Повторить</button></div>
           : current.data!.status === 'none' && !current.data!.wordLines ? <div className="lyrics-empty"><p>Текст для этой песни не найден.</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id, true)}><ArrowClockwise size={15} /> Поискать снова</button></div>
@@ -96,12 +106,15 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
           : lines.map((line,index)=><WordLyricLine key={index} line={line} index={index}
               active={index===active} past={index<active} now={index===active?now:index<active?Infinity:-Infinity} onSeek={seekLine}/>)}
         {data && (data.status !== 'none' || data.wordLines?.length) && <p className="caption muted lyrics-source">
-          {data.wordLines?.length ? 'Текст распознан локально (Whisper)' : data.source === 'file' ? 'Из файла рядом с треком' : 'Текст: LRCLIB'}
+          {data.wordLines?.length ? 'Текст распознан локально (Whisper)' : ({ file: 'Файл рядом с треком', tag: 'Теги аудиофайла', edit: 'Ваша редакция', lrclib: 'LRCLIB', 'lyrics.ovh': 'Lyrics.ovh', yandex: 'Яндекс Музыка', netease: 'NetEase Cloud Music' }[data.source ?? 'lrclib'])}
           {data.matched && !data.wordLines?.length ? ` · ${data.matched.artist} — ${data.matched.title}` : ''}
           {data.status === 'synced' && !data.wordLines?.length && data.lines.some(line => line.text && !line.words?.length)
             ? ' · Приблизительная подсветка слов' : ''}
         </p>}
       </div>
+      {t && editing === recording && <LyricsEditor track={t} data={data} onClose={() => setEditing(undefined)} onSave={saved => {
+        setState({ id: recording, data: saved }); setEditing(undefined);
+      }} />}
     </aside>
   );
 }

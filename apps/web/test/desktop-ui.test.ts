@@ -77,7 +77,7 @@ const inputOf = (node: any) => find(node, child => child.type === 'input');
 const track = { id: 'a', title: 'song', artist: '', album: '', albumArtist: '', genre: '', duration: 100, status: 'ok', reaction: 0, analysis: {}, addedAt: 0 } as any;
 beforeEach(() => {
   h.values = []; h.cursor = 0; h.effects = []; h.dirty = false;
-  h.state = { tracks: new Map([['a', track]]), order: ['a'], providers: [], toast: h.toast,
+  h.state = { tracks: new Map([['a', track]]), hiddenTracks: new Set<string>(), order: ['a'], providers: [], toast: h.toast,
     player: { queue: [{ trackId: 'a', entryId: 'current', sourcePlaylistId: 'p', playlistEntryId: 1 }], index: 0, status: 'playing', position: 9.8 } };
   h.route = { query: new URLSearchParams('q=song&src=local') };
   vi.useFakeTimers(); vi.clearAllMocks();
@@ -123,6 +123,13 @@ it('clears the address when the query is cleared', async () => {
   inputOf(page).props.onChange({ target: { value: '' } });
   render(SearchPage, true); await vi.advanceTimersByTimeAsync(300); render(SearchPage, true);
   expect(history.replaceState).toHaveBeenLastCalledWith(null, '', '#/search?q=&src=local');
+});
+
+it('omits hidden tracks from local search', () => {
+  const myMusic = (node: any) => node.type === 'h2' && node.props.children === 'Моя музыка';
+  expect(find(render(SearchPage), myMusic)).toBeDefined();
+  h.state.hiddenTracks.add(track.id);
+  expect(find(render(SearchPage), myMusic)).toBeUndefined();
 });
 
 it('plays a different occurrence of the same playlist track and only pauses the current occurrence', () => {

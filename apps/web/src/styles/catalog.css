@@ -249,3 +249,18 @@ a.catalog-best:hover { background: radial-gradient(100% 140% at 0% 0%, rgb(var(-
   .catalog-card:hover, .catalog-card:focus-visible { transform: none; }
  }
 }
+.catalog-artist-actions { gap: 8px; align-items: center; }
+.catalog-artist-actions .catalog-play-actions { display: inline-flex; gap: 6px; flex: 0 0 auto; align-items: center; }
+.catalog-artist-library-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.catalog-artist-actions .catalog-play-actions .btn:last-child { padding-inline: 12px; }
+.catalog-artist-actions .btn { white-space: nowrap; min-height: 42px; max-width: 100%; }
+.catalog-artist-actions > .btn, .catalog-artist-library-actions > .btn { padding-inline: 13px; }
+.catalog-search-page .catalog-card-grid { gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr)); }
+.catalog-search-page .catalog-card {
+  display: flex; flex-direction: column; margin: 0; padding: 10px; border: 1px solid var(--line);
+  background: var(--surface-1); text-align: left;
+}
+.catalog-search-page .catalog-card:hover { border-color: var(--tint-accent-line); background: var(--tint-subtle); }
+.catalog-search-page .catalog-card > .cover { flex-shrink: 0; }
+.catalog-search-page .catalog-card :is(h3, p) { width: 100%; min-width: 0; }
+.catalog-search-page .catalog-card h3 { margin: 10px 0 3px; }

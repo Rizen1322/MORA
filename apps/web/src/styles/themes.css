@@ -533,13 +533,17 @@
   color: var(--text);
   isolation: isolate;
   overflow: hidden;
-  animation: party-in 520ms var(--ease) both;
+  animation: party-in 300ms cubic-bezier(.2,.8,.2,1) both;
 }
+.party-mode.is-leaving { animation: party-out 210ms ease-in both; pointer-events: none; }
 
 @keyframes party-in {
-  from { opacity: 0; transform: scale(.985); filter: blur(5px); }
-  to { opacity: 1; transform: none; filter: none; }
+  from { opacity: 0; transform: translateY(8px) scale(.989); }
+  to { opacity: 1; transform: none; }
 }
+@keyframes party-out { to { opacity: 0; transform: translateY(6px) scale(.992); } }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .party-mode { animation: none; } }
+:root[data-motion="reduced"] .party-mode { animation: none; }
 
 .party-close { flex: none; -webkit-app-region: no-drag; }
 

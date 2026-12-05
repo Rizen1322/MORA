@@ -54,6 +54,9 @@ export interface Track {
   status: 'ok' | 'missing' | 'error';
   error: string | null;
   addedAt: number;
+  updatedAt?: number;
+  folder?: string;
+  writableTags?: boolean;
   playCount: number;
   skipCount: number;
   lastPlayedAt: number | null;
@@ -84,7 +87,10 @@ export interface Lyrics {
   status: 'synced' | 'plain' | 'none';
   lines: { t: number; text: string; words?: { t: number; end: number; text: string }[] }[];
   plain: string;
-  source: 'lrclib' | 'file' | null;
+  source: 'lrclib' | 'file' | 'tag' | 'edit' | 'lyrics.ovh' | 'yandex' | 'netease' | null;
+  lrc?: string;
+  translation?: string;
+  romanized?: string;
   matched?: { title: string; artist: string; duration: number | null };
   /** Present only for an existing local Whisper transcript with genuine word timestamps. */
   wordLines?: { t: number; text: string; words: { t: number; end: number; text: string }[] }[];
@@ -452,6 +458,8 @@ export const api = {
   saveTrack: (id: string, saved = true) => req<{ ok: true }>('POST', `/api/tracks/${id}/save`, { saved }),
   lyrics: (id: string, refresh = false, signal?: AbortSignal) => req<Lyrics>('GET', `/api/tracks/${id}/lyrics${refresh ? '?refresh=1' : ''}`, undefined, signal),
   setLyricsOffset: (id: string, offsetMs: number) => req<{ ok: true }>('PUT', `/api/tracks/${id}/lyrics/offset`, { offsetMs }),
+  saveLyrics: (id: string, body: { text: string; translation: string; romanized: string; target: 'library' | 'sidecar' | 'tags' }) =>
+    req<Lyrics>('PUT', `/api/tracks/${id}/lyrics/edit`, body),
   imports: () => req<{ jobs: ImportJob[] }>('GET', '/api/imports'),
   importJob: (id: string) => req<ImportJob>('GET', `/api/imports/${id}`),
   startImport: (body: { url?: string; file?: { name: string; text: string } }) => req<ImportJob>('POST', '/api/imports', body),
@@ -495,10 +503,13 @@ export const api = {
     req<CatalogSearchResult>('GET', `/api/catalog/yandex/search?${new URLSearchParams({ q, type, page: String(page) })}`, undefined, signal),
   catalogArtist: (id: string, page = 0, signal?: AbortSignal) => req<CatalogArtistPage>('GET', `/api/catalog/yandex/artists/${encodeURIComponent(id)}?page=${page}`, undefined, signal),
   catalogAlbum: (id: string, signal?: AbortSignal) => req<CatalogAlbumPage>('GET', `/api/catalog/yandex/albums/${encodeURIComponent(id)}`, undefined, signal),
-  library: () => req<{ tracks: Track[] }>('GET', '/api/library'),
+  library: () => req<{ tracks: Track[]; hiddenTrackIds?: string[] }>('GET', '/api/library'),
+  setTracksHidden: (ids: string[], hidden: boolean) => req<{ hiddenTrackIds: string[] }>('PATCH', '/api/library/hidden', { ids, hidden }),
   libraryChanges: (ids: string[]) => req<{ tracks: Track[]; removed: string[] }>('POST', '/api/library/changes', { ids }),
   track: (id: string) => req<Track>('GET', `/api/tracks/${id}`),
   updateTrack: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre' | 'albumArtist' | 'year'>>) => req('PATCH', `/api/tracks/${id}`, patch),
+  writeTrackTags: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre' | 'albumArtist' | 'year' | 'trackNo' | 'discNo'>> & { artwork?: string | null }) =>
+    req<Track>('PUT', `/api/tracks/${id}/file-tags`, patch),
   updateArtwork: (id: string, base64: string) => req('POST', `/api/tracks/${id}/artwork`, { base64 }),
   smartPlaylists: () => req<{ playlists: { id: string; name: string; rules: SmartRules }[] }>('GET', '/api/smart-playlists'),
   smartPlaylistPresets: () => req<{ presets: SmartPlaylistPreset[] }>('GET', '/api/smart-playlists/presets'),

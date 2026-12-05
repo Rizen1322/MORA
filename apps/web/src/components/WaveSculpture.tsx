@@ -5,6 +5,7 @@ import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
 import { startSculptureCanvas } from '../lib/sculpture-canvas.ts';
 import { WaveStill } from './WaveStill.tsx';
 import { visualFrames } from '../lib/visual-frames.ts';
+import './WaveSculpture.css';
 
 /** Lazy, isolated WebGL scene: no changes to the audio graph or playback clock. */
 export function WaveSculpture({ energy }: { energy: number }) {
@@ -173,7 +174,7 @@ export function WaveSculpture({ energy }: { energy: number }) {
         pointer.y = (e.clientY - r.top) / r.height - .5;
       };
       const lost = (e: Event) => { e.preventDefault(); failed(); };
-      const restored = () => { software?.dispose();software=undefined;el.dataset.renderer='webgl';el.classList.remove('is-canvas');el.classList.add('is-webgl');redraw.current=refresh;frames.setEnabled(true); };
+      const restored = () => { software?.dispose();software=undefined;el.appendChild(renderer.domElement);el.dataset.renderer='webgl';el.classList.remove('is-canvas');el.classList.add('is-webgl');redraw.current=refresh;frames.setEnabled(true); };
       renderer.domElement.addEventListener('webglcontextlost', lost);
       renderer.domElement.addEventListener('webglcontextrestored', restored);
       el.addEventListener('pointermove', move);

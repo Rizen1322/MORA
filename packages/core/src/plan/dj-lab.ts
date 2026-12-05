@@ -363,7 +363,8 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
-  const revision = ['club-echo-drop', 'slam-on-the-one'].includes(styleId) ? 'djlab-v6'
+  const revision = styleId === 'club-echo-drop' ? 'djlab-v7'
+    : styleId === 'slam-on-the-one' ? 'djlab-v6'
     : styleId === 'space-reverb-wash' ? 'djlab-v5'
     : ['beat-gate-cut', 'last-beat-dub'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
   return {
@@ -990,12 +991,12 @@ function planClubEchoDrop(
   style: 'club-echo-drop' | 'last-beat-dub' = 'club-echo-drop',
 ): TransitionPlan | null {
   const dub = style === 'last-beat-dub';
-  const delay = clampEchoDelay(ga.period * (dub ? 2 / 3 : 1));
+  const delay = clampEchoDelay(dub ? ga.period * 2 / 3 : gb.period);
   const barA = 4 * ga.period;
   const barB = 4 * gb.period;
   const maxBlend = Math.min(48, settings.maxBlendSeconds);
   const pre = r3(barA >= 1.8 ? barA : 2 * barA);
-  const tail = r3(dub ? Math.max(6 * delay, barB) : clamp(Math.max(2 * barB, 9 * delay), 3.2, 8));
+  const tail = r3(dub ? Math.max(6 * delay, barB) : clamp(8 * delay, 2.6, 8));
   const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
   const bInfo = pickCleanBEntry(b, B, gb, tail, maxSkip);
   if (!bInfo) return null;
@@ -1013,9 +1014,9 @@ function planClubEchoDrop(
     const plan = makeBasePlan(a, b, A, B, settings, style, 'echo_out', aExit, bInfo.entry, D, effectivePre, bDelay);
     plan.echo = {
       delay,
-      feedback: dub ? 0.54 : 0.63,
-      width: dub ? 0.72 : 0.80,
-      lowpassHz: dub ? 3900 : 4600,
+      feedback: dub ? 0.54 : 0.61,
+      width: dub ? 0.72 : 0.56,
+      lowpassHz: dub ? 3900 : 4000,
       interp: 'hermite',
       saturation: 0.12,
       sidechainDuck: dub ? 0.18 : 0.38,
@@ -1031,24 +1032,29 @@ function planClubEchoDrop(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 : 1.12) * ga.period));
-    const echoFullAt = r3(effectivePre - (dub ? 0.98 : 1) * ga.period);
-    const releaseStart = r3(Math.max(0, effectivePre - (dub ? 0.028 : 0.55 * ga.period)));
-    const send = dub ? 0.82 : 0.65;
+    // Capture the last outgoing beat even when the delay follows a faster incoming grid.
+    // Lead a short ramp into that beat so the first post-cut tap already has signal.
+    const capture = dub ? ga.period : Math.max(ga.period, delay);
+    const echoStart = r3(Math.max(0, effectivePre - capture - (dub ? 0.05 * ga.period : 0.045)));
+    const echoFullAt = r3(effectivePre - (dub ? 0.98 * ga.period : capture));
+    const releaseStart = r3(Math.max(0, effectivePre - (dub ? 0.028 : Math.min(0.055, 0.12 * ga.period))));
+    const send = dub ? 0.82 : 0.58;
 
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', dub ? [[0, 1], [releaseStart, 1], [effectivePre, 0], [D, 0]]
       : [[0, 1], ...smoothCurve(releaseStart, effectivePre, u => Math.cos(u * Math.PI / 2)), [D, 0]]);
-    lb.set('A', 'low', [[0, 1], [echoFullAt, 1], [effectivePre, 0.28], [D, 0]]);
+    lb.set('A', 'low', dub ? [[0, 1], [echoFullAt, 1], [effectivePre, 0.28], [D, 0]]
+      : [[0, 1], [Math.max(0, echoStart - 0.15 * ga.period), 1], [echoFullAt, 0.42], [effectivePre, 0.24], [D, 0]]);
     lb.set('A', 'echo', [
       [0, 0],
       [echoStart, 0],
       [echoFullAt, send],
-      [dub ? effectivePre - 0.48 * ga.period : effectivePre, send],
-      [dub ? effectivePre - 0.33 * ga.period : Math.min(D, effectivePre + 0.02), 0],
+      [dub ? effectivePre - 0.48 * ga.period : effectivePre - 0.016, send],
+      [dub ? effectivePre - 0.33 * ga.period : effectivePre, 0],
       [D, 0],
     ]);
-    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, dub ? -0.26 : -0.42, dub ? 0.85 : 1.75, dub ? 0.35 : 0.85);
+    if (dub) applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.26, 0.85, 0.35);
+    else applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.34, 1.12, 0.045);
     plan.automation = lb.build();
     plan.confidence = dub ? 0.82 : 0.84;
     return plan;

@@ -9,6 +9,7 @@ import { httpJson, normKey, type Capabilities, type ExternalTrack, type Provider
 import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type PreparedYandexAudio, type YandexDownloadVariant } from './yandex-audio.ts';
 import { YandexCatalog } from './yandex-catalog.ts';
 import { YandexUncensored, validateUncensoredMediaUrl, type UncensoredStatus } from './yandex-uncensored.ts';
+import { networkFetch } from '../rust-network.ts';
 
 export interface YandexWaveSetting {
   id: string;
@@ -129,6 +130,38 @@ export class YandexProvider implements Provider {
 
   private token(): string | null {
     return this.store.load(this.id).secret.token || null;
+  }
+
+  async lyrics(externalId: string, signal: AbortSignal): Promise<string | null> {
+    const token = this.token();
+    const id = externalId.split(':')[0];
+    if (!token || !/^\d+$/.test(id) || !globalThis.crypto?.subtle) return null;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', encoder.encode('p93jhgh689SBReK6ghtw62'),
+      { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    for (const format of ['LRC', 'TEXT']) {
+      deadline.throwIfAborted();
+      const timeStamp = String(Math.floor(Date.now() / 1000));
+      // Protocol used by tracks_lyrics in MarshalX/yandex-music-api.
+      const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(id + timeStamp));
+      const sign = Buffer.from(signature).toString('base64');
+      const query = new URLSearchParams({ format, timeStamp, sign });
+      let result: { downloadUrl?: string } | null;
+      try {
+        result = await this.call('GET', `/tracks/${id}/lyrics?${query}`, undefined, token, false, deadline);
+      } catch (error) {
+        if (!(error as Error).message.includes('HTTP 404')) throw error;
+        continue;
+      }
+      if (!result?.downloadUrl) continue;
+      const url = validateYandexMediaUrl(result.downloadUrl, this.base);
+      const response = await networkFetch(url, { redirect: 'error', signal: deadline }, 400_000, 3);
+      if (!response.ok) continue;
+      const body = await response.text();
+      if (body.trim() && body.length <= 200_000) return body;
+    }
+    return null;
   }
   async nativeSource(src: SourceRow): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
     const token = this.token();
