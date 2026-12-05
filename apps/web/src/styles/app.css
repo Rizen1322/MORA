@@ -2288,7 +2288,7 @@ img.cover {
   z-index: 90;
   min-width: 230px;
   padding: 6px;
-  border-radius: 16px;
+  border-radius: var(--menu-radius, var(--mora-radius, 16px));
   background: var(--menu-bg);
   box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--line-strong);
   backdrop-filter: blur(20px);
@@ -2312,7 +2312,7 @@ img.cover {
 .menu button:hover,
 .menu button:focus-visible,
 .menu a:hover {
-  background: rgba(196, 240, 214, 0.1);
+  background: var(--menu-hover, color-mix(in srgb, var(--accent) 15%, transparent));
   outline: none;
 }
 
@@ -2362,21 +2362,27 @@ img.cover {
   gap: 10px;
 }
 
-.update-prompt {
-  width: min(460px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  padding: clamp(18px, 5vw, 26px);
+.update-banner {
+  position: fixed;
+  inset-block-start: calc(var(--titlebar-h, 40px) + 10px);
+  inset-inline-end: 14px;
+  width: min(348px, calc(100vw - 28px));
+  z-index: 80;
+  padding: 12px 14px;
   color: var(--text);
   border: 1px solid var(--line-strong);
-  border-radius: 24px;
+  border-radius: 16px;
   background: linear-gradient(160deg, var(--accent-wash), transparent 70%), var(--surface-2);
   box-shadow: var(--shadow-lg);
+  -webkit-app-region: no-drag;
 }
-.update-prompt::backdrop { background: var(--modal-back-bg); backdrop-filter: blur(6px); }
-.update-prompt h2 { margin: 0; font: 600 21px var(--font-display); letter-spacing: -0.035em; }
-.update-prompt-message { margin: 12px 0; color: var(--text-2); line-height: 1.5; }
-.update-prompt progress { display: block; width: 100%; margin: 0 0 14px; accent-color: var(--accent); }
-.update-prompt .modal-actions { margin-top: 20px; flex-wrap: wrap; }
+.update-banner h2 { margin: 0; font-size: 15px; }
+.update-banner p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.4; }
+.update-banner progress { display: block; width: 100%; height: 6px; margin-top: 9px; accent-color: var(--accent); }
+.update-banner-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+@media (max-height: 230px) {
+  .update-banner { inset-block-start: auto; inset-block-end: 8px; }
+}
 
 /* --------------------------------------------------------- library header */
 
@@ -2980,7 +2986,8 @@ pre.json {
 
 @media (prefers-reduced-transparency: reduce) {
   .full-player { background: var(--surface-1); }
-  .wave-now, .fp-mix, .queue-panel.fp-queue, .drop-overlay, .menu, .toast, .upload-card, .panel, .tracklist-head, .tabbar { backdrop-filter: none; background: var(--surface-2); }
+  .wave-now, .fp-mix, .queue-panel.fp-queue, .drop-overlay, .toast, .upload-card, .panel, .tracklist-head, .tabbar { backdrop-filter: none; background: var(--surface-2); }
+  .menu { backdrop-filter: none; }
   .fp-art::before, body::after { display: none; }
 }
 

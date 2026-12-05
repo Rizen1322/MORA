@@ -37,7 +37,7 @@ struct NativeSettingsState {
         ("loop-b-intro-lock", "Loop-B Intro Lock", "Клуб", "Захват чистого интро-лупа B под A и релиз в дроп B."),
         ("space-reverb-wash", "Space Reverb Wash (Freeze)", "Атмосфера", "Заморозка реверба A и мягкий вход B сквозь LPF."),
         ("cross-filter-x-swap", "Cross-Filter X-Swap", "Фильтры", "Встречные HPF на A и LPF на B со сменой баса."),
-        ("beat-gate-cut", "Beat-Gate Cut", "Ритм", "Три такта стереогейта A и раскрытие B через low-pass."),
+        ("beat-gate-cut", "Beat-Gate Cut", "Ритм", "Гейт рубит A на восьмые в последнем такте. Первый удар B проходит с открытым спектром."),
         ("sidechain-pump-blend", "Sidechain Pump Blend", "Ритм", "Длинное сведение, где бочка B качает хвост A."),
         ("double-drop", "Double Drop", "Клуб", "Совмещение дропов A и B с перекличкой баса."),
         ("teaser-stabs", "Teaser Stabs", "Клуб", "Ритмичные эхо-тизеры B на тактах разгона."),
@@ -50,6 +50,8 @@ struct NativeSettingsState {
         ("riser-tension-hijack", "Райзер-дроп", "Клуб", "Нарастающий HPF + NoiseRiser с раскрытием дропа B."),
         ("phrase-bass-relay", "Эстафета баса", "Классика", "Верх B появляется первым, а бас переходит к B на общей сильной доле."),
         ("last-beat-dub", "Даб-эхо последней доли", "Атмосфера", "Короткий посыл A оставляет пару тёплых триольных повторов, пока раскрывается B."),
+        ("dry-phrase-cut", "Сухой стык по фразе", "Клуб", "A заканчивает музыкальную фразу, B начинает с сильной доли без эффектов."),
+        ("pickup-answer-cut", "Ответ затактом", "Клуб", "Короткая вступительная фраза B звучит перед его первой сильной долей."),
     ]
     func number(_ group: String, _ key: String, fallback: Double) -> Double {
         guard let value = value(group, key) as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return fallback }

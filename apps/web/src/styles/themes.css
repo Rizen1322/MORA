@@ -23,7 +23,7 @@
   --session-bg: radial-gradient(ellipse at 50% 25%, rgb(var(--art) / 0.45), transparent 75%), #10231a;
   --discover-bg: linear-gradient(140deg, #20382a, #102018);
   --head-sticky-bg: rgb(10 23 18 / 0.9);
-  --menu-bg: rgb(31 61 48 / 0.96);
+  --menu-bg: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
   --toast-bg: rgb(24 49 38 / 0.94);
   --modal-back-bg: rgba(2, 8, 5, 0.7);
   --lyrics-bg: rgba(3, 12, 8, 0.86);
@@ -74,7 +74,7 @@
   --session-bg: radial-gradient(ellipse at 50% 25%, rgb(var(--art) / 0.22), transparent 75%), #080808;
   --discover-bg: #080808;
   --head-sticky-bg: rgba(0, 0, 0, 0.92);
-  --menu-bg: rgba(18, 18, 18, 0.97);
+  --menu-bg: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
   --toast-bg: rgba(16, 16, 16, 0.96);
   --modal-back-bg: rgba(0, 0, 0, 0.78);
   --lyrics-bg: rgba(4, 4, 4, 0.9);
@@ -125,7 +125,7 @@
   --session-bg: radial-gradient(ellipse at 50% 25%, rgb(var(--art) / 0.45), transparent 75%), #11161c;
   --discover-bg: linear-gradient(140deg, rgb(var(--art) / 0.25), #10151b);
   --head-sticky-bg: rgb(12 16 20 / 0.9);
-  --menu-bg: rgb(25 32 40 / 0.96);
+  --menu-bg: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
   --toast-bg: rgb(20 26 33 / 0.95);
   --modal-back-bg: rgba(4, 6, 9, 0.74);
   --lyrics-bg: rgba(8, 11, 15, 0.86);
@@ -183,7 +183,7 @@
   --session-bg: radial-gradient(ellipse at 50% 25%, rgb(var(--art) / 0.14), transparent 75%), #edf4ef;
   --discover-bg: linear-gradient(140deg, #e8f2ec, #dde9e2);
   --head-sticky-bg: rgba(255, 255, 255, 0.92);
-  --menu-bg: rgba(255, 255, 255, 0.97);
+  --menu-bg: color-mix(in srgb, var(--accent) 8%, white);
   --toast-bg: rgba(255, 255, 255, 0.97);
   --modal-back-bg: rgba(16, 32, 24, 0.38);
   --lyrics-bg: rgba(255, 255, 255, 0.94);
@@ -233,10 +233,6 @@
 
 :root[data-theme="light"] .desktop .player-bar {
   background: var(--dock-bg);
-}
-
-:root[data-theme="light"] .desktop .menu {
-  background: var(--menu-bg);
 }
 
 :root[data-theme="light"] .desktop .queue-readiness.ready {

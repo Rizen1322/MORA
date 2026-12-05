@@ -15,7 +15,7 @@ import { applyPlayerCustomCss, getPlayerCustom, restoreDesktopAppearance } from 
 applyPlayerCustomCss(getPlayerCustom());
 void restoreDesktopAppearance();
 import { App } from './App.tsx';
-import { StartupUpdatePrompt } from './components/AppUpdates.tsx';
+import { StartupUpdateBanner } from './components/AppUpdates.tsx';
 import { controller, trackOf, useApp } from './store/app.ts';
 import { desktop } from './lib/desktop.ts';
 import { startNativeUi } from './lib/native-ui.ts';
@@ -63,6 +63,6 @@ startNativeUi();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
-    {desktop && <StartupUpdatePrompt />}
+    {desktop && <StartupUpdateBanner />}
   </StrictMode>,
 );

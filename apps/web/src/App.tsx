@@ -120,7 +120,7 @@ function useShortcuts() {
       if (e.defaultPrevented || !(el instanceof Element)) return;
       if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Escape') {
-        if (document.querySelector('.queue-panel, .modal-back, dialog[open]')) return;
+        if (el.closest('[role="menu"]') || document.querySelector('.queue-panel, .modal-back, dialog[open]')) return;
         if (useApp.getState().fullPlayer) {
           e.preventDefault();
           useApp.getState().setFullPlayer(false);

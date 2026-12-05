@@ -73,7 +73,7 @@ export const DJ_LAB_STYLES = [
     id: 'beat-gate-cut',
     category: 'new',
     name: 'Beat-Gate Cut',
-    description: 'Стереогейт на трёх тактах A с нарастающей глубиной. B раскрывается через low-pass.',
+    description: 'Гейт рубит A на восьмые в последнем такте. Первый удар B проходит с открытым спектром.',
   },
   {
     id: 'sidechain-pump-blend',
@@ -140,6 +140,18 @@ export const DJ_LAB_STYLES = [
     category: 'new',
     name: 'Эстафета баса',
     description: 'Верх B появляется первым. На общей сильной доле бас переходит к B, а середина A уступает место в течение такта.',
+  },
+  {
+    id: 'dry-phrase-cut',
+    category: 'new',
+    name: 'Сухой стык по фразе',
+    description: 'A заканчивается на границе фразы, B начинает с сильной доли без эффектов.',
+  },
+  {
+    id: 'pickup-answer-cut',
+    category: 'new',
+    name: 'Ответ затактом',
+    description: 'A уступает место короткому вступлению B перед первым ударом такта.',
   },
   {
     id: 'last-beat-dub',
@@ -349,8 +361,10 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
+  const revision = ['club-echo-drop', 'space-reverb-wash'].includes(styleId) ? 'djlab-v5'
+    : ['beat-gate-cut', 'last-beat-dub'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
   return {
-    id: `djlab_${fnv1a(`${styleId === 'beat-gate-cut' || styleId === 'last-beat-dub' ? 'djlab-v4' : 'djlab-v3'}|${keyStr}`)}`,
+    id: `djlab_${fnv1a(`${revision}|${keyStr}`)}`,
     version: PLANNER_VERSION,
     fromTrackId: a.id,
     toTrackId: b.id,
@@ -1014,8 +1028,8 @@ function planClubEchoDrop(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 : 2) * ga.period));
-    const echoFullAt = r3(effectivePre - (dub ? 0.98 : 0.75) * ga.period);
+    const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 : 1.12) * ga.period));
+    const echoFullAt = r3(effectivePre - (dub ? 0.98 : 1) * ga.period);
     const aSnapStart = r3(Math.max(0, effectivePre - 0.028));
     const send = dub ? 0.82 : 0.65;
 
@@ -1450,12 +1464,15 @@ function planSpaceReverbWash(
     if (aExit < A.audibleStart + 0.02 || aExit + pre > A.audibleEnd) continue;
 
     const plan = makeBasePlan(a, b, A, B, settings, 'space-reverb-wash', 'echo_out', aExit, bInfo.entry, D, pre, bDelay);
+    const outgoingKey = keyAt(A, handoff - ga.period);
+    const incomingKey = keyAt(B, bInfo.firstDownbeat);
+    const clash = outgoingKey && incomingKey && camelotCompatibility(outgoingKey, incomingKey).score < 0.45;
     plan.reverb = {
       decay: 0.88,
       highpassHz: 150,
       damp: 0.32,
       freezeAt: pre,
-      clearAt: D,
+      clearAt: clash ? r3(pre + Math.min(tail, gb.period)) : D,
       sidechainDuck: 0.38,
     };
     plan.djDsp = {
@@ -1855,6 +1872,46 @@ function exactPreBars(barA: number, minSec: number, maxSec: number): number {
   while (bars * barA < minSec && bars < 4) bars++;
   while (bars * barA > maxSec && bars > 1) bars--;
   return r3(bars * barA);
+}
+
+function planPhraseCut(
+  a: DjLabTrack, b: DjLabTrack, A: TrackAnalysis, B: TrackAnalysis,
+  ga: BeatGrid, gb: BeatGrid, settings: AutoMixSettings,
+  style: 'dry-phrase-cut' | 'pickup-answer-cut', preferredHandoffA?: number,
+): TransitionPlan | null {
+  if (ga.downbeatConfidence < 0.6 || gb.downbeatConfidence < 0.6) return null;
+  const answer = style === 'pickup-answer-cut';
+  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
+  const tail = 4 * gb.period;
+  const cue = pickCleanBEntry(b, B, gb, tail, answer ? 0 : maxSkip);
+  if (!cue || !gb.downbeats.some(t => Math.abs(t - cue.firstDownbeat) <= 0.001)) return null;
+  const entry = answer ? B.audibleStart : Math.max(B.audibleStart, cue.firstDownbeat);
+  const pickup = cue.firstDownbeat - entry;
+  if (entry - B.audibleStart > maxSkip || cue.firstDownbeat + tail > B.audibleEnd) return null;
+  if (!(measured(B, 'rmsDb', cue.firstDownbeat, cue.firstDownbeat + gb.period) >= B.bodyRmsDb - 8)) return null;
+  if (answer && (pickup < 0.5 * gb.period || pickup > 2 * gb.period ||
+    !(measured(B, 'rmsDb', entry, cue.firstDownbeat) >= B.bodyRmsDb - 12))) return null;
+
+  const lead = Math.max(4 * ga.period, pickup + 0.1);
+  const duration = r3(lead + tail);
+  if (duration > settings.maxBlendSeconds) return null;
+  const markers = A.phraseConfidence >= 0.55 ? [...A.phrases, ...A.sectionBoundaries] : A.sectionBoundaries;
+  const handoff = findHandoffs(a, A, ga, lead, tail + 0.05, preferredHandoffA)
+    .find(t => t + tail <= A.audibleEnd && markers.some(marker => Math.abs(marker - t) <= Math.min(0.09, ga.period / 6)));
+  if (handoff === undefined) return null;
+
+  const delay = r3(lead - pickup);
+  const plan = makeBasePlan(a, b, A, B, settings, style, 'drop_mix', handoff - lead, entry, duration, lead, delay);
+  const lb = new LaneBuilder(duration, delay);
+  // Finish A before the answering syllable, even when it precedes the bar line.
+  lb.set('A', 'gain', [[0, 1], [delay - 0.008, 1], [delay, 0], [duration, 0]]);
+  lb.set('B', 'gain', answer
+    ? [[0, 0], [0.008, 0.84], [pickup, 1], [duration - delay, 1]]
+    : [[0, 0], [0.004, 1], [duration - delay, 1]]);
+  plan.automation = lb.build();
+  plan.entrySelection = { kind: entry > B.audibleStart + 0.1 ? 'section' : 'start',
+    skippedSeconds: r3(entry - B.audibleStart), arrivalTime: r3(cue.firstDownbeat), confidence: r3(gb.downbeatConfidence) };
+  return plan;
 }
 
 function planSlamOnTheOne(
@@ -2374,6 +2431,9 @@ export function planDjLabTransition(
       return planDoubleDrop(a, b, A, B, ga, gb, settings, preferredHandoffA);
     case 'teaser-stabs':
       return planTeaserStabs(a, b, A, B, ga, gb, settings, preferredHandoffA);
+    case 'dry-phrase-cut':
+    case 'pickup-answer-cut':
+      return planPhraseCut(a, b, A, B, ga, gb, settings, styleId, preferredHandoffA);
     case 'slam-on-the-one':
       return planSlamOnTheOne(a, b, A, B, ga, gb, settings, preferredHandoffA);
     case 'submerge-emerge':
@@ -2584,7 +2644,8 @@ export function chooseDjLabTransition(
         if (spec.id === 'teaser-stabs') { score += hasDropB ? 0.22 : 0.12; why.push('тизеры перед дропом'); }
         if (spec.id === 'loop-b-intro-lock') { score += hasSafeLoopB ? 0.18 : 0.08; why.push('чистый луп интро B'); }
       } else if (keyCompat < 0.45) {
-        if (spec.id === 'space-reverb-wash') { score += 0.35; why.push('конфликт тональностей → заморозка реверба'); }
+        if (spec.id === 'dry-phrase-cut') { score += 0.36; why.push('смена тональности на границе фразы'); }
+        if (spec.id === 'pickup-answer-cut') { score += 0.35; why.push('затакт B звучит отдельно'); }
         if (spec.id === 'cross-filter-x-swap') { score += 0.25; why.push('конфликт тональностей → встречный фильтр'); }
         if (spec.id === 'club-beatmatch-blend') { score += 0.24; why.push('конфликт тональностей → чистый bass swap'); }
         if (spec.id === 'submerge-emerge') { score += 0.23; why.push('конфликт тональностей → подводный LPF'); }

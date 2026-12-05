@@ -129,6 +129,8 @@ struct NativePlayerState: Equatable {
             "riser-tension-hijack": "Райзер-дроп",
             "phrase-bass-relay": "Эстафета баса",
             "last-beat-dub": "Даб-эхо последней доли",
+            "dry-phrase-cut": "Сухой стык по фразе",
+            "pickup-answer-cut": "Ответ затактом",
         ]
         if let label = djNames[djStyle] { return label }
         let method = mixMethod(item) ?? ""

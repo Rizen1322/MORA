@@ -218,6 +218,8 @@ final class NativeDiagnosticsState {
             "riser-tension-hijack": "Райзер-дроп",
             "phrase-bass-relay": "Эстафета баса",
             "last-beat-dub": "Даб-эхо последней доли",
+            "dry-phrase-cut": "Сухой стык по фразе",
+            "pickup-answer-cut": "Ответ затактом",
         ]
         if let label = djNames[djStyle] { return label }
         return ["fallback_crossfade": "Резервный кроссфейд", "beatmatch_blend": "Битматч", "tempo_bridge": "Смена темпа",

@@ -1331,8 +1331,9 @@ impl Musical {
             d.last_l = self.bl[produced - 1];
             d.last_r = self.br[produced - 1];
         }
+        // Warm the three-band chain while the plan is armed, before its first EQ move.
         let idle = d.lane_target.is_none()
-            && !tr.is_some_and(|t| {
+            && !self.armed.as_ref().is_some_and(|t| {
                 d.token.as_deref() == Some(&t.from_token)
                     || d.token.as_deref() == Some(&t.to_token)
             });

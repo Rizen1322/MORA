@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { mixNowJSON, planJSON } from '../src/native-preparation-core.ts';
-import { creativePair } from '../../../packages/core/test/creative-fixtures.ts';
+import { DEFAULT_AUTOMIX_SETTINGS } from '../../../packages/core/src/types.ts';
+import { creativePair, creativeTrack } from '../../../packages/core/test/creative-fixtures.ts';
 import { DJ_LAB_STYLES } from '../../../packages/core/src/plan/dj-lab.ts';
 import { CREATIVE_TRANSITION_STYLES, planCreativeTransition } from '../../../packages/core/src/plan/creative.ts';
 import { creativeFinalists } from '../../../packages/core/src/plan/creative-selection.ts';
@@ -79,4 +80,20 @@ it('keeps the exact DJ style when calling planJSON twice for the same (A, B) pai
   expect(first.plan.debug.djLab?.style).toBeDefined();
   expect(second.plan.id).toBe(first.plan.id);
   expect(second.plan.debug.djLab?.style).toBe(first.plan.debug.djLab?.style);
+});
+
+it.each([
+  ['dry-phrase-cut', 0, 0],
+  ['pickup-answer-cut', 1.5, 0.5],
+] as const)('arms %s with the expected entry and pickup on the native bridge', (preferredStyle, audibleStart, pickup) => {
+  const a = creativeTrack('phrase-a'), b = creativeTrack('phrase-b');
+  b.analysis!.audibleStart = audibleStart;
+  const sampleRate = 48000;
+  const { plan, transition } = JSON.parse(planJSON(JSON.stringify({
+    a, b, settings: { ...DEFAULT_AUTOMIX_SETTINGS, entryMode: 'preserve' }, preferredStyle, sampleRate,
+  })));
+  expect(plan.debug.djLab?.style).toBe(preferredStyle);
+  expect(transition.planId).toBe(plan.id);
+  expect(transition.entryFrame).toBe(Math.round(audibleStart * sampleRate));
+  expect(transition.swapFrame - transition.bDelayFrames).toBe(Math.round(pickup * sampleRate));
 });

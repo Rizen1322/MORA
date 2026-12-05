@@ -205,7 +205,7 @@ export function Menu({ x, y, onClose, children }: { x: number; y: number; onClos
   return createPortal(
     <div className="menu" data-mora-app-overlay role="menu" ref={ref} style={{ left: pos.x, top: pos.y }} onKeyDown={onKey} onClick={onClose}>
       {children}
-    </div>, document.body,
+    </div>, document.querySelector('#root > .app') ?? document.body,
   );
 }
 

@@ -175,6 +175,7 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
 - .app — всё приложение, .sidebar — меню, .main — содержимое, .titlebar — верхняя панель.
 - .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки.
 - .track-row, .btn, .icon-btn, .input, .select — строки и элементы управления.
+- .menu, .menu button — контекстное меню; его фон и скругления задают --menu-bg, --menu-hover и --menu-radius.
 - .player-bar, .mini-player — нижний и мини-плеер.
 - .full-player, .fp-backdrop, .fp-top, .fp-body, .fp-art .cover, .fp-vinyl, .fp-info, .fp-title, .fp-artist, .fp-controls, .play-circle, .fp-listening-tools, .volume, .fp-up-next — полный плеер.
 - .simple-seek, .simple-seek-fill — полоса прогресса; .wf-seekbar — волна.

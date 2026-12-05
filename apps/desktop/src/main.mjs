@@ -60,7 +60,6 @@ let crashTimes = [];
 let backendState = 'starting';
 let player = { playing: false, title: '', artist: '' };
 let appUpdates;
-let updateConfirmation = false;
 let smtcAvailable = false;
 
 const userData = app.getPath('userData');
@@ -521,22 +520,10 @@ function registerIpc() {
   handle('app-update:check', () => appUpdates.check());
   handle('app-update:download', () => appUpdates.download());
   handle('app-update:cancel', () => appUpdates.cancel());
-  handle('app-update:install', async () => {
-    if (updateConfirmation || quitting) return appUpdates.status();
+  handle('app-update:install', () => {
+    if (quitting) return appUpdates.status();
     if (backendState === 'importing') throw new Error('Дождитесь окончания переноса медиатеки');
-    if (appUpdates.status().phase !== 'downloaded') throw new Error('Сначала скачайте обновление');
-    updateConfirmation = true;
-    try {
-      const answer = await dialog.showMessageBox(win, { type: 'question',
-        title: 'Обновление MORA', message: `Установить MORA ${appUpdates.status().version}?`,
-        detail: 'Музыка остановится, MORA закроется и запустится после установки. Медиатека и настройки сохранятся.',
-        buttons: ['Установить и перезапустить', 'Позже'], defaultId: 1, cancelId: 1 });
-      if (answer.response === 0 && !quitting) {
-        if (backendState === 'importing') throw new Error('Дождитесь окончания переноса медиатеки');
-        return appUpdates.install();
-      }
-      return appUpdates.status();
-    } finally { updateConfirmation = false; }
+    return appUpdates.install();
   });
   handle('resolver:status', () => resolverUpdater.status());
   handle('resolver:check', () => resolverUpdater.check());

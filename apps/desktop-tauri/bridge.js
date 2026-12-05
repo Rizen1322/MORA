@@ -116,7 +116,6 @@
     appUpdateInstall: async () => {
       const status = await invoke('/api/desktop/app-update');
       if (status.phase !== 'downloaded') throw Error('Сначала скачайте обновление');
-      if (!window.confirm(`Установить MORA ${status.version}?\n\nМузыка остановится, MORA закроется и запустится после установки. Медиатека и настройки сохранятся.`)) return status;
       const installing = publishUpdate(await invoke('/api/desktop/app-update/install', {}));
       if (installing.phase === 'installing') {
         try { await shell('install-update'); }

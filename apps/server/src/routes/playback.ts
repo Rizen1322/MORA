@@ -12,7 +12,7 @@ const ALLOWED_RATES = new Set([22050, 32000, 44100, 48000, 88200, 96000]);
 const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
 const DJ_PROFILES = [
   { id: 'chill', name: 'Чилл / Лаунж', description: 'Мягкие переходы без резких трюков и луп-роллов' },
-  { id: 'balanced', name: 'Сбалансированный', description: 'Умный подбор из всех 23 клубных стилей под пару треков' },
+  { id: 'balanced', name: 'Сбалансированный', description: 'Подбор перехода по темпу, фразам и характеру пары треков' },
   { id: 'club', name: 'Клубный драйв', description: 'Приоритет энергичных дропов, гейтеров, тизеров и сайдчейна' },
   { id: 'chaos', name: 'Турбо / Шоу', description: 'Частые шокер-трюки, бэкспины, тормоза и агрессивные сбивки' },
 ] as const;

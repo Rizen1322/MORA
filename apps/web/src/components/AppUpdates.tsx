@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { desktop, type AppUpdateStatus } from '../lib/desktop.ts';
 import { splashing } from '../lib/splash.ts';
 
-type UpdateAction = 'check' | 'download' | 'cancel' | 'install';
+type UpdateAction = 'check' | 'update' | 'cancel';
 const releasesUrl = 'https://github.com/Rizen1322/MORA/releases';
+let activeUpdate: AbortController | null = null;
 
 function useAppUpdates() {
   const [status, setStatus] = useState<AppUpdateStatus | null>(null);
@@ -20,74 +21,70 @@ function useAppUpdates() {
     return () => { active = false; unsubscribe(); };
   }, []);
   const act = async (next: UpdateAction) => {
-    if (!desktop) return;
+    if (!desktop || (next === 'update' && activeUpdate)) return;
     setError('');
     setAction(next);
     try {
-      await ({ check: desktop.appUpdateCheck, download: desktop.appUpdateDownload,
-        cancel: desktop.appUpdateCancel, install: desktop.appUpdateInstall })[next]();
+      if (next === 'cancel') {
+        activeUpdate?.abort();
+        await desktop.appUpdateCancel();
+      } else if (next === 'check') {
+        await desktop.appUpdateCheck();
+      } else {
+        const run = new AbortController();
+        activeUpdate = run;
+        try {
+          const ready = status?.phase === 'downloaded' ? status : await desktop.appUpdateDownload();
+          if (!run.signal.aborted && ready.phase === 'downloaded' && ready.version === status?.version) {
+            await desktop.appUpdateInstall();
+          }
+        } finally { activeUpdate = null; }
+      }
     } catch { setError('Не удалось выполнить действие. Повторите попытку после окончания других операций.'); }
     finally { setAction(current => current === next ? null : current); }
   };
   return { status, error, action, act };
 }
 
-export function StartupUpdatePrompt() {
+export function StartupUpdateBanner() {
   const { status, error, action, act } = useAppUpdates();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const shown = useRef<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [introDone, setIntroDone] = useState(() => !splashing);
   const phase = status?.phase;
-  const candidate = phase === 'available' || phase === 'downloaded' ? status?.version : null;
+  const candidate = phase === 'available' || phase === 'downloaded' || phase === 'downloading' || phase === 'installing' ? status?.version : null;
   useEffect(() => {
-    if (!candidate || shown.current === candidate) return;
-    const show = () => {
-      if (shown.current === candidate) return;
-      if (splashing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
-      shown.current = candidate;
-      setVersion(candidate);
-    };
-    show();
-    if (shown.current === candidate) return;
-    const observer = new MutationObserver(show);
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal'] });
-    window.addEventListener('mora-splash', show);
-    return () => { observer.disconnect(); window.removeEventListener('mora-splash', show); };
-  }, [candidate]);
-  useEffect(() => {
-    const node = dialog.current;
-    if (!version || !node) return;
-    node.showModal();
-    node.querySelector<HTMLButtonElement>('.modal-actions button')?.focus({ preventScroll: true });
-    return () => node.close();
-  }, [version]);
-  if (!version) return null;
+    if (!splashing) { setIntroDone(true); return; }
+    const finish = () => setIntroDone(true);
+    window.addEventListener('mora-splash', finish, { once: true });
+    return () => window.removeEventListener('mora-splash', finish);
+  }, []);
+  useEffect(() => { if (candidate) setVersion(candidate); }, [candidate]);
+  if (!introDone || !version || version === dismissed || phase === 'current' || phase === 'disabled') return null;
 
-  const downloading = phase === 'downloading' || (phase === 'available' && action === 'download');
-  const ready = phase === 'downloaded' && action !== 'install';
-  const installing = phase === 'installing' || action === 'install';
+  const downloading = phase === 'downloading' || (phase === 'available' && action === 'update');
+  const installing = phase === 'installing' || (phase === 'downloaded' && action === 'update');
   const checking = phase === 'checking' || action === 'check';
-  const message = error || status?.error || (installing ? 'Запускаем установщик…'
+  const message = error || status?.error || (installing ? 'Устанавливаем обновление и перезапускаем MORA…'
     : checking ? 'Проверяем обновления…'
     : downloading ? `Скачиваем обновление · ${status?.percent ?? 0}%`
-    : ready ? 'Файл скачан и проверен. MORA перезапустится после установки.'
-    : phase === 'current' ? 'У вас уже актуальная версия MORA.'
-    : `Вы можете скачать обновление сейчас${status?.size ? ` (${Math.ceil(status.size / 1048576)} МБ)` : ''} и установить его, когда закончите слушать.`);
-  const later = () => setVersion(null);
+    : 'MORA обновится в фоне и перезапустится после загрузки.');
   return (
-    <dialog ref={dialog} className="update-prompt" aria-labelledby="update-title" onCancel={(event) => { event.preventDefault(); later(); }}>
-      <h2 id="update-title">Обновление MORA {status?.version ?? version}</h2>
-      <p className="update-prompt-message" role="status">{message}</p>
-      {downloading && <progress max={100} value={status?.percent ?? 0} aria-label="Загрузка обновления" />}
-      <a className="context-link" href={`${releasesUrl}/tag/v${encodeURIComponent(status?.version ?? version)}`} target="_blank" rel="noreferrer">Что нового</a>
-      <div className="modal-actions">
-        <button type="button" className="btn btn-ghost" onClick={later}>{phase === 'current' ? 'Закрыть' : 'Позже'}</button>
-        {downloading && phase === 'downloading' && <button type="button" className="btn btn-ghost" disabled={action === 'cancel'} onClick={() => void act('cancel')}>Отменить загрузку</button>}
-        {ready && <button type="button" className="btn btn-primary" onClick={() => void act('install')}>Установить и перезапустить</button>}
-        {phase === 'available' && !downloading && !checking && <button type="button" className="btn btn-primary" onClick={() => void act('download')}>Скачать обновление</button>}
-        {phase === 'error' && !checking && <button type="button" className="btn btn-primary" onClick={() => void act('check')}>Проверить ещё раз</button>}
+    <aside className="update-banner" aria-labelledby="update-title">
+      <div role="status">
+        <h2 id="update-title">Обновление MORA {version}</h2>
+        <p>{message}</p>
       </div>
-    </dialog>
+      {downloading && <progress max={100} value={status?.percent ?? 0} aria-label="Загрузка обновления" />}
+      {!installing && <div className="update-banner-actions">
+        {downloading ? <button type="button" className="btn btn-ghost btn-sm" disabled={phase !== 'downloading' || action === 'cancel'} onClick={() => void act('cancel')}>Отменить</button>
+          : <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDismissed(version)}>Позже</button>
+            {(phase === 'available' || phase === 'downloaded') && <button type="button" className="btn btn-primary btn-sm" disabled={action !== null} onClick={() => void act('update')}>Обновить</button>}
+            {phase === 'error' && !checking && <button type="button" className="btn btn-primary btn-sm" onClick={() => void act('check')}>Проверить ещё раз</button>}
+          </>}
+      </div>}
+    </aside>
   );
 }
 
@@ -100,9 +97,9 @@ export function AppUpdates() {
     : phase === 'current' ? 'Установлена актуальная версия.'
     : phase === 'available' ? `Доступна MORA ${status?.version}${status?.size ? ` · ${Math.ceil(status.size / 1048576)} МБ` : ''}.`
     : phase === 'downloading' ? `Загружаем MORA ${status?.version} · ${status?.percent} %`
-    : phase === 'downloaded' ? `MORA ${status?.version} скачана и проверена. Можно установить, когда закончите слушать.`
+    : phase === 'downloaded' ? `MORA ${status?.version} скачана и готова к установке.`
     : phase === 'installing' ? 'Устанавливаем обновление…'
-    : 'Проверяем обновления автоматически. Загрузка и перезапуск — по вашему выбору.';
+    : 'По кнопке «Обновить» MORA скачает пакет и перезапустится после установки.';
   return <div className="setting">
     <div>
       <div style={{ fontWeight: 600 }}>Обновление MORA</div>
@@ -111,9 +108,8 @@ export function AppUpdates() {
       <a className="context-link" href={releasesUrl} target="_blank" rel="noreferrer">Что нового</a>
     </div>
     <div className="setting-control">
-      {phase === 'available' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('download')}>Скачать обновление</button>
+      {phase === 'available' || phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>Обновить</button>
         : phase === 'downloading' ? <button className="btn btn-ghost btn-sm" disabled={action === 'cancel'} onClick={() => void act('cancel')}>Отменить загрузку</button>
-        : phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('install')}>Установить и перезапустить</button>
         : <button className="btn btn-ghost btn-sm" disabled={action !== null || !status || phase === 'disabled' || phase === 'checking' || phase === 'installing'} onClick={() => void act('check')}>Проверить обновления</button>}
     </div>
   </div>;

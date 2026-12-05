@@ -73,6 +73,8 @@ export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
   'riser-tension-hijack': 'Райзер-дроп',
   'phrase-bass-relay': 'Эстафета баса',
   'last-beat-dub': 'Даб-эхо последней доли',
+  'dry-phrase-cut': 'Сухой стык по фразе',
+  'pickup-answer-cut': 'Ответ затактом',
 };
 
 export function methodShort(p: { method: string; beatAlign?: { overlapBeats: number; glide?:boolean; bridge?:unknown }; duration: number; debug?: Record<string, unknown> }): string {

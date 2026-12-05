@@ -71,6 +71,8 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
   }, [tracks.length, scrollTick]);
 
   const openMenu = useCallback((e: React.MouseEvent, t: Track, i: number) => {
+    // A right-click on selected text belongs to the browser's Copy menu, not ours.
+    if (window.getSelection()?.toString().trim()) return;
     e.preventDefault();
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setMenu({ t, i, x: e.type === 'contextmenu' ? e.clientX : r.right - 220, y: e.type === 'contextmenu' ? e.clientY : r.bottom + 4 });

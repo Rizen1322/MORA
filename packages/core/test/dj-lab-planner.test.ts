@@ -128,10 +128,10 @@ function assertValidPlan(plan: TransitionPlan, fxA: SynthDjFixture, fxB: SynthDj
 }
 
 describe('DJ Lab Planner', () => {
-  it('defines 22 unique styles', () => {
-    expect(DJ_LAB_STYLES).toHaveLength(22);
+  it('defines 24 unique styles', () => {
+    expect(DJ_LAB_STYLES).toHaveLength(24);
     expect(DJ_LAB_STYLES.filter((s) => s.category === 'upgraded')).toHaveLength(5);
-    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(17);
+    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(19);
     expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(DJ_LAB_STYLES.length);
   });
 
@@ -515,6 +515,55 @@ describe('DJ Lab Planner', () => {
     expect(dub.echo!.clearAt! - dub.swapAt).toBeLessThan(echo.echo!.clearAt! - echo.swapAt);
   });
 
+  it('aligns dry cuts to measured phrases and gives a short, audible pickup its own space', () => {
+    const a = creativeTrack('phrase-a'), b = creativeTrack('phrase-b');
+    const settings = { ...DEFAULT_AUTOMIX_SETTINGS, entryMode: 'preserve' as const };
+    const plan = (id: 'dry-phrase-cut' | 'pickup-answer-cut') => planDjLabTransition(a, b, settings, id);
+    const dry = plan('dry-phrase-cut')!;
+    expect(a.analysis!.phrases).toContain(dry.aExit + dry.swapAt);
+    expect(dry.automation.map(l => l.lane)).toEqual(['gain', 'gain']);
+    expect(dry.bDelay).toBe(dry.swapAt);
+    expect(plan('pickup-answer-cut')).toBeNull();
+    b.analysis!.audibleStart = 1.5;
+    const answer = plan('pickup-answer-cut')!;
+    expect(answer.bEntry).toBe(1.5);
+    expect(answer.bDelay! + 0.5).toBe(answer.swapAt);
+    expect(answer.automation[0].points).toContainEqual([answer.bDelay, 0]);
+    expect(answer.automation[1].points).toContainEqual([0.5, 1]);
+    expect(plan('dry-phrase-cut')).toBeNull();
+    for (const maxEntrySkipSeconds of [0, 0.49, 0.5]) {
+      const smart = { ...DEFAULT_AUTOMIX_SETTINGS, maxEntrySkipSeconds };
+      const cut = planDjLabTransition(a, b, smart, 'dry-phrase-cut');
+      expect(cut?.bEntry ?? null).toBe(maxEntrySkipSeconds < 0.5 ? null : 2);
+      expect(planDjLabTransition(a, b, smart, 'pickup-answer-cut')!.bEntry).toBe(b.analysis!.audibleStart);
+    }
+    b.analysis!.curves.rmsDb.fill(-55, 30, 40);
+    expect(plan('pickup-answer-cut')).toBeNull();
+    b.analysis!.audibleStart = 0;
+    a.analysis!.phrases = [126];
+    a.analysis!.audibleEnd = 127;
+    expect(plan('dry-phrase-cut')).toBeNull();
+    a.analysis!.phrases = [112, 126];
+    const earlier = plan('dry-phrase-cut')!;
+    expect(earlier.aExit + earlier.swapAt).toBe(112);
+    expect(earlier.aExit + earlier.duration).toBeLessThanOrEqual(a.analysis!.audibleEnd);
+  });
+
+  it('catches the last beat at full echo send and limits a harmonically clashing freeze', () => {
+    const a = creativeTrack('fx-a'), b = creativeTrack('fx-b');
+    const echo = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
+    expect(echo.automation.find(l => l.lane === 'echo')!.points).toContainEqual([echo.swapAt - 0.5, 0.65]);
+    a.analysis!.local!.keyConfidence.fill(0.9);
+    b.analysis!.local!.keyConfidence.fill(0.9);
+    a.analysis!.local!.camelot.fill('8A');
+    b.analysis!.local!.camelot.fill('2A');
+    const wash = () => planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'space-reverb-wash')!;
+    const clash = wash();
+    expect(clash.reverb!.clearAt).toBeCloseTo(clash.swapAt + 0.5, 3);
+    b.analysis!.local!.camelot.fill('8A');
+    expect(wash().reverb!.clearAt).toBe(wash().duration);
+  });
+
   it('preserves a recorded pickup for slam and reaches full B gain on the downbeat', () => {
     const a = creativeTrack('slam-a', 124);
     const b = creativeTrack('slam-b', 120);
@@ -545,14 +594,14 @@ describe('chooseDjLabTransition (context-aware DJ Director)', () => {
     expect(s2).not.toBe(s1);
   });
 
-  it('prefers space-reverb-wash or roll on clashing keys and avoids repeating shockers back-to-back', () => {
+  it('prefers short dry or filtered exchanges on clashing keys and avoids repeating shockers back-to-back', () => {
     const a = makeDjFixture('dir-clash-a', { style: 'house', bpm: 124, tonic: 0, mode: 'minor', bars: 32, seed: 203 });
     const b = makeDjFixture('dir-clash-b', { style: 'techno', bpm: 125, tonic: 6, mode: 'minor', bars: 32, seed: 204 }); // tritone clash
 
     const p = chooseDjLabTransition(a.track, b.track, DEFAULT_AUTOMIX_SETTINGS, []);
     expect(p).not.toBeNull();
     const style = (p!.debug.djLab as { style: DjLabStyleId }).style;
-    expect(['space-reverb-wash', 'club-loop-roll', 'cross-filter-x-swap', 'club-beatmatch-blend']).toContain(style);
+    expect(['dry-phrase-cut', 'pickup-answer-cut', 'club-loop-roll', 'cross-filter-x-swap', 'club-beatmatch-blend']).toContain(style);
 
     // Chaining a 5-transition set avoids repeating any shocker within its cooldown window
     const shockers = new Set<DjLabStyleId>(['club-vinyl-brake', 'beat-gate-cut', 'double-drop']);
