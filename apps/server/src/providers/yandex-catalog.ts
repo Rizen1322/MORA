@@ -1,13 +1,14 @@
 import type {
   CatalogAlbum, CatalogAlbumPage, CatalogArtist, CatalogArtistPage, CatalogArtistRef,
-  CatalogSearchResult, CatalogSearchType, CatalogTrack,
+  CatalogPlaylist, CatalogPlaylistPage, CatalogSearchResult, CatalogSearchType, CatalogTrack,
   ReactionValue,
 } from '@automix/core';
 import type { Library } from '../library.ts';
+import { SharedPreparation } from '../public/shared-preparation.ts';
 import { isYandexTrackId, validateYandexMediaUrl } from './yandex-audio.ts';
 
 type ObjectValue = Record<string, unknown>;
-type CatalogApi = <T>(method: 'GET' | 'POST', path: string, body?: unknown, form?: boolean) => Promise<T>;
+type CatalogApi = <T>(method: 'GET' | 'POST', path: string, body?: unknown, form?: boolean, signal?: AbortSignal) => Promise<T>;
 const object = (value: unknown): ObjectValue => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : {};
 const list = (value: unknown, limit = 50): unknown[] => Array.isArray(value) ? value.slice(0, limit) : [];
 const text = (value: unknown, max = 300): string => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
@@ -24,7 +25,9 @@ export class CatalogError extends Error {
  * Cache entries contain only our DTOs, never OAuth credentials or signed audio URLs. */
 export class YandexCatalog {
   private cache = new Map<string, { expires: number; value: unknown }>();
-  private pending = new Map<string, Promise<unknown>>();
+  private pending = new SharedPreparation<unknown>();
+  private inFlight = 0;
+  private connection = new AbortController();
   private generation = 0;
   private readonly cacheLimit = 40;
   private readonly ttl = 120000;
@@ -35,10 +38,16 @@ export class YandexCatalog {
 
   constructor(private api: CatalogApi, private connected: () => boolean, private lib: Library, private apiBase: string) {}
 
-  clear(): void { this.generation++; this.cache.clear(); this.pending.clear(); this.reactionReadFailedAt = 0; }
+  clear(): void {
+    this.generation++;
+    this.connection.abort();
+    this.connection = new AbortController();
+    this.invalidate();
+  }
   invalidate(): void { this.cache.clear(); this.reactionReadFailedAt = 0; }
 
-  private async cached<T>(key: string, work: () => Promise<T>): Promise<T> {
+  private async cached<T>(key: string, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
     if (!this.connected()) throw new CatalogError(409, 'Подключите аккаунт Яндекс Музыки');
     const hit = this.cache.get(key);
     if (hit && hit.expires > Date.now()) {
@@ -46,26 +55,28 @@ export class YandexCatalog {
       return hit.value as T;
     }
     if (hit) this.cache.delete(key);
-    const existing = this.pending.get(key);
-    if (existing) return existing as Promise<T>;
-    if (this.pending.size >= 24) throw new CatalogError(502, 'Каталог занят. Повторите запрос немного позже');
     const generation = this.generation;
-    const job = (async () => {
+    const connection = this.connection.signal;
+    return this.pending.run(`${generation}:${key}`, { signal }, async (worker) => {
+      if (this.inFlight >= 24) throw new CatalogError(502, 'Каталог занят. Повторите запрос немного позже');
+      this.inFlight++;
+      const upstream = AbortSignal.any([worker, connection]);
       try {
-        const value = await work();
+        const value = await work(upstream);
         if (generation !== this.generation || !this.connected()) throw new CatalogError(409, 'Подключение Яндекс Музыки изменилось. Повторите запрос');
+        upstream.throwIfAborted();
         this.cache.set(key, { value, expires: Date.now() + this.ttl });
         while (this.cache.size > this.cacheLimit) this.cache.delete(this.cache.keys().next().value!);
         return value;
       } catch (error) {
         if (error instanceof CatalogError) throw error;
+        if (connection.aborted) throw new CatalogError(409, 'Подключение Яндекс Музыки изменилось. Повторите запрос');
+        worker.throwIfAborted();
         throw new CatalogError(502, 'Не удалось загрузить каталог Яндекс Музыки. Повторите запрос');
       } finally {
-        if (generation === this.generation) this.pending.delete(key);
+        this.inFlight--;
       }
-    })();
-    this.pending.set(key, job);
-    return job;
+    }) as Promise<T>;
   }
 
   private image(value: unknown): string | null {
@@ -91,10 +102,43 @@ export class YandexCatalog {
     return version ? `${title} (${version})` : title;
   }
 
+  private bestArtistImage(raw: ObjectValue): string | null {
+    const covers = list(raw.allCovers, 12).map(object);
+    const customPhoto = covers.find((c) => c.type === 'from-artist-photos' && c.custom === true);
+    if (customPhoto) {
+      const img = this.image(customPhoto.uri);
+      if (img) return img;
+    }
+    const customCover = covers.find((c) => c.custom === true);
+    if (customCover) {
+      const img = this.image(customCover.uri);
+      if (img) return img;
+    }
+    const artistPhoto = covers.find((c) => c.type === 'from-artist-photos');
+    if (artistPhoto) {
+      const img = this.image(artistPhoto.uri);
+      if (img) return img;
+    }
+    const mainCover = object(raw.cover);
+    if (mainCover.type === 'from-artist-photos' || mainCover.custom === true) {
+      const img = this.image(mainCover.uri);
+      if (img) return img;
+    }
+    const og = this.image(raw.ogImage ?? raw.opImage);
+    if (og) return og;
+    const fallback = this.image(mainCover.uri);
+    if (fallback) return fallback;
+    for (const c of covers) {
+      const img = this.image(c.uri);
+      if (img) return img;
+    }
+    return null;
+  }
+
   private artistRef(value: unknown): CatalogArtistRef | null {
     const raw = object(value), id = numericId(raw.id), name = text(raw.name, 200);
     if (!id || !name) return null;
-    return { id, name, imageUrl: this.image(object(raw.cover).uri ?? raw.opImage ?? raw.ogImage) };
+    return { id, name, imageUrl: this.bestArtistImage(raw) };
   }
 
   private artist(value: unknown, stats?: unknown): CatalogArtist | null {
@@ -116,6 +160,35 @@ export class YandexCatalog {
       artists: compact(list(raw.artists, 20).map((artist) => this.artistRef(artist))),
       year: count(raw.year ?? raw.originalReleaseYear), type: text(raw.type, 40) || 'album', trackCount: count(raw.trackCount),
       available: raw.available !== false || raw.availableForPremiumUsers === true };
+  }
+
+  private playlist(value: unknown): CatalogPlaylist | null {
+    const raw = object(value), owner = object(raw.owner);
+    const kind = numericId(raw.kind), uid = numericId(owner.uid ?? raw.uid);
+    const title = text(raw.title);
+    if (!kind || !uid || !title || raw.error) return null;
+    const coverObj = object(raw.cover);
+    const coverCandidate = coverObj.uri ?? list(coverObj.itemsUri, 1)[0] ?? raw.ogImage ?? raw.coverUri;
+    const ownerName = text(owner.name || owner.login, 120) || null;
+    return {
+      id: `${uid}:${kind}`,
+      uid,
+      kind,
+      title,
+      ownerName,
+      imageUrl: this.image(coverCandidate),
+      trackCount: count(raw.trackCount),
+      likesCount: count(raw.likesCount),
+    };
+  }
+
+  private sortByLikes<T>(rawItems: unknown[], parse: (item: unknown) => T | null): T[] {
+    const paired = rawItems.flatMap((raw, offset) => {
+      const parsed = parse(raw);
+      return parsed ? [{ parsed, likes: count(object(raw).likesCount) ?? 0, offset }] : [];
+    });
+    paired.sort((a, b) => (b.likes - a.likes) || (a.offset - b.offset));
+    return paired.map((entry) => entry.parsed);
   }
 
   private track(value: unknown, albumContext?: ObjectValue, disc?: number, position?: number): CatalogTrack | null {
@@ -166,41 +239,65 @@ export class YandexCatalog {
     return total !== null && perPage !== null && perPage > 0 ? (page + 1) * perPage < total : false;
   }
 
-  async search(query: string, page = 0, type: CatalogSearchType = 'all'): Promise<CatalogSearchResult> {
-    const result = await this.cached(`search:${type}:${page}:${query}`, async () => {
-      const raw = object(await this.api('GET', `/search?${new URLSearchParams({ text: query, type, page: String(page), 'playlist-in-best': 'false' })}`));
+  async search(query: string, page = 0, type: CatalogSearchType = 'all', signal?: AbortSignal): Promise<CatalogSearchResult> {
+    const result = await this.cached(`search:${type}:${page}:${query}`, signal, async (upstream) => {
+      const raw = object(await this.api('GET', `/search?${new URLSearchParams({ text: query, type, page: String(page), 'playlist-in-best': 'true' })}`, undefined, false, upstream));
       const tracks = compact(list(object(raw.tracks).results).map((track) => this.track(track)));
       const artists = compact(list(object(raw.artists).results).map((artist) => this.artist(artist)));
-      const albums = compact(list(object(raw.albums).results).map((album) => this.album(album)));
+      const albums = this.sortByLikes(list(object(raw.albums).results), (album) => this.album(album));
+      const playlists = this.sortByLikes(list(object(raw.playlists).results), (pl) => this.playlist(pl));
       let best: CatalogSearchResult['best'] = null;
       const rawBest = object(raw.best), bestType = rawBest.type, bestResult = object(rawBest.result);
       if (bestType === 'track') {
         const track = this.track(bestResult);
-        if (track) { best = { type: 'track', id: track.externalId }; if (!tracks.some((item) => item.externalId === track.externalId)) tracks.unshift(track); }
+        if (track) {
+          best = { type: 'track', id: track.externalId };
+          const dup = tracks.findIndex((item) => item.externalId === track.externalId);
+          if (dup >= 0) tracks.splice(dup, 1);
+          tracks.unshift(track);
+        }
       } else if (bestType === 'artist') {
         const artist = this.artist(bestResult);
-        if (artist) { best = { type: 'artist', id: artist.id }; if (!artists.some((item) => item.id === artist.id)) artists.unshift(artist); }
+        if (artist) {
+          best = { type: 'artist', id: artist.id };
+          const dup = artists.findIndex((item) => item.id === artist.id);
+          if (dup >= 0) artists.splice(dup, 1);
+          artists.unshift(artist);
+        }
       } else if (bestType === 'album') {
         const album = this.album(bestResult);
-        if (album) { best = { type: 'album', id: album.id }; if (!albums.some((item) => item.id === album.id)) albums.unshift(album); }
+        if (album) {
+          best = { type: 'album', id: album.id };
+          const dup = albums.findIndex((item) => item.id === album.id);
+          if (dup >= 0) albums.splice(dup, 1);
+          albums.unshift(album);
+        }
+      } else if (bestType === 'playlist') {
+        const playlist = this.playlist(bestResult);
+        if (playlist) {
+          best = { type: 'playlist', id: playlist.id };
+          const dup = playlists.findIndex((item) => item.id === playlist.id);
+          if (dup >= 0) playlists.splice(dup, 1);
+          playlists.unshift(playlist);
+        }
       }
-      return { query, best, tracks, artists, albums, page,
-        hasMore: { tracks: this.more(raw.tracks, page), artists: this.more(raw.artists, page), albums: this.more(raw.albums, page) } };
+      return { query, best, tracks, artists, albums, playlists, page,
+        hasMore: { tracks: this.more(raw.tracks, page), artists: this.more(raw.artists, page), albums: this.more(raw.albums, page), playlists: this.more(raw.playlists, page) } };
     });
     return { ...result, tracks: await this.markKnown(result.tracks) };
   }
 
-  async home(): Promise<CatalogSearchResult> {
-    const result = await this.cached('home', async () => {
-      const account = object(await this.api('GET', '/account/status'));
+  async home(signal?: AbortSignal): Promise<CatalogSearchResult> {
+    const result = await this.cached('home', signal, async (upstream) => {
+      const account = object(await this.api('GET', '/account/status', undefined, false, upstream));
       const uid = numericId(object(account.account).uid);
       if (!uid) throw new CatalogError(502, 'Не удалось загрузить медиатеку Яндекс Музыки');
-      const likes = object(await this.api('GET', `/users/${uid}/likes/tracks`));
+      const likes = object(await this.api('GET', `/users/${uid}/likes/tracks`, undefined, false, upstream));
       const ids = list(object(likes.library).tracks, 60).map((value) => {
         const item = object(value), id = String(item.id ?? ''), albumId = numericId(item.albumId);
         return albumId ? `${id}:${albumId}` : id;
       }).filter((id) => isYandexTrackId(id)).slice(0, 20);
-      const rawTracks = ids.length ? list(await this.api('POST', '/tracks', { 'track-ids': ids.join(',') }, true), 20) : [];
+      const rawTracks = ids.length ? list(await this.api('POST', '/tracks', { 'track-ids': ids.join(',') }, true, upstream), 20) : [];
       const tracks = compact(rawTracks.map((track) => this.track(track)));
       const artists = unique(compact(rawTracks.flatMap((track) => list(object(track).artists, 20)).map((artist) => this.artist(artist))), (artist) => artist.id, 8);
       const albums = unique(compact(rawTracks.flatMap((track) => list(object(track).albums, 10)).map((album) => this.album(album))), (album) => album.id, 8);
@@ -209,18 +306,21 @@ export class YandexCatalog {
     return { ...result, tracks: await this.markKnown(result.tracks, true) };
   }
 
-  async artistPage(id: string, page = 0): Promise<CatalogArtistPage> {
-    const result = await this.cached(`artist:${id}:${page}`, async () => {
+  async artistPage(id: string, page = 0, signal?: AbortSignal, sort: 'year' | 'rating' = 'year'): Promise<CatalogArtistPage> {
+    const result = await this.cached(`artist:${id}:${page}:${sort}`, signal, async (upstream) => {
       const [briefResult, albumsResult] = await Promise.allSettled([
-        this.api('GET', `/artists/${id}/brief-info`),
-        this.api('GET', `/artists/${id}/direct-albums?${new URLSearchParams({ page: String(page), 'page-size': '20', 'sort-by': 'year' })}`),
+        this.api('GET', `/artists/${id}/brief-info`, undefined, false, upstream),
+        this.api('GET', `/artists/${id}/direct-albums?${new URLSearchParams({ page: String(page), 'page-size': '20', 'sort-by': sort })}`, undefined, false, upstream),
       ]);
       if (briefResult.status === 'rejected') throw briefResult.reason;
       const brief = object(briefResult.value), artist = this.artist(brief.artist, brief.stats);
       if (!artist) throw new CatalogError(404, 'Артист не найден');
       if (albumsResult.status === 'rejected' && page > 0) throw albumsResult.reason;
       const direct = albumsResult.status === 'fulfilled' ? object(albumsResult.value) : null;
-      const albums = compact(list(direct?.albums ?? brief.albums, 50).map((album) => this.album(album)));
+      const rawAlbums = list(direct?.albums ?? brief.albums, 50);
+      const albums = !direct && sort === 'rating'
+        ? this.sortByLikes(rawAlbums, (album) => this.album(album))
+        : compact(rawAlbums.map((album) => this.album(album)));
       return { artist, popularTracks: compact(list(brief.popularTracks ?? object(brief.artist).popularTracks, 30).map((track) => this.track(track))),
         albums, similarArtists: compact(list(brief.similarArtists, 12).map((artist) => this.artist(artist))), page,
         hasMoreAlbums: direct ? this.more(direct, page) : false };
@@ -228,14 +328,85 @@ export class YandexCatalog {
     return { ...result, popularTracks: await this.markKnown(result.popularTracks) };
   }
 
-  async albumPage(id: string): Promise<CatalogAlbumPage> {
-    const result = await this.cached(`album:${id}`, async () => {
-      const raw = object(await this.api('GET', `/albums/${id}/with-tracks`)), album = this.album(raw);
+  async artistTracks(id: string, page = 0, pageSize = 50, signal?: AbortSignal): Promise<{ tracks: CatalogTrack[]; page: number; total: number; hasMore: boolean }> {
+    const size = Math.max(1, Math.min(100, Math.trunc(pageSize) || 50));
+    const result = await this.cached(`artist-tracks:${id}:${page}:${size}`, signal, async (upstream) => {
+      const raw = object(await this.api('GET', `/artists/${id}/tracks?${new URLSearchParams({ page: String(page), 'page-size': String(size) })}`, undefined, false, upstream));
+      const tracks = compact(list(raw.tracks, size).map((track) => this.track(track)));
+      const pager = object(raw.pager);
+      const rawTotal = Number(pager.total);
+      const total = Number.isFinite(rawTotal) ? rawTotal : tracks.length;
+      const rawPerPage = Number(pager.perPage);
+      const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0 ? rawPerPage : size;
+      const hasMore = this.more(raw, page) || (Number.isFinite(rawTotal) && (page + 1) * perPage < rawTotal);
+      return { tracks, page, total, hasMore };
+    });
+    return { ...result, tracks: await this.markKnown(result.tracks) };
+  }
+
+  async albumPage(id: string, signal?: AbortSignal): Promise<CatalogAlbumPage> {
+    const result = await this.cached(`album:${id}`, signal, async (upstream) => {
+      const raw = object(await this.api('GET', `/albums/${id}/with-tracks`, undefined, false, upstream)), album = this.album(raw);
       if (!album) throw new CatalogError(404, 'Альбом не найден');
       // The endpoint returns volumes, not a flat catalog ranking. Keep disc order.
       const tracks = compact(list(raw.volumes, 30).flatMap((volume, disc) => list(volume, 300).map((track, position) => this.track(track, raw, disc + 1, position + 1))));
       tracks.sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.position ?? 0) - (b.position ?? 0));
       return { album, tracks, description: this.description(raw.description ?? raw.shortDescription) };
+    });
+    return { ...result, tracks: await this.markKnown(result.tracks) };
+  }
+
+  async playlistPage(uid: string, kind: string, signal?: AbortSignal): Promise<CatalogPlaylistPage> {
+    const result = await this.cached(`playlist:${uid}:${kind}`, signal, async (upstream) => {
+      const raw = object(await this.api('GET', `/users/${uid}/playlists/${kind}`, undefined, false, upstream));
+      const playlist = this.playlist(raw);
+      if (!playlist) throw new CatalogError(404, 'Плейлист не найден');
+      const entries = list(raw.tracks, 150).map(object);
+      const tracksById = new Map<string, CatalogTrack>();
+      const orderedIds: string[] = [];
+      const missingIds: string[] = [];
+      for (const entry of entries) {
+        const embedded = object(entry.track);
+        const parsed = Object.keys(embedded).length ? this.track(embedded) : null;
+        if (parsed) {
+          tracksById.set(parsed.externalId, parsed);
+          orderedIds.push(parsed.externalId);
+        } else {
+          const baseId = numericId(entry.id) ?? (typeof entry.id === 'string' && isYandexTrackId(entry.id) ? entry.id : null);
+          if (baseId) {
+            const albumId = numericId(entry.albumId);
+            const fullId = albumId ? `${baseId}:${albumId}` : baseId;
+            if (isYandexTrackId(fullId)) {
+              orderedIds.push(fullId);
+              missingIds.push(fullId);
+            }
+          }
+        }
+      }
+      if (missingIds.length) {
+        const batch = list(await this.api('POST', '/tracks', { 'track-ids': missingIds.slice(0, 100).join(',') }, true, upstream), 100);
+        for (const rawTrack of batch) {
+          const parsed = this.track(rawTrack);
+          if (!parsed) continue;
+          tracksById.set(parsed.externalId, parsed);
+          const base = parsed.externalId.split(':')[0];
+          if (!tracksById.has(base)) tracksById.set(base, parsed);
+        }
+      }
+      const seen = new Set<string>();
+      const tracks: CatalogTrack[] = [];
+      for (const id of orderedIds) {
+        const base = id.split(':')[0];
+        const parsed = tracksById.get(id) ?? tracksById.get(base);
+        if (!parsed || seen.has(parsed.externalId)) continue;
+        seen.add(parsed.externalId);
+        tracks.push(parsed);
+      }
+      return {
+        playlist: playlist.trackCount === null ? { ...playlist, trackCount: tracks.length } : playlist,
+        tracks,
+        description: this.description(raw.description),
+      };
     });
     return { ...result, tracks: await this.markKnown(result.tracks) };
   }

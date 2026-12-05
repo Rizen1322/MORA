@@ -50,7 +50,47 @@ export const METHOD_LABEL: Record<string, string> = {
   skip_fade: 'Быстрое переключение',
 };
 
+export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
+  'club-beatmatch-blend': 'Клубный битматч',
+  'club-loop-roll': 'Луп-ролл',
+  'club-echo-drop': 'Эхо-дроп',
+  'club-slowing-echo': 'Замедляющееся эхо',
+  'club-vinyl-brake': 'Виниловый тормоз',
+  'fakeout-drop-swap': 'Фейкаут-дроп',
+  'loop-b-intro-lock': 'Луп-интро',
+  'space-reverb-wash': 'Реверб-фриз',
+  'cross-filter-x-swap': 'Кросс-фильтр',
+  'beat-gate-cut': 'Бит-гейт',
+  'beat-gate-vocal-first': 'Бит-гейт: вокал → бит',
+  'beat-gate-beat-first': 'Бит-гейт: бит → вокал',
+  'sidechain-pump-blend': 'Сайдчейн-сведение',
+  'double-drop': 'Дабл-дроп',
+  'teaser-stabs': 'Тизер-стабы',
+  'slam-on-the-one': 'Слэм в сильную долю',
+  'submerge-emerge': 'Подводный фильтр',
+  'eq-ghost-blend': 'Призрачный EQ-микс',
+  'half-double-gearshift': 'Двойной / половинный темп',
+  'filter-stutter-drop': 'Фильтр-чоппер',
+  'tempo-ladder-ride': 'Разгон темпа',
+  'riser-tension-hijack': 'Райзер-дроп',
+  'phrase-bass-relay': 'Эстафета баса',
+  'last-beat-dub': 'Даб-эхо последней доли',
+  'dry-phrase-cut': 'Сухой стык по фразе',
+  'pickup-answer-cut': 'Ответ затактом',
+};
+
 export function methodShort(p: { method: string; beatAlign?: { overlapBeats: number; glide?:boolean; bridge?:unknown }; duration: number; debug?: Record<string, unknown> }): string {
+  const djStyle = (p.debug?.djLab as { style?: string } | undefined)?.style;
+  if (djStyle && DJ_LAB_STYLE_LABEL[djStyle]) {
+    const label = DJ_LAB_STYLE_LABEL[djStyle];
+    if ((p.method === 'beatmatch_blend' || p.method === 'tempo_bridge') && p.beatAlign) {
+      const bars = p.beatAlign.overlapBeats / 4;
+      return `${label} · ${bars} ${plural(bars, 'такт', 'такта', 'тактов')}`;
+    }
+    return `${label} · ${p.duration.toFixed(0)} с`;
+  }
+  const phrase = p.debug?.phraseMix as { preset?: string } | undefined;
+  if (phrase) return `${({ bass_swap: 'Передача баса', drop_in: 'Вход на дроп', tail_to_start: 'Хвост → начало' } as Record<string, string>)[phrase.preset ?? ''] ?? 'Переход по фразам'} · ${p.duration.toFixed(1)} с`;
   // a crossfade is several different moves; name the one actually planned
   const variant = p.method !== 'crossfade' ? undefined : p.debug?.loopBridge ? 'Инструментальная петля' : p.debug?.washout ? 'Уход через фильтр' : p.debug?.naturalFade ? 'Переход в затухании' : undefined;
   const echo = p.debug?.voiceAnswer || (p.debug?.stems as { voiceEcho?: unknown } | undefined)?.voiceEcho ? ' · эхо голоса' : '';

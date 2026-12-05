@@ -1,18 +1,239 @@
 import { hasTrackArtist, trackArtists } from '../lib/artists.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, Play, Shuffle, Plus, ArrowUpRight, Stack, Radio } from '@phosphor-icons/react';
+import { MagnifyingGlass, Play, Shuffle, Plus, ArrowUpRight, Stack, Radio, Copy, Sparkle, Waveform, Trash, CheckCircle } from '@phosphor-icons/react';
 import { LikeAllTracks } from '../components/LikeAll.tsx';
 import { startArtistRadio } from '../lib/radio.ts';
-import { api, type Track } from '../lib/api.ts';
+import { api, type AnalysisBatchStatus, type FuzzyDuplicateGroup, type SmartPlaylistPreset, type SmartRules, type Track } from '../lib/api.ts';
 import { fmtTotal, tracksWord } from '../lib/format.ts';
-import { albumHref, artistHref, searchHref, useRoute } from '../lib/router.ts';
+import { albumHref, artistHref, go, searchHref, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
-import { Cover, PromptModal } from '../components/common.tsx';
+import { Cover, Modal, PromptModal, Switch } from '../components/common.tsx';
 import { SleeveScene } from '../components/SleeveScene.tsx';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { TrackList, type SortKey } from '../components/TrackList.tsx';
 
 type Filter = 'liked' | 'nodislike' | 'analyzed' | 'beat' | 'issues';
+type EnergyBand = 'chill' | 'mid' | 'high' | '';
+
+function BatchAnalysisBanner() {
+  const analysisTick = useApp((s) => s.analysisTick);
+  const toast = useApp((s) => s.toast);
+  const [status, setStatus] = useState<AnalysisBatchStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = () => {
+    void api.analysisStatus().then(setStatus).catch(() => {});
+  };
+
+  useEffect(() => {
+    refresh();
+  }, [analysisTick]);
+
+  useEffect(() => {
+    if (!status || (status.running === 0 && status.queued === 0)) return;
+    const timer = setInterval(refresh, 2500);
+    return () => clearInterval(timer);
+  }, [status?.running, status?.queued]);
+
+  if (!status || status.total === 0) return null;
+  const active = status.running > 0 || status.queued > 0;
+  const missing = Math.max(0, status.total - status.done);
+  const pct = status.total > 0 ? Math.round((status.done / status.total) * 100) : 0;
+
+  const start = async (mode: 'missing' | 'all') => {
+    setBusy(true);
+    try {
+      const res = await api.startBatchAnalysis(mode);
+      toast(res.scheduled > 0 ? `Запущен анализ: ${res.scheduled} треков` : 'Все треки уже проанализированы', 'info');
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="batch-banner" role="region" aria-label="Статус анализа медиатеки">
+      <Waveform size={18} style={{ color: 'var(--accent-soft)' }} aria-hidden="true" />
+      <div style={{ minWidth: 160 }}>
+        <div className="small" style={{ fontWeight: 600 }}>
+          Проанализировано {status.done} / {status.total}
+        </div>
+        <div className="caption dim">
+          {active
+            ? `В работе: ${status.running} · в очереди: ${status.queued}`
+            : missing > 0
+              ? `Ожидают анализа: ${missing}`
+              : 'Вся медиатека готова к AutoMix'}
+          {status.error > 0 ? ` · ошибок: ${status.error}` : ''}
+        </div>
+      </div>
+      <div className="batch-banner-progress" aria-hidden="true">
+        <i style={{ width: `${pct}%` }} />
+      </div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {missing > 0 && (
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void start('missing')}>
+            Доанализировать ({missing})
+          </button>
+        )}
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void start('all')}>
+          Проанализировать всё
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DuplicatesModal({ onClose }: { onClose: () => void }) {
+  const toast = useApp((s) => s.toast);
+  const [exact, setExact] = useState<{ hash: string; count: number; tracks: Track[] }[]>([]);
+  const [fuzzy, setFuzzy] = useState<FuzzyDuplicateGroup[]>([]);
+  const [choices, setChoices] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  const load = () => {
+    setLoading(true);
+    setError('');
+    api.duplicates()
+      .then((res) => {
+        setExact(res.groups ?? []);
+        const fg = res.fuzzyGroups ?? [];
+        setFuzzy(fg);
+        const init: Record<string, string> = {};
+        for (const g of fg) init[g.key] = g.recommendedKeepId;
+        setChoices(init);
+      })
+      .catch((e) => setError((e as Error).message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const mergeExact = async (hash: string) => {
+    setBusyKey(hash);
+    try {
+      const res = await api.mergeDuplicates({ hash });
+      controller.remapTracks(res.mapping);
+      await useApp.getState().loadLibrary();
+      toast('Точные дубликаты объединены', 'success');
+      load();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const mergeFuzzy = async (group: FuzzyDuplicateGroup) => {
+    const keepId = choices[group.key] ?? group.recommendedKeepId;
+    const removeIds = group.tracks.map((t) => t.id).filter((id) => id !== keepId);
+    if (!removeIds.length) return;
+    setBusyKey(group.key);
+    try {
+      const res = await api.mergeDuplicates({ keepId, removeIds });
+      controller.remapTracks(res.mapping);
+      await useApp.getState().loadLibrary();
+      toast('Похожие дубликаты объединены', 'success');
+      load();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const formatQuality = (t: Track) => {
+    const parts: string[] = [];
+    if (t.codec) parts.push(t.codec.toUpperCase());
+    if (t.bitrate) parts.push(`${Math.round(t.bitrate / 1000)} kbps`);
+    if (t.sampleRate) parts.push(`${(t.sampleRate / 1000).toFixed(1)} kHz`);
+    return parts.join(' · ') || t.provider;
+  };
+
+  return (
+    <Modal title="Поиск дубликатов" onClose={onClose} actions={<button className="btn btn-ghost" onClick={onClose}>Закрыть</button>}>
+      {loading ? (
+        <p className="muted" role="status">Ищем одинаковые и похожие треки…</p>
+      ) : error ? (
+        <p role="alert" style={{ color: 'var(--danger)' }}>{error}</p>
+      ) : exact.length === 0 && fuzzy.length === 0 ? (
+        <p className="muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CheckCircle size={18} style={{ color: 'var(--ok)' }} /> Дубликатов не найдено.
+        </p>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {exact.map((g) => (
+            <div key={g.hash} className="dup-group">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <strong className="small">Совпадение по файлу ({g.count})</strong>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busyKey === g.hash}
+                  onClick={() => void mergeExact(g.hash)}
+                >
+                  {busyKey === g.hash ? 'Объединяем…' : 'Объединить'}
+                </button>
+              </div>
+              {g.tracks.map((t) => (
+                <div key={t.id} className="dup-track-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="t-title ellipsis" style={{ fontSize: 13 }}>{t.title}</div>
+                    <div className="caption muted ellipsis">{t.artist} · {formatQuality(t)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ))}
+          {fuzzy.map((g) => {
+            const keepId = choices[g.key] ?? g.recommendedKeepId;
+            return (
+              <div key={g.key} className="dup-group">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong className="small">Похожие версии ({g.tracks.length})</strong>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busyKey === g.key}
+                    onClick={() => void mergeFuzzy(g)}
+                  >
+                    {busyKey === g.key ? 'Объединяем…' : 'Оставить выбранный'}
+                  </button>
+                </div>
+                {g.tracks.map((t) => {
+                  const recommended = t.id === g.recommendedKeepId;
+                  return (
+                    <label key={t.id} className="dup-track-row" style={{ cursor: 'pointer' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        <input
+                          type="radio"
+                          name={`dup-${g.key}`}
+                          checked={keepId === t.id}
+                          onChange={() => setChoices({ ...choices, [g.key]: t.id })}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div className="t-title ellipsis" style={{ fontSize: 13 }}>{t.title}</div>
+                          <div className="caption muted ellipsis">{t.artist} · {formatQuality(t)}</div>
+                        </div>
+                      </div>
+                      {recommended && <span className="tag ok">Рекомендуем оставить</span>}
+                    </label>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Modal>
+  );
+}
 
 function matches(t: Track, q: string): boolean {
   if (!q) return true;
@@ -41,6 +262,12 @@ export function sortTracks(list: Track[], key: SortKey, dir: 1 | -1): Track[] {
         return (a.analysis.bpm ?? 0) - (b.analysis.bpm ?? 0);
       case 'plays':
         return a.playCount - b.playCount;
+      case 'updated':
+        return (a.updatedAt ?? a.addedAt) - (b.updatedAt ?? b.addedAt);
+      case 'skipRate': {
+        const rate = (t: Track) => t.skipCount / Math.max(1, t.playCount + t.skipCount);
+        return rate(a) - rate(b);
+      }
       case 'added':
       default:
         return a.addedAt - b.addedAt;
@@ -51,8 +278,27 @@ export function sortTracks(list: Track[], key: SortKey, dir: 1 | -1): Track[] {
 }
 
 export function LibraryPage() {
-  const { parts } = useRoute();
+  const { parts, query } = useRoute();
   const tab = parts[1] ?? 'tracks';
+  const group = query.get('group') ?? '';
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [anchor, setAnchor] = useState<string>();
+  const [playlist, setPlaylist] = useState('');
+  const [savingHidden, setSavingHidden] = useState(false);
+  const playlists = useApp(state => state.playlists);
+  const blocked = useApp(state => state.hiddenTracks);
+  const blacklist = tab === 'blacklist';
+  const facet = tab === 'genres' ? 'genre' : tab === 'folders' ? 'folder' : null;
+  const setBlockedTracks = async (ids: string[]) => {
+    setSavingHidden(true);
+    try {
+      await useApp.getState().setTracksHidden(ids, !blacklist);
+      setSelected(new Set()); setAnchor(undefined);
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
+    } finally { setSavingHidden(false); }
+  };
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
   const loaded = useApp((s) => s.loaded);
@@ -60,20 +306,69 @@ export function LibraryPage() {
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'added', dir: -1 });
   const [filters, setFilters] = useState<Set<Filter>>(new Set());
+  const [bpmMin, setBpmMin] = useState('');
+  const [bpmMax, setBpmMax] = useState('');
+  const [energyBand, setEnergyBand] = useState<EnergyBand>('');
+  const [camelotFilter, setCamelotFilter] = useState('');
+  const [dupsOpen, setDupsOpen] = useState(false);
+  const retainedLiked = useRef<Set<string>>(new Set());
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (tab === 'search') searchRef.current?.focus();
   }, [tab]);
 
+  const camelotOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of all) if (t.analysis.camelot) set.add(t.analysis.camelot);
+    return [...set].sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || a.localeCompare(b));
+  }, [all]);
+
   const filtered = useMemo(() => {
-    let l = all.filter((t) => matches(t, q));
-    if (filters.has('liked')) l = l.filter((t) => t.reaction > 0);
+    let l = all.filter(t => (blacklist ? blocked.has(t.id) : !blocked.has(t.id)) &&
+      (!facet || !group || libraryFacet(t, facet).includes(group)) && matches(t, q));
+    if (filters.has('liked')) {
+      for (const t of l) if (t.reaction > 0) retainedLiked.current.add(t.id);
+      l = l.filter((t) => t.reaction > 0 || retainedLiked.current.has(t.id));
+    } else {
+      retainedLiked.current.clear();
+    }
     if (filters.has('nodislike')) l = l.filter((t) => t.reaction >= 0);
     if (filters.has('analyzed')) l = l.filter((t) => t.analysis.status === 'done');
     if (filters.has('beat')) l = l.filter((t) => !!t.analysis.bpm);
     if (filters.has('issues')) l = l.filter((t) => t.status !== 'ok' || t.analysis.status === 'error');
+    const minB = bpmMin.trim() ? Number(bpmMin) : null;
+    const maxB = bpmMax.trim() ? Number(bpmMax) : null;
+    if (minB !== null && Number.isFinite(minB)) l = l.filter((t) => (t.analysis.bpm ?? 0) >= minB);
+    if (maxB !== null && Number.isFinite(maxB)) l = l.filter((t) => !!t.analysis.bpm && t.analysis.bpm <= maxB);
+    if (energyBand === 'chill') l = l.filter((t) => typeof t.analysis.energy === 'number' && t.analysis.energy < 0.4);
+    else if (energyBand === 'mid') l = l.filter((t) => typeof t.analysis.energy === 'number' && t.analysis.energy >= 0.4 && t.analysis.energy < 0.7);
+    else if (energyBand === 'high') l = l.filter((t) => typeof t.analysis.energy === 'number' && t.analysis.energy >= 0.7);
+    if (camelotFilter) l = l.filter((t) => t.analysis.camelot === camelotFilter);
     return sortTracks(l, sort.key, sort.dir);
-  }, [all, q, filters, sort]);
+  }, [all, q, filters, bpmMin, bpmMax, energyBand, camelotFilter, sort, blacklist, blocked, facet, group]);
+  useEffect(() => { setSelected(new Set()); setAnchor(undefined); }, [tab, group]);
+  const visibleSelected = filtered.filter(t => selected.has(t.id)).map(t => t.id);
+  const selection = selecting ? {
+    ids: selected,
+    toggle: (id: string, range: boolean) => {
+      const a = anchor ? filtered.findIndex(t => t.id === anchor) : -1;
+      const b = filtered.findIndex(t => t.id === id);
+      const ids = range && a >= 0 ? filtered.slice(Math.min(a, b), Math.max(a, b) + 1).map(t => t.id) : [id];
+      setSelected(previous => {
+        const next = new Set(previous);
+        for (const key of ids) { if (previous.has(id)) next.delete(key); else next.add(key); }
+        return next;
+      });
+      setAnchor(id);
+    },
+    toggleAll: () => setSelected(previous => {
+      const next = new Set(previous), remove = filtered.every(t => previous.has(t.id));
+      for (const track of filtered) { if (remove) next.delete(track.id); else next.add(track.id); }
+      return next;
+    }),
+  } : undefined;
+
+  const activeFilterCount = filters.size + (bpmMin.trim() ? 1 : 0) + (bpmMax.trim() ? 1 : 0) + (energyBand ? 1 : 0) + (camelotFilter ? 1 : 0);
 
   const toggle = (f: Filter) => {
     const n = new Set(filters);
@@ -83,7 +378,8 @@ export function LibraryPage() {
   };
   const onSort = (k: SortKey) => setSort((s) => (s.key === k ? { key: k, dir: (s.dir * -1) as 1 | -1 } : { key: k, dir: k === 'added' || k === 'plays' ? -1 : 1 }));
   const total = filtered.reduce((a, t) => a + t.duration, 0);
-  const playable = filtered.filter((t) => t.status === 'ok');
+  const playableOk = filtered.filter((t) => t.status === 'ok');
+  const playable = playableOk.some((t) => t.reaction >= 0) ? playableOk.filter((t) => t.reaction >= 0) : playableOk;
 
   return (
     <div className="main-inner library-studio collection-studio">
@@ -99,7 +395,10 @@ export function LibraryPage() {
           ['tracks', 'Треки'],
           ['albums', 'Альбомы'],
           ['artists', 'Исполнители'],
+          ['genres', 'Жанры'],
+          ['folders', 'Папки'],
           ['playlists', 'Плейлисты'],
+          ['blacklist', 'Скрытые'],
         ].map(([id, label]) => (
           <a key={id} role="tab" aria-selected={tab === id || (id === 'tracks' && tab === 'search')} className={`chip ${tab === id || (id === 'tracks' && tab === 'search') ? 'on' : ''}`} href={`#/library/${id}`}>
             {label}
@@ -113,11 +412,14 @@ export function LibraryPage() {
           <ImportActions />
         </div>
       ) : tab === 'albums' ? (
-        <Albums all={all} />
+        <><PotentialDuplicateNames tracks={all} kind="album" /><Albums all={all.filter(t => !blocked.has(t.id))} /></>
       ) : tab === 'artists' ? (
-        <Artists all={all} />
+        <><PotentialDuplicateNames tracks={all} kind="artist" /><Artists all={all.filter(t => !blocked.has(t.id))} /></>
+      ) : facet && !group ? (
+        <LibraryGroups all={all.filter(t => !blocked.has(t.id))} facet={facet} />
       ) : (
         <>
+          {facet && group && <a className="context-link" href={`#/library/${tab}`}>← {facet === 'genre' ? 'Все жанры' : 'Все папки'} · {group}</a>}
           <div className="toolbar">
             <label className="search">
               <MagnifyingGlass size={18} />
@@ -130,12 +432,14 @@ export function LibraryPage() {
             }}>
               <option value="added:-1">Сначала новые</option>
               <option value="added:1">Сначала старые</option>
+              <option value="updated:-1">Недавно изменённые</option>
               <option value="title:1">По названию</option>
               <option value="artist:1">По исполнителю</option>
               <option value="album:1">По альбому</option>
               <option value="bpm:1">По темпу</option>
               <option value="duration:1">По длительности</option>
               <option value="plays:-1">Чаще слушаю</option>
+              <option value="skipRate:-1">Чаще пропускаю</option>
             </select>
             <button className="btn btn-primary btn-sm" disabled={!playable.length} onClick={() => void controller.playTracks(playable.map((t) => t.id), 0, { type: 'library', label: q ? `Поиск «${q}»` : 'Медиатека' })}>
               <Play size={16} weight="fill" /> Слушать
@@ -150,27 +454,125 @@ export function LibraryPage() {
             >
               <Shuffle size={16} /> Вперемешку
             </button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setDupsOpen(true)}>
+              <Copy size={16} /> Дубликаты
+            </button>
           </div>
-          <details className="studio-filters"><summary>Уточнить подборку {filters.size > 0 && <span>{filters.size}</span>}</summary><div className="tabs" aria-label="Фильтры">
-            {(
-              [
-                ['liked', 'Любимое'],
-                ['nodislike', 'Без «не нравится»'],
-                ['analyzed', 'Анализ готов'],
-                ['beat', 'С ритмом'],
-                ['issues', 'Проблемы'],
-              ] as [Filter, string][]
-            ).map(([f, l]) => (
-              <button key={f} className="chip" aria-pressed={filters.has(f)} onClick={() => toggle(f)} style={{ height: 28, fontSize: 12 }}>
-                {l}
+          <BatchAnalysisBanner />
+          <details className="studio-filters">
+            <summary>Уточнить подборку {activeFilterCount > 0 && <span>{activeFilterCount}</span>}</summary>
+            <div className="tabs" aria-label="Фильтры">
+              {(
+                [
+                  ['liked', 'Любимое'],
+                  ['nodislike', 'Без «не нравится»'],
+                  ['analyzed', 'Анализ готов'],
+                  ['beat', 'С ритмом'],
+                  ['issues', 'Проблемы'],
+                ] as [Filter, string][]
+              ).map(([f, l]) => (
+                <button key={f} className="chip" aria-pressed={filters.has(f)} onClick={() => toggle(f)} style={{ height: 28, fontSize: 12 }}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', marginTop: 10 }}>
+              <label className="caption muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                BPM:
+                <input
+                  type="number"
+                  className="input"
+                  placeholder="от"
+                  value={bpmMin}
+                  onChange={(e) => setBpmMin(e.target.value)}
+                  style={{ width: 72, height: 30, padding: '0 8px', fontSize: 12 }}
+                  aria-label="Минимальный BPM"
+                />
+                <span>–</span>
+                <input
+                  type="number"
+                  className="input"
+                  placeholder="до"
+                  value={bpmMax}
+                  onChange={(e) => setBpmMax(e.target.value)}
+                  style={{ width: 72, height: 30, padding: '0 8px', fontSize: 12 }}
+                  aria-label="Максимальный BPM"
+                />
+              </label>
+              <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }} role="group" aria-label="Энергия">
+                {(
+                  [
+                    ['chill', 'Спокойные'],
+                    ['mid', 'Средние'],
+                    ['high', 'Энергичные'],
+                  ] as const
+                ).map(([band, label]) => (
+                  <button
+                    key={band}
+                    type="button"
+                    className="chip"
+                    style={{ height: 28, fontSize: 12 }}
+                    aria-pressed={energyBand === band}
+                    onClick={() => setEnergyBand(energyBand === band ? '' : band)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {camelotOptions.length > 0 && (
+                <select
+                  className="select"
+                  aria-label="Тональность Camelot"
+                  value={camelotFilter}
+                  onChange={(e) => setCamelotFilter(e.target.value)}
+                  style={{ height: 30, fontSize: 12 }}
+                >
+                  <option value="">Все тональности</option>
+                  {camelotOptions.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              )}
+              {activeFilterCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setFilters(new Set());
+                    setBpmMin('');
+                    setBpmMax('');
+                    setEnergyBand('');
+                    setCamelotFilter('');
+                  }}
+                >
+                  Сбросить фильтры
+                </button>
+              )}
+            </div>
+          </details>
+          {dupsOpen && <DuplicatesModal onClose={() => setDupsOpen(false)} />}
+          <div className="library-selection toolbar">
+            <button type="button" className="btn btn-ghost btn-sm" aria-pressed={selecting} onClick={() => {
+              setSelecting(!selecting); setSelected(new Set()); setAnchor(undefined);
+            }}>{selecting ? 'Готово' : 'Выбрать треки'}</button>
+            {selecting && <><span className="caption muted">Выбрано {visibleSelected.length}</span>
+              {!blacklist && <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length} onClick={() => controller.addToQueue(visibleSelected)}>В очередь</button>}
+              <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length || savingHidden} onClick={() => void setBlockedTracks(visibleSelected)}>
+                {blacklist ? 'Вернуть в медиатеку' : 'Скрыть из медиатеки'}
               </button>
-            ))}
-          </div></details>
+              {!blacklist && playlists.length > 0 && <><select className="select" aria-label="Плейлист для выбранных треков" value={playlist} onChange={event => setPlaylist(event.target.value)}>
+                <option value="">Выбрать плейлист</option>{playlists.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select><button className="btn btn-secondary btn-sm" disabled={!playlist || !visibleSelected.length} onClick={() => void api.addToPlaylist(playlist, visibleSelected)
+                .then(() => useApp.getState().toast('Треки добавлены в плейлист', 'success'))
+                .catch(error => useApp.getState().toast((error as Error).message, 'error'))}>Добавить</button></>}
+            </>}
+          </div>
           <p className="caption dim" style={{ margin: '10px 0 0' }}>
             {tracksWord(filtered.length)} · {fmtTotal(total)}
           </p>
           <TrackList
             tracks={filtered}
+            selection={selection}
             sort={sort}
             onSort={onSort}
             numbered={false}
@@ -181,6 +583,45 @@ export function LibraryPage() {
       )}
     </div>
   );
+}
+
+function libraryFacet(track: Track, facet: 'genre' | 'folder'): string[] {
+  if (facet === 'folder') return track.folder ? [track.folder] : [];
+  const genres = track.genre?.split(/\s*;\s*/).filter(Boolean);
+  return genres?.length ? genres : ['Без жанра'];
+}
+
+function LibraryGroups({ all, facet }: { all: Track[]; facet: 'genre' | 'folder' }) {
+  const groups = new Map<string, Track[]>();
+  for (const track of all) for (const value of libraryFacet(track, facet)) {
+    const items = groups.get(value) ?? [];
+    items.push(track); groups.set(value, items);
+  }
+  return <section className="library-facet">
+    {groups.size ? [...groups].sort(([a], [b]) => a.localeCompare(b, 'ru')).map(([name, tracks]) =>
+      <button key={name} title={name} onClick={() => go(`/library/${facet === 'genre' ? 'genres' : 'folders'}?${new URLSearchParams({group: name})}`)}>
+        <Cover url={tracks.find(t => t.coverUrl)?.coverUrl} seed={name} size={48} />
+        <span><strong>{facet === 'folder' ? name.split(/[\\/]/).at(-1) || name : name}</strong><small>{tracksWord(tracks.length)}</small></span>
+      </button>) : <p className="muted">Здесь появятся папки с локальными треками.</p>}
+  </section>;
+}
+
+function PotentialDuplicateNames({ tracks, kind }: { tracks: Track[]; kind: 'artist' | 'album' }) {
+  const names = new Map<string, Set<string>>();
+  const normalized = (name: string) => name.normalize('NFKD').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
+  for (const track of tracks) for (const name of kind === 'artist' ? trackArtists(track).map(item => item.name) : [track.album]) {
+    const key = normalized(name);
+    if (!key || kind === 'album' && !track.artist) continue;
+    const scoped = kind === 'album' ? normalized(track.albumArtist || track.artist) + '/' + key : key;
+    const list = names.get(scoped) ?? new Set<string>();
+    list.add(name); names.set(scoped, list);
+  }
+  const duplicates = [...names.values()].filter(group => group.size > 1);
+  return duplicates.length ? <details className="studio-filters">
+    <summary>Похожие названия · {duplicates.length}</summary>
+    <ul>{duplicates.slice(0, 30).map((group, i) => <li key={i}>{[...group].map((name, k) =>
+      <span key={name}>{k > 0 ? ' / ' : ''}<a href={`#/search?${new URLSearchParams({q: name, src: 'local'})}`}>{name}</a></span>)}</li>)}</ul>
+  </details> : null;
 }
 
 function Albums({ all }: { all: Track[] }) {
@@ -274,17 +715,157 @@ export function CollectionHeader({ kind, title, sub, cover, seed, round, onPlay,
 }
 
 function PlaylistShelf() {
-  const playlists = useApp(s => s.playlists);
+  const playlists = useApp((s) => s.playlists);
+  const toast = useApp((s) => s.toast);
   const [creating, setCreating] = useState(false);
-  return <section className="playlist-shelf" aria-label="Мои плейлисты">
-    <div className="section-head"><div><h2 className="section-title">Собрано вами</h2><p className="small muted">Свои истории из любимых треков.</p></div><button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={18} /> Создать</button></div>
-    <div className="studio-playlists">
-      {playlists.map(pl => <a key={pl.id} className="studio-playlist-card" href={`#/playlist/${pl.id}`}><div className="playlist-card-art"><span className="playlist-card-layer" /><Cover url={pl.coverUrl} seed={pl.id} /><span className="playlist-card-arrow"><ArrowUpRight size={22} /></span></div><h3>{pl.name}</h3><span>{tracksWord(pl.count)}</span></a>)}
-      <button className="playlist-create-card" onClick={() => setCreating(true)}><span><Plus size={28} weight="light" /></span><strong>Новая история</strong><span>Создать плейлист</span></button>
-    </div>
-    {!playlists.length && <p className="studio-note"><Stack size={17} /> Добавляйте музыку в плейлист через меню трека.</p>}
-    {creating && <PromptModal title="Новый плейлист" label="Название" confirm="Создать" onClose={() => setCreating(false)} onSubmit={async name => { const pl = await api.createPlaylist(name); await useApp.getState().loadPlaylists(); location.hash = `/playlist/${pl.id}`; }} />}
-  </section>;
+  const [presets, setPresets] = useState<SmartPlaylistPreset[]>([]);
+  const [smartList, setSmartList] = useState<{ id: string; name: string; rules: SmartRules }[]>([]);
+  const [busySmart, setBusySmart] = useState<string | null>(null);
+
+  const loadSmart = () => {
+    void api.smartPlaylistPresets().then((r) => setPresets(r.presets ?? [])).catch(() => {});
+    void api.smartPlaylists().then((r) => setSmartList(r.playlists ?? [])).catch(() => {});
+  };
+
+  useEffect(() => {
+    loadSmart();
+  }, []);
+
+  const createFromPreset = async (preset: SmartPlaylistPreset) => {
+    setBusySmart(preset.id);
+    try {
+      const created = await api.saveSmartPlaylist({ name: preset.name, rules: preset.rules });
+      loadSmart();
+      const detail = await api.smartPlaylist(created.id);
+      if (detail.tracks.length) {
+        await controller.playTracks(detail.tracks, 0, { type: 'playlist', label: preset.name });
+      } else {
+        toast(`Умный плейлист «${preset.name}» сохранён (подходящих треков пока нет)`, 'info');
+      }
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusySmart(null);
+    }
+  };
+
+  const playSmart = async (id: string, name: string) => {
+    setBusySmart(id);
+    try {
+      const detail = await api.smartPlaylist(id);
+      if (!detail.tracks.length) {
+        toast(`В «${name}» пока нет подходящих треков`, 'info');
+        return;
+      }
+      await controller.playTracks(detail.tracks, 0, { type: 'playlist', label: name });
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusySmart(null);
+    }
+  };
+
+  return (
+    <section className="playlist-shelf" aria-label="Мои плейлисты">
+      <div className="section-head">
+        <div>
+          <h2 className="section-title">Собрано вами</h2>
+          <p className="small muted">Свои истории из любимых треков.</p>
+        </div>
+        <button className="btn btn-primary" onClick={() => setCreating(true)}>
+          <Plus size={18} /> Создать
+        </button>
+      </div>
+      <div className="studio-playlists">
+        {playlists.map((pl) => (
+          <a key={pl.id} className="studio-playlist-card" href={`#/playlist/${pl.id}`}>
+            <div className="playlist-card-art">
+              <span className="playlist-card-layer" />
+              <Cover url={pl.coverUrl} seed={pl.id} />
+              <span className="playlist-card-arrow"><ArrowUpRight size={22} /></span>
+            </div>
+            <h3>{pl.name}</h3>
+            <span>{tracksWord(pl.count)}</span>
+          </a>
+        ))}
+        <button className="playlist-create-card" onClick={() => setCreating(true)}>
+          <span><Plus size={28} weight="light" /></span>
+          <strong>Новая история</strong>
+          <span>Создать плейлист</span>
+        </button>
+      </div>
+      {!playlists.length && <p className="studio-note"><Stack size={17} /> Добавляйте музыку в плейлист через меню трека.</p>}
+
+      {(presets.length > 0 || smartList.length > 0) && (
+        <div style={{ marginTop: 32 }}>
+          <h2 className="section-title" style={{ fontSize: 19, marginBottom: 6 }}>
+            <Sparkle size={18} style={{ verticalAlign: 'middle', marginRight: 6, color: 'var(--accent-soft)' }} />
+            Умные плейлисты
+          </h2>
+          <p className="small muted" style={{ marginBottom: 12 }}>
+            Автоматические подборки по темпу (BPM), энергии и тональности Camelot.
+          </p>
+          {presets.length > 0 && (
+            <div className="smart-presets-row">
+              {presets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="smart-preset-card"
+                  disabled={busySmart === preset.id}
+                  onClick={() => void createFromPreset(preset)}
+                >
+                  <strong className="small">{preset.name}</strong>
+                  <span className="caption muted">{preset.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {smartList.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
+              {smartList.map((sp) => (
+                <div key={sp.id} className="dup-track-row">
+                  <button
+                    type="button"
+                    style={{ textAlign: 'left', flex: 1, minWidth: 0 }}
+                    disabled={busySmart === sp.id}
+                    onClick={() => void playSmart(sp.id, sp.name)}
+                  >
+                    <strong className="small">{sp.name}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Удалить умный плейлист ${sp.name}`}
+                    onClick={async () => {
+                      await api.deleteSmartPlaylist(sp.id);
+                      loadSmart();
+                    }}
+                  >
+                    <Trash size={16} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {creating && (
+        <PromptModal
+          title="Новый плейлист"
+          label="Название"
+          confirm="Создать"
+          onClose={() => setCreating(false)}
+          onSubmit={async (name) => {
+            const pl = await api.createPlaylist(name);
+            await useApp.getState().loadPlaylists();
+            location.hash = `/playlist/${pl.id}`;
+          }}
+        />
+      )}
+    </section>
+  );
 }
 
 export function AlbumPage() {
@@ -292,14 +873,17 @@ export function AlbumPage() {
   const [artist, album] = [parts[1], parts[2]];
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
+  const automix = useApp((s) => s.settings?.automix);
+  const hidden = useApp(s => s.hiddenTracks);
+  const saveSettings = useApp((s) => s.saveSettings);
   const list = useMemo(
     () =>
       sortTracks(
-        order.map((id) => map.get(id)!).filter((t) => t && t.album === album && ((t.albumArtist || t.artist) === artist || artist === '—')),
+        order.map((id) => map.get(id)!).filter((t) => t && !hidden.has(t.id) && t.album === album && ((t.albumArtist || t.artist) === artist || artist === '—')),
         'album',
         1,
       ),
-    [order, map, album, artist],
+    [order, map, album, artist, hidden],
   );
   const play = (i: number, shuffle = false) => {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
@@ -310,6 +894,11 @@ export function AlbumPage() {
   return (
     <div className="main-inner">
       <CollectionHeader kind="Альбом" title={album} sub={`${artist} · ${t.year ?? ''} ${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, x) => a + x.duration, 0))}`} cover={t.coverUrl} seed={album} onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}><LikeAllTracks tracks={list} /></CollectionHeader>
+      <div className="album-transitions-row">
+        <span><strong>Переходы между треками</strong><span className="caption muted">Выключите, чтобы альбом звучал подряд, без наложения.</span></span>
+        <Switch checked={automix?.respectAlbums !== true} label="Переходы между треками"
+          onChange={(on) => { if (automix) void saveSettings({ automix: { ...automix, respectAlbums: !on } }); }} />
+      </div>
       <TrackList tracks={list} showAlbum={false} onPlay={(i) => play(i)} />
     </div>
   );
@@ -320,7 +909,9 @@ export function ArtistPage() {
   const artist = parts[1];
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
-  const list = useMemo(() => sortTracks(order.map((id) => map.get(id)!).filter((t) => t && hasTrackArtist(t, artist)), 'album', 1), [order, map, artist]);
+  const hidden = useApp(s => s.hiddenTracks);
+  const list = useMemo(() => sortTracks(order.map((id) => map.get(id)!).filter((t) => t && !hidden.has(t.id) && hasTrackArtist(t, artist)), 'album', 1),
+    [order, map, artist, hidden]);
   const play = (i: number, shuffle = false) => {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
     void controller.playTracks(list.map((t) => t.id), i, { type: 'artist', id: artist, label: artist });

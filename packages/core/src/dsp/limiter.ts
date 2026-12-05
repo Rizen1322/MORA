@@ -91,8 +91,12 @@ export class Limiter {
   private readonly half: number;
   private pos = 0;
   private env = 1;
+  private slowEnv = 1;
   private envSum: number;
   private readonly relCoef: number;
+  private readonly fastRelCoef: number;
+  private readonly slowAtkCoef: number;
+  softClipMaster = false;
   /** Monotonic deque of absolute sample counters and their required gains (stored as float32). */
   private readonly dq: Float64Array;
   private readonly dqVal: Float32Array;
@@ -121,22 +125,37 @@ export class Limiter {
     this.ma1Ring = new Float32Array(L - this.half).fill(1);
     this.ma1Sum = L - this.half;
     this.relCoef = 1 - Math.exp(-1 / ((sampleRate * releaseMs) / 1000));
+    this.fastRelCoef = 1 - Math.exp(-1 / ((sampleRate * 45) / 1000));
+    this.slowAtkCoef = 1 - Math.exp(-1 / ((sampleRate * 30) / 1000));
     this.dq = new Float64Array(L + 2);
     this.dqVal = new Float32Array(L + 2);
+  }
+
+  setSoftClip(enabled: boolean): void {
+    this.softClipMaster = enabled;
   }
 
   processBlock(L: Float32Array, R: Float32Array, start: number, end: number): void {
     const la = this.lookahead;
     const win = this.win;
     const thr = this.threshold;
+    const soft = this.softClipMaster;
+    const clipKnee = thr * 0.708;
+    const clipHead = thr * 0.5;
     const dqN = this.dq.length;
     const dq = this.dq;
     const dqVal = this.dqVal;
     const hL = this.histL;
     const hR = this.histR;
     for (let i = start; i < end; i++) {
-      const xl = L[i];
-      const xr = R[i];
+      let xl = L[i];
+      let xr = R[i];
+      if (soft) {
+        const al = Math.abs(xl);
+        if (al > clipKnee) xl = (xl < 0 ? -1 : 1) * (clipKnee + clipHead * Math.tanh((al - clipKnee) / clipHead));
+        const ar = Math.abs(xr);
+        if (ar > clipKnee) xr = (xr < 0 ? -1 : 1) * (clipKnee + clipHead * Math.tanh((ar - clipKnee) / clipHead));
+      }
       // History is stored twice so taps read x[c - j] contiguously at tp + j.
       const tp = this.histPos === 0 ? TP_TAPS - 1 : this.histPos - 1;
       this.histPos = tp;
@@ -184,8 +203,18 @@ export class Limiter {
       this.dqHead = head;
       const minReq = dqVal[head];
 
-      if (minReq < this.env) this.env = minReq;
-      else this.env += (minReq - this.env) * this.relCoef;
+      if (soft) {
+        if (minReq < this.slowEnv) this.slowEnv += (minReq - this.slowEnv) * this.slowAtkCoef;
+        else this.slowEnv += (minReq - this.slowEnv) * this.relCoef;
+        if (minReq < this.env) this.env = minReq;
+        else {
+          const coef = this.env < Math.min(req, this.slowEnv) - 0.005 ? this.fastRelCoef : this.relCoef;
+          this.env += (minReq - this.env) * coef;
+        }
+      } else {
+        if (minReq < this.env) this.env = minReq;
+        else this.env += (minReq - this.env) * this.relCoef;
+      }
 
       const p = this.pos;
       // first moving average (length half) over the held envelope
@@ -252,6 +281,7 @@ export class Limiter {
     this.ma1Sum = this.ma1Ring.length;
     this.ma1Pos = 0;
     this.env = 1;
+    this.slowEnv = 1;
     this.dqHead = this.dqTail = 0;
     this.counter = 0;
     this.pos = 0;

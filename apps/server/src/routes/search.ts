@@ -13,7 +13,8 @@ export function registerSearchRoutes(app: FastifyInstance, s: Services): void {
   const { publicMusic, lib } = s;
 
   app.get<{ Params: { id: string } }>('/api/tracks/:id/cover', async (req, reply) => {
-    const file = await publicMusic.ensureCover(req.params.id);
+    const file = lib.get(req.params.id)?.provider === 'yandex'
+      ? await s.providers.yandex.ensureCover(req.params.id) : await publicMusic.ensureCover(req.params.id);
     if (!file) return reply.code(404).header('Cache-Control', 'no-store').send();
     reply.header('Cache-Control', 'private, max-age=3600');
     reply.type(file.endsWith('.png') ? 'image/png' : file.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
@@ -88,6 +89,7 @@ export function registerSearchRoutes(app: FastifyInstance, s: Services): void {
       if (!asset || asset.status !== 'ok') return reply.code(404).send({ error: 'запись не найдена' });
       lib.bind(track.id, asset.id === track.id ? null : asset.id);
     } else lib.bind(track.id, null);
+    s.downloads.follow(track.id); // a downloaded track keeps playing offline, now with the chosen version
     return { ok: true, mediaId: lib.mediaId(track.id) };
   });
 

@@ -1,27 +1,91 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
-import { TRANSITION_RATING_REASONS, type PcmSpan, type TransitionPlan, type TransitionRatingReason, type WaveDiversity, type WaveMood } from '@automix/core';
+import { timingSafeEqual } from 'node:crypto';
+import { ANALYZER_VERSION, DJ_LAB_STYLES, normalizationGain, TRANSITION_RATING_REASONS, type DjLabStyleId, type PcmSpan, type TransitionPlan, type TransitionRatingReason, type WaveDiversity, type WaveMood } from '@automix/core';
 import type { Services } from '../app.ts';
 import { PRIORITY } from '../analysis.ts';
 import { getSettings } from '../automix.ts';
 import { kvGet, kvSet, q } from '../db.ts';
+import { applySavedRecipe, assertRecordingsUnchanged, recipeContext, recordingSnapshot, type RecipeContext } from '../phrase-recipes.ts';
 
-const ALLOWED_RATES = new Set([22050, 32000, 44100, 48000, 88200, 96000]);
+const ALLOWED_RATES = new Set([22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000]);
+const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
+const DJ_PROFILES = [
+  { id: 'chill', name: 'Чилл / Лаунж', description: 'Мягкие переходы без резких трюков и луп-роллов' },
+  { id: 'balanced', name: 'Сбалансированный', description: 'Подбор перехода по темпу, фразам и характеру пары треков' },
+  { id: 'club', name: 'Клубный драйв', description: 'Приоритет энергичных дропов, гейтеров, тизеров и сайдчейна' },
+  { id: 'chaos', name: 'Турбо / Шоу', description: 'Частые шокер-трюки, бэкспины, тормоза и агрессивные сбивки' },
+] as const;
 
 export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void {
   const { lib, pcm, analysis, automix, wave, db, providers } = s;
+  const yandexPcm = new Map<string, { key: string; initial: string; verified?: string }>();
 
   // Media routes serve the recording that actually plays (a chosen alternative or the track itself).
-  const pcmEntry = (trackId: string, sr: number) => {
-    const t = lib.media(trackId);
+  const pcmEntry = async (trackId: string, sr: number, desktopRole?: string) => {
+    let t = lib.media(trackId);
     if (!t) throw Object.assign(new Error('трек не найден'), { statusCode: 404 });
     if (t.status === 'missing') throw Object.assign(new Error(t.error ?? 'файл не найден'), { statusCode: 410 });
     const caps = providers.caps(t.provider);
     if (!caps?.playback) throw Object.assign(new Error('источник не поддерживает воспроизведение'), { statusCode: 409 });
+    if (desktopRole && t.provider === 'yandex') {
+      const current = t;
+      const previous = yandexPcm.get(t.id);
+      if (previous && (previous.initial === t.content_hash || previous.verified === t.content_hash) && pcm.status(previous.key, sr)) {
+        return { t, key: previous.key, entry: pcm.open(previous.key, sr, signal => lib.resolveMediaPath(current.id, signal), current.duration, true) };
+      }
+      if (t.content_hash.startsWith('remote:yandex:')) {
+        const sources = lib.sources(t.id);
+        const remote = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
+        if (remote && !sources.some(src => (src.kind === 'managed' || src.kind === 'linked') && src.path && fs.existsSync(src.path))) {
+          // Keep the first decode under a session key until the final MP3 has passed validation.
+          const transfer = previous?.initial === t.content_hash ? previous : {
+            key: `yandex_start_${t.id.replace(/[^a-zA-Z0-9]/g, '_')}`, initial: t.content_hash,
+          };
+          yandexPcm.delete(t.id);
+          yandexPcm.set(t.id, transfer);
+          if (yandexPcm.size > 256) yandexPcm.delete(yandexPcm.keys().next().value!);
+          const entry = pcm.open(transfer.key, sr, signal => providers.yandex.playbackInput(current, remote, signal,
+            desktopRole === 'candidate' ? 3 : desktopRole === 'next' ? 1 : 0, hash => { transfer.verified = hash; }), t.duration, true);
+          return { t, key: transfer.key, entry };
+        }
+      }
+    }
+    let input: string | undefined;
+    const cached = pcm.status(t.content_hash, sr);
+    if (t.provider === 'yandex' && (!cached || cached.error)) {
+      // A fresh download can change the hash; choose the PCM key only after verification.
+      input = await lib.resolveMediaPath(t.id);
+      t = lib.get(t.id)!;
+    }
     const key = s.publicMusic.pcmKey(t.id, t.content_hash);
-    const entry = pcm.open(key, sr, (signal) => s.publicMusic.playbackInput(t.id, signal), t.duration, caps.caching !== 'persistent');
+    const entry = pcm.open(key, sr, (signal) => input ? Promise.resolve(input) : s.publicMusic.playbackInput(t.id, signal), t.duration, caps.caching !== 'persistent');
     return { t, key, entry };
   };
+
+  app.post<{ Body: { trackId?: string; sampleRate?: number; role?: string; start?: number; frames?: number } }>('/internal/desktop/pcm-source', async (req, reply) => {
+    const secret = s.cfg.desktopPlaybackToken, supplied = req.headers['x-mora-desktop-token'];
+    if (!secret || typeof supplied !== 'string' || Buffer.byteLength(secret) !== Buffer.byteLength(supplied) ||
+      !timingSafeEqual(Buffer.from(secret), Buffer.from(supplied))) return reply.code(403).send({ error: 'Недоступно' });
+    const body = req.body, sr = body?.sampleRate, start = body?.start ?? 0, frames = body?.frames ?? 1;
+    if (!body || typeof body.trackId !== 'string' || body.trackId.length > 256 || !ALLOWED_RATES.has(sr!) ||
+      !Number.isSafeInteger(start) || start < 0 || start > Number.MAX_SAFE_INTEGER / 8 ||
+      !Number.isSafeInteger(frames) || frames < 1 || frames > 32768) return reply.code(400).send({ error: 'Некорректный источник' });
+    try {
+      const { t, key, entry } = await pcmEntry(body.trackId, sr!, body.role ?? 'current');
+      pcm.pin(key, sr!, body.role === 'candidate' ? 30000 : 10 * 60000);
+      analysis.prioritize([t.id], body.role === 'current' ? PRIORITY.current : body.role === 'next' ? PRIORITY.next : PRIORITY.wave);
+      const source = await pcm.nativeSource(entry, start, frames);
+      const loudness = analysis.get(t.content_hash), target = getSettings(db).automix.loudnessTarget;
+      const gainDb = !s.lib.mixingPolicy.get(t.provider) || target === null ? 0 : loudness ? normalizationGain(loudness, target) : -6;
+      return { ...source, gainDb, track: { trackId: body.trackId, title: t.title, artist: t.artist,
+        duration: t.duration, binding: t.id !== body.trackId, coverUrl: t.provider !== 'yandex' && t.cover_id ? `/api/covers/${t.cover_id}` : `/api/tracks/${encodeURIComponent(t.id)}/cover`,
+        mixingAllowed: s.providers.caps(t.provider)?.mixing ?? false } };
+    } catch (error) {
+      const e = error as Error & { statusCode?: number };
+      return reply.code(e.statusCode ?? 502).send({ error: e.message });
+    }
+  });
 
   /** Plans are computed on the playing recordings but addressed to the queue's tracks. */
   const relabel = (plan: TransitionPlan, from: string, to: string): TransitionPlan =>
@@ -32,7 +96,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const sr = Number(req.body?.sampleRate);
     if (!ALLOWED_RATES.has(sr)) return reply.code(400).send({ error: 'неподдерживаемая частота' });
     try {
-      const { t, key, entry } = pcmEntry(req.params.id, sr);
+      const { t, key, entry } = await pcmEntry(req.params.id, sr);
       pcm.pin(key, sr, req.body.role === 'candidate' ? 30_000 : 10 * 60_000);
       analysis.prioritize([t.id], req.body.role === 'current' ? PRIORITY.current : req.body.role === 'next' ? PRIORITY.next : PRIORITY.wave);
       const st = analysis.statusOf(t.content_hash);
@@ -53,7 +117,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const format = req.query.format ?? 's16le';
     if (format !== 'f32le' && format !== 's16le') return reply.code(400).send({ error: 'неподдерживаемый формат PCM' });
     try {
-      const { entry } = pcmEntry(req.params.id, sr);
+      const { entry } = await pcmEntry(req.params.id, sr);
       const r = await pcm.read(entry, start, frames);
       reply.header('Content-Type', 'application/octet-stream');
       reply.header('X-Total-Frames', String(Math.round(r.totalFrames)));
@@ -96,7 +160,10 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const next=nextIds[0]?lib.media(nextIds[0]):undefined;
     const playbackHashes = new Set<string>();
     for (const t of [current,next]) {
-      if (t) playbackHashes.add(s.publicMusic.pcmKey(t.id, t.content_hash));
+      if (!t) continue;
+      const growing = yandexPcm.get(t.id);
+      playbackHashes.add(growing && (growing.initial === t.content_hash || growing.verified === t.content_hash)
+        ? growing.key : s.publicMusic.pcmKey(t.id, t.content_hash));
     }
     pcm.focus(playbackHashes);
     if(getSettings(db).automix.enabled){
@@ -116,6 +183,52 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     analysis.prioritize(next?[next.id]:[], PRIORITY.next);
     analysis.prioritize(candidateMedia.map(t=>t.id), PRIORITY.wave);
     return analysis.stats();
+  });
+
+  app.get('/api/analysis/status', async () => {
+    const counts = q(db, `
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN a.status = 'done' THEN 1 ELSE 0 END), 0) AS done,
+        COALESCE(SUM(CASE WHEN a.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+        COALESCE(SUM(CASE WHEN a.status = 'running' THEN 1 ELSE 0 END), 0) AS running,
+        COALESCE(SUM(CASE WHEN a.status = 'error' THEN 1 ELSE 0 END), 0) AS error
+      FROM tracks t
+      LEFT JOIN analysis a ON a.content_hash = t.content_hash AND a.version = ?
+    `).get(ANALYZER_VERSION) as { total: number; done: number; pending: number; running: number; error: number };
+    const stats = analysis.stats();
+    return {
+      total: counts.total,
+      done: counts.done,
+      pending: counts.pending,
+      running: Math.max(counts.running, stats.running),
+      error: counts.error,
+      queued: stats.queued,
+      workers: stats.workers,
+    };
+  });
+
+  app.post<{ Body: { mode?: string } }>('/api/analysis/batch', async (req, reply) => {
+    const mode = req.body?.mode ?? 'missing';
+    if (mode !== 'missing' && mode !== 'all') {
+      return reply.code(400).send({ error: 'Некорректный режим анализа (missing или all)' });
+    }
+    let queued = 0;
+    for (const t of lib.all()) {
+      if (!lib.mixingPolicy.get(t.provider) || t.status === 'missing') continue;
+      if (mode === 'all') {
+        analysis.reanalyze(t);
+        queued++;
+      } else {
+        const st = analysis.statusOf(t.content_hash).status;
+        if (st === 'none' || st === 'error') {
+          if (st === 'error') analysis.reanalyze(t);
+          else analysis.ensure(t, PRIORITY.imported);
+          queued++;
+        }
+      }
+    }
+    return { ok: true, mode, scheduled: queued, ...analysis.stats() };
   });
 
   // ------------------------------------------------------------------ automix
@@ -158,9 +271,9 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const t = lib.media(trackId);
     if (!t) return null;
     const key = s.publicMusic.pcmKey(t.id, t.content_hash);
-    const sr = [48000, 44100, 96000, 88200, 32000, 22050].find(rate => { const st = pcm.status(key, rate); return st && !st.error; });
+    const sr = [48000, 44100, 96000, 88200, 192000, 176400, 32000, 22050].find(rate => { const st = pcm.status(key, rate); return st && !st.error; });
     if (!sr) return null;
-    const { entry } = pcmEntry(trackId, sr);
+    const { entry } = await pcmEntry(trackId, sr);
     const start = Math.floor(from * sr), frames = Math.ceil((to - from) * sr);
     const r = await pcm.read(entry, start, frames, 1500);
     const n = Math.floor(r.data.length / 8);
@@ -171,31 +284,51 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     return { pcm: { L, R, sampleRate: sr }, start: start / sr };
   };
 
-  app.get<{ Querystring: { from: string; to: string } }>('/api/automix/plan', async (req, reply) => {
+  app.get('/api/automix/dj-styles', async () => ({
+    styles: DJ_LAB_STYLES,
+    profiles: DJ_PROFILES,
+  }));
+
+  app.get<{ Querystring: { from: string; to: string; style?: string } & Partial<RecipeContext> }>('/api/automix/plan', async (req, reply) => {
     try {
-      const r = await automix.planChecked(lib.mediaId(req.query.from), lib.mediaId(req.query.to), readSpan);
-      return { ...r, plan: relabel(r.plan, req.query.from, req.query.to) };
+      const styleParam = typeof req.query.style === 'string' && req.query.style.trim() ? req.query.style.trim() : undefined;
+      if (styleParam && !VALID_DJ_STYLE_IDS.has(styleParam)) {
+        return reply.code(400).send({ error: 'неизвестный стиль перехода' });
+      }
+      const context = recipeContext(req.query);
+      const recordings = recordingSnapshot(s, req.query.from, req.query.to);
+      const r = await automix.planChecked(lib.mediaId(req.query.from), lib.mediaId(req.query.to), readSpan, styleParam as DjLabStyleId | undefined);
+      assertRecordingsUnchanged(s, req.query.from, req.query.to, recordings);
+      const base = relabel(r.plan, req.query.from, req.query.to);
+      const plan = styleParam ? base : applySavedRecipe(s, base, context);
+      return { ...r, cached: plan === base && r.cached, plan };
     } catch (e) {
-      return reply.code(404).send({ error: (e as Error).message });
+      return reply.code((e as Error & { statusCode?: number }).statusCode ?? 404).send({ error: (e as Error).message });
     }
   });
 
   app.post<{ Body: { from: string; to: string; position: number } }>('/api/automix/skip', async (req, reply) => {
     try {
-      return { plan: relabel(automix.skip(lib.mediaId(req.body.from), lib.mediaId(req.body.to), Number(req.body.position) || 0), req.body.from, req.body.to) };
+      return { plan: relabel(await automix.manualAsync(lib.mediaId(req.body.from), lib.mediaId(req.body.to), Number(req.body.position) || 0, 'skip'), req.body.from, req.body.to) };
     } catch (e) {
       return reply.code(404).send({ error: (e as Error).message });
     }
   });
 
-  app.post<{ Body: { from: string; to: string; position: number } }>('/api/automix/mix-now', async (req, reply) => {
+  app.post<{ Body: { from?: string; to?: string; fromId?: string; toId?: string; position: number; catchUp?: boolean; style?: string } }>('/api/automix/mix-now', async (req, reply) => {
     const body = req.body;
-    if (!body || typeof body.from !== 'string' || !body.from.trim() || typeof body.to !== 'string' || !body.to.trim()
+    const from = typeof body?.from === 'string' ? body.from : typeof body?.fromId === 'string' ? body.fromId : '';
+    const to = typeof body?.to === 'string' ? body.to : typeof body?.toId === 'string' ? body.toId : '';
+    if (!body || !from.trim() || !to.trim()
       || typeof body.position !== 'number' || !Number.isFinite(body.position) || body.position < 0) {
       return reply.code(400).send({ error: 'нужны ID двух треков и корректная позиция воспроизведения' });
     }
+    const styleParam = typeof body.style === 'string' && body.style.trim() ? body.style.trim() : undefined;
+    if (styleParam && !VALID_DJ_STYLE_IDS.has(styleParam)) {
+      return reply.code(400).send({ error: 'неизвестный стиль перехода' });
+    }
     try {
-      return { plan: relabel(automix.requested(lib.mediaId(body.from), lib.mediaId(body.to), body.position), body.from, body.to) };
+      return { plan: relabel(await automix.manualAsync(lib.mediaId(from), lib.mediaId(to), body.position, 'requested', body.catchUp === true, styleParam as DjLabStyleId | undefined), from, to) };
     } catch (e) {
       return reply.code(404).send({ error: (e as Error).message });
     }
@@ -230,7 +363,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
 
   // --------------------------------------------------------------------- wave
 
-  app.post<{ Body: { currentId?: string | null; session?: string[]; mood?: WaveMood; diversity?: WaveDiversity; mode?: 'normal' | 'mix'; count?: number; exclude?: string[] } }>('/api/wave/next', async (req) => {
+  app.post<{ Body: { currentId?: string | null; session?: string[]; mood?: WaveMood; diversity?: WaveDiversity; mode?: 'normal' | 'mix'; count?: number; exclude?: string[]; offline?: boolean } }>('/api/wave/next', async (req) => {
     const st = getSettings(db).wave;
     const b = req.body ?? {};
     const picks = wave.next({
@@ -241,6 +374,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
       mix: (b.mode ?? st.mode) === 'mix',
       count: b.count ?? 3,
       exclude: b.exclude,
+      offline: b.offline === true,
     });
     return { picks };
   });
@@ -298,7 +432,8 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
 
   // -------------------------------------------------------------------- queue
 
-  app.get('/api/queue', async () => kvGet(db, 'queue', null));
+  app.get<{ Querystring: { native?: string } }>('/api/queue', async (req) =>
+    kvGet(db, 'queue', null) ?? (req.query.native === '1' ? {} : null));
   app.put<{ Body: unknown }>('/api/queue', async (req, reply) => {
     const body = req.body as { items?: unknown[] } | null;
     if (!body || !Array.isArray(body.items) || body.items.length > 5000) return reply.code(400).send({ error: 'некорректная очередь' });

@@ -1,0 +1,94 @@
+import Foundation
+import CoreFoundation
+
+/// Keep the server's full settings object, including fields this screen does not edit.
+struct NativeSettingsState {
+    let raw: [String: Any]
+
+    init(_ raw: [String: Any]) throws {
+        guard raw["automix"] is [String: Any], raw["wave"] is [String: Any], raw["ui"] is [String: Any] else {
+            throw Failure(message: "Сервер вернул неполные настройки")
+        }
+        self.raw = raw
+    }
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+    func value(_ group: String, _ key: String) -> Any? { (raw[group] as? [String: Any])?[key] }
+    func bool(_ group: String, _ key: String, fallback: Bool) -> Bool { value(group, key) as? Bool ?? fallback }
+    func string(_ group: String, _ key: String, fallback: String) -> String { value(group, key) as? String ?? fallback }
+    func stringArray(_ group: String, _ key: String) -> [String] { value(group, key) as? [String] ?? [] }
+
+    static let djProfiles: [(id: String, title: String, subtitle: String)] = [
+        ("chill", "Чилл", "Плавные и аккуратные переходы без резких трюков"),
+        ("balanced", "Баланс", "Сбалансированный подбор техник под характер пары"),
+        ("club", "Клуб", "Энергичные луп-роллы, фильтры и дропы"),
+        ("chaos", "Хаос", "Максимум разнообразия и смелых приёмов"),
+    ]
+
+    static let djStyles: [(id: String, name: String, category: String, description: String)] = [
+        ("club-beatmatch-blend", "Клубный beatmatch-blend", "Классика", "Кроссовер 250 Гц, моно-бас и смена баса в долю."),
+        ("club-loop-roll", "Клубный loop-roll (1 → 1/16)", "Классика", "Сужающийся луп A под HPF и NoiseRiser перед входом B."),
+        ("club-echo-drop", "Клубный echo-drop", "Классика", "Пинг-понг эхо с сайдчейн-дакингом от бочки B."),
+        ("club-slowing-echo", "Замедляющееся эхо", "Классика", "Повторы эха растягиваются при входе B через фильтр."),
+        ("club-vinyl-brake", "Виниловый тормоз + реверб", "Классика", "Tape-stop тормоз A в короткий реверб перед сильной долей B."),
+        ("fakeout-drop-swap", "Fakeout Drop Swap", "Клуб", "Разгон на луп-ролле A → вакуум реверба → удар в дроп B."),
+        ("loop-b-intro-lock", "Loop-B Intro Lock", "Клуб", "Захват чистого интро-лупа B под A и релиз в дроп B."),
+        ("space-reverb-wash", "Space Reverb Wash (Freeze)", "Атмосфера", "Заморозка реверба A и мягкий вход B сквозь LPF."),
+        ("cross-filter-x-swap", "Cross-Filter X-Swap", "Фильтры", "Встречные HPF на A и LPF на B со сменой баса."),
+        ("beat-gate-cut", "Beat-Gate Cut", "Ритм", "Гейт рубит A на восьмые в последнем такте. Первый удар B проходит с открытым спектром."),
+        ("sidechain-pump-blend", "Sidechain Pump Blend", "Ритм", "Длинное сведение, где бочка B качает хвост A."),
+        ("double-drop", "Double Drop", "Клуб", "Совмещение дропов A и B с перекличкой баса."),
+        ("teaser-stabs", "Teaser Stabs", "Клуб", "Ритмичные эхо-тизеры B на тактах разгона."),
+        ("slam-on-the-one", "Слэм в сильную долю", "Слэм", "Короткий HPF-разгон с шумом, эхо и реверберацией перед сильной долей B."),
+        ("submerge-emerge", "Подводный фильтр", "Фильтры", "Погружение A под тёплый LPF и всплытие B."),
+        ("eq-ghost-blend", "Призрачный EQ-микс", "Атмосфера", "Незаметная ротация верхов и середины с вокальным карманом."),
+        ("half-double-gearshift", "Двойной / половинный темп", "Темп", "Переход 2:1 / 1:2 со стыковкой сильных долей."),
+        ("filter-stutter-drop", "Фильтр-чоппер", "Фильтры", "Пульсация резонансным фильтром без зацикливания аудио."),
+        ("tempo-ladder-ride", "Разгон темпа (Pitch-Ride)", "Темп", "Совместное ведение темпа от BPM A к BPM B."),
+        ("riser-tension-hijack", "Райзер-дроп", "Клуб", "Нарастающий HPF + NoiseRiser с раскрытием дропа B."),
+        ("phrase-bass-relay", "Эстафета баса", "Классика", "Верх B появляется первым, а бас переходит к B на общей сильной доле."),
+        ("last-beat-dub", "Даб-эхо последней доли", "Атмосфера", "Короткий посыл A оставляет пару тёплых триольных повторов, пока раскрывается B."),
+        ("dry-phrase-cut", "Сухой стык по фразе", "Клуб", "A заканчивает музыкальную фразу, B начинает с сильной доли без эффектов."),
+        ("pickup-answer-cut", "Ответ затактом", "Клуб", "Короткая вступительная фраза B звучит перед его первой сильной долей."),
+    ]
+    func number(_ group: String, _ key: String, fallback: Double) -> Double {
+        guard let value = value(group, key) as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return fallback }
+        return value.doubleValue
+    }
+    func picker(_ group: String, _ key: String, fallback: String) -> String {
+        guard let value = value(group, key) else { return fallback }
+        if value is NSNull { return "off" }
+        if let number = value as? NSNumber { return number.stringValue }
+        return value as? String ?? fallback
+    }
+    func replacing(_ group: String, _ key: String, with value: Any) throws -> NativeSettingsState {
+        var next = raw, fields = raw[group] as? [String: Any] ?? [:]
+        fields[key] = value
+        next[group] = fields
+        return try NativeSettingsState(next)
+    }
+    /// PUT merges each group on the server: send only the edited key, never a stale full snapshot.
+    static func patch(_ group: String, _ key: String, _ value: Any) -> [String: Any] { [group: [key: value]] }
+    static func pickerValue(_ value: String, numeric: Bool) throws -> Any {
+        guard numeric else { return value }
+        if value == "off" { return NSNull() }
+        guard let number = Double(value), number.isFinite else { throw Failure(message: "Некорректное число") }
+        return number
+    }
+}
+
+struct NativeSettingsBackup {
+    let raw: [String: Any], name: String, count: Int
+    init(data: Data, name: String) throws {
+        guard data.count <= 16 * 1024 * 1024 else { throw NativeSettingsState.Failure(message: "Файл больше 16 МБ") }
+        guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              raw["format"] as? String == "mora-playlists", let version = raw["version"] as? NSNumber,
+              CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 1,
+              let playlists = raw["playlists"] as? [Any] else {
+            throw NativeSettingsState.Failure(message: "Выберите резервную копию MORA")
+        }
+        self.raw = raw; self.name = name; count = playlists.count
+    }
+}

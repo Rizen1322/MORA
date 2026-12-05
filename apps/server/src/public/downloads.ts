@@ -149,6 +149,21 @@ export class Downloads {
     void this.evict().catch(() => {});
   }
 
+  /** A downloaded track keeps its offline copy when another version is chosen: the new recording is fetched and the old job forgotten. */
+  follow(trackId: string): void {
+    if (!this.lib.get(trackId)?.pinned) return;
+    const src = this.lib.sources(this.lib.mediaId(trackId)).find((x) => x.kind === 'remote');
+    const key = src && (src.provider === 'youtube' || src.provider === 'soundcloud') ? `${src.provider}:${src.external_id}` : `track:${trackId}`;
+    for (const j of [...this.jobs.values()]) {
+      if (j.trackId !== trackId || j.key === key) continue;
+      if (j.state === 'done') this.jobs.delete(j.id); // the old recording is not wanted anymore
+      else this.cancel(j.id);
+    }
+    // A file from this disk is offline already; anything else has to be downloaded for the chosen version.
+    if (this.lib.get(this.lib.mediaId(trackId))?.provider !== 'local') this.add({ trackId });
+    this.save();
+  }
+
   private pump(): void {
     if (this.stopped) return;
     const now = Date.now();
@@ -174,7 +189,7 @@ export class Downloads {
       }
       if (!trackId) throw new ResolverError('Трек не найден', 'failed');
       // Fetches remote audio if the cache dropped it; local files are already offline.
-      await this.lib.resolveMediaPath(this.lib.mediaId(trackId), ctl.signal);
+      await this.lib.resolveMediaPath(this.lib.mediaId(trackId), ctl.signal, 3);
       if (ctl.signal.aborted) return;
       this.lib.setPinned(trackId, true);
       this.lib.setSaved(trackId, true);

@@ -6,6 +6,12 @@
   --titlebar-h: 40px;
 }
 
+/* An app, not a page: links and images are not dragged out as URLs; explicit drag sources still are. */
+.desktop a:not([draggable="true"]),
+.desktop img {
+  -webkit-user-drag: none;
+}
+
 .desktop .app {
   grid-template-rows: var(--titlebar-h) minmax(0, 1fr) var(--player-h);
   grid-template-areas:
@@ -30,6 +36,15 @@
   -webkit-app-region: no-drag;
 }
 
+.window-controls { position: fixed; top: 0; right: 0; height: var(--titlebar-h); display: flex; z-index: 1000; -webkit-app-region: no-drag; }
+.window-controls button { width: 46px; height: 100%; display: grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-2); cursor: default; }
+.window-controls button:hover { background: #ffffff14; }
+.window-controls .window-close:hover { background: #c42b1c; color: #fff; }
+.window-controls svg { fill: none; stroke: currentColor; stroke-width: 1; stroke-linecap: round; }
+.titlebar:has(.window-controls), .desktop .fp-top:has(.window-controls) { padding-right: 150px; }
+.desktop .fp-top:has(.window-controls) .fp-source { inset-inline: 150px; }
+.compact .titlebar > .window-controls { display: flex !important; height: 34px; }
+
 .titlebar .icon-btn {
   width: 30px;
   height: 30px;
@@ -47,21 +62,26 @@
   gap: 8px;
   height: 28px;
   width: min(300px, 32vw);
-  margin-left: max(8px, calc(var(--sidebar-w) - 12px - 64px));
+  margin-left: max(8px, calc(var(--sidebar-w) - 12px - 96px));
   padding: 0 6px 0 12px;
   border-radius: var(--radius-pill);
-  background: rgba(196, 240, 214, 0.045);
+  background: var(--tint-subtle);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--text-3);
   font-size: 13px;
   transition:
     background 160ms var(--ease),
     color 160ms var(--ease),
+    margin-left 260ms var(--ease),
     transform 140ms var(--ease);
 }
 
+.desktop .app.sidebar-collapsed .titlebar-search {
+  margin-left: 8px;
+}
+
 .titlebar-search:hover {
-  background: rgba(196, 240, 214, 0.08);
+  background: var(--tint-hover);
   color: var(--text-2);
 }
 
@@ -92,6 +112,19 @@
   display: none;
 }
 
+.desktop .full-player { animation: none; }
+.desktop:has(.full-player) .full-player [data-player-cover],
+.desktop:not(:has(.full-player)) :is(.player-bar, .mini-player) [data-player-cover] {
+  view-transition-name: now-playing-cover;
+}
+::view-transition-group(now-playing-cover) {
+  animation-duration: 360ms;
+  animation-timing-function: cubic-bezier(.2, .75, .24, 1);
+}
+::view-transition-old(root), ::view-transition-new(root) {
+  animation-duration: 260ms;
+}
+
 .desktop .fp-top {
   min-height: var(--titlebar-h);
   padding-top: 6px;
@@ -113,6 +146,19 @@
   }
 }
 
+@media (min-width: 1281px) {
+  .desktop .app {
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0px;
+    transition: grid-template-columns 260ms var(--ease);
+  }
+  .desktop .app:has(> .queue-panel) {
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) calc(var(--queue-w) + 10px);
+  }
+}
+
+.desktop .sleep-menu[open] > div { animation: page-in 160ms var(--ease) both; }
+.desktop .history-row button.t-main { text-align: left; }
+
 @media (max-width: 767px) {
   .desktop .app {
     grid-template-rows: var(--titlebar-h) minmax(0, 1fr) auto auto;
@@ -125,6 +171,10 @@
 
   .titlebar-search {
     margin-left: 8px;
+  }
+
+  .sidebar-toggle-btn {
+    display: none;
   }
 }
 
@@ -163,9 +213,45 @@
   grid-template-areas: 'title' 'mini';
 }
 .compact .titlebar { padding-left: 8px; }
-.compact .titlebar > :not(.titlebar-compact), .compact .sidebar, .compact .main, .compact .queue-panel, .compact .tabbar, .compact .player-bar,
+.compact .titlebar > :not(.titlebar-compact):not(.window-controls), .compact .sidebar, .compact .main, .compact .queue-panel, .compact .tabbar, .compact .player-bar,
 .compact .version-panel, .compact .toasts, .compact .upload-card, .compact .full-player { display: none !important; }
 .compact .mini-player { display: grid !important; grid-area: mini; margin: 0 6px 6px; align-self: stretch; }
-/* The mobile mini player highlights its last button; here that is "Next", so move the accent to Play. */
-.compact .mini-player > div .icon-btn:last-child { width: 36px; height: 36px; margin-left: 0; background: none; color: var(--text-2) !important; }
-.compact .mini-player > div .icon-btn:nth-last-child(2) { width: 42px; height: 42px; border-radius: 14px; background: var(--accent-soft); color: var(--on-accent) !important; }
+.compact .mini-player .mini-play-btn { width: 42px; height: 42px; border-radius: 14px; background: var(--accent-soft); color: var(--on-accent) !important; }
+
+/* A fixed dark surface keeps text readable even when cover colours are almost white. */
+.desktop .full-player { color: var(--text); }
+@media (max-width: 767px) {
+}
+.desktop .fp-title[data-length="medium"] { font-size:clamp(28px,3vw,44px); }
+.desktop .fp-title[data-length="long"] { font-size:clamp(26px,2.5vw,36px); }
+.desktop .full-player .fp-top { background:linear-gradient(#0b1212d9,transparent); }
+.desktop .full-player .transition-summary { background:#101a18e8; }
+.desktop .player-next-help { text-align:center; margin:10px 0; color:#cbd6cf; }
+.desktop .fp-more { position: relative; }
+.desktop .fp-more > summary { display: grid; place-items: center; list-style: none; cursor: pointer; }
+.desktop .fp-more > summary::-webkit-details-marker { display: none; }
+.desktop .fp-more > div { position: absolute; z-index: 10; top: calc(100% + 6px); left: 0; width: 230px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface-2); box-shadow: 0 18px 40px rgba(0, 8, 4, .5); }
+.desktop .fp-more > div > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border-radius: 8px; text-align: left; }
+.desktop .fp-more > div > button:hover, .desktop .fp-more > div > button:focus-visible { background: rgba(196, 240, 214, .1); }
+.desktop .fp-more > div > button:disabled { opacity: .5; }
+.desktop .playlist-preparation { display:flex; flex-wrap:wrap; align-items:center; gap:12px 20px; margin:12px 0 24px; padding:18px; border:1px solid var(--line); border-radius:16px; background:var(--surface-2); }
+.desktop .playlist-preparation>div:first-child { flex:1; min-width:220px; }
+.desktop .playlist-preparation p { margin:6px 0 0; }
+.desktop .preparation-progress { width:100%; display:flex; align-items:center; gap:12px; font-size:12px; }
+.desktop .preparation-progress progress { accent-color:var(--accent); flex:1; }
+.desktop .queue-readiness { margin-top:3px; font-size:11px; }
+.desktop .queue-readiness.ready { color:#a7dabb; }
+.desktop .queue-readiness.unavailable { color:#ffc4a5; }
+.desktop .menu { backdrop-filter:none; max-height:calc(100dvh - 16px); max-width:calc(100vw - 16px); overflow-y:auto; }
+.desktop .app { user-select: none; }
+.desktop .app :is(input, textarea, [contenteditable], [data-selectable], pre, code, .lyrics-line) { user-select: text; }
+/* Track, album and artist text stays copyable even though the shell itself does not select. */
+.desktop .app :is(
+  .t-title, .t-artist, .t-album,
+  .card-title, .card-sub, .catalog-card-artists,
+  .page-title, .playlist-card-name, .collection-copy .page-title,
+  .fp-title, .fp-artist, .fp-link,
+  .home-session-title, .home-session-track, .queue-subtitle
+) { user-select: text; }
+.desktop :is(.main, .full-player)[tabindex='-1']:focus,
+.desktop [data-pointer-restore]:focus { outline: none; }

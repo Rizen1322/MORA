@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { MusicNotesSimple } from '@phosphor-icons/react';
 import { seedColors } from '../lib/color.ts';
-import { desktop } from '../lib/desktop.ts';
+import { t } from '../i18n/index.ts';
 import { useApp } from '../store/app.ts';
 
 export function Cover({ url, seed, alt = '', className = '', round = false, size }: { url: string | null | undefined; seed: string; alt?: string; className?: string; round?: boolean; size?: number }) {
@@ -10,11 +10,11 @@ export function Cover({ url, seed, alt = '', className = '', round = false, size
   useEffect(() => setFailed(false), [url]);
   // YouTube Music artwork (googleusercontent) refuses requests that carry a foreign Referer.
   if (url && !failed) {
-    return <img className={`cover ${round ? 'round' : ''} ${className}`} src={url} alt={alt} referrerPolicy="no-referrer" loading="lazy" decoding="async" onError={() => setFailed(true)} style={size ? { width: size, height: size } : undefined} />;
+    return <img className={`cover ${round ? 'round' : ''} ${className}`} src={url} alt={alt} draggable={false} referrerPolicy="no-referrer" loading="lazy" decoding="async" onError={() => setFailed(true)} style={size ? { width: size, height: size } : undefined} />;
   }
   const [a, b] = seedColors(seed);
   return (
-    <div className={`cover cover-fallback ${round ? 'round' : ''} ${className}`} role="img" aria-label={alt || 'Нет обложки'} style={{ '--fb1': a, '--fb2': b, ...(size ? { width: size, height: size } : {}) } as CSSProperties}>
+    <div className={`cover cover-fallback ${round ? 'round' : ''} ${className}`} role="img" aria-label={alt || t('common.noCover')} style={{ '--fb1': a, '--fb2': b, ...(size ? { width: size, height: size } : {}) } as CSSProperties}>
       <MusicNotesSimple size={size ? Math.max(14, size * 0.35) : 40} weight="duotone" />
     </div>
   );
@@ -29,9 +29,11 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
   closeRef.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const showReturnFocus = previous?.matches(':focus-visible');
     const dialog = ref.current;
     const selector = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
-    dialog?.querySelector<HTMLElement>(selector)?.focus();
+    // Focusing the first control must not scroll the full-player page to the top.
+    dialog?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       // A nested queue or menu owns its own keyboard interaction.
       if (document.querySelector('.queue-panel')?.contains(document.activeElement) && !dialog?.contains(document.activeElement)) return;
@@ -51,17 +53,25 @@ export function useDialogFocus(ref: React.RefObject<HTMLElement | null>, onClose
     dialog?.addEventListener('keydown', onKey);
     return () => {
       dialog?.removeEventListener('keydown', onKey);
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) {
+        if (!showReturnFocus) {
+          previous.setAttribute('data-pointer-restore', '');
+          previous.addEventListener('blur', () => previous.removeAttribute('data-pointer-restore'), { once: true });
+          previous.addEventListener('keydown', () => previous.removeAttribute('data-pointer-restore'), { once: true });
+        }
+        previous.focus({ preventScroll: true });
+      }
     };
   }, [ref]);
 }
 
-export function Modal({ title, children, onClose, actions }: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+export function Modal({ title, children, onClose, actions, className }: { title: string; children: ReactNode; onClose: () => void;
+  actions?: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useDialogFocus(ref, onClose);
   return createPortal(
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+    <div className="modal-back" data-mora-app-overlay onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={className ? `modal ${className}` : 'modal'} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <h2>{title}</h2>
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
@@ -74,13 +84,18 @@ export function Modal({ title, children, onClose, actions }: { title: string; ch
 export function PromptModal({ title, label, initial = '', confirm, onSubmit, onClose }: { title: string; label: string; initial?: string; confirm: string; onSubmit: (v: string) => void | Promise<void>; onClose: () => void }) {
   const [v, setV] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const submit = async () => {
-    if (!v.trim()) return;
+    if (!v.trim() || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     try {
       await onSubmit(v.trim());
       onClose();
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -91,7 +106,7 @@ export function PromptModal({ title, label, initial = '', confirm, onSubmit, onC
       actions={
         <>
           <button className="btn btn-ghost" onClick={onClose}>
-            Отмена
+            {t('common.cancel')}
           </button>
           <button className="btn btn-primary" disabled={!v.trim() || busy} onClick={submit}>
             {confirm}
@@ -101,13 +116,15 @@ export function PromptModal({ title, label, initial = '', confirm, onSubmit, onC
     >
       <div className="field">
         <label htmlFor="prompt-input">{label}</label>
-        <input id="prompt-input" className="input" value={v} maxLength={120} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
+        <input id="prompt-input" className="input" value={v} maxLength={120} disabled={busy} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} />
       </div>
     </Modal>
   );
 }
 
 export function ConfirmModal({ title, text, confirm, danger, onConfirm, onClose }: { title: string; text: string; confirm: string; danger?: boolean; onConfirm: () => void | Promise<void>; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   return (
     <Modal
       title={title}
@@ -115,13 +132,24 @@ export function ConfirmModal({ title, text, confirm, danger, onConfirm, onClose 
       actions={
         <>
           <button className="btn btn-ghost" onClick={onClose}>
-            Отмена
+            {t('common.cancel')}
           </button>
           <button
             className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
+            disabled={busy}
             onClick={async () => {
-              await onConfirm();
-              onClose();
+              if (submitting.current) return;
+              submitting.current = true;
+              setBusy(true);
+              try {
+                await onConfirm();
+                onClose();
+              } catch (error) {
+                useApp.getState().toast((error as Error).message, 'error');
+              } finally {
+                submitting.current = false;
+                setBusy(false);
+              }
             }}
           >
             {confirm}
@@ -140,13 +168,14 @@ export function ConfirmModal({ title, text, confirm, danger, onConfirm, onClose 
 export function Menu({ x, y, onClose, children }: { x: number; y: number; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (el) {
-      const r = el.getBoundingClientRect();
-      setPos({ x: Math.min(x, innerWidth - r.width - 8), y: Math.min(y, innerHeight - r.height - 8) });
-      el.querySelector<HTMLElement>('button, a')?.focus();
+      setPos({ x: Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)), y: Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8)) });
+      el.querySelector<HTMLElement>('button:not(:disabled), a')?.focus();
     }
+  }, [x, y]);
+  useEffect(() => {
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
       if (e instanceof MouseEvent && ref.current?.contains(e.target as Node)) return;
@@ -163,9 +192,9 @@ export function Menu({ x, y, onClose, children }: { x: number; y: number; onClos
       window.removeEventListener('keydown', close);
       window.removeEventListener('resize', onClose);
     };
-  }, [x, y, onClose]);
+  }, [onClose]);
   const onKey = (e: React.KeyboardEvent) => {
-    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('button, a') ?? []);
+    const items = Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a') ?? []);
     const i = items.indexOf(document.activeElement as HTMLElement);
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -175,15 +204,15 @@ export function Menu({ x, y, onClose, children }: { x: number; y: number; onClos
       items[(i - 1 + items.length) % items.length]?.focus();
     }
   };
-  return (
-    <div className="menu" role="menu" ref={ref} style={{ left: pos.x, top: pos.y }} onKeyDown={onKey} onClick={onClose}>
+  return createPortal(
+    <div className="menu" data-mora-app-overlay role="menu" ref={ref} style={{ left: pos.x, top: pos.y }} onKeyDown={onKey} onClick={onClose}>
       {children}
-    </div>
+    </div>, document.querySelector('#root > .app') ?? document.body,
   );
 }
 
 export function useReducedMotion(): boolean {
-  const preference=useApp(s=>s.settings?.ui.motion??(desktop?'full':'system'));
+  const preference = useApp((s) => s.settings?.ui.motion ?? 'system');
   const [r, setR] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
   // iPhone app: a hot phone or Low Power Mode (html[data-power=saver], apps/mobile) stills the canvases
   const saver = () => document.documentElement.dataset.power === 'saver';

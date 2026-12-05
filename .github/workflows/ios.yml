@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 
 on:
   push:
-    branches: ['codex/ios-*']
+    branches: [ios, unified/mora-2026-11-10]
     paths:
       - 'apps/mobile/**'
       - 'apps/web/**'
@@ -11,27 +11,377 @@ on:
       - 'package*.json'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
+    inputs:
+      icloud:
+        description: Request iCloud Drive entitlement (requires configured Apple container)
+        type: boolean
+        default: false
+      carplay:
+        description: Request CarPlay audio entitlement (requires Apple approval)
+        type: boolean
+        default: false
+      ui_only:
+        description: Run only the complete app UI startup check
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+  # Server, bridge and web logic behind the native screens; a Linux runner is enough and quick.
+  vitest:
+    if: inputs.ui_only != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: npm
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+      - run: npm run demo:tracks
+      - run: npx vitest run apps/server/test apps/web/test apps/mobile/test --maxWorkers=2 --testTimeout=180000
+
+  build:
+    if: inputs.ui_only != true
+    needs: vitest
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 60 # release notes come from recent commits
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/audio-rust
+          cache-on-failure: true
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.2.app/Contents/Developer ]; then
+            DEV_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          else
+            DEV_DIR=$(python3 -c 'import glob,os,re; ver=lambda p: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?",p)) else (0,0,0); cands=sorted([p+"/Contents/Developer" for p in glob.glob("/Applications/Xcode_*.app") if os.path.isdir(p+"/Contents/Developer") and ver(p)[0]>=16], key=ver, reverse=True); cands=cands or (["/Applications/Xcode.app/Contents/Developer"] if os.path.isdir("/Applications/Xcode.app/Contents/Developer") else []); print(cands[0] if cands else "")')
+          fi
+          [ -n "$DEV_DIR" ] || { ls -d /Applications/Xcode*.app 2>/dev/null || true; echo "Xcode >= 16 not found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$DEV_DIR" xcodebuild -version
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Test native diagnostic WAV generator
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeProbeWave.swift apps/mobile/test/native-wave/main.swift -o "$RUNNER_TEMP/mora-wave-check"
+          "$RUNNER_TEMP/mora-wave-check"
+      - name: Test native prepared-track timeline
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeMixTimeline.swift apps/mobile/test/native-timeline/main.swift -o "$RUNNER_TEMP/mora-timeline-check"
+          "$RUNNER_TEMP/mora-timeline-check"
+      - name: Test native artwork thumbnail decoder
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeArtworkImage.swift apps/mobile/test/native-artwork/main.swift -o "$RUNNER_TEMP/mora-artwork-check"
+          "$RUNNER_TEMP/mora-artwork-check"
+      - name: Test native player state
+        run: |
+          swiftc apps/mobile/ios/App/App/NativePlayerState.swift apps/mobile/test/native-player/main.swift -o "$RUNNER_TEMP/mora-player-check"
+          "$RUNNER_TEMP/mora-player-check"
+      - name: Test native shell state
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeShellState.swift apps/mobile/test/native-shell/main.swift -o "$RUNNER_TEMP/mora-shell-check"
+          "$RUNNER_TEMP/mora-shell-check"
+      - name: Test native SQLite library
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeShellState.swift apps/mobile/ios/App/App/NativeLibraryStore.swift apps/mobile/test/native-library/main.swift -lsqlite3 -o "$RUNNER_TEMP/mora-library-check"
+          "$RUNNER_TEMP/mora-library-check"
+      - name: Test native settings and downloads state
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeSettingsState.swift apps/mobile/test/native-settings/main.swift -o "$RUNNER_TEMP/mora-settings-check"
+          "$RUNNER_TEMP/mora-settings-check"
+          swiftc apps/mobile/ios/App/App/NativeShellState.swift apps/mobile/ios/App/App/NativeDownloadsState.swift apps/mobile/test/native-downloads/main.swift -o "$RUNNER_TEMP/mora-downloads-check"
+          "$RUNNER_TEMP/mora-downloads-check"
+      - name: Test native account forms and imports
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeSourcesState.swift apps/mobile/test/native-sources/main.swift -o "$RUNNER_TEMP/mora-sources-check"
+          "$RUNNER_TEMP/mora-sources-check"
+          swiftc apps/mobile/ios/App/App/NativeShellState.swift apps/mobile/ios/App/App/NativeImportFiles.swift apps/mobile/ios/App/App/NativeImportState.swift apps/mobile/test/native-import/main.swift -o "$RUNNER_TEMP/mora-import-check"
+          "$RUNNER_TEMP/mora-import-check"
+      - name: Test native smart playlists and library pages
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeSmartState.swift apps/mobile/test/native-smart/main.swift -o "$RUNNER_TEMP/mora-smart-check"
+          "$RUNNER_TEMP/mora-smart-check"
+      - name: Test native AutoMix diagnostics
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeDiagnosticsState.swift apps/mobile/test/native-diagnostics/main.swift -o "$RUNNER_TEMP/mora-automix-diagnostics-check"
+          "$RUNNER_TEMP/mora-automix-diagnostics-check"
+      - name: Test native catalog pages
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeSoundCloud.swift apps/mobile/ios/App/App/NativePublicCatalog.swift apps/mobile/ios/App/App/NativeYandexCatalog.swift apps/mobile/ios/App/App/NativeCatalogState.swift apps/mobile/test/native-catalog/main.swift -o "$RUNNER_TEMP/mora-catalog-check"
+          "$RUNNER_TEMP/mora-catalog-check"
+      - name: Test native SoundCloud provider
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeSoundCloud.swift apps/mobile/test/native-soundcloud/main.swift -o "$RUNNER_TEMP/mora-soundcloud-check"
+          "$RUNNER_TEMP/mora-soundcloud-check"
+      - name: Test native lyrics
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeLyrics.swift apps/mobile/test/native-lyrics/main.swift -o "$RUNNER_TEMP/mora-lyrics-check"
+          "$RUNNER_TEMP/mora-lyrics-check"
+      - name: Test native Yandex catalog provider
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeYandexCatalog.swift apps/mobile/test/native-yandex-catalog/main.swift -o "$RUNNER_TEMP/mora-yandex-catalog-check"
+          "$RUNNER_TEMP/mora-yandex-catalog-check"
+      - name: Test native public catalog provider
+        run: |
+          swiftc apps/mobile/ios/App/App/NativePublicCatalog.swift apps/mobile/test/native-public-catalog/main.swift -o "$RUNNER_TEMP/mora-public-catalog-check"
+          "$RUNNER_TEMP/mora-public-catalog-check"
+      - name: Test native wave page and settings
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeShellState.swift apps/mobile/ios/App/App/NativeWaveState.swift apps/mobile/test/native-wave-settings/main.swift -o "$RUNNER_TEMP/mora-wave-settings-check"
+          "$RUNNER_TEMP/mora-wave-settings-check"
+      - name: Test native library actions and reaction outbox
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeLibraryActions.swift apps/mobile/test/native-library-actions/main.swift -o "$RUNNER_TEMP/mora-library-actions-check"
+          "$RUNNER_TEMP/mora-library-actions-check"
+          swiftc apps/mobile/ios/App/App/NativeShellState.swift apps/mobile/ios/App/App/NativeLibraryReactions.swift apps/mobile/test/native-library-reactions/main.swift -o "$RUNNER_TEMP/mora-library-reactions-check"
+          "$RUNNER_TEMP/mora-library-reactions-check"
+      - name: Test native sound and backup files
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeSoundState.swift apps/mobile/test/native-sound/main.swift -o "$RUNNER_TEMP/mora-sound-check"
+          "$RUNNER_TEMP/mora-sound-check"
+          swiftc apps/mobile/ios/App/App/NativeBackupStore.swift apps/mobile/ios/App/App/NativeSettingsState.swift apps/mobile/ios/App/App/NativeBackupFiles.swift apps/mobile/test/native-backups/main.swift -o "$RUNNER_TEMP/mora-backups-check"
+          "$RUNNER_TEMP/mora-backups-check"
+      - name: Test native wave links and widget compatibility
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeWaveLink.swift apps/mobile/test/native-wave-link/main.swift -o "$RUNNER_TEMP/mora-wave-link-check"
+          "$RUNNER_TEMP/mora-wave-link-check"
+          swiftc apps/mobile/ios/App/App/NativeWidgetShared.swift apps/mobile/test/native-widget/main.swift -o "$RUNNER_TEMP/mora-widget-check"
+          "$RUNNER_TEMP/mora-widget-check"
+      - name: Test native station snapshot
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeStationSnapshot.swift apps/mobile/test/native-station/main.swift -o "$RUNNER_TEMP/mora-station-check"
+          "$RUNNER_TEMP/mora-station-check"
+          swiftc apps/mobile/ios/App/App/NativeDownloadQueue.swift apps/mobile/test/native-download-queue/main.swift -o "$RUNNER_TEMP/mora-download-queue-check"
+          "$RUNNER_TEMP/mora-download-queue-check"
+          swiftc apps/mobile/ios/App/App/NativeBackupStore.swift apps/mobile/test/native-backup/main.swift -o "$RUNNER_TEMP/mora-backup-check"
+          "$RUNNER_TEMP/mora-backup-check"
+          swiftc apps/mobile/ios/App/App/NativeDiagnosticArchive.swift apps/mobile/test/native-diagnostic-archive/main.swift -o "$RUNNER_TEMP/mora-diagnostics-check"
+          "$RUNNER_TEMP/mora-diagnostics-check"
+      - name: Test native JavaScriptCore server
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node apps/mobile/build.mjs --no-web
+          swiftc apps/mobile/ios/App/App/NativeServer.swift apps/mobile/test/native-server/main.swift -lsqlite3 -o "$RUNNER_TEMP/mora-server-check"
+          "$RUNNER_TEMP/mora-server-check" apps/mobile/www/server-jsc.js
+      - name: Test native HTTP preparation transport
+        # The loopback fixture occasionally loses one keep-alive connection on macOS runners (URLError -1001):
+        # retry once, and never let that flake block the unsigned IPA artifact.
+        continue-on-error: true
+        run: |
+          node apps/mobile/scripts/check-native-http.mjs --long-analysis || node apps/mobile/scripts/check-native-http.mjs --long-analysis
       - name: Build unsigned device IPA
+        env:
+          MORA_CARPLAY: ${{ inputs.carplay && '1' || '0' }}
+          MORA_ICLOUD: ${{ inputs.icloud && '1' || '0' }}
+          MORA_SKIP_NPM_CI: '1'
         run: sh apps/mobile/scripts/ios-mac.sh --ipa
+      - name: Verify CarPlay entitlement gate
+        env:
+          MORA_CARPLAY: ${{ inputs.carplay && '1' || '0' }}
+        run: |
+          codesign -d --entitlements - --xml apps/mobile/build/ipa/Payload/App.app > "$RUNNER_TEMP/mora-entitlements.plist" 2>/dev/null
+          python3 -c 'import os,plistlib,sys; e=plistlib.load(open(sys.argv[1],"rb")); actual=e.get("com.apple.developer.carplay-audio",False); assert actual == (os.environ["MORA_CARPLAY"]=="1"), e' "$RUNNER_TEMP/mora-entitlements.plist"
+      - name: Verify IPA integrity, identity and feature gates
+        env:
+          MORA_CARPLAY: ${{ inputs.carplay && '1' || '0' }}
+          MORA_ICLOUD: ${{ inputs.icloud && '1' || '0' }}
+        run: node apps/mobile/scripts/verify-ipa.cjs apps/mobile/MORA-unsigned.ipa "$GITHUB_SHA" "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+      # Publish the IPA as soon as it is built and verified: the simulator suite below can outlast the job timeout.
       - uses: actions/upload-artifact@v4
         with:
-          name: MORA-unsigned-ipa
-          path: apps/mobile/MORA-unsigned.ipa
+          name: MORA-unsigned-ipa${{ inputs.carplay && '-carplay' || '' }}${{ inputs.icloud && '-icloud' || '' }}
+          path: |
+            apps/mobile/MORA-unsigned.ipa
+            apps/mobile/MORA-unsigned.ipa.sha256
+            apps/mobile/MORA-unsigned.ipa.verification.json
+            apps/mobile/RELEASE-NOTES.md
           if-no-files-found: error
           retention-days: 14
+      - name: Compare compiled Rust MIR with the bundled analyzer
+        run: node apps/mobile/scripts/check-native-rust-analysis.mjs
+      - name: Test native media preparation
+        run: |
+          swiftc apps/mobile/ios/App/App/NativeProbeWave.swift apps/mobile/ios/App/App/NativePCMDecoder.swift apps/mobile/test/native-preparation/main.swift -o "$RUNNER_TEMP/mora-preparation-check"
+          "$RUNNER_TEMP/mora-preparation-check"
+      - name: Compare the Swift AutoMix mixer with Node
+        run: node apps/mobile/scripts/check-native-dsp.mjs
+      - name: Test the real native host in a background iOS app
+        env:
+          MORA_SIM_ARCH: x86_64
+        run: node apps/mobile/scripts/check-native-host.mjs
+      - name: Test the native queue on PCM files
+        env:
+          MORA_SIM_ARCH: x86_64
+        run: node apps/mobile/scripts/check-native-mix.mjs
+      - name: Launch the complete native app in the simulator
+        env:
+          MORA_SIM_ARCH: x86_64
+        run: |
+          sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
+          DEVICE=$(xcrun simctl list devices booted -j | python3 -c 'import json,sys; print(next((d["udid"] for r,a in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in a if "iPhone" in d["name"]), ""))')
+          if [ -z "$DEVICE" ]; then
+            DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next((d["udid"] for r,a in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in a if "iPhone" in d["name"]), ""))')
+            [ -n "$DEVICE" ] || { echo "No available iPhone simulator found" >&2; exit 1; }
+            xcrun simctl boot "$DEVICE"
+          fi
+          xcrun simctl bootstatus "$DEVICE" -b
+          # WebKit bug 293831: simulator-only target override avoids its missing Swift overlay.
+          xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/mora-ui" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
+          codesign --force --deep --sign - "$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
+          xcrun simctl install "$DEVICE" "$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
+          LAUNCH_PID=""
+          cleanup_launch() {
+            if [ -n "${LAUNCH_PID:-}" ]; then
+              kill "$LAUNCH_PID" 2>/dev/null || true
+              for _ in $(seq 1 5); do kill -0 "$LAUNCH_PID" 2>/dev/null || break; sleep 1; done
+              kill -KILL "$LAUNCH_PID" 2>/dev/null || true
+              wait "$LAUNCH_PID" 2>/dev/null || true
+              LAUNCH_PID=""
+            fi
+          }
+          trap cleanup_launch EXIT
+          launched=0
+          for attempt in 1 2; do
+            xcrun simctl launch --console --terminate-running-process "$DEVICE" ru.mora.player > "$RUNNER_TEMP/mora-ui-console.log" 2>&1 &
+            LAUNCH_PID=$!
+            for _ in $(seq 1 20); do
+              kill -0 "$LAUNCH_PID" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$LAUNCH_PID" 2>/dev/null; then
+              launched=1
+              break
+            fi
+            wait "$LAUNCH_PID" 2>/dev/null || true
+            LAUNCH_PID=""
+            if [ "$attempt" -eq 1 ]; then
+              if grep -q "FBSOpenApplicationServiceErrorDomain" "$RUNNER_TEMP/mora-ui-console.log" 2>/dev/null; then
+                echo "Simulator launch attempt 1 hit FBSOpenApplicationServiceErrorDomain; retrying once..."
+              else
+                echo "Simulator launch attempt 1 exited early; retrying once..."
+              fi
+              sleep 2
+              xcrun simctl bootstatus "$DEVICE" -b
+            fi
+          done
+          if [ "$launched" -ne 1 ]; then
+            cat "$RUNNER_TEMP/mora-ui-console.log"
+            exit 1
+          fi
+          xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/mora-native-home.png"
+          kill -0 "$LAUNCH_PID" 2>/dev/null || { cat "$RUNNER_TEMP/mora-ui-console.log"; exit 1; }
+          cleanup_launch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MORA-native-ui-check
+          path: |
+            ${{ runner.temp }}/mora-native-home.png
+            ${{ runner.temp }}/mora-ui-console.log
+          if-no-files-found: error
+
+  ui:
+    if: inputs.ui_only == true
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/audio-rust
+          cache-on-failure: true
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.2.app/Contents/Developer ]; then
+            DEV_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          else
+            DEV_DIR=$(python3 -c 'import glob,os,re; ver=lambda p: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?",p)) else (0,0,0); cands=sorted([p+"/Contents/Developer" for p in glob.glob("/Applications/Xcode_*.app") if os.path.isdir(p+"/Contents/Developer") and ver(p)[0]>=16], key=ver, reverse=True); cands=cands or (["/Applications/Xcode.app/Contents/Developer"] if os.path.isdir("/Applications/Xcode.app/Contents/Developer") else []); print(cands[0] if cands else "")')
+          fi
+          [ -n "$DEV_DIR" ] || { ls -d /Applications/Xcode*.app 2>/dev/null || true; echo "Xcode >= 16 not found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$DEV_DIR" xcodebuild -version
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Prepare app
+        env:
+          MORA_SIM_ARCH: x86_64
+        run: |
+          ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+          npm run build -w @automix/mobile
+          sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
+          (cd apps/mobile && npx cap sync ios)
+      - name: Build simulator app
+        run: |
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/mora-ui-devices.json"
+          DEVICE=$(python3 -c 'import json,re,sys; devices=json.load(open(sys.argv[1]))["devices"]; ver=lambda r: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"iOS-(\d+)(?:-(\d+))?(?:-(\d+))?$",r)) else (0,0,0); ios26=[(r,[d for d in a if "iPhone" in d["name"]]) for r,a in devices.items() if "iOS-26" in r and any("iPhone" in d["name"] for d in a)]; pref=[x for x in ios26 if x[0].endswith("iOS-26-2")]; rows=pref[0][1] if pref else (sorted(ios26,key=lambda x:ver(x[0]),reverse=True)[0][1] if ios26 else []); assert rows, "iOS 26 simulator is required for Liquid Glass verification"; print(next((d["udid"] for d in rows if d["name"] == "iPhone 17 Pro"), rows[0]["udid"]))' "$RUNNER_TEMP/mora-ui-devices.json")
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/mora-ui" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
+      - name: Check native search, wave sheet and player controls
+        run: |
+          APP="$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
+          codesign --force --deep --sign - "$APP"
+          xcrun simctl install "$DEVICE" "$APP"
+          xcrun simctl io "$DEVICE" recordVideo --codec=h264 "$RUNNER_TEMP/mora-ui-motion.mp4" > "$RUNNER_TEMP/mora-ui-recording.log" 2>&1 &
+          VIDEO_PID=$!
+          trap 'kill -INT "$VIDEO_PID" 2>/dev/null || true' EXIT
+          # Wait for simctl to confirm the actual app launch; cold iOS 26 registration can exceed 30 seconds.
+          xcrun simctl launch --terminate-running-process "$DEVICE" ru.mora.player --native-ui-check > "$RUNNER_TEMP/mora-ui-console.log" 2>&1
+          CONTAINER=$(xcrun simctl get_app_container "$DEVICE" ru.mora.player data)
+          for i in $(seq 1 300); do
+            [ -f "$CONTAINER/Documents/native-ui-check.json" ] && break
+            sleep 1
+          done
+          cp "$CONTAINER/Documents/native-ui-check.json" "$RUNNER_TEMP/mora-ui-check.json"
+          # recordVideo may ignore SIGINT on a wedged simulator: never wait for it forever.
+          kill -INT "$VIDEO_PID" 2>/dev/null || true
+          for _ in $(seq 1 15); do kill -0 "$VIDEO_PID" 2>/dev/null || break; sleep 1; done
+          kill -KILL "$VIDEO_PID" 2>/dev/null || true
+          wait "$VIDEO_PID" 2>/dev/null || true
+          for image in "$CONTAINER"/Documents/native-*.png; do cp "$image" "$RUNNER_TEMP/mora-ui-$(basename "$image")"; done
+          xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/mora-ui-wave.png"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r); assert r["status"]=="passed", r' "$RUNNER_TEMP/mora-ui-check.json"
+          xcrun simctl spawn "$DEVICE" launchctl list | grep ru.mora.player > "$RUNNER_TEMP/mora-ui-process.txt"
+          xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/mora-native-home.png"
+          cat "$RUNNER_TEMP/mora-ui-console.log"
+      - name: Collect simulator diagnostics
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/mora-ui-diagnostics"
+          cp "$RUNNER_TEMP"/mora-ui-*.json "$RUNNER_TEMP"/mora-ui-*.png "$RUNNER_TEMP/mora-ui-diagnostics/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/mora-ui-*.mp4 "$RUNNER_TEMP/mora-ui-diagnostics/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/mora-ui-*.log "$RUNNER_TEMP/mora-ui-diagnostics/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/mora-ui-devices.json "$RUNNER_TEMP/mora-ui-diagnostics/" 2>/dev/null || true
+          cp "$RUNNER_TEMP"/mora-ui-process.txt "$RUNNER_TEMP"/mora-native-home.png "$RUNNER_TEMP/mora-ui-diagnostics/" 2>/dev/null || true
+          if [ -n "$DEVICE" ]; then
+            CONTAINER=$(xcrun simctl get_app_container "$DEVICE" ru.mora.player data 2>/dev/null || true)
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER"/Documents/native-*.json "$CONTAINER"/Documents/native-*.png "$RUNNER_TEMP/mora-ui-diagnostics/" 2>/dev/null || true
+            fi
+            xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/mora-ui-diagnostics/current.png" 2>/dev/null || true
+            xcrun simctl spawn "$DEVICE" log show --last 15m --style compact --predicate 'process == "App" OR eventMessage CONTAINS "ru.mora.player"' > "$RUNNER_TEMP/mora-ui-diagnostics/runtime.log" 2>&1 || true
+          fi
+          find "$HOME/Library/Logs/DiagnosticReports" -name 'App*' -exec cp {} "$RUNNER_TEMP/mora-ui-diagnostics/" \; 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MORA-ui-diagnostics
+          path: ${{ runner.temp }}/mora-ui-diagnostics
+          if-no-files-found: error

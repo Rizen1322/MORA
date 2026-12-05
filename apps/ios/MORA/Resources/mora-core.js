@@ -31,7 +31,8 @@ var MoraCore = (() => {
 
   // packages/core/src/types.ts
   var ANALYZER_VERSION = "am-analyzer-14";
-  var PLANNER_VERSION = "am-planner-v13-length-1";
+  var PLANNER_VERSION = "am-planner-v19-dj-handoffs";
+  var CURVE_RATE = 20;
   var VOICE_LIFT_MAX = 2.5;
   var DEFAULT_AUTOMIX_SETTINGS = {
     enabled: true,
@@ -42,13 +43,16 @@ var MoraCore = (() => {
     loudnessTarget: -16,
     style: "auto",
     fallbackSeconds: 6,
+    crossfadeEnabled: true,
     entryMode: "smart",
     maxEntrySkipSeconds: 45,
     mixOnNext: true,
     stemMixing: true,
     loopBridges: true,
     masterTempo: true,
-    djPhrasing: true
+    djPhrasing: true,
+    djProfile: "balanced",
+    disabledDjStyles: []
   };
 
   // packages/core/src/mir/key.ts
@@ -83,6 +87,405 @@ var MoraCore = (() => {
     }
     const inside = st.segments.find((seg) => t > seg.start && t < seg.end);
     return inside ? 0.15 * (1 - inside.chorusLikelihood) : 0;
+  }
+
+  // packages/core/src/mir/strong-section.ts
+  var clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  var r3 = (x) => Math.round(x * 1e3) / 1e3;
+  var r1 = (x) => Math.round(x * 10) / 10;
+  function percentile(values, p) {
+    if (!values.length) return -90;
+    const s = [...values].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.max(0, Math.floor((s.length - 1) * p)))];
+  }
+  function curveRateOf(an) {
+    var _a;
+    return ((_a = an.curves) == null ? void 0 : _a.rate) > 0 ? an.curves.rate : CURVE_RATE;
+  }
+  function powerMeanDb(curve, rate, a, b) {
+    if (!curve.length) return -90;
+    const i0 = Math.max(0, Math.floor(a * rate));
+    const i1 = Math.min(curve.length, Math.max(i0 + 1, Math.ceil(b * rate)));
+    let sum = 0;
+    let count = 0;
+    for (let i = i0; i < i1; i++) {
+      const v = curve[i];
+      if (!Number.isFinite(v)) continue;
+      sum += 10 ** (Math.max(-120, v) / 10);
+      count++;
+    }
+    if (!count) return -90;
+    return 10 * Math.log10(Math.max(1e-12, sum / count));
+  }
+  function peakDbInRange(curve, rate, a, b) {
+    if (!curve.length) return -90;
+    const i0 = Math.max(0, Math.floor(a * rate));
+    const i1 = Math.min(curve.length, Math.max(i0 + 1, Math.ceil(b * rate)));
+    let peak = -Infinity;
+    for (let i = i0; i < i1; i++) {
+      const v = curve[i];
+      if (Number.isFinite(v) && v > peak) peak = v;
+    }
+    return Number.isFinite(peak) ? peak : -90;
+  }
+  function computeBodyLowDb(an) {
+    var _a, _b;
+    const rate = curveRateOf(an);
+    const lowDb = (_b = (_a = an.curves) == null ? void 0 : _a.lowDb) != null ? _b : [];
+    const i0 = Math.max(0, Math.floor(an.audibleStart * rate));
+    const i1 = Math.min(lowDb.length, Math.ceil(an.audibleEnd * rate));
+    const vals = [];
+    for (let i = i0; i < i1; i++) {
+      if (Number.isFinite(lowDb[i])) vals.push(lowDb[i]);
+    }
+    if (!vals.length) return Number.isFinite(an.bodyRmsDb) ? an.bodyRmsDb - 6 : -90;
+    return percentile(vals, 0.7);
+  }
+  function hasFullBeatAndBass(an, bodyLowDb, t, rmsMargin = 5, lowMargin = 6) {
+    const rate = curveRateOf(an);
+    const winEnd = Math.min(an.audibleEnd, t + 1.5);
+    if (winEnd <= t + 0.05) return false;
+    const rms = powerMeanDb(an.curves.rmsDb, rate, t, winEnd);
+    const low = powerMeanDb(an.curves.lowDb, rate, t, winEnd);
+    if (rms < an.bodyRmsDb - rmsMargin || low < bodyLowDb - lowMargin) return false;
+    const onsetEnd = Math.min(an.audibleEnd, t + 0.45);
+    const onsetRms = powerMeanDb(an.curves.rmsDb, rate, t, onsetEnd);
+    const onsetLow = powerMeanDb(an.curves.lowDb, rate, t, onsetEnd);
+    return onsetRms >= an.bodyRmsDb - (rmsMargin + 1) && onsetLow >= bodyLowDb - (lowMargin + 1);
+  }
+  function buildBeatCandidates(an, bodyLowDb) {
+    var _a, _b, _c, _d;
+    const start = an.audibleStart;
+    const end = an.audibleEnd;
+    const rate = curveRateOf(an);
+    const cands = [];
+    const raw = ((_b = (_a = an.beat) == null ? void 0 : _a.downbeats) == null ? void 0 : _b.length) ? an.beat.downbeats : ((_d = (_c = an.beat) == null ? void 0 : _c.beats) == null ? void 0 : _d.length) ? an.beat.beats : null;
+    if (raw) {
+      const first = raw.find((t) => t >= start - 0.05);
+      if (first !== void 0 && first > start + 0.5) {
+        const leadEnd = Math.min(first, start + 1.5);
+        const leadRms = powerMeanDb(an.curves.rmsDb, rate, start, leadEnd);
+        const leadLow = powerMeanDb(an.curves.lowDb, rate, start, leadEnd);
+        if (leadRms >= an.bodyRmsDb - 5 && leadLow >= bodyLowDb - 6) {
+          cands.push(start);
+        }
+      }
+      for (const t of raw) {
+        if (t >= start - 0.05 && t <= end - 0.25) {
+          const clamped = Math.max(start, t);
+          if (!cands.length || clamped - cands[cands.length - 1] > 0.02) cands.push(clamped);
+        }
+      }
+    } else {
+      for (let t = start; t <= end - 0.25; t += 0.2) {
+        cands.push(r3(t));
+      }
+    }
+    return cands;
+  }
+  function computeFirstFullBeatAt(an, bodyLowDb) {
+    var _a, _b, _c;
+    const start = an.audibleStart;
+    const end = an.audibleEnd;
+    if (end <= start || !((_b = (_a = an.curves) == null ? void 0 : _a.rmsDb) == null ? void 0 : _b.length)) return start;
+    const rate = curveRateOf(an);
+    const cands = buildBeatCandidates(an, bodyLowDb);
+    if (!cands.length) return start;
+    const barSec = ((_c = an.beat) == null ? void 0 : _c.period) ? an.beat.period * 4 : 2.5;
+    for (let i = 0; i < cands.length; i++) {
+      const t = cands[i];
+      if (!hasFullBeatAndBass(an, bodyLowDb, t, 5, 6)) continue;
+      if (i > 0) {
+        const prev = cands[i - 1];
+        if (t - prev <= barSec + 0.08) {
+          const prevEnd = Math.min(end, prev + 0.8);
+          const prevRms = powerMeanDb(an.curves.rmsDb, rate, prev, prevEnd);
+          const prevLow = powerMeanDb(an.curves.lowDb, rate, prev, prevEnd);
+          if (prevRms >= an.bodyRmsDb - 5 && prevLow >= bodyLowDb - 6) {
+            return prev;
+          }
+        }
+      }
+      return t;
+    }
+    for (const t of cands) {
+      const winEnd = Math.min(end, t + 1.5);
+      if (winEnd > t + 0.05 && powerMeanDb(an.curves.rmsDb, rate, t, winEnd) >= an.bodyRmsDb - 5) {
+        return t;
+      }
+    }
+    return start;
+  }
+  function activeSubSpans(an, bodyLowDb, a, b, rmsMargin, lowMargin, minDuration) {
+    const start = Math.max(an.audibleStart, a);
+    const end = Math.min(an.audibleEnd, b);
+    if (end - start < minDuration) return [];
+    const rate = curveRateOf(an);
+    const step = 0.25;
+    const slots = [];
+    for (let t = start; t < end - 0.05; t += step) {
+      const e = Math.min(end, t + step);
+      const rms = powerMeanDb(an.curves.rmsDb, rate, t, e);
+      const low = powerMeanDb(an.curves.lowDb, rate, t, e);
+      slots.push({ s: t, e, active: rms >= an.bodyRmsDb - rmsMargin && low >= bodyLowDb - lowMargin });
+    }
+    if (!slots.length) return [];
+    for (let i = 1; i < slots.length - 1; i++) {
+      if (slots[i].active || !slots[i - 1].active) continue;
+      let j = i;
+      while (j < slots.length && !slots[j].active) j++;
+      if (j < slots.length && (j - i) * step <= 1.5) {
+        for (let k = i; k < j; k++) slots[k].active = true;
+      }
+    }
+    const refineStart = (t0, limit) => {
+      var _a, _b;
+      const f0 = Math.max(Math.floor(start * rate), Math.floor((t0 - step) * rate));
+      const f1 = Math.min(Math.ceil(limit * rate), Math.ceil((t0 + step) * rate));
+      for (let f = f0; f < f1; f++) {
+        const r5 = (_a = an.curves.rmsDb[f]) != null ? _a : -90;
+        const l = (_b = an.curves.lowDb[f]) != null ? _b : -90;
+        if (r5 >= an.bodyRmsDb - rmsMargin && l >= bodyLowDb - lowMargin) {
+          return Math.max(start, f / rate);
+        }
+      }
+      return t0;
+    };
+    const refineEnd = (t0, floorT) => {
+      var _a, _b;
+      const f0 = Math.max(Math.floor(floorT * rate), Math.floor((t0 - step) * rate));
+      const f1 = Math.min(an.curves.rmsDb.length - 1, Math.min(Math.ceil(end * rate) - 1, Math.ceil((t0 + step) * rate)));
+      for (let f = f1; f >= f0; f--) {
+        const r5 = (_a = an.curves.rmsDb[f]) != null ? _a : -90;
+        const l = (_b = an.curves.lowDb[f]) != null ? _b : -90;
+        if (r5 >= an.bodyRmsDb - rmsMargin && l >= bodyLowDb - lowMargin) {
+          return Math.min(end, (f + 1) / rate);
+        }
+      }
+      return t0;
+    };
+    const out = [];
+    let runStart = -1;
+    for (let i = 0; i < slots.length; i++) {
+      if (slots[i].active && runStart < 0) runStart = slots[i].s;
+      if (!slots[i].active && runStart >= 0) {
+        const rs = refineStart(runStart, slots[i - 1].e);
+        const re = refineEnd(slots[i - 1].e, rs);
+        if (re - rs >= minDuration) out.push({ start: rs, end: re });
+        runStart = -1;
+      }
+    }
+    if (runStart >= 0) {
+      const lastE = slots[slots.length - 1].e;
+      const rs = refineStart(runStart, lastE);
+      const re = refineEnd(lastE, rs);
+      if (re - rs >= minDuration) out.push({ start: rs, end: re });
+    }
+    return out;
+  }
+  function makeSection(an, start, end, isChorus, confidence) {
+    const rate = curveRateOf(an);
+    return {
+      start: r3(start),
+      end: r3(end),
+      peakDb: r1(peakDbInRange(an.curves.rmsDb, rate, start, end)),
+      lowDb: r1(powerMeanDb(an.curves.lowDb, rate, start, end)),
+      isChorus,
+      confidence: r3(clamp(confidence))
+    };
+  }
+  function mergeSections(an, candidates) {
+    if (!candidates.length) return [];
+    const sorted = [...candidates].sort((a, b) => a.start - b.start || b.end - a.end);
+    const merged = [sorted[0]];
+    for (let i = 1; i < sorted.length; i++) {
+      const next = sorted[i];
+      const prev = merged[merged.length - 1];
+      if (next.start <= prev.end + 0.25) {
+        const s = Math.min(prev.start, next.start);
+        const e = Math.max(prev.end, next.end);
+        merged[merged.length - 1] = makeSection(
+          an,
+          s,
+          e,
+          prev.isChorus || next.isChorus,
+          Math.max(prev.confidence, next.confidence)
+        );
+      } else {
+        merged.push(next);
+      }
+    }
+    return merged;
+  }
+  function collectBoundaryIntervals(an) {
+    var _a, _b;
+    if ((_a = an.sections) == null ? void 0 : _a.length) {
+      return an.sections.map((s) => ({ start: s.start, end: s.end }));
+    }
+    const cuts = ((_b = an.sectionBoundaries) != null ? _b : []).filter((t) => Number.isFinite(t) && t > an.audibleStart + 0.5 && t < an.audibleEnd - 0.5).sort((a, b) => a - b);
+    const pts = [an.audibleStart, ...cuts, an.audibleEnd];
+    const out = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (pts[i + 1] - pts[i] >= 1) out.push({ start: pts[i], end: pts[i + 1] });
+    }
+    return out;
+  }
+  function computeActiveEnd(an, bodyLowDb) {
+    var _a, _b, _c;
+    const audibleLen = Math.max(1, an.audibleEnd - an.audibleStart);
+    const floorPos = Math.min(an.audibleEnd, an.audibleStart + audibleLen * (audibleLen < 90 ? 0.65 : 0.72));
+    if (an.audibleEnd <= an.audibleStart || !((_b = (_a = an.curves) == null ? void 0 : _a.rmsDb) == null ? void 0 : _b.length)) {
+      return r3(clamp(an.audibleEnd, floorPos, an.audibleEnd));
+    }
+    const rate = curveRateOf(an);
+    const passesWindow = (a, b) => {
+      if (b <= a + 0.02) return false;
+      const rms = powerMeanDb(an.curves.rmsDb, rate, a, b);
+      if (rms < an.bodyRmsDb - 6) return false;
+      const low = powerMeanDb(an.curves.lowDb, rate, a, b);
+      return low >= bodyLowDb - 7.5 || rms >= an.bodyRmsDb - 5;
+    };
+    let activeEnd = floorPos;
+    for (let t = an.audibleEnd; t > floorPos + 0.05; t -= 0.25) {
+      const slotStart = Math.max(floorPos, t - 0.25);
+      const sustStart = Math.max(floorPos, t - 0.5);
+      if (passesWindow(slotStart, t) && passesWindow(sustStart, t)) {
+        activeEnd = t;
+        break;
+      }
+    }
+    activeEnd = clamp(activeEnd, floorPos, an.audibleEnd);
+    const outroStart = (_c = an.outro) == null ? void 0 : _c.start;
+    if (outroStart !== void 0 && Number.isFinite(outroStart) && outroStart >= floorPos && outroStart <= activeEnd) {
+      const outroWinEnd = Math.min(an.audibleEnd, outroStart + 6);
+      if (outroWinEnd > outroStart + 0.05) {
+        const outroRms = powerMeanDb(an.curves.rmsDb, rate, outroStart, outroWinEnd);
+        if (outroRms < an.bodyRmsDb - 6) {
+          activeEnd = Math.max(floorPos, outroStart);
+        }
+      }
+    }
+    return r3(clamp(activeEnd, floorPos, an.audibleEnd));
+  }
+  function detectStrongSections(an) {
+    var _a, _b, _c, _d;
+    const rate = curveRateOf(an);
+    const bodyLowDb = computeBodyLowDb(an);
+    const firstFullBeatAt = computeFirstFullBeatAt(an, bodyLowDb);
+    const isFullFromStart = firstFullBeatAt <= an.audibleStart + 4;
+    const candidates = [];
+    const chorus = (_a = an.structure) == null ? void 0 : _a.likelyChorus;
+    if (chorus && an.structure) {
+      const chorusGroup = an.structure.groups[chorus.group];
+      const chorusConf = clamp(Math.max(0.55, chorus.confidence));
+      for (const occ of (_b = chorusGroup == null ? void 0 : chorusGroup.occurrences) != null ? _b : []) {
+        const spans = activeSubSpans(an, bodyLowDb, occ.start, occ.end, 4.5, 6, 4);
+        for (const sp of spans) {
+          candidates.push(makeSection(an, sp.start, sp.end, true, chorusConf));
+        }
+      }
+      for (const seg of an.structure.segments) {
+        if (seg.end - seg.start < 4) continue;
+        if (seg.group === chorus.group) {
+          const spans = activeSubSpans(an, bodyLowDb, seg.start, seg.end, 4.5, 6, 4);
+          for (const sp of spans) {
+            candidates.push(makeSection(an, sp.start, sp.end, true, Math.max(chorusConf, seg.chorusLikelihood)));
+          }
+          continue;
+        }
+        const segRms = powerMeanDb(an.curves.rmsDb, rate, seg.start, seg.end);
+        const segLow = powerMeanDb(an.curves.lowDb, rate, seg.start, seg.end);
+        if (seg.chorusLikelihood >= 0.4 || segRms >= an.bodyRmsDb - 2.5 && segLow >= bodyLowDb - 4) {
+          const spans = activeSubSpans(an, bodyLowDb, seg.start, seg.end, 4, 5.5, 4);
+          for (const sp of spans) {
+            candidates.push(
+              makeSection(an, sp.start, sp.end, seg.chorusLikelihood >= 0.55, Math.max(0.5, seg.chorusLikelihood))
+            );
+          }
+        }
+      }
+    }
+    for (const b of collectBoundaryIntervals(an)) {
+      const spans = activeSubSpans(an, bodyLowDb, b.start, b.end, 3.5, 5, 5);
+      for (const sp of spans) {
+        const spRms = powerMeanDb(an.curves.rmsDb, rate, sp.start, sp.end);
+        const spLow = powerMeanDb(an.curves.lowDb, rate, sp.start, sp.end);
+        if (spRms >= an.bodyRmsDb - 3.5 && spLow >= bodyLowDb - 5) {
+          const conf = clamp(0.55 + 0.25 * clamp((spRms - (an.bodyRmsDb - 3.5)) / 5));
+          candidates.push(makeSection(an, sp.start, sp.end, false, conf));
+        }
+      }
+    }
+    if (!chorus || !candidates.length) {
+      const curveSpans = activeSubSpans(an, bodyLowDb, an.audibleStart, an.audibleEnd, 3.5, 5, 6);
+      for (const sp of curveSpans) {
+        const spRms = powerMeanDb(an.curves.rmsDb, rate, sp.start, sp.end);
+        const spLow = powerMeanDb(an.curves.lowDb, rate, sp.start, sp.end);
+        if (spRms >= an.bodyRmsDb - 3.5 && spLow >= bodyLowDb - 5) {
+          const conf = clamp(0.55 + 0.25 * clamp((spRms - (an.bodyRmsDb - 3.5)) / 5));
+          candidates.push(makeSection(an, sp.start, sp.end, false, conf));
+        }
+      }
+    }
+    const sections = mergeSections(an, candidates);
+    const nearFirst = sections.find(
+      (s) => s.end > firstFullBeatAt + 1 && s.start >= firstFullBeatAt - 2 && s.start <= firstFullBeatAt + 4
+    );
+    const firstStrongAt = r3(nearFirst ? nearFirst.start : firstFullBeatAt);
+    const beforeEnd = sections.filter((s) => s.end <= an.audibleEnd - 2);
+    const fallbackEnd = clamp((_d = (_c = an.outro) == null ? void 0 : _c.start) != null ? _d : an.audibleEnd, an.audibleStart, an.audibleEnd);
+    const finalStrongEnd = r3(beforeEnd.length ? beforeEnd[beforeEnd.length - 1].end : fallbackEnd);
+    const activeEnd = computeActiveEnd(an, bodyLowDb);
+    return {
+      bodyLowDb: r1(bodyLowDb),
+      firstFullBeatAt: r3(firstFullBeatAt),
+      firstStrongAt,
+      finalStrongEnd,
+      activeEnd,
+      isFullFromStart,
+      sections
+    };
+  }
+  function recommendedExitWindow(an, minLead, minTail) {
+    var _a, _b, _c;
+    const summary = detectStrongSections(an);
+    const anchorEnd = summary.activeEnd;
+    const activeLen = Math.max(1, anchorEnd - an.audibleStart);
+    const maxCutFromEnd = Math.min(22, Math.max(14, activeLen * 0.18));
+    let earliest = Math.max(
+      an.audibleStart + minLead + 0.05,
+      an.audibleStart + activeLen * 0.74,
+      anchorEnd - maxCutFromEnd
+    );
+    let latest = Math.min(
+      an.audibleEnd - minTail - 0.05,
+      anchorEnd + Math.min(4, Math.max(0, an.audibleEnd - anchorEnd - minTail))
+    );
+    if (earliest > latest) {
+      earliest = Math.max(
+        an.audibleStart + minLead + 0.05,
+        Math.min(latest, an.audibleStart + activeLen * 0.72)
+      );
+      if (earliest > latest) {
+        earliest = Math.min(latest, an.audibleStart + minLead + 0.05);
+      }
+    }
+    if (latest >= an.audibleStart + 0.5) {
+      earliest = Math.min(earliest, latest);
+    } else {
+      latest = Math.max(an.audibleStart, Math.min(an.audibleEnd, latest));
+      earliest = Math.max(an.audibleStart, Math.min(earliest, latest));
+    }
+    const rate = curveRateOf(an);
+    const outroStart = (_a = an.outro) == null ? void 0 : _a.start;
+    const outroClean = outroStart !== void 0 && Number.isFinite(outroStart) && outroStart >= earliest && outroStart <= latest && (!((_c = (_b = an.curves) == null ? void 0 : _b.rmsDb) == null ? void 0 : _c.length) || Math.min(an.audibleEnd, outroStart + 2) > outroStart + 0.05 && powerMeanDb(an.curves.rmsDb, rate, outroStart, Math.min(an.audibleEnd, outroStart + 2)) >= an.bodyRmsDb - 6);
+    const targetIdeal = anchorEnd - Math.min(4, activeLen * 0.04);
+    const ideal = outroClean ? outroStart : Math.max(earliest, Math.min(latest, targetIdeal));
+    return {
+      earliest: r3(earliest),
+      ideal: r3(ideal),
+      latest: r3(latest)
+    };
   }
 
   // packages/core/src/plan/timing.ts
@@ -161,7 +564,7 @@ var MoraCore = (() => {
   };
 
   // packages/core/src/plan/vocals.ts
-  var clamp = (x) => Math.max(0, Math.min(1, x));
+  var clamp2 = (x) => Math.max(0, Math.min(1, x));
   var rounded = (x) => Math.round(x * 1e3) / 1e3;
   function vocalPhrases(analysis) {
     var _a;
@@ -171,12 +574,12 @@ var MoraCore = (() => {
     const result = [];
     let start = -1, last = -1, sum = 0, count = 0;
     const finish = () => {
-      if (start >= 0 && (last + 1 - start) / v.rate >= 0.18) result.push({ start: start / v.rate, end: (last + 1) / v.rate, confidence: clamp(sum / Math.max(1, count)) });
+      if (start >= 0 && (last + 1 - start) / v.rate >= 0.18) result.push({ start: start / v.rate, end: (last + 1) / v.rate, confidence: clamp2(sum / Math.max(1, count)) });
       start = last = -1;
       sum = count = 0;
     };
     for (let i = 0; i < v.values.length; i++) {
-      const x = Number.isFinite(v.values[i]) ? clamp(v.values[i]) : 0;
+      const x = Number.isFinite(v.values[i]) ? clamp2(v.values[i]) : 0;
       if (start < 0) {
         if (x < 0.52) continue;
         start = i;
@@ -295,7 +698,7 @@ var MoraCore = (() => {
       ip += 10 ** (Math.max(-120, Math.min(12, band[i])) / 10);
       n++;
     }
-    return n ? clamp((ip + clamp(gain) ** 2 * vp) / Math.max(1e-12, ip + vp)) : 1;
+    return n ? clamp2((ip + clamp2(gain) ** 2 * vp) / Math.max(1e-12, ip + vp)) : 1;
   }
   function vocalStarts(analysis, limit = 75) {
     const v = analysis.vocalActivity;
@@ -310,7 +713,7 @@ var MoraCore = (() => {
     if (!A.vocalActivity || !B.vocalActivity) return 0;
     const aGap = 1 - vocalMean(A, aSwap - 0.25, aSwap + 0.2);
     const before = vocalMean(B, bSwap - 0.9, bSwap - 0.1), after = vocalMean(B, bSwap + 0.1, bSwap + 0.9);
-    const arrival = clamp((after - before + 0.15) / 0.65);
+    const arrival = clamp2((after - before + 0.15) / 0.65);
     return 0.45 * aGap + 0.55 * arrival;
   }
   function lastAudible(g, D) {
@@ -482,7 +885,7 @@ var MoraCore = (() => {
       const sum = [0];
       for (let i = 0; i < N; i++) {
         const t = i * STEP;
-        sum.push(sum[i] + clamp((vocalMean(an, src(t), src(t + STEP)) - 0.15) / 0.7) * pointValue(g, t) * STEP);
+        sum.push(sum[i] + clamp2((vocalMean(an, src(t), src(t + STEP)) - 0.15) / 0.7) * pointValue(g, t) * STEP);
       }
       return (t) => sum[Math.max(0, Math.min(N, Math.round(t / STEP)))];
     };
@@ -496,7 +899,7 @@ var MoraCore = (() => {
       const x = srcB(b);
       const testedFade = fitFadeInBreath(b, fadeB, "in", phrasesB, lyricsB, plan.bEntry, plan.tempoB, D);
       let bGap = (1 - vocalMean(B, x - 0.15, x + 0.1)) * phraseGap(phrasesB, srcB(b), srcB(b + testedFade + 0.035));
-      let arrival = clamp((vocalMean(B, x + 0.1, x + 0.9) - 0.25) / 0.4);
+      let arrival = clamp2((vocalMean(B, x + 0.1, x + 0.9) - 0.25) / 0.4);
       let wordSafeBonus = 0;
       if (lyricsB) {
         const open = srcB(b + testedFade), from = srcB(b);
@@ -526,7 +929,7 @@ var MoraCore = (() => {
       const t = srcA(e);
       const testedFade = fitFadeInBreath(e, SHORT, "out", phrasesA, lyricsA, plan.aExit, plan.tempoA, D);
       let aGap = (1 - vocalMean(A, t - SHORT - 0.05, t + 0.35)) * phraseGap(phrasesA, srcA(Math.max(0, e - testedFade)), t);
-      let phraseEnd = clamp((vocalMean(A, t - 1.6, t - 0.2) - 0.25) / 0.4);
+      let phraseEnd = clamp2((vocalMean(A, t - 1.6, t - 0.2) - 0.25) / 0.4);
       let split = false;
       if (lyricsA) {
         const from = srcA(Math.max(0, e - testedFade));
@@ -554,7 +957,7 @@ var MoraCore = (() => {
         const candidate = drop ? incomingAt(e) : incoming[index];
         const { b, bGap, score: bScore } = candidate;
         if (b > hi + 1e-9) continue;
-        const score = aScore + bScore + 0.1 * clamp((b - e) / window);
+        const score = aScore + bScore + 0.1 * clamp2((b - e) / window);
         if (score > best.score) best = { score, aEnd: e, aGap, bStart: b, bGap };
       }
     }
@@ -682,7 +1085,9 @@ var MoraCore = (() => {
       if (!Number.isFinite(end) || length < 1.2 || length > 8 || Math.abs(length - g.period * 4 * bars) > 0.015 || until - start < length * 1.4 || until - start > length * 3.5 || start < crossfade) continue;
       const level2 = mean(start, end), tail = mean(Math.max(end, until - 1), until);
       if (!Number.isFinite(level2) || !Number.isFinite(tail) || level2 < A.bodyRmsDb - 5 || level2 - tail < 5 || Math.abs(mean(start, start + length / 2) - mean(start + length / 2, end)) > 2) continue;
-      const roll = s.djPhrasing !== false && s.style === "auto" && length >= 1.6 && until - start >= length * 1.875 ? [{ at: end, length: length / 2 }, { at: end + length / 2, length: length / 4 }] : void 0;
+      const gb = B.beat;
+      const clocksAgree = (gb == null ? void 0 : gb.stable) && gb.confidence >= 0.7 && gb.jitterMs <= 16 && tempoRelation(60 / g.period, 60 / gb.period).stretchPercent <= Math.min(2, s.maxStretchPercent);
+      const roll = clocksAgree && s.djPhrasing !== false && s.style === "auto" && length >= 1.6 && until - start >= length * 1.875 ? [{ at: end, length: length / 2 }, { at: end + length / 2, length: length / 4 }] : void 0;
       return {
         ...p,
         id: `${p.id}_loop`,
@@ -1036,8 +1441,8 @@ var MoraCore = (() => {
   // packages/core/src/plan/fullmix.ts
   var voiceUnknown = (an, s) => s.stemMixing === false || !(an == null ? void 0 : an.vocalActivity);
   var fullMixPair = (A, B, s) => voiceUnknown(A, s) || voiceUnknown(B, s);
-  var clamp2 = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
-  var r3 = (x) => Math.round(x * 1e3) / 1e3;
+  var clamp3 = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  var r32 = (x) => Math.round(x * 1e3) / 1e3;
   function laneValue(p, deck, name, t) {
     var _a, _b;
     return pointValue((_b = (_a = p.automation.find((l) => l.deck === deck && l.lane === name)) == null ? void 0 : _a.points) != null ? _b : [[0, name === "filter" || name === "echo" ? 0 : 1]], t);
@@ -1059,7 +1464,7 @@ var MoraCore = (() => {
   var MID_HZ = [250, 700, 1800];
   var HIGH_HZ = [3500, 6e3, 9e3];
   function sweepPower(v, hz) {
-    const a = clamp2(Math.abs(v));
+    const a = clamp3(Math.abs(v));
     if (a < 1e-6) return 1;
     const upper = 48e3 * 0.45, fc = v > 0 ? 20 * Math.exp(Math.log(300) * a) : upper * Math.exp(Math.log(180 / upper) * a);
     const wet = Math.min(1, a / 0.08);
@@ -1067,6 +1472,11 @@ var MoraCore = (() => {
       const r5 = (f / fc) ** 4, h = Math.sqrt(v > 0 ? r5 / (1 + r5) : 1 / (1 + r5));
       return sum + (1 - wet + wet * h) ** 2;
     }, 0) / hz.length;
+  }
+  function leadBandRetention(p, deck, t) {
+    const filter = laneValue(p, deck, "filter", t);
+    const weighted = 0.1 * laneValue(p, deck, "low", t) ** 2 * sweepPower(filter, LOW_HZ) + 0.65 * laneValue(p, deck, "mid", t) ** 2 * sweepPower(filter, MID_HZ) + 0.25 * laneValue(p, deck, "high", t) ** 2 * sweepPower(filter, HIGH_HZ);
+    return Math.sqrt(Math.max(0, weighted));
   }
   function deckPower(p, an, deck, t) {
     var _a;
@@ -1088,7 +1498,7 @@ var MoraCore = (() => {
     for (let t = D; t >= 0; t -= 0.1) {
       const src = p.aExit + integrateTempo(p.tempoA, t), b = bands(A, src), q = deckPower(p, A, "A", t);
       if (!b || !q) continue;
-      if (q.total >= 0.1 * (b[0] + b[1] + b[2]) * 10 ** (p.gainA / 10)) return { t: r3(t), source: r3(src) };
+      if (q.total >= 0.1 * (b[0] + b[1] + b[2]) * 10 ** (p.gainA / 10)) return { t: r32(t), source: r32(src) };
     }
     return { t: 0, source: p.aExit };
   }
@@ -1154,17 +1564,33 @@ var MoraCore = (() => {
     const c = an.curves, i = Math.round(src * c.rate);
     return i >= 0 && i < c.midDensity.length ? c.midDensity[i] : 0;
   };
-  function leadRiskSeconds(p, A, B) {
+  function leadExposure(p, A, B) {
     var _a;
-    let s = 0;
+    let seconds = 0, run = 0, longest = 0;
     for (let t = 0.25; t < p.duration; t += 0.5) {
       const tb = t - ((_a = p.bDelay) != null ? _a : 0);
-      if (tb < 0) continue;
-      const ma = laneValue(p, "A", "gain", t) * laneValue(p, "A", "mid", t), mb = laneValue(p, "B", "gain", tb) * laneValue(p, "B", "mid", tb);
-      if (ma < 0.5 || mb < 0.5) continue;
-      if (density(A, p.aExit + integrateTempo(p.tempoA, t)) >= bodyDensity(A) && density(B, p.bEntry + integrateTempo(p.tempoB, tb)) >= bodyDensity(B)) s += 0.5;
+      const audible = (an, deck, tt) => {
+        if (tt < 0) return 0;
+        const src = (deck === "A" ? p.aExit : p.bEntry) + integrateTempo(deck === "A" ? p.tempoA : p.tempoB, tt);
+        if (src < an.audibleStart || src >= an.audibleEnd) return 0;
+        const audible2 = laneValue(p, deck, "gain", tt) * leadBandRetention(p, deck, tt);
+        return clamp3(audible2) * clamp3(density(an, src) / Math.max(0.05, bodyDensity(an)));
+      };
+      const overlap = Math.min(audible(A, "A", t), audible(B, "B", tb));
+      const dt = Math.min(0.5, p.duration - (t - 0.25));
+      seconds += overlap * dt;
+      run = overlap > 0.1 ? run + overlap * dt : 0;
+      longest = Math.max(longest, run);
     }
-    return s;
+    return { seconds: r32(seconds), run: r32(longest) };
+  }
+  function hasMaterialMixRegression(base, candidate) {
+    if (!base || !candidate) return false;
+    const increased = (field, margin, ratio = 0) => {
+      const x = base[field], y = candidate[field];
+      return typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y) && y > x + Math.max(margin, x * ratio);
+    };
+    return increased("leadRisk", 1, 0.2) || increased("leadRun", 1, 0.2) || increased("doubleBass", 1) || increased("tonalClash", 1) || increased("spectralDamage", 1);
   }
   function fullMixCost(p, A, B, s) {
     var _a, _b;
@@ -1181,7 +1607,7 @@ var MoraCore = (() => {
     const endB = p.bEntry + integrateTempo(p.tempoB, D - ((_a = p.bDelay) != null ? _a : 0));
     const after = power(B, endB, Math.min(B.audibleEnd, endB + 4)) + p.gainB;
     const bodyLowA = power(A, A.audibleStart, A.audibleEnd, A.curves.lowDb), bodyLowB = power(B, B.audibleStart, B.audibleEnd, B.curves.lowDb);
-    let hole = 0, unsupported = 0, jump = 0, doubleBass = 0, prev = null;
+    let hole = 0, unsupported = 0, jump = 0, doubleBass = 0, openingSuppression = 0, spectralDamage = 0, prev = null;
     for (let t = 0.25; t < D; t += 0.5) {
       const a = deckPower(p, A, "A", t), b = deckPower(p, B, "B", t);
       if (!a || !b) return null;
@@ -1192,6 +1618,16 @@ var MoraCore = (() => {
       prev = level2;
       const srcA = p.aExit + integrateTempo(p.tempoA, t), tb = t - ((_b = p.bDelay) != null ? _b : 0);
       const srcB = tb < 0 ? -1 : p.bEntry + integrateTempo(p.tempoB, tb);
+      const dt = Math.min(0.5, D - (t - 0.25));
+      if (tb >= 0 && tb < 12 && srcB < B.audibleEnd && power(B, srcB - 0.25, srcB + 0.25) > B.bodyRmsDb - 12) {
+        const content = clamp3(density(B, srcB) / Math.max(0.05, bodyDensity(B)));
+        const delivery = laneValue(p, "B", "gain", tb) * leadBandRetention(p, "B", tb);
+        openingSuppression += dt * content * clamp3(1 - delivery / 0.5);
+      }
+      for (const [deck, tt, contribution, other] of [["A", t, a, b], ["B", tb, b, a]]) {
+        if (tt >= 0 && contribution.total > other.total && laneValue(p, deck, "gain", tt) >= 0.5)
+          spectralDamage += dt * clamp3((0.6 - laneValue(p, deck, "mid", tt)) / 0.6);
+      }
       if (power(A, srcA - 0.5, srcA + 0.5) < before - p.gainA - 12 && (srcB < 0 || power(B, srcB - 0.5, srcB + 0.5) < after - p.gainB - 8)) unsupported += 0.5;
       const lowA = 10 * Math.log10(Math.max(1e-12, a.low)) - p.gainA, lowB = 10 * Math.log10(Math.max(1e-12, b.low)) - p.gainB;
       if (lowA >= bodyLowA - 4 && lowB >= bodyLowB - 4) doubleBass += 0.5;
@@ -1199,26 +1635,31 @@ var MoraCore = (() => {
     const exit = effectiveExit(p, A);
     const closureMiss = A.structure ? 1 - closureAt(A.structure, exit.source) : 0.5;
     const rest = Math.max(0, A.audibleEnd - exit.source);
-    const restDensity = rest > 0 ? density(A, (exit.source + A.audibleEnd) / 2) : 0;
-    const cutA = rest <= 2 ? 0 : clamp2(rest / (restDensity < 0.18 ? 45 : 14));
+    const restDensity = rest > 0 ? meanDensity(A, exit.source, A.audibleEnd) : 0;
+    const cutScale = rest / (restDensity < 0.18 ? 45 : 14);
+    const cutA = rest <= 2 ? 0 : cutScale + 0.25 * Math.max(0, cutScale - 1) ** 1.3;
     const unknownB = voiceUnknown(B, s), skipped = Math.max(0, p.bEntry - B.audibleStart);
     const skippedDensity = skipped > 5 ? meanDensity(B, B.audibleStart, p.bEntry) / bodyDensity(B) : 0;
-    const skippedUnknownB = unknownB && skipped > 5 ? (skipped - 5) * clamp2((skippedDensity - 0.7) / 0.3) : 0;
-    const pickup = pickupLost(B, p.bEntry), leadRisk = leadRiskSeconds(p, A, B), tonalClash = tonalClashSeconds(p, A, B);
-    const total = 0.25 * closureMiss + 0.2 * cutA + 0.15 * pickup + 0.05 * Math.max(0, hole) + 0.1 * unsupported + 0.03 * Math.max(0, jump) + 0.3 * doubleBass / D + 0.3 * leadRisk / D + 0.2 * tonalClash / D + 5e-3 * skippedUnknownB + 0.15 * clamp2((10 - D) / 10);
+    const skippedUnknownB = unknownB && skipped > 5 ? (skipped - 5) * clamp3((skippedDensity - 0.7) / 0.3) : 0;
+    const exposure = leadExposure(p, A, B);
+    const pickup = pickupLost(B, p.bEntry), leadRisk = exposure.seconds, leadRun = exposure.run, tonalClash = tonalClashSeconds(p, A, B);
+    const total = 0.25 * closureMiss + 0.2 * cutA + 0.15 * pickup + 0.05 * Math.max(0, hole) + 0.1 * unsupported + 0.03 * Math.max(0, jump) + 0.3 * doubleBass / D + 0.2 * leadRisk / D + 0.025 * leadRisk + 0.02 * leadRun + 0.2 * tonalClash / D + 5e-3 * skippedUnknownB + 0.06 * Math.max(0, openingSuppression - 1) + 0.05 * spectralDamage + 0.15 * clamp3((10 - D) / 10);
     if (!Number.isFinite(total)) return null;
     return {
-      total: r3(total),
-      closureMiss: r3(closureMiss),
-      cutA: r3(cutA),
+      total: r32(total),
+      closureMiss: r32(closureMiss),
+      cutA: r32(cutA),
       pickup,
-      holeDb: r3(Math.max(0, hole)),
+      holeDb: r32(Math.max(0, hole)),
       unsupported,
-      jumpDb: r3(Math.max(0, jump)),
+      jumpDb: r32(Math.max(0, jump)),
       doubleBass,
       leadRisk,
+      leadRun,
       tonalClash,
-      skippedUnknownB: r3(skippedUnknownB)
+      skippedUnknownB: r32(skippedUnknownB),
+      openingSuppression: r32(openingSuppression),
+      spectralDamage: r32(spectralDamage)
     };
   }
 
@@ -1532,43 +1973,533 @@ var MoraCore = (() => {
     }
   }
 
+  // packages/core/src/plan/human-scenarios.ts
+  function sequentialRelayAudition(base, A, B, s) {
+    var _a, _b;
+    if (!s.enabled || base.debug.processingAllowed === false) return null;
+    const endA = Math.min(A.duration, A.audibleEnd), entry = Math.max(0, B.audibleStart), endB = Math.min(B.duration, B.audibleEnd);
+    const hold = 0.85, fade = 0.15, separation = 0.05, bSpan = 0.5, duration = hold + fade + separation + bSpan;
+    if (![endA, entry, endB, A.audibleStart, base.aExit, s.maxBlendSeconds].every(Number.isFinite) || s.maxBlendSeconds < duration || endB - entry < bSpan) return null;
+    const afterClosure = separation + bSpan, minClose = Math.max(A.audibleStart + hold + fade, base.aExit + hold + fade, endA - 12);
+    const maxClose = endA - afterClosure;
+    let close = ((_b = (_a = A.structure) == null ? void 0 : _a.segments) != null ? _b : []).filter((x) => Number.isFinite(x.end) && x.endClosure >= 0.75 && x.end >= minClose && x.end <= maxClose).map((x) => x.end).sort((a, b) => b - a)[0];
+    let evidence = "measured structural closure";
+    if (close === void 0) {
+      const c = A.curves, rate = c == null ? void 0 : c.rate, from = Math.floor((endA - 1.5) * rate), to = Math.ceil(endA * rate);
+      if (!(rate > 0) || from < 0 || to > c.rmsDb.length || !Number.isFinite(A.bodyRmsDb)) return null;
+      const values = c.rmsDb.slice(from, to);
+      if (!values.length || !values.every(Number.isFinite)) return null;
+      const mean = 10 * Math.log10(values.reduce((sum, db) => sum + 10 ** (db / 10), 0) / values.length);
+      if (!(mean < A.bodyRmsDb - 10) || maxClose < minClose) return null;
+      close = maxClose;
+      evidence = "measured quiet end tail";
+    }
+    const {
+      beatAlign: _beat,
+      tempoA: _ta,
+      loopA: _loop,
+      tapeStopA: _stop,
+      vocalA: _va,
+      vocalB: _vb,
+      echo: _echo,
+      voiceEcho: _ve,
+      entrySelection: _entry,
+      fallbackReason: _fallback,
+      ...clean
+    } = base;
+    const bDelay = hold + fade + separation;
+    return { name: "sequential-relay", auditionOnly: true, plan: {
+      ...clean,
+      id: `${base.id}:sequential-relay`,
+      version: PLANNER_VERSION,
+      method: "phrase_cut",
+      aExit: close - hold - fade,
+      bEntry: entry,
+      duration,
+      gap: 0,
+      bDelay,
+      swapAt: bDelay,
+      tempoB: [[0, 1]],
+      confidence: Math.min(base.confidence, 0.5),
+      automation: [
+        { deck: "A", lane: "gain", points: [[0, 1], [hold, 1], [hold + fade, 0], [duration, 0]] },
+        { deck: "B", lane: "gain", points: [[0, 0], [0.05, 1], [bSpan, 1]] }
+      ],
+      entrySelection: { kind: "start", skippedSeconds: 0, confidence: 1 },
+      reasons: ["\u041F\u0440\u043E\u0431\u043D\u0430\u044F \u043F\u043E\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u043D\u0430\u044F \u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0430: A \u0443\u0445\u043E\u0434\u0438\u0442 \u0434\u043E \u0437\u0430\u043F\u0443\u0441\u043A\u0430 B; \u0442\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u0435"],
+      debug: { humanScenario: {
+        policy: "human-1",
+        kind: "sequential-relay",
+        auditionOnly: true,
+        evidence,
+        sourceEndA: close,
+        remainingASeconds: Math.max(0, endA - close),
+        preservedOpeningB: true,
+        nativeTempo: true,
+        limits: ["may-cut-A-phrase", "structure-is-not-word-timing", "not-beatmatched", "requires-listening"]
+      } }
+    } };
+  }
+  function complementaryHandoffAudition(base) {
+    var _a, _b;
+    if (base.method !== "beatmatch_blend" || !base.beatAlign || base.debug.processingAllowed === false || base.loopA || base.echo || base.voiceEcho || base.tapeStopA || base.vocalA || base.vocalB || base.gap !== 0) return null;
+    const delay = (_a = base.bDelay) != null ? _a : 0, duration = base.duration, span = duration - delay;
+    const gainA = base.automation.filter((l) => l.deck === "A" && l.lane === "gain");
+    const gainB = base.automation.filter((l) => l.deck === "B" && l.lane === "gain");
+    const points = (_b = gainB[0]) == null ? void 0 : _b.points;
+    const bpm = base.beatAlign.bpmA;
+    if (![delay, duration, base.swapAt, bpm].every(Number.isFinite) || delay < 0 || span < 1 || base.swapAt < delay || base.swapAt > duration || bpm <= 0 || gainA.length !== 1 || gainB.length !== 1 || !points || points.length < 2 || points.some(([t, v], i) => !Number.isFinite(t) || !Number.isFinite(v) || t < 0 || t > span || v < 0 || v > 1 || i > 0 && t <= points[i - 1][0]) || points[0][0] !== 0 || points[0][1] !== 0 || points.at(-1)[0] !== span || points.at(-1)[1] !== 1) return null;
+    const width = Math.min(3, Math.max(1, 240 / bpm), span);
+    const start = Math.max(0, Math.min(span - width, base.swapAt - delay - width / 2)), end = start + width;
+    const ramp = (t) => Math.max(0, Math.min(1, (t - start) / width));
+    const knots = [.../* @__PURE__ */ new Set([0, span, start, end, ...points.map(([t]) => t)])].sort((a, b) => a - b);
+    const intersections = [];
+    for (let i = 1; i < knots.length; i++) {
+      const l = knots[i - 1], r5 = knots[i], dl = pointValue(points, l) - ramp(l), dr = pointValue(points, r5) - ramp(r5);
+      if (dl * dr < 0) intersections.push(l + (r5 - l) * dl / (dl - dr));
+    }
+    const times = [...knots, ...intersections].sort((a, b) => a - b);
+    const bPoints = times.map((t) => [t, Math.max(pointValue(points, t), ramp(t))]);
+    const aPoints = [
+      ...delay > 0 ? [[0, 1]] : [],
+      ...bPoints.map(([t, v]) => [t + delay, 1 - v])
+    ];
+    return { name: "complementary-handoff", auditionOnly: true, plan: {
+      ...base,
+      id: `${base.id}:complementary-handoff`,
+      version: PLANNER_VERSION,
+      automation: base.automation.map((l) => l === gainA[0] ? { ...l, points: aPoints } : l === gainB[0] ? { ...l, points: bPoints } : l),
+      reasons: [...base.reasons, "\u041F\u0440\u043E\u0431\u043D\u0430\u044F \u0432\u0441\u0442\u0440\u0435\u0447\u043D\u0430\u044F \u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0430 \u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u0438; \u0442\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u0435"],
+      debug: { ...base.debug, humanScenario: {
+        policy: "human-1",
+        kind: "complementary-handoff",
+        auditionOnly: true,
+        start: start + delay,
+        end: end + delay,
+        limits: ["original-intro-may-be-quiet", "voice-and-rhythm-unknown", "requires-listening"]
+      } }
+    } };
+  }
+  function cleanOutAudition(base, A) {
+    var _a, _b, _c, _d, _e;
+    if (base.method !== "beatmatch_blend" || !base.beatAlign || base.loopA || base.echo || base.tapeStopA || base.duration < 4) return null;
+    const gainA = base.automation.find((l) => l.deck === "A" && l.lane === "gain");
+    if (!gainA || !((_a = A.beat) == null ? void 0 : _a.stable) || !(A.beat.period > 0)) return null;
+    const b = (lane2, t) => {
+      var _a2, _b2;
+      return pointValue((_b2 = (_a2 = base.automation.find((l) => l.deck === "B" && l.lane === lane2)) == null ? void 0 : _a2.points) != null ? _b2 : [[0, 1]], t);
+    };
+    const delay = (_b = base.bDelay) != null ? _b : 0;
+    let start = -1;
+    for (let t = Math.max(0, delay); t <= base.duration - 1; t += 0.05) {
+      const tb = t - delay;
+      if (["gain", "low", "mid", "high"].every((l) => b(l, tb) >= 0.95) && pointValue((_d = (_c = base.automation.find((l) => l.deck === "B" && l.lane === "filter")) == null ? void 0 : _c.points) != null ? _d : [[0, 0]], tb) === 0 && pointValue(gainA.points, t) >= 0.3) {
+        start = t;
+        break;
+      }
+    }
+    if (start < 0) return null;
+    const tempo = pointValue((_e = base.tempoA) != null ? _e : [[0, 1]], start);
+    if (!(tempo > 0)) return null;
+    const end = Math.min(base.duration, start + 4 * A.beat.period / tempo);
+    if (end - start < 1) return null;
+    const r34 = (n) => Math.round(n * 1e3) / 1e3;
+    const knots = [.../* @__PURE__ */ new Set([...gainA.points.map(([t]) => t), ...Array.from({ length: 17 }, (_, i) => r34(start + (end - start) * i / 16))])].sort((a, b2) => a - b2);
+    const points = knots.map((t) => [t, r34(pointValue(gainA.points, t) * (t <= start ? 1 : t >= end ? 0 : Math.cos((t - start) / (end - start) * Math.PI / 2)))]);
+    return { name: "clean-out", auditionOnly: true, plan: {
+      ...base,
+      id: `${base.id}:clean-out`,
+      automation: base.automation.map((l) => l === gainA ? { ...l, points } : l),
+      reasons: [...base.reasons, "\u041F\u0440\u043E\u0431\u043D\u044B\u0439 \u043F\u043B\u0430\u0432\u043D\u044B\u0439 \u0432\u044B\u0445\u043E\u0434 \u0432\u0441\u0435\u0439 \u0434\u0435\u043A\u0438 A \u043F\u043E\u0441\u043B\u0435 \u043F\u0440\u0438\u0445\u043E\u0434\u0430 B; \u0442\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u0435"],
+      debug: { ...base.debug, humanScenario: { policy: "human-1", kind: "clean-out", auditionOnly: true, start: r34(start), end: r34(end), limits: ["may-cut-A-phrase", "requires-listening"] } }
+    } };
+  }
+  function humanTransitionScenarios(base, A, B, s) {
+    var _a, _b, _c, _d;
+    const result = [];
+    if (!s.enabled || base.debug.processingAllowed === false) return result;
+    const endA = Math.min(A.duration, A.audibleEnd), entry = Math.max(0, B.audibleStart);
+    const roomB = Math.min(B.duration, B.audibleEnd) - entry;
+    if (![endA, entry, roomB, s.maxBlendSeconds].every(Number.isFinite) || roomB < 0.5 || endA - A.audibleStart < 0.5 || s.maxBlendSeconds < 0.5) return result;
+    const addManual = () => {
+      const complementary = complementaryHandoffAudition(base);
+      if (complementary) result.push(complementary);
+      const cleanOut = cleanOutAudition(base, A);
+      if (cleanOut) result.push(cleanOut);
+      const relay = sequentialRelayAudition(base, A, B, s);
+      if (relay) result.push(relay);
+    };
+    const bothUnknown = s.stemMixing === false || !A.vocalActivity && !B.vocalActivity;
+    const ordinaryAuto = bothUnknown && s.style === "auto";
+    const shakyGrid = [A.beat, B.beat].some((g) => g && (g.confidence < 0.55 || g.jitterMs > 20));
+    const strongClosure = (end) => {
+      var _a2;
+      return !!((_a2 = A.structure) == null ? void 0 : _a2.segments.some((segment) => segment.endClosure >= 0.75 && Math.abs(segment.end - end) < 1e-3));
+    };
+    const add = (name, end, span, delay, fade, evidence) => {
+      const start = end - span, bSpan = span - delay;
+      if (start < Math.max(A.audibleStart, base.aExit) - 1e-3 || end > endA || bSpan > roomB || bSpan < 0.1) return;
+      const {
+        beatAlign: _beat,
+        tempoA: _ta,
+        loopA: _loop,
+        tapeStopA: _stop,
+        vocalA: _va,
+        vocalB: _vb,
+        echo: _echo,
+        voiceEcho: _ve,
+        entrySelection: _entry,
+        fallbackReason: _fallback,
+        ...clean
+      } = base;
+      const pointsA = [[0, 1]];
+      if (span > fade) pointsA.push([span - fade, 1]);
+      pointsA.push([span, 0]);
+      const attack = Math.min(0.12, bSpan / 3);
+      const auditionOnly = !(ordinaryAuto && (!base.beatAlign || shakyGrid) && (name === "natural-tail-start" || name === "section-handoff" && strongClosure(end)));
+      result.push({ name, auditionOnly, plan: {
+        ...clean,
+        id: `${base.id}:${name}`,
+        version: PLANNER_VERSION,
+        method: name === "natural-tail-start" ? "crossfade" : "phrase_cut",
+        aExit: start,
+        bEntry: entry,
+        duration: span,
+        gap: 0,
+        bDelay: delay,
+        swapAt: delay + attack,
+        tempoB: [[0, 1]],
+        confidence: Math.min(base.confidence, 0.65),
+        automation: [
+          { deck: "A", lane: "gain", points: pointsA },
+          { deck: "B", lane: "gain", points: [[0, 0], [attack, 1], [bSpan, 1]] }
+        ],
+        reasons: [name === "natural-tail-start" ? "\u0415\u0441\u0442\u0435\u0441\u0442\u0432\u0435\u043D\u043D\u044B\u0439 \u0445\u0432\u043E\u0441\u0442 A \u043F\u0435\u0440\u0435\u0434 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u043C \u043D\u0430\u0447\u0430\u043B\u043E\u043C B" : strongClosure(end) ? "\u041A\u043E\u0440\u043E\u0442\u043A\u0430\u044F \u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0430 \u043F\u043E\u043B\u043D\u043E\u0439 \u0437\u0430\u043F\u0438\u0441\u0438 \u0443 \u0441\u0442\u0440\u0443\u043A\u0442\u0443\u0440\u043D\u043E\u0433\u043E \u0437\u0430\u043A\u0440\u044B\u0442\u0438\u044F A" : "\u041F\u0440\u043E\u0431\u043D\u0430\u044F \u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0430 \u0443 \u043F\u0440\u0435\u0434\u043F\u043E\u043B\u0430\u0433\u0430\u0435\u043C\u043E\u0439 \u0433\u0440\u0430\u043D\u0438\u0446\u044B \u0444\u0440\u0430\u0437\u044B A"],
+        entrySelection: { kind: "start", skippedSeconds: 0, confidence: 1 },
+        debug: { humanScenario: {
+          policy: "human-1",
+          kind: name === "natural-tail-start" ? "natural-tail" : "phrase-handoff",
+          name,
+          evidence,
+          sourceEndA: end,
+          preservedOpeningB: true,
+          nativeTempo: true,
+          auditionOnly,
+          limits: ["structure-is-not-word-timing", "not-beatmatched"]
+        } }
+      } });
+    };
+    const closures = [
+      ...(_b = (_a = A.structure) == null ? void 0 : _a.segments.filter((x) => x.endClosure >= 0.65).map((x) => x.end)) != null ? _b : [],
+      ...A.phraseConfidence >= 0.65 ? A.phrases : []
+    ].filter((t) => Number.isFinite(t) && t >= Math.max(base.aExit + 0.5, endA - 12) && t <= endA).sort((a, b) => b - a);
+    if (closures.length) {
+      const end = closures[0], span = Math.min(1.2, s.maxBlendSeconds, end - Math.max(A.audibleStart, base.aExit), roomB + 0.35);
+      if (span >= 0.5) add("section-handoff", end, span, span * 0.65, span * 0.55, strongClosure(end) ? "late measured structural closure; short full-deck overlap" : "phrase-grid hypothesis; audition only");
+    }
+    const curve = A.curves, rate = curve == null ? void 0 : curve.rate;
+    const mean = (from, to) => {
+      if (!(rate > 0)) return NaN;
+      const lo = Math.max(0, Math.floor(from * rate)), hi = Math.ceil(to * rate);
+      if (hi > curve.rmsDb.length) return NaN;
+      const values = curve.rmsDb.slice(lo, hi);
+      return values.length && values.every(Number.isFinite) ? 10 * Math.log10(values.reduce((sum, x) => sum + 10 ** (x / 10), 0) / values.length) : NaN;
+    };
+    const tail = Math.min(4, s.maxBlendSeconds, endA - Math.max(A.audibleStart, base.aExit));
+    if (tail >= 1.5 && roomB >= 0.5) {
+      const early = mean(endA - tail, endA - tail / 2), late = mean(endA - 0.7, endA);
+      if (late < early - 6 && late < A.bodyRmsDb - 10) add("natural-tail-start", endA, tail, tail - 0.5, 0.25, "measured declining RMS tail; B starts at audible opening");
+    }
+    const ga = A.beat, gb = B.beat;
+    if (s.eqHandoff && s.djPhrasing !== false && closures.length && (ga == null ? void 0 : ga.stable) && (gb == null ? void 0 : gb.stable) && ga.confidence >= 0.75 && gb.confidence >= 0.75 && ga.bpm > 0 && gb.bpm > 0 && Math.abs(ga.bpm / gb.bpm - 1) <= 0.025) {
+      const average = (values, from, to) => {
+        if (!(B.curves.rate > 0) || Math.ceil(to * B.curves.rate) > values.length) return NaN;
+        const xs = values.slice(Math.max(0, Math.floor(from * B.curves.rate)), Math.ceil(to * B.curves.rate));
+        return xs.length && xs.every(Number.isFinite) ? 10 * Math.log10(xs.reduce((a, b) => a + 10 ** (b / 10), 0) / xs.length) : NaN;
+      };
+      const arrival = ((_d = (_c = B.structure) == null ? void 0 : _c.segments) != null ? _d : []).find((segment) => {
+        const t = segment.start, lead = t - entry;
+        if (lead < 2 || lead > 8 || lead + 0.4 > s.maxBlendSeconds || lead + 1.5 > roomB || segment.novelty < 0.5) return false;
+        const before = average(B.curves.rmsDb, entry, t), after = average(B.curves.rmsDb, t, Math.min(t + 1.5, B.audibleEnd));
+        const lowBefore = average(B.curves.lowDb, entry, t), lowAfter = average(B.curves.lowDb, t, Math.min(t + 1.5, B.audibleEnd));
+        return before < B.bodyRmsDb - 5 && after - before >= 4 && lowAfter - lowBefore >= 4;
+      });
+      if (arrival) {
+        const lead = arrival.start - entry, duration = lead + 0.4;
+        const close = closures.find((t) => t + 0.4 <= endA && t - lead >= Math.max(A.audibleStart, base.aExit) - 1e-3);
+        if (close === void 0) {
+          addManual();
+          return result;
+        }
+        const count = result.length;
+        add("arrival-build", close + 0.4, duration, 0, 0.65, "measured energy and bass arrival; quiet opening; voice unknown; preview only");
+        if (result.length > count) {
+          const candidate = result.at(-1);
+          candidate.auditionOnly = true;
+          const p = candidate.plan;
+          p.swapAt = lead;
+          p.automation = [
+            { deck: "A", lane: "gain", points: [[0, 1], [Math.max(0, lead - 0.25), 1], [duration, 0]] },
+            { deck: "B", lane: "gain", points: [[0, 0], [0.04, 0.7], [Math.max(0.04, lead - 0.3), 0.7], [lead, 1], [duration, 1]] },
+            { deck: "A", lane: "low", points: [[0, 1], [lead - 0.2, 1], [lead + 0.2, 0], [duration, 0]] },
+            { deck: "B", lane: "low", points: [[0, 0.35], [lead - 0.2, 0.35], [lead + 0.2, 1], [duration, 1]] }
+          ];
+          p.reasons = ["\u041F\u0440\u043E\u0431\u043D\u044B\u0439 \u0441\u043B\u044B\u0448\u0438\u043C\u044B\u0439 \u0432\u0445\u043E\u0434 B \u043A \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u043E\u043C\u0443 \u043F\u0440\u0438\u0445\u043E\u0434\u0443 \u044D\u043D\u0435\u0440\u0433\u0438\u0438; \u0442\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u0435"];
+          p.entrySelection.arrivalTime = arrival.start;
+          p.debug.humanScenario = { ...p.debug.humanScenario, kind: "arrival-build", arrivalSourceB: arrival.start, closureSourceA: close, auditionOnly: true, voiceStatus: "unknown" };
+        }
+      }
+    }
+    addManual();
+    return result;
+  }
+
   // packages/core/src/plan/feedback.ts
+  var GEOMETRY = "geometry-2";
   var PRIOR = 8;
   var WEIGHT = 0.8;
   var CAP = 0.15;
-  var FEATURE_COUNT = 5;
   var bucket = (x, edges, names) => {
     var _a;
     return (_a = names[edges.findIndex((e) => x < e)]) != null ? _a : names[names.length - 1];
   };
-  function ratingFeatures(plan, A, B) {
-    var _a, _b;
-    const m = plan.method;
+  var finite = (x) => typeof x === "number" && Number.isFinite(x);
+  var clamp4 = (x) => Math.max(0, Math.min(1, x));
+  function geometry(plan) {
+    var _a;
+    if (!finite(plan.duration) || plan.duration < 0 || !Array.isArray(plan.automation)) return null;
+    if (plan.automation.some((l) => !Array.isArray(l.points) || l.points.some((p) => !finite(p[0]) || !finite(p[1])))) return null;
+    const lane2 = (deck, name, t) => {
+      var _a2;
+      if (t < 0) return 0;
+      const points = (_a2 = plan.automation.find((l) => l.deck === deck && l.lane === name)) == null ? void 0 : _a2.points;
+      return (points == null ? void 0 : points.length) ? pointValue(points, t) : name === "filter" || name === "echo" || name === "voiceEcho" ? 0 : 1;
+    };
+    const mid = (deck, t) => {
+      var _a2;
+      const tt = t - (deck === "B" ? (_a2 = plan.bDelay) != null ? _a2 : 0 : 0);
+      return tt < 0 ? 0 : clamp4(lane2(deck, "gain", tt)) * clamp4(leadBandRetention(plan, deck, tt));
+    };
+    const steps = Math.max(1, Math.min(256, Math.ceil(plan.duration / 0.1))), dt = plan.duration / steps;
+    let midOverlap = 0, exitTime = 0, slope = 0, gainFloor = 2;
+    for (let i = 0; i < steps; i++) {
+      const t = (i + 0.5) * dt;
+      midOverlap += Math.min(mid("A", t), mid("B", t)) * dt;
+      gainFloor = Math.min(gainFloor, clamp4(lane2("A", "gain", t)) + clamp4(lane2("B", "gain", t - ((_a = plan.bDelay) != null ? _a : 0))));
+      if (mid("A", t) > 0.1) exitTime = (i + 1) * dt;
+    }
+    for (const l of plan.automation.filter((l2) => ["gain", "mid", "filter"].includes(l2.lane))) {
+      for (let i = 1; i < l.points.length; i++) {
+        const [a, x] = l.points[i - 1], [b, y] = l.points[i];
+        if (y !== x) slope = Math.max(slope, Math.abs(y - x) / Math.max(0.01, b - a));
+      }
+    }
+    return { midOverlap, slope, exitTime, gainFloor };
+  }
+  function ratingFeatures(plan, A, B, execution) {
+    var _a, _b, _c, _d, _e, _f, _g;
+    const m = plan.method, version = plan.version || "unknown";
     const stretch = (_b = (_a = plan.beatAlign) == null ? void 0 : _a.stretchPercent) != null ? _b : (A == null ? void 0 : A.beat) && (B == null ? void 0 : B.beat) ? tempoRelation(A.beat.bpm, B.beat.bpm).stretchPercent : null;
     const out = [`method:${m}`];
-    if (stretch !== null && Number.isFinite(stretch)) out.push(`bpm:${m}:${bucket(stretch, [2, 5, 8, 12], ["<2", "2-5", "5-8", "8-12", "12+"])}`);
-    if (plan.keyInfo) out.push(`key:${m}:${bucket(plan.keyInfo.compatibility, [0.5, 0.8], ["low", "mid", "high"])}`);
-    out.push(`length:${bucket(plan.duration, [4, 10, 20], ["<4", "4-10", "10-20", "20+"])}`);
-    out.push(`vocals:${plan.vocalA || plan.vocalB ? "masked" : "none"}`);
+    if (finite(stretch)) out.push(`bpm:${m}:${bucket(stretch, [2, 5, 8, 12], ["<2", "2-5", "5-8", "8-12", "12+"])}`);
+    if (plan.keyInfo && finite(plan.keyInfo.compatibility)) out.push(`key:${m}:${bucket(plan.keyInfo.compatibility, [0.5, 0.8], ["low", "mid", "high"])}`);
+    if (finite(plan.duration)) out.push(`length:${bucket(plan.duration, [4, 10, 20], ["<4", "4-10", "10-20", "20+"])}`);
+    const masks = (_d = (_c = execution == null ? void 0 : execution.outcome) == null ? void 0 : _c.stems) == null ? void 0 : _d.masks;
+    out.push(`vocals:${masks ? masks.A || masks.B ? "masked" : "none" : plan.vocalA || plan.vocalB ? "masked" : "none"}`);
+    const g = geometry(plan);
+    if (g) {
+      out.push(`mid-overlap:${GEOMETRY}:${bucket(g.midOverlap, [1, 3, 6, 10], ["<1", "1-3", "3-6", "6-10", "10+"])}`);
+      out.push(`slope:${GEOMETRY}:${bucket(g.slope, [0.15, 0.5, 2], ["slow", "medium", "fast", "cut"])}`);
+      out.push(`gain-floor:${GEOMETRY}:${bucket(g.gainFloor, [0.5, 0.85, 1.15], ["deep", "dip", "level", "boost"])}`);
+      if (finite(A == null ? void 0 : A.audibleEnd) && finite(plan.aExit)) {
+        const cut = Math.max(0, A.audibleEnd - plan.aExit - integrateTempo(plan.tempoA, g.exitTime));
+        out.push(`cut:${GEOMETRY}:${bucket(cut, [2, 8, 20, 40], ["<2", "2-8", "8-20", "20-40", "40+"])}`);
+      }
+      const round2 = (x) => Math.round(x * 1e3) / 1e3;
+      const recipe = {
+        method: m,
+        aExit: plan.aExit,
+        bEntry: plan.bEntry,
+        duration: plan.duration,
+        bDelay: (_e = plan.bDelay) != null ? _e : 0,
+        tempoA: plan.tempoA,
+        tempoB: plan.tempoB,
+        vocalA: plan.vocalA,
+        vocalB: plan.vocalB,
+        automation: [...plan.automation].sort((a, b) => `${a.deck}:${a.lane}`.localeCompare(`${b.deck}:${b.lane}`)),
+        echo: plan.echo,
+        voiceEcho: plan.voiceEcho,
+        loopA: plan.loopA,
+        tapeStopA: plan.tapeStopA,
+        gainA: plan.gainA,
+        gainB: plan.gainB
+      };
+      if (plan.fromTrackId && plan.toTrackId) out.push(`pair-recipe:${version}:${fnv1a(JSON.stringify([plan.fromTrackId, plan.toTrackId]))}:${fnv1a(JSON.stringify(recipe, (_, v) => typeof v === "number" ? round2(v) : v))}`);
+      const shape2 = typeof ((_f = plan.debug) == null ? void 0 : _f.variant) === "string" ? plan.debug.variant : "plain";
+      out.push(`shape:${version}:${shape2}`);
+      const phrase = (_g = plan.debug) == null ? void 0 : _g.phraseMix;
+      if (typeof (phrase == null ? void 0 : phrase.preset) === "string") out.push(`preset:${version}:${phrase.preset}`);
+      out.push(`rhythm:${GEOMETRY}:${plan.beatAlign ? "locked" : "free"}:${plan.loopA ? "loop" : "linear"}`);
+    }
+    if (finite(plan.bEntry) && finite(B == null ? void 0 : B.audibleStart)) out.push(`entry:${GEOMETRY}:${bucket(Math.max(0, plan.bEntry - B.audibleStart), [1, 8, 25], ["start", "1-8", "8-25", "25+"])}`);
+    if (finite(plan.bDelay)) out.push(`delay:${GEOMETRY}:${bucket(plan.bDelay, [0.1, 2, 6], ["none", "<2", "2-6", "6+"])}`);
     return out;
   }
   function ratingBias(stats, plan, A, B) {
+    var _a;
     const used = {};
     let sum = 0;
     for (const f of ratingFeatures(plan, A, B)) {
-      const c = stats.features[f];
-      if (!c) continue;
-      const dev = (c.good + PRIOR / 2) / (c.good + c.bad + PRIOR) - 0.5;
-      used[f] = Math.round(dev * 1e3) / 1e3;
-      sum += dev;
+      const add = (c, key, weight2 = 1) => {
+        if (!c) return;
+        const dev = (c.good + PRIOR / 2) / (c.good + c.bad + PRIOR) - 0.5;
+        used[key] = Math.round(dev * 1e3) / 1e3;
+        sum += dev * weight2;
+      };
+      const weight = f.startsWith("pair-recipe:") ? 2 : /^(method|bpm|key|length|vocals):/.test(f) ? 1 : 0.5;
+      add(stats.features[f], f, weight);
+      for (const [reason, evidence] of Object.entries((_a = stats.reasons) != null ? _a : {})) add(evidence == null ? void 0 : evidence[f], `${reason}/${f}`, weight);
     }
-    const bias = Math.max(-CAP, Math.min(CAP, WEIGHT * sum / FEATURE_COUNT));
-    return { bias: Math.round(bias * 1e3) / 1e3, features: used };
+    return { bias: Math.round(Math.max(-CAP, Math.min(CAP, WEIGHT * sum / 10)) * 1e3) / 1e3, features: used };
+  }
+
+  // packages/core/src/plan/rhythm-overlap.ts
+  var laneValue2 = (p, deck, t) => {
+    var _a;
+    const points = (_a = p.automation.find((l) => l.deck === deck && l.lane === "gain")) == null ? void 0 : _a.points;
+    return (points == null ? void 0 : points.length) ? pointValue(points, t) : 1;
+  };
+  function selectedGrid(an, p, deck, from, to) {
+    var _a, _b, _c, _d, _e;
+    const summary = (_b = (_a = p.beatAlign) == null ? void 0 : _a.regions) == null ? void 0 : _b[deck];
+    if (summary) {
+      const region = ((_c = an.beatRegions) != null ? _c : []).find((r5) => Math.abs(r5.start - summary.start) < 0.05 && Math.abs(r5.end - summary.end) < 0.05 && r5.start <= from && r5.end >= to);
+      if (!(region == null ? void 0 : region.accents)) return null;
+      return { grid: region, source: "region" };
+    }
+    const grid = an.beat;
+    if (!(grid == null ? void 0 : grid.accents) || ((_e = (_d = an.structure) == null ? void 0 : _d.gridCheck) == null ? void 0 : _e.periodHint)) return null;
+    return { grid, source: "global" };
+  }
+  function hasCoverage(grid, from, to) {
+    const { beats, period, confidence, jitterMs, accents } = grid;
+    if (!(period > 0 && Number.isFinite(period)) || !Number.isFinite(confidence) || confidence < 0.65 || grid.stable === false || !Number.isFinite(jitterMs) || jitterMs > 20 || !accents || accents.kick.length !== beats.length || accents.snare.length !== beats.length || !beats.length || beats.some((t, i) => !Number.isFinite(t) || i > 0 && t <= beats[i - 1]) || accents.kick.some((x) => !Number.isFinite(x) || x < 0) || accents.snare.some((x) => !Number.isFinite(x) || x < 0)) return false;
+    const inWindow = beats.filter((t) => t >= from && t < to);
+    if (inWindow.length < 8 || inWindow[0] - from > period * 1.5 || to - inWindow[inWindow.length - 1] > period * 1.5) return false;
+    return inWindow.every((t, i) => i === 0 || t - inWindow[i - 1] <= period * 1.5);
+  }
+  function outputEvents(plan, grid, deck, sourceFrom, sourceTo, A, B) {
+    var _a;
+    const acc = grid.accents;
+    const delay = deck === "B" ? (_a = plan.bDelay) != null ? _a : 0 : 0;
+    const cue = deck === "A" ? plan.aExit : plan.bEntry;
+    const tempo = deck === "A" ? plan.tempoA : plan.tempoB;
+    const events = [];
+    grid.beats.forEach((source, i) => {
+      var _a2;
+      if (source < sourceFrom || source >= sourceTo) return;
+      const out = delay + outputTimeAt(tempo, source - cue, Math.max(0, plan.duration - delay));
+      if (out < delay || out >= plan.duration || laneValue2(plan, deck, out - delay) <= 0) return;
+      const peer = deck === "A" ? "B" : "A", peerAnalysis = peer === "A" ? A : B;
+      const peerTime = out - (peer === "B" ? (_a2 = plan.bDelay) != null ? _a2 : 0 : 0);
+      if (peerTime < 0 || laneValue2(plan, peer, peerTime) <= 0) return;
+      const peerSource = (peer === "A" ? plan.aExit : plan.bEntry) + integrateTempo(peer === "A" ? plan.tempoA : plan.tempoB, peerTime);
+      if (peerSource < peerAnalysis.audibleStart || peerSource >= peerAnalysis.audibleEnd) return;
+      events.push({ time: out, kick: acc.kick[i], snare: acc.snare[i] });
+    });
+    return events;
+  }
+  function pairEvents(a, b, tolerance) {
+    const used = /* @__PURE__ */ new Set(), pairs = [];
+    for (const ea of a) {
+      let best = -1, distance = Infinity;
+      for (let i = 0; i < b.length; i++) {
+        if (used.has(i)) continue;
+        const d = Math.abs(ea.time - b[i].time);
+        if (d < distance) {
+          distance = d;
+          best = i;
+        }
+      }
+      if (best >= 0 && distance <= tolerance) {
+        used.add(best);
+        pairs.push({ a: ea, b: b[best] });
+      } else pairs.push({ a: ea, b: null });
+    }
+    b.forEach((event, i) => {
+      if (!used.has(i)) pairs.push({ a: null, b: event });
+    });
+    return pairs;
+  }
+  function bandAgreement(pairs, band) {
+    const a = pairs.map((p) => {
+      var _a, _b;
+      return (_b = (_a = p.a) == null ? void 0 : _a[band]) != null ? _b : 0;
+    }), b = pairs.map((p) => {
+      var _a, _b;
+      return (_b = (_a = p.b) == null ? void 0 : _a[band]) != null ? _b : 0;
+    });
+    if (a.length < 8) return null;
+    const mean = (x) => x.reduce((s, v) => s + v, 0) / x.length;
+    const ma = mean(a), mb = mean(b);
+    const va = a.reduce((s, v) => s + (v - ma) ** 2, 0), vb = b.reduce((s, v) => s + (v - mb) ** 2, 0);
+    if (!(va > 1e-9 && vb > 1e-9)) return null;
+    const cov = a.reduce((s, v, i) => s + (v - ma) * (b[i] - mb), 0);
+    return { correlation: Math.round(cov / Math.sqrt(va * vb) * 1e3) / 1e3, samples: a.length };
+  }
+  function medianInterval(events) {
+    const intervals = events.slice(1).map((e, i) => e.time - events[i].time).filter((x) => x > 0 && Number.isFinite(x)).sort((a, b) => a - b);
+    return intervals.length ? intervals[intervals.length >> 1] : null;
+  }
+  function hasSimultaneousStructure(plan, A, B, from, to) {
+    var _a;
+    const step = 0.05;
+    for (let t = from + step / 2; t < to; t += step) {
+      const tb = t - ((_a = plan.bDelay) != null ? _a : 0);
+      const sa = plan.aExit + integrateTempo(plan.tempoA, t), sb = plan.bEntry + integrateTempo(plan.tempoB, tb);
+      if (sa >= A.audibleStart && sa < A.audibleEnd && sb >= B.audibleStart && sb < B.audibleEnd && laneValue2(plan, "A", t) > 0 && laneValue2(plan, "B", tb) > 0) return true;
+    }
+    return false;
+  }
+  function rhythmOverlap(plan, A, B) {
+    var _a, _b;
+    if (plan.loopA || plan.tapeStopA) return null;
+    if (!(plan.duration > 0) || plan.gap > 0 || !Number.isFinite((_a = plan.bDelay) != null ? _a : 0)) return null;
+    const delay = (_b = plan.bDelay) != null ? _b : 0, outFrom = Math.max(0, delay), outTo = plan.duration;
+    if (!(outTo - outFrom >= 4) || !hasSimultaneousStructure(plan, A, B, outFrom, outTo)) return null;
+    const aFrom = plan.aExit + integrateTempo(plan.tempoA, outFrom);
+    const aTo = plan.aExit + integrateTempo(plan.tempoA, outTo);
+    const bFrom = plan.bEntry + integrateTempo(plan.tempoB, outFrom - delay);
+    const bTo = plan.bEntry + integrateTempo(plan.tempoB, outTo - delay);
+    if (aFrom < A.audibleStart || aTo > A.audibleEnd || bFrom < B.audibleStart || bTo > B.audibleEnd) return null;
+    const ga = selectedGrid(A, plan, "A", aFrom, aTo), gb = selectedGrid(B, plan, "B", bFrom, bTo);
+    if (!ga || !gb || !hasCoverage(ga.grid, aFrom, aTo) || !hasCoverage(gb.grid, bFrom, bTo)) return null;
+    const ea = outputEvents(plan, ga.grid, "A", aFrom, aTo, A, B), eb = outputEvents(plan, gb.grid, "B", bFrom, bTo, A, B);
+    if (ea.length < 8 || eb.length < 8) return null;
+    const periodA = medianInterval(ea), periodB = medianInterval(eb);
+    if (periodA === null || periodB === null) return null;
+    const tolerance = Math.min(periodA, periodB) * 0.2;
+    const pairs = pairEvents(ea, eb, tolerance);
+    const pairedBeats = pairs.filter((x) => x.a && x.b).length;
+    return {
+      policy: "rhythm-overlap-1",
+      interpretation: "structural-beat-accent-agreement-not-audibility",
+      windowSeconds: Math.round((outTo - outFrom) * 1e3) / 1e3,
+      timingToleranceMs: Math.round(tolerance * 1e3),
+      grids: {
+        A: { source: ga.source, confidence: ga.grid.confidence, jitterMs: ga.grid.jitterMs, beats: ea.length },
+        B: { source: gb.source, confidence: gb.grid.confidence, jitterMs: gb.grid.jitterMs, beats: eb.length }
+      },
+      pairedBeats,
+      unmatchedBeats: pairs.length - pairedBeats,
+      kick: bandAgreement(pairs, "kick"),
+      snare: bandAgreement(pairs, "snare")
+    };
   }
 
   // packages/core/src/plan/planner.ts
-  var clamp3 = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
-  var r32 = (x) => Math.round(x * 1e3) / 1e3;
+  var clamp5 = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+  var r33 = (x) => Math.round(x * 1e3) / 1e3;
   function fnv1a(s) {
     let h = 2166136261;
     for (let i = 0; i < s.length; i++) {
@@ -1583,7 +2514,7 @@ var MoraCore = (() => {
     if (!Number.isFinite(l.integratedLufs) || l.integratedLufs <= -69) return 0;
     let g = target - l.integratedLufs;
     g = Math.min(g, -1 - l.truePeakDb + 3);
-    return r32(clamp3(g, -18, 12));
+    return r33(clamp5(g, -18, 12));
   }
   function tempoRelation(bpmA, bpmB) {
     const stretch = (ratio) => Math.max(Math.abs(ratio - 1), Math.abs(1 / ratio - 1)) * 100;
@@ -1607,7 +2538,7 @@ var MoraCore = (() => {
     const pts = [];
     for (let i = 0; i <= n; i++) {
       const x = i / n;
-      pts.push([r32(t0 + (t1 - t0) * x), r32(f(x))]);
+      pts.push([r33(t0 + (t1 - t0) * x), r33(f(x))]);
     }
     return pts;
   }
@@ -1667,7 +2598,7 @@ var MoraCore = (() => {
   }
   function planSequential(ctx, reason, method = "gapless") {
     const p = basePlan(ctx, method);
-    p.aExit = r32(ctx.a.duration);
+    p.aExit = r33(ctx.a.duration);
     p.bEntry = 0;
     p.duration = 0;
     p.swapAt = 0;
@@ -1675,32 +2606,32 @@ var MoraCore = (() => {
     p.reasons.push(reason);
     return p;
   }
-  function planFallbackCrossfade(ctx, reason) {
-    const p = basePlan(ctx, "fallback_crossfade");
+  function planFallbackCrossfade(ctx, reason, method = "fallback_crossfade") {
+    const p = basePlan(ctx, method);
     const L = Math.min(ctx.s.fallbackSeconds, ctx.s.maxBlendSeconds, ctx.a.duration * 0.15, ctx.b.duration * 0.35);
     if (L < 0.03) return planSequential(ctx, reason);
-    p.aExit = r32(Math.max(0, ctx.a.duration - L));
+    p.aExit = r33(Math.max(0, ctx.a.duration - L));
     p.bEntry = 0;
-    p.duration = r32(L);
-    p.swapAt = r32(L / 2);
+    p.duration = r33(L);
+    p.swapAt = r33(L / 2);
     p.automation = [lane("A", "gain", shape(0, L, cosDown)), lane("B", "gain", shape(0, L, sinUp))];
-    p.confidence = 0.3;
-    p.fallbackReason = reason;
+    p.confidence = method === "crossfade" ? 0.8 : 0.3;
+    if (method === "fallback_crossfade") p.fallbackReason = reason;
     p.reasons.push(reason, "\u043C\u044F\u0433\u043A\u0438\u0439 \u043A\u0440\u043E\u0441\u0441\u0444\u0435\u0439\u0434 \u043F\u043E \u0434\u043B\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u0438 \u0444\u0430\u0439\u043B\u0430");
     return p;
   }
   function sanitizedSettings(settings) {
     return {
       ...settings,
-      maxStretchPercent: clamp3(Number.isFinite(settings.maxStretchPercent) ? settings.maxStretchPercent : 12, 0, 30),
-      maxBlendSeconds: clamp3(Number.isFinite(settings.maxBlendSeconds) ? settings.maxBlendSeconds : 32, 0, 60),
-      fallbackSeconds: clamp3(Number.isFinite(settings.fallbackSeconds) ? settings.fallbackSeconds : 6, 0, 20),
+      maxStretchPercent: clamp5(Number.isFinite(settings.maxStretchPercent) ? settings.maxStretchPercent : 12, 0, 30),
+      maxBlendSeconds: clamp5(Number.isFinite(settings.maxBlendSeconds) ? settings.maxBlendSeconds : 32, 0, 60),
+      fallbackSeconds: clamp5(Number.isFinite(settings.fallbackSeconds) ? settings.fallbackSeconds : 6, 0, 20),
       entryMode: settings.entryMode === "preserve" ? "preserve" : "smart",
-      maxEntrySkipSeconds: clamp3(Number.isFinite(settings.maxEntrySkipSeconds) ? settings.maxEntrySkipSeconds : 45, 0, 75)
+      maxEntrySkipSeconds: clamp5(Number.isFinite(settings.maxEntrySkipSeconds) ? settings.maxEntrySkipSeconds : 45, 0, 75)
     };
   }
   function safePosition(position, duration) {
-    return clamp3(Number.isFinite(position) ? position : 0, 0, Math.max(0, duration - 0.01));
+    return clamp5(Number.isFinite(position) ? position : 0, 0, Math.max(0, duration - 0.01));
   }
   var LOCK_MAX_PERCENT = 8;
   var lockLimit = (s) => Math.min(s.maxStretchPercent, LOCK_MAX_PERCENT);
@@ -1711,8 +2642,9 @@ var MoraCore = (() => {
     return drain(rankPlans(a, b, settings, requestedAt, feedback))[0];
   }
   function* rankPlans(a, b, settings, requestedAt, feedback) {
+    var _a;
     const p = finishPlan(buildTransition(a, b, settings, requestedAt), a.analysis, b.analysis, settings, requestedAt);
-    const fb = feedback && Object.keys(feedback.features).length ? feedback : void 0;
+    const fb = feedback && (Object.keys(feedback.features).length || Object.keys((_a = feedback.reasons) != null ? _a : {}).length) ? feedback : void 0;
     if (requestedAt === void 0 && settings.enabled && fullMixPair(a.analysis, b.analysis, settings)) {
       yield;
       return yield* chooseFullMixPlan(p, a, b, settings, fb);
@@ -1733,16 +2665,22 @@ var MoraCore = (() => {
     }, debug: { policy: "listener-ratings-1", version: fb.version, candidates: rows } };
   }
   function* chooseFullMixPlan(p, a, b, settings, fb) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     const A = a.analysis, B = b.analysis, s = sanitizedSettings(settings);
     if (!A || !B || p.debug.processingAllowed === false || !["crossfade", "beatmatch_blend"].includes(p.method) || p.loopA) return [p];
     const build = (alt, fixed) => finishPlan(buildTransition(a, b, alt, void 0, void 0, fixed), A, B, alt);
     const entries = [["baseline", p]];
+    for (const candidate of humanTransitionScenarios(p, A, B, s)) {
+      if (!candidate.auditionOnly) {
+        entries.push([candidate.name, candidate.plan]);
+        yield;
+      }
+    }
     if (p.method === "beatmatch_blend" && p.beatAlign && !p.beatAlign.regions && A.beat) {
       const bars = p.beatAlign.overlapBeats / 4, barA = A.beat.period * 4;
       const baseCost = fullMixCost(p, A, B, s);
       const fault = !!baseCost && (baseCost.unsupported > 0 || baseCost.holeDb > 6 || baseCost.jumpDb > 2 || baseCost.doubleBass / p.duration > 0.2);
-      if (bars > 4 && (fault || ((_a = p.debug.fullMixRules) == null ? void 0 : _a.looseGrid))) {
+      if (bars > 4 && (voiceUnknown(A, s) || voiceUnknown(B, s) || fault || ((_a = p.debug.fullMixRules) == null ? void 0 : _a.looseGrid))) {
         const half = Math.max(4, bars / 2), q = build(s, { exit: p.aExit, entry: p.bEntry, bars: half });
         yield;
         if (q.method === "beatmatch_blend" && ((_b = q.beatAlign) == null ? void 0 : _b.overlapBeats) === half * 4) entries.push(["shorter", q]);
@@ -1765,20 +2703,46 @@ var MoraCore = (() => {
       yield;
       if (["crossfade", "beatmatch_blend"].includes(q.method) && q.bEntry < p.bEntry - 1 && (p.method !== "beatmatch_blend" || q.method === "beatmatch_blend")) entries.push(["preserve-start", q]);
     }
-    const rated = entries.slice(0, 4).map(([name, plan]) => ({ name, plan, cost: fullMixCost(plan, A, B, s) }));
+    const rated = entries.slice(0, 9).map(([name, plan]) => ({ name, plan, cost: fullMixCost(plan, A, B, s) }));
     const base = rated[0];
     const ratings = feedbackFor(fb, rated, A, B), adj = (c) => c.cost.total - ratings.bias(c.plan);
     const safe = (c) => !ratings.debug || !base.cost || c.cost.total < base.cost.total - 0.1 || c.cost.unsupported <= base.cost.unsupported && c.cost.holeDb <= base.cost.holeDb + 0.5 && c.cost.jumpDb <= base.cost.jumpDb + 0.5;
+    const automatic = (c) => {
+      var _a2, _b2, _c2;
+      if (c === base || !base.cost || !c.cost) return c === base;
+      const x = base.cost, y = c.cost, q = c.plan;
+      if (hasMaterialMixRegression(x, y)) return false;
+      const loose = ((_a2 = p.debug.fullMixRules) == null ? void 0 : _a2.looseGrid) === true;
+      if (loose && c.name === "unlocked") return true;
+      if (p.debug.drumPattern && !q.debug.drumPattern) return false;
+      if (p.beatAlign && !q.beatAlign) return false;
+      if (((_b2 = p.beatAlign) == null ? void 0 : _b2.phraseAligned) && !((_c2 = q.beatAlign) == null ? void 0 : _c2.phraseAligned)) return false;
+      if (q.bEntry > p.bEntry + 0.1) return false;
+      if (p.debug.washout && !q.debug.washout) return false;
+      if (p.debug.loudnessHold && !q.debug.loudnessHold && !(x.holeDb > 3 && y.holeDb < x.holeDb - 1.5)) return false;
+      const substantial = x.holeDb > 3 && y.holeDb < x.holeDb - 1.5 || x.unsupported >= 1 && y.unsupported <= x.unsupported - 0.75 || x.jumpDb > 2 && y.jumpDb < x.jumpDb - 1 || x.cutA > 0.5 && y.cutA < x.cutA - 0.3 || x.skippedUnknownB > 2 && y.skippedUnknownB < x.skippedUnknownB - 2;
+      const noNewFault = y.holeDb <= x.holeDb + 0.5 && y.jumpDb <= x.jumpDb + 0.5 && y.unsupported <= x.unsupported + 0.25 && y.cutA <= x.cutA + 0.1 && y.pickup <= x.pickup && y.openingSuppression <= x.openingSuppression + 0.5;
+      return substantial && noNewFault;
+    };
     const valid = rated.filter((c) => !!c.cost).sort((x, y) => adj(x) - adj(y));
-    const best = valid.find((c) => c === base || safe(c));
+    const best = valid.find((c) => automatic(c) && safe(c));
     const winner = base.cost && best && best.name !== "baseline" && adj(best) < adj(base) - 0.1 ? best : base;
-    const reason = !base.cost ? "\u043F\u043E\u043B\u043E\u0441\u044B \u043D\u0435 \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u044B: \u0438\u0441\u0445\u043E\u0434\u043D\u044B\u0439 \u043F\u043B\u0430\u043D" : winner === base ? "\u0430\u043B\u044C\u0442\u0435\u0440\u043D\u0430\u0442\u0438\u0432\u044B \u043F\u043E\u043B\u043D\u043E\u0433\u043E \u043C\u0438\u043A\u0441\u0430 \u043D\u0435 \u0434\u0430\u043B\u0438 \u0437\u0430\u043C\u0435\u0442\u043D\u043E\u0433\u043E \u0443\u043B\u0443\u0447\u0448\u0435\u043D\u0438\u044F" : winner.name === "shorter" ? "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u043A\u043E\u0440\u043E\u0447\u0435 \u043E\u0431\u0449\u0438\u0439 \u0443\u0447\u0430\u0441\u0442\u043E\u043A, A \u0443\u0445\u043E\u0434\u0438\u0442 \u043F\u043E \u043E\u043A\u043E\u043D\u0447\u0430\u043D\u0438\u0438 \u0441\u0432\u043E\u0435\u0433\u043E \u0440\u0430\u0437\u0434\u0435\u043B\u0430" : winner.name === "neighbor-exit" ? "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u0432\u044B\u0445\u043E\u0434 \u043D\u0430 \u0441\u043E\u0441\u0435\u0434\u043D\u0435\u0439 \u0444\u0440\u0430\u0437\u0435, \u0433\u0434\u0435 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0441\u043B\u044B\u0448\u043D\u043E \u0437\u0430\u043A\u0430\u043D\u0447\u0438\u0432\u0430\u0435\u0442 \u0440\u0430\u0437\u0434\u0435\u043B" : winner.name === "unlocked" ? "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u0431\u0435\u0437 \u0441\u0442\u044B\u043A\u043E\u0432\u043A\u0438 \u0440\u0438\u0442\u043C\u043E\u0432, \u0440\u043E\u0432\u043D\u0435\u0435 \u043F\u0443\u0442\u044C \u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u0438 \u0438 \u0431\u0430\u0441\u0430" : "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0432\u0445\u043E\u0434\u0438\u0442 \u0441\u043E \u0441\u0432\u043E\u0435\u0433\u043E \u043D\u0430\u0447\u0430\u043B\u0430, \u0431\u0435\u0437 \u0441\u0440\u0435\u0437\u0430\u043D\u043D\u043E\u0433\u043E \u0437\u0430\u0442\u0430\u043A\u0442\u0430 \u0438 \u0432\u0441\u0442\u0443\u043F\u043B\u0435\u043D\u0438\u044F";
+    const reason = !base.cost ? "\u043F\u043E\u043B\u043E\u0441\u044B \u043D\u0435 \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u044B: \u0438\u0441\u0445\u043E\u0434\u043D\u044B\u0439 \u043F\u043B\u0430\u043D" : winner === base ? "\u0430\u043B\u044C\u0442\u0435\u0440\u043D\u0430\u0442\u0438\u0432\u044B \u043F\u043E\u043B\u043D\u043E\u0433\u043E \u043C\u0438\u043A\u0441\u0430 \u043D\u0435 \u0434\u0430\u043B\u0438 \u0437\u0430\u043C\u0435\u0442\u043D\u043E\u0433\u043E \u0443\u043B\u0443\u0447\u0448\u0435\u043D\u0438\u044F" : winner.plan.debug.humanScenario ? (_d = winner.plan.reasons.at(-1)) != null ? _d : "\u043F\u0435\u0440\u0435\u0445\u043E\u0434 \u043F\u0440\u0438\u0432\u044F\u0437\u0430\u043D \u043A \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u043E\u0439 \u0441\u0442\u0440\u0443\u043A\u0442\u0443\u0440\u0435" : winner.name === "shorter" ? "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u043A\u043E\u0440\u043E\u0447\u0435 \u043E\u0431\u0449\u0438\u0439 \u0443\u0447\u0430\u0441\u0442\u043E\u043A, A \u0443\u0445\u043E\u0434\u0438\u0442 \u043F\u043E \u043E\u043A\u043E\u043D\u0447\u0430\u043D\u0438\u0438 \u0441\u0432\u043E\u0435\u0433\u043E \u0440\u0430\u0437\u0434\u0435\u043B\u0430" : winner.name === "neighbor-exit" ? "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u0432\u044B\u0445\u043E\u0434 \u043D\u0430 \u0441\u043E\u0441\u0435\u0434\u043D\u0435\u0439 \u0444\u0440\u0430\u0437\u0435, \u0433\u0434\u0435 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0441\u043B\u044B\u0448\u043D\u043E \u0437\u0430\u043A\u0430\u043D\u0447\u0438\u0432\u0430\u0435\u0442 \u0440\u0430\u0437\u0434\u0435\u043B" : winner.name === "unlocked" ? "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u0431\u0435\u0437 \u0441\u0442\u044B\u043A\u043E\u0432\u043A\u0438 \u0440\u0438\u0442\u043C\u043E\u0432, \u0440\u043E\u0432\u043D\u0435\u0435 \u043F\u0443\u0442\u044C \u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u0438 \u0438 \u0431\u0430\u0441\u0430" : "\u043F\u043E\u043B\u043D\u044B\u0439 \u043C\u0438\u043A\u0441: \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0432\u0445\u043E\u0434\u0438\u0442 \u0441\u043E \u0441\u0432\u043E\u0435\u0433\u043E \u043D\u0430\u0447\u0430\u043B\u0430, \u0431\u0435\u0437 \u0441\u0440\u0435\u0437\u0430\u043D\u043D\u043E\u0433\u043E \u0437\u0430\u0442\u0430\u043A\u0442\u0430 \u0438 \u0432\u0441\u0442\u0443\u043F\u043B\u0435\u043D\u0438\u044F";
     const debug = {
       policy: "full-mix-1",
       selected: winner.name,
       reason,
       margin: 0.1,
-      candidates: rated.map((c) => ({ name: c.name, method: c.plan.method, variant: c.plan.debug.variant, duration: c.plan.duration, bEntry: c.plan.bEntry, cost: c.cost }))
+      candidates: rated.map((c) => ({
+        name: c.name,
+        method: c.plan.method,
+        variant: c.plan.debug.variant,
+        duration: c.plan.duration,
+        bEntry: c.plan.bEntry,
+        automaticEligible: automatic(c),
+        cost: c.cost,
+        rhythmOverlap: rhythmOverlap(c.plan, A, B)
+      }))
     };
     const label = (c) => ({
       ...c.plan,
@@ -1843,7 +2807,7 @@ var MoraCore = (() => {
       if (tail < A.audibleEnd) lostA += vocalMean(A, tail, A.audibleEnd) * (A.audibleEnd - tail);
       const total = 0.16 * lostA + 0.8 * lostB + 0.5 * voiceOverlap + 0.2 * drumOverlap + 0.2 * Math.max(0, hole) + (q.method === "phrase_cut" ? 0.3 : 0);
       if (!Number.isFinite(total)) return null;
-      return { total: r32(total), cutA: !!outgoingPhraseCut(q, A), lostA: r32(lostA), lostB: r32(lostB), voiceOverlap: r32(voiceOverlap), drumOverlap: r32(drumOverlap), holeDb: r32(Math.max(0, hole)) };
+      return { total: r33(total), cutA: !!outgoingPhraseCut(q, A), lostA: r33(lostA), lostB: r33(lostB), voiceOverlap: r33(voiceOverlap), drumOverlap: r33(drumOverlap), holeDb: r33(Math.max(0, hole)) };
     };
     const rated = entries.map(([name, plan]) => ({ name, plan, cost: cost(plan) }));
     const ratings = feedbackFor(fb, rated, A, B), adj = (c) => c.cost.total - ratings.bias(c.plan);
@@ -1905,7 +2869,7 @@ var MoraCore = (() => {
       const sum = ga * ga * filteredPower(A, p.aExit + integrateTempo(p.tempoA, t), p.gainA, at(pts("A", "low"), t), at(pts("A", "mid"), t), at(pts("A", "high"), t), at(p.vocalA, t)) + gb * gb * filteredPower(B, p.bEntry + integrateTempo(p.tempoB, t), p.gainB, at(pts("B", "low"), t), at(pts("B", "mid"), t), at(pts("B", "high"), t), at(p.vocalB, t));
       const target = Math.pow(10, (before + (after - before) * (t / D)) / 10);
       const held = typeof p.debug.holdUntil === "number" && t > p.debug.holdUntil;
-      boost.push([r32(t), held ? 1 : Math.min(maxBoost, Math.max(1, Math.sqrt(target / Math.max(1e-12, sum))))]);
+      boost.push([r33(t), held ? 1 : Math.min(maxBoost, Math.max(1, Math.sqrt(target / Math.max(1e-12, sum))))]);
     }
     boost[0][1] = 1;
     boost[N][1] = 1;
@@ -1920,7 +2884,7 @@ var MoraCore = (() => {
         const g = pointValue(l.points, t);
         return guarded && t >= guard.from ? g : Math.max(0, g, Math.min(1, g * pointValue(boost, t)));
       };
-      return { ...l, points: [...knots.map((t) => [t, r32(raised(t))]), ...tail] };
+      return { ...l, points: [...knots.map((t) => [t, r33(raised(t))]), ...tail] };
     });
     const peak = Math.max(...boost.map(([, k]) => k));
     const first = p.debug.loudnessHold === void 0;
@@ -1928,7 +2892,7 @@ var MoraCore = (() => {
       ...p,
       automation,
       reasons: first ? [...p.reasons, "\u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u044C \u0432 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435 \u043F\u0435\u0440\u0435\u0445\u043E\u0434\u0430 \u0432\u044B\u0440\u043E\u0432\u043D\u0435\u043D\u0430 \u043F\u043E \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u044B\u043C \u043F\u043E\u043B\u043E\u0441\u0430\u043C: \u0431\u0435\u0437 \u044F\u043C\u044B \u043E\u0442 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E\u0433\u043E \u0441\u043F\u0430\u0434\u0430 \u043E\u0431\u0435\u0438\u0445 \u0434\u0435\u043A"] : p.reasons,
-      debug: { ...p.debug, loudnessHold: [...(_b = p.debug.loudnessHold) != null ? _b : [], r32(20 * Math.log10(peak))] }
+      debug: { ...p.debug, loudnessHold: [...(_b = p.debug.loudnessHold) != null ? _b : [], r33(20 * Math.log10(peak))] }
     };
   }
   function buildTransition(a, b, settings, requestedAt, vocalRepair, fixed) {
@@ -1944,14 +2908,15 @@ var MoraCore = (() => {
       fixed
     };
     if (s.maxBlendSeconds < 0.03) return planSequential(ctx, "\u043D\u0430\u043B\u043E\u0436\u0435\u043D\u0438\u0435 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u043E \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u0434\u043B\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u0438");
-    if (!settings.enabled) return planSequential(ctx, "AutoMix \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D: \u0442\u0440\u0435\u043A\u0438 \u0438\u0433\u0440\u0430\u044E\u0442 \u043F\u043E\u0434\u0440\u044F\u0434");
+    if (settings.respectAlbums && isConsecutiveAlbum(a, b)) {
+      return planSequential(ctx, "\u0442\u0440\u0435\u043A\u0438 \u043E\u0434\u043D\u043E\u0433\u043E \u0430\u043B\u044C\u0431\u043E\u043C\u0430 \u0438\u0434\u0443\u0442 \u043F\u043E\u0434\u0440\u044F\u0434: \u0431\u0435\u0437 \u043F\u0430\u0443\u0437\u044B \u0438 \u0431\u0435\u0437 \u043D\u0430\u043B\u043E\u0436\u0435\u043D\u0438\u044F");
+    }
+    if (!settings.enabled && settings.crossfadeEnabled === false) return planSequential(ctx, "\u043E\u0431\u044B\u0447\u043D\u044B\u0439 \u043A\u0440\u043E\u0441\u0441\u0444\u0435\u0439\u0434 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D");
+    if (!settings.enabled) return planFallbackCrossfade(ctx, "\u041F\u043B\u0430\u0432\u043D\u044B\u0439 \u043A\u0440\u043E\u0441\u0441\u0444\u0435\u0439\u0434", "crossfade");
     if (!a.mixingAllowed || !b.mixingAllowed) {
       ctx.gainA = 0;
       ctx.gainB = 0;
       return planSequential(ctx, "\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u043D\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0430\u0435\u0442 \u043E\u0431\u0440\u0430\u0431\u043E\u0442\u043A\u0443 \u0437\u0432\u0443\u043A\u0430: \u0431\u0435\u0437 \u043D\u0430\u043B\u043E\u0436\u0435\u043D\u0438\u044F");
-    }
-    if (settings.respectAlbums && isConsecutiveAlbum(a, b)) {
-      return planSequential(ctx, "\u0442\u0440\u0435\u043A\u0438 \u043E\u0434\u043D\u043E\u0433\u043E \u0430\u043B\u044C\u0431\u043E\u043C\u0430 \u0438\u0434\u0443\u0442 \u043F\u043E\u0434\u0440\u044F\u0434: \u0431\u0435\u0437 \u043F\u0430\u0443\u0437\u044B \u0438 \u0431\u0435\u0437 \u043D\u0430\u043B\u043E\u0436\u0435\u043D\u0438\u044F");
     }
     const A = a.analysis;
     const B = b.analysis;
@@ -2028,6 +2993,10 @@ var MoraCore = (() => {
       const echo = planEchoOut({ ...basePlan(ctx, "echo_out"), keyInfo, fallbackReason }, A, B, settings, tempoRelation(A.beat.bpm, B.beat.bpm).stretchPercent);
       if (echo) return echo;
     }
+    if (settings.eqHandoff && (ctx.requestedAt !== void 0 || fadeA.length < 3) && A.rhythmStrength > 0.45 && B.rhythmStrength > 0.45 && !(settings.stemMixing !== false && A.vocalActivity && B.vocalActivity) && [A.beat, B.beat].every((g) => g && g.stable && g.confidence >= 0.6 && g.jitterMs <= 20) && A.beat.downbeatConfidence >= 0.3) {
+      const swap = planDropSwap(ctx, A, B, keyInfo, fallbackReason);
+      if (swap) return swap;
+    }
     return planCrossfade(ctx, A, B, keyInfo, fallbackReason);
   }
   function planInstrumentalBridge(ctx, A, B, keyInfo, fallbackReason) {
@@ -2066,10 +3035,10 @@ var MoraCore = (() => {
     const entry = entries[0];
     if (!entry) return null;
     const p = basePlan(ctx, "crossfade");
-    p.aExit = r32(start);
-    p.bEntry = r32(entry.time);
-    p.duration = r32(D);
-    p.swapAt = r32(rise);
+    p.aExit = r33(start);
+    p.bEntry = r33(entry.time);
+    p.duration = r33(D);
+    p.swapAt = r33(rise);
     p.automation = [
       lane("B", "gain", shape(0, Math.min(3, rise), sinUp, 8)),
       lane("A", "gain", [[0, 1]], shape(rise, D, cosDown, 10)),
@@ -2077,10 +3046,10 @@ var MoraCore = (() => {
       lane("B", "low", [[0, 0]], shape(rise - deClick, rise, smoothstep, 6)),
       lane("B", "high", shape(0, rise, (x) => 0.25 + 0.75 * smoothstep(x), 8))
     ];
-    p.confidence = r32(Math.min(0.8, B.beat.confidence));
+    p.confidence = r33(Math.min(0.8, B.beat.confidence));
     p.keyInfo = keyInfo;
     p.fallbackReason = fallbackReason;
-    p.debug = { variant: "instrumental-bridge", holdUntil: rise, measuredTail: r32(tail), preparation: r32(rise) };
+    p.debug = { variant: "instrumental-bridge", holdUntil: rise, measuredTail: r33(tail), preparation: r33(rise) };
     p.reasons = ["\u0441\u043C\u0435\u043D\u0430 \u0442\u0435\u043C\u043F\u0430 \u0447\u0435\u0440\u0435\u0437 \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u044B\u0439 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430\u043B\u044C\u043D\u044B\u0439 \u0445\u0432\u043E\u0441\u0442: \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u043F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u043B\u0435\u043D \u0437\u0430\u0440\u0430\u043D\u0435\u0435, \u0431\u0430\u0441 \u0432\u0445\u043E\u0434\u0438\u0442 \u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u0443\u044E \u0434\u043E\u043B\u044E \u043F\u043E\u0441\u043B\u0435 \u0443\u0445\u043E\u0434\u0430 \u0441\u0442\u0430\u0440\u044B\u0445 \u0431\u0430\u0440\u0430\u0431\u0430\u043D\u043E\u0432, \u043E\u043A\u043E\u043D\u0447\u0430\u043D\u0438\u0435 \u0437\u0432\u0443\u0447\u0438\u0442 \u0434\u043E \u043A\u043E\u043D\u0446\u0430"];
     describeEntry(p, B, entry);
     const reference = Math.min(A.bodyRmsDb + ctx.gainA, B.bodyRmsDb + ctx.gainB);
@@ -2102,7 +3071,7 @@ var MoraCore = (() => {
       hole = Math.max(hole, reference - 10 * Math.log10(Math.max(1e-12, power)));
     }
     if (hole > 3) return null;
-    p.debug.levelHole = r32(hole);
+    p.debug.levelHole = r33(hole);
     return p;
   }
   function planLocalRhythm(ctx, A, B, keyInfo) {
@@ -2227,33 +3196,33 @@ var MoraCore = (() => {
     const wide = p.method === "beatmatch_blend" && at !== null && led(B, srcB(at)) && ((_i = (_h = p.keyInfo) == null ? void 0 : _h.compatibility) != null ? _i : 0) >= 0.5;
     const pre = wide ? 0.35 : 0;
     const fader = p.method === "crossfade" && !p.debug.washout && at !== null && (led(A, srcA(at)) || led(B, srcB(at)));
-    const width = wide ? 4 * beat : to - from, fadeWidth = clamp3(D * 0.25, 3, 5);
+    const width = wide ? 4 * beat : to - from, fadeWidth = clamp5(D * 0.25, 3, 5);
     if (at !== null && Math.abs(at - cut) < 0.05 && !wide && !fader) return p;
     const b0 = Math.max(pointValue(lb, 0), 0);
     const start = at === null ? D : Math.max(0, Math.min(D - width, at - width / 2)), end = Math.min(D, start + width);
     const knots = [0, ...pre ? Array.from({ length: 8 }, (_, i) => start * (i + 1) / 9) : [], ...Array.from({ length: 13 }, (_, i) => start + (end - start) * i / 12), D].filter((t, i, a) => t <= D && (!i || t > a[i - 1]));
-    const x = (t) => end > start ? clamp3((t - start) / (end - start)) : t >= end ? 1 : 0;
+    const x = (t) => end > start ? clamp5((t - start) / (end - start)) : t >= end ? 1 : 0;
     const bLow = (t) => t < start ? Math.max(b0, pre * Math.sin(t / start * Math.PI / 2)) : Math.max(b0, pre) + (1 - Math.max(b0, pre)) * Math.sin(x(t) * Math.PI / 2);
     let automation = p.automation.map((l) => l.lane !== "low" || l.deck === "B" && at === null ? l : lane(
       l.deck,
       "low",
-      knots.map((t) => [r32(t), r32(l.deck === "A" ? at === null ? 1 : Math.cos(x(t) * Math.PI / 2) : bLow(t))])
+      knots.map((t) => [r33(t), r33(l.deck === "A" ? at === null ? 1 : Math.cos(x(t) * Math.PI / 2) : bLow(t))])
     ));
     if (fader) {
       const gb = (_k = (_j = p.automation.find((l) => l.deck === "B" && l.lane === "gain")) == null ? void 0 : _j.points) != null ? _k : [[0, 1]];
       let bUp = 0;
       while (bUp < D && pointValue(gb, bUp) < 0.85) bUp += 0.05;
-      const f0 = Math.min(at, Math.max(0, at - fadeWidth, bUp)), f1 = Math.min(D, at + fadeWidth), y = (t) => clamp3((t - f0) / Math.max(1e-3, f1 - f0));
+      const f0 = Math.min(at, Math.max(0, at - fadeWidth, bUp)), f1 = Math.min(D, at + fadeWidth), y = (t) => clamp5((t - f0) / Math.max(1e-3, f1 - f0));
       automation = automation.map((l) => l.deck !== "A" || l.lane !== "gain" ? l : { ...l, points: [.../* @__PURE__ */ new Set([
         ...l.points.map(([t]) => t),
         ...Array.from({ length: 13 }, (_, i) => f0 + (f1 - f0) * i / 12)
-      ])].sort((a, b) => a - b).map((t) => [r32(t), r32(Math.min(pointValue(l.points, t), Math.cos(y(t) * Math.PI / 2)))]) });
+      ])].sort((a, b) => a - b).map((t) => [r33(t), r33(Math.min(pointValue(l.points, t), Math.cos(y(t) * Math.PI / 2)))]) });
     }
     return {
       ...p,
       automation,
       reasons: [...p.reasons, at === null ? "\u0431\u0430\u0441 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u0443\u0445\u043E\u0434\u0438\u0442 \u0432\u043C\u0435\u0441\u0442\u0435 \u0441 \u043D\u0438\u043C: \u0443 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0432 \u043F\u0435\u0440\u0435\u0445\u043E\u0434\u0435 \u043D\u0435\u0442 \u0441\u0432\u043E\u0435\u0433\u043E \u0431\u0430\u0441\u0430" : fader ? "\u0431\u0430\u0441\u043E\u0432\u044B\u0435 \u0442\u0440\u0435\u043A\u0438 \u043C\u0435\u043D\u044F\u044E\u0442\u0441\u044F \u0444\u0435\u0439\u0434\u0435\u0440\u0430\u043C\u0438 \u0437\u0430 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0441\u0435\u043A\u0443\u043D\u0434 \u0432\u043E\u043A\u0440\u0443\u0433 \u0441\u043C\u0435\u043D\u044B \u0431\u0430\u0441\u0430: \u0431\u0435\u0437 \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F" : wide ? "\u0431\u0430\u0441 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u0432\u0445\u043E\u0434\u0438\u0442 \u0442\u0438\u0445\u043E \u0437\u0430\u0440\u0430\u043D\u0435\u0435 \u0438 \u0437\u0430\u0431\u0438\u0440\u0430\u0435\u0442 \u043D\u0438\u0437 \u0437\u0430 \u0442\u0430\u043A\u0442: \u0441\u043C\u0435\u043D\u0430 \u0431\u0438\u0442\u0430 \u043D\u0435 \u0437\u0432\u0443\u0447\u0438\u0442 \u043A\u0430\u043A \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435" : "\u0431\u0430\u0441 \u043F\u0435\u0440\u0435\u0434\u0430\u0451\u0442\u0441\u044F, \u043A\u043E\u0433\u0434\u0430 \u0443 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u043F\u043E\u044F\u0432\u043B\u044F\u0435\u0442\u0441\u044F \u0441\u0432\u043E\u0439 \u0431\u0430\u0441: \u0431\u0435\u0437 \u043F\u0440\u043E\u0432\u0430\u043B\u0430"],
-      debug: { ...p.debug, bassContinuity: { previousAt: r32(cut), at: at === null ? null : r32(at), width: r32(fader ? fadeWidth : width), wide, fader } }
+      debug: { ...p.debug, bassContinuity: { previousAt: r33(cut), at: at === null ? null : r33(at), width: r33(fader ? fadeWidth : width), wide, fader } }
     };
   }
   function phraseBassSwap(p, A, B) {
@@ -2274,7 +3243,7 @@ var MoraCore = (() => {
       const bodyLowB = powerLevel(B, B.audibleStart, B.audibleEnd, B.curves.lowDb);
       if (lowB < bodyLowB - 5) continue;
       const newLow = (deck, t) => {
-        const x = clamp3((t - c.time + beat / 2) / beat);
+        const x = clamp5((t - c.time + beat / 2) / beat);
         return deck === "A" ? 1 - x : x;
       };
       let regression = 0, oldPeak = 0, newPeak = 0;
@@ -2306,10 +3275,10 @@ var MoraCore = (() => {
           l.deck,
           "low",
           [[0, l.deck === "A" ? 1 : 0]],
-          [[r32(c.time - beat / 2), l.deck === "A" ? 1 : 0], [r32(c.time + beat / 2), l.deck === "A" ? 0 : 1]]
+          [[r33(c.time - beat / 2), l.deck === "A" ? 1 : 0], [r33(c.time + beat / 2), l.deck === "A" ? 0 : 1]]
         )),
         reasons: [...p.reasons, "\u0431\u0430\u0441 \u043F\u0435\u0440\u0435\u0434\u0430\u0451\u0442\u0441\u044F \u043D\u0430 \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u043E\u0439 \u0433\u0440\u0430\u043D\u0438\u0446\u0435 \u0444\u0440\u0430\u0437\u044B \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430: \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B \u0442\u043E\u0447\u043A\u0438 \u0432\u0445\u043E\u0434\u0430, \u0432\u044B\u0445\u043E\u0434\u0430 \u0438 \u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0430 \u0433\u043E\u043B\u043E\u0441\u0430"],
-        debug: { ...p.debug, bassSwap: { technique: "phrase-bass-swap", at: r32(c.time), sourceB: r32(c.source), previousAt: original, maxPredictedLossDb: r32(regression), maxPredictedRiseDb: r32(bump) } }
+        debug: { ...p.debug, bassSwap: { technique: "phrase-bass-swap", at: r33(c.time), sourceB: r33(c.source), previousAt: original, maxPredictedLossDb: r33(regression), maxPredictedRiseDb: r33(bump) } }
       };
     }
     return p;
@@ -2326,15 +3295,15 @@ var MoraCore = (() => {
       if (ctx.s.eqHandoff) {
         const fadeStart = Math.max(0.5, (bars - 2) / bars);
         ag = x <= fadeStart ? 1 : cosDown((x - fadeStart) / (1 - fadeStart));
-        bg = sinUp(clamp3(x / 0.5));
-        const bass = smoothstep(clamp3((x - 0.5) * bars * 4 + 0.5));
+        bg = sinUp(clamp5(x / 0.5));
+        const bass = smoothstep(clamp5((x - 0.5) * bars * 4 + 0.5));
         al = 1 - bass;
         bl = bass;
-        bh = 0.25 + 0.75 * smoothstep(clamp3(x * 2));
-        ah = 1 - 0.75 * smoothstep(clamp3((x - 0.5) * 2));
+        bh = 0.25 + 0.75 * smoothstep(clamp5(x * 2));
+        ah = 1 - 0.75 * smoothstep(clamp5((x - 0.5) * 2));
         const b0 = midDuck ? 0.18 : 0.4;
-        bm = b0 + (1 - b0) * smoothstep(clamp3(x * 2));
-        am = 1 - (midDuck ? 0.8 : 0.55) * smoothstep(clamp3((x - 0.5) / Math.min(0.5, 2 / bars)));
+        bm = b0 + (1 - b0) * smoothstep(clamp5(x * 2));
+        am = 1 - (midDuck ? 0.8 : 0.55) * smoothstep(clamp5((x - 0.5) / Math.min(0.5, 2 / bars)));
       }
       const stems = ctx.s.stemMixing !== false && A.vocalActivity && B.vocalActivity;
       const sum = ag * ag * filteredPower(A, exit + x * nativeA, ctx.gainA, al, am, ah, stems && x >= 0.5 ? 0 : 1) + bg * bg * filteredPower(B, entry + x * nativeB, ctx.gainB, bl, bm, bh, stems && x < 0.5 ? 0 : 1);
@@ -2344,12 +3313,12 @@ var MoraCore = (() => {
         hole = Math.max(hole, levelBefore(A, exit) - powerLevel(A, aPos - 0.75, aPos + 0.75) - 6);
       }
     }
-    return clamp3(hole / 10);
+    return clamp5(hole / 10);
   }
   function decayHandoff(A, exit, duration) {
     const reference = powerLevel(A, Math.max(A.audibleStart, exit - 6), Math.max(A.audibleStart + 0.1, exit - 2));
     for (let t = 0; t < duration * 0.75; t += 0.25) {
-      if (powerLevel(A, exit + t, Math.min(A.audibleEnd, exit + t + 1.5)) < reference - 2.5) return clamp3(t, Math.min(0.65, duration * 0.2), duration * 0.75);
+      if (powerLevel(A, exit + t, Math.min(A.audibleEnd, exit + t + 1.5)) < reference - 2.5) return clamp5(t, Math.min(0.65, duration * 0.2), duration * 0.75);
     }
     return duration / 2;
   }
@@ -2376,45 +3345,82 @@ var MoraCore = (() => {
     const cut = A.audibleEnd - endOfBlend;
     if (cut <= 2) return 1;
     const dens = curveMean(A.curves.midDensity, A.curves.rate, endOfBlend, A.audibleEnd);
-    return dens < 0.18 ? clamp3(1 - cut / 45) : clamp3(1 - cut / 14);
+    const fraction = cut / (dens < 0.18 ? 45 : 14);
+    return 1 - fraction - 0.25 * Math.max(0, fraction - 1) ** 1.3;
   }
-  function entrySkipCost(B, time, sung2 = false, unknownVoice = false) {
+  function entrySkipCost(B, time, sung2 = false, unknownVoice = false, strongB) {
     const skipped = time - B.audibleStart;
     if (skipped < 1) return 0;
+    const strong = strongB != null ? strongB : detectStrongSections(B);
+    let strongPenalty = 0;
+    if (strong.isFullFromStart) {
+      if (skipped > 4) strongPenalty = 1.2 + 0.02 * (skipped - 4);
+    } else {
+      const anchor = Math.min(strong.firstStrongAt, strong.firstFullBeatAt);
+      if (time > anchor + 6) strongPenalty = 0.9 + 0.02 * (time - (anchor + 6));
+    }
     const level2 = levelMean(B, B.audibleStart, time);
     const density2 = curveMean(B.curves.midDensity, B.curves.rate, B.audibleStart, time);
-    const fullness = clamp3((level2 - B.bodyRmsDb + 12) / 12);
-    const spectral = clamp3(skipped / 60) * (0.08 + 0.2 * fullness + 0.12 * clamp3(density2 / 0.4));
-    return spectral + (sung2 ? 0.03 * Math.max(0, sungSeconds(B, B.audibleStart, time) - 5) : 0) + (unknownVoice ? 5e-3 * Math.max(0, skipped - 5) * clamp3((density2 / bodyDensity(B) - 0.7) / 0.3) : 0);
+    const fullness = clamp5((level2 - B.bodyRmsDb + 12) / 12);
+    const spectral = clamp5(skipped / 60) * (0.08 + 0.2 * fullness + 0.12 * clamp5(density2 / 0.4));
+    return spectral + strongPenalty + (sung2 ? 0.03 * Math.max(0, sungSeconds(B, B.audibleStart, time) - 5) : 0) + (unknownVoice ? 5e-3 * Math.max(0, skipped - 5) * clamp5((density2 / bodyDensity(B) - 0.7) / 0.3) : 0);
   }
   function sungSeconds(an, from, to) {
     const v = an.vocalActivity;
     if (!v || !(v.rate > 0)) return 0;
     const lo = Math.max(0, Math.floor(from * v.rate)), hi = Math.min(v.values.length, Math.ceil(to * v.rate));
     let sum = 0;
-    for (let i = lo; i < hi; i++) if (Number.isFinite(v.values[i])) sum += clamp3((v.values[i] - 0.15) / 0.7);
+    for (let i = lo; i < hi; i++) if (Number.isFinite(v.values[i])) sum += clamp5((v.values[i] - 0.15) / 0.7);
     return sum / v.rate;
   }
   function voiceTooSoon(B, time, outgoingUnknown = false) {
     var _a, _b;
     if (time < B.audibleStart + 1) return false;
-    const bar = ((_b = (_a = B.beat) == null ? void 0 : _a.period) != null ? _b : 0) * 4, lead = (outgoingUnknown ? clamp3(bar * 2, 4, 6) : clamp3(bar, 1.5, 3)) - 0.1;
+    const bar = ((_b = (_a = B.beat) == null ? void 0 : _a.period) != null ? _b : 0) * 4, lead = (outgoingUnknown ? clamp5(bar * 2, 4, 6) : clamp5(bar, 1.5, 3)) - 0.1;
     const first = firstVoice(B, time, Math.min(B.duration, time + lead));
     return first !== null && Number.isFinite(first);
   }
-  function entryCandidates(B, s, nativeBeforeSwap = 0, nativeTotal = 0, allowMeasuredVocalLead = true, outgoingUnknown = false) {
+  function entryCandidates(B, s, nativeBeforeSwap = 0, nativeTotal = 0, allowMeasuredVocalLead = true, outgoingUnknown = false, strongB) {
     var _a, _b, _c;
     const len = B.audibleEnd - B.audibleStart;
     if (s.entryMode === "preserve" || s.maxEntrySkipSeconds === 0) return [{ time: B.audibleStart, score: 0.76, kind: "start", tags: ["preserve-opening"] }];
     const limit = B.audibleStart + Math.min((_a = s.maxEntrySkipSeconds) != null ? _a : 45, len * 0.45);
+    const strong = strongB != null ? strongB : detectStrongSections(B);
     let candidates = B.cues.entry.filter((c) => c.time >= B.audibleStart - 0.05 && c.time <= limit).map((c) => ({ ...c }));
     const bars = (_c = (_b = B.beat) == null ? void 0 : _b.downbeats) != null ? _c : [];
     const snap = (time) => bars.length ? bars.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
+    const gridSnap = (time) => {
+      var _a2, _b2;
+      const pts = bars.length ? bars : (_b2 = (_a2 = B.beat) == null ? void 0 : _a2.beats) != null ? _b2 : [];
+      return pts.length ? pts.reduce((a, b) => Math.abs(b - time) < Math.abs(a - time) ? b : a) : time;
+    };
+    if (strong.isFullFromStart) {
+      const startIdx = candidates.findIndex((c) => Math.abs(c.time - B.audibleStart) < 0.05);
+      if (startIdx >= 0) {
+        candidates[startIdx] = { ...candidates[startIdx], score: Math.max(candidates[startIdx].score, 0.9), tags: [.../* @__PURE__ */ new Set([...candidates[startIdx].tags, "strong-start"])] };
+      } else {
+        candidates.push({ time: r33(B.audibleStart), score: 0.9, kind: "start", tags: ["strong-start"] });
+      }
+      const firstDown = bars.find((d) => d >= B.audibleStart - 0.03 && d <= Math.min(limit, B.audibleStart + 4));
+      if (firstDown !== void 0 && !candidates.some((c) => Math.abs(c.time - firstDown) < 0.03)) {
+        candidates.push({ time: r33(Math.max(B.audibleStart, firstDown)), score: 0.88, kind: "downbeat", tags: ["strong-start-downbeat"] });
+      }
+    } else if (strong.firstStrongAt >= B.audibleStart + 3 && strong.firstStrongAt <= limit) {
+      const snapped = r33(Math.max(B.audibleStart, gridSnap(strong.firstStrongAt)));
+      if (snapped >= B.audibleStart - 0.03 && snapped <= limit) {
+        const idx = candidates.findIndex((c) => Math.abs(c.time - snapped) < 0.03);
+        if (idx >= 0) {
+          candidates[idx] = { ...candidates[idx], score: Math.max(candidates[idx].score, 0.92), tags: [.../* @__PURE__ */ new Set([...candidates[idx].tags, "strong-section"])] };
+        } else {
+          candidates.push({ time: snapped, score: 0.92, kind: "section", tags: ["strong-section"] });
+        }
+      }
+    }
     const targets = [...B.sectionBoundaries, B.intro.end, ...s.stemMixing !== false ? vocalStarts(B) : []].filter((t) => t > B.audibleStart + 4 && t <= limit + nativeTotal);
     for (const target of targets) for (const lead of [0, nativeBeforeSwap, nativeTotal]) {
       const time = snap(target - lead);
       if (time < B.audibleStart - 0.03 || time > limit || candidates.some((c) => Math.abs(c.time - time) < 0.03)) continue;
-      candidates.push({ time: r32(time), score: 0.68, kind: "section", tags: ["structural-arrival", `arrival:${r32(target)}`] });
+      candidates.push({ time: r33(time), score: 0.68, kind: "section", tags: ["structural-arrival", `arrival:${r33(target)}`] });
     }
     const first = firstVoice(B, B.audibleStart, B.audibleEnd);
     const grid = B.beat && B.beat.stable && B.beat.confidence >= 0.45 && B.beat.period > 0 ? B.beat : null;
@@ -2422,9 +3428,9 @@ var MoraCore = (() => {
     if (grid && phrases.length) {
       const bar = grid.period * 4;
       for (const target of phrases) for (const count of [1, 2, 4]) {
-        const time = r32(snap(target - count * bar)), lead = target - time;
+        const time = r33(snap(target - count * bar)), lead = target - time;
         if (time < B.audibleStart - 0.03 || time > limit || lead < bar - 0.1 || lead > bar * 4 + 0.1 || firstVoice(B, time, target) !== Infinity || candidates.some((c) => Math.abs(c.time - time) < 0.03)) continue;
-        candidates.push({ time, score: 1, kind: "section", tags: ["measured-vocal-lead", `lead-target:${r32(target)}`, `lead-bars:${count}`] });
+        candidates.push({ time, score: 1, kind: "section", tags: ["measured-vocal-lead", `lead-target:${r33(target)}`, `lead-bars:${count}`] });
       }
       const localPhrases = vocalPhrases(B).filter((p) => p.confidence >= 0.5 && candidates.some((c) => c.time >= p.start - 0.2 && c.time <= p.end + 0.2));
       if (localPhrases.length) {
@@ -2437,8 +3443,14 @@ var MoraCore = (() => {
     }
     if (allowMeasuredVocalLead && s.stemMixing !== false) candidates = candidates.filter((c) => !voiceTooSoon(B, c.time, outgoingUnknown));
     if (!candidates.length) candidates.push({ time: B.audibleStart, score: 0.6, kind: "start", tags: [] });
-    else if (voiceUnknown(B, s) && !candidates.some((c) => Math.abs(c.time - B.audibleStart) < 0.05))
-      candidates.push({ time: B.audibleStart, score: 0.6, kind: "start", tags: ["full-mix-start"] });
+    else if ((voiceUnknown(B, s) || strong.isFullFromStart) && !candidates.some((c) => Math.abs(c.time - B.audibleStart) < 0.05))
+      candidates.push({ time: B.audibleStart, score: strong.isFullFromStart ? 0.9 : 0.6, kind: "start", tags: [strong.isFullFromStart ? "strong-start" : "full-mix-start"] });
+    if (strong.isFullFromStart && bars.length) {
+      const firstDown = bars.find((d) => d >= B.audibleStart - 0.03 && d <= Math.min(limit, B.audibleStart + 4));
+      if (firstDown !== void 0 && !candidates.some((c) => Math.abs(c.time - firstDown) < 0.03) && !(allowMeasuredVocalLead && s.stemMixing !== false && voiceTooSoon(B, firstDown, outgoingUnknown))) {
+        candidates.push({ time: r33(Math.max(B.audibleStart, firstDown)), score: 0.88, kind: "downbeat", tags: ["strong-start-downbeat"] });
+      }
+    }
     return candidates;
   }
   function arrivalFit(B, entry, nativeBeforeSwap, nativeTotal) {
@@ -2450,18 +3462,18 @@ var MoraCore = (() => {
       const after = levelMean(B, time, Math.min(B.audibleEnd, time + 6));
       if (after < B.bodyRmsDb - 6 || after < before - 2) continue;
       const distance = Math.min(Math.abs(entry + nativeBeforeSwap - time), Math.abs(entry + nativeTotal - time));
-      const score = (0.5 + 0.5 * clamp3((after - before) / 8)) * (1 - clamp3(distance / Math.max(3, nativeTotal * 0.35)));
+      const score = (0.5 + 0.5 * clamp5((after - before) / 8)) * (1 - clamp5(distance / Math.max(3, nativeTotal * 0.35)));
       if (score > best.score) best = { score, time };
     }
     return best;
   }
   function describeEntry(p, B, cue, arrivalTime) {
-    const skippedSeconds = r32(Math.max(0, p.bEntry - B.audibleStart));
+    const skippedSeconds = r33(Math.max(0, p.bEntry - B.audibleStart));
     p.entrySelection = {
       kind: skippedSeconds < 1 ? "start" : cue.kind === "section" || arrivalTime !== void 0 && [...B.sectionBoundaries, B.intro.end].some((t) => Math.abs(t - arrivalTime) < 0.05) ? "section" : "intro-trim",
       skippedSeconds,
-      ...arrivalTime === void 0 ? {} : { arrivalTime: r32(arrivalTime) },
-      confidence: r32(clamp3(cue.score))
+      ...arrivalTime === void 0 ? {} : { arrivalTime: r33(arrivalTime) },
+      confidence: r33(clamp5(cue.score))
     };
     if (skippedSeconds >= 2) p.reasons.push(`\u0432\u0445\u043E\u0434 \u0432 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0441 ${p.bEntry.toFixed(1)} \u0441: \u0432\u044B\u0431\u0440\u0430\u043D\u0430 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0430\u044F \u0433\u0440\u0430\u043D\u0438\u0446\u0430 \u043F\u043E \u044D\u043D\u0435\u0440\u0433\u0438\u0438 \u0438 \u0441\u0442\u0440\u0443\u043A\u0442\u0443\u0440\u0435`);
   }
@@ -2471,27 +3483,35 @@ var MoraCore = (() => {
     for (let i = 0; i < 12; i++) {
       const x = (i + 0.5) / 12;
       const [ga, gb] = gains(x);
-      const a = clamp3((vocalMean(A, aStart + x * nativeA - 0.4, aStart + x * nativeA + 0.4) - 0.15) / 0.7) * ga;
-      const b = clamp3((vocalMean(B, bStart + x * nativeB - 0.4, bStart + x * nativeB + 0.4) - 0.15) / 0.7) * gb;
+      const a = clamp5((vocalMean(A, aStart + x * nativeA - 0.4, aStart + x * nativeA + 0.4) - 0.15) / 0.7) * ga;
+      const b = clamp5((vocalMean(B, bStart + x * nativeB - 0.4, bStart + x * nativeB + 0.4) - 0.15) / 0.7) * gb;
       lost += Math.min(a, b) * duration / 12;
     }
     return lost;
   }
   function pickHandoffEntry(ctx, A, B, aStart, swap, duration, align = false) {
-    var _a;
+    var _a, _b;
     const preserving = ctx.s.entryMode === "preserve" || ctx.s.maxEntrySkipSeconds === 0;
     const unknownA = !A.vocalActivity && !!B.vocalActivity;
-    let candidates = entryCandidates(B, ctx.s, swap, duration, ctx.requestedAt === void 0, unknownA);
+    const strongB = detectStrongSections(B);
+    let candidates = entryCandidates(B, ctx.s, swap, duration, ctx.requestedAt === void 0, unknownA, strongB);
     const bGrid = B.beat && B.beat.stable && B.beat.confidence >= 0.45 ? B.beat : null;
     if (align && bGrid && !preserving) {
       const limit = B.audibleStart + Math.min((_a = ctx.s.maxEntrySkipSeconds) != null ? _a : 45, (B.audibleEnd - B.audibleStart) * 0.45);
       const base = candidates;
-      const aligned = bGrid.downbeats.filter((t) => t - swap >= B.audibleStart - 0.01 && t - swap <= limit).map((t) => ({
-        time: r32(Math.max(B.audibleStart, t - swap)),
-        score: 0.68,
-        kind: "downbeat",
-        tags: ["handoff-downbeat"]
-      }));
+      const gridPts = bGrid.downbeats.length ? bGrid.downbeats : bGrid.beats;
+      const snappedStrong = !strongB.isFullFromStart && strongB.firstStrongAt >= B.audibleStart + 3 && strongB.firstStrongAt <= limit && gridPts.length ? r33(Math.max(B.audibleStart, gridPts.reduce((a, b) => Math.abs(b - strongB.firstStrongAt) < Math.abs(a - strongB.firstStrongAt) ? b : a))) : null;
+      const aligned = bGrid.downbeats.filter((t) => t - swap >= B.audibleStart - 0.01 && t - swap <= limit).map((t) => {
+        const time = r33(Math.max(B.audibleStart, t - swap));
+        const isStrongStart = strongB.isFullFromStart && time <= B.audibleStart + 4;
+        const isStrongHook = snappedStrong !== null && Math.abs(time - snappedStrong) < 0.03;
+        return {
+          time,
+          score: isStrongHook ? 0.92 : isStrongStart ? time <= B.audibleStart + 0.05 ? 0.9 : 0.82 : 0.68,
+          kind: "downbeat",
+          tags: ["handoff-downbeat", ...isStrongHook ? ["strong-section"] : isStrongStart ? ["strong-start"] : []]
+        };
+      });
       const first = firstVoice(B, B.audibleStart, B.audibleEnd);
       const grid = B.beat && B.beat.stable && B.beat.confidence >= 0.45 && B.beat.period > 0 ? B.beat : null;
       const phrases = ctx.requestedAt === void 0 && ctx.s.stemMixing !== false && grid && first !== null && Number.isFinite(first) ? vocalPhrases(B).filter((p) => p.confidence >= 0.5 && base.some((c) => c.time >= p.start - 0.2 && c.time <= p.end + 0.2)) : [];
@@ -2504,22 +3524,25 @@ var MoraCore = (() => {
     }
     if (!candidates.length) candidates = [{ time: B.audibleStart, score: 0.6, kind: "start", tags: [] }];
     const densA = curveMean(A.curves.midDensity, A.curves.rate, aStart, aStart + Math.max(1, swap));
+    const bLimit = B.audibleStart + Math.min((_b = ctx.s.maxEntrySkipSeconds) != null ? _b : 45, (B.audibleEnd - B.audibleStart) * 0.45);
+    const strongTarget = !preserving && !strongB.isFullFromStart && strongB.firstStrongAt >= B.audibleStart + 3 && strongB.firstStrongAt <= bLimit ? strongB.firstStrongAt : null;
     let best;
     for (const cue of candidates) {
       if (cue.time + duration > B.audibleEnd - Math.min(3, (B.audibleEnd - B.audibleStart) * 0.15)) continue;
       const handoffLevel = powerLevel(B, cue.time + Math.max(0, swap - 0.5), cue.time + swap + 2);
       const bodyLevel = powerLevel(B, Math.max(B.audibleStart, B.intro.end), Math.min(B.audibleEnd, Math.max(B.intro.end + 8, B.audibleStart + 16)));
-      const energyFit = 1 - clamp3(Math.abs(handoffLevel - bodyLevel) / 15);
+      const energyFit = 1 - clamp5(Math.abs(handoffLevel - bodyLevel) / 15);
       const outgoing = levelBefore(A, aStart) + ctx.gainA;
       const needed = Math.min(outgoing, bodyLevel + ctx.gainB);
-      const holeCost = clamp3((needed - handoffLevel - ctx.gainB - 2.5) / 12);
+      const holeCost = clamp5((needed - handoffLevel - ctx.gainB - 2.5) / 12);
       const densB = curveMean(B.curves.midDensity, B.curves.rate, cue.time, cue.time + Math.max(1, swap));
-      const conflict = clamp3(densA * densB * 6);
+      const conflict = clamp5(densA * densB * 6);
       const arrival = arrivalFit(B, cue.time, swap, duration);
       const voiceScore = ctx.s.stemMixing !== false ? vocalEntryScore(A, B, aStart + swap, cue.time + swap) : 0;
       const clash = ctx.s.stemMixing !== false ? voiceClash(A, B, aStart, duration, cue.time, duration, duration) : 0;
       const unknownB = voiceUnknown(B, ctx.s);
-      const score = 0.18 * cue.score + 0.35 * energyFit + 0.23 * (1 - conflict) + 0.24 * arrival.score - entrySkipCost(B, cue.time, false, unknownB) - 0.45 * holeCost + 0.18 * voiceScore - (unknownB ? 0.12 * pickupLost(B, cue.time) : 0) + (cue.tags.includes("measured-vocal-lead") ? 0.18 : 0) - Math.min(0.2, 0.02 * clash);
+      const preHookPenalty = strongTarget !== null && cue.time < strongTarget - 4 ? 0.45 : 0;
+      const score = 0.18 * cue.score + 0.35 * energyFit + 0.23 * (1 - conflict) + 0.24 * arrival.score - entrySkipCost(B, cue.time, false, unknownB, strongB) - preHookPenalty - 0.45 * holeCost + 0.18 * voiceScore - (unknownB ? 0.12 * pickupLost(B, cue.time) : 0) + (cue.tags.includes("measured-vocal-lead") ? 0.18 : 0) - Math.min(0.2, 0.02 * clash);
       const aligned = !!(bGrid == null ? void 0 : bGrid.downbeats.some((t) => Math.abs(t - cue.time - swap) < 4e-3));
       if (!best || score > best.score) best = { cue, score, arrival: arrival.time, aligned };
     }
@@ -2527,7 +3550,7 @@ var MoraCore = (() => {
   }
   function barPattern(g, from, to) {
     const acc = g.accents;
-    if (!acc || acc.kick.length !== g.beats.length) return null;
+    if (!acc || acc.kick.length !== g.beats.length || acc.snare.length !== g.beats.length) return null;
     const down = new Set(g.downbeats.map((t) => Math.round(t * 1e3)));
     const sum = [[0, 0, 0, 0], [0, 0, 0, 0]], n = [0, 0, 0, 0];
     let pos = -1;
@@ -2539,7 +3562,7 @@ var MoraCore = (() => {
       sum[1][pos] += acc.snare[i];
       n[pos]++;
     });
-    return Math.min(...n) < 3 ? null : sum.map((f) => f.map((v, i) => v / n[i]));
+    return Math.min(...n) < 3 || sum.some((f) => f.some((v) => !Number.isFinite(v))) ? null : sum.map((f) => f.map((v, i) => v / n[i]));
   }
   function drumAlignment(a, b) {
     const mean = (v) => v.reduce((x, y) => x + y, 0) / v.length;
@@ -2558,8 +3581,14 @@ var MoraCore = (() => {
   }
   var DRUM_SHIFT_MARGIN = 0.5;
   var DRUM_SHIFT_MIN = 0.3;
-  function planBeatmatch(ctx, A, B, rel, keyInfo, minBars = 1) {
-    var _a, _b, _c, _d, _e;
+  function verifiedDrumShift(a, b, entry, span, rotation, originalMatch) {
+    var _a;
+    const pattern = barPattern(b, entry, entry + span);
+    const match = pattern && ((_a = drumAlignment(a, pattern)) == null ? void 0 : _a[rotation]);
+    return match !== null && match !== void 0 && Number.isFinite(match) && Number.isFinite(originalMatch) && match >= DRUM_SHIFT_MIN && match - originalMatch >= DRUM_SHIFT_MARGIN ? match : null;
+  }
+  function planBeatmatch(ctx, A, B, rel, keyInfo, minBars = 1, maxBars = Infinity, vocalAware = false) {
+    var _a, _b, _c, _d, _e, _f;
     const s = ctx.s;
     const pA = A.beat.period;
     const barA = pA * 4;
@@ -2580,83 +3609,117 @@ var MoraCore = (() => {
     const phraseSet = new Set((A.phraseConfidence >= 0.2 ? A.phrases : []).map((t) => Math.round(t * 1e3)));
     const cueScore = new Map(A.cues.exit.map((c) => [Math.round(c.time * 1e3), c.score]));
     const len = A.audibleEnd - A.audibleStart;
-    const exits = A.beat.downbeats.map((t, i) => ({ t, i })).filter(({ t }) => (ctx.requestedAt === void 0 ? t > Math.max(A.audibleStart + len * 0.5, A.audibleEnd - 96) : t >= ctx.requestedAt + 0.15 && t <= ctx.requestedAt + 0.15 + Math.min(3, barA + 0.02)) && t < A.audibleEnd - Math.min(barA, s.maxBlendSeconds)).map(({ t }) => {
-      var _a2;
-      return {
-        time: t,
-        score: (_a2 = cueScore.get(Math.round(t * 1e3))) != null ? _a2 : 0.4,
-        kind: phraseSet.has(Math.round(t * 1e3)) ? "phrase" : "downbeat",
-        tags: []
-      };
-    });
+    const minLockBars = (_b = barOptions.filter((b) => b >= minBars && b <= maxBars && b <= barCap && (!keyClash || b <= 8) && b * barA / avgA <= s.maxBlendSeconds + 1e-4 && (minBars <= 1 || b * barA / avgA >= LONG_LOCK_MIN_SECONDS)).at(-1)) != null ? _b : minBars;
+    const minTail = Math.min(minLockBars * barA, s.maxBlendSeconds, len * 0.35);
+    const exitWin = ctx.requestedAt === void 0 && !ctx.fixed ? recommendedExitWindow(A, Math.min(12, len * 0.25), minTail) : null;
+    const legacyFloor = Math.max(A.audibleStart + len * 0.5, A.audibleEnd - 96);
+    const exitFloors = exitWin && !ctx.vocalRepair && exitWin.earliest - 1e-3 > legacyFloor ? [exitWin.earliest - 1e-3, legacyFloor] : [exitWin ? exitWin.earliest - 1e-3 : legacyFloor];
     const bDown = ctx.vocalRepair || ctx.fixed ? B.beat.beats : B.beat.downbeats;
     const pB = B.beat.period;
     const voices = s.stemMixing !== false && !!A.vocalActivity && !!B.vocalActivity;
-    let best = null;
+    const strongB = !ctx.fixed && !ctx.vocalRepair ? detectStrongSections(B) : void 0;
+    const bLimit = B.audibleStart + (s.entryMode === "preserve" || s.maxEntrySkipSeconds === 0 ? 0 : Math.min((_c = s.maxEntrySkipSeconds) != null ? _c : 45, (B.audibleEnd - B.audibleStart) * 0.45));
+    const strongTargetB = strongB && !strongB.isFullFromStart && strongB.firstStrongAt >= B.audibleStart + 3 && strongB.firstStrongAt <= bLimit ? strongB.firstStrongAt : null;
+    const fullEnergyCheck = !ctx.fixed && !ctx.vocalRepair && ctx.requestedAt === void 0 && naturalFade(A).length < 3;
+    const bodyLowA = fullEnergyCheck ? powerLevel(A, A.audibleStart, A.audibleEnd, A.curves.lowDb) : 0;
+    const fullEnergy = (exit, nativeA) => fullEnergyCheck && !voices && powerLevel(A, exit, exit + nativeA, A.curves.lowDb) >= bodyLowA;
     const tried = [];
     const glide = Math.abs(r5 - 1) > 1e-5;
     const target = 1 / r5;
-    for (const bars2 of barOptions) {
-      const nativeA = bars2 * barA;
-      const nativeB = nativeA * r5;
-      const D2 = nativeA / avgA;
-      if (D2 > s.maxBlendSeconds + 1e-4) continue;
-      if (bars2 < minBars || minBars > 1 && D2 < LONG_LOCK_MIN_SECONDS) continue;
-      if (bars2 > barCap && !ctx.fixed) continue;
-      if (keyClash && bars2 > 8) continue;
-      const entries = ctx.fixed ? [{ time: ctx.fixed.entry, score: 0.76, kind: "start", tags: ["full-mix-alternative"] }] : ctx.vocalRepair ? [{ time: ctx.vocalRepair.entry, score: 0.76, kind: "start", tags: ["preserved-vocal-repair-entry"] }] : entryCandidates(B, s, nativeB / 2, nativeB, ctx.requestedAt === void 0, !A.vocalActivity && !!B.vocalActivity);
-      for (const e of exits) {
-        if (ctx.vocalRepair && e.time + nativeA * 0.1 < ctx.vocalRepair.minHandoff) continue;
-        if (e.time + nativeA > A.audibleEnd + 0.03) continue;
-        if (ctx.fixed && Math.abs(e.time - ctx.fixed.exit) > 0.01) continue;
-        if (ctx.regionA && (e.time < ctx.regionA.start - 1e-3 || e.time + nativeA > ctx.regionA.end + 1e-3)) continue;
-        for (const n of entries) {
-          if (!bDown.some((t) => Math.abs(t - n.time) < 0.03)) continue;
-          if (n.time + nativeB > B.audibleEnd - Math.min(12, (B.audibleEnd - B.audibleStart) * 0.2)) continue;
-          if (ctx.regionB && (n.time < ctx.regionB.start - 1e-3 || n.time + nativeB > ctx.regionB.end + 1e-3)) continue;
-          const densA = curveMean(A.curves.midDensity, A.curves.rate, e.time, e.time + nativeA);
-          const densB = curveMean(B.curves.midDensity, B.curves.rate, n.time, n.time + nativeB);
-          const conflict = clamp3(densA * densB * 6);
-          const dense = conflict > 0.6;
-          const lockTarget = dense && !voices ? 8 : s.style === "smooth" ? 20 : 14;
-          const lenPref = s.style === "tight" ? 1 - clamp3(Math.abs(Math.log2(bars2 / 4)) / 4) : 1 - clamp3(Math.max(Math.log2(lockTarget / D2) / 2, Math.log2(D2 / lockTarget) / 4)) - (short ? 0 : 0.2 * clamp3((MIN_LOCK_SECONDS - D2) / MIN_LOCK_SECONDS));
-          const heardEnd = unknownA ? e.time + nativeA - (s.eqHandoff && bars2 >= 4 ? 0.4 * barA : 0.2 * nativeA) : e.time + nativeA;
-          const cs = ctx.requestedAt === void 0 ? cutScore(A, heardEnd) : 1;
-          const closure = ctx.requestedAt === void 0 && A.structure ? closureAt(A.structure, heardEnd) : 0;
-          const localClash = fullMix ? localClashFraction(A, e.time, nativeA, B, n.time, nativeB) : 0;
-          const arrival = arrivalFit(B, n.time, nativeB / 2, nativeB);
-          const phraseBonus = (e.kind === "phrase" ? 0.5 : 0) + (B.phraseConfidence >= 0.2 && (n.kind === "phrase" || n.kind === "start") ? 0.5 : 0);
-          const aLevel = levelMean(A, e.time, e.time + nativeA) + ctx.gainA;
-          const bLevel = levelMean(B, n.time, n.time + nativeB) + ctx.gainB;
-          const energyFit = 1 - clamp3(Math.abs(aLevel - bLevel) / 14);
-          const continuityCost = beatContinuityCost(ctx, A, B, e.time, n.time, nativeA, nativeB, bars2, conflict > 0.35 || keyClash);
-          const voiceScore = s.stemMixing !== false ? vocalEntryScore(A, B, e.time + nativeA / 2, n.time + nativeB / 2) : 0;
-          const fadeStart = Math.max(0.5, (bars2 - 2) / bars2);
-          const clash = s.stemMixing !== false ? voiceClash(A, B, e.time, nativeA, n.time, nativeB, D2, s.eqHandoff ? (x) => [x <= fadeStart ? 1 : cosDown((x - fadeStart) / (1 - fadeStart)), sinUp(clamp3(x / 0.5))] : void 0) : 0;
-          const score = 0.1 * closure + 0.1 * e.score + 0.1 * n.score + 0.28 * cs + 0.12 * lenPref + 0.12 * (1 - conflict) + 0.11 * arrival.score + 0.08 * energyFit + 0.09 * phraseBonus - entrySkipCost(B, n.time, true, unknownB) - 0.45 * continuityCost + 0.2 * voiceScore + (n.tags.includes("measured-vocal-lead") ? 0.18 : 0) - Math.min(0.4, 0.02 * clash) - (unknownB ? 0.12 * pickupLost(B, n.time) : 0) - 0.1 * localClash;
-          tried.push({ exit: e.time, entry: n.time, bars: bars2, cut: r32(A.audibleEnd - e.time - nativeA), score: r32(score), continuityCost: r32(continuityCost) });
-          if (!best || score > best.score) best = { score, e, n, bars: bars2, conflict, cut: A.audibleEnd - e.time - nativeA, arrival: arrival.time, localClash };
+    const search = (exitFloor) => {
+      let found = null;
+      const exits = A.beat.downbeats.map((t, i) => ({ t, i })).filter(({ t }) => (ctx.requestedAt === void 0 ? t >= exitFloor : t >= ctx.requestedAt + 0.15 && t <= ctx.requestedAt + 0.15 + Math.min(3, barA + 0.02)) && t < A.audibleEnd - Math.min(barA, s.maxBlendSeconds)).map(({ t }) => {
+        var _a2;
+        return {
+          time: t,
+          score: (_a2 = cueScore.get(Math.round(t * 1e3))) != null ? _a2 : 0.4,
+          kind: phraseSet.has(Math.round(t * 1e3)) ? "phrase" : "downbeat",
+          tags: []
+        };
+      });
+      if (!exits.length) return null;
+      for (const bars2 of barOptions) {
+        const nativeA = bars2 * barA;
+        const nativeB = nativeA * r5;
+        const D2 = nativeA / avgA;
+        if (D2 > s.maxBlendSeconds + 1e-4) continue;
+        if (bars2 < minBars || bars2 > maxBars || minBars > 1 && D2 < LONG_LOCK_MIN_SECONDS) continue;
+        if (bars2 > barCap && !ctx.fixed) continue;
+        if (keyClash && bars2 > 8) continue;
+        const entries = ctx.fixed ? [{ time: ctx.fixed.entry, score: 0.76, kind: "start", tags: ["full-mix-alternative"] }] : ctx.vocalRepair ? [{ time: ctx.vocalRepair.entry, score: 0.76, kind: "start", tags: ["preserved-vocal-repair-entry"] }] : entryCandidates(B, s, nativeB / 2, nativeB, ctx.requestedAt === void 0, !A.vocalActivity && !!B.vocalActivity, strongB);
+        for (const e of exits) {
+          if (ctx.vocalRepair && e.time + nativeA * 0.1 < ctx.vocalRepair.minHandoff) continue;
+          if (e.time + nativeA > A.audibleEnd + 0.03) continue;
+          if (ctx.fixed && Math.abs(e.time - ctx.fixed.exit) > 0.01) continue;
+          if (ctx.regionA && (e.time < ctx.regionA.start - 1e-3 || e.time + nativeA > ctx.regionA.end + 1e-3)) continue;
+          for (const n of entries) {
+            if (!bDown.some((t) => Math.abs(t - n.time) < 0.03)) continue;
+            if (n.time + nativeB > B.audibleEnd - Math.min(12, (B.audibleEnd - B.audibleStart) * 0.2)) continue;
+            if (ctx.regionB && (n.time < ctx.regionB.start - 1e-3 || n.time + nativeB > ctx.regionB.end + 1e-3)) continue;
+            const densA = curveMean(A.curves.midDensity, A.curves.rate, e.time, e.time + nativeA);
+            const densB = curveMean(B.curves.midDensity, B.curves.rate, n.time, n.time + nativeB);
+            const conflict = clamp5(densA * densB * 6);
+            const dense = conflict > 0.6;
+            const lockTarget = dense && !voices ? 8 : s.style === "smooth" ? 20 : 14;
+            const lenPref = s.style === "tight" ? 1 - clamp5(Math.abs(Math.log2(bars2 / 4)) / 4) : 1 - clamp5(Math.max(Math.log2(lockTarget / D2) / 2, Math.log2(D2 / lockTarget) / 4)) - (short ? 0 : 0.2 * clamp5((MIN_LOCK_SECONDS - D2) / MIN_LOCK_SECONDS));
+            const heardEnd = unknownA ? e.time + nativeA - (s.eqHandoff && bars2 >= 4 ? 0.4 * barA : 0.2 * nativeA) : e.time + nativeA;
+            const cs = ctx.requestedAt === void 0 ? cutScore(A, heardEnd) : 1;
+            const closure = ctx.requestedAt === void 0 && A.structure ? closureAt(A.structure, heardEnd) : 0;
+            const localClash = fullMix ? localClashFraction(A, e.time, nativeA, B, n.time, nativeB) : 0;
+            const arrival = arrivalFit(B, n.time, nativeB / 2, nativeB);
+            const phraseBonus = (e.kind === "phrase" ? 0.5 : 0) + (B.phraseConfidence >= 0.2 && (n.kind === "phrase" || n.kind === "start") ? 0.5 : 0);
+            const aLevel = levelMean(A, e.time, e.time + nativeA) + ctx.gainA;
+            const bLevel = levelMean(B, n.time, n.time + nativeB) + ctx.gainB;
+            const energyFit = 1 - clamp5(Math.abs(aLevel - bLevel) / 14);
+            const continuityCost = beatContinuityCost(ctx, A, B, e.time, n.time, nativeA, nativeB, bars2, conflict > 0.35 || keyClash);
+            const voiceScore = s.stemMixing !== false ? vocalEntryScore(A, B, e.time + nativeA / 2, n.time + nativeB / 2) : 0;
+            const fadeStart = Math.max(0.5, (bars2 - 2) / bars2);
+            const clash = s.stemMixing !== false ? voiceClash(A, B, e.time, nativeA, n.time, nativeB, D2, s.eqHandoff ? (x) => [x <= fadeStart ? 1 : cosDown((x - fadeStart) / (1 - fadeStart)), sinUp(clamp5(x / 0.5))] : void 0) : 0;
+            const preHookPenalty = strongTargetB !== null && n.time < strongTargetB - 4 ? 0.45 : 0;
+            const score = 0.1 * closure + 0.1 * e.score + 0.1 * n.score + 0.28 * cs + 0.12 * lenPref + 0.12 * (1 - conflict) + 0.11 * arrival.score + 0.08 * energyFit + 0.09 * phraseBonus - entrySkipCost(B, n.time, true, unknownB, strongB) - preHookPenalty - 0.45 * continuityCost + 0.2 * voiceScore + (n.tags.includes("measured-vocal-lead") ? 0.18 : 0) - Math.min(0.4, 0.02 * clash) - (unknownB ? 0.12 * pickupLost(B, n.time) : 0) - 0.1 * localClash - (vocalAware ? 0.2 * clamp5(curveMean(A.curves.midDensity, A.curves.rate, e.time + nativeA / 2 - pA, e.time + nativeA / 2 + pA) / Math.max(1e-6, bodyDensity(A)) - 0.8) : 0);
+            tried.push({ exit: e.time, entry: n.time, bars: bars2, cut: r33(A.audibleEnd - e.time - nativeA), score: r33(score), continuityCost: r33(continuityCost) });
+            if (!found || score > found.score) found = { score, e, n, bars: bars2, conflict, cut: A.audibleEnd - e.time - nativeA, arrival: arrival.time, localClash };
+          }
         }
       }
+      return found;
+    };
+    let best = null;
+    for (const exitFloor of exitFloors) {
+      best = search(exitFloor);
+      if (best) break;
     }
     if (!best) return null;
+    if (!vocalAware && fullEnergy(best.e.time, best.bars * barA)) {
+      const again = planBeatmatch(ctx, A, B, rel, keyInfo, minBars, Math.min(maxBars, 8), true);
+      if (again) return again;
+    }
     if (!ctx.vocalRepair && !ctx.fixed && rel.m === 1) {
       const nativeA = best.bars * barA, nativeB = nativeA * r5;
       const pa = barPattern(A.beat, best.e.time, best.e.time + nativeA), pb = barPattern(B.beat, best.n.time, best.n.time + nativeB);
       const match = pa && pb ? drumAlignment(pa, pb) : null;
       if (match) {
-        const k = match.indexOf(Math.max(...match)), drum = { match: match.map(r32), k: 0 };
+        const k = match.indexOf(Math.max(...match)), drum = { match: match.map(r33), k: 0 };
         if (k && match[k] - match[0] >= DRUM_SHIFT_MARGIN && match[k] >= DRUM_SHIFT_MIN) {
           const preserve = s.entryMode === "preserve" || s.maxEntrySkipSeconds === 0;
           const entryLimit = B.audibleStart + (preserve ? 0 : Math.min(
-            (_b = s.maxEntrySkipSeconds) != null ? _b : 45,
+            (_d = s.maxEntrySkipSeconds) != null ? _d : 45,
             (B.audibleEnd - B.audibleStart) * 0.45
           ));
-          const time = (_c = [{ t: best.n.time + k * pB, move: k }, { t: best.n.time - (4 - k) * pB, move: 4 - k }].filter(({ t }) => t >= B.audibleStart && t <= entryLimit && !(ctx.requestedAt === void 0 && s.stemMixing !== false && voiceTooSoon(B, t, !A.vocalActivity)) && t + nativeB <= B.audibleEnd && (!ctx.regionB || t >= ctx.regionB.start - 1e-3 && t + nativeB <= ctx.regionB.end + 1e-3)).map((o) => ({ ...o, cost: (voices ? vocalMean(B, o.t, o.t + nativeB) : 0) + 0.01 * o.move })).sort((x, y) => x.cost - y.cost)[0]) == null ? void 0 : _c.t;
-          if (time === void 0) drum.blocked = preserve ? "preserve-opening" : "no-room";
+          const eligible = [{ t: best.n.time + k * pB, move: k }, { t: best.n.time - (4 - k) * pB, move: 4 - k }].filter(({ t }) => t >= B.audibleStart && t <= entryLimit && !(ctx.requestedAt === void 0 && s.stemMixing !== false && voiceTooSoon(B, t, !A.vocalActivity)) && t + nativeB <= B.audibleEnd - Math.min(12, (B.audibleEnd - B.audibleStart) * 0.2) && (!ctx.regionB || t >= ctx.regionB.start - 1e-3 && t + nativeB <= ctx.regionB.end + 1e-3));
+          const selected = eligible.map((o) => ({
+            ...o,
+            actualMatch: verifiedDrumShift(pa, B.beat, r33(o.t), nativeB, k, match[0]),
+            cost: (voices ? vocalMean(B, o.t, o.t + nativeB) : 0) + 0.01 * o.move
+          })).filter((o) => o.actualMatch !== null).sort((x, y) => x.cost - y.cost)[0];
+          if (!selected) drum.blocked = preserve ? "preserve-opening" : eligible.length ? "changed-window-pattern" : "no-room";
           else {
-            best.n = { ...best.n, time: r32(time), tags: [...best.n.tags, `drum-shift:${k}`] };
+            best.n = { ...best.n, time: r33(selected.t), tags: [...best.n.tags, `drum-shift:${k}`] };
+            best.conflict = clamp5(curveMean(A.curves.midDensity, A.curves.rate, best.e.time, best.e.time + nativeA) * curveMean(B.curves.midDensity, B.curves.rate, best.n.time, best.n.time + nativeB) * 6);
+            best.localClash = fullMix ? localClashFraction(A, best.e.time, nativeA, B, best.n.time, nativeB) : 0;
+            best.arrival = arrivalFit(B, best.n.time, nativeB / 2, nativeB).time;
             drum.k = k;
+            drum.actualWindowMatch = r33(selected.actualMatch);
           }
         }
         best.drum = drum;
@@ -2666,7 +3729,7 @@ var MoraCore = (() => {
     const bars = best.bars;
     const halfBars = bars / 2;
     const D = bars * barA / avgA;
-    const rA = (t) => glide ? 1 + (target - 1) * smoothstep(clamp3(t / D)) : 1;
+    const rA = (t) => glide ? 1 + (target - 1) * smoothstep(clamp5(t / D)) : 1;
     const tOfA = (x) => {
       let acc = 0;
       const dt = D / 400;
@@ -2679,33 +3742,39 @@ var MoraCore = (() => {
     };
     const swap = tOfA(halfBars * barA);
     const beat = pA / rA(swap);
-    p.aExit = r32(best.e.time);
-    p.bEntry = r32(best.n.time);
-    p.duration = r32(D);
-    p.swapAt = r32(swap);
+    p.aExit = r33(best.e.time);
+    p.bEntry = r33(best.n.time);
+    p.duration = r33(D);
+    p.swapAt = r33(swap);
     if (glide) {
       const pts = Array.from({ length: 13 }, (_, i) => D * i / 12);
-      p.tempoA = pts.map((t) => [r32(t), Math.round(rA(t) * 1e6) / 1e6]);
-      p.tempoB = pts.map((t, i) => [r32(t), i === 12 ? 1 : Math.round(rA(t) * r5 * 1e6) / 1e6]);
+      p.tempoA = pts.map((t) => [r33(t), Math.round(rA(t) * 1e6) / 1e6]);
+      p.tempoB = pts.map((t, i) => [r33(t), i === 12 ? 1 : Math.round(rA(t) * r5 * 1e6) / 1e6]);
     } else {
       p.tempoB = [[0, 1]];
     }
     const barOut = (k) => tOfA(k * barA);
     const lanes = [];
     const reasons = [];
-    let echoSafe = true;
+    let echoSafe = true, filterHandoff = false;
     if (ctx.s.eqHandoff) {
-      const fadeStart = Math.max(swap, barOut(bars - 2));
+      filterHandoff = vocalAware || fullEnergy(best.e.time, bars * barA);
+      const fadeStart = Math.max(swap, barOut(bars - (filterHandoff ? 1 : 2)));
       lanes.push(lane("B", "gain", shape(0, swap, sinUp, 8)));
       lanes.push(lane("A", "gain", [[0, 1]], shape(fadeStart, D, cosDown, 8)));
-      lanes.push(lane("A", "low", [[0, 1]], [[r32(swap - beat / 2), 1], [r32(swap + beat / 2), 0]]));
-      lanes.push(lane("B", "low", [[0, 0]], [[r32(swap - beat / 2), 0], [r32(swap + beat / 2), 1]]));
+      lanes.push(lane("A", "low", [[0, 1]], [[r33(swap - beat / 2), 1], [r33(swap + beat / 2), 0]]));
+      lanes.push(lane("B", "low", [[0, 0]], [[r33(swap - beat / 2), 0], [r33(swap + beat / 2), 1]]));
       lanes.push(lane("B", "high", shape(0, swap, (x) => 0.25 + 0.75 * smoothstep(x))));
-      lanes.push(lane("A", "high", [[0, 1]], shape(swap, D, (x) => 1 - 0.75 * smoothstep(x))));
+      lanes.push(lane("A", "high", [[0, 1]], shape(swap, D, (x) => 1 - (filterHandoff ? 0.4 : 0.75) * smoothstep(x))));
       const midDuck = best.conflict > 0.35 || keyInfo.compatibility < 0.5 || best.localClash >= 0.5;
-      const bMid0 = s.stemMixing !== false && A.vocalActivity && B.vocalActivity ? keyClash ? 0.4 : 0.7 : midDuck ? 0.18 : 0.4;
-      const turns = keyClash || best.localClash >= 0.5;
-      if (turns) {
+      const bMid0 = s.stemMixing !== false && A.vocalActivity && B.vocalActivity ? keyClash ? 0.4 : 0.7 : midDuck ? 0.18 : filterHandoff ? 0.25 : 0.4;
+      const turns = keyClash || best.localClash >= 0.5 || filterHandoff;
+      if (filterHandoff) lanes.push(lane("A", "filter", [[0, 0]], shape(swap, D, (x) => 0.8 * smoothstep(x), 12)));
+      if (filterHandoff) {
+        lanes.push(lane("B", "mid", [[0, bMid0]], shape(Math.max(0, swap - beat), Math.min(D, swap + 3 * beat), (x) => bMid0 + (1 - bMid0) * smoothstep(x))));
+        const nativeB = bars * barA * r5, bDense = curveMean(B.curves.midDensity, B.curves.rate, best.n.time + nativeB / 2, best.n.time + nativeB) / Math.max(1e-6, bodyDensity(B)) > 0.9;
+        lanes.push(lane("A", "mid", [[0, 1]], bDense ? shape(swap, Math.min(D, swap + beat), (x) => 1 - 0.7 * smoothstep(x)) : shape(swap, Math.min(D, barOut(halfBars + 2)), (x) => 1 - 0.45 * smoothstep(x))));
+      } else if (turns) {
         const t0 = Math.max(0, swap - beat);
         lanes.push(lane("B", "mid", [[0, bMid0]], shape(t0, Math.min(D, swap + beat), (x) => bMid0 + (1 - bMid0) * sinUp(x))));
         lanes.push(lane("A", "mid", [[0, 1]], shape(t0, Math.max(t0 + beat, Math.min(D, barOut(halfBars + 2))), (x) => 0.2 + 0.8 * cosDown(x))));
@@ -2714,7 +3783,8 @@ var MoraCore = (() => {
         lanes.push(lane("A", "mid", [[0, 1]], shape(swap, Math.min(D, barOut(halfBars + 2)), (x) => 1 - (midDuck ? 0.8 : 0.55) * smoothstep(x))));
       }
       reasons.push("\u0431\u0430\u0441 \u043F\u043B\u0430\u0432\u043D\u043E \u043F\u0435\u0440\u0435\u0434\u0430\u0451\u0442\u0441\u044F \u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435 \u0432 \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0435 \u043F\u0435\u0440\u0435\u0445\u043E\u0434\u0430, \u0447\u0442\u043E\u0431\u044B \u0443\u043C\u0435\u043D\u044C\u0448\u0438\u0442\u044C \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442 \u0431\u0430\u0441\u043E\u0432\u044B\u0445 \u043B\u0438\u043D\u0438\u0439");
-      if (turns) reasons.push("\u0442\u043E\u043D\u0430\u043B\u044C\u043D\u043E\u0441\u0442\u0438 \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442\u0443\u044E\u0442: \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u0442\u0440\u0435\u043A\u043E\u0432 \u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u043F\u043E \u043E\u0447\u0435\u0440\u0435\u0434\u0438 \u043D\u0430 \u0441\u043C\u0435\u043D\u0435 \u0431\u0430\u0441\u0430, \u0434\u043B\u0438\u043D\u0430 \u0441\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u043D\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0430\u0435\u0442\u0441\u044F");
+      if (filterHandoff) reasons.push("\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0435\u0449\u0451 \u043D\u0430 \u043F\u043E\u043B\u043D\u043E\u0439 \u044D\u043D\u0435\u0440\u0433\u0438\u0438: \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u044B \u043C\u0435\u043D\u044F\u044E\u0442\u0441\u044F \u043F\u043E \u043E\u0447\u0435\u0440\u0435\u0434\u0438 \u043D\u0430 \u0441\u043C\u0435\u043D\u0435 \u0431\u0430\u0441\u0430, \u0437\u0430\u0442\u0435\u043C \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0443\u0445\u043E\u0434\u0438\u0442 \u0447\u0435\u0440\u0435\u0437 \u0444\u0438\u043B\u044C\u0442\u0440 \u2014 \u0434\u0432\u0435 \u0432\u0435\u0434\u0443\u0449\u0438\u0435 \u043F\u0430\u0440\u0442\u0438\u0438 \u043F\u043E\u0447\u0442\u0438 \u043D\u0435 \u0437\u0432\u0443\u0447\u0430\u0442 \u0432\u043C\u0435\u0441\u0442\u0435");
+      else if (turns) reasons.push("\u0442\u043E\u043D\u0430\u043B\u044C\u043D\u043E\u0441\u0442\u0438 \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442\u0443\u044E\u0442: \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u0442\u0440\u0435\u043A\u043E\u0432 \u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u043F\u043E \u043E\u0447\u0435\u0440\u0435\u0434\u0438 \u043D\u0430 \u0441\u043C\u0435\u043D\u0435 \u0431\u0430\u0441\u0430, \u0434\u043B\u0438\u043D\u0430 \u0441\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u043D\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0430\u0435\u0442\u0441\u044F");
       else if (midDuck) reasons.push("\u0441\u0440\u0435\u0434\u043D\u0438\u0435 \u0447\u0430\u0441\u0442\u043E\u0442\u044B \u043E\u0431\u043E\u0438\u0445 \u0442\u0440\u0435\u043A\u043E\u0432 \u043F\u043B\u043E\u0442\u043D\u044B\u0435: \u0441\u0435\u0440\u0435\u0434\u0438\u043D\u0430 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u0432\u0445\u043E\u0434\u0438\u0442 \u043F\u0440\u0438\u0433\u043B\u0443\u0448\u0451\u043D\u043D\u043E\u0439");
       const exitA = best.e.time + bars * barA;
       echoSafe = !unknownA || (best.e.kind === "phrase" || !!A.structure && closureAt(A.structure, exitA) >= 0.5) && curveMean(A.curves.midDensity, A.curves.rate, exitA - barA, exitA) < 0.2;
@@ -2723,8 +3793,8 @@ var MoraCore = (() => {
         while (delay < 0.3) delay *= 2;
         while (delay > 0.8) delay /= 2;
         const send = 0.5;
-        p.echo = { delay: r32(delay), feedback: r32(Math.min(0.45, Math.pow(0.01 / send, delay / (unknownA ? 1.5 : 3)))) };
-        lanes.push(lane("A", "echo", [[0, 0]], [[r32(barOut(bars - 1)), 0], [r32(D), send]]));
+        p.echo = { delay: r33(delay), feedback: r33(Math.min(0.45, Math.pow(0.01 / send, delay / (unknownA ? 1.5 : 3)))) };
+        lanes.push(lane("A", "echo", [[0, 0]], [[r33(barOut(bars - 1)), 0], [r33(D), send]]));
         reasons.push("\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u044D\u0445\u043E \u043F\u043E \u0441\u0435\u0442\u043A\u0435 \u0431\u0438\u0442\u043E\u0432: \u043F\u043E\u0432\u0442\u043E\u0440\u044B \u043B\u043E\u0436\u0430\u0442\u0441\u044F \u043D\u0430 \u0434\u043E\u043B\u0438 \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430");
       }
     } else {
@@ -2734,10 +3804,10 @@ var MoraCore = (() => {
     p.automation = lanes;
     const aConf = A.beat.confidence;
     const bConf = B.beat.confidence;
-    const drumShift = Number((_e = (_d = best.drum) == null ? void 0 : _d.k) != null ? _e : 0);
+    const drumShift = Number((_f = (_e = best.drum) == null ? void 0 : _e.k) != null ? _f : 0);
     const phraseAligned = !drumShift && A.phraseConfidence >= 0.2 && B.phraseConfidence >= 0.2 && best.e.kind === "phrase" && (best.n.kind === "phrase" || best.n.kind === "start");
     const phraseConf = (A.phraseConfidence + B.phraseConfidence) / 2;
-    p.confidence = r32(Math.sqrt(aConf * bConf) * (0.75 + 0.25 * phraseConf) * (0.75 + 0.25 * keyInfo.compatibility) * (1 - 0.3 * best.conflict));
+    p.confidence = r33(Math.sqrt(aConf * bConf) * (0.75 + 0.25 * phraseConf) * (0.75 + 0.25 * keyInfo.compatibility) * (1 - 0.3 * best.conflict));
     p.beatAlign = {
       bpmA: A.beat.bpm,
       bpmB: B.beat.bpm,
@@ -2763,14 +3833,15 @@ var MoraCore = (() => {
     p.debug = {
       candidates: tried.sort((a, b) => b.score - a.score).slice(0, 40),
       candidateCount: tried.length,
-      conflict: r32(best.conflict),
-      score: r32(best.score),
-      cut: r32(best.cut),
+      conflict: r33(best.conflict),
+      score: r33(best.score),
+      cut: r33(best.cut),
       ...best.drum ? { drumPattern: best.drum } : {},
-      ...fullMix ? { fullMixRules: { looseGrid, barCap: Number.isFinite(barCap) ? barCap : null, localClash: r32(best.localClash), echoSafe } } : {},
+      ...fullMix ? { fullMixRules: { looseGrid, barCap: Number.isFinite(barCap) ? barCap : null, localClash: r33(best.localClash), echoSafe } } : {},
       ...p.echo ? { variant: "echo-tail" } : {},
-      consumedA: r32(bars * barA),
-      consumedB: r32(bars * barA * r5),
+      ...filterHandoff ? { style: "filter-handoff" } : {},
+      consumedA: r33(bars * barA),
+      consumedB: r33(bars * barA * r5),
       analysisLimits: ["mid-density-is-not-vocal-detection", "4/4-meter-assumed"]
     };
     return p;
@@ -2784,7 +3855,8 @@ var MoraCore = (() => {
     const downs = A.beat.downbeats;
     const editSpans = (_b = (_a = lyricTiming(A)) == null ? void 0 : _a.edit) != null ? _b : vocalPhrases(A).filter((p2) => p2.confidence >= 0.35).map((p2) => [p2.start, p2.end]);
     const clearVoice = (t) => !editSpans.some(([start, end]) => t + D + 0.015 > start && t - 0.015 < end);
-    const minT = A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5;
+    const lenA = A.audibleEnd - A.audibleStart;
+    const minT = ctx.requestedAt === void 0 ? Math.max(A.audibleStart + lenA * 0.5, recommendedExitWindow(A, Math.min(12, lenA * 0.25), D).earliest) : A.audibleStart + lenA * 0.5;
     const latest = (pred) => {
       for (let i = downs.length - 1; i >= 0; i--) if (pred(downs[i], i) && downs[i] + D <= A.audibleEnd && (ctx.requestedAt === void 0 ? downs[i] > minT && A.audibleEnd - downs[i] <= 8 : downs[i] >= ctx.requestedAt + 0.15 && downs[i] <= ctx.requestedAt + 3) && (!A.vocalActivity || vocalMean(A, downs[i] - 0.2, downs[i] + 0.25) < 0.2 && clearVoice(downs[i]))) return downs[i];
       return null;
@@ -2805,10 +3877,10 @@ var MoraCore = (() => {
     const rel = tempoRelation(A.beat.bpm, B.beat.bpm);
     const p = basePlan(ctx, "phrase_cut");
     const beat = pA;
-    p.aExit = r32(exit);
-    p.bEntry = r32(entry.time);
-    p.duration = r32(D);
-    p.swapAt = r32(D / 2);
+    p.aExit = r33(exit);
+    p.bEntry = r33(entry.time);
+    p.duration = r33(D);
+    p.swapAt = r33(D / 2);
     p.automation = [
       lane("B", "gain", shape(0, Math.min(0.012, D / 4), sinUp, 4)),
       lane("A", "gain", shape(0, D, (x) => Math.pow(cosDown(x), 1.4), 10)),
@@ -2816,7 +3888,7 @@ var MoraCore = (() => {
       lane("A", "low", shape(0, Math.min(beat / 4, D), (x) => 1 - smoothstep(x), 4)),
       lane("A", "mid", [[0, 1]], shape(Math.min(beat, D / 2), D, (x) => 1 - 0.5 * smoothstep(x), 4))
     ];
-    p.confidence = r32(0.45 * Math.sqrt(A.beat.confidence * B.beat.confidence) + 0.25);
+    p.confidence = r33(0.45 * Math.sqrt(A.beat.confidence * B.beat.confidence) + 0.25);
     p.keyInfo = keyInfo;
     p.fallbackReason = fallbackReason;
     p.beatAlign = {
@@ -2834,8 +3906,134 @@ var MoraCore = (() => {
       ...fallbackReason ? [fallbackReason] : [],
       cut > 2 ? `\u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F ${Math.round(cut)} \u0441 \u0444\u0438\u043D\u0430\u043B\u0430` : "\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0437\u0432\u0443\u0447\u0438\u0442 \u043F\u043E\u0447\u0442\u0438 \u0434\u043E \u043A\u043E\u043D\u0446\u0430"
     ];
-    p.debug = { cut: r32(cut), variant: "downbeat-cut" };
+    p.debug = { cut: r33(cut), variant: "downbeat-cut" };
     describeEntry(p, B, entry);
+    return p;
+  }
+  function planDropSwap(ctx, A, B, keyInfo, fallbackReason) {
+    const ga = A.beat, gb = B.beat, beat = ga.period, bar = 4 * beat, barB = 4 * gb.period;
+    const S = 2 * bar >= 3 ? 2 * bar : 4 * bar;
+    const tail = ctx.requestedAt === void 0 ? Math.max(3, Math.min(6, 2 * barB)) : 3;
+    const L = Math.round(bar * 75) / 75;
+    const rollable = ga.confidence >= 0.8 && ga.jitterMs <= 12 && ctx.s.loopBridges !== false && ctx.s.djPhrasing !== false && L >= 1.2 && L <= 8 && 3 * L + tail <= ctx.s.maxBlendSeconds;
+    if (S + tail > ctx.s.maxBlendSeconds && !rollable) return null;
+    const phraseSet = new Set((A.phraseConfidence >= 0.2 ? A.phrases : []).map((t) => Math.round(t * 1e3)));
+    const bodyDens = curveMean(A.curves.midDensity, A.curves.rate, A.audibleStart, A.audibleEnd);
+    const lead = Math.max(S, bar);
+    const lenA = A.audibleEnd - A.audibleStart;
+    let best = null;
+    const now = ctx.requestedAt;
+    for (let i = 0; i < ga.downbeats.length; i++) {
+      const d2 = ga.downbeats[i], phrase2 = phraseSet.has(Math.round(d2 * 1e3));
+      if (now === void 0 ? !phrase2 && i % 4 !== 0 || d2 - lead < A.audibleStart + lenA * 0.5 || d2 > A.audibleEnd - 0.5 || A.audibleEnd - d2 > 24 : d2 - lead < now + 0.15 || d2 - lead > now + 0.15 + bar + 0.02 || d2 > A.audibleEnd - 0.5) continue;
+      if (!measuredCurves(A, d2 - lead, d2) || powerLevel(A, d2 - lead, d2) < A.bodyRmsDb - 6) continue;
+      if (A.vocalActivity && vocalMean(A, d2 - 0.2, d2 + 0.25) >= 0.2) continue;
+      const dens2 = curveMean(A.curves.midDensity, A.curves.rate, d2 - beat, d2 + beat) / Math.max(1e-6, bodyDens);
+      const score = (phrase2 ? 0.3 : 0) - 0.5 * clamp5((A.audibleEnd - d2) / 24) - 0.3 * clamp5(dens2 - 0.7);
+      if (!best || score > best.score) best = { d: d2, score, phrase: phrase2, dens: dens2 };
+    }
+    if (!best) return null;
+    const { d, phrase, dens } = best;
+    const loopCandidate = rollable && (!phrase || dens > 0.9);
+    const rel = tempoRelation(ga.bpm, gb.bpm);
+    const picked = gb.downbeatConfidence >= 0.5 ? pickHandoffEntry(ctx, A, B, d, 0, tail, true) : null;
+    const entry = (picked == null ? void 0 : picked.aligned) ? picked.cue : { time: B.audibleStart, score: 0.6, kind: "start", tags: ["drop-swap-start"] };
+    if (powerLevel(B, entry.time, entry.time + 1) < B.bodyRmsDb - 6 || entry.time + tail > B.audibleEnd) return null;
+    const energyDelta = powerLevel(B, entry.time, entry.time + 8 * barB) + ctx.gainB - (powerLevel(A, d - 2 * bar, d) + ctx.gainA);
+    const calm = gb.bpm < 0.85 * ga.bpm && energyDelta <= -3;
+    const wash = loopCandidate && calm;
+    const rateB = rel.ratio;
+    const roll = loopCandidate && !calm && !!(picked == null ? void 0 : picked.aligned) && gb.stable && rel.stretchPercent <= Math.min(12, ctx.s.maxStretchPercent) && entry.time + tail * Math.max(1, rateB) <= B.audibleEnd;
+    const loop = wash || roll;
+    if (!loop && S + tail > ctx.s.maxBlendSeconds) return null;
+    const opening = B.audibleStart;
+    const bIn = loopCandidate || now !== void 0 ? entry : { time: opening, score: 0.6, kind: "start", tags: ["drop-swap-start"] };
+    const echoSpan = loop ? 0 : now !== void 0 ? Math.min(barB, tail) : Math.min(2 * barB, ctx.s.maxBlendSeconds - S);
+    const softTail = wash ? Math.min(Math.max(tail, Math.min(8, 3 * barB)), ctx.s.maxBlendSeconds - 2 * L) : Math.max(tail, echoSpan);
+    if (wash && (softTail < tail || entry.time + softTail > B.audibleEnd)) return null;
+    const T = roll ? 3 * L : wash ? 2 * L : S;
+    let delay = roll ? beat / 2 : beat * 0.75;
+    while (delay < 0.25) delay *= 2;
+    while (delay > 0.6) delay /= 2;
+    const feedback = Math.min(roll || wash ? 0.72 : 0.78, Math.pow(10, -1.5 / ((wash ? 2.5 : roll ? 1.5 : 3) * bar / delay)));
+    const D = r33(T + softTail);
+    const p = basePlan(ctx, "echo_out");
+    p.bEntry = r33(bIn.time);
+    p.duration = D;
+    p.swapAt = r33(T);
+    p.bDelay = r33(T);
+    p.echo = { delay: r33(delay), feedback: r33(feedback) };
+    if (wash) {
+      const start = Math.round((d - L) * 300) / 300;
+      p.aExit = r33(start);
+      p.loopA = { start, end: start + L, until: start + 2 * L, crossfade: 6e-3 };
+      p.automation = [
+        lane("A", "gain", [[0, 1], [r33(T - 0.03), 1], [r33(T), 0], [D, 0]]),
+        // wash-out: a low-pass closes (no hype high-pass) while the echo send rises
+        lane("A", "filter", [[0, 0]], shape(L / 2, T, (x) => -0.5 * smoothstep(x), 8), [[D, -0.5]]),
+        lane("A", "echo", [[0, 0], [r33(L), 0]], shape(L, T - 0.05, (x) => 0.7 * smoothstep(x), 6), [[r33(T), 0.7], [r33(T + 0.02), 0], [D, 0]]),
+        // B's soft intro rises under the tail over two of its bars and opens from a low-pass
+        lane("B", "gain", [[0, 0], [0.02, 0.6]], shape(0.02, Math.min(2 * barB, D - T), (x) => 0.6 + 0.4 * sinUp(x), 8), [[r33(D - T), 1]]),
+        lane("B", "filter", shape(0, Math.min(barB, D - T), (x) => -0.35 * (1 - smoothstep(x)), 6), [[r33(D - T), 0]])
+      ];
+    } else if (roll) {
+      p.tempoB = shape(0, r33(D - T), (u) => rateB + (1 - rateB) * smoothstep(u));
+      const start = Math.round((d - L) * 300) / 300;
+      p.aExit = r33(start);
+      p.loopA = {
+        start,
+        end: start + L,
+        until: start + 3 * L,
+        crossfade: 6e-3,
+        roll: [{ at: start + L, length: L / 2 }, { at: start + 2 * L, length: L / 4 }, { at: start + 2.5 * L, length: L / 8 }]
+      };
+      p.automation = [
+        lane("A", "gain", [[0, 1], [r33(T - 0.03), 1], [r33(T), 0], [D, 0]]),
+        lane("A", "filter", [[0, 0]], shape(L, T, (x) => 0.6 * smoothstep(x), 8), [[D, 0.6]]),
+        // wash-out: the send rises through the last bar of the roll and closes on the one
+        lane("A", "echo", [[0, 0], [r33(2 * L), 0]], shape(2 * L, T - 0.05, (x) => 0.8 * smoothstep(x), 6), [[r33(T), 0.8], [r33(T + 0.02), 0], [D, 0]]),
+        lane("B", "gain", [[0, 0], [0.02, 1], [r33(D - T), 1]])
+      ];
+    } else if (loopCandidate) {
+      const build = r33(Math.max(0, S - bar));
+      p.aExit = r33(d - S);
+      p.automation = [
+        lane("A", "gain", [[0, 1], [r33(S - 0.03), 1], [r33(S), 0], [D, 0]]),
+        lane("A", "low", [[0, 1], [build, 1]], shape(build, S - beat, (x) => 1 - smoothstep(x), 8), [[D, 0]]),
+        lane("A", "filter", [[0, 0], [build, 0]], shape(build, S, (x) => 0.65 * smoothstep(x), 8), [[D, 0.65]]),
+        lane("A", "echo", [[0, 0], [r33(S - beat), 0], [r33(S - 0.05), 0.62], [r33(S), 0.62], [r33(S + 0.02), 0], [D, 0]]),
+        lane("B", "gain", [[0, 0], [0.02, 0.75], [r33(Math.min(beat, D - T)), 1], [r33(D - T), 1]])
+      ];
+    } else {
+      p.aExit = r33(d - S);
+      p.automation = [
+        lane("A", "gain", [[0, 1], [r33(S - 0.03), 1], [r33(S), 0], [D, 0]]),
+        // v19.4 soft echo out (A/B-approved renders): a gentle low-pass eases in over the sweep and muffles
+        // the echo tail after the cut (-0.25 -> -0.3); no high-pass sweep
+        lane("A", "filter", [[0, 0], [r33(S), -0.25], [r33(S + 0.4), -0.3], [D, -0.3]]),
+        // pre-fader send: open over the last beat (0.6), then 0.4, 0.2 and closed three beats after the cut
+        lane("A", "echo", [[0, 0], [r33(S - beat), 0], [r33(S - 0.05), 0.6], [r33(S), 0.6], [r33(S + beat), 0.4], [r33(S + 2 * beat), 0.2], [r33(S + 3 * beat), 0]]),
+        // B's own beat sets the attack; a short fade keeps its opening audible under the echo.
+        lane(
+          "B",
+          "gain",
+          shape(0, Math.min(0.4, barB / 8, D - T), (x) => 0.8 * sinUp(x)),
+          [[r33(Math.min(barB, D - T)), 1], [r33(D - T), 1]]
+        )
+      ];
+    }
+    p.confidence = r33(Math.min(0.7, ga.confidence, gb.confidence));
+    p.keyInfo = keyInfo;
+    p.fallbackReason = fallbackReason;
+    const cut = Math.max(0, A.audibleEnd - d);
+    p.reasons = [
+      wash ? `\u043F\u0435\u0442\u043B\u044F \u0441 \u0440\u0430\u0437\u043C\u044B\u0432\u043E\u043C: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0441\u043F\u043E\u043A\u043E\u0439\u043D\u0435\u0435 \u2014 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0442\u0430\u043A\u0442 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F \u0431\u0435\u0437 \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u044F, \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u0444\u0438\u043B\u044C\u0442\u0440 \u0438 \u044D\u0445\u043E, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043C\u044F\u0433\u043A\u043E \u043F\u043E\u0434\u043D\u0438\u043C\u0430\u0435\u0442\u0441\u044F \u043F\u043E\u0434 \u0445\u0432\u043E\u0441\u0442` : roll ? `\u043F\u0435\u0442\u043B\u044F \u0441 \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u0435\u043C: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u0441\u0432\u0435\u0434\u0435\u043D\u044B \u043F\u043E \u0431\u043B\u0438\u0436\u0430\u0439\u0448\u0435\u0439 \u0441\u0435\u0442\u043A\u0435 \u2014 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439 \u0442\u0430\u043A\u0442 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u043F\u0435\u0440\u0435\u0434 \u0433\u0440\u0430\u043D\u0438\u0446\u0435\u0439 ${phrase ? "\u0444\u0440\u0430\u0437\u044B" : "\u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0442\u0430\u043A\u0442\u043E\u0432"} \u043F\u043E\u0432\u0442\u043E\u0440\u044F\u0435\u0442\u0441\u044F \u0438 \u0434\u0440\u043E\u0431\u0438\u0442\u0441\u044F \u0434\u043E 1/8 \u0442\u0430\u043A\u0442\u0430 \u043F\u043E\u0434 \u043D\u0430\u0440\u0430\u0441\u0442\u0430\u044E\u0449\u0438\u0439 \u0444\u0438\u043B\u044C\u0442\u0440, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432\u0441\u0442\u0443\u043F\u0430\u0435\u0442 \u0432 \u043F\u043E\u043B\u043D\u0443\u044E \u0441\u0438\u043B\u0443 \u043D\u0430 \u0441\u0432\u043E\u0435\u0439 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435` : `\u0441\u043C\u0435\u043D\u0430 \u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435: \u0442\u0435\u043C\u043F\u044B ${ga.bpm.toFixed(0)} \u0438 ${gb.bpm.toFixed(0)} BPM \u043D\u0435 \u0441\u0432\u043E\u0434\u044F\u0442\u0441\u044F \u2014 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0443\u0445\u043E\u0434\u0438\u0442 \u0432 \u044D\u0445\u043E \u043D\u0430 \u0433\u0440\u0430\u043D\u0438\u0446\u0435 ${phrase ? "\u0444\u0440\u0430\u0437\u044B" : "\u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0442\u0430\u043A\u0442\u043E\u0432"}, \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432\u0445\u043E\u0434\u0438\u0442 ${bIn.kind === "start" ? "\u0441\u043E \u0441\u0432\u043E\u0435\u0433\u043E \u043D\u0430\u0447\u0430\u043B\u0430" : "\u043D\u0430 \u0441\u0438\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0435"}`,
+      ...fallbackReason ? [fallbackReason] : [],
+      roll || wash ? "\u0434\u0432\u0430 \u0440\u0438\u0442\u043C\u0430 \u043D\u0435 \u0437\u0432\u0443\u0447\u0430\u0442 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E: \u043F\u043E\u0434 \u043F\u0435\u0440\u0432\u044B\u043C \u0442\u0430\u043A\u0442\u043E\u043C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0437\u0432\u0443\u0447\u0438\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0442\u0444\u0438\u043B\u044C\u0442\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 \u0445\u0432\u043E\u0441\u0442 \u044D\u0445\u0430" : "\u0434\u0432\u0430 \u0440\u0438\u0442\u043C\u0430 \u043D\u0435 \u0437\u0432\u0443\u0447\u0430\u0442 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E: \u044D\u0445\u043E \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u043D\u0430 3/4 \u0434\u043E\u043B\u0438, \u043F\u0440\u0438\u0433\u043B\u0443\u0448\u0451\u043D\u043D\u043E\u0435 \u0444\u0438\u043B\u044C\u0442\u0440\u043E\u043C, \u0437\u0432\u0443\u0447\u0438\u0442 \u043F\u043E\u0434 \u043F\u0435\u0440\u0432\u044B\u043C \u0442\u0430\u043A\u0442\u043E\u043C \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E",
+      cut > 2 ? `\u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F ${Math.round(cut)} \u0441 \u0444\u0438\u043D\u0430\u043B\u0430` : "\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0437\u0432\u0443\u0447\u0438\u0442 \u043F\u043E\u0447\u0442\u0438 \u0434\u043E \u043A\u043E\u043D\u0446\u0430"
+    ];
+    describeEntry(p, B, bIn);
+    p.debug = wash ? { variant: "loop-wash", style: "loop-wash", cut: r33(cut), loopWash: { exitSource: r33(d), phrase, dens: r33(dens), bar: r33(L), energyDelta: r33(energyDelta), entryAligned: !!(picked == null ? void 0 : picked.aligned) } } : roll ? { variant: "loop-roll", style: "loop-roll", cut: r33(cut), loopRoll: { exitSource: r33(d), phrase, dens: r33(dens), bar: r33(L), entryAligned: !!(picked == null ? void 0 : picked.aligned) } } : { variant: "drop-swap", style: "drop-swap", cut: r33(cut), dropSwap: { cutSource: r33(d), phrase, sweep: r33(S), entryAligned: bIn.kind === "downbeat" } };
     return p;
   }
   function planCrossfade(ctx, A, B, keyInfo, fallbackReason) {
@@ -2843,7 +4041,9 @@ var MoraCore = (() => {
     const rhythmic = A.rhythmStrength > 0.45 && B.rhythmStrength > 0.45;
     const styleK = ctx.s.style === "tight" ? 0.55 : ctx.s.style === "smooth" ? 1.3 : 1;
     const p = basePlan(ctx, "crossfade");
-    const lenCap = Math.min(ctx.s.maxBlendSeconds, (A.audibleEnd - A.audibleStart) * 0.3, (B.audibleEnd - B.audibleStart) * 0.35);
+    const lenA = A.audibleEnd - A.audibleStart;
+    const minLeadA = Math.min(12, lenA * 0.25);
+    const lenCap = Math.min(ctx.s.maxBlendSeconds, lenA * 0.3, (B.audibleEnd - B.audibleStart) * 0.35);
     let L;
     let aGain;
     let bGain;
@@ -2852,25 +4052,32 @@ var MoraCore = (() => {
     if (fade.length >= 3) {
       const startIn = Math.min(Math.max(A.audibleStart, fade.start - 1), A.outro.start);
       L = Math.min(Math.max(8 * styleK, A.audibleEnd - startIn), 14 * styleK, lenCap);
-      p.aExit = r32(Math.max(A.audibleStart, A.audibleEnd - L));
+      p.aExit = r33(Math.max(A.audibleStart, A.audibleEnd - L));
       handoff = decayHandoff(A, p.aExit, L);
       const extra = Math.min(3.5 - handoff, Math.min(16 * styleK, lenCap) - L, p.aExit - A.audibleStart);
       if (extra > 0.25) {
         L += extra;
-        p.aExit = r32(p.aExit - extra);
+        p.aExit = r33(p.aExit - extra);
+        handoff = decayHandoff(A, p.aExit, L);
+      }
+      const exitWin = recommendedExitWindow(A, minLeadA, Math.min(L, lenA * 0.35));
+      if (p.aExit < exitWin.earliest && A.audibleEnd - exitWin.earliest >= Math.min(3, lenA * 0.2)) {
+        p.aExit = r33(exitWin.earliest);
+        L = r33(A.audibleEnd - p.aExit);
         handoff = decayHandoff(A, p.aExit, L);
       }
       handoff = Math.max(handoff, Math.min(3.5, L * 0.35));
       const bRise = Math.min(L, Math.max(0.3, handoff * 1.15, L * 0.5));
       const aRelease = Math.min(Math.max(handoff + 1, bRise * 0.85), L * 0.7);
-      aGain = [[0, 1], [r32(aRelease), 1], ...shape(aRelease, L, cosDown, 10).slice(1)];
+      aGain = [[0, 1], [r33(aRelease), 1], ...shape(aRelease, L, cosDown, 10).slice(1)];
       bGain = shape(0, bRise, sinUp, 10);
       reasons.push("\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0437\u0430\u0442\u0438\u0445\u0430\u0435\u0442 \u0441\u0430\u043C: \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043D\u0430\u0440\u0430\u0441\u0442\u0430\u0435\u0442 \u0432\u043D\u0443\u0442\u0440\u0438 \u0435\u0433\u043E \u0437\u0430\u0442\u0443\u0445\u0430\u043D\u0438\u044F");
     } else {
       L = Math.min((rhythmic ? 9 : 11) * styleK, lenCap);
+      const exitWin = recommendedExitWindow(A, minLeadA, Math.min(L, lenA * 0.35));
       const loud = loudUntil(A);
       const late = A.audibleEnd - L;
-      p.aExit = r32(Math.max(A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5, A.audibleEnd - loud >= 4 ? Math.min(late, loud - L * 0.5) : late));
+      p.aExit = r33(Math.max(exitWin.earliest, A.audibleEnd - loud >= 4 ? Math.min(late, loud - L * 0.5) : late));
       aGain = shape(0, L, cosDown, 14);
       bGain = shape(0, L, sinUp, 14);
       handoff = L / 2;
@@ -2887,19 +4094,20 @@ var MoraCore = (() => {
         }
     }
     const early = arrivalB === void 0 ? 0 : arrivalB - cueB - (loudUntil(A) - p.aExit) + 4;
-    if (early > 0.5 && early <= 14 && L + early <= ctx.s.maxBlendSeconds && p.aExit - early >= A.audibleStart + (A.audibleEnd - A.audibleStart) * 0.5) {
-      p.aExit = r32(p.aExit - early);
+    const earlyWin = recommendedExitWindow(A, minLeadA, Math.min(L, lenA * 0.35));
+    if (early > 0.5 && early <= 14 && L + early <= ctx.s.maxBlendSeconds && p.aExit - early >= earlyWin.earliest) {
+      p.aExit = r33(p.aExit - early);
       L += early;
       handoff += early;
-      aGain = aGain.map(([t, v], i) => i ? [r32(t + early), v] : [t, v]);
+      aGain = aGain.map(([t, v], i) => i ? [r33(t + early), v] : [t, v]);
       const stop = Math.min(L, loudUntil(A) - p.aExit), r0 = Math.max(0, stop - 4);
       const ramp = (t) => t <= r0 ? 1 : t >= stop ? 0.15 : 1 - 0.85 * smoothstep((t - r0) / (stop - r0));
-      aGain = [.../* @__PURE__ */ new Set([...aGain.map(([t]) => t), ...Array.from({ length: 9 }, (_, i) => r0 + (stop - r0) * i / 8)])].sort((a, b) => a - b).map((t) => [r32(t), r32(Math.min(pointValue(aGain, t), ramp(t)))]);
+      aGain = [.../* @__PURE__ */ new Set([...aGain.map(([t]) => t), ...Array.from({ length: 9 }, (_, i) => r0 + (stop - r0) * i / 8)])].sort((a, b) => a - b).map((t) => [r33(t), r33(Math.min(pointValue(aGain, t), ramp(t)))]);
       reasons.push("\u043F\u0435\u0440\u0435\u0445\u043E\u0434 \u043D\u0430\u0447\u0438\u043D\u0430\u0435\u0442\u0441\u044F \u0440\u0430\u043D\u044C\u0448\u0435: \u043C\u0443\u0437\u044B\u043A\u0430 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u0434\u0435\u0440\u0436\u0438\u0442 \u0442\u0438\u0445\u043E\u0435 \u043D\u0430\u0447\u0430\u043B\u043E \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0435\u0433\u043E \u0434\u043E \u043F\u0440\u0438\u0445\u043E\u0434\u0430 \u0435\u0433\u043E \u043E\u0441\u043D\u043E\u0432\u043D\u043E\u0439 \u0447\u0430\u0441\u0442\u0438");
     }
-    p.bEntry = r32(cueB);
-    p.duration = r32(L);
-    p.swapAt = r32(handoff);
+    p.bEntry = r33(cueB);
+    p.duration = r33(L);
+    p.swapAt = r33(handoff);
     p.automation = [lane("A", "gain", aGain), lane("B", "gain", bGain)];
     const washout = ctx.s.eqHandoff && rhythmic && fade.length < 3;
     if (washout) {
@@ -2933,7 +4141,7 @@ var MoraCore = (() => {
     p.fallbackReason = fallbackReason;
     p.reasons = [fade.length >= 3 ? `\u043F\u0435\u0440\u0435\u0434\u0430\u0447\u0430 \u043F\u043E \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u043E\u043C\u0443 \u0437\u0430\u0442\u0443\u0445\u0430\u043D\u0438\u044E, ${L.toFixed(0)} \u0441` : `\u043F\u043B\u0430\u0432\u043D\u044B\u0439 \u043F\u0435\u0440\u0435\u0445\u043E\u0434 \u0441 \u043F\u043E\u0441\u0442\u043E\u044F\u043D\u043D\u043E\u0439 \u043C\u043E\u0449\u043D\u043E\u0441\u0442\u044C\u044E, ${L.toFixed(0)} \u0441`, ...fallbackReason ? [fallbackReason] : [], ...reasons];
     describeEntry(p, B, selectedEntry.cue, selectedEntry.arrival);
-    p.debug = { naturalFade: fade.length >= 3, washout, acousticHandoff: r32(handoff), entryScore: r32(selectedEntry.score) };
+    p.debug = { naturalFade: fade.length >= 3, washout, acousticHandoff: r33(handoff), entryScore: r33(selectedEntry.score) };
     return p;
   }
   function bassArrivals(B, until) {
@@ -2954,7 +4162,7 @@ var MoraCore = (() => {
         let at = t - 1;
         while (at < t + 1.5 && level2(at, at + 0.25) < body - 6) at += 0.05;
         const bar = grid.find((d) => Math.abs(d - at) < 0.3);
-        out.push({ start: runStart, arrival: r32(bar != null ? bar : at) });
+        out.push({ start: runStart, arrival: r33(bar != null ? bar : at) });
       }
       runStart = null;
     }
@@ -2980,7 +4188,7 @@ var MoraCore = (() => {
         lane("B", "gain", shape(0, Math.min(4, T2 * 0.4), sinUp, 8)),
         lane("B", "low", [[0, 0]], shape(T2 - 0.4, T2 - 0.05, smoothstep, 4)),
         lane("B", "high", [[0, 0.5]], shape(T2 * 0.5, T2, (x) => 0.5 + 0.5 * smoothstep(x), 6)),
-        lane("A", "gain", [[0, 1]], shape(T2 * 0.7, T2 + tail * 0.4, cosDown, 10), [[r32(L2), 0]]),
+        lane("A", "gain", [[0, 1]], shape(T2 * 0.7, T2 + tail * 0.4, cosDown, 10), [[r33(L2), 0]]),
         lane("A", "low", [[0, 1]], shape(T2 * 0.65, T2 - 0.8, (x) => 1 - smoothstep(x), 6)),
         lane("A", "high", [[0, 1]], shape(T2 * 0.4, T2 * 0.85, (x) => 1 - 0.5 * smoothstep(x), 6)),
         ...duckMid ? [lane("A", "mid", [[0, 1]], shape(T2 * 0.3, T2 * 0.7, (x) => 1 - 0.5 * smoothstep(x), 6))] : []
@@ -2993,7 +4201,7 @@ var MoraCore = (() => {
         var _a2;
         return (_a2 = bDowns.find((d) => d >= e - 0.01 && d < e + 1)) != null ? _a2 : e;
       });
-      for (const entry2 of new Set(entries.map(r32))) {
+      for (const entry2 of new Set(entries.map(r33))) {
         const T2 = run.arrival - entry2;
         if (T2 < 6 || T2 > maxT + 0.01 || entry2 > limit) continue;
         const L2 = T2 + tail;
@@ -3004,12 +4212,13 @@ var MoraCore = (() => {
         };
         const densB = unknownB ? curveMean(B.curves.midDensity, B.curves.rate, entry2, entry2 + T2) / bodyDensity(B) : 0;
         let bMuted = 0;
-        if (s.stemMixing !== false && B.vocalActivity) for (let t = 0; t < T2 / 2; t += 0.25) bMuted += clamp3((vocalMean(B, entry2 + t, entry2 + t + 0.25) - 0.15) / 0.7) * at("B", "gain", t) * 0.25;
+        if (s.stemMixing !== false && B.vocalActivity) for (let t = 0; t < T2 / 2; t += 0.25) bMuted += clamp5((vocalMean(B, entry2 + t, entry2 + t + 0.25) - 0.15) / 0.7) * at("B", "gain", t) * 0.25;
         if (bMuted > 1.5) continue;
         const drops = aGrid ? aGrid.filter((t) => t > A.audibleEnd - 60 && t <= A.audibleEnd - tail) : Array.from({ length: 120 }, (_, i) => A.audibleEnd - tail - i * 0.5);
+        const exitWin = recommendedExitWindow(A, Math.min(12, lenA * 0.25), L2);
         for (const drop of drops) {
           const exit2 = drop - T2;
-          if (exit2 < A.audibleStart + lenA * 0.5) continue;
+          if (exit2 < exitWin.earliest - 1e-3) continue;
           const densA = densB >= 0.9 ? curveMean(A.curves.midDensity, A.curves.rate, exit2, exit2 + T2 * 0.7) / bodyDensity(A) : 0;
           if (unknownA && densA >= 1.1 && densB >= 1.1) continue;
           const duck = keyClash || densB >= 0.9 && densA >= 0.9;
@@ -3026,7 +4235,7 @@ var MoraCore = (() => {
           if (hole > 3) continue;
           const cut = A.audibleEnd - drop - tail;
           const clash = s.stemMixing !== false ? voiceClash(A, B, exit2, L2, entry2, L2, L2, (x) => [at("A", "gain", x * L2), at("B", "gain", x * L2)]) : 0;
-          const score = 0.45 * cutScore(A, drop + tail) - 0.5 * clamp3(hole / 10) + (phraseSet.has(Math.round(drop * 1e3)) ? 0.08 : 0) + 0.12 * (1 - clamp3(Math.abs(T2 - 12) / 8)) - entrySkipCost(B, entry2, false, unknownB) - Math.min(0.4, 0.08 * clash) - 0.1 * bMuted - 0.1 * vocalMean(A, drop - 0.3, drop + 0.2);
+          const score = 0.45 * cutScore(A, drop + tail) - 0.5 * clamp5(hole / 10) + (phraseSet.has(Math.round(drop * 1e3)) ? 0.08 : 0) + 0.12 * (1 - clamp5(Math.abs(T2 - 12) / 8)) - entrySkipCost(B, entry2, false, unknownB) - Math.min(0.4, 0.08 * clash) - 0.1 * bMuted - 0.1 * vocalMean(A, drop - 0.3, drop + 0.2);
           if (!best || score > best.score) best = { score, exit: exit2, entry: entry2, T: T2, cut, hole, duck };
         }
       }
@@ -3034,10 +4243,10 @@ var MoraCore = (() => {
     if (!best || best.score < 0.2) return null;
     const { exit, entry, T } = best, L = T + tail;
     const p = basePlan(ctx, "crossfade");
-    p.aExit = r32(exit);
-    p.bEntry = r32(entry);
-    p.duration = r32(L);
-    p.swapAt = r32(T);
+    p.aExit = r33(exit);
+    p.bEntry = r33(entry);
+    p.duration = r33(L);
+    p.swapAt = r33(T);
     p.automation = lanesAt(T, best.duck);
     p.confidence = 0.65;
     p.keyInfo = keyInfo;
@@ -3050,14 +4259,14 @@ var MoraCore = (() => {
       best.cut > 2 ? `\u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F ${Math.round(best.cut)} \u0441 \u0444\u0438\u043D\u0430\u043B\u0430` : "\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A \u0437\u0432\u0443\u0447\u0438\u0442 \u043F\u043E\u0447\u0442\u0438 \u0434\u043E \u043A\u043E\u043D\u0446\u0430"
     ];
     describeEntry(p, B, { time: entry, score: 0.7, kind: "section", tags: ["bass-arrival"] }, entry + T);
-    p.debug = { washout: true, variant: "intro-drop", bassArrival: r32(entry + T), holdUntil: r32(T * 0.85), levelHole: r32(best.hole), cut: r32(best.cut), entryScore: r32(best.score) };
+    p.debug = { washout: true, variant: "intro-drop", bassArrival: r33(entry + T), holdUntil: r33(T * 0.85), levelHole: r33(best.hole), cut: r33(best.cut), entryScore: r33(best.score) };
     return p;
   }
   function planMinimal(ctx, A, B, keyInfo, fallbackReason) {
     const p = basePlan(ctx, "gapless");
     const D = 0.03;
-    p.aExit = r32(Math.min(A.duration - D, A.audibleEnd));
-    p.bEntry = r32(Math.max(0, B.audibleStart - 0.02));
+    p.aExit = r33(Math.min(A.duration - D, A.audibleEnd));
+    p.bEntry = r33(Math.max(0, B.audibleStart - 0.02));
     p.duration = D;
     p.gap = 0.12;
     p.swapAt = D;
@@ -3093,7 +4302,7 @@ var MoraCore = (() => {
       return {
         ...model,
         id: `${model.id}_request_${Math.round(now * 1e3)}`,
-        aExit: r32(exit),
+        aExit: r33(exit),
         reasons: ["\u043F\u0435\u0440\u0435\u0445\u043E\u0434 \u043F\u043E \u043A\u043D\u043E\u043F\u043A\u0435 \xAB\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439\xBB: \u043D\u0430\u0447\u0438\u043D\u0430\u0435\u0442\u0441\u044F \u0443 \u0431\u043B\u0438\u0436\u0430\u0439\u0448\u0435\u0439 \u043C\u0443\u0437\u044B\u043A\u0430\u043B\u044C\u043D\u043E\u0439 \u0434\u043E\u043B\u0438", ...model.reasons.filter((r5) => !r5.includes("\u0444\u0438\u043D\u0430\u043B\u0430") && !r5.includes("\u0434\u043E \u043A\u043E\u043D\u0446\u0430"))],
         debug: { ...model.debug, requested: true, requestedAt: now }
       };
@@ -3103,11 +4312,11 @@ var MoraCore = (() => {
     const D = Math.min(6, settings.maxBlendSeconds, ((_c = A == null ? void 0 : A.audibleEnd) != null ? _c : a.duration) - now - 0.08, ((_d = B == null ? void 0 : B.audibleEnd) != null ? _d : b.duration) - ((_e = B == null ? void 0 : B.audibleStart) != null ? _e : 0));
     if (D < 0.2) return planSkip(a, b, now, settings);
     p.id += `_request_${Math.round(now * 1e3)}`;
-    p.aExit = r32(now + 0.08);
-    p.duration = r32(D);
-    p.swapAt = r32(D / 2);
+    p.aExit = r33(now + 0.08);
+    p.duration = r33(D);
+    p.swapAt = r33(D / 2);
     const selected = A && B ? pickHandoffEntry(ctx, A, B, p.aExit, D / 2, D) : null;
-    p.bEntry = r32((_g = (_f = selected == null ? void 0 : selected.cue.time) != null ? _f : B == null ? void 0 : B.audibleStart) != null ? _g : 0);
+    p.bEntry = r33((_g = (_f = selected == null ? void 0 : selected.cue.time) != null ? _f : B == null ? void 0 : B.audibleStart) != null ? _g : 0);
     p.automation = [lane("A", "gain", shape(0, D, cosDown, 16)), lane("B", "gain", shape(0, D, sinUp, 16))];
     if (settings.eqHandoff) {
       p.automation.push(lane("A", "low", [[0, 1]], shape(D * 0.35, D * 0.65, (x) => 1 - smoothstep(x), 8)));
@@ -3131,7 +4340,7 @@ var MoraCore = (() => {
     };
     if (!a.mixingAllowed || !b.mixingAllowed) {
       const join = planSequential(ctx, "\u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u043D\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0430\u0435\u0442 \u043E\u0431\u0440\u0430\u0431\u043E\u0442\u043A\u0443 \u0437\u0432\u0443\u043A\u0430: \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0431\u0435\u0437 \u043D\u0430\u043B\u043E\u0436\u0435\u043D\u0438\u044F");
-      join.aExit = r32(Math.max(0, Math.min(a.duration, aPosition)));
+      join.aExit = r33(Math.max(0, Math.min(a.duration, aPosition)));
       join.gainA = 0;
       join.gainB = 0;
       return join;
@@ -3141,8 +4350,8 @@ var MoraCore = (() => {
     const B = b.analysis;
     const entry = B ? settings.entryMode === "preserve" ? B.audibleStart : (_b = (_a = B.cues.entry.find((c) => c.kind === "start")) == null ? void 0 : _a.time) != null ? _b : B.audibleStart : 0;
     const D = 0.4;
-    p.aExit = r32(aPosition);
-    p.bEntry = r32(Math.max(0, settings.enabled ? entry : 0));
+    p.aExit = r33(aPosition);
+    p.bEntry = r33(Math.max(0, settings.enabled ? entry : 0));
     p.duration = D;
     p.swapAt = 0;
     p.automation = [lane("A", "gain", shape(0, D, cosDown, 6)), lane("B", "gain", shape(0, 0.12, sinUp, 4))];

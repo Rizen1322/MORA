@@ -11,6 +11,7 @@
     "@automix/core": "*",
     "@fastify/static": "^10.1.6",
     "fastify": "^5.12.7",
-    "music-metadata": "^12.2.3"
+    "music-metadata": "^12.2.3",
+    "node-taglib-sharp": "^6.0.3"
   }
 }

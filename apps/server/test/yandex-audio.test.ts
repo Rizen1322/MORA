@@ -41,6 +41,7 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
   let changedDownload = false;
   let fullTrack: ExternalTrack;
   let importedId: string;
+  let releaseTail: (() => void) | undefined;
   const digest = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex');
   const trackId = (id: string) => String(id).split(':')[0];
   const track = (id: string) => ({
@@ -104,6 +105,7 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
       radioSessionId: 'fixture-duration', batchId: 'batch-duration',
       sequence: ['750', '751'].map((id) => ({ track: track(id) })),
     });
+    if (/^\/rotor\/session\/[^/]+\/feedback$/.test(url.pathname)) return json(res, { result: 'ok' });
     if (url.pathname === '/chart') return json(res, { chart: { tracks: [{ track: track('100') }] } });
     if (url.pathname === '/tracks' && req.method === 'POST') {
       let ids = new URLSearchParams(body).get('track-ids');
@@ -134,6 +136,12 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
       if (audio[1] === '102' && url.pathname.startsWith('/get-mp3/')) { res.writeHead(302, { location: `${base}/audio/102.mp3` }); res.end(); return; }
       const bytes = changedDownload ? replacementMp3 : mp3;
       res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length });
+      if (audio[1] === '901') {
+        const split = bytes.length - 20000;
+        releaseTail = () => res.end(bytes.subarray(split));
+        res.write(bytes.subarray(0, split));
+        return;
+      }
       if (audio[1] === '400') {
         res.flushHeaders(); res.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
         setImmediate(() => res.destroy()); return;
@@ -180,6 +188,36 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
     expect(rejected.statusCode).toBe(422);
     expect((await a.services.providers.yandex.info(true)).status).toBe('connected');
   });
+
+  it('starts desktop PCM before the Yandex download finishes and keeps the same source through verification', async () => {
+    const secret = 'fixture-desktop-pcm-token';
+    const desktop = await createApp({ dataDir: path.join(dataDir, 'desktop'), stemsPython: null, accessToken: null,
+      port: 0, analysisWorkers: 1, desktopPlaybackToken: secret }, { startWorkers: false });
+    const before = seen.length;
+    try {
+      desktop.services.providers.store.save('yandex', {}, { token: TOKEN }, true);
+      const imported = await desktop.app.inject({ method: 'POST', url: '/api/providers/yandex/import',
+        payload: { track: external('901'), playback: true } });
+      expect(imported.statusCode, imported.body).toBe(200);
+      const { trackId } = imported.json() as { trackId: string };
+      expect(desktop.services.lib.get(trackId)).toMatchObject({ title: 'Fixture 901', content_hash: 'remote:yandex:901:10' });
+      expect(seen.slice(before).some(request => request.path.includes('/download-info'))).toBe(false);
+      const pcm = (frames: number, start = 0) => desktop.app.inject({ method: 'POST', url: '/internal/desktop/pcm-source',
+        headers: { 'x-mora-desktop-token': secret }, payload: { trackId, sampleRate: 48000, role: 'current', start, frames } });
+      const first = await pcm(32768);
+      expect(first.statusCode, first.body).toBe(200);
+      expect(first.json()).toMatchObject({ complete: false, availableFrames: expect.any(Number) });
+      expect(first.json().availableFrames).toBeGreaterThanOrEqual(32768);
+      expect(desktop.services.lib.get(trackId)?.content_hash).toBe('remote:yandex:901:10');
+      releaseTail!();
+      releaseTail = undefined;
+      const final = await pcm(32768, 140000);
+      expect(final.statusCode, final.body).toBe(200);
+      expect(final.json()).toMatchObject({ sourceId: first.json().sourceId, complete: true });
+      expect(desktop.services.lib.get(trackId)?.content_hash).toBe(digest(mp3));
+      expect(seen.slice(before).filter(request => request.path.endsWith('/audio/901.mp3'))).toHaveLength(1);
+    } finally { releaseTail?.(); releaseTail = undefined; await desktop.close(); seen.splice(before); }
+  }, 35000);
 
   it('loads genuine provider choices, validates them, preserves them on local edits and sends session seeds', async () => {
     const response = await a.app.inject('/api/providers/yandex/wave/settings');
@@ -476,8 +514,27 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
     expect(fs.existsSync(cache) ? fs.readdirSync(cache).filter((file) => file.startsWith('incoming-')) : []).toEqual([]);
   });
 
-  it('revalidates a damaged cache before serving playback and rejects changed remote content', async () => {
-    const src = a.services.lib.sources(importedId)[0];
+  it('downloads the smallest available full stream in economy mode and keeps the best stream in high mode', async () => {
+    const previous = a.services.cfg.desktopAudioQuality;
+    try {
+      a.services.cfg.desktopAudioQuality = 'economy';
+      const start = seen.length;
+      const economy = await importViaApi(external('1071'));
+      expect(economy.statusCode, economy.body).toBe(200);
+      expect(seen.slice(start).map(request => request.path)).toContain('/xml/1071/128');
+      expect(JSON.parse(a.services.lib.sources(economy.json().trackId)[0].meta).bitrate).toBe(128);
+      a.services.cfg.desktopAudioQuality = 'high';
+      const high = await importViaApi(external('1072'));
+      expect(high.statusCode, high.body).toBe(200);
+      expect(seen.map(request => request.path)).toContain('/xml/1072/320');
+      expect(JSON.parse(a.services.lib.sources(high.json().trackId)[0].meta).bitrate).toBe(320);
+    } finally { a.services.cfg.desktopAudioQuality = previous; }
+  });
+
+  it('repairs damaged audio and refreshes changed audio before choosing the playback cache key', async () => {
+    const id = (await importViaApi(external('104'))).json().trackId as string;
+    const src = a.services.lib.sources(id)[0];
+    const original = a.services.lib.get(id)!;
     const provider: Provider = a.services.providers.yandex;
     const file = await provider.fetchAudio!(src);
     expect(path.resolve(file).startsWith(path.resolve(dataDir) + path.sep)).toBe(true);
@@ -487,21 +544,33 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
     expect(digest(fs.readFileSync(repaired))).toBe(digest(mp3));
     expect(audioRequests().length).toBe(downloads + 1);
     fs.unlinkSync(repaired); changedDownload = true;
-    try { await expect(provider.fetchAudio!(src)).rejects.toThrow(/измен|хеш|hash|содержим/i); }
-    finally { changedDownload = false; }
-    expect(a.services.lib.get(importedId)!.content_hash).toBe(digest(mp3));
+    const ensure = vi.spyOn(a.services.analysis, 'ensure');
+    try {
+      const response = await a.app.inject(`/api/tracks/${id}/pcm?sr=88200&start=0&frames=1024`);
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.rawPayload.length).toBe(4096);
+      const updated = a.services.lib.get(id)!;
+      expect(updated).toMatchObject({ id, title: original.title, saved: original.saved, pinned: original.pinned, content_hash: digest(replacementMp3) });
+      expect(ensure).toHaveBeenCalledWith(expect.objectContaining({ id, content_hash: digest(replacementMp3) }), 5);
+      expect(JSON.parse(a.services.lib.sources(id)[0].meta)).toMatchObject({ ...JSON.parse(src.meta), audioHash: digest(replacementMp3) });
+      expect(a.services.pcm.status(digest(mp3), 88200)).toBeNull();
+      expect(a.services.pcm.status(digest(replacementMp3), 88200)).toBeTruthy();
+      expect(digest(fs.readFileSync(await provider.fetchAudio!(a.services.lib.sources(id)[0])))).toBe(digest(replacementMp3));
+    } finally { changedDownload = false; ensure.mockRestore(); }
   });
 
-  it('keeps playback pinned to the library hash when optional source metadata is missing', async () => {
-    const src = a.services.lib.sources(importedId)[0];
-    const originalHash = a.services.lib.get(importedId)!.content_hash;
+  it('refreshes the library hash even when optional source metadata is missing', async () => {
+    const id = (await importViaApi(external('105'))).json().trackId as string;
+    const src = a.services.lib.sources(id)[0];
+    const originalHash = a.services.lib.get(id)!.content_hash;
     const cached = path.join(dataDir, 'remote', 'yandex', `${originalHash}.mp3`);
     fs.rmSync(cached, { force: true });
     changedDownload = true;
     try {
-      await expect(a.services.providers.yandex.fetchAudio({ ...src, meta: '{}' })).rejects.toThrow(/измен|хеш|hash|содержим/i);
+      const file = await a.services.providers.yandex.fetchAudio({ ...src, meta: '{}' });
+      expect(digest(fs.readFileSync(file))).toBe(digest(replacementMp3));
     } finally { changedDownload = false; }
-    expect(a.services.lib.get(importedId)!.content_hash).toBe(originalHash);
+    expect(a.services.lib.get(id)!.content_hash).toBe(digest(replacementMp3));
   });
 
   it('rejects conflicting source and library hashes before any download request', async () => {
@@ -564,6 +633,90 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
       expect(a.services.lib.get(id)!.content_hash).toBe(digest(mp3));
       expect(digest(fs.readFileSync(target))).toBe(digest(mp3));
     } finally { rename.mockRestore(); }
+  });
+
+  it('excludes recently played 6h Yandex tracks without seeding new Rotor queue from history, advances batch, and forwards feedback', async () => {
+    const db = a.services.db;
+    const now = Date.now();
+    const recentExt = ['200:10', ...Array.from({ length: 12 }, (_, i) => `${710 + i}:10`)];
+    const insertedTrackIds: string[] = [];
+    for (const ext of recentExt) {
+      let row = a.services.lib.tracksBySource('yandex', ext)[0];
+      if (!row) {
+        row = a.services.lib.addRemote({ provider: 'yandex', externalId: ext, title: `Recent ${ext}`, artist: 'Recent Artist', album: '', duration: 3, meta: {} });
+        insertedTrackIds.push(row.id);
+      }
+      q(db, 'INSERT INTO plays(track_id, context, started_at, ended_at, played_ms, duration_ms, end_reason) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(row.id, 'yandex-wave', now - 3600_000, now - 3500_000, 100_000, 180_000, 'transition');
+    }
+    try {
+      const requests = seen.length;
+      const response = await a.app.inject({ method: 'POST', url: '/api/providers/yandex/wave', payload: { count: 2 } });
+      expect(response.statusCode, response.body).toBe(200);
+      const wave = response.json();
+      expect(wave.sessionId).toBe('fixture-wave');
+      expect(wave.batchId).toBe('batch-next');
+      const returnedIds = wave.items.map((item: { yandexId: string }) => trackId(item.yandexId));
+      for (const excluded of ['200', ...Array.from({ length: 12 }, (_, i) => String(710 + i))]) {
+        expect(returnedIds).not.toContain(excluded);
+      }
+      expect(returnedIds).toContain('722');
+      const calls = seen.slice(requests);
+      const newCall = calls.find((r) => r.path === '/rotor/session/new')!;
+      expect(JSON.parse(newCall.body).queue).toBeUndefined();
+      expect(calls.some((r) => r.path === '/rotor/session/fixture-wave/tracks')).toBe(true);
+
+      const fbStart = seen.length;
+      for (const event of [
+        { type: 'radioStarted', from: 'desktop_home-radio_bubble-default' },
+        { type: 'trackStarted', trackId: '722:10' },
+        { type: 'like', trackId: '722:10' },
+        { type: 'skip', trackId: '722:10', totalPlayedSeconds: 4 },
+        { type: 'dislike', trackId: '722:10' },
+        { type: 'trackFinished', trackId: '723:10', totalPlayedSeconds: 180 },
+      ]) {
+        const fb = await a.app.inject({
+          method: 'POST',
+          url: '/api/providers/yandex/feedback',
+          payload: { sessionId: 'fixture-wave', batchId: 'batch-next', event },
+        });
+        expect(fb.statusCode, fb.body).toBe(200);
+      }
+      const fbCalls = seen.slice(fbStart).filter((r) => r.path === '/rotor/session/fixture-wave/feedback');
+      expect(fbCalls).toHaveLength(6);
+      expect(fbCalls.map((c) => JSON.parse(c.body).event.type)).toEqual(['radioStarted', 'trackStarted', 'like', 'skip', 'dislike', 'trackFinished']);
+    } finally {
+      q(db, 'DELETE FROM plays').run();
+      for (const id of insertedTrackIds) q(db, 'DELETE FROM tracks WHERE id = ?').run(id);
+    }
+  });
+
+  it('fastImportMetadata inserts trusted Yandex catalog metadata without network round trips when metadataOnlyImport is enabled', async () => {
+    const prev = a.services.providers.yandex.metadataOnlyImport;
+    a.services.providers.yandex.metadataOnlyImport = true;
+    const requests = seen.length;
+    try {
+      const id = a.services.providers.yandex.fastImportMetadata({
+        externalId: '790:10',
+        title: 'Fast Track',
+        artist: 'Fast Artist',
+        album: 'Fast Album',
+        duration: 195,
+        coverUrl: null,
+        pageUrl: 'https://music.yandex.ru/track/790',
+        license: null,
+        playable: true,
+        artists: [{ id: '42', name: 'Fast Artist' }],
+        albumId: '10',
+      });
+      expect(id).toBeTruthy();
+      expect(seen.length).toBe(requests);
+      const row = a.services.lib.get(id!)!;
+      expect(row.title).toBe('Fast Track');
+      expect(row.duration).toBe(195);
+    } finally {
+      a.services.providers.yandex.metadataOnlyImport = prev;
+    }
   });
 
 });

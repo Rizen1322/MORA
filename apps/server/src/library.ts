@@ -8,8 +8,10 @@ import type { AppConfig } from './config.ts';
 import { q, tx, type Db } from './db.ts';
 import type { EventHub } from './events.ts';
 import type { FfmpegTools, ProbeResult } from './ffmpeg.ts';
+import type { AudioTagPatch } from './file-tags.ts';
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.oga', '.opus', '.m4a', '.aac', '.alac', '.aif', '.aiff', '.wma', '.wv', '.ape', '.mka', '.webm']);
+const TAG_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.ogg', '.oga', '.opus', '.m4a', '.aac']);
 
 export class ImportError extends Error {
   constructor(
@@ -95,6 +97,9 @@ export interface TrackDTO {
   status: string;
   error: string | null;
   addedAt: number;
+  updatedAt: number;
+  folder?: string;
+  writableTags?: boolean;
   playCount: number;
   skipCount: number;
   lastPlayedAt: number | null;
@@ -136,12 +141,14 @@ function parseFilename(name: string): { title: string; artist: string } {
 }
 
 export class Library {
+  private readonly tagWrites = new Set<string>();
   /** provider id -> is mixing allowed (set by the provider registry). */
   mixingPolicy = new Map<string, boolean>([['local', true]]);
-  remoteFetcher: ((src: SourceRow, signal?: AbortSignal) => Promise<string>) | null = null;
+  remoteFetcher: ((src: SourceRow, signal?: AbortSignal, priority?: 0 | 1 | 2 | 3) => Promise<string>) | null = null;
   onTrackAdded: ((t: TrackRow) => void) | null = null;
   reactionSyncFor: ((trackId: string) => ReactionSync) | null = null;
   displayReactionFor: ((trackId: string, local: number) => number) | null = null;
+  yandexReactionSnapshot: (() => (externalIds: readonly string[] | undefined, local: number) => { reaction: number; sync: ReactionSync }) | null = null;
 
   constructor(
     private readonly db: Db,
@@ -152,6 +159,70 @@ export class Library {
 
   get(id: string): TrackRow | null {
     return (q(this.db, 'SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow) ?? null;
+  }
+
+  async writeTags(id: string, patch: AudioTagPatch): Promise<void> {
+    const track = this.get(id);
+    const sources = this.sources(id).filter(source => source.kind !== 'remote' && source.path);
+    const source = sources[0], file = source?.path;
+    if (!track || track.provider !== 'local' || sources.length !== 1 || !file ||
+        !TAG_EXTENSIONS.has(path.extname(file).toLowerCase()) || typeof this.ff.writeTags !== 'function')
+      throw Error('Запись тегов доступна для трека с одним поддерживаемым локальным файлом');
+    if (this.tagWrites.has(id)) throw Error('Теги этого трека уже сохраняются');
+    this.tagWrites.add(id);
+    const directory = path.dirname(file), extension = path.extname(file);
+    const tmp = path.join(directory, `.mora-tags-${crypto.randomUUID()}${extension}`);
+    const backup = `${tmp}.backup`;
+    // Managed imports use the original content hash as their filename. Release that
+    // path after editing so a later import of the original bytes cannot replace this track.
+    const managedPath = source.kind === 'managed' && !path.basename(file).startsWith(`track-${id}-`)
+      ? path.join(directory, `track-${id}-${crypto.randomUUID()}${extension}`) : null;
+    let keepBackup = false;
+    try {
+      const stat = await fsp.lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw Error('Для записи тегов нужен обычный файл');
+      await fsp.copyFile(file, tmp);
+      await this.ff.writeTags(tmp, patch);
+      const { hash, size } = await sha256File(tmp);
+      const output = await fsp.stat(tmp);
+      const art = patch.artwork;
+      const cover = art ? await this.saveCover(Buffer.from(art.data), art.mime.split('/')[1]) : art === null ? null : track.cover_id;
+      if (!managedPath) await fsp.link(file, backup).catch(() => fsp.copyFile(file, backup, fs.constants.COPYFILE_EXCL));
+      const current = await fsp.lstat(file);
+      if (stat.size !== current.size || stat.mtimeMs !== current.mtimeMs || stat.ino !== current.ino ||
+          this.get(id)?.updated_at !== track.updated_at) throw Error('Файл или запись медиатеки изменились во время редактирования');
+      await fsp.rename(tmp, managedPath ?? file);
+      try { tx(this.db, () => {
+        q(this.db, `UPDATE tracks SET content_hash=?, size=?, title=?, artist=?, album=?, album_artist=?, genre=?, year=?,
+          track_no=?, disc_no=?, cover_id=?, updated_at=? WHERE id=?`).run(hash, size, patch.title ?? track.title,
+          patch.artist ?? track.artist, patch.album ?? track.album, patch.albumArtist ?? track.album_artist, patch.genre ?? track.genre,
+          patch.year === undefined ? track.year : patch.year, patch.trackNo === undefined ? track.track_no : patch.trackNo,
+          patch.discNo === undefined ? track.disc_no : patch.discNo, cover, Date.now(), id);
+        q(this.db, 'UPDATE track_sources SET path=?,size=?,mtime=? WHERE id=?').run(managedPath ?? file, size, Math.round(output.mtimeMs), source.id);
+        q(this.db, `INSERT OR IGNORE INTO analysis SELECT ?,version,status,data,summary,error,elapsed_ms,updated_at
+          FROM analysis WHERE content_hash=? AND status='done'`).run(hash, track.content_hash);
+        for (const prefix of ['lyricsEdit:', 'lyricsOffset:']) {
+          q(this.db, 'INSERT OR IGNORE INTO kv (key,value,updated_at) SELECT ?,value,updated_at FROM kv WHERE key=?').run(prefix + hash, prefix + track.content_hash);
+        }
+      }); } catch (error) {
+        try {
+          if (managedPath) await fsp.unlink(managedPath);
+          else await fsp.rename(backup, file);
+        }
+        catch {
+          if (managedPath) throw error;
+          keepBackup = true;
+          throw new Error(`Не удалось восстановить исходный файл. Резервная копия: ${backup}`, { cause: error });
+        }
+        throw error;
+      }
+      if (managedPath) await fsp.unlink(file).catch(() => {});
+      this.events.emit({ type: 'library', reason: 'tags', trackId: id });
+    } finally {
+      this.tagWrites.delete(id);
+      await fsp.unlink(tmp).catch(() => {});
+      if (!keepBackup) await fsp.unlink(backup).catch(() => {});
+    }
   }
 
   byHash(hash: string): TrackRow[] {
@@ -173,12 +244,12 @@ export class Library {
   }
 
   /** Imports one local file. `kind` managed copies (moves) it into the library, linked keeps it in place. */
-  async importFile(file: string, originalName: string, kind: 'managed' | 'linked'): Promise<{ track: TrackRow; duplicate: boolean }> {
+  async importFile(file: string, originalName: string, kind: 'managed' | 'linked', verified?: { hash: string; size: number }): Promise<{ track: TrackRow; duplicate: boolean }> {
     const stat = await fsp.stat(file);
     if (stat.size === 0) throw new ImportError('Пустой файл', 'empty');
     const ext = path.extname(originalName).toLowerCase();
     if (!AUDIO_EXTENSIONS.has(ext)) throw new ImportError(`Формат ${ext || 'без расширения'} не поддерживается`, 'format');
-    const { hash, size } = await sha256File(file);
+    const { hash, size } = verified ?? await sha256File(file);
     const existing = this.byHash(hash).find((t) => t.provider === 'local');
     if (existing) {
       if (kind === 'linked') {
@@ -190,8 +261,16 @@ export class Library {
           size,
           Math.round(stat.mtimeMs),
         );
-      } else {
+      } else if (this.sources(existing.id).some(source => source.path && fs.existsSync(source.path))) {
         await fsp.rm(file, { force: true });
+      } else {
+        const directory = path.join(this.cfg.dataDir, 'library', hash.slice(0, 2));
+        await fsp.mkdir(directory, { recursive: true });
+        const restored = path.join(directory, hash + ext);
+        await moveFile(file, restored);
+        q(this.db, 'INSERT OR IGNORE INTO track_sources(track_id, provider, kind, path, size, mtime) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(existing.id, 'local', 'managed', restored, size, Math.round(stat.mtimeMs));
+        this.events.emit({ type: 'library', reason: 'restored', trackId: existing.id });
       }
       if (existing.status === 'missing') this.setStatus(existing.id, 'ok', null);
       return { track: this.get(existing.id)!, duplicate: true };
@@ -337,7 +416,9 @@ export class Library {
   }
 
   setCover(id: string, coverId: string): void {
-    q(this.db, 'UPDATE tracks SET cover_id = ?, updated_at = ? WHERE id = ? AND cover_id IS NULL').run(coverId, Date.now(), id);
+    const current = this.get(id);
+    if (!current || current.cover_id && this.coverPath(current.cover_id)) return;
+    q(this.db, 'UPDATE tracks SET cover_id = ?, updated_at = ? WHERE id = ? AND cover_id IS ?').run(coverId, Date.now(), id, current.cover_id);
     this.events.emit({ type: 'library', reason: 'cover', trackId: id });
     this.events.emit({ type: 'playlists' });
   }
@@ -382,9 +463,12 @@ export class Library {
    * Analysis, stems and plans are keyed by content hash, so the new hash simply
    * starts fresh; nothing computed for the old file is attached to the new one.
    */
-  rebindContent(id: string, hash: string, size: number, probe: ProbeResult): void {
-    q(this.db, 'UPDATE tracks SET content_hash = ?, size = ?, duration = ?, sample_rate = ?, channels = ?, codec = ?, bitrate = ?, updated_at = ? WHERE id = ?')
-      .run(hash, size, probe.duration, probe.sampleRate, probe.channels, probe.codec, probe.bitrate, Date.now(), id);
+  rebindContent(id: string, hash: string, size: number, probe: ProbeResult, source?: { id: number; meta: Record<string, unknown> }): void {
+    tx(this.db, () => {
+      q(this.db, 'UPDATE tracks SET content_hash = ?, size = ?, duration = ?, sample_rate = ?, channels = ?, codec = ?, bitrate = ?, updated_at = ? WHERE id = ?')
+        .run(hash, size, probe.duration, probe.sampleRate, probe.channels, probe.codec, probe.bitrate, Date.now(), id);
+      if (source) q(this.db, 'UPDATE track_sources SET meta = ? WHERE id = ? AND track_id = ?').run(JSON.stringify(source.meta), source.id, id);
+    });
     const row = this.get(id);
     if (row) this.onTrackAdded?.(row);
     this.events.emit({ type: 'library', reason: 'content', trackId: id });
@@ -395,7 +479,7 @@ export class Library {
   }
 
   /** Path of a decodable local file for the track; fetches remote audio if needed. */
-  async resolveMediaPath(trackId: string, signal?: AbortSignal): Promise<string> {
+  async resolveMediaPath(trackId: string, signal?: AbortSignal, priority?: 0 | 1 | 2 | 3): Promise<string> {
     const srcs = this.sources(trackId);
     for (const s of srcs) {
       if ((s.kind === 'managed' || s.kind === 'linked') && s.path && fs.existsSync(s.path)) return s.path;
@@ -403,7 +487,7 @@ export class Library {
     const remote = srcs.find((s) => s.kind === 'remote');
     if (remote) {
       if (!this.remoteFetcher) throw new Error('Источник недоступен');
-      const file = await this.remoteFetcher(remote, signal);
+      const file = await this.remoteFetcher(remote, signal, priority);
       // Last use for cache eviction (least recently played goes first).
       const now = new Date();
       fs.utimes(file, now, now, () => {});
@@ -424,41 +508,64 @@ export class Library {
   async verifySources(): Promise<{ ok: number; missing: number }> {
     let ok = 0;
     let missing = 0;
-    for (const t of this.all()) {
-      if (t.provider !== 'local') continue;
-      const has = this.sources(t.id).some((s) => s.path && fs.existsSync(s.path));
-      if (has) {
-        ok++;
-        if (t.status === 'missing') this.setStatus(t.id, 'ok', null);
-      } else {
-        missing++;
-        if (t.status !== 'missing') this.setStatus(t.id, 'missing', 'Файл не найден: переместите его обратно или импортируйте заново');
-      }
+    const tracks = new Map<string, { id: string; updatedAt: number; status: string; paths: string[] }>();
+    const sources = q(this.db, `SELECT t.id, t.updated_at AS updatedAt, t.status, s.path FROM tracks t
+      LEFT JOIN track_sources s ON s.track_id=t.id AND s.path IS NOT NULL WHERE t.provider='local'`).all() as
+      { id: string; updatedAt: number; status: string; path: string | null }[];
+    for (const source of sources) {
+      const track = tracks.get(source.id) ?? { id: source.id, updatedAt: source.updatedAt, status: source.status, paths: [] };
+      if (source.path) track.paths.push(source.path);
+      tracks.set(source.id, track);
     }
+    const entries = tracks.values();
+    await Promise.all(Array.from({ length: Math.min(tracks.size, 16) }, async () => {
+      for (let next = entries.next(); !next.done; next = entries.next()) {
+        const { id, updatedAt, status, paths } = next.value;
+        let found = false;
+        for (const path of paths) {
+          found = await fsp.access(path).then(() => true, () => false);
+          if (found) break;
+        }
+        if (found) ok++; else missing++;
+        if ((status === 'missing') === !found) continue;
+        const track = this.get(id);
+        if (!track || track.updated_at !== updatedAt || (track.status === 'missing') === !found) continue;
+        this.setStatus(id, found ? 'ok' : 'missing', found ? null : 'Файл не найден: переместите его обратно или импортируйте заново');
+        this.events.emit({ type: 'library', reason: 'sources-verified', trackId: id });
+      }
+    }));
     return { ok, missing };
+  }
+
+  dislikedTrackIds(): string[] {
+    return (q(this.db, 'SELECT track_id FROM reactions WHERE value = -1').all() as { track_id: string }[]).map((r) => r.track_id);
   }
 
   async deleteTrack(id: string): Promise<void> {
     const t = this.get(id);
     if (!t) return;
     const srcs = this.sources(id);
+    const dependents = q(this.db, 'SELECT track_id FROM track_bindings WHERE asset_id = ?').all(id) as { track_id: string }[];
     q(this.db, 'DELETE FROM tracks WHERE id = ?').run(id);
+    this.events.emit({ type: 'library', reason: 'deleted', trackId: id });
+    for (const { track_id } of dependents) this.events.emit({ type: 'library', reason: 'binding', trackId: track_id });
     // the app's own managed copy is removed; files linked in place are never touched
     for (const s of srcs) {
       if (s.kind === 'managed' && s.path && this.byHash(t.content_hash).length === 0) await fsp.rm(s.path, { force: true });
     }
-    this.events.emit({ type: 'library', reason: 'deleted', trackId: id });
   }
 
-  updateMeta(id: string, patch: Partial<Pick<TrackRow, 'title' | 'artist' | 'album' | 'genre'>>): TrackRow | null {
+  updateMeta(id: string, patch: Partial<Pick<TrackRow, 'title' | 'artist' | 'album' | 'genre' | 'album_artist' | 'year'>>): TrackRow | null {
     const t = this.get(id);
     if (!t) return null;
     const next = { title: patch.title ?? t.title, artist: patch.artist ?? t.artist, album: patch.album ?? t.album, genre: patch.genre ?? t.genre };
-    q(this.db, 'UPDATE tracks SET title = ?, artist = ?, album = ?, genre = ?, updated_at = ? WHERE id = ?').run(
+    q(this.db, 'UPDATE tracks SET title = ?, artist = ?, album = ?, genre = ?, album_artist = ?, year = ?, updated_at = ? WHERE id = ?').run(
       next.title.slice(0, 300),
       next.artist.slice(0, 300),
       next.album.slice(0, 300),
       next.genre.slice(0, 100),
+      (patch.album_artist ?? t.album_artist).slice(0, 300),
+      patch.year === undefined ? t.year : patch.year,
       Date.now(),
       id,
     );
@@ -466,7 +573,7 @@ export class Library {
     return this.get(id);
   }
 
-  dto(t: TrackRow, reaction: number, analysis: AnalysisSummary, src: SourceRow | undefined = this.sources(t.id)[0]): TrackDTO {
+  dto(t: TrackRow, reaction: number, analysis: AnalysisSummary, src: SourceRow | null | undefined = this.sources(t.id)[0], remote?: { reaction: number; sync: ReactionSync }): TrackDTO {
     let sourceUrl: string | null = null;
     let catalog: Pick<TrackDTO, 'catalogArtists' | 'catalogAlbumId'> = {};
     let origin: TrackDTO['origin'];
@@ -505,19 +612,24 @@ export class Library {
       codec: t.codec,
       sampleRate: t.sample_rate,
       bitrate: t.bitrate,
-      coverUrl: t.cover_id ? `/api/covers/${t.cover_id}` : src?.kind === 'remote' && ['youtube', 'soundcloud'].includes(src.provider) ? `/api/tracks/${t.id}/cover` : null,
+      coverUrl: t.provider === 'yandex' ? `/api/tracks/${t.id}/cover` : t.cover_id ? `/api/covers/${t.cover_id}` : src?.kind === 'remote' && ['youtube', 'soundcloud'].includes(src.provider) ? `/api/tracks/${t.id}/cover` : null,
       provider: t.provider,
       sourceKind: src?.kind ?? 'none',
       sourceUrl,
       status: t.status,
       error: t.error,
       addedAt: t.added_at,
+      updatedAt: t.updated_at,
+      ...(src?.kind !== 'remote' && src?.path ? {
+        folder: src.kind === 'managed' ? 'Файлы MORA' : path.dirname(src.path),
+        writableTags: t.provider === 'local' && TAG_EXTENSIONS.has(path.extname(src.path).toLowerCase()) && typeof this.ff.writeTags === 'function',
+      } : {}),
       playCount: t.play_count,
       skipCount: t.skip_count,
       lastPlayedAt: t.last_played_at,
       // Only Yandex tracks carry a remote reaction; skipping the hook keeps lists free of per-track queries.
-      reaction: (t.provider === 'yandex' ? this.displayReactionFor?.(t.id, reaction) : undefined) ?? reaction,
-      ...(t.provider === 'yandex' && this.reactionSyncFor ? { reactionSync: this.reactionSyncFor(t.id) } : {}),
+      reaction: remote?.reaction ?? (t.provider === 'yandex' ? this.displayReactionFor?.(t.id, reaction) : undefined) ?? reaction,
+      ...(remote ? { reactionSync: remote.sync } : t.provider === 'yandex' && this.reactionSyncFor ? { reactionSync: this.reactionSyncFor(t.id) } : {}),
       analysis,
       mixingAllowed: this.mixingPolicy.get(t.provider) ?? false,
       ...catalog,
@@ -533,9 +645,18 @@ export class Library {
     return t ? this.listDTO([t])[0] : undefined;
   }
 
+  /** Include logical tracks whose playback metadata follows a changed recording. */
+  changedDTO(ids: string[]): TrackDTO[] {
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = q(this.db, `SELECT * FROM tracks WHERE id IN (${placeholders})
+      OR id IN (SELECT track_id FROM track_bindings WHERE asset_id IN (${placeholders}))`).all(...ids, ...ids) as unknown as TrackRow[];
+    return this.listDTO(rows);
+  }
+
   /** All tracks (or the given rows) as DTOs; related tables are read in bulk, not per track. */
   listDTO(only?: TrackRow[]): TrackDTO[] {
     const rows = only ?? this.all();
+    if (!rows.length) return [];
     // A short list reads only its own rows; the whole library reads each table once.
     const ids = only ? rows.map((t) => t.id) : null;
     const where = (column: string) => (ids ? ` WHERE ${column} IN (${ids.map(() => '?').join(',')})` : '');
@@ -544,11 +665,26 @@ export class Library {
     );
     const byId = new Map(rows.map((t) => [t.id, t]));
     const bindings = new Map((q(this.db, `SELECT track_id, asset_id FROM track_bindings${where('track_id')}`).all(...(ids ?? [])) as { track_id: string; asset_id: string }[]).map((r) => [r.track_id, r.asset_id]));
-    if (ids) for (const assetId of bindings.values()) if (!byId.has(assetId)) { const asset = this.get(assetId); if (asset) byId.set(assetId, asset); }
+    if (ids) {
+      const missing = [...new Set(bindings.values())].filter(id => !byId.has(id));
+      if (missing.length) {
+        const assets = q(this.db, `SELECT * FROM tracks WHERE id IN (${missing.map(() => '?').join(',')})`).all(...missing) as unknown as TrackRow[];
+        for (const asset of assets) byId.set(asset.id, asset);
+      }
+    }
     const sources = new Map<string, SourceRow>();
+    const localSourceCounts = new Map<string, number>();
+    const yandexIds = new Map<string, string[]>();
+    const snapshot = (!only || rows.length >= 32) && [...byId.values()].some(t => t.provider === 'yandex') ? this.yandexReactionSnapshot?.() : undefined;
     const sourceIds = ids ? [...byId.keys()] : null;
     for (const s of q(this.db, `SELECT * FROM track_sources${sourceIds ? ` WHERE track_id IN (${sourceIds.map(() => '?').join(',')})` : ''} ORDER BY id`).all(...(sourceIds ?? [])) as unknown as SourceRow[]) {
       if (!sources.has(s.track_id)) sources.set(s.track_id, s);
+      if (s.kind !== 'remote' && s.path) localSourceCounts.set(s.track_id, (localSourceCounts.get(s.track_id) ?? 0) + 1);
+      if (snapshot && s.provider === 'yandex' && s.kind === 'remote' && s.external_id) {
+        const ids = yandexIds.get(s.track_id);
+        if (ids) ids.push(s.external_id);
+        else yandexIds.set(s.track_id, [s.external_id]);
+      }
     }
     const hashes = ids ? [...new Set([...byId.values()].map((t) => t.content_hash))] : null;
     const an = new Map(
@@ -574,12 +710,15 @@ export class Library {
         if (a.error) summary.error = a.error;
       }
       const reaction = reactions.get(t.id);
-      const dto = this.dto(t, reaction?.value ?? 0, summary, sources.get(t.id));
+      const forTrack = (track: TrackRow, value: number) => track.provider === 'yandex'
+        ? snapshot?.(/^[a-f\d]{64}$/.test(track.content_hash) ? yandexIds.get(track.id) : undefined, value) : undefined;
+      const dto = this.dto(t, reaction?.value ?? 0, summary, sources.get(t.id) ?? null, forTrack(t, reaction?.value ?? 0));
+      if (dto.writableTags && localSourceCounts.get(t.id) !== 1) dto.writableTags = false;
       if (reaction?.value === 1) dto.likedAt = reaction.updated_at;
       if (!asset) return dto;
       // Timeline facts follow the recording that plays; identity stays with the track.
       return { ...dto, duration: asset.duration, codec: asset.codec, sampleRate: asset.sample_rate, bitrate: asset.bitrate,
-        binding: { assetId: asset.id, provider: asset.provider, title: asset.title, artist: asset.artist, origin: this.dto(asset, 0, summary, sources.get(asset.id)).origin } };
+        binding: { assetId: asset.id, provider: asset.provider, title: asset.title, artist: asset.artist, origin: this.dto(asset, 0, summary, sources.get(asset.id) ?? null, forTrack(asset, 0)).origin } };
     });
   }
 }

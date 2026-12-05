@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { CheckCircle, Info, Play, WarningCircle } from '@phosphor-icons/react';
 import { keyNameRu, type TrackAnalysis, type TransitionPlan } from '@automix/core';
 import { api, type HealthStatus, type TransitionLogItem } from '../lib/api.ts';
@@ -8,6 +9,7 @@ import { useRoute } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { TransitionSummary, type RatingTarget } from '../components/TransitionSummary.tsx';
 import '../styles/prefs.css';
+import { PlaybackDiagnostics } from '../components/PlaybackDiagnostics.tsx';
 
 const PRE = 8;
 const POST = 8;
@@ -473,7 +475,7 @@ function healthChecks(health: HealthStatus | null, offline: boolean, audio: { pc
   const out: Check[] = [];
   if (offline) out.push({ level: 'warn', text: 'Нет связи со встроенным сервером MORA. Перезапустите приложение, если это не пройдёт.' });
   if (health && !health.ffmpeg) out.push({ level: 'warn', text: 'Декодер звука не найден — файлы не воспроизводятся.' });
-  if (!automixOn) out.push({ level: 'info', text: 'AutoMix выключен в настройках: треки играют подряд без переходов.' });
+  if (!automixOn) out.push({ level: 'info', text: 'AutoMix выключен в настройках: между треками играет обычный кроссфейд.' });
   if (audio) out.push(audio.pcmUnderruns > 0
     ? { level: 'warn', text: `Звук прерывался: ${audio.pcmUnderruns} ${plural(audio.pcmUnderruns, 'раз', 'раза', 'раз')} с запуска. Обычно это нехватка памяти или медленный диск.` }
     : { level: 'ok', text: 'Звук идёт без пропусков.' });
@@ -512,7 +514,10 @@ function HealthSummary({ checks }: { checks: Check[] }) {
 export function DiagnosticsPage() {
   const { query } = useRoute();
   const trackId = query.get('track');
-  const p = useApp((s) => s.player);
+  const p = useApp(useShallow(({ player }) => ({
+    livePlan: player.transition?.plan ?? player.nextPlan, active: player.transition?.active,
+    lastTransition: player.lastTransition, audioHealth: player.audioHealth,
+  })));
   const [log, setLog] = useState<TransitionLogItem[]>([]);
   const [sel, setSel] = useState<string>('next');
   const [showHistory, setShowHistory] = useState(false);
@@ -521,8 +526,19 @@ export function DiagnosticsPage() {
   const [offline, setOffline] = useState(false);
   const automixOn = useApp((s) => s.settings?.automix.enabled !== false);
   useEffect(() => {
-    void api.transitions(30).then((r) => setLog(r.items)).catch(() => {});
-    void api.health().then((h) => { setHealth(h); setOffline(false); }, () => setOffline(true));
+    let active = true, loading = false;
+    const load = async () => {
+      if (loading || document.hidden) return;
+      loading = true;
+      try {
+        const [history, health] = await Promise.all([api.transitions(30), api.health()]);
+        if (active) { setLog(history.items); setHealth(health); setOffline(false); }
+      } catch { if (active) setOffline(true); }
+      finally { loading = false; }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 5000);
+    return () => { active = false; clearInterval(timer); };
   }, [p.lastTransition]);
   if (trackId)
     return (
@@ -531,7 +547,7 @@ export function DiagnosticsPage() {
         <TrackAnalysisView trackId={trackId} />
       </div>
     );
-  const livePlan = p.transition?.plan ?? p.nextPlan;
+  const livePlan = p.livePlan;
   const lastCompleted=p.lastTransition??(log[0]?{plan:log[0].plan,outcome:log[0].outcome,logId:log[0].id}:null);
   const chosen: { plan: TransitionPlan; outcome?: Record<string, unknown>; logId?: number } | null =
     sel === 'next' ? (livePlan ? { plan: livePlan } : lastCompleted) : (() => {
@@ -546,11 +562,12 @@ export function DiagnosticsPage() {
   return (
     <div className="main-inner prefs-page diag-page">
       <h1 className="page-title">Диагностика AutoMix</h1>
+      <PlaybackDiagnostics />
       <HealthSummary checks={healthChecks(health, offline, p.audioHealth, chosen?.plan, automixOn)} />
       <h2 className="pref-group-title">Переходы</h2>
       <div className="tabs diag-picker" aria-label="Какой переход показать">
         <button className="chip" aria-pressed={sel === 'next'} onClick={() => setSel('next')}>
-          {p.transition?.active ? 'Идёт сейчас' : livePlan ? 'Запланирован' : 'Последний'}
+          {p.active ? 'Идёт сейчас' : livePlan ? 'Запланирован' : 'Последний'}
         </button>
         {log.slice(0, showHistory ? 30 : 3).map((l) => (
           <button key={l.id} className="chip" aria-pressed={sel === String(l.id)} onClick={() => setSel(String(l.id))} title={fmtDate(l.executedAt)}>
@@ -571,7 +588,7 @@ export function DiagnosticsPage() {
         }}><Play size={17} weight="fill" aria-hidden="true" />{previewing ? 'Готовим прослушивание…' : 'Послушать переход'}</button>
         <p>Рассчитывает пару по текущим настройкам и начинает музыку перед переходом. Очередь заменится этими двумя треками.</p>
       </div>}
-      {chosen ? <TransitionView plan={chosen.plan} outcome={chosen.outcome} active={sel==='next'&&p.transition?.active} rate={rate} /> : <div className="empty"><h2>Послушайте пару треков</h2><p>Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, реальные волны и причины перехода.</p><a href="#/library" className="btn btn-primary">Открыть медиатеку</a></div>}
+      {chosen ? <TransitionView plan={chosen.plan} outcome={chosen.outcome} active={sel === 'next' && p.active} rate={rate} /> : <div className="empty"><h2>Послушайте пару треков</h2><p>Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, реальные волны и причины перехода.</p><a href="#/library" className="btn btn-primary">Открыть медиатеку</a></div>}
       <details className="pref-more">
         <summary>
           <span className="pref-title">Технические подробности</span>
@@ -581,7 +598,11 @@ export function DiagnosticsPage() {
           {p.audioHealth ? <>
             <div className="pref-row"><div className="pref-text"><div className="pref-title">Нехватка звука</div><div className="pref-desc">Сколько раз плееру не хватило готового звука</div></div><div className="pref-control tnum">{p.audioHealth.pcmUnderruns}</div></div>
             <div className="pref-row"><div className="pref-text"><div className="pref-title">Долгие блоки</div><div className="pref-desc">Задержка вычисления, не обязательно слышимая</div></div><div className="pref-control tnum">{p.audioHealth.slowBlocks} · до {p.audioHealth.maxRenderMs.toFixed(1)} мс</div></div>
-            <div className="pref-row"><div className="pref-text"><div className="pref-title">Буфер устройства</div></div><div className="pref-control tnum">{p.audioHealth.latencyMs.toFixed(0)} мс</div></div>
+            {p.audioHealth.p99Ms !== undefined && <>
+              <div className="pref-row"><div className="pref-text"><div className="pref-title">Rust DSP · p95 / p99</div><div className="pref-desc">Время обработки блока за последнюю секунду</div></div><div className="pref-control tnum">{p.audioHealth.p95Ms?.toFixed(3)} / {p.audioHealth.p99Ms.toFixed(3)} мс</div></div>
+              <div className="pref-row"><div className="pref-text"><div className="pref-title">Пропуски вывода Windows</div></div><div className="pref-control tnum">{p.audioHealth.deviceUnderruns ?? 0}</div></div>
+            </>}
+            <div className="pref-row"><div className="pref-text"><div className="pref-title">{p.audioHealth.p99Ms !== undefined ? 'Запас выходного буфера' : 'Буфер устройства'}</div></div><div className="pref-control tnum">{p.audioHealth.latencyMs.toFixed(0)} мс</div></div>
           </> : <div className="pref-row"><div className="pref-text"><div className="pref-desc">Счётчики появятся после начала воспроизведения.</div></div></div>}
           {health && <div className="pref-row"><div className="pref-text"><div className="pref-title">Анализ</div><div className="pref-desc">Анализатор {health.analyzer}, планировщик {health.planner}</div></div><div className="pref-control tnum">потоков {health.analysis.workers}</div></div>}
         </div>

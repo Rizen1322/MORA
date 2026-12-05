@@ -1,0 +1,618 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// Settings are fetched and saved in the app-process server; no page description or page command.
+struct NativeSettingsView: View {
+    @EnvironmentObject private var store: NativeShellStore
+    @ObservedObject private var themeManager = MoraThemeManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settings: NativeSettingsState?
+    @State private var confirmed: NativeSettingsState?
+    @State private var busy = false
+    @State private var loading = false
+    @State private var editingSlider = false
+    @State private var failure: String?
+    @State private var message: String?
+    @State private var advanced = false
+    @State private var showDjStylesSheet = false
+    @State private var genreEffect = "club-vinyl-brake"
+    @State private var health: [String: Any]?
+    @State private var healthFailure: String?
+    @State private var importing = false
+    @State private var backup: NativeSettingsBackup?
+    @State private var clearCache = false
+    @State private var share: NativeSettingsShareItem?
+    @State private var shareCleanup: URL?
+
+    private var off: Bool { settings?.bool("automix", "enabled", fallback: true) == false }
+    private var crossfade: Bool { settings?.bool("automix", "crossfadeEnabled", fallback: true) != false }
+    private var stems: Bool { settings?.bool("automix", "stemMixing", fallback: true) != false }
+    private var handoff: Bool { settings?.bool("automix", "eqHandoff", fallback: true) != false }
+
+    var body: some View {
+        Form {
+            if let failure {
+                Section {
+                    Text(failure).foregroundStyle(.red)
+                    Button("Повторить") { Task { await load() } }.disabled(busy)
+                }.listRowBackground(Color.moraSurface)
+            }
+            if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.moraSurface) }
+            if settings != nil {
+                overview
+                Section {
+                    NavigationLink {
+                        autoMixSettings
+                    } label: {
+                        label("AutoMix", "Переходы, DJ-приёмы и кроссфейд")
+                    }
+                }.listRowBackground(Color.moraSurface)
+                playback
+                downloads
+                appearance
+                more
+                backups
+                Section {
+                    Toggle("Расширенные настройки", isOn: $advanced)
+                } footer: { Text("Служебные сведения и кэш звука.") }
+                    .listRowBackground(Color.moraSurface)
+                if advanced { services }
+            } else if failure == nil { ProgressView("Загружаем настройки…").listRowBackground(Color.clear) }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.moraBackground)
+        .tint(Color.moraMint)
+        .navigationTitle("Настройки")
+        .accessibilityIdentifier("native-settings-screen")
+        .toolbar {
+            if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.28), value: advanced)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: off)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: settings?.string("automix", "entryMode", fallback: "smart"))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: backup?.name)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: failure)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: message)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: settings != nil)
+        .refreshable { await load() }
+        .task {
+            await load()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                await load(silent: true) // The player and backup restore can change settings while this screen remains open.
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in Task { await load(silent: true) } }
+        .task(id: advanced) {
+            guard advanced else { return }
+            while !Task.isCancelled {
+                await loadHealth()
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
+        .confirmationDialog("Очистить кэш звука?", isPresented: $clearCache, titleVisibility: .visible) {
+            Button("Очистить", role: .destructive) { clearAudioCache() }
+        } message: { Text("Декодированный звук и сохранённые планы переходов будут созданы заново при воспроизведении. Медиатека, анализ и история сохранятся.") }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false, onCompletion: inspectBackup)
+        .sheet(item: $share, onDismiss: discardShare) { NativeSettingsShareSheet(url: $0.url) }
+    }
+
+    private var overview: some View {
+        let yandexLinked = store.ui.wave.sources.contains(.yandex)
+        return Section {
+            HStack(spacing: 10) {
+                statPill("AutoMix", off ? "Выкл" : "Вкл", tint: off ? .secondary : .moraMint)
+                statPill("Яндекс", yandexLinked ? "Активен" : "Отключён", tint: yandexLinked ? .moraMint : .moraGold)
+                statPill("Треков", "\(store.library.count)", tint: .moraTextPrimary)
+            }
+            .padding(.vertical, 4)
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            .listRowBackground(Color.moraSurface)
+        }
+    }
+
+    private func statPill(_ label: String, _ value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(Color.moraTextSecondary).textCase(.uppercase)
+            Text(value)
+                .font(.subheadline.monospacedDigit().weight(.bold))
+                .foregroundStyle(tint)
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.moraSurfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
+    }
+
+    private var autoMixSettings: some View {
+        Form {
+            if let failure {
+                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.moraSurface)
+            }
+            transitions
+            advancedTransitions
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.moraBackground)
+        .tint(Color.moraMint)
+        .navigationTitle("AutoMix")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showDjStylesSheet) { djStylesSheet }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: off)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: crossfade)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: settings?.string("automix", "entryMode", fallback: "smart"))
+    }
+
+    private var transitions: some View {
+        let disabledSet = Set(settings?.stringArray("automix", "disabledDjStyles") ?? [])
+        let enabledCount = max(0, NativeSettingsState.djStyles.count - disabledSet.count)
+        let selectedProfile = settings?.string("automix", "djProfile", fallback: "balanced") ?? "balanced"
+        let profileDetail = NativeSettingsState.djProfiles.first(where: { $0.id == selectedProfile })?.subtitle ?? ""
+        return Section {
+            toggle("AutoMix", "automix", "enabled", true, "Плавные переходы между треками")
+            toggle("Кроссфейд без AutoMix", "automix", "crossfadeEnabled", true, "Смешивать конец текущего и начало следующего трека, когда AutoMix выключен")
+            slider("Длительность кроссфейда", "fallbackSeconds", 6, 1...12, 1, "с", "Для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ")
+            toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
+            picker("Характер", "automix", "style", "auto", [("auto", "Авто"), ("smooth", "Длинные и плавные"), ("tight", "Короткие, по фразе")], "В режиме «Авто» зависит от музыки", disabled: off)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("DJ-профиль").foregroundStyle(Color.moraTextPrimary)
+                Picker("DJ-профиль", selection: Binding(
+                    get: { selectedProfile },
+                    set: { save("automix", "djProfile", $0) }
+                )) {
+                    ForEach(NativeSettingsState.djProfiles, id: \.id) { profile in
+                        Text(profile.title).tag(profile.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                if !profileDetail.isEmpty {
+                    Text(profileDetail).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .disabled(busy || off)
+            .opacity(off ? 0.48 : 1)
+            Button { showDjStylesSheet = true } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "slider.horizontal.2.square.on.square", size: 28, tint: .moraMint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Стили DJ-переходов").foregroundStyle(Color.moraTextPrimary)
+                        Text("Включено \(enabledCount) из \(NativeSettingsState.djStyles.count)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy || off)
+            .opacity(off ? 0.48 : 1)
+            toggle("Сводить по «Следующий»", "automix", "mixOnNext", true, "Первое нажатие — короткий переход, второе — сразу", disabled: off)
+        } header: { Text("Переходы") }
+            .listRowBackground(Color.moraSurface)
+    }
+    private var playback: some View {
+        Section("Воспроизведение") {
+            toggle("Радио после очереди", "wave", "continueRadio", true, "Когда альбом или плейлист закончился, играет похожая музыка")
+            picker("Громкость", "automix", "loudnessTarget", "-16", [("off", "Выключено"), ("-14", "Громче (−14 LUFS)"), ("-16", "Обычно (−16 LUFS)"), ("-18", "Тише, больше запаса (−18 LUFS)")], "Выравнивает громкость разных треков", numeric: true)
+        }.listRowBackground(Color.moraSurface)
+    }
+    private var downloads: some View {
+        Section {
+            toggle("Скачивать лайкнутые", "downloads", "autoLiked", false, "Любимое из YouTube, SoundCloud и Яндекса сохраняется на iPhone")
+            toggle("Только Wi-Fi", "downloads", "wifiOnly", false, "Фоновые загрузки ждут Wi-Fi")
+            picker("Держать волну скачанной", "downloads", "keepWave", "0", [("0", "Выключено"), ("5", "5 треков"), ("10", "10 треков"), ("20", "20 треков"), ("50", "50 треков")], "Следующие треки волны сохраняются с учётом лимита кэша", numeric: true)
+            picker("Держать любимое в кэше", "downloads", "keepLikes", "0", [("0", "Выключено"), ("10", "10 треков"), ("25", "25 треков"), ("50", "50 треков"), ("100", "100 треков"), ("200", "200 треков")], "Последние лайкнутые треки защищены от автоочистки", numeric: true)
+            picker("Лимит кэша для дороги", "downloads", "maxCacheGb", "4", [("0.5", "0,5 ГБ"), ("1", "1 ГБ"), ("2", "2 ГБ"), ("4", "4 ГБ"), ("8", "8 ГБ"), ("16", "16 ГБ")], "Старые незакреплённые загрузки удаляются автоматически", numeric: true)
+            link("Загрузки", "/downloads", "arrow.down.circle.fill")
+        } header: { Text("Для дороги и офлайн") } footer: {
+            Text(settings?.bool("downloads", "wifiOnly", fallback: false) == true ? "Фоновые загрузки ждут подключения к Wi-Fi." : "Загрузка идёт через любое подключение, в том числе мобильное.")
+        }.listRowBackground(Color.moraSurface)
+    }
+    private var appearance: some View {
+        Section("Внешний вид") {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("Тема").foregroundStyle(Color.moraTextPrimary).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Picker("Тема", selection: Binding(
+                        get: { settings?.string("ui", "theme", fallback: themeManager.theme.rawValue) ?? themeManager.theme.rawValue },
+                        set: { value in
+                            MoraThemeManager.shared.applyServerTheme(value)
+                            save("ui", "theme", value)
+                        }
+                    )) {
+                        ForEach(MoraTheme.allCases, id: \.rawValue) { theme in
+                            Text(theme.title).tag(theme.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .tint(Color.moraMint)
+                }
+                Text("Изумруд, чистый AMOLED, динамическая из обложки или светлая").font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(busy)
+            picker("Анимации", "ui", "motion", "system", [("system", "Как в системе"), ("full", "Полные"), ("reduced", "Минимум движения")], "Минимум заменяет визуализации статичным видом")
+        }.listRowBackground(Color.moraSurface)
+    }
+    private var more: some View {
+        Section("Ещё") {
+            link("Синхронизация с ПК по Wi-Fi", "/lan-sync", "wifi", detail: "Handoff, пульт и обмен по локальной сети")
+            link("Звук", "/sound", "slider.vertical.3", detail: "Эквалайзер и пресеты")
+            link("Яндекс Музыка", "/sources", "person.crop.circle.fill", detail: "Аккаунт и синхронизация", tint: .moraGold)
+            Button { verifyLibrary() } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "checkmark.circle.fill", size: 28, tint: .moraMint)
+                    Text("Проверить файлы медиатеки").foregroundStyle(Color.moraTextPrimary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy)
+        }.listRowBackground(Color.moraSurface)
+    }
+    private var backups: some View {
+        Section {
+            Button { exportBackup(library: true) } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "square.and.arrow.up", size: 28, tint: .moraMint)
+                    Text("Экспорт медиатеки").foregroundStyle(Color.moraTextPrimary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy)
+            link("Автоматические копии", "/backups", "clock.arrow.circlepath", tint: .moraGold)
+            Button { exportBackup(library: false) } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "square.and.arrow.up.on.square", size: 28, tint: .moraMint)
+                    Text("Сохранить копию плейлистов").foregroundStyle(Color.moraTextPrimary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy)
+            Button { importing = true } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "square.and.arrow.down", size: 28, tint: .moraGold)
+                    Text("Восстановить из файла").foregroundStyle(Color.moraTextPrimary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy)
+            if let backup {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(backup.name)
+                    Text("Плейлистов: \(backup.count). Содержимое копии будет восстановлено.").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Восстановить") { restoreBackup() }.disabled(busy)
+                Button("Отмена", role: .cancel) { self.backup = nil }.disabled(busy)
+            }
+        } header: { Text("Резервная копия") } footer: { Text("Медиатека: настройки, плейлисты, лайки и история. Копия плейлистов: названия и порядок песен. Аудиофайлы и аккаунты в копию не входят.") }
+            .listRowBackground(Color.moraSurface)
+    }
+    @ViewBuilder private var advancedTransitions: some View {
+        Section("Переходы подробно") {
+            picker("Начало следующего трека", "automix", "entryMode", "smart", [("smart", "Умный вход"), ("preserve", "Сохранять начало")], "Умный вход может пропустить часть вступления", disabled: off)
+        }.listRowBackground(Color.moraSurface)
+        Section {
+            toggle("Обмен басом", "automix", "eqHandoff", true, "Бас двух треков не звучит одновременно", disabled: off)
+            toggle("DJ-подводки", "automix", "djPhrasing", true, "Фильтр и короткое эхо, не режущие вокал", disabled: off || !handoff || !stems)
+            toggle("Стабильный темп вокала", "automix", "masterTempo", true, "Подстраивается следующий трек, а не текущий голос", disabled: off || !stems)
+            toggle("Инструментальные петли", "automix", "loopBridges", true, "Затухающий финал держится повтором такта", disabled: off || !handoff || !stems)
+        } header: { Text("DJ-приёмы") } footer: { if off { Text("Включите AutoMix, чтобы использовать DJ-приёмы.") } }
+            .listRowBackground(Color.moraSurface)
+        Section {
+            if settings?.string("automix", "entryMode", fallback: "smart") != "preserve" {
+                slider("Пропуск вступления", "maxEntrySkipSeconds", 45, 0...75, 1, "с", "Насколько глубоко входить в следующий трек")
+            }
+            slider("Изменение темпа", "maxStretchPercent", 12, 0...16, 0.5, "%", "Предел для трека, высота тона сохраняется")
+            slider("Длина перехода", "maxBlendSeconds", 32, 8...48, 1, "с", "Сколько максимум звучат два трека вместе")
+        } header: { Text("Пределы переходов") } footer: { Text("Точные точки и длину AutoMix выбирает по анализу музыки.") }
+            .listRowBackground(Color.moraSurface)
+    }
+    @ViewBuilder private var services: some View {
+        Section("Служебные сведения") {
+            if let health {
+                LabeledContent("Декодер", value: health["decoder"] as? String ?? health["ffmpeg"] as? String ?? "Недоступен")
+                if let analysis = health["analysis"] as? [String: Any] {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Анализ звука")
+                        Text("Анализатор \(health["analyzer"] as? String ?? "—"), планировщик \(health["planner"] as? String ?? "—"), потоков \(integer(analysis["workers"])). В работе \(integer(analysis["running"])) · в очереди \(integer(analysis["queued"]))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Кэш звука")
+                    Text("\(megabytes(health["pcmCacheBytes"])) из \(megabytes(health["pcmCacheLimit"])), сейчас используется \(megabytes(health["pcmCacheProtectedBytes"])). Старое удаляется само; текущий и следующий трек сохраняются.").font(.caption).foregroundStyle(.secondary)
+                }
+            } else if healthFailure == nil { ProgressView("Загружаем сведения…") }
+            if let healthFailure { Text("Не удалось обновить сведения: \(healthFailure)").foregroundStyle(.secondary) }
+            Button { exportDiagnostics() } label: {
+                HStack(spacing: 12) {
+                    NativeIconBadge(symbol: "square.and.arrow.up", size: 28, tint: .moraMint)
+                    Text("Экспорт диагностики (ZIP)").foregroundStyle(Color.moraTextPrimary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(MoraRowPressStyle())
+            .disabled(busy || !MoraPlaybackJournal.enabled)
+            Button("Очистить кэш звука", role: .destructive) { clearCache = true }.disabled(busy)
+        }.listRowBackground(Color.moraSurface)
+        Section { link("Как сводятся треки", "/diagnostics", "waveform.path.ecg", detail: "Диагностика AutoMix", tint: .moraGold) }
+            .listRowBackground(Color.moraSurface)
+    }
+
+    private func label(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) { Text(title); Text(detail).font(.caption).foregroundStyle(.secondary) }
+    }
+    private func toggle(_ title: String, _ group: String, _ key: String, _ fallback: Bool, _ detail: String, disabled: Bool = false) -> some View {
+        Toggle(isOn: Binding(get: { settings?.bool(group, key, fallback: fallback) ?? fallback }, set: { save(group, key, $0) })) { label(title, detail) }
+            .disabled(busy || disabled)
+            .opacity(disabled ? 0.48 : 1)
+    }
+    private func picker(_ title: String, _ group: String, _ key: String, _ fallback: String, _ options: [(String, String)], _ detail: String, disabled: Bool = false, numeric: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(title).foregroundStyle(Color.moraTextPrimary).lineLimit(1)
+                Spacer(minLength: 8)
+                Picker(title, selection: Binding(get: { settings?.picker(group, key, fallback: fallback) ?? fallback }, set: { value in
+                    do { save(group, key, try NativeSettingsState.pickerValue(value, numeric: numeric)) }
+                    catch { failure = error.localizedDescription }
+                })) { ForEach(options.indices, id: \.self) { Text(options[$0].1).tag(options[$0].0) } }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .tint(Color.moraMint)
+            }
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(busy || disabled)
+        .opacity(disabled ? 0.48 : 1)
+    }
+    private func slider(_ title: String, _ key: String, _ fallback: Double, _ range: ClosedRange<Double>, _ step: Double, _ unit: String, _ detail: String) -> some View {
+        let disabled = off && (key != "fallbackSeconds" || !crossfade)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack { Text(title); Spacer(); Text("\((settings?.number("automix", key, fallback: fallback) ?? fallback).formatted(.number.precision(.fractionLength(0...1)))) \(unit)").monospacedDigit().foregroundStyle(.secondary) }
+            Slider(value: Binding(get: { settings?.number("automix", key, fallback: fallback) ?? fallback }, set: { settings = try? settings?.replacing("automix", key, with: $0) }), in: range, step: step, onEditingChanged: { editing in
+                editingSlider = editing
+                if !editing { save("automix", key, settings?.number("automix", key, fallback: fallback) ?? fallback) }
+            }).accessibilityLabel(title)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(busy || disabled)
+        .opacity(disabled ? 0.48 : 1)
+    }
+    private func link(_ title: String, _ path: String, _ symbol: String, detail: String? = nil, tint: Color = .moraMint) -> some View {
+        Button { store.go(path) } label: {
+            HStack(spacing: 12) {
+                NativeIconBadge(symbol: symbol, size: 28, tint: tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(Color.moraTextPrimary)
+                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(MoraRowPressStyle())
+    }
+    private func integer(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+    private func megabytes(_ value: Any?) -> String { String(format: "%.0f МБ", ((value as? NSNumber)?.doubleValue ?? 0) / (1024 * 1024)) }
+
+    @MainActor private func load(silent: Bool = false) async {
+        guard !busy, !loading, !editingSlider else { return }
+        if silent { loading = true } else { busy = true }
+        defer { if silent { loading = false } else { busy = false } }
+        do {
+            let raw = try await NativeServerApp.request("GET", "/api/settings")
+            let value = try NativeSettingsState(raw)
+            settings = value; confirmed = value; failure = nil
+            MoraThemeManager.shared.applyServerTheme(value.string("ui", "theme", fallback: "emerald"))
+            NativeDownloadManager.shared.applySettings(value.raw["downloads"] as? [String: Any] ?? [:])
+        } catch { failure = error.localizedDescription }
+    }
+    private func save(_ group: String, _ key: String, _ value: Any) {
+        guard !busy, settings != nil else { return }
+        busy = true; failure = nil; message = nil
+        settings = try? settings?.replacing(group, key, with: value)
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let raw = try await NativeServerApp.request("PUT", "/api/settings", body: NativeSettingsState.patch(group, key, value))
+                let saved = try NativeSettingsState(raw)
+                settings = saved; confirmed = saved
+                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
+            } catch { settings = confirmed; failure = "Настройки не сохранены: \(error.localizedDescription)" }
+        }
+    }
+    @MainActor private func loadHealth() async {
+        do { health = try await NativeServerApp.request("GET", "/api/health"); healthFailure = nil }
+        catch { healthFailure = error.localizedDescription }
+    }
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true; failure = nil; message = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await operation() } catch { failure = error.localizedDescription }
+        }
+    }
+    private func verifyLibrary() {
+        perform {
+            let result = try await NativeServerApp.request("POST", "/api/library/verify")
+            let missing = integer(result["missing"])
+            message = missing > 0 ? "Не найдено файлов: \(missing)" : "Все файлы на месте"
+            store.refreshLibrary()
+        }
+    }
+    private func clearAudioCache() {
+        perform { _ = try await NativeServerApp.request("POST", "/api/system/clear-cache"); message = "Кэш звука очищен"; await loadHealth() }
+    }
+    private func exportBackup(library: Bool) {
+        perform {
+            let raw = try await NativeServerApp.request("GET", "/api/backup/playlists" + (library ? "?library=1" : ""))
+            let file = try await Task.detached(priority: .utility) { try NativeBackupFiles.prepareShare(raw, library: library) }.value
+            shareCleanup = file.folder; share = NativeSettingsShareItem(url: file.url)
+        }
+    }
+    private func inspectBackup(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as NSError).code != NSUserCancelledError { failure = error.localizedDescription }
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            backup = nil
+            perform {
+                let data = try await Task.detached(priority: .userInitiated) { try NativeBackupFiles.read(url) }.value
+                backup = try NativeSettingsBackup(data: data, name: url.lastPathComponent)
+            }
+        }
+    }
+    private func restoreBackup() {
+        guard let backup else { return }
+        perform {
+            let result = try await NativeServerApp.request("POST", "/api/backup/playlists/restore", body: backup.raw)
+            self.backup = nil
+            message = NativeBackupFiles.restoreMessage(result)
+            store.refreshLibrary()
+            do {
+                let raw = try await NativeServerApp.request("GET", "/api/settings")
+                let saved = try NativeSettingsState(raw)
+                settings = saved; confirmed = saved
+                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
+            } catch { failure = "Копия восстановлена, но настройки не удалось обновить: \(error.localizedDescription)" }
+        }
+    }
+    private func exportDiagnostics() {
+        perform { let url = try await store.exportDiagnostics(); shareCleanup = url; share = NativeSettingsShareItem(url: url) }
+    }
+    private func discardShare() {
+        if let shareCleanup { try? FileManager.default.removeItem(at: shareCleanup) }
+        shareCleanup = nil
+    }
+
+    private var djStylesSheet: some View {
+        let disabledSet = Set(settings?.stringArray("automix", "disabledDjStyles") ?? [])
+        return NavigationStack {
+            List {
+                Section {
+                    Button("Включить все стили") {
+                        save("automix", "disabledDjStyles", [String]())
+                    }
+                    .disabled(busy || disabledSet.isEmpty)
+                }
+                .listRowBackground(Color.moraSurface)
+
+                djGenreSection(disabledSet)
+
+                Section {
+                    ForEach(NativeSettingsState.djStyles, id: \.id) { style in
+                        let isEnabled = !disabledSet.contains(style.id)
+                        Toggle(isOn: Binding(
+                            get: { !disabledSet.contains(style.id) },
+                            set: { enabled in
+                                var next = disabledSet
+                                if enabled { next.remove(style.id) } else { next.insert(style.id) }
+                                save("automix", "disabledDjStyles", Array(next).sorted())
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(style.name).foregroundStyle(Color.moraTextPrimary)
+                                    Text(style.category)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.moraMint)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.moraMint.opacity(0.14), in: Capsule())
+                                }
+                                Text(style.description).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(busy)
+                        .opacity(isEnabled ? 1 : 0.65)
+                    }
+                } header: {
+                    Text("Стили DJ-режиссёра")
+                } footer: {
+                    Text("Отключённые стили не выбираются автоматически, но остаются доступны вручную.")
+                }
+                .listRowBackground(Color.moraSurface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(Color.moraBackground)
+            .tint(Color.moraMint)
+            .navigationTitle("Стили DJ-переходов")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { showDjStylesSheet = false }
+                }
+            }
+        }
+        .preferredColorScheme(themeManager.theme == .light ? .light : .dark)
+    }
+
+    private func djGenreSection(_ disabledStyles: Set<String>) -> some View {
+        let groups = [("breaks", "Хип-хоп, рэп и трэп"), ("club", "Клубная и электронная"),
+                      ("quiet", "Спокойная и акустическая"), ("other", "Другие жанры"), ("unknown", "Жанр неизвестен")]
+        let rules = settings?.value("automix", "djGenreRules") as? [String: [String]] ?? [:]
+        let genres = rules[genreEffect]
+        let locked = busy || disabledStyles.contains(genreEffect)
+        return Section {
+            Picker("Эффект", selection: $genreEffect) {
+                ForEach(NativeSettingsState.djStyles, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            Picker("Режим", selection: Binding(get: { genres != nil }, set: { custom in
+                var next = rules
+                next[genreEffect] = custom ? (genreEffect == "club-vinyl-brake" ? ["breaks"] : groups.map { $0.0 }) : nil
+                save("automix", "djGenreRules", next)
+            })) {
+                Text("Авто").tag(false)
+                Text("Выбрать жанры").tag(true)
+            }
+            .disabled(locked)
+            if let genres {
+                ForEach(groups.indices, id: \.self) { index in
+                    let group = groups[index]
+                    Toggle(group.1, isOn: Binding(get: { genres.contains(group.0) }, set: { enabled in
+                        var next = rules
+                        next[genreEffect] = enabled ? genres + [group.0] : genres.filter { $0 != group.0 }
+                        save("automix", "djGenreRules", next)
+                    }))
+                    .disabled(locked)
+                }
+            }
+        } header: {
+            Text("Эффекты по жанрам")
+        } footer: {
+            Text(disabledStyles.contains(genreEffect) ? "Эффект выключен в списке DJ-стилей." : "Правила действуют при автоматическом подборе по жанру следующего трека.")
+        }
+        .listRowBackground(Color.moraSurface)
+    }
+}
+
+private struct NativeSettingsShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+private struct NativeSettingsShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

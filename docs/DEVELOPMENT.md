@@ -16,9 +16,7 @@ node apps/desktop/scripts/fetch-ytdlp.mjs
 
 ## Запуск
 
-```powershell
-npm run desktop:dev
-```
+Настольное приложение собирается через Tauri: последовательность команд — в [apps/desktop-tauri/README.md](../apps/desktop-tauri/README.md). Команд `desktop:dev` и `desktop:package` больше нет: Electron-оболочка удалена.
 
 Для отдельного веб-режима нужны доступные FFmpeg/ffprobe. Скопируйте `.env.example` в `.env`, при необходимости укажите пути и выполните `npm run dev`. Не направляйте тестовые инструменты на основной пользовательский профиль.
 
@@ -43,10 +41,11 @@ CI выполняет эти проверки на Windows. Он не публи
 ## Упаковка
 
 ```powershell
-npm run desktop:package
+node apps/desktop-tauri/package.mjs
+node apps/desktop-tauri/unified-installer.mjs
 ```
 
-Результат: `apps/desktop/dist/MORA-Setup-<версия>.exe` и `apps/desktop/dist/win-unpacked/`. Только папка приложения: `npm run package:dir -w @automix/desktop`.
+Результат: `apps/desktop-tauri/dist-unified/MORA-Setup-<версия>.exe`, blockmap и `latest.yml`. Tauri-сборка и установщик описаны в [apps/desktop-tauri/README.md](../apps/desktop-tauri/README.md); старые `apps/desktop/dist` и `npm run package:dir -w @automix/desktop` больше не поддерживаются.
 
 ## Релиз
 

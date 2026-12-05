@@ -91,10 +91,11 @@ describe('adaptive structural entries and limits', () => {
     const a = measuredTrack('a', 124);
     const b = measuredTrack('b', 160, 32);
     const p = planTransition(a, b, S);
-    expect(p.bEntry).toBeGreaterThanOrEqual(20);
-    expect(p.bEntry).toBeLessThanOrEqual(30);
+    // v19: 124 → 160 cannot lock: B drops in on its downbeat where the measured section arrives
+    expect(['drop-swap', 'loop-roll']).toContain(p.debug.variant);
+    expect(p.bEntry).toBeGreaterThanOrEqual(30);
+    expect(p.bEntry).toBeLessThanOrEqual(32.5);
     expect(p.entrySelection!.skippedSeconds).toBeCloseTo(p.bEntry, 2);
-    expect(p.entrySelection!.arrivalTime).toBeCloseTo(32, 0);
   });
 
   it('preserves the complete opening when requested and obeys a smaller skip budget', () => {
@@ -200,7 +201,8 @@ describe('loudness through band handoffs', () => {
     const make = { pop: pop160, dnb: dnb174, ambient, house: house124a };
     const a = make[from](), b = make[to]();
     const p = planTransition(plannerTrack('a', a), plannerTrack('b', b), S);
-    expect(p.debug.loudnessHold).toBeDefined();
+    // a drop swap has no blend middle: B starts at full level when A's dry signal stops
+    if (p.method !== 'echo_out') expect(p.debug.loudnessHold).toBeDefined();
     checkPlanShape(p); // raised faders never exceed a deck's own level
     const r = renderTransitionOffline(a.pcm, b.pcm, p, 8, 8);
     const levels = shortTerm(r), start = r.transitionStartFrame / r.sampleRate, end = start + p.duration;
@@ -217,8 +219,8 @@ describe('v2 filter washout between unlocked grooves', () => {
   it('never runs the two decks’ bass/kicks together (124 → 160 BPM)', () => {
     const a = house124a(), b = pop160();
     const p = planTransition(plannerTrack('a', a), plannerTrack('b', b), S);
-    expect(p.method).toBe('crossfade');
-    expect(p.debug.washout).toBe(true);
+    // v19: a drop swap (A's bass leaves on the last beat before the cut), formerly a filter washout
+    expect(['drop-swap', 'loop-roll']).toContain(p.debug.variant);
     // render each deck alone with its real lanes, the other deck muted
     const solo = (deck: 'A' | 'B') => renderTransitionOffline(a.pcm, b.pcm, { ...p, automation: [
       ...p.automation.filter((l) => l.deck === deck || l.lane !== 'gain'),
@@ -287,15 +289,25 @@ describe('transition planner', () => {
     expect(p.beatAlign!.stretchPercent).toBeLessThan(2);
   });
 
-  it('v2: uses a long unlocked blend for a large tempo gap (no echo of A’s groove over B, no abrupt cut)', () => {
-    const p = planTransition(plannerTrack('a', house124a()), plannerTrack('b', pop160()), S);
-    expect(p.method).toBe('crossfade');
-    expect(p.duration).toBeGreaterThanOrEqual(8);
-    expect(p.echo).toBeUndefined();
+  it('v19: a large tempo gap swaps on A’s phrase-end downbeat, B lands on its own downbeat (drop swap)', () => {
+    const a = house124a(), b = pop160();
+    const p = planTransition(plannerTrack('a', a), plannerTrack('b', b), S);
+    expect(p.method).toBe('echo_out');
+    expect(['drop-swap', 'loop-roll']).toContain(p.debug.variant);
     expect(p.tempoB).toEqual([[0, 1]]);
     expect(p.fallbackReason).toMatch(/темп/);
-    // the ending of A is heard: transition runs to A's audible end
-    expect(p.aExit + p.duration).toBeGreaterThan(house124a().analysis.audibleEnd - 1);
+    // phrase snapping: the cut is one of A's downbeats (a phrase start when A has phrases), B starts on a downbeat
+    // the swap point in A's source: the cut (echo out) or the boundary after the rolled bar (loop roll)
+    const cut = (p.debug.dropSwap as { cutSource?: number } | undefined)?.cutSource ?? (p.debug.loopRoll as { exitSource: number }).exitSource;
+    expect(a.analysis.beat!.downbeats.some(t => Math.abs(t - cut) < 0.002)).toBe(true);
+    if (a.analysis.phraseConfidence >= 0.2) expect(a.analysis.phrases.some(t => Math.abs(t - cut) < 0.002)).toBe(true);
+    expect(p.bEntry === b.analysis.audibleStart || b.analysis.beat!.downbeats.some(t => Math.abs(t - p.bEntry) < 0.002)).toBe(true);
+    // B is silent until A's dry signal is gone; A's filter sweep and echo announce the swap (not an abrupt cut)
+    expect(p.bDelay).toBe(p.swapAt);
+    const lane = (l: string) => p.automation.find(x => x.deck === 'A' && x.lane === l)!.points;
+    expect(Math.abs(lane('filter').at(-1)![1])).toBeGreaterThanOrEqual(0.3);
+    expect(p.echo).toBeDefined();
+    expect(p.swapAt).toBeGreaterThanOrEqual(3);
     checkPlanShape(p);
   });
 
@@ -348,10 +360,12 @@ describe('transition planner', () => {
     expect(p.automation).toHaveLength(0);
   });
 
-  it('plays tracks in sequence when AutoMix is disabled', () => {
+  it('uses a plain crossfade when AutoMix is disabled', () => {
     const p = planTransition(plannerTrack('a', house124a()), plannerTrack('b', house124b()), { ...S, enabled: false });
-    expect(p.method).toBe('gapless');
+    expect(p.method).toBe('crossfade');
+    expect(p.fallbackReason).toBeUndefined();
     expect(p.bEntry).toBe(0);
+    expect(p.duration).toBeGreaterThan(0.5);
   });
 
   it('is deterministic (same inputs, same plan id and points)', () => {
@@ -365,5 +379,97 @@ describe('transition planner', () => {
     expect(p.method).toBe('skip_fade');
     expect(p.aExit).toBe(42.5);
     expect(p.duration).toBeLessThan(1);
+  });
+
+  it('keeps full-opening bEntry near audibleStart and enters a bassless-intro track at its early hook instead of a later chorus', () => {
+    const a = measuredTrack('a-ref', 120, 0, 180);
+
+    // 1) Full-opening track with a louder mid-song section boundary at 32s
+    const bFull = measuredTrack('b-full-32', 120, 0, 180);
+    const fullAn = bFull.analysis!;
+    const nFull = fullAn.curves.rmsDb.length;
+    const rate = fullAn.curves.rate;
+    fullAn.curves.rmsDb = Array.from({ length: nFull }, (_, i) => (i / rate < 32 ? -16 : -14));
+    fullAn.curves.lowDb = fullAn.curves.rmsDb.map((v) => v - 3);
+    fullAn.bodyRmsDb = -15;
+    fullAn.intro = { start: 0, end: 32 };
+    fullAn.sectionBoundaries = [32];
+    fullAn.cues.entry = [
+      { time: 0, score: 0.72, kind: 'start', tags: [] },
+      { time: 32, score: 0.9, kind: 'section', tags: ['energy-arrival'] },
+    ];
+
+    const pFull = planTransition(a, bFull, S);
+    expect(pFull.bEntry).toBeLessThan(5);
+    const pFullCrossfade = planTransition(a, { ...bFull, analysis: { ...fullAn, beat: null } }, S);
+    expect(pFullCrossfade.bEntry).toBeLessThan(5);
+
+    // 2) Track with >10s bassless intro + strong hook at 12s + louder chorus at 35s
+    const bHook = measuredTrack('b-hook-12', 120, 0, 180);
+    const hookAn = bHook.analysis!;
+    const nHook = hookAn.curves.rmsDb.length;
+    hookAn.curves.rmsDb = Array.from({ length: nHook }, (_, i) => {
+      const t = i / rate;
+      if (t < 12) return -19;
+      if (t < 28) return -15;
+      if (t < 35) return -22;
+      if (t < 164) return -13.5;
+      return -25;
+    });
+    hookAn.curves.lowDb = Array.from({ length: nHook }, (_, i) => {
+      const t = i / rate;
+      if (t < 12) return -36; // bassless intro
+      if (t < 28) return -18; // strong hook
+      if (t < 35) return -32; // brief breakdown
+      if (t < 164) return -16.5; // louder section
+      return -32;
+    });
+    hookAn.curves.midDensity = Array.from({ length: nHook }, (_, i) => {
+      const t = i / rate;
+      if (t < 12) return 0.08;
+      if (t < 28) return 0.25;
+      if (t < 35) return 0.12;
+      return 0.32;
+    });
+    hookAn.bodyRmsDb = -14.5;
+    hookAn.intro = { start: 0, end: 35 };
+    hookAn.sectionBoundaries = [35];
+    hookAn.cues.entry = [
+      { time: 0, score: 0.76, kind: 'start', tags: [] },
+      { time: 35, score: 0.92, kind: 'section', tags: ['energy-arrival'] },
+    ];
+
+    const pHook = planTransition(a, bHook, S);
+    expect(pHook.bEntry).toBeGreaterThanOrEqual(10);
+    expect(pHook.bEntry).toBeLessThanOrEqual(16);
+  });
+
+  it('exits a ~96s full-energy track in the final 25% (>= 70s), never around 50-55s', () => {
+    const a96 = measuredTrack('a-96', 120, 0, 96);
+    const an96 = a96.analysis!;
+    const rate = an96.curves.rate;
+    // Include tempting early exit cues/phrases and slightly sparser mid-density around 50-68s
+    an96.curves.midDensity = an96.curves.rmsDb.map((_, i) => {
+      const t = i / rate;
+      return t >= 50 && t <= 68 ? 0.1 : 0.3;
+    });
+    an96.phrases = [0, 16, 32, 48, 52, 64, 72, 80];
+    an96.cues.exit = [50, 52, 54, 72, 74, 76, 80].map((time) => ({
+      time,
+      score: time <= 54 ? 0.95 : 0.75,
+      kind: 'phrase' as const,
+      tags: [],
+    }));
+    const b = measuredTrack('b-96-next', 120, 0, 180);
+
+    const pBeat = planTransition(a96, b, S);
+    expect(pBeat.aExit).toBeGreaterThanOrEqual(70);
+
+    const pCross = planTransition(
+      { ...a96, analysis: { ...an96, beat: null } },
+      { ...b, analysis: { ...b.analysis!, beat: null } },
+      S,
+    );
+    expect(pCross.aExit).toBeGreaterThanOrEqual(70);
   });
 });

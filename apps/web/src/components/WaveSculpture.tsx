@@ -1,27 +1,56 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { controller, useApp } from '../store/app.ts';
 import { useReducedMotion } from './common.tsx';
 import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
 import { startSculptureCanvas } from '../lib/sculpture-canvas.ts';
+import { WaveStill } from './WaveStill.tsx';
+import { visualFrames } from '../lib/visual-frames.ts';
+import './WaveSculpture.css';
 
 /** Lazy, isolated WebGL scene: no changes to the audio graph or playback clock. */
 export function WaveSculpture({ energy }: { energy: number }) {
   const host = useRef<HTMLDivElement>(null);
+  const redraw = useRef(() => {});
   const energyRef = useRef(energy);
   energyRef.current = energy;
   const reduced = useReducedMotion();
   const covered = useApp(s => s.fullPlayer);
   const graphics = useApp(s => s.settings?.ui.graphics ?? 'auto');
+  const theme = useApp(s => s.settings?.ui.theme);
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     const el = host.current;
-    if (!el || reduced || covered) return;
+    if (!el || ready || reduced || covered) return;
+    let cancel = () => {};
+    const start = () => {
+      if (typeof requestIdleCallback === 'function') {
+        const id = requestIdleCallback(() => setReady(true), { timeout: 1500 });
+        cancel = () => cancelIdleCallback(id);
+      } else {
+        const id = setTimeout(() => setReady(true), 250);
+        cancel = () => clearTimeout(id);
+      }
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); start(); }
+    });
+    observer.observe(el);
+    return () => { observer.disconnect(); cancel(); };
+  }, [ready, reduced, covered]);
+  useEffect(() => {
+    const el = host.current;
+    if (!el || !ready || reduced || covered) return;
     let disposed = false;
     let cleanup = () => {};
-    let fallbackCleanup: (()=>void)|null=null;
-    const fallback=()=>{if(!disposed&&!fallbackCleanup){el.classList.remove('is-webgl');fallbackCleanup=startSculptureCanvas(el);}};
-    if(graphics==='canvas'){fallback();return ()=>{disposed=true;fallbackCleanup?.();};}
+    let software: ReturnType<typeof startSculptureCanvas>;
+    const fallback=()=>{if(!disposed&&!software){
+      el.querySelectorAll('canvas.wave-webgl-canvas').forEach((canvas) => canvas.remove());
+      el.classList.remove('is-webgl');el.classList.add('is-canvas');software=startSculptureCanvas(el);redraw.current=()=>software?.invalidate();
+    }};
+    if(graphics==='canvas'){fallback();return ()=>{disposed=true;software?.dispose();el.classList.remove('is-canvas');};}
     void import('three').then((T) => {
       if (disposed) return;
+      software?.dispose(); software = undefined;
       let renderer: InstanceType<typeof T.WebGLRenderer>;
       try { renderer = new T.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' }); }
       catch { fallback(); return; }
@@ -34,12 +63,17 @@ export function WaveSculpture({ energy }: { energy: number }) {
       const group = new T.Group();
       group.rotation.set(0.38, -0.2, -0.35);
       scene.add(group);
+      const accentProbe = document.createElement('span');
+      accentProbe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;color:var(--accent-soft,#8bf5be)';
+      el.appendChild(accentProbe);
+      const accentColor = new T.Color(getComputedStyle(accentProbe).color || '#8bf5be');
+      accentProbe.remove();
       const material = new T.ShaderMaterial({
         transparent: true, depthWrite: false, blending: T.AdditiveBlending,
         uniforms: {
           time: { value: 0 }, energy: { value: energyRef.current },
           bass: { value: 0 }, mid: { value: 0 }, high: { value: 0 }, kick: { value: 0 }, blend: { value: 0 },
-          bands: { value: new Float32Array(16) }, level: { value: 0 },
+          bands: { value: new Float32Array(16) }, level: { value: 0 }, accent: { value: accentColor },
         },
         vertexShader: `uniform float time; uniform float energy; uniform float bass; uniform float mid; uniform float high; uniform float kick; uniform float bands[16]; uniform float level;
           varying float glow; varying float depth; varying float lift;
@@ -59,10 +93,10 @@ export function WaveSculpture({ energy }: { energy: number }) {
             depth = p.z;
             gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
           }`,
-        fragmentShader: `uniform float kick; uniform float mid; uniform float blend;
+        fragmentShader: `uniform float kick; uniform float mid; uniform float blend; uniform vec3 accent;
           varying float glow; varying float depth; varying float lift;
           void main() {
-            vec3 mint = vec3(.38, .94, .69);
+            vec3 mint = accent;
             vec3 pearl = vec3(.88, 1.0, .9);
             vec3 amber = vec3(.96, .78, .43);
             vec3 c = mix(mint, pearl, clamp(smoothstep(-.3, .5, depth) + kick * .45, 0.0, 1.0));
@@ -85,21 +119,13 @@ export function WaveSculpture({ energy }: { energy: number }) {
       }
       const geometry = new T.BufferGeometry(); geometry.setAttribute('position', new T.BufferAttribute(vertices, 3));
       geometries.push(geometry); group.add(new T.LineSegments(geometry, material));
-      let visible = true, contextLost = false, raf = 0, last = 0, time = 0;
-      renderer.debug.onShaderError=()=>{contextLost=true;cancelAnimationFrame(raf);raf=0;fallback();};
+      let time = 0;
       const pointer = { x: 0, y: 0 };
       const bins = new Float32Array(1024), waveform = new Float32Array(2048);
       const motion = new AudibleMotion();
       // Smoothed bands (fast attack, slow release) and a kick envelope from bass onsets.
       const lv = motion; let mix = 0;
-      const draw = (now: number) => {
-        raf = 0;
-        if (disposed || contextLost || !visible || document.hidden) return;
-        // Bound GPU work independently of 120–165 Hz display refresh.
-        const active = controller.state.status === 'playing';
-        if (last && now - last < 1000 / (active ? 45 : 12) - 2) { raf = requestAnimationFrame(draw); return; }
-        const dt = last ? Math.min((now - last) / 1000, .12) : 0;
-        last = now;
+      const draw = (now: number, dt: number) => {
         const an = controller.analyser;
         const st = controller.state;
         if (an && st.status === 'playing') {
@@ -121,9 +147,15 @@ export function WaveSculpture({ energy }: { energy: number }) {
         group.rotation.x += (.38 + pointer.y * .15 - group.rotation.x) * .025;
         group.rotation.z = -.35 + Math.sin(time * .18) * (.08 + lv.mid * .12);
         renderer.render(scene, camera);
-        raf = requestAnimationFrame(draw);
       };
-      const resume = () => { if (!raf && !contextLost && visible && !document.hidden) { last = 0; raf = requestAnimationFrame(draw); } };
+      const frames = visualFrames(el, draw, 45, 12);
+      const refresh = () => {
+        accentColor.set(getComputedStyle(el).getPropertyValue('--accent-soft').trim() || '#8bf5be');
+        frames.invalidate();
+      };
+      redraw.current = refresh;
+      const failed = () => { frames.setEnabled(false); fallback(); };
+      renderer.debug.onShaderError = failed;
       const resize = () => {
         const { width, height } = el.getBoundingClientRect();
         renderer.setSize(Math.max(1, width), Math.max(1, height));
@@ -131,43 +163,36 @@ export function WaveSculpture({ energy }: { energy: number }) {
         // Include deformation and kick expansion in the fit, on both axes.
         camera.position.z = 1.2 + 2.85 / Math.tan(36 * Math.PI / 360) / Math.min(1, Math.max(.2, camera.aspect));
         camera.updateProjectionMatrix();
-        resume();
+        frames.invalidate();
       };
       const ro = new ResizeObserver(resize);
       ro.observe(el);
-      const io = new IntersectionObserver(([entry]) => {
-        visible = entry.isIntersecting;
-        if (!visible) { cancelAnimationFrame(raf); raf = 0; } else resume();
-      });
-      io.observe(el);
       const move = (e: PointerEvent) => {
+        if (controller.state.status !== 'playing') return;
         const r = el.getBoundingClientRect();
         pointer.x = (e.clientX - r.left) / r.width - .5;
         pointer.y = (e.clientY - r.top) / r.height - .5;
       };
-      const visibility = () => {
-        if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else resume();
-      };
-      const lost = (e: Event) => { e.preventDefault(); contextLost = true; cancelAnimationFrame(raf); raf = 0; fallback(); };
-      const restored = () => { contextLost = false; fallbackCleanup?.();fallbackCleanup=null;el.dataset.renderer='webgl';el.classList.add('is-webgl');resume(); };
+      const lost = (e: Event) => { e.preventDefault(); failed(); };
+      const restored = () => { software?.dispose();software=undefined;el.appendChild(renderer.domElement);el.dataset.renderer='webgl';el.classList.remove('is-canvas');el.classList.add('is-webgl');redraw.current=refresh;frames.setEnabled(true); };
       renderer.domElement.addEventListener('webglcontextlost', lost);
       renderer.domElement.addEventListener('webglcontextrestored', restored);
       el.addEventListener('pointermove', move);
-      document.addEventListener('visibilitychange', visibility);
       el.classList.add('is-webgl');
+      el.classList.remove('is-canvas');
       el.dataset.renderer='webgl';
       resize();
       cleanup = () => {
-        cancelAnimationFrame(raf); ro.disconnect(); io.disconnect();
-        document.removeEventListener('visibilitychange', visibility);
+        frames.dispose(); ro.disconnect();
         el.removeEventListener('pointermove', move);
         renderer.domElement.removeEventListener('webglcontextlost', lost);
         renderer.domElement.removeEventListener('webglcontextrestored', restored);
         geometries.forEach((g) => g.dispose()); material.dispose(); renderer.dispose(); renderer.forceContextLoss();
-        renderer.domElement.remove(); el.classList.remove('is-webgl');if(el.dataset.renderer==='webgl')delete el.dataset.renderer;
+        renderer.domElement.remove(); el.classList.remove('is-webgl'); el.classList.remove('is-canvas');if(el.dataset.renderer==='webgl')delete el.dataset.renderer;
       };
     }).catch(fallback);
-    return () => { disposed = true; cleanup();fallbackCleanup?.(); };
-  }, [reduced, covered, graphics]);
-  return <div className="wave-sculpture" ref={host} aria-hidden="true"><div className="wave-sculpture-fallback" /></div>;
+    return () => { disposed = true; redraw.current = () => {}; cleanup(); software?.dispose(); };
+  }, [ready, reduced, covered, graphics]);
+  useEffect(() => { redraw.current(); }, [energy, theme]);
+  return <div className="wave-sculpture" ref={host} data-motion={reduced ? 'still' : 'full'} aria-hidden="true"><div className="wave-sculpture-fallback"><WaveStill /></div></div>;
 }

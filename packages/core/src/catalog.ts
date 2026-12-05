@@ -44,16 +44,28 @@ export interface CatalogTrack {
   reaction?: ReactionValue;
 }
 
-export type CatalogSearchType = 'all' | 'track' | 'artist' | 'album';
+export interface CatalogPlaylist {
+  id: string;
+  uid: string;
+  kind: string;
+  title: string;
+  ownerName: string | null;
+  imageUrl: string | null;
+  trackCount: number | null;
+  likesCount: number | null;
+}
+
+export type CatalogSearchType = 'all' | 'track' | 'artist' | 'album' | 'playlist';
 
 export interface CatalogSearchResult {
   query: string;
-  best: { type: 'track' | 'artist' | 'album'; id: string } | null;
+  best: { type: 'track' | 'artist' | 'album' | 'playlist'; id: string } | null;
   tracks: CatalogTrack[];
   artists: CatalogArtist[];
   albums: CatalogAlbum[];
+  playlists?: CatalogPlaylist[];
   page: number;
-  hasMore: { tracks: boolean; artists: boolean; albums: boolean };
+  hasMore: { tracks: boolean; artists: boolean; albums: boolean; playlists?: boolean };
 }
 
 export interface CatalogArtistPage {
@@ -67,6 +79,12 @@ export interface CatalogArtistPage {
 
 export interface CatalogAlbumPage {
   album: CatalogAlbum;
+  tracks: CatalogTrack[];
+  description: string | null;
+}
+
+export interface CatalogPlaylistPage {
+  playlist: CatalogPlaylist;
   tracks: CatalogTrack[];
   description: string | null;
 }

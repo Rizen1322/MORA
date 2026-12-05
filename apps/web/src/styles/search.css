@@ -39,19 +39,6 @@
 .search-row-actions { display: flex; align-items: center; gap: 2px; }
 .search-row-actions .icon-btn { width: 34px; height: 34px; color: var(--text-3); }
 .search-row-actions .icon-btn:hover { color: var(--text); }
-.search-row-menu { position: relative; }
-.search-row-menu > summary { list-style: none; cursor: pointer; }
-.search-row-menu > summary::-webkit-details-marker { display: none; }
-.search-row-menu > div {
-  position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 230px; padding: 6px;
-  border-radius: 14px; background: var(--surface-3); box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--line-strong);
-  display: flex; flex-direction: column;
-}
-.search-row-menu > div > button, .search-row-menu > div > a {
-  display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 9px; font-size: 13px; color: var(--text); text-align: left; text-decoration: none;
-}
-.search-row-menu > div > button:hover, .search-row-menu > div > a:hover { background: rgba(196, 240, 214, 0.07); }
-.search-row-menu > div > button:disabled { opacity: 0.5; }
 .search-skeleton { display: flex; flex-direction: column; gap: 8px; }
 .search-skeleton i { display: block; height: 52px; border-radius: 12px; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
@@ -66,7 +53,7 @@
 .version-tag.explicit { color: var(--on-accent); background: var(--text-2); padding: 0 5px; }
 
 .version-panel {
-  position: fixed; z-index: 35; top: calc(var(--titlebar-h, 0px) + 8px); right: 8px; bottom: calc(var(--player-h) + 8px);
+  position: fixed; z-index: 45; top: calc(var(--titlebar-h, 0px) + 8px); right: 8px; bottom: calc(var(--player-h) + 8px);
   width: min(460px, calc(100vw - 16px)); display: flex; flex-direction: column; gap: 10px; padding: 16px;
   border-radius: 22px; background: var(--surface-1); box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--line-strong);
   animation: slide-in 260ms var(--ease);
@@ -122,7 +109,8 @@
 .eq-value { width: 100%; max-width: 40px; padding: 2px 0; border: 0; border-radius: 6px; background: none; color: var(--text-2); font-size: 10px; text-align: center; appearance: textfield; }
 .eq-value::-webkit-inner-spin-button { display: none; }
 .eq-value:focus { background: var(--surface-3); outline: 2px solid var(--accent); }
-.eq-slider { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 132px; accent-color: var(--accent); cursor: pointer; }
+.eq-track { position: relative; width: 22px; height: 132px; flex: none; }
+.eq-slider { position: absolute; left: 50%; top: 50%; width: 132px; height: 22px; margin: 0; transform: translate(-50%, -50%) rotate(-90deg); accent-color: var(--accent); cursor: pointer; }
 .eq-slider:disabled { opacity: 0.3; cursor: default; }
 .eq-freq { font-size: 10px; color: var(--text-3); }
 
@@ -138,7 +126,8 @@
 .lyrics-line.past { opacity: 0.4; }
 .lyrics-line.now { color: var(--text); opacity: 1; }
 .lyrics-word { color: inherit; transition: color 120ms ease, text-shadow 120ms ease; }
-.lyrics-word.past { color: var(--text-2); }
+.lyrics-line.now .lyrics-word:not(.now):not(.past) { color: var(--text-3); }
+.lyrics-line.now .lyrics-word.past { color: var(--text); }
 .lyrics-word.now { color: var(--accent-soft); text-shadow: 0 0 18px color-mix(in srgb, var(--accent-soft) 28%, transparent); }
 .lyrics-plain { white-space: pre-wrap; font-size: 15px; line-height: 1.7; color: var(--text-2); }
 .lyrics-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; color: var(--text-2); }
@@ -196,3 +185,23 @@
 .sleep-menu > div > button:hover { background: rgba(196, 240, 214, 0.07); }
 .sleep-menu form { padding: 4px 6px; }
 .sleep-menu .input { width: 100%; }
+
+.desktop .search-page { max-width: 1140px; }
+.desktop .search-page .search-bar { margin-top: 20px; border-radius: 14px; }
+.desktop .search-filters { margin: 12px 0 0; gap: 6px; }
+.desktop .search-section { padding: clamp(12px, 2vw, 22px); border: 1px solid var(--line); border-radius: 18px; background: var(--surface-1); }
+.desktop .search-row { min-height: 60px; padding: 5px 8px; gap: 12px; border-radius: 10px; }
+.desktop .search-row + .search-row { border-top: 1px solid var(--line); }
+.desktop .search-row-text strong { overflow: hidden; text-overflow: ellipsis; display: block; white-space: nowrap; }
+.desktop .search-row-text .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop .search-row-actions .icon-btn { width: 36px; height: 36px; }
+.lyrics-editor-input { resize: vertical; width: 100%; min-height: 74px; line-height: 1.5; }
+.lyrics-editor-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.lyrics-editor-transport > span { margin-inline-start: 6px; }
+.library-selection { flex-wrap: wrap; align-items: center; gap: 8px; }
+.library-facet { margin-top: 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 10px; }
+.library-facet button { display: flex; align-items: center; gap: 12px; text-align: left; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); transition: background .16s ease; }
+.library-facet button:hover { background: var(--surface-3); }
+.library-facet button > span { min-width: 0; }
+.library-facet :is(strong,small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-facet small { color: var(--text-2); margin-top: 4px; }

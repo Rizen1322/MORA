@@ -1,9 +1,24 @@
-import type { SoundSettings } from '@automix/core';
+import type { SoundSettings, PhraseMixRecipe } from '@automix/core';
+export interface TransitionRecipeContext { playlistId: string; fromItemId: number; toItemId: number }
 import type { TrackAnalysis, TransitionPlan, AutoMixSettings, TransitionRating, TransitionRatingReason } from '@automix/core';
-import type { CatalogAlbumPage, CatalogArtistPage, CatalogSearchResult, CatalogSearchType } from '@automix/core';
+import type { CatalogAlbumPage, CatalogArtistPage, CatalogSearchResult, CatalogSearchType, CatalogTrack } from '@automix/core';
+import { nativePlaybackControls } from './playback-trace.ts';
 export interface ReactionSync { status: 'synced' | 'pending' | 'error' | 'local'; error?: string }
 export interface ReactionResult { value: number; sync?: ReactionSync }
 export interface YandexLikesJob { id: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; busy: boolean; total: number; done: number; failed: number; skipped: number; preparing: number; message: string }
+
+export interface YearInReview {
+  year: number;
+  years: number[];
+  plays: number;
+  playedMs: number;
+  uniqueTracks: number;
+  activeDays: number;
+  longestStreak: number;
+  months: number[];
+  topTracks: { id: string; title: string; artist: string; plays: number; coverUrl: string | null }[];
+  topArtists: { artist: string; plays: number }[];
+}
 
 export interface AnalysisSummary {
   status: 'none' | 'pending' | 'running' | 'done' | 'error' | 'cancelled';
@@ -39,6 +54,9 @@ export interface Track {
   status: 'ok' | 'missing' | 'error';
   error: string | null;
   addedAt: number;
+  updatedAt?: number;
+  folder?: string;
+  writableTags?: boolean;
   playCount: number;
   skipCount: number;
   lastPlayedAt: number | null;
@@ -61,13 +79,18 @@ export interface VersionLabel { tag: string; origin: 'source' | 'title' }
 export interface ImportCandidate { provider: 'youtube' | 'soundcloud'; externalId: string; title: string; artist: string; duration: number; coverUrl: string | null; labels: VersionLabel[] }
 export interface ImportRow { position: number; title: string; artist: string; album?: string; duration?: number; status: 'pending' | 'matched' | 'uncertain' | 'missing'; confidence: number; how?: 'auto' | 'source' | 'user'; candidate?: ImportCandidate; trackId?: string | null }
 export interface ImportJob { id: string; name: string; source: string; cover: string | null; total: number | null; complete: boolean; note?: string; state: 'matching' | 'ready' | 'creating' | 'done' | 'failed'; error: string | null; rows: ImportRow[]; playlistId: string | null; createdAt: number; counts?: { matched: number; uncertain: number; missing: number; pending: number } }
-export interface DownloadJob { id: string; key: string; title: string; state: 'queued' | 'downloading' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'; progress: number; error: string | null; trackId: string | null }
+export interface DownloadJob { id: string; key: string; title: string; state: 'queued' | 'downloading' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'; progress: number; error: string | null; trackId: string | null; bytes?: number; totalBytes?: number; eta?: number }
 export interface DownloadUsage { cacheBytes: number; pinnedBytes: number; limitBytes: number; freeBytes: number | null }
+export interface ListeningReadiness { trackId: string; state: 'loading' | 'ready' | 'unavailable'; analysis?: string; message: string; jobId?: string }
+export interface ListeningPreparation { total: number; ready: number; unavailable: number; cancelled: boolean; complete: boolean; tracks: ListeningReadiness[]; plansReady: number; plansTotal: number; plansFailed: number }
 export interface Lyrics {
   status: 'synced' | 'plain' | 'none';
-  lines: { t: number; text: string }[];
+  lines: { t: number; text: string; words?: { t: number; end: number; text: string }[] }[];
   plain: string;
-  source: 'lrclib' | 'file' | null;
+  source: 'lrclib' | 'file' | 'tag' | 'edit' | 'lyrics.ovh' | 'yandex' | 'netease' | null;
+  lrc?: string;
+  translation?: string;
+  romanized?: string;
   matched?: { title: string; artist: string; duration: number | null };
   /** Present only for an existing local Whisper transcript with genuine word timestamps. */
   wordLines?: { t: number; text: string; words: { t: number; end: number; text: string }[] }[];
@@ -121,7 +144,17 @@ export interface PlaylistDetail {
   id: string;
   name: string;
   description: string;
+  yandexLinked?: boolean;
   entries: { entryId: number; trackId: string; addedAt: number }[];
+}
+export interface YandexPlaylistPreview {
+  id: string;
+  added: { title: string; artist: string; position: number }[];
+  removed: { title: string; artist: string; position: number }[];
+  moved: { title: string; artist: string; from: number; to: number }[];
+  unavailable: number;
+  local: number;
+  linking: boolean;
 }
 
 export interface Capabilities {
@@ -166,13 +199,152 @@ export interface ExternalTrack {
   libraryTrackId?: string | null;
 }
 
+export type UiTheme = 'emerald' | 'amoled' | 'dynamic' | 'light';
+
 export interface AppSettings {
   automix: AutoMixSettings;
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode?: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio?: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas' };
+  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: UiTheme };
   sound: SoundSettings;
-  yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean };
-  downloads?: { autoLiked: boolean };
+  yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean; uncensored: boolean };
+  downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
+  desktop?: { discordRpc?: boolean; discordClientId?: string; globalHotkeys?: boolean };
+}
+
+export interface DjStyleInfo {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+}
+
+export interface DjProfileInfo {
+  id: 'chill' | 'balanced' | 'club' | 'chaos';
+  name: string;
+  description: string;
+}
+
+export interface MixExportStatus {
+  jobId: string;
+  playlistId: string;
+  title: string;
+  format: 'wav' | 'm4a' | 'mp3';
+  status: 'running' | 'done' | 'error';
+  progress: number;
+  trackIndex: number;
+  totalTracks: number;
+  chapters?: { title: string; artist: string; startSec: number }[];
+  error?: string;
+}
+
+export interface SmartRules {
+  liked?: boolean;
+  minPlays?: number;
+  maxPlays?: number;
+  minBpm?: number;
+  maxBpm?: number;
+  bpmMin?: number;
+  bpmMax?: number;
+  energyMin?: number;
+  energyMax?: number;
+  camelot?: string[];
+  minRhythm?: number;
+  lufsMin?: number;
+  lufsMax?: number;
+  genre?: string;
+  recentDays?: number;
+  limit?: number;
+  sort?: string;
+  [key: string]: unknown;
+}
+
+export interface SmartPlaylistPreset {
+  id: string;
+  name: string;
+  description: string;
+  rules: SmartRules;
+}
+
+export interface LibraryStatistics {
+  plays: number;
+  playedMs: number;
+  longestStreak: number;
+  topTracks: { id: string; title: string; artist: string; plays: number; coverUrl?: string | null }[];
+  topArtists: { artist: string; plays: number }[];
+  bpmHistogram: { label: string; min: number; max: number; count: number }[];
+  keyDistribution: { camelot: string; count: number }[];
+  transitionStats: {
+    total: number;
+    ratedGood: number;
+    ratedBad: number;
+    topStyles: { style: string; count: number; good: number; bad: number }[];
+  };
+  dailyPlays: { date: string; plays: number; playedMs: number }[];
+}
+
+export interface FuzzyDuplicateGroup {
+  key: string;
+  recommendedKeepId: string;
+  tracks: Track[];
+}
+
+export interface AnalysisBatchStatus {
+  total: number;
+  done: number;
+  pending: number;
+  running: number;
+  error: number;
+  queued: number;
+  workers: number;
+}
+
+export interface WatchFolder {
+  id: string;
+  path: string;
+  addedAt?: number;
+  lastScanAt?: number | null;
+  trackCount?: number;
+  status?: string;
+}
+
+export interface LanInfo {
+  hosts: string[];
+  port: number;
+  token: string;
+  qrPayload: string;
+  deviceName: string;
+}
+
+export interface HandoffPayload {
+  queueTrackIds?: string[];
+  queueIndex?: number;
+  positionSec: number;
+  playing: boolean;
+  trackId: string;
+  title?: string;
+  artist?: string;
+  deviceName?: string;
+  updatedAt?: number;
+}
+
+export interface RemoteStatePayload {
+  playing?: boolean;
+  position?: number;
+  duration?: number;
+  trackId?: string | null;
+  title?: string;
+  artist?: string;
+  coverUrl?: string | null;
+  volume?: number;
+  muted?: boolean;
+  shuffle?: boolean;
+  repeat?: 'off' | 'all' | 'one';
+  nextTitle?: string;
+  nextArtist?: string;
+  transitionActive?: boolean;
+  transitionMethod?: string;
+  clients?: number;
+  updatedAt?: number;
 }
 
 export interface WavePick {
@@ -228,6 +400,8 @@ export interface StemGpu {
 export interface HealthStatus {
   ok: boolean;
   ffmpeg: string | null;
+  /** Primary native decoder; ffmpeg then only covers formats it lacks (AAC, M4A). */
+  decoder?: string | null;
   analyzer: string;
   planner: string;
   analysis: { queued: number; running: number; workers: number };
@@ -249,13 +423,22 @@ export class ApiError extends Error {
 }
 
 async function req<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, {
-    method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal,
-  });
-  const text = await res.text();
+  const timeout = method === 'GET' ? AbortSignal.timeout(30000) : undefined;
+  let res: Response, text: string;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: signal && timeout ? AbortSignal.any([signal, timeout]) : signal ?? timeout,
+    });
+    text = await res.text();
+  } catch (error) {
+    if (signal?.aborted && (signal.reason as Error)?.name !== 'TimeoutError') throw error;
+    if (timeout?.aborted || (error as Error)?.name === 'TimeoutError') throw new ApiError('Сервер не ответил вовремя. Повторите попытку.', 0);
+    if (error instanceof TypeError) throw new ApiError('Нет связи с сервером', 0);
+    throw error;
+  }
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -275,17 +458,43 @@ export const api = {
   saveTrack: (id: string, saved = true) => req<{ ok: true }>('POST', `/api/tracks/${id}/save`, { saved }),
   lyrics: (id: string, refresh = false, signal?: AbortSignal) => req<Lyrics>('GET', `/api/tracks/${id}/lyrics${refresh ? '?refresh=1' : ''}`, undefined, signal),
   setLyricsOffset: (id: string, offsetMs: number) => req<{ ok: true }>('PUT', `/api/tracks/${id}/lyrics/offset`, { offsetMs }),
+  saveLyrics: (id: string, body: { text: string; translation: string; romanized: string; target: 'library' | 'sidecar' | 'tags' }) =>
+    req<Lyrics>('PUT', `/api/tracks/${id}/lyrics/edit`, body),
   imports: () => req<{ jobs: ImportJob[] }>('GET', '/api/imports'),
   importJob: (id: string) => req<ImportJob>('GET', `/api/imports/${id}`),
   startImport: (body: { url?: string; file?: { name: string; text: string } }) => req<ImportJob>('POST', '/api/imports', body),
   resolveImport: (id: string, position: number, choice: { trackId: string } | ImportCandidate | null) => req<ImportJob>('POST', `/api/imports/${id}/resolve`, { position, choice }),
-  importPlaylist: (id: string, includeUncertain: boolean) => req<ImportJob>('POST', `/api/imports/${id}/playlist`, { includeUncertain }),
+  importPlaylist: (id: string, includeUncertain: boolean, allowPartial = false) => req<ImportJob>('POST', `/api/imports/${id}/playlist`, { includeUncertain, allowPartial }),
+  importStatus: (id: string) => req<{ state: ImportJob['state']; counts: NonNullable<ImportJob['counts']> }>('GET', `/api/imports/${id}/status`),
   deleteImport: (id: string) => req<{ ok: true }>('DELETE', `/api/imports/${id}`),
-  downloads: () => req<{ jobs: DownloadJob[]; usage: DownloadUsage }>('GET', '/api/downloads'),
-  download: (body: { trackId?: string; provider?: string; externalId?: string; title?: string }) => req<{ job: DownloadJob }>('POST', '/api/downloads', body),
-  downloadAction: (id: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => req<{ ok: true }>('POST', `/api/downloads/${id}/${action}`, {}),
-  removeDownload: (trackId: string) => req<{ ok: true }>('DELETE', `/api/tracks/${trackId}/download`),
+  downloads: async () => {
+    const result = await req<{ jobs: DownloadJob[]; usage: DownloadUsage }>('GET', '/api/downloads');
+    const native = await nativePlaybackControls()?.downloads?.list();
+    if (native) { result.jobs.push(...native.jobs); result.usage.pinnedBytes += native.cacheBytes; }
+    return result;
+  },
+  download: async (body: { trackId?: string; provider?: string; externalId?: string; title?: string }) => {
+    const native = nativePlaybackControls()?.downloads;
+    if (native && body.trackId) {
+      const { usage } = await req<{ usage: DownloadUsage }>('GET', '/api/downloads');
+      return native.add(body.trackId, Math.max(0, usage.limitBytes - usage.cacheBytes - usage.pinnedBytes));
+    }
+    return req<{ job: DownloadJob }>('POST', '/api/downloads', body);
+  },
+  downloadAction: async (id: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => {
+    const native = nativePlaybackControls()?.downloads;
+    if (native && (await native.list()).jobs.some(job => job.id === id)) { await native.action(id, action); return { ok: true }; }
+    return req<{ ok: true }>('POST', `/api/downloads/${id}/${action}`, {});
+  },
+  removeDownload: async (trackId: string) => {
+    await nativePlaybackControls()?.downloads?.remove(trackId);
+    return req<{ ok: true }>('DELETE', `/api/tracks/${trackId}/download`);
+  },
   downloadPlaylist: (id: string) => req<{ jobs: number }>('POST', `/api/playlists/${id}/download`, {}),
+  listeningReadiness: (trackIds: string[]) => req<{ tracks: ListeningReadiness[] }>('POST', '/api/listening/readiness', { trackIds }),
+  listeningPreparation: (id: string) => req<ListeningPreparation | null>('GET', `/api/playlists/${encodeURIComponent(id)}/prepare-listening`),
+  prepareListening: (id: string) => req<ListeningPreparation>('POST', `/api/playlists/${encodeURIComponent(id)}/prepare-listening`, {}),
+  cancelListeningPreparation: (id: string) => req<ListeningPreparation | null>('DELETE', `/api/playlists/${encodeURIComponent(id)}/prepare-listening`),
   setCacheLimit: (mb: number) => req<{ usage: DownloadUsage }>('PUT', '/api/downloads/settings', { cacheLimitMb: mb }),
   clearAudioCache: () => req<{ removed: number; usage: DownloadUsage }>('POST', '/api/downloads/clear-cache', {}),
   bindRecording: (id: string, assetId: string | null) => req<{ ok: true; mediaId: string }>('POST', `/api/tracks/${id}/binding`, { assetId }),
@@ -293,10 +502,38 @@ export const api = {
   catalogSearch: (q: string, type: CatalogSearchType = 'all', page = 0, signal?: AbortSignal) =>
     req<CatalogSearchResult>('GET', `/api/catalog/yandex/search?${new URLSearchParams({ q, type, page: String(page) })}`, undefined, signal),
   catalogArtist: (id: string, page = 0, signal?: AbortSignal) => req<CatalogArtistPage>('GET', `/api/catalog/yandex/artists/${encodeURIComponent(id)}?page=${page}`, undefined, signal),
+  catalogArtistTracks: (id: string, page = 0, pageSize = 50, signal?: AbortSignal) =>
+    req<{ tracks: CatalogTrack[]; page: number; total: number; hasMore: boolean }>(
+      'GET',
+      `/api/catalog/yandex/artists/${encodeURIComponent(id)}/tracks?page=${page}&pageSize=${pageSize}`,
+      undefined,
+      signal,
+    ),
   catalogAlbum: (id: string, signal?: AbortSignal) => req<CatalogAlbumPage>('GET', `/api/catalog/yandex/albums/${encodeURIComponent(id)}`, undefined, signal),
-  library: () => req<{ tracks: Track[] }>('GET', '/api/library'),
+  library: () => req<{ tracks: Track[]; hiddenTrackIds?: string[] }>('GET', '/api/library'),
+  setTracksHidden: (ids: string[], hidden: boolean) => req<{ hiddenTrackIds: string[] }>('PATCH', '/api/library/hidden', { ids, hidden }),
+  libraryChanges: (ids: string[]) => req<{ tracks: Track[]; removed: string[] }>('POST', '/api/library/changes', { ids }),
   track: (id: string) => req<Track>('GET', `/api/tracks/${id}`),
-  updateTrack: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre'>>) => req('PATCH', `/api/tracks/${id}`, patch),
+  updateTrack: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre' | 'albumArtist' | 'year'>>) => req('PATCH', `/api/tracks/${id}`, patch),
+  writeTrackTags: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre' | 'albumArtist' | 'year' | 'trackNo' | 'discNo'>> & { artwork?: string | null }) =>
+    req<Track>('PUT', `/api/tracks/${id}/file-tags`, patch),
+  updateArtwork: (id: string, base64: string) => req('POST', `/api/tracks/${id}/artwork`, { base64 }),
+  smartPlaylists: () => req<{ playlists: { id: string; name: string; rules: SmartRules }[] }>('GET', '/api/smart-playlists'),
+  smartPlaylistPresets: () => req<{ presets: SmartPlaylistPreset[] }>('GET', '/api/smart-playlists/presets'),
+  smartPlaylist: (id: string) => req<{ id: string; name: string; rules: SmartRules; tracks: string[] }>('GET', `/api/smart-playlists/${id}`),
+  saveSmartPlaylist: (body: { id?: string; name: string; rules: SmartRules }) => req<{ id: string }>('POST', '/api/smart-playlists', body),
+  deleteSmartPlaylist: (id: string) => req('DELETE', `/api/smart-playlists/${id}`),
+  duplicates: () => req<{ groups: { hash: string; count: number; tracks: Track[] }[]; fuzzyGroups?: FuzzyDuplicateGroup[] }>('GET', '/api/library/duplicates'),
+  mergeDuplicates: (target: string | { hash: string } | { keepId: string; removeIds: string[] }) =>
+    req<{ keep: string; mapping: Record<string, string>; filesRemoved: number; cleanupWarnings: string[] }>(
+      'POST',
+      '/api/library/duplicates/merge',
+      typeof target === 'string' ? { hash: target } : target,
+    ),
+  statistics: () => req<LibraryStatistics>('GET', '/api/library/statistics'),
+  yearInReview: (year: number) => req<YearInReview>('GET', `/api/library/year-in-review?year=${year}`),
+  yandexPlaylists: () => req<{ playlists: { kind: string; name: string; count: number }[] }>('GET', '/api/providers/yandex/playlists'),
+  importYandexPlaylist: (kind: string) => req<{ id: string; count: number; unavailable: number }>('POST', `/api/providers/yandex/playlists/${kind}/import`),
   deleteTrack: (id: string) => req('DELETE', `/api/tracks/${id}`),
   react: (id: string, value: number) => req<ReactionResult>('POST', `/api/tracks/${id}/reaction`, { value }),
   orderFavorites: (trackIds: string[]) => req<{ ok: boolean }>('POST', '/api/library/favorites/order', { trackIds }),
@@ -308,17 +545,42 @@ export const api = {
   reactionSync: () => req<{ items: { externalId: string; value: number; sync: ReactionSync }[] }>('GET', '/api/providers/yandex/reactions/sync'),
   catalogReact: (externalId: string, value: number) => req<ReactionResult>('POST', `/api/catalog/yandex/tracks/${encodeURIComponent(externalId)}/reaction`, { value }),
   analysis: (id: string) => req<{ status: string; analysis: TrackAnalysis | null; error: string | null }>('GET', `/api/tracks/${id}/analysis`),
+  analysisStatus: () => req<AnalysisBatchStatus>('GET', '/api/analysis/status'),
+  startBatchAnalysis: (mode: 'missing' | 'all' = 'missing') => req<{ ok: boolean; mode: string; scheduled: number; queued: number; running: number; workers: number }>('POST', '/api/analysis/batch', { mode }),
   reanalyze: (id: string) => req('POST', `/api/tracks/${id}/analyze`),
   focus: (b: { current?: string | null; next?: string[]; candidates?: string[] }) => req('POST', '/api/analysis/focus', b),
   rebuildVocals: (id: string) => req<{ status: string; quality?: { status: string; progress?: number; error?: string } }>('POST', `/api/tracks/${encodeURIComponent(id)}/stems/rebuild`),
   prepare: (id: string, sampleRate: number, role: 'current' | 'next' | 'candidate') =>
     req<{ totalFrames: number; complete: boolean; analysis: string }>('POST', `/api/tracks/${id}/prepare`, { sampleRate, role }),
-  plan: (from: string, to: string) => req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('GET', `/api/automix/plan?from=${from}&to=${to}`),
+  djStyles: () => req<{ styles: DjStyleInfo[]; profiles: DjProfileInfo[] }>('GET', '/api/automix/dj-styles'),
+  plan: (from: string, to: string, edgeOrStyle?: { playlistId: string; fromItemId: number; toItemId: number } | string, style?: string) => {
+    const query = new URLSearchParams({ from, to });
+    if (typeof edgeOrStyle === 'string') {
+      if (edgeOrStyle) query.set('style', edgeOrStyle);
+    } else if (edgeOrStyle) {
+      query.set('playlistId', edgeOrStyle.playlistId);
+      query.set('fromItemId', String(edgeOrStyle.fromItemId));
+      query.set('toItemId', String(edgeOrStyle.toItemId));
+    }
+    if (style) query.set('style', style);
+    return req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('GET', `/api/automix/plan?${query}`);
+  },
+  phrasePlan: (from: string, to: string, recipe?: PhraseMixRecipe) => req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('POST', '/api/automix/phrase-plan', { from, to, recipe }),
+  phraseRecipe: (edge: TransitionRecipeContext) => req<{ recipe: PhraseMixRecipe | null; stale?: boolean; audioHashes: { a: string; b: string } }>('GET', `/api/automix/recipe?${new URLSearchParams({ playlistId: edge.playlistId, fromItemId: String(edge.fromItemId), toItemId: String(edge.toItemId) })}`),
+  savePhraseRecipe: (edge: TransitionRecipeContext, recipe: PhraseMixRecipe) => req<{ recipe: PhraseMixRecipe; plan: TransitionPlan }>('PUT', '/api/automix/recipe', { ...edge, recipe }),
+  resetPhraseRecipe: (edge: TransitionRecipeContext) => req<{ ok: boolean }>('DELETE', `/api/automix/recipe?${new URLSearchParams({ playlistId: edge.playlistId, fromItemId: String(edge.fromItemId), toItemId: String(edge.toItemId) })}`),
   logTransition: (plan: TransitionPlan, outcome: Record<string, unknown>) => req<{ id: number }>('POST', '/api/automix/log', { plan, outcome }),
   rateTransition: (id: number, rating: TransitionRating | null, reason: TransitionRatingReason | null = null) => req('POST', `/api/automix/log/${id}/rating`, { rating, reason }),
-  mixNow: (from:string,to:string,position:number) => req<{plan:TransitionPlan}>('POST','/api/automix/mix-now',{from,to,position}),
+  mixNow: (from: string, to: string, position: number, style?: string, catchUp?: boolean) =>
+    req<{ plan: TransitionPlan }>('POST', '/api/automix/mix-now', {
+      from,
+      to,
+      position,
+      ...(style ? { style } : {}),
+      ...(catchUp !== undefined ? { catchUp } : {}),
+    }),
   transitions: (limit = 30) => req<{ items: TransitionLogItem[] }>('GET', `/api/automix/log?limit=${limit}`),
-  waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[] }) =>
+  waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[]; offline?: boolean }) =>
     req<{ picks: WavePick[] }>('POST', '/api/wave/next', b),
   startPlay: (trackId: string, context: string) => req<{ id: number }>('POST', '/api/plays', { trackId, context }),
   endPlay: (id: number, playedMs: number, endReason: string, transitionId?: string) => req('PATCH', `/api/plays/${id}`, { playedMs, endReason, transitionId }),
@@ -329,19 +591,42 @@ export const api = {
   playlists: () => req<{ playlists: PlaylistSummary[] }>('GET', '/api/playlists'),
   restorePlaylists: (data: unknown) => req<{ playlists: number; tracks: number; missingFiles: number }>('POST', '/api/backup/playlists/restore', data),
   playlist: (id: string) => req<PlaylistDetail>('GET', `/api/playlists/${id}`),
+  previewYandexPlaylist: (id: string, url?: string) => req<YandexPlaylistPreview>('POST', `/api/playlists/${encodeURIComponent(id)}/yandex-refresh/preview`, { url }),
+  applyYandexPlaylist: (id: string, previewId: string) => req<{ ok: boolean }>('POST', `/api/playlists/${encodeURIComponent(id)}/yandex-refresh/apply`, { previewId }),
   createPlaylist: (name: string, trackIds: string[] = []) => req<{ id: string }>('POST', '/api/playlists', { name, trackIds }),
   renamePlaylist: (id: string, name: string, description?: string) => req('PATCH', `/api/playlists/${id}`, { name, description }),
   deletePlaylist: (id: string) => req('DELETE', `/api/playlists/${id}`),
   addToPlaylist: (id: string, trackIds: string[]) => req<{ added: number }>('POST', `/api/playlists/${id}/tracks`, { trackIds }),
   removeFromPlaylist: (id: string, entryId: number) => req('DELETE', `/api/playlists/${id}/tracks/${entryId}`),
   reorderPlaylist: (id: string, entryIds: number[]) => req('PUT', `/api/playlists/${id}/order`, { entryIds }),
+  sortHarmonic: (id: string, mode: 'smooth' | 'build' | 'arc' = 'smooth') => req<{ orderedIds: number[]; count: number }>('POST', `/api/playlists/${encodeURIComponent(id)}/sort-harmonic`, { mode }),
+  exportMix: (id: string, format: 'wav' | 'm4a' | 'mp3' = 'm4a') => req<{ jobId: string }>('POST', `/api/playlists/${encodeURIComponent(id)}/export-mix`, { format }),
+  mixExportStatus: (jobId: string) => req<MixExportStatus>('GET', `/api/mix-exports/${encodeURIComponent(jobId)}`),
+  mixExportDownloadUrl: (jobId: string) => `/api/mix-exports/${encodeURIComponent(jobId)}/download`,
+  mixExportTracklistUrl: (jobId: string, format: 'txt' | 'cue' = 'cue') => `/api/mix-exports/${encodeURIComponent(jobId)}/tracklist?format=${format}`,
+  deleteMixExport: (jobId: string) => req<{ ok: boolean }>('DELETE', `/api/mix-exports/${encodeURIComponent(jobId)}`),
+  watchFolders: () => req<{ folders: WatchFolder[] }>('GET', '/api/watch-folders'),
+  addWatchFolder: (path: string) => req<{ folder: WatchFolder }>('POST', '/api/watch-folders', { path }),
+  removeWatchFolder: (id: string) => req<{ ok: boolean }>('DELETE', `/api/watch-folders/${encodeURIComponent(id)}`),
+  scanWatchFolder: (id: string) => req<{ ok: boolean; jobId?: string; total?: number }>('POST', `/api/watch-folders/${encodeURIComponent(id)}/scan`, {}),
+  lanInfo: () => req<LanInfo>('GET', '/api/lan/info'),
+  desktopLanInfo: () => req<{ info: LanInfo | null }>('GET', '/api/desktop/lan'),
+  discordStatus: () => req<{ state: 'off' | 'connecting' | 'connected' | 'error'; error: string | null }>('GET', '/api/desktop/discord-rpc'),
+  setDesktopLan: (enabled: boolean) => req<{ info: LanInfo | null }>('POST', '/api/desktop/lan', { enabled }),
+  lanSyncBundle: () => req<Record<string, unknown>>('GET', '/api/lan/sync-bundle'),
+  pushLanSyncBundle: (bundle: Record<string, unknown>) => req<{ ok: boolean; merged?: number }>('POST', '/api/lan/sync-bundle', bundle),
+  handoffGet: () => req<{ snapshot: HandoffPayload | null }>('GET', '/api/handoff'),
+  handoffPush: (payload: HandoffPayload) => req<{ ok: boolean; snapshot: HandoffPayload }>('POST', '/api/handoff', payload),
+  remoteState: () => req<{ state: RemoteStatePayload | null; clients?: number }>('GET', '/api/remote/state'),
+  pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
+  remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),
   connectProvider: (id: string, config: Record<string, string>, secret: Record<string, string>) => req<{ ok: boolean }>('POST', `/api/providers/${id}/connect`, { config, secret }),
   disconnectProvider: (id: string) => req('POST', `/api/providers/${id}/disconnect`),
   providerSearch: (id: string, q: string) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`),
-  providerImport: (id: string, track: ExternalTrack) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track }),
+  providerImport: (id: string, track: ExternalTrack, playback?: boolean) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track, playback }),
   yandexWaveSettings: () => req<{ groups: { id: string; name: string; values: { name: string; seed: string }[] }[] }>('GET', '/api/providers/yandex/wave/settings'),
   yandexWave: (session?: string | null, options: { queue?: string[]; count?: number } = {}) =>
     req<{ sessionId: string; batchId: string | null; items: { yandexId: string; title: string; artist: string; trackId: string | null }[] }>(

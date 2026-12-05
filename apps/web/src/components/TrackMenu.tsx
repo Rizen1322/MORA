@@ -1,26 +1,35 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowBendDownRight, Heart, HeartBreak, ListPlus, MusicNotesPlus, PencilSimple, Play, Trash, User, VinylRecord, ChartLine, ArrowSquareOut, Waveform, Swap, DownloadSimple, Radio } from '@phosphor-icons/react';
+import { ArrowBendDownRight, Heart, HeartBreak, ListPlus, MusicNotesPlus, PencilSimple, Play, Trash, User, VinylRecord, ChartLine, ArrowSquareOut, Waveform, Swap, DownloadSimple, Radio, CaretRight, ArrowLeft, Tag } from '@phosphor-icons/react';
 import { startArtistRadio, startSimilar } from '../lib/radio.ts';
 import { openVersionPanel } from './VersionPanel.tsx';
 import { api, type Track } from '../lib/api.ts';
 import { trackAlbumHref, trackArtistLinks, go } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
-import { ConfirmModal, Menu, Modal, PromptModal } from './common.tsx';
+import { ConfirmModal, Cover, Menu, Modal, PromptModal } from './common.tsx';
+import { AutoTagModal } from './AutoTagModal.tsx';
 import { react } from './TrackList.tsx';
+import { desktop } from '../lib/desktop.ts';
+import { useT } from '../i18n/index.ts';
 
 export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Track; x: number; y: number; onClose: () => void; onPlay: () => void; extra?: ReactNode }) {
-  const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | null>(null);
+  const { t } = useT();
+  const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | 'autotag' | null>(null);
+  const [section, setSection] = useState<'discover' | 'info' | 'manage' | null>(null);
+  const returnFocus = useRef(document.activeElement as HTMLElement | null);
   const toast = useApp((s) => s.toast);
+  const finish = () => { onClose(); returnFocus.current?.focus(); };
   const close = () => {
     setModal(null);
-    onClose();
+    finish();
   };
   return createPortal(
     <>
       {!modal && (
-        <Menu x={x} y={y} onClose={onClose}>
-          <button role="menuitem" onClick={onPlay} disabled={track.status !== 'ok'}>
+        <Menu x={x} y={y} onClose={finish}>
+          {section && <button role="menuitem" autoFocus onClick={(e) => { e.stopPropagation(); setSection(null); }}><ArrowLeft size={18} /> Назад</button>}
+          {!section && <>
+          <button role="menuitem" autoFocus onClick={onPlay} disabled={track.status !== 'ok'}>
             <Play size={18} /> Слушать
           </button>
           <button
@@ -50,28 +59,31 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
           >
             <MusicNotesPlus size={18} /> Добавить в плейлист
           </button>
-          {track.sourceKind === 'remote' && (
-            <button role="menuitem" onClick={() => { onClose(); void (track.pinned ? api.removeDownload(track.id).then(() => toast('Загрузка удалена')) : api.download({ trackId: track.id }).then(() => toast('Скачиваем — прогресс в «Загрузках»'))).catch((e) => toast((e as Error).message, 'error')); }}>
-              <DownloadSimple size={18} /> {track.pinned ? 'Удалить загрузку' : 'Скачать'}
-            </button>
-          )}
+          <button role="menuitem" onClick={() => { onClose(); openVersionPanel({ trackId: track.id, title: track.title, artist: track.artist, duration: track.duration }); }}>
+            <Swap size={18} /> Заменить трек
+          </button>
+          <hr />
+          <button role="menuitem" onClick={(e) => { e.stopPropagation(); setSection('discover'); }}><Radio size={18} /> Найти похожее <CaretRight size={16} style={{ marginLeft: 'auto' }} /></button>
+          <button role="menuitem" onClick={(e) => { e.stopPropagation(); setSection('info'); }}><VinylRecord size={18} /> Сведения о треке <CaretRight size={16} style={{ marginLeft: 'auto' }} /></button>
+          <button role="menuitem" onClick={(e) => { e.stopPropagation(); setSection('manage'); }}><PencilSimple size={18} /> Ещё действия <CaretRight size={16} style={{ marginLeft: 'auto' }} /></button>
+          </>}
+          {section === 'discover' && <>
           <button role="menuitem" onClick={() => { onClose(); void startSimilar(track); }} disabled={track.reaction < 0}>
             <Radio size={18} /> Похожее на этот трек
           </button>
           <button role="menuitem" onClick={() => { onClose(); void startArtistRadio(trackArtistLinks(track)[0]?.name ?? track.artist); }}>
             <Radio size={18} /> Радио по исполнителю
           </button>
-          <button role="menuitem" onClick={() => { onClose(); openVersionPanel({ trackId: track.id, title: track.title, artist: track.artist, duration: track.duration }); }}>
-            <Swap size={18} /> Найти другую версию
-          </button>
-          <hr />
+          </>}
+          {!section && <>
           <button role="menuitem" onClick={() => void react(track, track.reaction > 0 ? 0 : 1)}>
             <Heart size={18} weight={track.reaction > 0 ? 'fill' : 'regular'} /> {track.reaction > 0 ? 'Убрать из любимого' : 'Нравится'}
           </button>
           <button role="menuitem" onClick={() => void react(track, track.reaction < 0 ? 0 : -1)}>
             <HeartBreak size={18} weight={track.reaction < 0 ? 'fill' : 'regular'} /> {track.reaction < 0 ? 'Отменить «Не нравится»' : 'Не нравится'}
           </button>
-          <hr />
+          </>}
+          {section === 'info' && <>
           {track.album && (
             <a role="menuitem" href={trackAlbumHref(track)}>
               <VinylRecord size={18} /> К альбому
@@ -85,7 +97,7 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
           <button role="menuitem" onClick={() => go(`/diagnostics?track=${track.id}`)}>
             <ChartLine size={18} /> Анализ звука
           </button>
-          {track.mixingAllowed && (track.provider === 'local' || track.provider === 'yandex') && <button role="menuitem" onClick={async () => {
+          {!desktop && track.mixingAllowed && (track.provider === 'local' || track.provider === 'yandex') && <button role="menuitem" onClick={async () => {
             try {
               const result = await api.rebuildVocals(track.id);
               toast(result.quality?.status === 'ready' ? 'Для этого трека уже готова новая обработка голоса' : 'Голос поставлен в очередь. Можно продолжать слушать.', 'success');
@@ -97,6 +109,22 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
               <ArrowSquareOut size={18} /> Страница у источника
             </a>
           )}
+          </>}
+          {section === 'manage' && <>
+          {track.sourceKind === 'remote' && (
+            <button role="menuitem" onClick={() => { onClose(); void (track.pinned ? api.removeDownload(track.id).then(() => toast('Загрузка удалена')) : api.download({ trackId: track.id }).then(() => toast('Скачиваем — прогресс в «Загрузках»'))).catch((e) => toast((e as Error).message, 'error')); }}>
+              <DownloadSimple size={18} /> {track.pinned ? 'Удалить загрузку' : 'Скачать'}
+            </button>
+          )}
+          <button
+            role="menuitem"
+            onClick={(e) => {
+              e.stopPropagation();
+              setModal('autotag');
+            }}
+          >
+            <Tag size={18} /> {t('trackMenu.autotag')}
+          </button>
           <button
             role="menuitem"
             onClick={(e) => {
@@ -117,10 +145,12 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
           >
             <Trash size={18} /> Удалить из медиатеки
           </button>
+          </>}
         </Menu>
       )}
       {modal === 'playlist' && <PlaylistPicker trackIds={[track.id]} onClose={close} />}
       {modal === 'edit' && <EditTrack track={track} onClose={close} />}
+      {modal === 'autotag' && <AutoTagModal track={track} onClose={close} />}
       {modal === 'delete' && (
         <ConfirmModal
           title="Удалить трек?"
@@ -191,11 +221,65 @@ export function PlaylistPicker({ trackIds, onClose }: { trackIds: string[]; onCl
 }
 
 function EditTrack({ track, onClose }: { track: Track; onClose: () => void }) {
-  const [v, setV] = useState({ title: track.title, artist: track.artist, album: track.album, genre: track.genre });
+  const [v, setV] = useState({ title: track.title, artist: track.artist, album: track.album, genre: track.genre, albumArtist: track.albumArtist, year: String(track.year ?? ''), trackNo: String(track.trackNo ?? ''), discNo: String(track.discNo ?? '') });
+  const [busy, setBusy] = useState(false);
+  const [artBusy, setArtBusy] = useState(false);
+  const [artPreview, setArtPreview] = useState<string | null>(null);
+  const [fileTags, setFileTags] = useState(!!track.writableTags);
+  const [artChange, setArtChange] = useState<string | null>();
+  const submitting = useRef(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const onPickArt = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      useApp.getState().toast('Выберите изображение до 5 МБ', 'error');
+      return;
+    }
+    if (fileTags && file.type === 'image/webp') {
+      useApp.getState().toast('Для записи обложки в аудиофайл выберите JPEG или PNG', 'error');
+      return;
+    }
+    setArtBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+        reader.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      setArtChange(base64);
+      setArtPreview(dataUrl);
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
+    } finally {
+      setArtBusy(false);
+    }
+  };
+
   const save = async () => {
-    await api.updateTrack(track.id, v);
-    useApp.getState().patchTrack(track.id, v);
-    onClose();
+    if (!v.title.trim() || submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    try {
+      const { trackNo, discNo, ...fields } = v;
+      const patch = { ...fields, year: v.year.trim() ? Number(v.year) : null };
+      if (fileTags) useApp.getState().upsertTrack(await api.writeTrackTags(track.id, {
+        ...patch, trackNo: trackNo.trim() ? Number(trackNo) : null, discNo: discNo.trim() ? Number(discNo) : null, artwork: artChange,
+      }));
+      else {
+        await api.updateTrack(track.id, patch);
+        if (typeof artChange === 'string') await api.updateArtwork(track.id, artChange);
+        useApp.getState().upsertTrack(await api.track(track.id));
+      }
+      onClose();
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
   };
   return (
     <Modal
@@ -206,21 +290,49 @@ function EditTrack({ track, onClose }: { track: Track; onClose: () => void }) {
           <button className="btn btn-ghost" onClick={onClose}>
             Отмена
           </button>
-          <button className="btn btn-primary" onClick={save} disabled={!v.title.trim()}>
+          <button className="btn btn-primary" onClick={save} disabled={!v.title.trim() || busy || artBusy}>
             Сохранить
           </button>
         </>
       }
     >
-      {(['title', 'artist', 'album', 'genre'] as const).map((k) => (
+      {track.provider === 'local' && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <Cover url={artChange === null ? null : artPreview ?? track.coverUrl} seed={track.album || track.id} size={64} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              ref={fileRef}
+              type="file"
+              accept={fileTags ? 'image/jpeg,image/png' : 'image/jpeg,image/png,image/webp'}
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                void onPickArt(e.target.files?.[0]);
+                e.currentTarget.value = '';
+              }}
+            />
+            <button type="button" className="btn btn-secondary btn-sm" disabled={artBusy || busy} onClick={() => fileRef.current?.click()}>
+              {artBusy ? 'Загружаем…' : 'Сменить обложку'}
+            </button>
+            {fileTags && (artPreview || track.coverUrl) && artChange !== null && <button className="btn btn-ghost btn-sm" type="button" disabled={busy} onClick={() => {setArtChange(null); setArtPreview(null);}}>Убрать обложку</button>}
+            <span className="caption dim">{fileTags ? 'JPEG или PNG до 5 МБ' : 'JPEG, PNG или WebP до 5 МБ'}</span>
+          </div>
+        </div>
+      )}
+      {(fileTags ? (['title', 'artist', 'album', 'albumArtist', 'year', 'genre', 'trackNo', 'discNo'] as const) : (['title', 'artist', 'album', 'albumArtist', 'year', 'genre'] as const)).map((k) => (
         <div className="field" key={k}>
-          <label htmlFor={`edit-${k}`}>{{ title: 'Название', artist: 'Исполнитель', album: 'Альбом', genre: 'Жанр' }[k]}</label>
-          <input id={`edit-${k}`} className="input" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+          <label htmlFor={`edit-${k}`}>{{ title: 'Название', artist: 'Исполнитель', album: 'Альбом', albumArtist: 'Исполнитель альбома', year: 'Год', genre: 'Жанр', trackNo: 'Номер трека', discNo: 'Номер диска' }[k]}</label>
+          <input id={`edit-${k}`} className="input" value={v[k]} disabled={busy} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+          {k === 'artist' && track.provider === 'local' && /\s+(&|×|x|feat\.?|ft\.?|\/)\s+/i.test(v.artist) &&
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() =>
+              setV({ ...v, artist: v.artist.split(/\s+(?:&|×|x|feat\.?|ft\.?|\/)\s+/i).map(name => name.trim()).filter(Boolean).join('; ') })}>
+              Разделить исполнителей
+            </button>}
         </div>
       ))}
-      <p className="caption dim" style={{ margin: 0 }}>
-        Изменения хранятся в медиатеке приложения, теги в самом файле не переписываются.
-      </p>
+      {track.writableTags && <label className="small"><input type="checkbox" checked={fileTags} disabled={busy} onChange={(e) => {
+        if (!e.target.checked && artChange === null) setArtChange(undefined);
+        setFileTags(e.target.checked);
+      }} /> Записать теги и обложку в аудиофайл</label>}
     </Modal>
   );
 }

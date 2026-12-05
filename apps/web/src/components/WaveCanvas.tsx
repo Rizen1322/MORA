@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { releaseWaveformAnalyser, retainWaveformAnalyser } from '../audio/desktop-engine.ts';
 import { controller } from '../store/app.ts';
 import { useReducedMotion } from './common.tsx';
 
@@ -13,6 +14,7 @@ export function WaveCanvas({ className = '', intensity = 1 }: { className?: stri
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
+    retainWaveformAnalyser();
     const g = canvas.getContext('2d')!;
     let raf = 0;
     let t = 0;
@@ -76,6 +78,7 @@ export function WaveCanvas({ className = '', intensity = 1 }: { className?: stri
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      releaseWaveformAnalyser();
     };
   }, [reduced, intensity]);
   return <canvas ref={ref} className={className} aria-hidden="true" />;

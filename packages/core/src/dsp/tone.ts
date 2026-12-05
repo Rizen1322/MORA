@@ -28,7 +28,7 @@ export interface ToneSettings {
   reverbMix?: number;
 }
 
-export const FLAT_TONE: ToneSettings = { enabled: false, gains: EQ_BANDS.map(() => 0), preampDb: 0, autoHeadroom: true, balance: 0, mono: false, reverbMix: 0 };
+export const FLAT_TONE: ToneSettings = { enabled: false, gains: EQ_BANDS.map(() => 0), preampDb: 0, autoHeadroom: false, balance: 0, mono: false, reverbMix: 0 };
 
 const clamp = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 
@@ -40,7 +40,7 @@ export function sanitizeTone(raw: unknown): ToneSettings {
     enabled: r.enabled === true,
     gains: EQ_BANDS.map((_, i) => Math.round(clamp(gains[i], -EQ_MAX_DB, EQ_MAX_DB, 0) * 10) / 10),
     preampDb: clamp(r.preampDb, -12, 6, 0),
-    autoHeadroom: r.autoHeadroom !== false,
+    autoHeadroom: r.autoHeadroom === true,
     balance: clamp(r.balance, -1, 1, 0),
     mono: r.mono === true,
     reverbMix: clamp(r.reverbMix, 0, .35, 0),
@@ -71,9 +71,10 @@ export function eqPeakDb(gains: readonly number[], fs: number): number {
   return max;
 }
 
-/** Effective pre-gain in dB for given settings. */
-export function preampFor(s: ToneSettings, fs: number): number {
-  return s.preampDb - (s.autoHeadroom ? eqPeakDb(s.gains, fs) : 0);
+/** Effective pre-gain in dB. Auto-headroom is intentionally not applied: it lowered
+ * every other band when one slider was boosted. The true-peak limiter handles peaks. */
+export function preampFor(s: ToneSettings, _fs: number): number {
+  return s.preampDb;
 }
 
 const BLOCK = 64;
@@ -158,6 +159,8 @@ export class MasterTone {
         const l = L[i] * pre, r = R[i] * pre;
         const m = (l + r) * 0.5;
         const ml = l + (m - l) * mono, mr = r + (m - r) * mono;
+        // Keep the EQ linear. A tanh knee here distorted loud boosted material before the
+        // true-peak limiter and made the same curve sound different at different levels.
         L[i] = ml * Math.min(1, 1 - bal);
         R[i] = mr * Math.min(1, 1 + bal);
       }

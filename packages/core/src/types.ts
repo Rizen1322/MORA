@@ -5,7 +5,8 @@
  */
 
 export const ANALYZER_VERSION = 'am-analyzer-14';
-export const PLANNER_VERSION = 'am-planner-v13-length-1';
+export const PLANNER_VERSION = 'am-planner-v19-dj-handoffs';
+export type DesktopAudioQuality = 'economy' | 'high' | 'lossless';
 
 /** Frame rate of the per-track feature curves (energy, bands, waveform). */
 export const CURVE_RATE = 20;
@@ -275,19 +276,50 @@ export type TransitionMethod =
 
 /** Listener verdict on an executed transition; reasons are fixed tags so ratings can be aggregated. */
 export type TransitionRating = 'good' | 'bad';
-export const TRANSITION_RATING_REASONS = ['голоса наложились', 'провал громкости', 'резко', 'сбился ритм'] as const;
+export const TRANSITION_RATING_REASONS = ['голоса наложились', 'провал громкости', 'резко', 'сбился ритм', 'обрезало начало'] as const;
 export type TransitionRatingReason = (typeof TRANSITION_RATING_REASONS)[number];
 
 /** 'filter' is bipolar (-1 low-pass, 0 bypass, +1 high-pass).
  * 'echo' is a send level (0..1) into a tempo-synced echo; gain/low/mid/high are gains.
  * 'voiceEcho' sends only the audible separated voice of A into its own echo (vocal throw). */
-export type Lane = 'gain' | 'low' | 'mid' | 'high' | 'echo' | 'voiceEcho' | 'filter';
+export type Lane =
+  | 'gain'
+  | 'low'
+  | 'mid'
+  | 'high'
+  | 'echo'
+  | 'voiceEcho'
+  | 'filter'
+  | 'reverb'
+  | 'midPocket'
+  | 'gate'
+  | 'riser';
 
 /** A piecewise-linear automation lane. `t` is seconds from transition start (output time). */
 export interface AutomationLane {
   deck: 'A' | 'B';
   lane: Lane;
   points: [number, number][];
+}
+
+/** Editable intent for one ordered pair of playlist occurrences. Source times are seconds;
+ * handoff and bDelay are output seconds from the transition start. */
+export interface PhraseMixRecipe {
+  version: 1;
+  preset: 'bass_swap' | 'drop_in' | 'tail_to_start';
+  timing: { unit: 'seconds'; seconds: number } | { unit: 'bars'; bars: 4 | 8 | 16; resolvedDuration?: number };
+  aExit: number;
+  bEntry: number;
+  bDelay: number;
+  handoff: number;
+  /** Frozen source-time maps: later automatic reranking must not change a saved transition. */
+  tempo?: { a?: [number, number][]; b: [number, number][] };
+  /** Per-deck normalized time, 0..1 of its playing window. B's clock starts after bDelay.
+   * Gains are 0..1; filter is -1 (low pass)..1 (high pass). No hidden vocal processing. */
+  curves?: { deck: 'A' | 'B'; lane: 'gain' | 'low' | 'mid' | 'high' | 'filter'; points: [number, number][] }[];
+  locks?: { aExit: boolean; bEntry: boolean; handoff: boolean };
+  /** Filled by the server using the recordings that actually play. */
+  audioHashes?: { a: string; b: string };
 }
 
 export interface TransitionPlan {
@@ -320,10 +352,23 @@ export interface TransitionPlan {
    * common tempo glides from A's BPM to B's BPM.
    */
   tempoA?: [number, number][];
-  /** Finite instrumental A loop; source seconds, preroll included in vocal safety checks. */
-  loopA?: { start: number; end: number; until: number; crossfade: number; roll?: { at: number; length: number }[] };
+  /** Finite A loop in source seconds. Automatic instrumental loops check vocals
+   * including preroll; manual full-mix auditions may contain unknown vocals. */
+  loopA?: {
+    start: number;
+    end: number;
+    until: number;
+    crossfade: number;
+    roll?: { at: number; length: number }[];
+    equalPower?: boolean;
+    minRollSeconds?: number;
+  };
+  /** Finite B entry loop in source seconds (supports release-and-continue into the drop). */
+  loopB?: { start: number; end: number; until: number; crossfade: number; release?: boolean; equalPower?: boolean };
   /** Intentional finite rate/pitch slowdown, absolute A source seconds. */
-  tapeStopA?: { start: number; end: number; crossfade: number };
+  tapeStopA?: { start: number; end: number; crossfade: number; curve?: 'linear' | 'exp' };
+  /** Intentional finite backward vinyl spin-back on A, absolute A source seconds. */
+  backspinA?: { start: number; end: number; maxSpeed: number; crossfade: number };
   /** Seconds into the overlap before B starts (B holds at bEntry). B's lanes, tempoB and vocalB run on B's
    * own clock from that moment; A's lanes, tempoA, vocalA and swapAt stay on the transition clock. */
   bDelay?: number;
@@ -333,9 +378,31 @@ export interface TransitionPlan {
   vocalB?: [number, number][];
   automation: AutomationLane[];
   /** Tempo-synced echo used by the 'echo' send lane (echo-out of A). */
-  echo?: { delay: number; feedback: number };
+  echo?: {
+    delay: number;
+    feedback: number;
+    delayPoints?: [number, number][];
+    clearAt?: number;
+    width?: number;
+    lowpassHz?: number;
+    interp?: 'linear' | 'hermite';
+    saturation?: number;
+    sidechainDuck?: number;
+  };
   /** Echo used by the 'voiceEcho' lane: repeats A's last sung word and dies out before B's voice opens. */
   voiceEcho?: { delay: number; feedback: number; clearAt?: number };
+  /** Stereo FDN transition reverb used by the 'reverb' send lane. */
+  reverb?: { decay: number; highpassHz?: number; damp?: number; freezeAt?: number; clearAt?: number; sidechainDuck?: number };
+  /** Opt-in club DJ DSP parameters for this transition. */
+  djDsp?: {
+    filterQ?: { A?: number; B?: number };
+    clubCrossoverHz?: number;
+    monoBassBelowHz?: number;
+    sidechainDuckA?: { depth: number; releaseMs?: number };
+    gaterA?: { rateHz: number; duty?: number; autoPan?: number };
+    riser?: { fromHz?: number; toHz?: number; q?: number };
+    softClipMaster?: boolean;
+  };
   /** Static loudness normalization gains, dB. */
   gainA: number;
   gainB: number;
@@ -370,6 +437,8 @@ export interface TransitionPlan {
   debug: Record<string, unknown>;
 }
 
+export type DjProfile = 'chill' | 'balanced' | 'club' | 'chaos';
+
 export interface AutoMixSettings {
   enabled: boolean;
   /** Max tempo difference (percent) bridged by a beatmatched tempo glide. */
@@ -386,6 +455,8 @@ export interface AutoMixSettings {
   style: 'auto' | 'smooth' | 'tight';
   /** Fallback crossfade length when analysis is missing, seconds. */
   fallbackSeconds: number;
+  /** Use a plain crossfade for automatic track changes while AutoMix is off. */
+  crossfadeEnabled?: boolean;
   /** Preserve every musical opening, or allow analysis to choose a later entry. */
   entryMode?: 'smart' | 'preserve';
   /** Maximum music skipped before an automatic entry (silence does not count). */
@@ -400,7 +471,23 @@ export interface AutoMixSettings {
   masterTempo?: boolean;
   /** Filter build / echo release at measured instrumental section arrivals. */
   djPhrasing?: boolean;
+  /** DJ Director personality profile. */
+  djProfile?: DjProfile;
+  /** DJ Lab style IDs disabled by the listener. */
+  disabledDjStyles?: string[];
+  /** Explicit allowlists by incoming genre. Omitted styles use automatic selection. */
+  djGenreRules?: Record<string, DjGenreGroup[]>;
 }
+
+export const DJ_GENRE_GROUPS = ['breaks', 'club', 'quiet', 'other', 'unknown'] as const;
+export type DjGenreGroup = typeof DJ_GENRE_GROUPS[number];
+export const DJ_GENRE_LABELS: Record<DjGenreGroup, string> = {
+  breaks: 'Хип-хоп, рэп и трэп',
+  club: 'Клубная и электронная',
+  quiet: 'Спокойная и акустическая',
+  other: 'Другие жанры',
+  unknown: 'Жанр неизвестен',
+};
 
 export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
   enabled: true,
@@ -411,6 +498,7 @@ export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
   loudnessTarget: -16,
   style: 'auto',
   fallbackSeconds: 6,
+  crossfadeEnabled: true,
   entryMode: 'smart',
   maxEntrySkipSeconds: 45,
   mixOnNext: true,
@@ -418,12 +506,15 @@ export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
   loopBridges: true,
   masterTempo: true,
   djPhrasing: true,
+  djProfile: 'balanced',
+  disabledDjStyles: [],
 };
 
 /** Minimal track info the planner needs besides analysis. */
 export interface PlannerTrack {
   id: string;
   duration: number;
+  genre?: string | null;
   album?: string | null;
   albumArtist?: string | null;
   trackNo?: number | null;

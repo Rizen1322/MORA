@@ -1,13 +1,15 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ReactionValue } from '@automix/core';
 import type { AppConfig } from '../config.ts';
 import { FfmpegTools } from '../ffmpeg.ts';
-import type { Library, SourceRow } from '../library.ts';
+import type { Library, SourceRow, TrackRow } from '../library.ts';
 import type { YandexReactionSession } from '../yandex-reactions.ts';
 import { ProviderStore, StatusCache, makeInfo, type InfoParts } from './base.ts';
 import { httpJson, normKey, type Capabilities, type ExternalTrack, type Provider, type ProviderInfo } from './types.ts';
-import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type YandexDownloadVariant } from './yandex-audio.ts';
+import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type PreparedYandexAudio, type YandexDownloadVariant } from './yandex-audio.ts';
 import { YandexCatalog } from './yandex-catalog.ts';
+import { YandexUncensored, validateUncensoredMediaUrl, type UncensoredStatus } from './yandex-uncensored.ts';
+import { networkFetch } from '../rust-network.ts';
 
 export interface YandexWaveSetting {
   id: string;
@@ -18,7 +20,7 @@ export interface YandexWaveSetting {
 const CAPS: Capabilities = {
   search: true,
   library: true,
-  playlists: false,
+  playlists: true,
   recommendations: true,
   playback: true,
   seek: true,
@@ -40,6 +42,7 @@ const PARTS: InfoParts = {
     'Нужен доступ к полному треку в вашем аккаунте. Превью и зашифрованные форматы не поддерживаются; качество зависит от доступного MP3-потока.',
     'Это экспериментальное подключение, не партнёрская интеграция Яндекса. Доступность аудио не определяет разрешение на его обработку или распространение.',
     'Токен вы вставляете сами; он хранится только в локальной базе backend.',
+    'Восстановленные треки — необязательный каталог: включается в настройках и подменяет аудио только после проверки формата и длительности.',
   ],
   docs: ['https://github.com/MarshalX/yandex-music-api', 'https://ym.marshal.dev/'],
   fields: [{ key: 'token', label: 'OAuth-токен Яндекс Музыки', type: 'password', secret: true, help: 'Токен или ссылка после авторизации с access_token. Вставляйте только в это поле, не в чат.' }],
@@ -71,22 +74,54 @@ export class YandexProvider implements Provider {
   private cache = new StatusCache();
   private readonly base = process.env.YANDEX_API_BASE || 'https://api.music.yandex.net';
   private audio: YandexAudio;
+  private readonly progressivePlayback: boolean;
+  private readonly uncensored: YandexUncensored;
   private imports = new Map<string, Promise<string>>();
+  private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
   private reactionSnapshotVersion = 0;
   private reactionAccounts = new Map<string, Promise<string>>();
   private reactionSnapshot: { key: string; expiresAt: number; values: Map<string, ReactionValue> } | null = null;
   private reactionRead: { key: string; promise: Promise<Map<string, ReactionValue>> } | null = null;
+  /** iPhone imports metadata; native downloads the audio. */
+  metadataOnlyImport = false;
   localReactionFor?: (externalId: string) => ReactionValue | undefined;
   onReactionConnectionChanged?: () => void;
   constructor(
     private readonly store: ProviderStore,
     private readonly lib: Library,
     cfg: AppConfig,
-    ff = new FfmpegTools(cfg.ffmpeg, cfg.ffprobe),
+    ff = new FfmpegTools(cfg.ffmpeg, cfg.ffprobe, cfg.decoderRust),
+    options: { uncensoredEnabled?: () => boolean } = {},
   ) {
-    this.audio = new YandexAudio(cfg, ff, this.base, (id) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`));
-    this.catalog = new YandexCatalog((method, path, body, form) => this.call(method, path, body, undefined, form), () => !!this.token(), lib, this.base);
+    this.progressivePlayback = Boolean(cfg.desktopPlaybackToken);
+    this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: options.uncensoredEnabled ?? (() => false) });
+    this.audio = new YandexAudio(cfg, ff, this.base, (id) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`), {
+      candidates: (id, signal) => this.uncensored.candidates(id, signal),
+      failed: (url) => this.uncensored.failedUrl(url),
+      succeeded: (url) => this.uncensored.succeeded(url),
+    });
+    this.catalog = new YandexCatalog((method, path, body, form, signal) => this.call(method, path, body, undefined, form, signal), () => !!this.token(), lib, this.base);
+  }
+
+  warmUncensored(): void {
+    this.uncensored.warm();
+  }
+
+  resetUncensored(): void {
+    this.uncensored.reset();
+  }
+
+  uncensoredStatus(): UncensoredStatus {
+    return this.uncensored.status();
+  }
+
+  /** The phone reports a restored file it could not use; skip it for a while. */
+  failUncensored(url: unknown): boolean {
+    if (typeof url !== 'string') return false;
+    try { validateUncensoredMediaUrl(url); } catch { return false; }
+    this.uncensored.failedUrl(url);
+    return true;
   }
 
   capabilities(): Capabilities {
@@ -95,6 +130,59 @@ export class YandexProvider implements Provider {
 
   private token(): string | null {
     return this.store.load(this.id).secret.token || null;
+  }
+
+  async lyrics(externalId: string, signal: AbortSignal): Promise<string | null> {
+    const token = this.token();
+    const id = externalId.split(':')[0];
+    if (!token || !/^\d+$/.test(id) || !globalThis.crypto?.subtle) return null;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', encoder.encode('p93jhgh689SBReK6ghtw62'),
+      { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    for (const format of ['LRC', 'TEXT']) {
+      deadline.throwIfAborted();
+      const timeStamp = String(Math.floor(Date.now() / 1000));
+      // Protocol used by tracks_lyrics in MarshalX/yandex-music-api.
+      const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(id + timeStamp));
+      const sign = Buffer.from(signature).toString('base64');
+      const query = new URLSearchParams({ format, timeStamp, sign });
+      let result: { downloadUrl?: string } | null;
+      try {
+        result = await this.call('GET', `/tracks/${id}/lyrics?${query}`, undefined, token, false, deadline);
+      } catch (error) {
+        if (!(error as Error).message.includes('HTTP 404')) throw error;
+        continue;
+      }
+      if (!result?.downloadUrl) continue;
+      const url = validateYandexMediaUrl(result.downloadUrl, this.base);
+      const response = await networkFetch(url, { redirect: 'error', signal: deadline }, 400_000, 3);
+      if (!response.ok) continue;
+      const body = await response.text();
+      if (body.trim() && body.length <= 200_000) return body;
+    }
+    return null;
+  }
+  async nativeSource(src: SourceRow): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
+    const token = this.token();
+    if (!token) throw new Error('Подключите Яндекс Музыку');
+    const baseId = String(src.external_id).split(':')[0];
+    // A verified content hash means this recording is already fixed; the phone must not
+    // silently swap it for another version when a cached file was evicted.
+    const verified = typeof src.track_id === 'string'
+      && /^[a-f\d]{64}$/.test(this.lib.get(src.track_id)?.content_hash ?? '');
+    let substitutes: string[] = [];
+    if (!verified) {
+      try { substitutes = await this.uncensored.nativeCandidates(baseId, AbortSignal.timeout(1800)); } catch { substitutes = []; }
+    }
+    return { kind: 'yandex', externalId: String(src.external_id), token, apiBase: this.base,
+      ...(substitutes.length ? { substitutes } : {}) };
+  }
+
+  /** Mobile native catalog only; never exposed through /api/settings or /api/providers. */
+  nativeCredentials(): { token: string; apiBase: string } | null {
+    const token = this.token();
+    return token ? { token, apiBase: this.base } : null;
   }
 
   private reactionKey(token = this.token()): string | null {
@@ -115,9 +203,13 @@ export class YandexProvider implements Provider {
   }
 
   cachedReactionFor(externalId: string): ReactionValue | undefined {
+    return this.cachedReactions()(externalId);
+  }
+
+  cachedReactions(): (id: string) => ReactionValue | undefined {
     const cached = this.reactionSnapshot;
-    if (!isYandexTrackId(externalId) || cached?.key !== this.reactionKey() || cached.expiresAt <= Date.now()) return undefined;
-    return cached.values.get(externalId.split(':')[0]) ?? 0;
+    if (!cached || cached.expiresAt <= Date.now() || cached.key !== this.reactionKey()) return () => undefined;
+    return id => isYandexTrackId(id) ? cached.values.get(id.split(':')[0]) ?? 0 : undefined;
   }
 
   /** Capture an account connection without exposing its credential to callers. */
@@ -218,19 +310,21 @@ export class YandexProvider implements Provider {
     finally { if (this.reactionRead?.promise === promise) this.reactionRead = null; }
   }
 
-  private async call<T>(method: 'GET' | 'POST', p: string, body?: unknown, token = this.token(), form = false): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST', p: string, body?: unknown, token = this.token(), form = false, signal?: AbortSignal): Promise<T> {
     if (!token) throw new Error('нужен токен');
     const r = await httpJson<{ result: T; error?: { name: string; message: string } }>(`${this.base}${p}`, {
       method,
+      signal,
       redirect: 'error',
       headers: {
         Authorization: `OAuth ${token}`,
         Accept: 'application/json',
+        'X-Yandex-Music-Client': 'YandexMusicAndroid/24023621',
         ...(body ? { 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json' } : {}),
       },
       body: body ? (form ? new URLSearchParams(body as Record<string, string>).toString() : JSON.stringify(body)) : undefined,
     });
-    if (r.status === 401 || r.status === 403) throw new Error('токен не принят');
+    if (r.status === 401 || r.status === 403) throw new Error('Токен не принят. Подключите Яндекс Музыку заново');
     if (!r.body || r.body.error || r.status >= 400) throw new Error(`Яндекс Музыка не выполнила запрос (HTTP ${r.status})`);
     return r.body.result;
   }
@@ -300,7 +394,8 @@ export class YandexProvider implements Provider {
   }
 
   /** Prepare only a small playable batch, never the whole recommendation catalog. */
-  private async prepareWave(items: YandexWaveItem[], count = 2): Promise<YandexWaveItem[]> {
+  private async prepareWave(items: YandexWaveItem[], count = 2, tracks: YTrack[] = [], signal?: AbortSignal): Promise<YandexWaveItem[]> {
+    signal?.throwIfAborted();
     let ready = items.filter((item) => item.trackId).length;
     let attempts = 0, cursor = 0;
     const pending = items.filter((item) => !item.trackId);
@@ -312,41 +407,101 @@ export class YandexProvider implements Provider {
       attempts += size;
       await Promise.all(batch.map(async (item) => {
         try {
-          item.trackId = await this.importTrack({ externalId: item.yandexId, title: item.title, artist: item.artist,
-            album: '', duration: 0, coverUrl: null, pageUrl: null, license: null, playable: true });
+          const deferAudio = this.metadataOnlyImport || this.progressivePlayback;
+          const known = deferAudio && tracks.find(track => String(track.id).split(':')[0] === item.yandexId.split(':')[0]);
+          const request: ExternalTrack = { externalId: item.yandexId, title: item.title, artist: item.artist,
+            album: '', duration: 0, coverUrl: null, pageUrl: null, license: null, playable: true };
+          if (known) item.trackId = await this.saveTrack(known, item.yandexId.split(':')[1], true);
+          else item.trackId = await (deferAudio ? this.importForPlayback(request) : this.importTrack(request));
           ready++;
         } catch (e) { item.error = (e as Error).message; }
       }));
+      signal?.throwIfAborted();
     }
     return items;
   }
 
+  resetWaveSession(): void {}
+
   /** «Моя волна» Яндекса, сопоставленная с вашей медиатекой. */
-  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[] }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
+  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     const m = this.matcher();
     const count = Math.max(1, Math.min(4, Math.trunc(options?.count ?? 2)));
     const excluded = new Set((options?.exclude ?? []).map((id) => id.split(':')[0]));
-    const prepare = (sequence: { track: YTrack }[]) => {
+    const seeds = options?.primarySeed ? [options.primarySeed] : ['user:onyourwave', ...(options?.seeds ?? [])];
+    const filterSequence = (sequence: { track: YTrack }[]) => {
       const seen = new Set<string>();
-      const items = sequence.slice(0, 100).map((s) => this.item(s.track, m)).filter((item) => {
+      return sequence.slice(0, 100).map((s) => this.item(s.track, m)).filter((item) => {
         const id = item.yandexId.split(':')[0];
-        if (seen.has(id) || excluded.has(id) || this.localReactionFor?.(item.yandexId) === -1) return false;
+        if (seen.has(id) || excluded.has(id) || this.localReactionFor?.(item.yandexId) === -1 || this.localReactionFor?.(id) === -1) return false;
         seen.add(id);
         return true;
       });
-      return this.prepareWave(items, count);
     };
-    if (sessionId) {
-      const r = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>('POST', `/rotor/session/${encodeURIComponent(sessionId)}/tracks`, { queue });
-      if (!r.unknownSession) return { sessionId, batchId: r.batchId ?? null, items: await prepare(r.sequence ?? []) };
+    const prepare = (sequence: { track: YTrack }[]) => {
+      const items = filterSequence(sequence);
+      return this.prepareWave(items, count, sequence.map(s => s.track), signal);
+    };
+    const extractIds = (sequence: { track: YTrack }[]) => sequence.map((s) => {
+      const id = String(s.track.id);
+      return s.track.albums?.[0]?.id ? `${id}:${s.track.albums[0].id}` : id;
+    });
+    const fetchMoreTracks = async (sid: string, initialSeq: { track: YTrack }[], initialBatch: string | null, baseQueue: string[], maxHops: number) => {
+      let sequence = initialSeq;
+      let batchId = initialBatch;
+      let nextQueue = [...new Set([...baseQueue, ...extractIds(sequence)])].slice(-100);
+      for (let hop = 0; hop < maxHops && excluded.size > 0 && filterSequence(sequence).length < count; hop++) {
+        try {
+          const next = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>(
+            'POST',
+            `/rotor/session/${encodeURIComponent(sid)}/tracks`,
+            { queue: nextQueue, ...(batchId ? { batchId } : {}) },
+            undefined,
+            false,
+            signal,
+          );
+          if (next.unknownSession || !Array.isArray(next.sequence) || !next.sequence.length) break;
+          sequence = [...sequence, ...next.sequence];
+          if (next.batchId) batchId = next.batchId;
+          nextQueue = [...new Set([...nextQueue, ...extractIds(next.sequence)])].slice(-100);
+        } catch {
+          signal?.throwIfAborted();
+          break;
+        }
+      }
+      return { sequence, batchId };
+    };
+
+    const activeSessionId = !options?.fresh && sessionId ? sessionId : null;
+    const activeBatchId = options?.batchId ?? null;
+
+    if (activeSessionId) {
+      const r = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>(
+        'POST',
+        `/rotor/session/${encodeURIComponent(activeSessionId)}/tracks`,
+        { queue, ...(activeBatchId ? { batchId: activeBatchId } : {}) },
+        undefined,
+        false,
+        signal,
+      );
+      if (!r.unknownSession) {
+        const resolved = await fetchMoreTracks(activeSessionId, r.sequence ?? [], r.batchId ?? activeBatchId, queue, 2);
+        return { sessionId: activeSessionId, batchId: resolved.batchId, items: await prepare(resolved.sequence) };
+      }
       // Sessions expire server-side; preserve exclusions when opening a replacement.
     }
     const r = await this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[] }>('POST', '/rotor/session/new', {
-      seeds: ['user:onyourwave', ...(options?.seeds ?? [])],
+      seeds,
       includeTracksInResponse: true,
+      interactive: true,
       ...(queue.length ? { queue } : {}),
-    });
-    return { sessionId: r.radioSessionId, batchId: r.batchId ?? null, items: await prepare(r.sequence ?? []) };
+    }, undefined, false, signal);
+    const resolved = r.radioSessionId
+      ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)
+      : { sequence: r.sequence ?? [], batchId: r.batchId ?? null };
+    return { sessionId: r.radioSessionId, batchId: resolved.batchId, items: await prepare(resolved.sequence) };
   }
 
   private waveSettingsCache?: { at: number; groups: YandexWaveSetting[] };
@@ -366,11 +521,40 @@ export class YandexProvider implements Provider {
     return { groups };
   }
 
-  async feedback(sessionId: string, batchId: string | null, event: { type: 'trackStarted' | 'trackFinished' | 'skip'; trackId: string; totalPlayedSeconds?: number }): Promise<void> {
+  async feedback(sessionId: string, batchId: string | null, event: { type: 'radioStarted' | 'trackStarted' | 'trackFinished' | 'skip' | 'like' | 'dislike'; trackId?: string; totalPlayedSeconds?: number; from?: string }): Promise<void> {
+    const from = event.from || 'mobile-radio-user-onyourwave';
     await this.call('POST', `/rotor/session/${encodeURIComponent(sessionId)}/feedback`, {
-      event: { ...event, timestamp: new Date().toISOString() },
-      batchId: batchId ?? undefined,
+      event: { ...event, from, timestamp: new Date().toISOString() },
+      ...(event.type === 'radioStarted' ? {} : { batchId: batchId ?? undefined }),
     });
+    if ((event.type === 'trackFinished' || (event.type === 'skip' && (event.totalPlayedSeconds ?? 0) >= 3)) && event.trackId) {
+      void this.scrobblePlayAudio(event.trackId, event.totalPlayedSeconds ?? 0, from);
+    }
+  }
+
+  private async scrobblePlayAudio(rawTrackId: string, playedSeconds: number, from: string): Promise<void> {
+    try {
+      const [trackId, albumId] = rawTrackId.split(':');
+      if (!trackId) return;
+      const played = Math.max(0, Math.round(playedSeconds));
+      const payload: Record<string, string> = {
+        'track-id': trackId,
+        from,
+        'play-id': randomUUID(),
+        'from-cache': 'false',
+        timestamp: new Date().toISOString(),
+        'total-played-seconds': String(played),
+        'end-position-seconds': String(played),
+      };
+      if (albumId) payload['album-id'] = albumId;
+      const knownDuration = this.lib.tracksBySource(this.id, rawTrackId)[0]?.duration;
+      if (knownDuration && Number.isFinite(knownDuration) && knownDuration > 0) {
+        payload['track-length-seconds'] = String(Math.round(knownDuration));
+      }
+      await this.call('POST', '/play-audio', payload, this.token(), true);
+    } catch {
+      // Best-effort scrobble must never fail feedback or wave playback.
+    }
   }
 
   async likes(): Promise<YandexWaveItem[]> {
@@ -384,17 +568,83 @@ export class YandexProvider implements Provider {
     return ids.flatMap((id) => { const t = byId.get(id.split(':')[0]); return t ? [this.item(t, m)] : []; });
   }
 
+  async playlists(): Promise<{ kind: string; name: string; count: number }[]> {
+    const session = this.reactionSession();
+    if (!session) throw Error('Подключите Яндекс Музыку');
+    const uid = await session.account();
+    const rows = await this.call<{ kind: string | number; title: string; trackCount: number }[]>('GET', `/users/${uid}/playlists/list`);
+    if (!session.current()) throw Error('Подключение Яндекса изменилось');
+    if (!Array.isArray(rows) || rows.length > 1000) throw Error('Яндекс не вернул список плейлистов');
+    return rows.filter(row => /^\d{1,24}$/.test(String(row.kind)) && typeof row.title === 'string')
+      .map(row => ({ kind: String(row.kind), name: row.title.slice(0, 120), count: Math.max(0, Number(row.trackCount) || 0) }));
+  }
+  async importPlaylist(kind: string, owner?: string, saveTracks = true) {
+    const shared = owner === undefined && /^(?:[a-z]{2}\.)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(kind);
+    if (!shared && (!/^\d{1,24}$/.test(kind) || (owner !== undefined && !/^[\w.-]{1,64}$/.test(owner)))) throw Error('Некорректный адрес плейлиста');
+    const session = this.reactionSession();
+    if (!session) throw Error('Подключите Яндекс Музыку');
+    const token = this.token()!;
+    const sourceOwner = shared ? undefined : owner ?? String(await session.account());
+    const endpoint = shared ? `/playlist/${kind}` : `/users/${encodeURIComponent(sourceOwner!)}/playlists/${kind}`;
+    const playlist = await this.call<{ title?: string; trackCount?: number; tracks?: { id: string | number; albumId?: string | number; track?: YTrack }[] }>('GET', endpoint, undefined, token);
+    if (!session.current()) throw Error('Подключение Яндекса изменилось');
+    if (!Array.isArray(playlist.tracks) || playlist.tracks.length > 10000 || (playlist.trackCount !== undefined && playlist.trackCount !== playlist.tracks.length)) throw Error('Состав плейлиста не получен целиком. Импорт не начат');
+    const details = new Map<string, YTrack>();
+    const remember = (track: YTrack) => {
+      const base = this.checkedId(String(track.id)).split(':')[0];
+      details.set(base, track);
+      for (const album of track.albums ?? []) details.set(`${base}:${album.id}`, track);
+    };
+    const externalIds = playlist.tracks.map(row => {
+      const id = this.checkedId(String(row.id));
+      const [base, edition] = id.split(':');
+      const track = row.track;
+      if (track && String(track.id) === base && typeof track.title === 'string' && (track.durationMs ?? 0) > 0) remember(track);
+      const albumId = row.albumId ?? edition ?? track?.albums?.[0]?.id;
+      return this.checkedId(albumId ? `${base}:${albumId}` : id);
+    });
+    const unique = [...new Set(externalIds)];
+    const missing = unique.filter(id => !details.has(id));
+    for (let at = 0; at < missing.length; at += 100) {
+      const batch = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': missing.slice(at, at + 100).join(',') }, token, true);
+      if (!session.current()) throw Error('Подключение Яндекса изменилось');
+      if (!Array.isArray(batch)) throw Error('Яндекс не вернул сведения о треках');
+      for (const track of batch) remember(track);
+    }
+    const imported = new Map<string, { id: string; available: boolean }>();
+    for (const id of unique) {
+      if (!session.current()) throw Error('Подключение Яндекса изменилось');
+      const track = details.get(id);
+      if (track && (track.available !== false || track.availableForPremiumUsers === true) && (track.durationMs ?? 0) > 0) {
+        imported.set(id, { id: await this.saveTrack(track, id.split(':')[1], true, saveTracks), available: true });
+      } else {
+        const existing = this.lib.tracksBySource(this.id, id)[0];
+        const row = existing ?? this.lib.addRemote({ provider: this.id, externalId: id, title: track?.title ?? 'Недоступный трек', artist: track?.artists?.map(a => a.name).join(', ') ?? '', duration: Math.max(0, (track?.durationMs ?? 0) / 1000), meta: {}, saved: saveTracks });
+        if (!existing) this.lib.setStatus(row.id, 'missing', 'Трек недоступен в этом аккаунте Яндекса');
+        imported.set(id, { id: row.id, available: row.status !== 'missing' && !!existing });
+      }
+      if (saveTracks) this.lib.setSaved(imported.get(id)!.id, true);
+    }
+    const slots = externalIds.map(id => imported.get(id)!);
+    return { name: playlist.title?.trim().slice(0, 120) || 'Плейлист Яндекса', owner: sourceOwner,
+      ids: slots.map(slot => slot.id), slots, unavailable: slots.filter(slot => !slot.available).length, current: session.current };
+  }
+
   /** The likes endpoint returns the library snapshot, not a 60-track recommendation page. */
   async likeIds(): Promise<{ key: string; ids: string[] }> {
     const session = this.reactionSession();
     if (!session) throw new Error('Подключите Яндекс Музыку');
     const uid = await session.account();
-    const result = await this.call<{ library?: { tracks?: { id: string | number; albumId?: string | number }[] } }>('GET', `/users/${uid}/likes/tracks`);
+    const result = await this.call<{ library?: { tracks?: { id: string | number; albumId?: string | number; timestamp?: string }[] } }>('GET', `/users/${uid}/likes/tracks`);
     if (!session.current()) throw new Error('Подключение Яндекса изменилось');
     const tracks = result.library?.tracks;
     if (!Array.isArray(tracks)) throw new Error('Яндекс не вернул список любимых треков');
     if (tracks.length > 50000) throw new Error('В коллекции больше 50 000 записей. Импорт не начат, список не обрезан.');
-    const ids = tracks.map((t) => this.checkedId(t.albumId ? `${t.id}:${t.albumId}` : String(t.id)));
+    // Source dates define recency; response order and download completion do not.
+    const ids = tracks.map((t) => {
+      const time = typeof t.timestamp === 'string' ? Date.parse(t.timestamp) : NaN;
+      return { id: this.checkedId(t.albumId ? `${t.id}:${t.albumId}` : String(t.id)), time: Number.isFinite(time) ? time : 0 };
+    }).sort((a, b) => b.time - a.time).map((t) => t.id);
     return { key: session.key, ids: [...new Set(ids)] };
   }
 
@@ -423,7 +673,7 @@ export class YandexProvider implements Provider {
     const baseId = String(t.id).split(':')[0];
     const externalId = album?.id ? `${baseId}:${album.id}` : String(t.id);
     let coverUrl: string | null = null;
-    const coverUri = album?.coverUri ?? t.coverUri;
+    const coverUri = album?.coverUri || t.coverUri;
     if (coverUri) {
       try { coverUrl = validateYandexMediaUrl(`https://${coverUri.replace(/^https?:\/\//, '').replace('%%', '400x400')}`, this.base).href; } catch { /* optional cover */ }
     }
@@ -460,45 +710,164 @@ export class YandexProvider implements Provider {
   }
 
   importTrack(t: ExternalTrack): Promise<string> {
-    const id = this.checkedId(String(t.externalId));
-    const pending = this.imports.get(id);
+    return this.importById(String(t.externalId), this.metadataOnlyImport);
+  }
+
+  importForPlayback(t: ExternalTrack): Promise<string> {
+    return this.importById(String(t.externalId), this.progressivePlayback || this.metadataOnlyImport);
+  }
+
+  private importById(externalId: string, metadataOnly: boolean): Promise<string> {
+    const id = this.checkedId(externalId);
+    const key = `${id}:${metadataOnly}`;
+    const pending = this.imports.get(key);
     if (pending) return pending;
-    const job = this.importOne(id).finally(() => this.imports.delete(id));
-    this.imports.set(id, job);
+    const job = this.importOne(id, metadataOnly).finally(() => this.imports.delete(key));
+    this.imports.set(key, job);
     return job;
   }
 
-  private async importOne(id: string): Promise<string> {
+  /** Fast metadata-only import for trusted mobile catalog/search hits that already carry verified metadata. */
+  fastImportMetadata(
+    t: ExternalTrack & { artists?: { id?: string | number; name?: string }[]; albumId?: string | number | null },
+  ): string | null {
+    if (!this.metadataOnlyImport || !t || t.playable === false) return null;
+    const rawId = typeof t.externalId === 'string' || typeof t.externalId === 'number' ? String(t.externalId) : '';
+    if (!isYandexTrackId(rawId)) return null;
+    const id = this.checkedId(rawId);
+    const existing = this.lib.tracksBySource(this.id, id).find((row) => row.provider === this.id);
+    if (existing) return existing.id;
+    const title = typeof t.title === 'string' ? t.title.trim().slice(0, 300) : '';
+    const duration = typeof t.duration === 'number' && Number.isFinite(t.duration) ? t.duration : 0;
+    if (!title || !(duration > 0 && duration < 86400)) return null;
+    const artist = typeof t.artist === 'string' ? t.artist.trim().slice(0, 300) : '';
+    const album = typeof t.album === 'string' ? t.album.trim().slice(0, 300) : '';
+    let coverUrl: string | null = null;
+    if (typeof t.coverUrl === 'string' && t.coverUrl) {
+      try { coverUrl = validateYandexMediaUrl(t.coverUrl, this.base).href; } catch { coverUrl = null; }
+    }
+    const baseId = id.split(':')[0];
+    const albumPart = id.split(':')[1];
+    const rawAlbumId = t.albumId != null ? String(t.albumId) : albumPart;
+    const catalogAlbumId = rawAlbumId && /^\d+$/.test(rawAlbumId) ? rawAlbumId : null;
+    const catalogArtists = Array.isArray(t.artists)
+      ? t.artists
+          .filter((a) => a && a.id !== undefined && /^\d+$/.test(String(a.id)) && typeof a.name === 'string' && a.name.trim())
+          .slice(0, 20)
+          .map((a) => ({ id: String(a.id), name: String(a.name).trim().slice(0, 200) }))
+      : [];
+    const { id: trackId } = this.lib.addRemote({
+      provider: this.id,
+      externalId: id,
+      title,
+      artist,
+      album,
+      duration,
+      year: null,
+      genre: '',
+      trackNo: null,
+      discNo: null,
+      coverId: null,
+      meta: {
+        pageUrl: `https://music.yandex.ru/track/${baseId}`,
+        coverUrl,
+        suffix: 'mp3',
+        catalogArtists,
+        catalogAlbumId,
+      },
+    });
+    return trackId;
+  }
+
+  private async importOne(id: string, metadataOnly: boolean): Promise<string> {
     const found = this.lib.tracksBySource(this.id, id).find((t) => t.provider === this.id);
     if (found) return found.id;
     // Trust server-side metadata, not the title/duration/URLs supplied by a browser.
     const [track] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
     if (!track) throw new Error('Трек Яндекса не найден');
-    const requestedAlbumId = id.split(':')[1];
+    return this.saveTrack(track, id.split(':')[1], metadataOnly);
+  }
+
+  private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport, saved = true): Promise<string> {
     const album = requestedAlbumId ? track.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : track.albums?.[0];
     const ext = this.external(track, requestedAlbumId);
     if (!ext.playable || !(ext.duration > 0)) throw new Error('Этот трек недоступен вашему аккаунту');
     const canonicalId = this.checkedId(ext.externalId);
     const canonical = this.lib.tracksBySource(this.id, canonicalId).find((t) => t.provider === this.id);
     if (canonical) return canonical.id;
-    const media = await this.audio.prepare(canonicalId, ext.duration);
-    const cover = ext.coverUrl ? await this.audio.cover(ext.coverUrl) : null;
-    const coverId = cover ? await this.lib.saveCover(cover.data, cover.type) : null;
-    return this.lib.addRemote({ provider: this.id, externalId: canonicalId, title: ext.title, artist: ext.artist, album: ext.album,
-      duration: media.probe.duration, year: album?.year ?? null, genre: album?.genre ?? '',
+    const media = metadataOnly ? null : await this.audio.prepare(canonicalId, ext.duration);
+    // The cover (up to 4 s) must not delay Listen or a wave start; ensureCover fetches it from meta.coverUrl.
+    const { id: trackId } = this.lib.addRemote({ provider: this.id, externalId: canonicalId, title: ext.title, artist: ext.artist, album: ext.album,
+      duration: media?.probe.duration ?? ext.duration, year: album?.year ?? null, genre: album?.genre ?? '',
       trackNo: album?.trackPosition?.index ?? null, discNo: album?.trackPosition?.volume ?? null,
-      coverId,
-      meta: { pageUrl: ext.pageUrl, suffix: 'mp3', audioHash: media.hash, bitrate: media.bitrate,
+      coverId: null, saved,
+      meta: { pageUrl: ext.pageUrl, coverUrl: ext.coverUrl, suffix: 'mp3', ...(media ? { audioHash: media.hash, bitrate: media.bitrate } : {}),
+        ...(media?.origin ? { audioOrigin: media.origin } : {}),
         catalogArtists: (track.artists ?? []).filter((artist) => artist.id !== undefined && /^\d+$/.test(String(artist.id))).map((artist) => ({ id: String(artist.id), name: artist.name })),
         catalogAlbumId: album?.id ? String(album.id) : null },
-      content: { hash: media.hash, size: media.size, probe: media.probe } }).id;
+      ...(media ? { content: { hash: media.hash, size: media.size, probe: media.probe } } : {}) });
+    if (!metadataOnly) void this.ensureCover(trackId);
+    return trackId;
   }
 
-  async fetchAudio(src: SourceRow): Promise<string> {
+  /** A transient cover timeout at import must not leave the player without artwork forever. */
+  async ensureCover(trackId: string): Promise<string | null> {
+    const track = this.lib.get(trackId);
+    if (!track || track.provider !== this.id) return null;
+    if (track.cover_id) {
+      const cached = this.lib.coverPath(track.cover_id);
+      if (cached) return cached;
+    }
+    const existing = this.covers.get(trackId);
+    if (existing) return existing;
+    const work = (async () => {
+      const source = this.lib.sources(trackId).find(s => s.kind === 'remote' && s.provider === this.id);
+      if (!source?.external_id) return null;
+      const id = this.checkedId(String(source.external_id));
+      let url: string | null = null;
+      try { const meta = JSON.parse(source.meta || '{}'); if (typeof meta.coverUrl === 'string') url = meta.coverUrl; } catch { /* old metadata */ }
+      if (!url) {
+        const [remote] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
+        if (!remote) return null;
+        url = this.external(remote, id.split(':')[1]).coverUrl;
+      }
+      const cover = url ? await this.audio.cover(url) : null;
+      if (!cover) return null;
+      const coverId = await this.lib.saveCover(cover.data, cover.type);
+      this.lib.setCover(trackId, coverId);
+      return this.lib.coverPath(coverId);
+    })().catch(() => null).finally(() => this.covers.delete(trackId));
+    this.covers.set(trackId, work);
+    return work;
+  }
+
+  async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {
     const track = this.lib.get(src.track_id);
-    const meta = JSON.parse(src.meta || '{}') as { audioHash?: string };
-    if (!track || !/^[a-f\d]{64}$/.test(track.content_hash)) throw new Error('Аудио Яндекса ещё не проверено. Добавьте трек заново.');
-    if (meta.audioHash && meta.audioHash !== track.content_hash) throw new Error('Версия аудио Яндекса не совпадает с сохранённым анализом');
-    return (await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash)).file;
+    if (!track) throw new Error('Трек не найден');
+    const meta = JSON.parse(src.meta || '{}') as { audioHash?: string; bitrate?: number };
+    // A row imported without audio has no verified hash yet: download the recording and rebind the library to what arrived.
+    const verified = /^[a-f\d]{64}$/.test(track.content_hash);
+    if (verified && meta.audioHash && meta.audioHash !== track.content_hash) throw new Error('Версия аудио Яндекса не совпадает с сохранённым анализом');
+    const media = verified
+      ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority,
+        expectedBitrate: Number.isFinite(meta.bitrate) && meta.bitrate! > 0 ? meta.bitrate : undefined })
+      : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, undefined, { signal, priority });
+    this.bindPrepared(track, src, media, meta);
+    return media.file;
+  }
+
+  playbackInput(track: TrackRow, source: SourceRow, signal: AbortSignal, priority: 0 | 1 | 2 | 3, verified: (hash: string) => void) {
+    const id = this.checkedId(String(source.external_id));
+    return this.audio.playbackInput(id, track.duration, signal, priority, media => {
+      verified(media.hash);
+      this.bindPrepared(track, source, media, JSON.parse(source.meta || '{}'));
+    });
+  }
+
+  private bindPrepared(track: TrackRow, source: SourceRow, media: PreparedYandexAudio, meta: Record<string, unknown>) {
+    if (media.hash !== track.content_hash && this.lib.get(track.id)?.content_hash === track.content_hash) {
+      this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
+        { id: source.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });
+    }
   }
 }

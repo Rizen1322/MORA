@@ -1,10 +1,12 @@
 import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
+import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
 import { RadioTuning } from '../components/RadioTuning.tsx';
-import { ArrowUpRight, Heart, MagnifyingGlass, Play, Pause, Waveform, Stack, Books } from '@phosphor-icons/react';
+import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Waveform, Stack, Books } from '@phosphor-icons/react';
 import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
@@ -57,8 +59,8 @@ export function WaveHero() {
   const p = useApp(useShallow((s) => ({ context: s.player.context, status: s.player.status, waveLoading: s.player.waveLoading, error: s.player.error })));
   const tracks = useApp((s) => s.order.length);
   const providers = useApp((s) => s.providers);
-  const connected = providers.some((v) => v.id === 'yandex' && v.status === 'connected');
-  const [source, setSource] = useState<'own' | 'yandex' | 'online'>(p.context?.type === 'yandex-wave' ? 'yandex' : tracks ? 'own' : 'online');
+  const connected = providers.some((v) => v.id === 'yandex' && (v.status === 'connected' || v.hasSecret && v.status === 'error'));
+  const [source, setSource] = useState<'own' | 'yandex' | 'online'>(radio.active || p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : tracks ? 'own' : 'online');
   const [tuning, setTuning] = useState(false);
   useEffect(() => {
     if (radio.active || p.context?.type === 'online-radio') setSource('online');
@@ -72,7 +74,7 @@ export function WaveHero() {
     void startRadio();
   };
   const waveOn = p.context?.type === 'wave' || p.context?.type === 'yandex-wave';
-  const selectedActive = source === 'online' ? radio.active : waveOn && (p.context?.type === 'yandex-wave' ? 'yandex' : 'own') === source;
+  const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio' : waveOn && (p.context?.type === 'yandex-wave' ? 'yandex' : 'own') === source;
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
   return (
     <section className="wave-hero" aria-label="Моя волна">
@@ -107,18 +109,31 @@ export function WaveHero() {
   );
 }
 
+function HomeSessionProgress() {
+  const progress = useApp(({ player }) => player.duration ? player.position / player.duration : 0);
+  return <div className="home-session-progress" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }} /></div>;
+}
+
+function HomeSessionTime() {
+  const time = useApp(({ player }) => `${fmtTime(player.position)} / ${fmtTime(player.duration)}`);
+  return <span className="caption dim tnum">{time}</span>;
+}
+
 export function HomePage() {
+  const custom = usePlayerCustom();
   const order = useApp((s) => s.order);
   const tracksMap = useApp((s) => s.tracks);
   const playlists = useApp((s) => s.playlists);
   const loaded = useApp((s) => s.loaded);
-  const player = useApp((s) => s.player);
-  const current = trackOf(player.queue[player.index]?.trackId);
+  const player = useApp(useShallow((s) => ({
+    trackId: s.player.queue[s.player.index]?.trackId, status: s.player.status, context: s.player.context,
+  })));
+  const current = trackOf(player.trackId);
   const setFull = useApp((s) => s.setFullPlayer);
   const playing = player.status === 'playing' || player.status === 'buffering';
   const all = useMemo(() => order.map((id) => tracksMap.get(id)!).filter(Boolean), [order, tracksMap]);
   const recent = all.slice(0, 16);
-  const liked = all.filter((t) => t.reaction > 0).slice(0, 16);
+  const liked = useMemo(() => all.filter((t) => t.reaction > 0).slice(0, 16), [all]);
   const forgotten = useMemo(
     () =>
       all
@@ -133,15 +148,8 @@ export function HomePage() {
     return [...m.values()].slice(0, 16);
   }, [all]);
 
-  return (
-    <div className="main-inner home-page">
-      <header className="home-heading">
-        <div>
-          <p className="eyebrow">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <h1 className="page-title home-greeting">{greeting()}<span className="studio-period">.</span></h1>
-        </div>
-        <a className="btn btn-ghost home-search-link" href="#/search" aria-label="Найти музыку"><MagnifyingGlass size={18} /> Найти музыку</a>
-      </header>
+  const blocks: Record<HomeBlockId, ReactNode> = {
+    featured: (
       <div className="home-featured">
         <WaveHero />
         {current ? (
@@ -155,9 +163,9 @@ export function HomePage() {
                 <p className="small muted ellipsis"><Swap k={current.id}>{current.artist || 'Неизвестный исполнитель'}</Swap></p>
               </div>
             </div>
-            <div className="home-session-progress" aria-hidden="true"><i style={{ width: `${player.duration ? Math.min(100, Math.max(0, player.position / player.duration * 100)) : 0}%` }} /></div>
+            <HomeSessionProgress />
             <div className="home-session-footer">
-              <span className="caption dim tnum">{fmtTime(player.position)} / {fmtTime(player.duration)}</span>
+              <HomeSessionTime />
               <button className="play-circle" aria-label={playing ? 'Пауза' : 'Продолжить слушать'} onClick={() => controller.toggle()}>{playing ? <Pause size={21} weight="fill" /> : <Play size={21} weight="fill" />}</button>
             </div>
           </section>
@@ -169,32 +177,23 @@ export function HomePage() {
           </a>
         )}
       </div>
-      {all.length > 0 && <nav className="home-shortcuts" aria-label="Ваша музыка"><a href="#/library"><Books size={19} /> Медиатека <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> Любимое <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> Плейлисты <span>{playlists.length}</span><ArrowUpRight size={15} /></a></nav>}
-      {loaded && all.length === 0 && (
-        <section className="section">
-          <div className="empty">
-            <h2>Добавьте свою музыку</h2>
-            <p>Перетащите файлы или целую папку в это окно либо выберите их вручную. Приложение прочитает теги и обложки, проанализирует темп, тональность и структуру треков, чтобы сводить их между собой.</p>
-            <ImportActions />
-            <p className="caption dim">Не знаете, с чего начать? В папке проекта examples/library есть демонстрационные треки, синтезированные самим приложением.</p>
-          </div>
-        </section>
-      )}
-      {recent.length > 0 && (
+    ),
+    shortcuts: all.length > 0 && <nav className="home-shortcuts" aria-label="Ваша музыка"><a href="#/library"><Books size={19} /> Медиатека <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> Любимое <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> Плейлисты <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> Статистика<ArrowUpRight size={15} aria-hidden="true" /></a></nav>,
+    recent: recent.length > 0 && (
         <Rail title="Недавно добавленные" href="#/library">
           {recent.map((t, i) => (
             <TrackCard key={t.id} t={t} list={recent} index={i} label="Недавно добавленные" />
           ))}
         </Rail>
-      )}
-      {liked.length > 0 && (
+      ),
+    liked: liked.length > 0 && (
         <Rail title="Любимое" href="#/liked">
           {liked.map((t, i) => (
             <TrackCard key={t.id} t={t} list={liked} index={i} label="Любимое" />
           ))}
         </Rail>
-      )}
-      {playlists.length > 0 && (
+      ),
+    playlists: playlists.length > 0 && (
         <Rail title="Плейлисты">
           {playlists.map((p) => (
             <a key={p.id} className="card" href={`#/playlist/${p.id}`}>
@@ -206,8 +205,8 @@ export function HomePage() {
             </a>
           ))}
         </Rail>
-      )}
-      {albums.length > 0 && (
+      ),
+    albums: albums.length > 0 && (
         <Rail title="Альбомы" href="#/library/albums">
           {albums.map((list) => {
             const t = list[0];
@@ -222,22 +221,46 @@ export function HomePage() {
             );
           })}
         </Rail>
-      )}
-      {forgotten.length > 0 && (
+      ),
+    forgotten: forgotten.length > 0 && (
         <Rail title="Давно не звучали">
           {forgotten.map((t, i) => (
             <TrackCard key={t.id} t={t} list={forgotten} index={i} label="Давно не звучали" />
           ))}
         </Rail>
-      )}
-      {all.length > 0 && (
+      ),
+    import: loaded && all.length === 0 ? (
+      <section className="section">
+          <div className="empty">
+            <h2>Добавьте свою музыку</h2>
+            <p>Перетащите файлы или целую папку в это окно либо выберите их вручную. Приложение прочитает теги и обложки, проанализирует темп, тональность и структуру треков, чтобы сводить их между собой.</p>
+            <ImportActions />
+            <p className="caption dim">Не знаете, с чего начать? В папке проекта examples/library есть демонстрационные треки, синтезированные самим приложением.</p>
+          </div>
+      </section>
+    ) : all.length > 0 && (
         <section className="section">
           <div className="section-head">
             <h2 className="section-title">Добавить ещё</h2>
           </div>
           <ImportActions compact />
         </section>
-      )}
+      ),
+  };
+  return (
+    <div className="main-inner home-page">
+      <header className="home-heading">
+        <div>
+          <p className="eyebrow">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+          <h1 className="page-title home-greeting">{greeting()}<span className="studio-period">.</span></h1>
+        </div>
+        <a className="btn btn-ghost home-search-link" href="#/search" aria-label="Найти музыку"><MagnifyingGlass size={18} /> Найти музыку</a>
+      </header>
+      {custom.home.order.filter((id) => !custom.home.hidden.includes(id)).map((id) => {
+        if (id in blocks) return <Fragment key={id}>{blocks[id as HomeBlockId]}</Fragment>;
+        const block = custom.blocks.find((entry) => entry.id === id);
+        return block ? <CustomLayoutBlock key={id} block={block} /> : null;
+      })}
     </div>
   );
 }

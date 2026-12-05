@@ -1,12 +1,30 @@
 import type { FastifyReply } from 'fastify';
+import type { ImportJob, ImportRow } from './public/imports.ts';
+
+export interface HandoffSnapshot {
+  trackId: string;
+  title?: string;
+  artist?: string;
+  positionSec: number;
+  playing: boolean;
+  queueTrackIds?: string[];
+  queueIndex?: number;
+  updatedAt: number;
+  deviceName?: string;
+}
 
 export type ServerEvent =
   | { type: 'lyrics'; trackId:string; hash:string }
   | { type: 'library'; reason: string; trackId?: string }
   | { type: 'analysis'; trackId: string | null; hash: string; status: string; progress?: number; error?: string;asset?:'vocals';revision?:string }
-  | { type: 'import'; jobId: string; done: number; total: number; current?: string; errors: number; finished?: boolean }
+  | { type: 'import'; jobId: string; done: number; total: number; current?: string; errors: number; finished?: boolean; rows?: ImportRow[]; state?: ImportJob['state']; error?: string | null }
   | { type: 'providers' }
-  | { type: 'playlists' }
+  | { type: 'settings' }
+  | { type: 'playlists'; playlistId?: string }
+  | { type: 'transition-recipe'; playlistId: string }
+  | { type: 'mix-export'; jobId: string; status: 'running' | 'done' | 'error'; progress: number; trackIndex: number; totalTracks: number; error?: string }
+  | { type: 'handoff'; snapshot: HandoffSnapshot }
+  | { type: 'remote'; command: string; value?: unknown }
   | { type: 'download'; job: { id: string; key: string; title: string; state: string; progress: number; error: string | null; trackId: string | null } };
 
 /** Server-sent events hub. */

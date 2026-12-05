@@ -140,6 +140,10 @@ export class AnalysisService {
     }
   }
 
+  acceptImported(hash: string): void {
+    this.queue.delete(hash);
+  }
+
   /** Drops both stored and in-memory results, including dependent pair plans. */
   reanalyze(t: TrackRow): void {
     if (this.running.has(t.content_hash)) return;
@@ -199,7 +203,7 @@ export class AnalysisService {
       this.events.emit({ type: 'analysis', trackId: next.trackId, hash: next.hash, status: 'running', progress: 0 });
       const t = this.lib.get(next.trackId);
       r.prep = this.lib
-        .resolveMediaPath(next.trackId, r.abort.signal)
+        .resolveMediaPath(next.trackId, r.abort.signal, next.priority >= PRIORITY.current ? 0 : next.priority >= PRIORITY.next ? 1 : 3)
         .then((input) => {
           if (this.stopped) return; // stop() owns the shutdown; the database may be closing
           if (r.abort.signal.aborted) {
@@ -223,11 +227,12 @@ export class AnalysisService {
             }
             this.queue.delete(fresh.content_hash);
             this.running.delete(next.hash);
+            q(this.db, "DELETE FROM analysis WHERE content_hash = ? AND version = ? AND status = 'running'").run(next.hash, ANALYZER_VERSION);
             this.running.set(fresh.content_hash, r);
             r.item = { ...next, hash: fresh.content_hash };
             q(this.db, "INSERT OR REPLACE INTO analysis(content_hash, version, status, updated_at) VALUES (?, ?, 'running', ?)").run(fresh.content_hash, ANALYZER_VERSION, Date.now());
           }
-          pw.w.postMessage({ type: 'job', jobId, input, duration: t?.duration ?? 300, ffmpeg: this.cfg.ffmpeg });
+          pw.w.postMessage({ type: 'job', jobId, input, duration: t?.duration ?? 300, ffmpeg: this.cfg.ffmpeg, ffprobe: this.cfg.ffprobe, decoder: this.cfg.decoderRust });
         })
         .catch((e) => {
           pw.busy = false;
@@ -257,7 +262,7 @@ export class AnalysisService {
 
   private cancelled(hash: string, r: Running): void {
     this.running.delete(hash);
-    q(this.db, 'DELETE FROM analysis WHERE content_hash = ? AND version = ?').run(hash, ANALYZER_VERSION);
+    q(this.db, "DELETE FROM analysis WHERE content_hash = ? AND version = ? AND status <> 'done'").run(hash, ANALYZER_VERSION);
     this.events.emit({ type: 'analysis', trackId: r.item.trackId, hash, status: 'cancelled' });
   }
 
@@ -276,11 +281,13 @@ export class AnalysisService {
           features: a.features,
         })
       : null;
-    q(
+    const stored = q(
       this.db,
       `INSERT INTO analysis(content_hash, version, status, data, summary, error, elapsed_ms, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(content_hash, version) DO UPDATE SET status = excluded.status, data = excluded.data, summary = excluded.summary, error = excluded.error, elapsed_ms = excluded.elapsed_ms, updated_at = excluded.updated_at`,
+       ON CONFLICT(content_hash, version) DO UPDATE SET status = excluded.status, data = excluded.data, summary = excluded.summary, error = excluded.error, elapsed_ms = excluded.elapsed_ms, updated_at = excluded.updated_at
+       WHERE excluded.status = 'done' OR analysis.status <> 'done'`,
     ).run(hash, ANALYZER_VERSION, status, a ? JSON.stringify(a) : null, summary, error, r ? Date.now() - r.started : null, Date.now());
+    if (!stored.changes) return;
     if (a) { this.remember(hash, a); this.prune(hash); }
     if (status === 'error' && r) {
       const t = this.lib.get(r.item.trackId);

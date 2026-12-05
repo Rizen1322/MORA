@@ -1,4 +1,5 @@
 import type { AutoMixSettings, TrackAnalysis, TransitionPlan } from '../types.ts';
+import { tempoRelation } from './planner.ts';
 
 /** Conservative outro support: repeat a measured quiet bar only when the
  * original tail loses energy before B's structural arrival. No cue changes,
@@ -37,8 +38,12 @@ export function withInstrumentalLoop(p: TransitionPlan, A: TrackAnalysis | null,
     const level = mean(start, end), tail = mean(Math.max(end, until - 1), until);
     if (!Number.isFinite(level) || !Number.isFinite(tail) || level < A.bodyRmsDb - 5 || level - tail < 5
       || Math.abs(mean(start, start + length / 2) - mean(start + length / 2, end)) > 2) continue;
-    // Shorten only at complete loop boundaries; the finite stop stays unchanged.
-    const roll = s.djPhrasing !== false && s.style === 'auto' && length >= 1.6 && until - start >= length * 1.875
+    // The overlap is at native speed to preserve B's structural arrival. Only subdivide
+    // an outgoing loop when B already has a compatible direct/half/double pulse.
+    const gb = B.beat;
+    const clocksAgree = gb?.stable && gb.confidence >= 0.7 && gb.jitterMs <= 16 &&
+      tempoRelation(60 / g.period, 60 / gb.period).stretchPercent <= Math.min(2, s.maxStretchPercent);
+    const roll = clocksAgree && s.djPhrasing !== false && s.style === 'auto' && length >= 1.6 && until - start >= length * 1.875
       ? [{ at: end, length: length / 2 }, { at: end + length / 2, length: length / 4 }] : undefined;
     return { ...p, id: `${p.id}_loop`, loopA: { start, end, until, crossfade, roll },
       reasons: [...p.reasons, 'инструментальный такт удерживает пульс затухающего финала до прихода следующей музыкальной части; уровень вокала проверен по отделённой партии'],

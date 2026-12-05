@@ -15,6 +15,7 @@ export interface YandexReactionSession {
 interface ReactionProvider {
   reactionSession(): YandexReactionSession | null;
   cachedReactionFor(externalId: string): ReactionValue | undefined;
+  cachedReactions?(): (externalId: string) => ReactionValue | undefined;
 }
 
 interface SyncRow {
@@ -114,7 +115,7 @@ export class YandexReactionSync {
 
   private writeLocal(trackId: string, value: ReactionValue): void {
     if (value === 0) q(this.db, 'DELETE FROM reactions WHERE track_id=?').run(trackId);
-    else q(this.db, `INSERT INTO reactions(track_id,value,updated_at) VALUES (?,?,?) ON CONFLICT(track_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).run(trackId, value, Date.now());
+    else q(this.db, `INSERT INTO reactions(track_id,value,updated_at) VALUES (?,?,?) ON CONFLICT(track_id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE reactions.value!=excluded.value`).run(trackId, value, Date.now());
   }
 
   attachTrack(trackId: string): void {
@@ -140,6 +141,26 @@ export class YandexReactionSync {
     const externalId = this.externalId(trackId);
     if (!externalId) return local;
     return this.valueForExternal(externalId) ?? (local || this.provider.cachedReactionFor(externalId) || 0);
+  }
+
+  snapshot(): (externalIds: readonly string[] | undefined, local: number) => { reaction: number; sync: ReactionSync } {
+    const rows = q(this.db, 'SELECT * FROM yandex_reaction_sync ORDER BY updated_at DESC, revision DESC, external_id').all() as unknown as SyncRow[];
+    const exact = new Map(rows.map(row => [row.external_id, row]));
+    const latest = new Map<string, SyncRow>();
+    for (const row of rows) {
+      const base = row.external_id.split(':')[0];
+      if (!latest.has(base)) latest.set(base, row);
+    }
+    const key = this.provider.reactionSession()?.key;
+    const cached = this.provider.cachedReactions?.() ?? ((id: string) => this.provider.cachedReactionFor(id));
+    return (ids, local) => {
+      const id = ids?.find(isYandexTrackId);
+      if (!id) return { reaction: local, sync: { status: 'local' } };
+      const value = latest.get(id.split(':')[0]), row = exact.get(id);
+      const reaction = value && (!value.account_key || value.account_key === key)
+        ? value.value : local || cached(id) || 0;
+      return { reaction, sync: row ? { status: row.status, ...(row.error ? { error: row.error } : {}) } : { status: 'local' } };
+    };
   }
 
   stats(): { pending: number; error: number; synced: number; items: { trackId: string | null; externalId: string; value: ReactionValue; sync: ReactionSync }[] } {

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error desktop shell modules are plain ESM JavaScript
-import { AppUpdates } from '../src/app-update.mjs';
+import { AppUpdates } from '../../desktop-tauri/lib/app-update.mjs';
 
 function fixture(enabled = true) {
   const token = { cancelled: false, cancel() { this.cancelled = true; } };
@@ -110,7 +110,7 @@ describe('MORA application updates', () => {
     try {
       const f = fixture();
       f.updates.start(); f.updates.start();
-      await vi.advanceTimersByTimeAsync(14_999);
+      await vi.advanceTimersByTimeAsync(2_999);
       expect(f.updater.checkForUpdates).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(f.updater.checkForUpdates).toHaveBeenCalledTimes(1);

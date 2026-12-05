@@ -1,14 +1,19 @@
+import { exportPlaylistBackup } from '../lib/playlist-export.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, PencilSimple, Trash, ListNumbers, Check, X } from '@phosphor-icons/react';
-import { api, type HistoryItem, type PlaylistDetail, type Track } from '../lib/api.ts';
+import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X, Export, DownloadSimple, FileText } from '@phosphor-icons/react';
+import { api, type HistoryItem, type MixExportStatus, type PlaylistDetail, type Track } from '../lib/api.ts';
 import { fmtDate, fmtTime, fmtTotal, tracksWord } from '../lib/format.ts';
 import { go, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
-import { ConfirmModal, Cover, PromptModal } from '../components/common.tsx';
+import { ConfirmModal, Cover, Menu, Modal, PromptModal } from '../components/common.tsx';
 import { TrackList } from '../components/TrackList.tsx';
 import { CollectionHeader } from './Library.tsx';
 import { PlaylistMix } from '../components/PlaylistMix.tsx';
+import { TransitionEditor } from '../components/TransitionEditor.tsx';
 import { LikeAllTracks } from '../components/LikeAll.tsx';
+import { desktop } from '../lib/desktop.ts';
+import { PlaylistPreparation } from '../components/PlaylistPreparation.tsx';
+import { YandexPlaylistRefresh } from '../components/YandexPlaylistRefresh.tsx';
 
 export function PlaylistPage() {
   const { parts } = useRoute();
@@ -23,6 +28,11 @@ export function PlaylistPage() {
   const [drag, setDrag] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [mix, setMix] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [yandexRefresh, setYandexRefresh] = useState(false);
+  const [transitionEntry, setTransitionEntry] = useState<number | null>(null);
+  const [actions, setActions] = useState<{ x: number; y: number } | null>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
   const loadRevision = useRef(0);
 
   const load = useCallback(async () => {
@@ -40,7 +50,7 @@ export function PlaylistPage() {
     void load();
     return () => { loadRevision.current++; };
   }, [load, playlists]);
-  useEffect(() => { setQuery(''); setReorder(false); setMix(false); setErr(null); }, [id]);
+  useEffect(() => { setQuery(''); setReorder(false); setMix(false); setErr(null); setYandexRefresh(false); }, [id]);
 
   const rows = useMemo(() => (pl?.entries ?? []).map((e) => ({ e, t: map.get(e.trackId) })).filter((r): r is { e: PlaylistDetail['entries'][number]; t: Track } => !!r.t), [pl, map]);
   const visibleRows = rows.filter(({t}) => `${t.title} ${t.artist}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim()));
@@ -49,10 +59,20 @@ export function PlaylistPage() {
   if (!pl || pl.id !== id) return <div className="main-inner collection-skeleton" role="status" aria-label="Загружаем плейлист"><i /><i /></div>;
   const tracks = rows.map((r) => r.t);
   const play = (i: number, shuffle = false) => {
-    const selected = reorder ? tracks : visibleRows.map(r => r.t);
+    const selectedRows = reorder ? rows : visibleRows;
+    const selected = selectedRows.map(r => r.t);
     if (!selected.length) return;
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
-    void controller.playTracks(selected.map((t) => t.id), i, { type: 'playlist', id: pl.id, label: pl.name });
+    void controller.playTracks(selected.map((t) => t.id), i, { type: 'playlist', id: pl.id, label: pl.name }, selectedRows.map(r => r.e.entryId));
+  };
+  const playHeader = (shuffle = false) => {
+    const selectedRows = reorder ? rows : visibleRows;
+    const nonDisliked = selectedRows.filter((r) => r.t.reaction >= 0);
+    const pool = nonDisliked.length ? nonDisliked : selectedRows;
+    if (!pool.length) return;
+    if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
+    const start = shuffle ? Math.floor(Math.random() * pool.length) : 0;
+    void controller.playTracks(pool.map((r) => r.t.id), start, { type: 'playlist', id: pl.id, label: pl.name }, pool.map((r) => r.e.entryId));
   };
   const saveOrder = async (entryIds: number[]) => {
     setPl({ ...pl, entries: entryIds.map((eid) => pl.entries.find((x) => x.entryId === eid)!) });
@@ -71,21 +91,43 @@ export function PlaylistPage() {
   return (
     <div className="main-inner collection-studio playlist-studio">
       <a className="studio-back" href="#/library/playlists">Все плейлисты <ArrowUpRight size={15} /></a>
-      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind="Плейлист" title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && play(0)} onShuffle={() => tracks.length && play(Math.floor(Math.random() * (reorder ? tracks.length : visibleRows.length)), true)}>
-        <button className="btn btn-ghost btn-sm" onClick={() => setModal('rename')}>
-          <PencilSimple size={16} /> Переименовать
-        </button>
-        <button className="btn btn-ghost btn-sm" aria-pressed={reorder} onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}>
-          {reorder ? <Check size={16} /> : <ListNumbers size={16} />} {reorder ? 'Готово' : 'Порядок'}
-        </button>
-        {tracks.length > 0 && <LikeAllTracks tracks={tracks} />}
-        <a className="btn btn-ghost btn-sm" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json">Экспорт</a>
+      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind="Плейлист" title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
         <button className="btn btn-secondary btn-sm" disabled={tracks.length < 2} onClick={() => setMix(true)}>Собрать микс</button>
-        <button className="btn btn-danger btn-sm" onClick={() => setModal('delete')}>
-          <Trash size={16} /> Удалить
-        </button>
+        <button className="btn btn-ghost btn-sm" disabled={tracks.length < 2} onClick={() => setExportOpen(true)}><Export size={16} /> Экспорт DJ-микса</button>
+        {reorder && <button className="btn btn-ghost btn-sm" onClick={() => setReorder(false)}><Check size={16} /> Готово</button>}
+        <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label="Действия с плейлистом" aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> Ещё</button>
       </CollectionHeader>
-      {mix && <PlaylistMix name={pl.name} rows={mixRows} onClose={() => setMix(false)} />}
+      {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
+        <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? 'Проверить обновления из Яндекса' : 'Связать с плейлистом Яндекса'}</button>
+        <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> Переименовать</button>
+        <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> Изменить порядок</button>
+        <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> Экспорт DJ-микса</button>
+        {tracks.length > 0 && <LikeAllTracks tracks={tracks} menu />}
+        <a role="menuitem" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json" onClick={e => exportPlaylistBackup(e, id)}>Экспортировать JSON</a>
+        <hr />
+        <button role="menuitem" onClick={() => setModal('delete')}><Trash size={18} /> Удалить плейлист</button>
+      </Menu>}
+      {yandexRefresh && <YandexPlaylistRefresh key={`yandex-refresh:${pl.id}`} playlistId={pl.id} linked={!!pl.yandexLinked}
+        onClose={() => setYandexRefresh(false)} onDone={() => {
+          setYandexRefresh(false);
+          void load();
+          toast('Плейлист Яндекс Музыки обновлён');
+        }} />}
+      {desktop && tracks.length > 0 && <PlaylistPreparation key={pl.id} id={pl.id} />}
+      {mix && (
+        <PlaylistMix
+          playlistId={pl.id}
+          name={pl.name}
+          rows={mixRows}
+          onSorted={() => {
+            void load();
+            void useApp.getState().loadPlaylists();
+          }}
+          onClose={() => setMix(false)}
+        />
+      )}
+      {exportOpen && <MixExportModal playlistId={pl.id} name={pl.name} onClose={() => setExportOpen(false)} />}
+      {transitionEntry !== null && (() => { const at = rows.findIndex(r => r.e.entryId === transitionEntry); const a = rows[at], b = rows[at + 1]; return a && b ? <TransitionEditor key={`${id}:${a.e.entryId}:${b.e.entryId}`} from={a.t} to={b.t} edge={{ playlistId: id, fromItemId: a.e.entryId, toItemId: b.e.entryId }} onClose={() => setTransitionEntry(null)} /> : null; })()}
       {!tracks.length && <div className="studio-empty"><h2>У каждой истории есть первый трек</h2><p>Добавьте музыку через меню «⋯» у трека.</p><a className="btn btn-secondary" href="#/library">Выбрать из медиатеки <ArrowUpRight size={16} /></a></div>}
       {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">Поиск в плейлисте</span><input type="search" placeholder="Найти в плейлисте" value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
       {reorder ? (
@@ -128,8 +170,12 @@ export function PlaylistPage() {
         <TrackList
           tracks={visibleRows.map(r => r.t)}
           rowKey={(_, i) => String(visibleRows[i].e.entryId)}
+          playlistId={pl.id}
+          playlistEntryIds={visibleRows.map(r => r.e.entryId)}
           onPlay={(i) => play(i)}
           extraMenu={(_t, i) => (
+            <>
+            {import.meta.env.VITE_TRANSITION_EDITOR !== '0' && rows.findIndex(r => r.e.entryId === visibleRows[i].e.entryId) < rows.length - 1 && <button role="menuitem" onClick={() => setTransitionEntry(visibleRows[i].e.entryId)}><PencilSimple size={18} /> Редактировать переход к следующему</button>}
             <button
               role="menuitem"
               onClick={async () => {
@@ -141,6 +187,7 @@ export function PlaylistPage() {
             >
               <X size={18} /> Убрать из плейлиста
             </button>
+            </>
           )}
         />
       )}
@@ -176,10 +223,149 @@ export function PlaylistPage() {
   );
 }
 
+function MixExportModal({ playlistId, name, onClose }: { playlistId: string; name: string; onClose: () => void }) {
+  const [format, setFormat] = useState<'wav' | 'm4a' | 'mp3'>('m4a');
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [polled, setPolled] = useState<MixExportStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const liveEvent = useApp((s) => (jobId ? s.mixExports[jobId] : undefined));
+  const status = liveEvent ?? polled;
+
+  useEffect(() => {
+    if (!jobId) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await api.mixExportStatus(jobId);
+        if (!alive) return;
+        setPolled(res);
+      } catch (e) {
+        if (alive) setError((e as Error).message);
+      }
+    };
+    void poll();
+    const timer = setInterval(() => {
+      if (status?.status !== 'done' && status?.status !== 'error') void poll();
+    }, 1500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [jobId, status?.status]);
+
+  const start = async () => {
+    setBusy(true);
+    setError('');
+    setPolled(null);
+    try {
+      const res = await api.exportMix(playlistId, format);
+      setJobId(res.jobId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelOrClose = async () => {
+    if (jobId && status?.status === 'running') {
+      await api.deleteMixExport(jobId).catch(() => {});
+    }
+    onClose();
+  };
+
+  const pct = status ? Math.round((status.progress || 0) * 100) : 0;
+
+  return (
+    <Modal
+      title="Экспорт DJ-микса"
+      onClose={() => void cancelOrClose()}
+      actions={
+        <>
+          <button className="btn btn-ghost" onClick={() => void cancelOrClose()}>
+            {status?.status === 'running' ? 'Отменить' : 'Закрыть'}
+          </button>
+          {(!jobId || status?.status === 'error') && (
+            <button className="btn btn-primary" disabled={busy} onClick={() => void start()}>
+              {busy ? 'Запускаем…' : 'Собрать файл'}
+            </button>
+          )}
+        </>
+      }
+    >
+      <p className="small muted">
+        Сводим весь плейлист «{name}» в единый непрерывный микс со всеми DJ-переходами и оглавлением треков.
+      </p>
+      {!jobId && (
+        <div className="tabs" role="group" aria-label="Формат экспорта">
+          {(
+            [
+              ['m4a', 'M4A (AAC)'],
+              ['mp3', 'MP3'],
+              ['wav', 'WAV (без сжатия)'],
+            ] as const
+          ).map(([fmt, label]) => (
+            <button key={fmt} className="chip" aria-pressed={format === fmt} onClick={() => setFormat(fmt)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <p role="alert" style={{ color: 'var(--danger)' }}>{error}</p>}
+      {status && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }} className="small">
+            <span>
+              {status.status === 'done'
+                ? 'Микс готов к скачиванию'
+                : status.status === 'error'
+                  ? `Ошибка: ${status.error ?? 'не удалось свести микс'}`
+                  : `Сводим трек ${status.trackIndex} из ${status.totalTracks}…`}
+            </span>
+            <strong className="tnum">{pct}%</strong>
+          </div>
+          <div className="progress">
+            <i style={{ width: `${pct}%` }} />
+          </div>
+          {status.status === 'done' && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              <a className="btn btn-primary btn-sm" href={api.mixExportDownloadUrl(status.jobId)} download>
+                <DownloadSimple size={16} /> Скачать аудио (.{status.format})
+              </a>
+              <a className="btn btn-secondary btn-sm" href={api.mixExportTracklistUrl(status.jobId, 'cue')} download>
+                <FileText size={16} /> Скачать .CUE
+              </a>
+              <a className="btn btn-ghost btn-sm" href={api.mixExportTracklistUrl(status.jobId, 'txt')} download>
+                <FileText size={16} /> Треклист .TXT
+              </a>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export function LikedPage() {
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
-  const liked = useMemo(() => order.map((id) => map.get(id)!).filter((t) => t && t.reaction > 0).sort((a, b) => (b.likedAt ?? b.addedAt) - (a.likedAt ?? a.addedAt) || a.id.localeCompare(b.id)), [order, map]);
+  const retained = useRef<Map<string, number>>(new Map());
+  const liked = useMemo(() => {
+    const items: Track[] = [];
+    for (const id of order) {
+      const t = map.get(id);
+      if (!t) continue;
+      if (t.reaction > 0) {
+        if (!retained.current.has(id)) retained.current.set(id, t.likedAt ?? t.addedAt);
+        items.push(t);
+      } else if (retained.current.has(id)) {
+        items.push(t);
+      }
+    }
+    return items.sort((a, b) => (retained.current.get(b.id) ?? b.likedAt ?? b.addedAt) - (retained.current.get(a.id) ?? a.likedAt ?? a.addedAt) || a.id.localeCompare(b.id));
+  }, [order, map]);
+  const activeLiked = liked.filter((t) => t.reaction > 0);
   const disliked = useMemo(() => order.map((id) => map.get(id)!).filter((t) => t && t.reaction < 0), [order, map]);
   const [query, setQuery] = useState('');
   const [showDisliked, setShowDisliked] = useState(false);
@@ -191,7 +377,7 @@ export function LikedPage() {
   };
   return (
     <div className="main-inner collection-studio liked-studio">
-      <CollectionHeader disabled={!filtered.length} kind="Коллекция" title="Любимое" sub={`${tracksWord(liked.length)} · ${fmtTotal(liked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => liked.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
+      <CollectionHeader disabled={!filtered.length} kind="Коллекция" title="Любимое" sub={`${tracksWord(activeLiked.length)} · ${fmtTotal(activeLiked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => filtered.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
       {liked.length > 0 && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">Поиск в любимом</span><input type="search" placeholder="Найти то самое" value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(filtered.length)}</span></div>}
       <TrackList tracks={filtered} onPlay={(i) => play(i)} emptyText={query ? 'Ничего не нашлось. Попробуйте другое название.' : 'Отмечайте треки сердцем — здесь будет ваша личная коллекция.'} />
       {disliked.length > 0 && (
@@ -238,13 +424,14 @@ export function HistoryPage() {
             if (!t) return null;
             return (
               <div key={h.id} className="track-row history-row">
-                <span className="t-main">
+                <button type="button" className="t-main" aria-label={`Слушать: ${t.title}`}
+                  onClick={() => void controller.playTracks([t.id], 0, { type: 'library', label: 'История' })}>
                   <Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={40} />
                   <span style={{ minWidth: 0 }}>
                     <div className="t-title ellipsis">{t.title}</div>
                     <div className="t-artist ellipsis">{t.artist}</div>
                   </span>
-                </span>
+                </button>
                 <span className="small col-album">{fmtDate(h.startedAt)}</span>
                 <span className="small col-bpm">
                   <span className={`tag ${h.endReason === 'skip' ? 'warn' : h.endReason === 'transition' ? 'accent' : ''}`}>{END_LABEL[h.endReason ?? ''] ?? 'играл'}</span>

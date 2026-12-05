@@ -1,7 +1,9 @@
+import { WindowControls } from './WindowControls.tsx';
 import { TrackArtists } from './TrackArtists.tsx';
 import { Radio } from '@phosphor-icons/react';
 import { startSimilar } from '../lib/radio.ts';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CaretDown,
   CaretRight,
@@ -27,32 +29,45 @@ import {
   PictureInPicture,
   ArrowsOut,
   PushPin,
+  DotsThree,
+  TextAa,
+  PaintBrush,
 } from '@phosphor-icons/react';
 import { desktop } from '../lib/desktop.ts';
 import { setSleep, sleepEndOfTrack, sleepLeft, sleepMinutes, useSleep } from '../lib/sleepTimer.ts';
 import { useSwipe } from '../lib/swipe.ts';
 import { systemVolume, type PlayerSnapshot } from '../audio/controller.ts';
-import { artColors } from '../lib/color.ts';
+import { artColors, deriveDynamicAccent, rawArtColors } from '../lib/color.ts';
 import { fmtTime, methodShort } from '../lib/format.ts';
 import { trackAlbumHref, go } from '../lib/router.ts';
-import type { Track } from '../lib/api.ts';
+import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
-import { LyricsPanel } from './LyricsPanel.tsx';
 import { usePlayerLayout } from '../lib/player-layout.ts';
+import { usePlayerCustom } from '../lib/player-custom.ts';
+import { openAppearanceEditor } from './PlayerCustomizerModal.tsx';
+import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
+import { SimpleSeekbar } from './SimpleSeekbar.tsx';
+import { WaveformSeekbar } from './WaveformSeekbar.tsx';
+import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
+import { PartyMode } from './PartyMode.tsx';
 
 type Rgb = [number, number, number];
 const SPRUCE: [Rgb, Rgb] = [[28, 74, 52], [8, 26, 18]];
 const lerp = (x: Rgb, y: Rgb, k: number): Rgb => [0, 1, 2].map((i) => x[i] + (y[i] - x[i]) * k) as Rgb;
 export const smooth = (k: number) => k * k * (3 - 2 * k);
 
-/** Artwork colours pulled toward spruce green so the app keeps its forest tone. */
-async function artPair(url: string | null | undefined): Promise<[Rgb, Rgb]> {
+/** Artwork colours pulled toward spruce green so the app keeps its forest tone (or raw for Dynamic theme). */
+async function artPair(url: string | null | undefined, dynamicTheme = false): Promise<[Rgb, Rgb]> {
   if (!url) return SPRUCE;
   try {
+    if (dynamicTheme) {
+      const [a, b] = await rawArtColors(url);
+      return [a as Rgb, b as Rgb];
+    }
     const [a, b] = await artColors(url);
     return [lerp(a as Rgb, SPRUCE[0], 0.3), lerp(b as Rgb, SPRUCE[1], 0.45)];
   } catch {
@@ -60,14 +75,23 @@ async function artPair(url: string | null | undefined): Promise<[Rgb, Rgb]> {
   }
 }
 
+const DYNAMIC_ACCENT_PROPS = ['--art-accent', '--art-accent-soft', '--art-accent-wash', '--art-on-accent'] as const;
+
+function clearDynamicAccentVars(): void {
+  const style = document.documentElement.style;
+  for (const prop of DYNAMIC_ACCENT_PROPS) style.removeProperty(prop);
+}
+
 // One animator for the whole page: --art glides toward its target instead of jumping.
-const art = { cur: SPRUCE.map((c) => [...c]) as [Rgb, Rgb], target: SPRUCE, raf: 0 };
+const art = { cur: SPRUCE.map((c) => [...c]) as [Rgb, Rgb], target: SPRUCE, raf: 0, lastWrite: 0, lastA: '', lastB: '' };
 function glideArt(target: [Rgb, Rgb], instant: boolean) {
   art.target = target;
   const root = document.documentElement;
   const write = () => {
-    root.style.setProperty('--art', art.cur[0].map(Math.round).join(' '));
-    root.style.setProperty('--art-2', art.cur[1].map(Math.round).join(' '));
+    const a = art.cur[0].map(Math.round).join(' ');
+    const b = art.cur[1].map(Math.round).join(' ');
+    if (a !== art.lastA) { root.style.setProperty('--art', a); art.lastA = a; }
+    if (b !== art.lastB) { root.style.setProperty('--art-2', b); art.lastB = b; }
   };
   if (instant) {
     art.cur = [[...target[0]], [...target[1]]] as [Rgb, Rgb];
@@ -75,10 +99,15 @@ function glideArt(target: [Rgb, Rgb], instant: boolean) {
     return;
   }
   if (art.raf) return;
-  const step = () => {
+  const step = (now: number) => {
+    if (now - art.lastWrite < 48) {
+      art.raf = requestAnimationFrame(step);
+      return;
+    }
+    art.lastWrite = now;
     let far = false;
     for (const j of [0, 1]) {
-      art.cur[j] = lerp(art.cur[j], art.target[j], 0.06);
+      art.cur[j] = lerp(art.cur[j], art.target[j], 0.14);
       if (art.cur[j].some((v, i) => Math.abs(v - art.target[j][i]) > 0.5)) far = true;
     }
     write();
@@ -90,17 +119,38 @@ function glideArt(target: [Rgb, Rgb], instant: boolean) {
 /**
  * Pushes the artwork colour into CSS variables (the artwork supplies the colour).
  * During an AutoMix blend the colour follows the blend: from A's cover to B's by `k`.
+ * When `ui.theme === 'dynamic'`, also drives WCAG-accessible accent tokens without spruce pull.
  */
 export function useArtColor(url: string | null | undefined, nextUrl?: string | null, k = 0): void {
   const reduced = useReducedMotion();
+  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
+  const dynamicTheme = theme === 'dynamic';
   const [pairs, setPairs] = useState<[[Rgb, Rgb], [Rgb, Rgb]] | null>(null);
   useEffect(() => {
     let alive = true;
-    void Promise.all([artPair(url), artPair(nextUrl ?? url)]).then((p) => alive && setPairs(p));
+    void Promise.all([artPair(url, dynamicTheme), artPair(nextUrl ?? url, dynamicTheme)]).then((p) => alive && setPairs(p));
     return () => {
       alive = false;
     };
-  }, [url, nextUrl]);
+  }, [url, nextUrl, dynamicTheme]);
+  useEffect(() => {
+    if (!dynamicTheme) {
+      clearDynamicAccentVars();
+      return;
+    }
+    if (!pairs) return;
+    const e = smooth(Math.max(0, Math.min(1, k)));
+    const blended = lerp(pairs[0][0], pairs[1][0], e);
+    const tokens = deriveDynamicAccent(blended);
+    const style = document.documentElement.style;
+    style.setProperty('--art-accent', tokens.accent);
+    style.setProperty('--art-accent-soft', tokens.accentSoft);
+    style.setProperty('--art-accent-wash', tokens.accentWash);
+    style.setProperty('--art-on-accent', tokens.onAccent);
+    return () => {
+      if (useApp.getState().settings?.ui.theme !== 'dynamic') clearDynamicAccentVars();
+    };
+  }, [pairs, k, dynamicTheme]);
   useEffect(() => {
     if (!pairs) return;
     const e = smooth(Math.max(0, Math.min(1, k)));
@@ -108,15 +158,7 @@ export function useArtColor(url: string | null | undefined, nextUrl?: string | n
   }, [pairs, k, reduced]);
 }
 
-/** Covers and colour of the current moment: during a blend, from A to B by its progress. */
-export function useBlend(p: PlayerSnapshot) {
-  const tr = p.transition?.active ? p.transition : null;
-  const from = tr ? trackOf(tr.plan.fromTrackId) : trackOf(p.queue[p.index]?.trackId);
-  const to = tr ? trackOf(tr.plan.toTrackId) : undefined;
-  return { from, to: to && to.id !== from?.id ? to : undefined, k: tr ? tr.progress : 0 };
-}
-
-export function Seekbar({ p, compact = false }: { p: PlayerSnapshot; compact?: boolean }) {
+export function Seekbar({ p, compact = false }: { p: Pick<PlayerSnapshot, 'duration' | 'position' | 'nextPlan' | 'transition'>; compact?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<number | null>(null);
   const dur = p.duration || 0;
@@ -175,39 +217,42 @@ export function Seekbar({ p, compact = false }: { p: PlayerSnapshot; compact?: b
   );
 }
 
-export function AutoMixStatus({ p }: { p: PlayerSnapshot }) {
-  const enabled = useApp((s) => s.settings?.automix.enabled ?? true);
-  if (!enabled) return <span className="automix-pill off">AutoMix выключен</span>;
-  const tr = p.transition;
-  if (tr?.active) {
-    return (
-      <span className="automix-pill active mixing" title={`${methodShort(tr.plan)} · вход ${fmtTime(tr.plan.bEntry)}`}>
-        <span className="mix-bars" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
-        </span>
-        Сведение
-        <span className="mix-progress" aria-hidden="true">
-          <i style={{ width: `${Math.round(tr.progress * 100)}%` }} />
-        </span>
-      </span>
-    );
-  }
-  const plan = p.nextPlan;
-  if (!plan) return p.index >= 0 && p.status !== 'idle' ? <span className="automix-pill off">{p.nextPending.length ? 'AutoMix · подготовка' : 'AutoMix · ожидает следующий трек'}</span> : null;
-  const left = Math.max(0, plan.aExit - p.position);
+function NextCountdown({ aExit, prefix, method }: { aExit: number; prefix: string; method: string }) {
+  const sec = useApp((s) => Math.max(0, Math.round(aExit - s.player.position)));
   return (
-    <span className="automix-pill" title={`${plan.reasons.join('\n')}\nВход следующего трека: ${fmtTime(plan.bEntry)}`}>
+    <>
       <span className="pulse" aria-hidden="true" />
-      {p.nextPending.length ? 'анализ… ' : ''}
-      {methodShort(plan)} через {fmtTime(left)}
-    </span>
+      <span className="ellipsis">{prefix}{method} через {fmtTime(sec)}</span>
+    </>
   );
 }
 
-function Volume({ p }: { p: PlayerSnapshot }) {
+export function AutoMixStatus({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
+  const enabled = useApp((s) => s.settings?.automix.enabled ?? true);
+  if (!enabled) return null;
+  const tr = p.transition;
+  if (tr?.active) {
+    return <TransitionMomentHud transition={tr} compact={compact} />;
+  }
+  const plan = p.nextPlan;
+  if (!plan) return p.index >= 0 && p.status !== 'idle' ? <span className="automix-pill off">{p.nextPending.length ? 'AutoMix · подготовка' : 'AutoMix · ожидает следующий трек'}</span> : null;
+  return (
+    <NextStylePicker
+      plan={plan}
+      label={<NextCountdown aExit={plan.aExit} prefix={p.nextPending.length ? 'анализ… ' : ''} method={methodShort(plan)} />}
+    />
+  );
+}
+
+function MixActions({ p, compact = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'transition' | 'nextPlan' | 'nextPending'>; compact?: boolean }) {
+  const enabled = useApp((s) => s.settings?.automix.enabled ?? true);
+  if (!enabled) return null;
+  return <div className="player-mix-actions">
+    <AutoMixStatus p={p} compact={compact} />
+  </div>;
+}
+
+function Volume({ p }: { p: Pick<PlayerSnapshot, 'volume' | 'muted'> }) {
   if (systemVolume) return null;
   const v = p.muted ? 0 : p.volume;
   const Icon = v === 0 ? SpeakerSlash : v < 0.5 ? SpeakerLow : SpeakerHigh;
@@ -232,14 +277,14 @@ function Volume({ p }: { p: PlayerSnapshot }) {
   );
 }
 
-function Controls({ p, big = false }: { p: PlayerSnapshot; big?: boolean }) {
+function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'repeat' | 'shuffle' | 'context' | 'transition' | 'nextPlan'>; big?: boolean }) {
   const mixOnNext = useApp((s) => (s.settings?.automix.enabled ?? true) && (s.settings?.automix.mixOnNext ?? true));
-  const playing = p.status === 'playing' || p.status === 'buffering';
+  const playing = p.status === 'playing' || p.status === 'buffering' || p.status === 'loading';
   const size = big ? 28 : 20;
   const RepeatIcon = p.repeat === 'one' ? RepeatOnce : Repeat;
   const wave = p.context?.type === 'wave' || p.context?.type === 'yandex-wave';
   return (
-    <div className={big ? 'fp-controls' : 'pb-controls'}>
+    <div className={big ? 'fp-controls' : 'pb-controls'} role="group" aria-label="Управление воспроизведением">
       <button className="icon-btn" aria-pressed={p.shuffle} aria-label="Перемешать" onClick={() => controller.toggleShuffle()} disabled={wave} title={wave ? 'В «Моей волне» порядок подбирается автоматически' : undefined}>
         <Shuffle size={size} />
       </button>
@@ -274,11 +319,31 @@ export function CompactToggle() {
 
 function SleepMenu() {
   const mode = useSleep((s) => s.mode);
-  useApp((s) => s.player.position); // re-render for the countdown
+  const [open, setOpen] = useState(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  const [, setClock] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!details.current?.contains(event.target as Node) && details.current) details.current.open = false;
+    };
+    document.addEventListener('pointerdown', dismiss);
+    const tick = mode && mode.kind !== 'queue' ? setInterval(() => setClock(Date.now()), 1000) : undefined;
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      clearInterval(tick);
+    };
+  }, [open, mode]);
   const left = sleepLeft(mode);
   const [custom, setCustom] = useState(false);
   const close = (e: React.MouseEvent) => (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
-  return <details className="sleep-menu">
+  return <details className="sleep-menu" ref={details} onToggle={(e) => setOpen(e.currentTarget.open)}
+    onKeyDown={(e) => {
+      if (e.key !== 'Escape' || !e.currentTarget.open) return;
+      e.stopPropagation();
+      e.currentTarget.open = false;
+      e.currentTarget.querySelector('summary')?.focus();
+    }}>
     <summary className={`icon-btn ${mode ? 'on' : ''}`} aria-label={mode ? 'Таймер сна включён' : 'Таймер сна'} title={mode ? (left !== null ? `Сон через ${fmtTime(left)}` : 'Сон в конце очереди') : 'Таймер сна'}><MoonStars size={19} weight={mode ? 'fill' : 'regular'} /></summary>
     <div role="menu">
       <p className="caption muted">{mode ? (left !== null ? `Музыка затихнет через ${fmtTime(left)}` : 'Затихнет в конце очереди') : 'Плавно остановить музыку'}</p>
@@ -294,7 +359,12 @@ function SleepMenu() {
 }
 
 export function PlayerBar() {
-  const p = useApp((s) => s.player);
+  const p = useApp(useShallow(({ player }) => ({
+    queue: player.queue, index: player.index, status: player.status, repeat: player.repeat,
+    shuffle: player.shuffle, context: player.context, transition: player.transition?.active ? player.transition : null,
+    nextPlan: player.nextPlan, nextPending: player.nextPending,
+    volume: player.volume, muted: player.muted, continuation: player.continuation,
+  })));
   const queueOpen = useApp((s) => s.queueOpen);
   const setQueueOpen = useApp((s) => s.setQueueOpen);
   const panel = useApp((s) => s.panel);
@@ -302,26 +372,23 @@ export function PlayerBar() {
   const setFull = useApp((s) => s.setFullPlayer);
   const t = trackOf(p.queue[p.index]?.trackId);
   const blend = useBlend(p);
-  const upcoming = trackOf(p.queue[p.index + 1]?.trackId);
+  const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
   useArtColor(blend.from?.coverUrl ?? t?.coverUrl, blend.to?.coverUrl, blend.k);
   return (
     <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label="Плеер">
       <div className="pb-left">
         {t ? (
           <>
-            <button onClick={() => setFull(true)} aria-label="Открыть полноэкранный плеер" style={{ flex: 'none' }}>
-              <Swap k={t.id}><Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={56} /></Swap>
+            <button data-player-cover onClick={() => setFull(true)} aria-label="Открыть полноэкранный плеер">
+              <Swap k={t.id}><Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} /></Swap>
             </button>
-            <div className="pb-track-info" style={{ minWidth: 0 }}>
-              <span className="pb-overline">{p.status === 'playing' ? 'Сейчас играет' : p.status === 'buffering' ? 'Готовим звук' : 'Ваша музыка'}</span>
-              <div className="t-title ellipsis" style={{ fontSize: 14 }}>
+            <div className="pb-track-info">
+              <div className="t-title ellipsis">
                 <Swap k={t.id}>{t.title}</Swap>
               </div>
               <div className="small muted ellipsis"><Swap k={t.id}><TrackArtists track={t} /></Swap></div>
             </div>
-            <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
-              <Heart size={18} weight={t.reaction > 0 ? 'fill' : 'regular'} />
-            </button>
+            <MixActions p={p} compact />
           </>
         ) : (
           <span className="small dim">Ничего не играет</span>
@@ -329,26 +396,26 @@ export function PlayerBar() {
       </div>
       <div className="pb-center">
         <Controls p={p} />
-        <Seekbar p={p} />
+        <SeekSlot trackId={t?.id} />
       </div>
       <div className="pb-right">
-        <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-label={upcoming ? `Дальше: ${upcoming.title}. Открыть очередь` : 'Открыть очередь'}>
+        <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title="Очередь" aria-label={upcoming ? `Дальше: ${upcoming.title}. Открыть очередь` : 'Очередь'}>
           {upcoming ? <><Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={30} /><span><span>Дальше</span><strong>{upcoming.title}</strong></span><Queue size={16} /></>
             : p.continuation ? <><span><span>Дальше</span><strong>{p.continuation}</strong></span><Queue size={16} /></> : <span>Ваша очередь <Queue size={16} /></span>}
         </button>
         <div className="pb-tools">
+        <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label="Нравится" title="Нравится" disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
+          <Heart size={19} weight={t?.reaction && t.reaction > 0 ? 'fill' : 'regular'} />
+        </button>
         <button className="icon-btn" aria-label="Диагностика AutoMix" onClick={() => go('/diagnostics')}>
           <ChartLine size={20} />
         </button>
-        <SleepMenu />
+        {!desktop && <SleepMenu />}
         <button className="icon-btn" aria-pressed={panel === 'lyrics'} aria-label="Текст песни" title="Текст" onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} disabled={!t}>
           <MicrophoneStage size={20} />
         </button>
         <button className="icon-btn" aria-pressed={panel === 'sound'} aria-label="Звук" title="Звук" onClick={() => setPanel(panel === 'sound' ? null : 'sound')}>
           <SlidersHorizontal size={20} />
-        </button>
-        <button className="icon-btn" aria-pressed={queueOpen} aria-label="Очередь" onClick={() => setQueueOpen(!queueOpen)}>
-          <Queue size={20} />
         </button>
         <Volume p={p} />
         <button className="icon-btn" aria-label="Полноэкранный плеер" onClick={() => setFull(true)} disabled={!t}>
@@ -361,10 +428,26 @@ export function PlayerBar() {
   );
 }
 
+function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string; compact?: boolean; mini?: boolean }) {
+  const p = useApp(useShallow(({ player }) => ({
+    duration: player.duration, position: player.position, nextPlan: player.nextPlan,
+    transition: player.transition?.active ? player.transition : null,
+  })));
+  const style = usePlayerCustom().scrubberStyle;
+  if (style === 'bar') return <SimpleSeekbar p={p} compact={compact} mini={mini} />;
+  if (style === 'minimal') return <SimpleSeekbar p={p} compact={compact} mini={mini} minimal />;
+  return <WaveformSeekbar p={p} trackId={trackId} compact={compact} mini={mini} />;
+}
+
 export function MiniPlayer() {
-  const p = useApp((s) => s.player);
+  const p = useApp(useShallow((s) => ({
+    trackId: s.player.queue[s.player.index]?.trackId,
+    status: s.player.status,
+    plan: s.player.transition?.active ? s.player.transition.plan : undefined,
+  })));
   const setFull = useApp((s) => s.setFullPlayer);
-  const t = trackOf(p.queue[p.index]?.trackId);
+  const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
+  const t = useApp((s) => p.trackId ? s.tracks.get(p.trackId) : undefined);
   // In the desktop mini-player the cover brings the full window back.
   const open = () => (document.documentElement.classList.contains('compact') ? void desktop?.setCompact(false) : setFull(true));
   const swipe = useSwipe(() => ({ left: () => void controller.nextTrack(), right: () => void controller.prevTrack(), up: open }));
@@ -372,89 +455,57 @@ export function MiniPlayer() {
   const playing = p.status === 'playing' || p.status === 'buffering';
   return (
     <div className="mini-player" {...swipe}>
-      <button onClick={open} aria-label="Открыть плеер">
+      <div className="mini-capsule-drag" aria-hidden="true" />
+      <button data-player-cover onClick={open} aria-label="Открыть плеер">
         <Swap k={t.id}><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /></Swap>
       </button>
       <button onClick={open} style={{ minWidth: 0, textAlign: 'left' }}>
         <div className="t-title ellipsis" style={{ fontSize: 14 }}>
           <Swap k={t.id}>{t.title}</Swap>
         </div>
-        <div className="caption muted ellipsis"><Swap k={p.transition?.active ? 'mix' : t.id}>{p.transition?.active ? `AutoMix · ${methodShort(p.transition.plan)}` : t.artist}</Swap></div>
+        <div className="caption muted ellipsis"><Swap k={p.plan && automixEnabled ? 'mix' : t.id}>{p.plan && automixEnabled ? `AutoMix · ${methodShort(p.plan)}` : t.artist}</Swap></div>
       </button>
       <div style={{ display: 'flex', alignItems: 'center' }}>
         <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-label="Нравится" aria-pressed={t.reaction > 0} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
-          <Heart size={22} weight={t.reaction > 0 ? 'fill' : 'regular'} />
+          <Heart size={20} weight={t.reaction > 0 ? 'fill' : 'regular'} />
         </button>
         <button className="icon-btn compact-only" aria-label="Предыдущий" onClick={() => void controller.prevTrack()}><SkipBack size={20} weight="fill" /></button>
-        <button className="icon-btn" aria-label={playing ? 'Пауза' : 'Слушать'} onClick={() => controller.toggle()} style={{ color: 'var(--text)' }}>
+        <button className="icon-btn mini-play-btn" aria-label={playing ? 'Пауза' : 'Слушать'} onClick={() => controller.toggle()} style={{ color: 'var(--text)' }}>
           {p.status === 'loading' ? <CircleNotch size={24} className="spin" /> : playing ? <Pause size={24} weight="fill" /> : <Play size={24} weight="fill" />}
         </button>
         <button className="icon-btn compact-only" aria-label="Следующий" onClick={() => void controller.nextTrack()}><SkipForward size={20} weight="fill" /></button>
       </div>
-      <div className="mini-progress" aria-hidden="true">
-        <i style={{ width: `${p.duration ? (p.position / p.duration) * 100 : 0}%` }} />
+      <div className="mini-wave-strip">
+        <SeekSlot trackId={t.id} compact mini />
       </div>
-    </div>
-  );
-}
-
-type Layer = { track: Track; opacity?: number; enter?: boolean };
-
-/**
- * Cover crossfade: during an AutoMix blend B's cover fades in at the blend's own pace.
- * Keys are track ids, so the incoming layer stays the same element after the swap and
- * never flashes; a plain skip fades the new cover over the old one.
- */
-function CoverStack({ current, from, to, k }: { current: Track; from?: Track; to?: Track; k: number }) {
-  const blended = useRef<string | null>(null);
-  if (to) blended.current = to.id;
-  // Derived during render, so the old cover never disappears for a frame.
-  const [shown, setShown] = useState<{ cur: Track; leaving: Track | null }>({ cur: current, leaving: null });
-  if (shown.cur.id !== current.id) setShown({ cur: current, leaving: blended.current === current.id ? null : shown.cur });
-  const leaving = shown.leaving;
-  useEffect(() => {
-    if (!leaving) return;
-    const t = setTimeout(() => setShown((s) => ({ ...s, leaving: null })), 900);
-    return () => clearTimeout(t);
-  }, [leaving]);
-  // When a blend ends early, B is not fully opaque yet: keep A underneath until it is.
-  const [blendFrom, setBlendFrom] = useState<Track | null>(null);
-  const [hold, setHold] = useState<Track | null>(null);
-  if (to && from && blendFrom?.id !== from.id) setBlendFrom(from);
-  if (!(to && from) && blendFrom) {
-    setHold(blendFrom);
-    setBlendFrom(null);
-  }
-  useEffect(() => {
-    if (!hold) return;
-    const t = setTimeout(() => setHold(null), 700);
-    return () => clearTimeout(t);
-  }, [hold]);
-  const under = leaving ?? hold;
-  const layers: Layer[] = to && from
-    ? [{ track: from }, { track: to, opacity: smooth(Math.max(0, Math.min(1, k))) }]
-    : [...(under && under.id !== current.id ? [{ track: under }] : []), { track: current, enter: !!leaving }];
-  return (
-    <div className="fp-covers">
-      {layers.map(({ track, opacity, enter }) => (
-        <div key={track.id} className={`fp-cover-layer ${enter ? 'enter' : ''}`} style={opacity === undefined ? undefined : { opacity }}>
-          <Cover url={track.coverUrl} seed={track.album || track.id} alt={track.id === current.id ? `Обложка: ${track.album || track.title}` : ''} />
-        </div>
-      ))}
     </div>
   );
 }
 
 export function FullPlayer() {
-  const p = useApp((s) => s.player);
+  const p = useApp(useShallow(({ player }) => ({
+    queue: player.queue,
+    index: player.index,
+    status: player.status,
+    repeat: player.repeat,
+    shuffle: player.shuffle,
+    context: player.context,
+    transition: player.transition?.active ? player.transition : null,
+    nextPlan: player.nextPlan,
+    nextPending: player.nextPending,
+    volume: player.volume,
+    muted: player.muted,
+    continuation: player.continuation,
+  })));
   const setFull = useApp((s) => s.setFullPlayer);
+  const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
+  const custom = usePlayerCustom();
   const t = trackOf(p.queue[p.index]?.trackId);
   const plan = p.transition?.active ? p.transition.plan : p.nextPlan;
   const next = trackOf(plan?.toTrackId ?? p.queue[p.index + 1]?.trackId);
   const blend = useBlend(p);
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, () => setFull(false));
   // Swipe down closes only from the top, so it never fights scrolling back up.
   const atTop = () => (bodyRef.current?.scrollTop ?? 0) <= 0 && (dialogRef.current?.scrollTop ?? 0) <= 0;
   // Phone layout: slide down (.is-closing in apps/mobile), then unmount.
@@ -468,8 +519,13 @@ export function FullPlayer() {
   const swipeCover = useSwipe(() => ({ left: () => void controller.nextTrack(), right: () => void controller.prevTrack(), ...(atTop() ? { down: close } : {}) }));
   const reduced = useReducedMotion();
   const [showQueue, setShowQueue] = useState(false);
-  const [showLyrics, setShowLyrics] = useState(false);
-  const [lyricsOpened, setLyricsOpened] = useState(false);
+  const [partyMode, setPartyMode] = useState(false);
+  useDialogFocus(dialogRef, () => {
+    if (showQueue) {
+      setShowQueue(false);
+      dialogRef.current?.querySelector<HTMLElement>('.fp-top [aria-pressed][aria-label="Очередь"]')?.focus({ preventScroll: true });
+    } else close();
+  });
   usePlayerLayout(dialogRef, reduced);
   // Caption buttons are native and paint above the page: make their strip
   // transparent here, otherwise its fixed dark color shows as a box over the
@@ -498,34 +554,15 @@ export function FullPlayer() {
     e.currentTarget.style.removeProperty('--px');
     e.currentTarget.style.removeProperty('--py');
   };
-  return (
-    <div className="full-player" role="dialog" aria-modal="true" aria-label="Сейчас играет" ref={dialogRef}>
-      <PlayerBackdrop cover={t.coverUrl} next={blend.to?.coverUrl ?? null} k={blend.k} />
-      <div className="fp-top" {...swipeTop}>
-        <button className="icon-btn" aria-label="Свернуть" onClick={close}>
-          <CaretDown size={24} />
-        </button>
-        <div className="small fp-source">
-          <div className="dim caption">{p.context ? 'Играет из' : 'Сейчас играет'}</div>
-          <div style={{ fontWeight: 700 }}>{p.context?.label ?? 'Очередь'}</div>
-        </div>
-        <button className="icon-btn" aria-label="Очередь" aria-pressed={showQueue} onClick={() => setShowQueue(!showQueue)}>
-          <Queue size={22} />
-        </button>
-      </div>
-      {showQueue && <QueuePanel className="fp-queue" onClose={() => setShowQueue(false)} />}
-      <div className="fp-body" ref={bodyRef}>
-        <div className={`fp-art-stage ${showLyrics ? 'shows-lyrics' : ''}`}>
-          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} inert={showLyrics} aria-hidden={showLyrics} onPointerMove={tilt} onPointerLeave={untilt} {...(showLyrics ? {} : swipeCover)}>
-            <div className="fp-vinyl" aria-hidden="true" />
-            <CoverStack current={t} from={blend.from} to={blend.to} k={blend.k} />
-          </div>
-          {lyricsOpened && <div className="fp-lyrics-layer" inert={!showLyrics} aria-hidden={!showLyrics}><LyricsPanel embedded onClose={() => setShowLyrics(false)} /></div>}
-        </div>
-        <div className="fp-info">
-          <div className="fp-track-heading">
+
+  const renderBlock = (id: (typeof custom.layout.controlsOrder)[number]) => {
+    if (custom.layout.hiddenBlocks.includes(id)) return null;
+    switch (id) {
+      case 'meta':
+        return (
+          <div key="meta" className="fp-block fp-track-heading" data-player-block="meta">
             <p className="fp-eyebrow"><span className="session-dot" data-playing={p.status === 'playing' || p.status === 'buffering'} aria-hidden="true" />{p.status === 'playing' || p.status === 'buffering' ? 'Сейчас играет' : 'На паузе'}</p>
-            <h1 className="fp-title">
+            <h1 className="fp-title" data-length={t.title.length > 60 ? 'long' : t.title.length > 45 ? 'medium' : undefined}>
               <Swap k={t.id}>
                 {t.album ? <a className="fp-link" href={trackAlbumHref(t)} onClick={() => setFull(false)}><SplitWords text={t.title} /></a> : <SplitWords text={t.title} />}
               </Swap>
@@ -534,43 +571,123 @@ export function FullPlayer() {
               <Swap k={t.id} className="swap-late">
                 <span>
                   <TrackArtists track={t} className="fp-link" onNavigate={() => setFull(false)} />
-                  {t.album ? <> <span className="dim">·</span> <a className="fp-link dim" href={trackAlbumHref(t)} onClick={() => setFull(false)}>{t.album}</a></> : null}
+                  {t.album && t.album !== t.title ? <> <span className="dim">·</span> <a className="fp-link dim" href={trackAlbumHref(t)} onClick={() => setFull(false)}>{t.album}</a></> : null}
                 </span>
               </Swap>
             </div>
           </div>
-          <div className="fp-listening-tools">
-            <div className="fp-reactions" role="group" aria-label="Оценить трек">
+        );
+      case 'automix':
+        return automixEnabled && custom.layout.showAutomixPill ? (
+          <div key="automix" className="fp-block" data-player-block="automix">
+            <MixActions p={p} />
+          </div>
+        ) : null;
+      case 'scrubber':
+        return (
+          <div key="scrubber" className="fp-block" data-player-block="scrubber">
+            <SeekSlot trackId={t.id} />
+          </div>
+        );
+      case 'transport':
+        return (
+          <div key="transport" className="fp-block" data-player-block="transport">
+            <Controls p={p} big />
+          </div>
+        );
+      case 'extras':
+        return (
+          <div key="extras" className="fp-block fp-listening-tools" data-player-block="extras">
+            <div className="fp-reactions" role="group" aria-label="Действия с треком">
               <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label="Нравится" onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
                 <Heart size={23} weight={t.reaction > 0 ? 'fill' : 'regular'} />
               </button>
-              <button className="icon-btn fp-lyrics-toggle" aria-label={showLyrics ? 'Показать обложку' : 'Показать текст песни'} title="Текст песни" aria-pressed={showLyrics} onClick={() => { if (!showLyrics) { setLyricsOpened(true); useApp.getState().setPanel(null); } setShowLyrics(!showLyrics); }}><MicrophoneStage size={23} /></button>
-              <button className="icon-btn" aria-pressed={t.reaction < 0} aria-label="Не нравится" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}>
-                <HeartBreak size={23} weight={t.reaction < 0 ? 'fill' : 'regular'} />
+              <button className="icon-btn fp-party-toggle" aria-label="Режим вечеринки" title="Режим вечеринки и караоке" onClick={() => setPartyMode(true)}>
+                <TextAa size={23} />
               </button>
-              <button className="icon-btn" aria-label="Похожее на этот трек" title="Дальше — похожее на этот трек" disabled={t.reaction < 0} onClick={() => void startSimilar(t)}><Radio size={23} /></button>
+              {!desktop && <button className="icon-btn" aria-pressed={t.reaction < 0} aria-label="Не нравится" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}>
+                <HeartBreak size={23} weight={t.reaction < 0 ? 'fill' : 'regular'} />
+              </button>}
+              {!desktop && <button className="icon-btn" aria-label="Похожее на этот трек" title="Дальше — похожее на этот трек" disabled={t.reaction < 0} onClick={() => void startSimilar(t)}><Radio size={23} /></button>}
+              {desktop && <details className="fp-more" onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); e.currentTarget.open = false; e.currentTarget.querySelector('summary')?.focus(); } }}>
+                <summary className="icon-btn" aria-label="Ещё действия с треком" title="Ещё действия"><DotsThree size={23} /></summary>
+                <div role="menu" onClick={(e) => { (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; }}>
+                  <button role="menuitem" onClick={() => void react(t, t.reaction < 0 ? 0 : -1)}><HeartBreak size={18} /> {t.reaction < 0 ? 'Отменить «Не нравится»' : 'Не нравится'}</button>
+                  <button role="menuitem" disabled={t.reaction < 0} onClick={() => void startSimilar(t)}><Radio size={18} /> Похожее на этот трек</button>
+                </div>
+              </details>}
             </div>
-            <Volume p={p} />
+            {custom.layout.showVolume && <Volume p={p} />}
           </div>
-          <Seekbar p={p} />
-          <Controls p={p} big />
-          {next && <section className={`fp-up-next ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
-            <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${next.title}`}>
-              <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
-              <span><span className="fp-next-label">{p.transition?.active ? 'Уже входит в микс' : 'Следом за этим треком'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
-              <CaretRight size={18} aria-hidden="true" />
-            </button>
-          </section>}
-          {!next && p.continuation && <section className="fp-up-next" aria-label="Следующий трек">
-            <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${p.continuation}`}>
-              <span><span className="fp-next-label">Следом за этим треком</span><Swap k="continuation" className="fp-next-copy"><span><strong className="ellipsis">{p.continuation}</strong><span className="caption muted ellipsis">Подбираю похожую музыку…</span></span></Swap></span>
-              <CaretRight size={18} aria-hidden="true" />
-            </button>
-          </section>}
-          {p.transition?.fallback && <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>}
+        );
+      case 'next':
+        return next ? <section key={id} className={`fp-up-next ${automixEnabled && p.transition?.active ? 'is-mixing' : ''}`} data-player-block={id} aria-label={automixEnabled && p.transition?.active ? 'Идёт переход' : 'Следующий трек'}>
+          <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${next.title}`}>
+            <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
+            <span><span className="fp-next-label">{automixEnabled && p.transition?.active ? 'Уже входит в микс' : 'Далее'}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
+            <CaretRight size={18} aria-hidden="true" />
+          </button>
+        </section> : p.continuation ? <section key={id} className="fp-up-next" data-player-block={id} aria-label="Следующий трек">
+          <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`Открыть очередь. Далее: ${p.continuation}`}>
+            <span><span className="fp-next-label">Далее</span><Swap k="continuation" className="fp-next-copy"><span><strong className="ellipsis">{p.continuation}</strong><span className="caption muted ellipsis">Подбираю похожую музыку…</span></span></Swap></span>
+            <CaretRight size={18} aria-hidden="true" />
+          </button>
+        </section> : null;
+      default: {
+        const block = custom.blocks.find((entry) => entry.id === id);
+        return block ? <CustomLayoutBlock key={id} block={block} onNavigate={close} /> : null;
+      }
+    }
+  };
+
+  return (<>
+    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label="Сейчас играет" ref={dialogRef} tabIndex={-1}
+      onPointerDown={(event) => {
+        if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
+        dialogRef.current?.focus({ preventScroll: true });
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 3 && event.button !== 4) return;
+        event.preventDefault();
+        if (event.button === 3) history.back();
+        else history.forward();
+      }}>
+      {custom.layout.showBackdrop && <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
+      <div className="fp-top" {...swipeTop}>
+        {!partyMode && <WindowControls />}
+        <button className="icon-btn" aria-label="Свернуть" onClick={close}>
+          <CaretDown size={24} />
+        </button>
+        <div className="small fp-source">
+          <div className="dim caption">{p.context ? 'Играет из' : 'Сейчас играет'}</div>
+          <div style={{ fontWeight: 700 }}>{p.context?.label ?? 'Очередь'}</div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, gridColumn: 3, justifySelf: 'end' }}>
+          <button className="icon-btn" aria-label="Оформление приложения" title="Оформление приложения" onClick={openAppearanceEditor}>
+            <PaintBrush size={20} />
+          </button>
+          <button className="icon-btn" aria-label="Очередь" aria-pressed={showQueue} onClick={() => setShowQueue(!showQueue)}>
+            <Queue size={22} />
+          </button>
+        </div>
+      </div>
+      {showQueue && <QueuePanel className="fp-queue" onClose={() => setShowQueue(false)} />}
+      <div className="fp-body" ref={bodyRef}>
+        <div className="fp-art-stage">
+          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} {...swipeCover}>
+            {custom.layout.showVinyl && <div className="fp-vinyl" aria-hidden="true" />}
+            <div className="fp-cover-transition" data-player-cover>
+              <CoverStack current={t} from={blend.from} to={blend.to} k={blend.k} />
+            </div>
+          </div>
+        </div>
+        <div className="fp-info">
+          {custom.layout.controlsOrder.map(renderBlock)}
+          {p.transition?.fallback && (desktop ? <div className="caption player-next-help">Звук продолжается с простым переходом. <button className="link" onClick={() => setShowQueue(true)}>Проверить следующий трек</button><details><summary>Подробнее</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}
         </div>
       </div>
       <div />
     </div>
-  );
+    {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
+  </>);
 }

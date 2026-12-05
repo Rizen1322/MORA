@@ -3,12 +3,12 @@ import { api, type PublicTrack, type Track } from './api.ts';
 import type { PlayContext, QueueEntry } from '../audio/controller.ts';
 import { controller, useApp } from '../store/app.ts';
 import { publicPlayer } from '../store/catalog.ts';
-import { asCatalog } from '../pages/Search.tsx';
+import { asCatalog } from './public-tracks.ts';
 import { radioIdentity, rankRadio, tasteSeeds } from './radio-taste.ts';
 import { artistSeeds, continuationFilter, continuationLabel, continuationSeeds, wantsContinuation } from './continue-radio.ts';
 
 export const useRadio = create(() => ({ active: false, loading: false, error: null as string | null }));
-let session: { seen: Set<string>; loading: boolean; retryAt: number; owner: number; cursor: number; abort: AbortController } | null = null;
+let session: { seen: Set<string>; loading: boolean; retryAt: number; owner: number; cursor: number; abort: AbortController; artist?: string } | null = null;
 let startRequest = 0, seedCursor = 0;
 const SEEN_LIMIT = 2000;
 let startAbort: AbortController | null = null, startIntent = 0;
@@ -25,6 +25,13 @@ async function resolveSeed(seed: { title: string; artist: string }, signal: Abor
 
 /** Multi-seed service candidates, filtered/ranked locally with current reactions on every refill. */
 export async function startRadio(seed?: { title: string; artist: string }): Promise<void> {
+  if (controller.autonomousRadio) {
+    useRadio.setState({ loading: true, error: null });
+    try { await controller.startDesktopStation({ kind: 'online', ...(seed ? { seed } : {}) }); }
+    catch (e) { const error = (e as Error).message; useRadio.setState({ error }); useApp.getState().toast(error, 'error'); }
+    finally { useRadio.setState({ loading: false }); }
+    return;
+  }
   const request = ++startRequest, intent = controller.intentVersion;
   startAbort?.abort(); session?.abort.abort();
   const abort = new AbortController(); startAbort = abort; startIntent = intent;
@@ -33,7 +40,9 @@ export async function startRadio(seed?: { title: string; artist: string }): Prom
     // Unlock during the launch gesture, before recommendation network requests.
     await controller.unlockAudio();
     if (request !== startRequest || intent !== controller.intentVersion) return;
-    const seeds = tasteSeeds(library(), seedCursor++);
+    const history = await api.history(200).catch(() => ({ items: [] }));
+    if (request !== startRequest || intent !== controller.intentVersion) return;
+    const seeds = tasteSeeds(library(), seedCursor++ + (history.items[0]?.id ?? 0));
     const primary = seed ?? seeds.shift();
     if (!primary) throw new Error('Поставьте лайк или запустите радио по найденному треку — так появится основа для подбора.');
     const resolved = await Promise.allSettled([primary, ...seeds.slice(0, 2)].map(seed => resolveSeed(seed, abort.signal)));
@@ -46,6 +55,10 @@ export async function startRadio(seed?: { title: string; artist: string }): Prom
     const pool = await candidates(found.map(t => t.externalId), abort.signal);
     if (request !== startRequest || intent !== controller.intentVersion) return;
     const seen = new Set<string>();
+    for (const play of history.items) {
+      const track = useApp.getState().tracks.get(play.trackId);
+      if (track && Date.now() - play.startedAt < 2 * 3600000) seen.add(radioIdentity(track));
+    }
     // The explicit seed may be played again deliberately; subsequent picks respect recency.
     let playlist: PublicTrack[];
     if (seed) {
@@ -53,7 +66,10 @@ export async function startRadio(seed?: { title: string; artist: string }): Prom
       seen.add(radioIdentity(first)); seen.add(`${first.audioProvider}:${first.externalId}`);
       playlist = [first, ...rankRadio([...found.slice(1), ...pool], library(), seen, [first.artist], tuning(), primary)];
     } else {
-      playlist = rankRadio([...found, ...pool], library(), seen, [], tuning(), primary);
+      // Liked seeds describe taste; they must not become the same compulsory opening songs.
+      for (const track of found) { seen.add(radioIdentity(track)); seen.add(`${track.audioProvider}:${track.externalId}`); }
+      const offset = Math.floor(Math.random() * pool.length);
+      playlist = rankRadio([...pool.slice(offset), ...pool.slice(0, offset)], library(), seen, [], tuning(), primary);
     }
     if (!playlist.length) throw new Error('Пока нет свежих рекомендаций. Попробуйте радио по другому треку.');
     // play() changes transport intent itself; only pending recommendation requests need cancelling.
@@ -72,8 +88,8 @@ export async function startRadio(seed?: { title: string; artist: string }): Prom
 controller.subscribe(() => {
   const s = session;
   if (!s && useRadio.getState().loading && controller.intentVersion !== startIntent) startAbort?.abort();
-  if (!s) return;
-  if (publicPlayer.sessionVersion !== s.owner || publicPlayer.remaining < 0) {
+  if (!s) { restoreStation(); return; }
+  if (controller.state.context?.type !== 'online-radio' || publicPlayer.sessionVersion !== s.owner || publicPlayer.remaining < 0) {
     s.abort.abort(); session = null; useRadio.setState({ active: false }); return;
   }
   if (s.loading || Date.now() < s.retryAt || publicPlayer.remaining >= 10) return;
@@ -81,11 +97,11 @@ controller.subscribe(() => {
   if (!last) return;
   s.loading = true;
   void (async () => {
-    const seeds = tasteSeeds(library(), s.cursor++);
+    const seeds = s.artist ? artistSeeds(s.artist, library()) : tasteSeeds(library(), s.cursor++);
     const extra = seeds[0] ? await resolveSeed(seeds[0], s.abort.signal).catch(() => undefined) : undefined;
     const pool = await candidates([last.externalId, ...(extra ? [extra.externalId] : [])], s.abort.signal);
     if (session !== s || publicPlayer.sessionVersion !== s.owner) return;
-    const more = rankRadio(pool, library(), s.seen, items.slice(-5).map(t => t.artist), tuning(), last);
+    const more = rankRadio(pool, library(), s.seen, items.slice(-5).map(t => t.artist), { ...tuning(), artist: s.artist }, last);
     // Repeats are blocked over recent history only; a Set iterates oldest first.
     for (const old of s.seen) { if (s.seen.size <= SEEN_LIMIT) break; s.seen.delete(old); }
     if (!more.length) s.retryAt = Date.now() + 30_000;
@@ -100,7 +116,7 @@ const libraryTrack = (id: string) => useApp.getState().tracks.get(id);
 /** One recommendation engine for the queue end, the way back online and the "similar"/"artist" stations:
  * songs related to up to two seeds, minus this session's songs and turned-down artists. Metadata only;
  * null when the listener moved on meanwhile. */
-async function station(seeds: Seed[], queue: QueueEntry[], anchor: Seed, signal: AbortSignal, relevant: () => boolean): Promise<Station | null> {
+async function station(seeds: Seed[], queue: QueueEntry[], anchor: Seed, signal: AbortSignal, relevant: () => boolean, artist?: string): Promise<Station | null> {
   const { seen, allow } = continuationFilter(queue, libraryTrack, library());
   for (const seed of seeds) seen.add(radioIdentity(seed));
   const resolved = await Promise.allSettled(seeds.slice(0, 2).map((seed) => resolveSeed(seed, signal)));
@@ -111,13 +127,43 @@ async function station(seeds: Seed[], queue: QueueEntry[], anchor: Seed, signal:
   if (!relevant()) return null;
   const recent = queue.slice(-5).map((e) => libraryTrack(e.trackId)?.artist ?? '');
   // 'mix' scores tempo and key against the anchor wherever a candidate is already analysed.
-  return { ranked: rankRadio(pool.filter(allow), library(), seen, recent, { ...tuning(), mode: 'mix' }, anchor), seen };
+  return { ranked: rankRadio(pool.filter(allow), library(), seen, recent, { ...tuning(), mode: 'mix', artist }, anchor), seen };
 }
 
-function followStation(found: Station, items: PublicTrack[], abort: AbortController): void {
+function followStation(found: Station, items: PublicTrack[], abort: AbortController, artist?: string): void {
+  if (controller.autonomousRadio) { void controller.configureDesktopStation({ kind: 'online' }); return; }
   session?.abort.abort();
-  session = { seen: found.seen, loading: false, retryAt: 0, owner: publicPlayer.follow(items.map(asCatalog)), cursor: 0, abort };
+  session = { seen: found.seen, loading: false, retryAt: 0, owner: publicPlayer.follow(items.map(asCatalog)), cursor: 0, abort, artist };
   useRadio.setState({ active: true, error: null });
+}
+
+/**
+ * Stations continue themselves through the page's session, and a reload drops that session while the queue
+ * is restored: the restored tail then plays out and stops. Rebuild the session from the queue near its end,
+ * so an artist station keeps feeding the queue after the app was reopened.
+ */
+let restoring = false, restoreRetryAt = 0;
+function restoreStation(): void {
+  if (session || restoring || useRadio.getState().loading || Date.now() < restoreRetryAt) return;
+  const state = controller.state;
+  if (state.context?.type !== 'online-radio' || state.index < 0 || state.queue.length - state.index - 1 > 4) return;
+  const current = libraryTrack(state.queue[state.index]?.trackId ?? '');
+  if (!current) return;
+  const label = state.context.label ?? '';
+  const artist = label.startsWith('Радио: ') ? label.slice('Радио: '.length).trim() : current.artist;
+  const songs = state.queue.slice(Math.max(0, state.index - 4), state.index + 1).flatMap((entry) => {
+    const t = libraryTrack(entry.trackId);
+    return t ? [{ title: t.title, artist: t.artist }] : [];
+  });
+  const intent = controller.intentVersion;
+  const abort = new AbortController();
+  const relevant = () => controller.intentVersion === intent && controller.state.context?.type === 'online-radio' && !session;
+  restoring = true;
+  void (async () => {
+    const found = await station(artistSeeds(artist, library(), songs), state.queue, { title: current.title, artist: current.artist }, abort.signal, relevant, artist);
+    if (!found?.ranked.length || !relevant()) return;
+    followStation(found, found.ranked, abort, artist);
+  })().catch(() => { restoreRetryAt = Date.now() + 30_000; }).finally(() => { restoring = false; });
 }
 
 /** The station takes over from the next song, its first song already prepared: the playing one is not cut
@@ -199,6 +245,15 @@ export async function returnOnline(): Promise<void> {
   }
 }
 
+/** The online radio fell back to the device's wave for lack of network (offline-wave.ts): from now on the
+ * station takes over again from the next song as soon as it can be reached. */
+export function resumeStationOnline(label: string): void {
+  const context = controller.state.context;
+  if (!context) return;
+  offline = { context, label, lastTry: 0, busy: false };
+  void returnOnline();
+}
+
 if (typeof window !== 'undefined') window.addEventListener('online', () => void returnOnline());
 useApp.subscribe((s, prev) => { if (s.serverOnline && !prev.serverOnline) void returnOnline(); });
 
@@ -238,18 +293,19 @@ export function startSimilar(t: Track): Promise<void> {
 
 /** Radio by an artist: seeds from their songs in the library (liked first), or the catalog's popular ones. */
 export function startArtistRadio(artist: string, songs: Seed[] = []): Promise<void> {
+  if (controller.autonomousRadio) return controller.startDesktopStation({ kind: 'online', seed: artistSeeds(artist, library(), songs)[0] }, { type: 'online-radio', label: `Радио: ${artist}` });
   return buttonStation(async (request, abort) => {
     await controller.unlockAudio();
     const intent = controller.intentVersion;
     const relevant = () => request === buttonRequest && controller.intentVersion === intent;
     const seeds = artistSeeds(artist, library(), songs);
-    const found = await station(seeds, [], seeds[0], abort.signal, relevant);
+    const found = await station(seeds, [], seeds[0], abort.signal, relevant, artist);
     if (!found) return abort.abort();
     if (!found.ranked.length) throw new Error(`Не нашли музыку для радио «${artist}». Попробуйте позже.`);
     await publicPlayer.play(found.ranked.map(asCatalog), 0, { type: 'online-radio', label: `Радио: ${artist}` });
     if (request !== buttonRequest || publicPlayer.sessionVersion === null) return abort.abort();
     session?.abort.abort();
-    session = { seen: found.seen, loading: false, retryAt: 0, owner: publicPlayer.sessionVersion, cursor: 0, abort };
+    session = { seen: found.seen, loading: false, retryAt: 0, owner: publicPlayer.sessionVersion, cursor: 0, abort, artist };
     useRadio.setState({ active: true });
   });
 }

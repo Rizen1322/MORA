@@ -1,31 +1,70 @@
-import { useEffect, useState } from 'react';
-import { WifiSlash } from '@phosphor-icons/react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
 import { connectEvents, controller, trackOf, useApp } from './store/app.ts';
 import { systemVolume } from './audio/controller.ts';
-import { DropTarget, Sidebar, TabBar, TitleBar, Toasts, UploadCard } from './components/Layout.tsx';
+import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard } from './components/Layout.tsx';
 import { desktop } from './lib/desktop.ts';
+import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
+import { OPEN_APPEARANCE_EDITOR, PlayerCustomizerModal } from './components/PlayerCustomizerModal.tsx';
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { react } from './components/TrackList.tsx';
 import { HomePage } from './pages/Home.tsx';
-import { WavePage } from './pages/Wave.tsx';
 import { AlbumPage, ArtistPage, LibraryPage } from './pages/Library.tsx';
-import { HistoryPage, LikedPage, PlaylistPage } from './pages/Collections.tsx';
-import { SourcesPage } from './pages/Sources.tsx';
-import { MorePage, SettingsPage } from './pages/Settings.tsx';
-import { DiagnosticsPage } from './pages/Diagnostics.tsx';
-import { YandexSearchPage, CatalogArtistPage, CatalogAlbumPage, CatalogPlaybackNotice } from './pages/Catalog.tsx';
-import { SearchPage } from './pages/Search.tsx';
-import { PublicCatalogPage } from './pages/PublicCatalog.tsx';
-import { SoundCloudArtistPage } from './pages/SoundCloudArtist.tsx';
-import { DownloadsPage } from './pages/Downloads.tsx';
-import { ImportPage } from './pages/Import.tsx';
+import { SETTINGS_PATHS, SettingsTabs } from './components/SettingsTabs.tsx';
+import { CatalogPlaybackNotice } from './components/CatalogPlaybackNotice.tsx';
 import { VersionPanel } from './components/VersionPanel.tsx';
 import { SoundPanel } from './components/SoundPanel.tsx';
 import { LyricsPanel } from './components/LyricsPanel.tsx';
 
+const WavePage = lazy(() => import('./pages/Wave.tsx').then(m => ({ default: m.WavePage })));
+const HistoryPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.HistoryPage })));
+const LikedPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.LikedPage })));
+const PlaylistPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.PlaylistPage })));
+const SourcesPage = lazy(() => import('./pages/Sources.tsx').then(m => ({ default: m.SourcesPage })));
+const MorePage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.MorePage })));
+const SettingsPage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.SettingsPage })));
+const YandexSearchPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ default: m.YandexSearchPage })));
+const CatalogArtistPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ default: m.CatalogArtistPage })));
+const CatalogAlbumPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ default: m.CatalogAlbumPage })));
+const SearchPage = lazy(() => import('./pages/Search.tsx').then(m => ({ default: m.SearchPage })));
+const PublicCatalogPage = lazy(() => import('./pages/PublicCatalog.tsx').then(m => ({ default: m.PublicCatalogPage })));
+const DiagnosticsPage = lazy(() => import('./pages/Diagnostics.tsx').then(m => ({ default: m.DiagnosticsPage })));
+const SoundCloudArtistPage = lazy(() => import('./pages/SoundCloudArtist.tsx').then(m => ({ default: m.SoundCloudArtistPage })));
+const DownloadsPage = lazy(() => import('./pages/Downloads.tsx').then(m => ({ default: m.DownloadsPage })));
+const ImportPage = lazy(() => import('./pages/Import.tsx').then(m => ({ default: m.ImportPage })));
+const YearInReviewPage = lazy(() => import('./pages/YearInReview.tsx').then(m => ({ default: m.YearInReviewPage })));
+const StatsPage = lazy(() => import('./pages/StatsPage.tsx').then(m => ({ default: m.StatsPage })));
+const loadingPage = <div className="main-inner caption muted" role="status">Загрузка…</div>;
+
+function useShowMiniPlayer(): boolean {
+  const [show, setShow] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(max-width: 900px)').matches || document.documentElement.classList.contains('compact');
+  });
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const update = () => setShow(mq.matches || document.documentElement.classList.contains('compact'));
+    update();
+    mq.addEventListener('change', update);
+    const unsubCompact = desktop?.onCompact?.(update);
+    return () => {
+      mq.removeEventListener('change', update);
+      unsubCompact?.();
+    };
+  }, []);
+  return show;
+}
+
 function Page() {
+  const { path } = useRoute();
+  const content = <Suspense fallback={loadingPage}><PageContent key={path} /></Suspense>;
+  if (!SETTINGS_PATHS.some((p) => path === p || path.startsWith(`${p}/`))) return content;
+  return <div className="settings-shell"><SettingsTabs path={path} />{content}</div>;
+}
+
+function PageContent() {
   const { parts } = useRoute();
   switch (parts[0]) {
     case undefined:
@@ -61,7 +100,10 @@ function Page() {
     case 'sources':
       return <SourcesPage />;
     case 'settings':
-      return <SettingsPage />;
+      return <SettingsPage mix={parts[1] === 'automix'} />;
+    case 'stats':
+    case 'statistics':
+      return <StatsPage />;
     case 'diagnostics':
       return <DiagnosticsPage />;
     case 'more':
@@ -81,70 +123,53 @@ function Page() {
 function useShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (e.defaultPrevented || el.closest('[role="menu"], [role="dialog"]')) return;
+      const el = e.target;
+      if (e.defaultPrevented || !(el instanceof Element)) return;
       if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
-      if (el.closest('[role="slider"]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
-      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (e.key === 'Escape') {
+        if (el.closest('[role="menu"]') || document.querySelector('.queue-panel, .modal-back, dialog[open]')) return;
+        if (useApp.getState().fullPlayer) {
+          e.preventDefault();
+          useApp.getState().setFullPlayer(false);
+        }
+        return;
+      }
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !el.closest('[role="menu"]')) {
         e.preventDefault();
         if (e.key === 'ArrowLeft') history.back();
         else history.forward();
         return;
       }
+      const fullPlayer = useApp.getState().fullPlayer;
+      if (el.closest('[role="menu"]') || (el.closest('dialog, [role="dialog"]') && !(fullPlayer && el.closest('.full-player')))) return;
+      if (el.closest('[role="slider"]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return;
+      const combo = comboOf(e);
+      const action = combo && actionFor(combo);
+      // queue moves belong to the focused queue row
+      if (!action || action === 'queueUp' || action === 'queueDown') return;
+      // Space and Enter keep activating the focused button or link.
+      if ((combo === 'Space' || combo === 'Enter') && el.closest('button, a')) return;
+      // the phone has no in-app volume control to unmute with
+      if ((action === 'volumeUp' || action === 'volumeDown' || action === 'mute') && systemVolume) return;
+      e.preventDefault();
       const p = controller.state;
-      switch (e.key) {
-        case ' ':
-          if (el.closest('button, a')) return;
-          e.preventDefault();
-          controller.toggle();
-          break;
-        case 'ArrowRight':
-          if (e.shiftKey) void controller.nextTrack();
-          else controller.seek(p.position + 5);
-          break;
-        case 'ArrowLeft':
-          if (e.shiftKey) void controller.prevTrack();
-          else controller.seek(p.position - 5);
-          break;
-        case 'ArrowUp':
-          if (e.altKey || systemVolume) return;
-          e.preventDefault();
-          controller.setVolume(p.volume + 0.05);
-          break;
-        case 'ArrowDown':
-          if (e.altKey || systemVolume) return;
-          e.preventDefault();
-          controller.setVolume(p.volume - 0.05);
-          break;
-        case 'm':
-        case 'M':
-        case 'ь':
-          // the phone has no in-app volume control to unmute with
-          if (!systemVolume) controller.toggleMute();
-          break;
-        case 'l':
-        case 'L':
-        case 'д': {
+      switch (action) {
+        case 'toggle': controller.toggle(); break;
+        case 'seekForward': controller.seek(p.position + 5); break;
+        case 'seekBack': controller.seek(p.position - 5); break;
+        case 'next': void controller.nextTrack(); break;
+        case 'prev': void controller.prevTrack(); break;
+        case 'volumeUp': controller.setVolume(p.volume + 0.05); break;
+        case 'volumeDown': controller.setVolume(p.volume - 0.05); break;
+        case 'mute': controller.toggleMute(); break;
+        case 'like': {
           const t = trackOf(p.queue[p.index]?.trackId);
           if (t) void react(t, t.reaction > 0 ? 0 : 1);
           break;
         }
-        case 'q':
-        case 'Q':
-        case 'й':
-          useApp.getState().setQueueOpen(!useApp.getState().queueOpen);
-          break;
-        case 'f':
-        case 'F':
-        case 'а':
-          useApp.getState().setFullPlayer(!useApp.getState().fullPlayer);
-          break;
-        case '/':
-          e.preventDefault();
-          location.hash = '/search';
-          break;
-        default:
-          return;
+        case 'queue': useApp.getState().setQueueOpen(!useApp.getState().queueOpen); break;
+        case 'fullPlayer': useApp.getState().setFullPlayer(!useApp.getState().fullPlayer); break;
+        case 'search': openSearch(); break;
       }
     };
     window.addEventListener('keydown', onKey);
@@ -174,27 +199,57 @@ function OfflineNotice() {
 }
 
 export function App() {
-  const motion = useApp((s) => s.settings?.ui.motion ?? (desktop ? 'full' : 'system'));
+  const { path, query } = useRoute();
+  const [customizing, setCustomizing] = useState(false);
+  useEffect(() => {
+    const open = () => setCustomizing(true);
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'Comma') {
+        event.preventDefault();
+        open();
+      }
+    };
+    window.addEventListener(OPEN_APPEARANCE_EDITOR, open);
+    window.addEventListener('keydown', shortcut, true);
+    return () => {
+      window.removeEventListener(OPEN_APPEARANCE_EDITOR, open);
+      window.removeEventListener('keydown', shortcut, true);
+    };
+  }, []);
+  const motion = useApp((s) => s.settings?.ui.motion ?? 'system');
+  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
   useEffect(() => { document.documentElement.dataset.motion = motion; }, [motion]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   const queueOpen = useApp((s) => s.queueOpen);
   const panel = useApp((s) => s.panel);
   const full = useApp((s) => s.fullPlayer);
+  const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
+  const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const online = useApp((s) => s.serverOnline);
+  const showMini = useShowMiniPlayer();
   useShortcuts();
   useEffect(() => {
     const st = useApp.getState();
-    void (async () => {
-      await Promise.all([st.loadLibrary(), st.loadPlaylists(), st.loadSettings(), st.loadProviders()]);
-      await controller.restore();
-    })();
+    void controller.restore(Promise.all([st.loadLibrary(), st.loadSettings()]));
+    void st.loadPlaylists();
+    void st.loadProviders();
     return connectEvents();
   }, []);
+  if (path === '/year-in-review') {
+    const from = query.get('from');
+    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}</div>;
+  }
   return (
-    <div className="app">
+    <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <TitleBar />
       <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Перейти к музыке</a>
       <Sidebar />
       <main className="main" id="main" tabIndex={-1}>
+        {!desktop && sidebarCollapsed && (
+          <button type="button" className="icon-btn sidebar-reveal-btn" aria-label="Показать боковую панель" title="Показать боковую панель" onClick={() => setSidebarCollapsed(false)}>
+            <SidebarSimple size={18} />
+          </button>
+        )}
         {!online && <OfflineNotice />}
         <CatalogPlaybackNotice />
         <Page />
@@ -203,9 +258,10 @@ export function App() {
       {panel === 'sound' && <SoundPanel />}
       {panel === 'lyrics' && <LyricsPanel />}
       <PlayerBar />
-      <MiniPlayer />
+      {showMini && <MiniPlayer />}
       <TabBar />
       {full && <FullPlayer />}
+      {customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}
       <VersionPanel />
       <Toasts />
       <UploadCard />

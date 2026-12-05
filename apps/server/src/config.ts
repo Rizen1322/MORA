@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { DesktopAudioQuality } from '@automix/core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The desktop shell points ROOT at its resources folder (bundled tools/*.py).
@@ -19,6 +20,9 @@ function loadDotEnv(file: string): void {
 if (!process.env.AUTOMIX_DESKTOP) loadDotEnv(path.join(ROOT, '.env'));
 
 export interface AppConfig {
+  /** Host-only capability, never injected into renderer requests or cookies. */
+  desktopPlaybackToken?: string;
+  desktopAudioQuality?: DesktopAudioQuality;
   dataDir: string;
   host: string;
   port: number;
@@ -36,6 +40,8 @@ export interface AppConfig {
   audiusApiKey: string | null;
   ffmpeg: string;
   ffprobe: string;
+  decoderRust?: string;
+  networkRust?: string;
   /** Optional Python with CUDA/CPU torch + torchaudio. No audio is uploaded. */
   stemsPython: string | null;
   /** Read-only pretrained model directory shipped with the CPU runtime. */
@@ -64,6 +70,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     audiusApiKey: env.AUDIUS_API_KEY || null,
     ffmpeg: env.FFMPEG_PATH || 'ffmpeg',
     ffprobe: env.FFPROBE_PATH || 'ffprobe',
+    decoderRust: env.AUTOMIX_DECODER_RUST || undefined,
+    networkRust: env.AUTOMIX_NETWORK_RUST || undefined,
     // Vocal separation only with an explicitly configured Python (development); apps ship no model.
     stemsPython: env.STEMS_PYTHON || null,
     stemsModels: null,

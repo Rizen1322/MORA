@@ -37,13 +37,27 @@ export function SourcesPage() {
   useEffect(() => {
     void load();
   }, [load]);
-  const connected = providers.filter((p) => p.status === 'connected').length;
+  const order = ['yandex', 'local', 'youtube', 'soundcloud'];
+  const available = order.map((id) => providers.find((p) => p.id === id)).filter((p): p is ProviderInfo => !!p);
+  const connected = available.filter((p) => p.status === 'connected').length;
+  const yandex = providers.find((p) => p.id === 'yandex');
   return (
     <div className="main-inner prefs-page">
       <h1 className="page-title">Источники</h1>
-      <p className="page-intro">Откуда MORA берёт музыку. Треки из подключённых источников заранее готовятся к сведению.</p>
+      <p className="page-intro">Яндекс Музыка, свои файлы, YouTube Music и SoundCloud. Треки из подключённых источников заранее готовятся к сведению.</p>
+      {yandex && yandex.status !== 'connected' && (
+        <div className="src-token-callout">
+          <div>
+            <strong>Подключение Яндекс Музыки</strong>
+            <span>Нужен OAuth-токен. Откройте страницу токена, войдите в аккаунт и скопируйте <code>access_token</code>.</span>
+          </div>
+          <a className="btn btn-secondary btn-sm" href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
+            Получить токен <ArrowSquareOut size={14} aria-hidden="true" />
+          </a>
+        </div>
+      )}
       <div className="src-toolbar">
-        <span className="small muted tnum" role="status">{providers.length ? `Подключено ${connected} из ${providers.length}` : 'Проверяем источники…'}</span>
+        <span className="small muted tnum" role="status">{available.length ? `Подключено ${connected} из ${available.length}` : 'Проверяем источники…'}</span>
         <button
           className="btn btn-ghost btn-sm"
           disabled={busy}
@@ -57,7 +71,7 @@ export function SourcesPage() {
         </button>
       </div>
       <div className="src-grid">
-        {providers.map((p) => (
+        {available.map((p) => (
           <SourceCard key={p.id} p={p} />
         ))}
       </div>
@@ -100,7 +114,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
   const isConnected = p.status === 'connected';
   const searchable = isConnected && p.capabilities.search && p.id !== 'local';
   return (
-    <article className="src-card" aria-labelledby={`src-${p.id}`}>
+    <article className={`src-card ${p.id === 'yandex' ? 'src-card-primary' : ''}`} aria-labelledby={`src-${p.id}`}>
       <header className="src-head">
         <div className="src-title">
           <h2 id={`src-${p.id}`}>{p.name}</h2>
@@ -141,6 +155,11 @@ function SourceCard({ p }: { p: ProviderInfo }) {
                 onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}
               />
               {f.help && <span className="caption dim">{f.help}</span>}
+              {p.id === 'yandex' && f.key === 'token' && (
+                <a className="src-token-link" href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
+                  Получить токен Яндекс Музыки <ArrowSquareOut size={12} aria-hidden="true" />
+                </a>
+              )}
             </div>
           ))}
           {err && <div className="small error-text" role="alert">{err}</div>}
@@ -179,6 +198,12 @@ function SourceCard({ p }: { p: ProviderInfo }) {
                 <ArrowSquareOut size={12} aria-hidden="true" />
               </a>
             ))}
+            {p.id === 'yandex' && (
+              <a href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
+                Получить токен
+                <ArrowSquareOut size={12} aria-hidden="true" />
+              </a>
+            )}
           </div>
         )}
         {connectable && isConnected && (

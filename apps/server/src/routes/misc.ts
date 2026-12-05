@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import { sanitizeSound } from '@automix/core';
-import { ANALYZER_VERSION, PLANNER_VERSION } from '@automix/core';
+import { existsSync } from 'node:fs';
+import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeDjGenreRules, sanitizeSound, type DjProfile } from '@automix/core';
 import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
 import { kvSet, q } from '../db.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
+import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
 import { isYandexTrackId } from '../providers/yandex-audio.ts';
 
 const clampNum = (v: unknown, a: number, b: number, d: number) => {
@@ -13,12 +14,17 @@ const clampNum = (v: unknown, a: number, b: number, d: number) => {
   return Number.isFinite(n) ? Math.max(a, Math.min(b, n)) : d;
 };
 
+const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
+const VALID_DJ_PROFILES = new Set<string>(['chill', 'balanced', 'club', 'chaos']);
+const VALID_THEMES = new Set<string>(['emerald', 'amoled', 'dynamic', 'light']);
+
 export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
   const { db, providers, lib, events, pcm, analysis, automix } = s;
 
   app.get('/api/health', async () => ({
     ok: true,
     ffmpeg: s.ffmpegVersion,
+    decoder: s.cfg.decoderRust && existsSync(s.cfg.decoderRust) ? 'Symphonia' : null,
     analyzer: ANALYZER_VERSION,
     planner: PLANNER_VERSION,
     analysis: analysis.stats(),
@@ -46,7 +52,8 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     return cuda.status();
   });
 
-  app.get('/api/events', async (req, reply) => {
+  app.get('/api/events', async (_req, reply) => {
+    reply.hijack();
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -55,7 +62,6 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     });
     reply.raw.write(': connected\n\n');
     events.add(reply);
-    req.raw.on('close', () => reply.raw.end());
     return reply;
   });
 
@@ -87,6 +93,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         loudnessTarget: a.loudnessTarget === null ? null : clampNum(a.loudnessTarget, -24, -8, -14),
         style: ['auto', 'smooth', 'tight'].includes(a.style) ? a.style : 'auto',
         fallbackSeconds: clampNum(a.fallbackSeconds, 1, 15, cur.automix.fallbackSeconds),
+        crossfadeEnabled: a.crossfadeEnabled !== false,
         entryMode: a.entryMode === 'preserve' ? 'preserve' : 'smart',
         maxEntrySkipSeconds: clampNum(a.maxEntrySkipSeconds, 0, 75, cur.automix.maxEntrySkipSeconds ?? 45),
         mixOnNext: a.mixOnNext !== false,
@@ -94,6 +101,11 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         loopBridges: a.loopBridges !== false,
         masterTempo: a.masterTempo !== false,
         djPhrasing: a.djPhrasing !== false,
+        djProfile: typeof a.djProfile === 'string' && VALID_DJ_PROFILES.has(a.djProfile) ? (a.djProfile as DjProfile) : cur.automix.djProfile ?? 'balanced',
+        disabledDjStyles: Array.isArray(b.automix?.disabledDjStyles)
+          ? [...new Set(b.automix.disabledDjStyles.filter((id): id is string => typeof id === 'string' && VALID_DJ_STYLE_IDS.has(id)))]
+          : cur.automix.disabledDjStyles ?? [],
+        djGenreRules: a.djGenreRules === undefined ? cur.automix.djGenreRules : sanitizeDjGenreRules(a.djGenreRules),
       },
       wave: {
         ...(cur.wave.yandexSeeds ? { yandexSeeds: cur.wave.yandexSeeds } : {}),
@@ -103,21 +115,49 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         mode: b.wave?.mode === 'mix' || b.wave?.mode === 'normal' ? b.wave.mode : cur.wave.mode,
         continueRadio: typeof b.wave?.continueRadio === 'boolean' ? b.wave.continueRadio : cur.wave.continueRadio,
       },
-      ui: { showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
+      ui: {
+        showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
         motion: b.ui?.motion === 'full' || b.ui?.motion === 'reduced' || b.ui?.motion === 'system' ? b.ui.motion : cur.ui.motion ?? 'system',
-        graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto' },
-      sound: b.sound ? sanitizeSound({ ...cur.sound, ...b.sound }) : cur.sound,
+        graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto',
+        theme: typeof b.ui?.theme === 'string' && VALID_THEMES.has(b.ui.theme) ? b.ui.theme as AppSettings['ui']['theme'] : cur.ui.theme ?? 'emerald',
+      },
+      sound: b.sound ? sanitizeSound({ ...cur.sound, ...b.sound,
+        tone: b.sound.tone ? { ...cur.sound.tone, ...b.sound.tone } : cur.sound.tone }) : cur.sound,
       yandex: {
         syncLikes: !!y.syncLikes,
         syncDislikes: !!y.syncDislikes,
         importLikes: !!y.importLikes,
         waveFeedback: !!y.waveFeedback,
+        uncensored: typeof y.uncensored === 'boolean' ? y.uncensored : cur.yandex.uncensored,
       },
-      downloads: { autoLiked: typeof b.downloads?.autoLiked === 'boolean' ? b.downloads.autoLiked : cur.downloads.autoLiked },
+      downloads: {
+        autoLiked: typeof b.downloads?.autoLiked === 'boolean' ? b.downloads.autoLiked : cur.downloads.autoLiked,
+        wifiOnly: typeof b.downloads?.wifiOnly === 'boolean' ? b.downloads.wifiOnly : cur.downloads.wifiOnly,
+        keepWave: typeof b.downloads?.keepWave === 'number' && [0, 5, 10, 20, 50].includes(b.downloads.keepWave) ? b.downloads.keepWave : cur.downloads.keepWave,
+        ...(b.downloads?.keepLikes !== undefined
+          ? { keepLikes: Math.round(clampNum(b.downloads.keepLikes, 0, 200, cur.downloads.keepLikes ?? 0)) }
+          : cur.downloads.keepLikes !== undefined ? { keepLikes: cur.downloads.keepLikes } : {}),
+        ...(b.downloads?.maxCacheGb !== undefined
+          ? { maxCacheGb: Math.round(clampNum(b.downloads.maxCacheGb, 0.5, 32, cur.downloads.maxCacheGb ?? 4) * 10) / 10 }
+          : cur.downloads.maxCacheGb !== undefined ? { maxCacheGb: cur.downloads.maxCacheGb } : {}),
+      },
       analysis: { onlyWhenIdle: typeof b.analysis?.onlyWhenIdle === 'boolean' ? b.analysis.onlyWhenIdle : cur.analysis.onlyWhenIdle },
+      desktop: {
+        discordRpc: typeof b.desktop?.discordRpc === 'boolean' ? b.desktop.discordRpc : cur.desktop?.discordRpc ?? false,
+        discordClientId: typeof b.desktop?.discordClientId === 'string' && /^(?:\d{17,20})?$/.test(b.desktop.discordClientId)
+          ? b.desktop.discordClientId : cur.desktop?.discordClientId,
+        globalHotkeys: typeof b.desktop?.globalHotkeys === 'boolean' ? b.desktop.globalHotkeys : cur.desktop?.globalHotkeys ?? true,
+      },
     };
     kvSet(db, 'settings', { ...next, version: 2 });
+    if (b.wave?.yandexSeeds !== undefined) providers.yandex.resetWaveSession();
+    if (next.yandex.uncensored !== cur.yandex.uncensored) {
+      if (next.yandex.uncensored) providers.yandex.warmUncensored();
+      else providers.yandex.resetUncensored();
+      resetNativeSourceCache(s);
+    }
     analysis.setPower({ onlyWhenIdle: next.analysis.onlyWhenIdle });
+    events.emit({ type: 'settings' });
     return next;
   });
 
@@ -173,10 +213,17 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Params: { id: string }; Body: { track: ExternalTrack } }>('/api/providers/:id/import', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { track: ExternalTrack; playback?: boolean } }>('/api/providers/:id/import', async (req, reply) => {
     const p = providers.get(req.params.id);
     if (!p?.importTrack || !req.body?.track) return reply.code(400).send({ error: 'импорт не поддерживается' });
     try {
+      if (req.params.id === 'yandex' && hasNativeInternalAuth(req.headers as Record<string, unknown>)) {
+        const fast = providers.yandex.fastImportMetadata(req.body.track);
+        if (fast) return { trackId: fast };
+      }
+      if (req.params.id === 'yandex' && req.body.playback === true && s.cfg.desktopPlaybackToken) {
+        return { trackId: await providers.yandex.importForPlayback(req.body.track) };
+      }
       return { trackId: await p.importTrack(req.body.track) };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
@@ -203,16 +250,38 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number } }>('/api/providers/yandex/wave', async (req, reply) => {
+  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
     const body = req.body;
+    const validSeed = body?.seed === undefined || (typeof body.seed === 'string' && /^artist:\d{1,24}$/.test(body.seed));
+    const validBatch = body?.batchId === undefined || body?.batchId === null || (typeof body.batchId === 'string' && body.batchId.length > 0 && body.batchId.length <= 256);
     if (!body || (body.session != null && (typeof body.session !== 'string' || !body.session.length || body.session.length > 256)) ||
       (body.queue !== undefined && (!Array.isArray(body.queue) || body.queue.length > 200 || body.queue.some((id) => typeof id !== 'string' || !isYandexTrackId(id)))) ||
-      (body.count !== undefined && (!Number.isInteger(body.count) || body.count < 1 || body.count > 4))) {
+      (body.count !== undefined && (!Number.isInteger(body.count) || body.count < 1 || body.count > 4)) ||
+      !validSeed || !validBatch) {
       return reply.code(400).send({ error: 'Некорректные параметры пополнения волны' });
     }
     try {
       const queue = [...new Set(body.queue ?? [])];
-      const wave = await providers.yandex.wave(body.session ?? null, queue, { count: body.count ?? 2, exclude: queue, seeds: getSettings(db).wave.yandexSeeds });
+      const cutoff = Date.now() - 72 * 3600 * 1000;
+      const recentYandexIds = (q(db, `
+        SELECT ts.external_id AS external_id
+        FROM plays p
+        JOIN track_sources ts ON ts.track_id = p.track_id
+        WHERE ts.provider = 'yandex' AND ts.external_id IS NOT NULL AND p.started_at >= ?
+          AND (p.played_ms >= 3000 OR p.end_reason IN ('transition', 'finished', 'ended', 'skip'))
+        ORDER BY p.id DESC LIMIT 200
+      `).all(cutoff) as { external_id: string | null }[])
+        .map((row) => String(row.external_id ?? ''))
+        .filter((id) => isYandexTrackId(id));
+      const exclude = [...new Set([...queue, ...recentYandexIds])];
+      const wave = await providers.yandex.wave(body.session ?? null, queue, {
+        count: body.count ?? 2,
+        exclude,
+        seeds: getSettings(db).wave.yandexSeeds,
+        primarySeed: body.seed,
+        batchId: body.batchId ?? null,
+        fresh: body.fresh === true,
+      });
       const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
       analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
       return wave;
@@ -234,7 +303,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Body: { sessionId: string; batchId: string | null; event: { type: 'trackStarted' | 'trackFinished' | 'skip'; trackId: string; totalPlayedSeconds?: number } } }>(
+  app.post<{ Body: { sessionId: string; batchId: string | null; event: { type: 'radioStarted' | 'trackStarted' | 'trackFinished' | 'skip' | 'like' | 'dislike'; trackId?: string; totalPlayedSeconds?: number; from?: string } } }>(
     '/api/providers/yandex/feedback',
     async (req, reply) => {
       try {
@@ -247,6 +316,11 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       }
     },
   );
+
+  app.get('/api/providers/yandex/uncensored', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return providers.yandex.uncensoredStatus();
+  });
 
   void lib;
 }

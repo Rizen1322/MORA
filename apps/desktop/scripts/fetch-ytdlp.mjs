@@ -31,7 +31,8 @@ try {
   const zipPath = path.join(tmp, 'yt-dlp.zip');
   fs.writeFileSync(zipPath, zip);
   const out = path.join(tmp, 'x');
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${out}'`], { stdio: 'inherit' });
+  fs.mkdirSync(out, { recursive: true });
+  execFileSync('tar', ['-xf', zipPath, '-C', out], { stdio: 'inherit' });
   const exe = fs.readdirSync(out, { recursive: true }).map(String).find((f) => /(^|[\/])yt-dlp\.exe$/i.test(f));
   if (!exe) throw new Error('yt-dlp.exe не найден в архиве');
   const root = path.join(out, path.dirname(exe));

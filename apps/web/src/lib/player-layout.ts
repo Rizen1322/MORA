@@ -26,9 +26,17 @@ export function usePlayerLayout(root: RefObject<HTMLDivElement | null>, reduced:
       }
     };
     update();
-    const observer = new ResizeObserver(update);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(update);
+    });
     observer.observe(body);
     for (const element of body.querySelectorAll('.fp-info, .fp-track-heading, .fp-title, .fp-artist')) observer.observe(element);
-    return () => { observer.disconnect(); for (const animation of animations.values()) animation.cancel(); };
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      for (const animation of animations.values()) animation.cancel();
+    };
   }, [root, reduced]);
 }

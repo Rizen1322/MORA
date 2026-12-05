@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { proxyFromPac } from '../src/public-network.mjs';
+import { proxyFromPac } from '../../desktop-tauri/lib/public-network.mjs';
 import { YtDlp } from '../../server/src/public/ytdlp.ts';
 
 it('keeps the first system proxy route and validates its address', () => {

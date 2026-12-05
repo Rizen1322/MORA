@@ -9,7 +9,7 @@ import { controller, useApp } from '../store/app.ts';
 import { Cover, Equalizer } from './common.tsx';
 import { TrackMenu } from './TrackMenu.tsx';
 
-export type SortKey = 'title' | 'artist' | 'album' | 'added' | 'duration' | 'bpm' | 'plays';
+export type SortKey = 'title' | 'artist' | 'album' | 'added' | 'updated' | 'duration' | 'bpm' | 'plays' | 'skipRate';
 
 const ROW_H = 56;
 
@@ -24,11 +24,14 @@ export interface TrackListProps {
   extraMenu?: (t: Track, index: number) => ReactNode;
   emptyText?: string;
   rowKey?: (t: Track, i: number) => string;
+  playlistId?: string;
+  playlistEntryIds?: number[];
+  selection?: { ids: ReadonlySet<string>; toggle: (id: string, range: boolean) => void; toggleAll: () => void };
 }
 
 /** `mounted` re-subscribes once the list element exists (an empty list renders no element). */
-function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: boolean) {
-  const [, force] = useState(0);
+function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: boolean): number {
+  const [tick, force] = useState(0);
   useEffect(() => {
     const main = ref.current?.closest('.main') as HTMLElement | null;
     if (!main) return;
@@ -37,24 +40,26 @@ function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: bool
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => force((x) => x + 1));
     };
+    const ro = new ResizeObserver(on);
+    ro.observe(main);
     main.addEventListener('scroll', on, { passive: true });
-    window.addEventListener('resize', on);
     return () => {
+      ro.disconnect();
       main.removeEventListener('scroll', on);
-      window.removeEventListener('resize', on);
       cancelAnimationFrame(raf);
     };
   }, [ref, mounted]);
+  return tick;
 }
 
-export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText = 'Здесь пока пусто', rowKey }: TrackListProps) {
+export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText = 'Здесь пока пусто', rowKey, playlistId, playlistEntryIds, selection }: TrackListProps) {
   const ref = useRef<HTMLDivElement>(null);
   const player = useApp(useShallow((s) => ({ queue: s.player.queue, index: s.player.index, status: s.player.status })));
   const curId = player.queue[player.index]?.trackId;
   const playing = player.status === 'playing' || player.status === 'buffering';
   const [menu, setMenu] = useState<{ t: Track; i: number; x: number; y: number } | null>(null);
   const [range, setRange] = useState<[number, number]>([0, 60]);
-  useScrollParent(ref, tracks.length > 0);
+  const scrollTick = useScrollParent(ref, tracks.length > 0);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -64,9 +69,11 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
     const start = Math.max(0, Math.floor(-top / ROW_H) - 10);
     const end = Math.min(tracks.length, start + Math.ceil(main.clientHeight / ROW_H) + 20);
     if (start !== range[0] || end !== range[1]) setRange([start, end]);
-  });
+  }, [tracks.length, scrollTick]);
 
   const openMenu = useCallback((e: React.MouseEvent, t: Track, i: number) => {
+    // A right-click on selected text belongs to the browser's Copy menu, not ours.
+    if (window.getSelection()?.toString().trim()) return;
     e.preventDefault();
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setMenu({ t, i, x: e.type === 'contextmenu' ? e.clientX : r.right - 220, y: e.type === 'contextmenu' ? e.clientY : r.bottom + 4 });
@@ -88,7 +95,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
   return (
     <div className="tracklist" ref={ref} role="table" aria-label="Список треков" aria-rowcount={tracks.length}>
       <div className="tracklist-head" role="row">
-        <span className="t-num">#</span>
+        <span className="t-num">{selection ? <input type="checkbox" aria-label="Выбрать все видимые треки" checked={tracks.every(track => selection.ids.has(track.id))} onChange={selection.toggleAll} /> : '#'}</span>
         {head('title', 'Название')}
         {showAlbum ? head('album', 'Альбом', 'col-album') : head('artist', 'Исполнитель', 'col-album')}
         {head('bpm', 'BPM · тон', 'col-bpm col-key')}
@@ -99,7 +106,10 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
       <div style={{ height: a * ROW_H }} />
       {tracks.slice(a, b).map((t, k) => {
         const i = a + k;
-        const isCur = t.id === curId;
+        const current = player.queue[player.index];
+        const isCur = playlistEntryIds
+          ? current?.sourcePlaylistId === playlistId && current?.playlistEntryId === playlistEntryIds[i]
+          : t.id === curId;
         const unavailable = t.status !== 'ok';
         return (
           <div
@@ -111,7 +121,8 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
             onContextMenu={(e) => openMenu(e, t, i)}
           >
             <span className="t-num muted">
-              {isCur ? (
+              {selection ? <input type="checkbox" aria-label={`Выбрать ${t.title}`} checked={selection.ids.has(t.id)}
+                onClick={event => selection.toggle(t.id, event.shiftKey)} readOnly /> : isCur ? (
                 <span className="n">
                   <Equalizer playing={playing} />
                 </span>
@@ -201,11 +212,7 @@ export async function react(t: Track, value: number): Promise<void> {
     if (result.sync?.status === 'error') st.toast(`Реакция сохранена здесь. ${result.sync.error ?? 'Яндекс пока не принял её; отправка повторится автоматически.'}`, 'error');
     else if (result.sync?.status === 'pending') st.toast('Реакция сохранена. Отправка в Яндекс продолжится автоматически.', 'info');
     else if (value <= 0 && t.reaction > 0 && t.pinned && st.settings?.downloads?.autoLiked) st.toast('Скачанный трек остался на устройстве. Удалить его можно в «Загрузках».', 'info');
-    if (value < 0 && controller.currentEntry?.trackId === t.id) {
-      const wave = controller.state.context?.type === 'wave' || controller.state.context?.type === 'yandex-wave' || controller.state.context?.type === 'online-radio';
-      st.toast(wave ? 'Больше не будет в «Моей волне». Переключаю.' : 'Трек не будет предлагаться в «Моей волне»', 'info');
-      if (wave) void controller.nextTrack('dislike');
-    }
+    if (value < 0) void controller.applyDislike(t.id);
   } catch (e) {
     if (revision !== reactionRequests.get(t.id)) return;
     st.patchTrack(t.id, { reaction: t.reaction });
