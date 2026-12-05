@@ -43,11 +43,13 @@ export function WaveSculpture({ energy }: { energy: number }) {
     let cleanup = () => {};
     let software: ReturnType<typeof startSculptureCanvas>;
     const fallback=()=>{if(!disposed&&!software){
-      el.classList.remove('is-webgl');software=startSculptureCanvas(el);redraw.current=()=>software?.invalidate();
+      el.querySelectorAll('canvas.wave-webgl-canvas').forEach((canvas) => canvas.remove());
+      el.classList.remove('is-webgl');el.classList.add('is-canvas');software=startSculptureCanvas(el);redraw.current=()=>software?.invalidate();
     }};
-    if(graphics==='canvas'){fallback();return ()=>{disposed=true;software?.dispose();};}
+    if(graphics==='canvas'){fallback();return ()=>{disposed=true;software?.dispose();el.classList.remove('is-canvas');};}
     void import('three').then((T) => {
       if (disposed) return;
+      software?.dispose(); software = undefined;
       let renderer: InstanceType<typeof T.WebGLRenderer>;
       try { renderer = new T.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' }); }
       catch { fallback(); return; }
@@ -171,11 +173,12 @@ export function WaveSculpture({ energy }: { energy: number }) {
         pointer.y = (e.clientY - r.top) / r.height - .5;
       };
       const lost = (e: Event) => { e.preventDefault(); failed(); };
-      const restored = () => { software?.dispose();software=undefined;el.dataset.renderer='webgl';el.classList.add('is-webgl');redraw.current=refresh;frames.setEnabled(true); };
+      const restored = () => { software?.dispose();software=undefined;el.dataset.renderer='webgl';el.classList.remove('is-canvas');el.classList.add('is-webgl');redraw.current=refresh;frames.setEnabled(true); };
       renderer.domElement.addEventListener('webglcontextlost', lost);
       renderer.domElement.addEventListener('webglcontextrestored', restored);
       el.addEventListener('pointermove', move);
       el.classList.add('is-webgl');
+      el.classList.remove('is-canvas');
       el.dataset.renderer='webgl';
       resize();
       cleanup = () => {
@@ -184,7 +187,7 @@ export function WaveSculpture({ energy }: { energy: number }) {
         renderer.domElement.removeEventListener('webglcontextlost', lost);
         renderer.domElement.removeEventListener('webglcontextrestored', restored);
         geometries.forEach((g) => g.dispose()); material.dispose(); renderer.dispose(); renderer.forceContextLoss();
-        renderer.domElement.remove(); el.classList.remove('is-webgl');if(el.dataset.renderer==='webgl')delete el.dataset.renderer;
+        renderer.domElement.remove(); el.classList.remove('is-webgl'); el.classList.remove('is-canvas');if(el.dataset.renderer==='webgl')delete el.dataset.renderer;
       };
     }).catch(fallback);
     return () => { disposed = true; redraw.current = () => {}; cleanup(); software?.dispose(); };
