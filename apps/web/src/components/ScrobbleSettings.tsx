@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useT } from '../i18n/index.ts';
 import { Switch } from './common.tsx';
 
 /**
@@ -99,6 +100,7 @@ function Field(props: { id: string; label: string; value: string; placeholder: s
 }
 
 export function ScrobbleSettings() {
+  const { t } = useT();
   const [data, setData] = useState<ConfigResponse | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
@@ -139,7 +141,7 @@ export function ScrobbleSettings() {
       const result = await request<{ ok: boolean; config: MaskedConfig; status: ScrobbleStatus }>('PUT', '/api/scrobble/config', body);
       setData({ config: result.config, status: result.status });
       if (options.clearSecrets) clearSecrets();
-      setMessage('Сохранено');
+      setMessage(t('scrobble.saved'));
       return true;
     } catch (failure) {
       setError(errorText(failure));
@@ -168,7 +170,7 @@ export function ScrobbleSettings() {
       const result = await request<{ token: string; url: string }>('POST', '/api/scrobble/lastfm/token');
       setAuthToken(result.token);
       setAuthUrl(result.url);
-      setMessage('Откройте страницу Last.fm, подтвердите доступ и нажмите «Завершить подключение».');
+      setMessage(t('scrobble.lastfmHint'));
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -186,7 +188,7 @@ export function ScrobbleSettings() {
       });
       setAuthToken(null);
       setAuthUrl(null);
-      setMessage(result.username ? `Last.fm подключён: ${result.username}` : 'Last.fm подключён');
+      setMessage(result.username ? t('scrobble.lastfmConnectedAs', { username: result.username }) : t('scrobble.lastfmConnected'));
       await load();
     } catch (failure) {
       setError(errorText(failure));
@@ -213,8 +215,8 @@ export function ScrobbleSettings() {
     return (
       <div className="setting">
         <div>
-          <div style={{ fontWeight: 600 }}>Скробблинг</div>
-          <div className="desc">{error ? `Не удалось загрузить настройки: ${error}` : 'Загрузка…'}</div>
+          <div style={{ fontWeight: 600 }}>{t('scrobble.title')}</div>
+          <div className="desc">{error ? t('scrobble.loadError', { error }) : t('scrobble.loading')}</div>
         </div>
       </div>
     );
@@ -226,13 +228,11 @@ export function ScrobbleSettings() {
     <>
       <div className="setting">
         <div>
-          <div style={{ fontWeight: 600 }}>Скробблинг</div>
-          <div className="desc">
-            Отправлять прослушивания в Last.fm и ListenBrainz. Учитываются только прослушивания от 30 секунд: половина трека либо конец трека или переход.
-          </div>
+          <div style={{ fontWeight: 600 }}>{t('scrobble.title')}</div>
+          <div className="desc">{t('scrobble.desc')}</div>
         </div>
         <div className="setting-control">
-          <Switch checked={config.enabled} onChange={(checked) => void putConfig({ enabled: checked })} label="Скробблинг включён" disabled={busy} />
+          <Switch checked={config.enabled} onChange={(checked) => void putConfig({ enabled: checked })} label={t('scrobble.enableAria')} disabled={busy} />
         </div>
       </div>
 
@@ -241,14 +241,14 @@ export function ScrobbleSettings() {
           <div style={{ fontWeight: 600 }}>Last.fm</div>
           <div className="desc">
             {config.lastfm.configured
-              ? `Подключён${status.lastfm.username ? ` как ${status.lastfm.username}` : ''}.` + (config.lastfm.enabled ? '' : ' Отправка выключена.')
-              : 'Войдите в Last.fm или вставьте ключ сессии вручную.'}
+              ? t('scrobble.lastfmStatusConnected', { user: status.lastfm.username ? ` (${status.lastfm.username})` : '' }) + (config.lastfm.enabled ? '' : t('scrobble.sendDisabled'))
+              : t('scrobble.lastfmStatusPrompt')}
           </div>
         </div>
         <div className="setting-control">
-          {config.enabled && config.lastfm.configured && <Switch checked={config.lastfm.enabled} onChange={(checked) => void putConfig({ lastfm: { enabled: checked } })} label="Отправлять в Last.fm" disabled={busy} />}
+          {config.enabled && config.lastfm.configured && <Switch checked={config.lastfm.enabled} onChange={(checked) => void putConfig({ lastfm: { enabled: checked } })} label={t('scrobble.lastfmSendAria')} disabled={busy} />}
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void startLastfm()}>
-            Войти в Last.fm
+            {t('scrobble.lastfmSignIn')}
           </button>
         </div>
       </div>
@@ -256,24 +256,24 @@ export function ScrobbleSettings() {
       <div style={{ display: 'grid', gap: 12, padding: '4px 0 14px' }}>
         <Field
           id="scrobble-lastfm-key"
-          label="API-ключ Last.fm"
+          label={t('scrobble.lastfmKeyLabel')}
           value={apiKey}
-          placeholder={config.lastfm.hasApiKey ? 'Сохранён — оставьте пустым' : 'Ключ приложения с last.fm/api/account/create'}
+          placeholder={config.lastfm.hasApiKey ? t('scrobble.secretStored') : t('scrobble.lastfmKeyPlaceholder')}
           onChange={setApiKey}
         />
         <Field
           id="scrobble-lastfm-secret"
-          label="Секрет Last.fm"
+          label={t('scrobble.lastfmSecretLabel')}
           value={apiSecret}
-          placeholder={config.lastfm.hasApiSecret ? 'Сохранён — оставьте пустым' : 'Shared secret приложения'}
+          placeholder={config.lastfm.hasApiSecret ? t('scrobble.secretStored') : t('scrobble.lastfmSecretPlaceholder')}
           onChange={setApiSecret}
         />
         <Field
           id="scrobble-lastfm-session"
-          label="Ключ сессии Last.fm"
+          label={t('scrobble.lastfmSessionLabel')}
           value={sessionKey}
-          placeholder={config.lastfm.hasSessionKey ? 'Сохранён — оставьте пустым' : 'Заполнится после входа в Last.fm'}
-          hint="Можно вставить готовый ключ сессии, если у вас он уже есть."
+          placeholder={config.lastfm.hasSessionKey ? t('scrobble.secretStored') : t('scrobble.lastfmSessionPlaceholder')}
+          hint={t('scrobble.lastfmSessionHint')}
           onChange={setSessionKey}
         />
       </div>
@@ -283,51 +283,51 @@ export function ScrobbleSettings() {
           <div style={{ fontWeight: 600 }}>ListenBrainz</div>
           <div className="desc">
             {config.listenbrainz.configured
-              ? `Токен сохранён${status.listenbrainz.user ? ` · ${status.listenbrainz.user}` : ''}.` + (config.listenbrainz.enabled ? '' : ' Отправка выключена.')
-              : 'Вставьте токен из listenbrainz.org/settings.'}
+              ? t('scrobble.lbStatusSaved', { user: status.listenbrainz.user ? ` · ${status.listenbrainz.user}` : '' }) + (config.listenbrainz.enabled ? '' : t('scrobble.sendDisabled'))
+              : t('scrobble.lbStatusPrompt')}
           </div>
         </div>
         <div className="setting-control">
-          {config.enabled && config.listenbrainz.configured && <Switch checked={config.listenbrainz.enabled} onChange={(checked) => void putConfig({ listenbrainz: { enabled: checked } })} label="Отправлять в ListenBrainz" disabled={busy} />}
+          {config.enabled && config.listenbrainz.configured && <Switch checked={config.listenbrainz.enabled} onChange={(checked) => void putConfig({ listenbrainz: { enabled: checked } })} label={t('scrobble.lbSendAria')} disabled={busy} />}
         </div>
       </div>
 
       <div style={{ display: 'grid', gap: 12, padding: '4px 0 14px' }}>
         <Field
           id="scrobble-listenbrainz-token"
-          label="Токен ListenBrainz"
+          label={t('scrobble.lbTokenLabel')}
           value={listenbrainzToken}
-          placeholder={config.listenbrainz.hasToken ? 'Сохранён — оставьте пустым' : 'Токен пользователя ListenBrainz'}
+          placeholder={config.listenbrainz.hasToken ? t('scrobble.secretStored') : t('scrobble.lbTokenPlaceholder')}
           onChange={setListenbrainzToken}
         />
       </div>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '4px 0 10px' }}>
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={submit}>
-          Сохранить
+          {t('common.save')}
         </button>
         <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void runTest()}>
-          Проверить
+          {t('scrobble.test')}
         </button>
         {authUrl && (
           <a className="btn btn-secondary btn-sm" href={authUrl} target="_blank" rel="noreferrer">
-            Открыть Last.fm
+            {t('scrobble.openLastfm')}
           </a>
         )}
         {(authToken || authUrl) && (
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void finishLastfm()}>
-            Завершить подключение
+            {t('scrobble.finishLastfm')}
           </button>
         )}
         <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void load()}>
-          Обновить
+          {t('common.refresh')}
         </button>
       </div>
 
       <div style={{ display: 'grid', gap: 6, paddingBottom: 12 }}>
         <p className="caption muted">
-          {config.enabled && (status.lastfmConfigured || status.listenbrainzConfigured) ? 'Скробблинг включён' : 'Скробблинг выключен'} · в очереди на отправку: {status.pending}
-          {status.active > 0 ? ` · сейчас играет: ${status.active}` : ''}
+          {config.enabled && (status.lastfmConfigured || status.listenbrainzConfigured) ? t('scrobble.statusOn') : t('scrobble.statusOff')} · {t('scrobble.pending', { count: status.pending })}
+          {status.active > 0 ? ` · ${t('scrobble.active', { count: status.active })}` : ''}
         </p>
         {test && (
           <p className="caption muted">
@@ -336,7 +336,7 @@ export function ScrobbleSettings() {
         )}
         {status.lastError && (
           <p className="caption" style={{ color: 'var(--danger)' }}>
-            Последняя ошибка: {status.lastError}
+            {t('scrobble.lastError', { error: status.lastError })}
           </p>
         )}
         {message && <p className="caption muted">{message}</p>}

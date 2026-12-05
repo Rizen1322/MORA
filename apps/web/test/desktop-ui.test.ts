@@ -24,6 +24,7 @@ vi.mock('react', async original => ({
   },
   useMemo: (fn: () => unknown) => fn(),
   useCallback: (fn: unknown) => fn,
+  useSyncExternalStore: (_sub: unknown, getSnapshot: () => unknown) => getSnapshot(),
   useLayoutEffect: () => {},
   useEffect: (fn: () => unknown, deps: unknown[]) => {
     const i = h.cursor++, old = h.values[i];

@@ -3,6 +3,7 @@ import { normalizeTrackText } from '@automix/core';
 import { kvSet, q, type Db } from './db.ts';
 import type { EventHub } from './events.ts';
 import type { Library, TrackRow } from './library.ts';
+import { searchYtm } from './public/ytmusic.ts';
 import { networkFetch as fetch } from './rust-network.ts';
 
 /**
@@ -18,6 +19,7 @@ export const MUSICBRAINZ_ROOT = 'https://musicbrainz.org/ws/2';
 export const COVER_ART_ROOT = 'https://coverartarchive.org/release';
 /** Release ids accepted for Cover Art Archive URLs; anything else is rejected outright. */
 export const COVER_RELEASE_ID = /^[0-9a-f-]{36}$/;
+export const YTM_COVER_HOSTS = new Set(['lh3.googleusercontent.com', 'i.ytimg.com']);
 export const MIN_MUSICBRAINZ_SCORE = 60;
 export const SEARCH_LIMIT = 8;
 /** Reported for local tracks: only the library record changed, not the audio file. */
@@ -45,6 +47,7 @@ export interface AutoTagSearchTrack {
 
 export interface AutoTagCandidate {
   id: string;
+  source?: 'musicbrainz' | 'ytmusic';
   title: string;
   artist: string;
   album: string;
@@ -167,6 +170,7 @@ export function parseMusicBrainzRecordings(json: unknown): AutoTagCandidate[] {
       : 0;
     out.push({
       id,
+      source: 'musicbrainz',
       title,
       artist: creditText(recording['artist-credit']),
       score,
@@ -284,6 +288,42 @@ export function buildMusicBrainzQuery(track: AutoTagSearchTrack, override?: stri
   return parts.join(' AND ');
 }
 
+export function isAllowedYtmCoverUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && YTM_COVER_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function searchYtmCandidates(track: AutoTagSearchTrack, override?: string, signal?: AbortSignal): Promise<AutoTagCandidate[]> {
+  const free = typeof override === 'string' ? sanitizeFreeQuery(override) : '';
+  const query = free || [track.title, track.artist].map((s) => (s ?? '').trim()).filter(Boolean).join(' ');
+  if (!query) return [];
+  try {
+    const items = await searchYtm(query, 'song', signal);
+    return items.map((item) => {
+      const titleSim = textSimilarity(track.title, item.title);
+      const artistSim = textSimilarity(track.artist, item.artist);
+      const base = free && !track.title && !track.artist ? 0.7 : titleSim * 0.65 + artistSim * 0.35;
+      const score = Math.round(60 + Math.max(0, Math.min(1, base)) * 35);
+      const coverUrl = item.thumbnail && isAllowedYtmCoverUrl(item.thumbnail) ? item.thumbnail : undefined;
+      return {
+        id: `ytm:${item.videoId}`,
+        source: 'ytmusic' as const,
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        score,
+        ...(coverUrl ? { coverUrl } : {}),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function searchCandidates(track: AutoTagSearchTrack, opts: AutoTagSearchOptions = {}): Promise<AutoTagCandidate[]> {
   const query = buildMusicBrainzQuery(track, opts.query);
   if (!query) throw new AutoTagInputError('Недостаточно сведений для поиска: заполните название или исполнителя');
@@ -297,7 +337,7 @@ export async function searchCandidates(track: AutoTagSearchTrack, opts: AutoTagS
   url.searchParams.set('fmt', 'json');
   url.searchParams.set('limit', String(SEARCH_LIMIT));
 
-  const recordings = await enqueueMusicBrainz(async () => {
+  const mbPromise = enqueueMusicBrainz(async () => {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
     const res = await fetch(url, {
@@ -312,25 +352,53 @@ export async function searchCandidates(track: AutoTagSearchTrack, opts: AutoTagS
     return parseMusicBrainzRecordings(json);
   });
 
-  const ranked = rankCandidates(track, recordings, limit);
+  const [mbResult, ytmResult] = await Promise.allSettled([
+    mbPromise,
+    searchYtmCandidates(track, opts.query, opts.signal),
+  ]);
+
+  const ytm = ytmResult.status === 'fulfilled' ? ytmResult.value : [];
+  if (mbResult.status === 'rejected' && ytm.length === 0) throw mbResult.reason;
+  const mb = mbResult.status === 'fulfilled' ? mbResult.value : [];
+
+  const seen = new Set<string>();
+  const merged: AutoTagCandidate[] = [];
+  for (const item of [...mb, ...ytm]) {
+    const dedupKey = `${normalizeTrackText(item.title)}|${normalizeTrackText(item.artist)}|${normalizeTrackText(item.album)}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    merged.push(item);
+  }
+
+  const ranked = rankCandidates(track, merged, limit);
   cacheWrite(key, ranked);
   return ranked.map((item) => ({ ...item }));
 }
 
 // ------------------------------------------------------------------ cover
 
-async function downloadCover(releaseId: string): Promise<{ data: Buffer; format: string }> {
-  // Defence in depth: the URL is only ever built from a validated release id.
-  if (!COVER_RELEASE_ID.test(releaseId)) throw new Error('недопустимый идентификатор релиза');
-  const url = `${COVER_ART_ROOT}/${releaseId}/front-250`;
+async function downloadCover(candidate: Pick<AutoTagCandidate, 'releaseId' | 'coverUrl'>): Promise<{ data: Buffer; format: string } | null> {
+  let url: string;
+  let sourceLabel: string;
+  if (candidate.releaseId) {
+    // Defence in depth: the URL is only ever built from a validated release id.
+    if (!COVER_RELEASE_ID.test(candidate.releaseId)) throw new Error('недопустимый идентификатор релиза');
+    url = `${COVER_ART_ROOT}/${candidate.releaseId}/front-250`;
+    sourceLabel = 'Cover Art Archive';
+  } else if (candidate.coverUrl && isAllowedYtmCoverUrl(candidate.coverUrl)) {
+    url = candidate.coverUrl;
+    sourceLabel = 'YT Music';
+  } else {
+    return null;
+  }
   const res = await fetch(url, {
     headers: { 'User-Agent': MUSICBRAINZ_USER_AGENT, Accept: 'image/*' },
     signal: AbortSignal.timeout(COVER_TIMEOUT_MS),
     redirect: 'follow',
   });
-  if (!res.ok) throw new Error(`Cover Art Archive ответил ${res.status}`);
+  if (!res.ok) throw new Error(`${sourceLabel} ответил ${res.status}`);
   const type = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (!type.startsWith('image/')) throw new Error('Cover Art Archive вернул не изображение');
+  if (!type.startsWith('image/')) throw new Error(`${sourceLabel} вернул не изображение`);
   const length = Number(res.headers.get('content-length') ?? 0);
   if (length > COVER_MAX_BYTES) throw new Error('обложка слишком большая');
   const data = Buffer.from(await res.arrayBuffer());
@@ -392,8 +460,12 @@ export function validateCandidate(raw: unknown): AutoTagCandidate {
       throw new AutoTagInputError('Некорректный кандидат: недопустимый идентификатор релиза');
     releaseId = input.releaseId;
   }
+  const source = input.source === 'musicbrainz' || input.source === 'ytmusic' ? input.source : undefined;
+  const coverUrl = !releaseId && typeof input.coverUrl === 'string' && isAllowedYtmCoverUrl(input.coverUrl)
+    ? input.coverUrl : undefined;
   return {
     id,
+    ...(source ? { source } : {}),
     title,
     artist,
     album,
@@ -404,6 +476,7 @@ export function validateCandidate(raw: unknown): AutoTagCandidate {
     ...(trackNo !== undefined ? { trackNo } : {}),
     ...(discNo !== undefined ? { discNo } : {}),
     ...(releaseId ? { releaseId } : {}),
+    ...(coverUrl ? { coverUrl } : {}),
   };
 }
 
@@ -439,9 +512,9 @@ export class AutoTagger {
     const appliedAt = this.now();
     let cover: { data: Buffer; format: string } | null = null;
     let coverWarning: string | undefined;
-    if (candidate.releaseId) {
+    if (candidate.releaseId || candidate.coverUrl) {
       try {
-        cover = await downloadCover(candidate.releaseId);
+        cover = await downloadCover(candidate);
       } catch (error) {
         // Metadata is still worth applying; the cover is only a nice extra.
         coverWarning = `Обложка не загружена: ${(error as Error).message}`;

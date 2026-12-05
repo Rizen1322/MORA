@@ -10,8 +10,10 @@ import { ConfirmModal, Cover, Menu, Modal, PromptModal } from './common.tsx';
 import { AutoTagModal } from './AutoTagModal.tsx';
 import { react } from './TrackList.tsx';
 import { desktop } from '../lib/desktop.ts';
+import { useT } from '../i18n/index.ts';
 
 export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Track; x: number; y: number; onClose: () => void; onPlay: () => void; extra?: ReactNode }) {
+  const { t } = useT();
   const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | 'autotag' | null>(null);
   const [section, setSection] = useState<'discover' | 'info' | 'manage' | null>(null);
   const returnFocus = useRef(document.activeElement as HTMLElement | null);
@@ -121,7 +123,7 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
               setModal('autotag');
             }}
           >
-            <Tag size={18} /> Найти метаданные
+            <Tag size={18} /> {t('trackMenu.autotag')}
           </button>
           <button
             role="menuitem"

@@ -162,12 +162,16 @@ describe('candidate ranking', () => {
 
 describe('MusicBrainz search', () => {
   it('requests MusicBrainz with a proper User-Agent and caches the ranked answer', async () => {
-    const fetcher = vi.fn(async () => json(mbFixture));
+    const fetcher = vi.fn(async (input: string | URL) =>
+      String(input).includes('musicbrainz.org') ? json(mbFixture) : json({}),
+    );
     vi.stubGlobal('fetch', fetcher);
     const track = { title: 'Северный свет', artist: 'Ночная Смена' };
     const candidates = await searchCandidates(track);
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    const [input, init] = fetcher.mock.calls[0] as unknown as [URL, RequestInit];
+    const mbCalls = fetcher.mock.calls.filter(([u]) => String(u).includes('musicbrainz.org'));
+    expect(mbCalls).toHaveLength(1);
+    const callsBeforeCache = fetcher.mock.calls.length;
+    const [input, init] = mbCalls[0] as unknown as [URL, RequestInit];
     const url = new URL(String(input));
     expect(`${url.origin}${url.pathname}`).toBe('https://musicbrainz.org/ws/2/recording');
     expect(url.searchParams.get('fmt')).toBe('json');
@@ -179,17 +183,83 @@ describe('MusicBrainz search', () => {
     expect(candidates[0].id).toBe(RECORDING_ID);
     // A repeated lookup is served from the small LRU cache, not the network.
     await searchCandidates(track);
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(callsBeforeCache);
   });
 
   it('reports a MusicBrainz error instead of returning an empty list', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
     await expect(searchCandidates({ title: 'Уникальное название', artist: 'Уникальный артист' })).rejects.toThrow('503');
   });
+
+  it('merges YT Music candidates, deduplicates identical entries, and falls back when MusicBrainz fails', async () => {
+    const ytmResponse = {
+      contents: {
+        tabbedSearchResultsRenderer: {
+          tabs: [{
+            tabRenderer: {
+              content: {
+                sectionListRenderer: {
+                  contents: [{
+                    musicShelfRenderer: {
+                      contents: [
+                        {
+                          musicResponsiveListItemRenderer: {
+                            playlistItemData: { videoId: 'dQw4w9WgXcQ' },
+                            thumbnail: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/cover=w120-h120' }] } } },
+                            flexColumns: [
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Северный свет' }] } } },
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [
+                                { text: 'Ночная Смена', navigationEndpoint: { browseEndpoint: { browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_ARTIST' } } } } },
+                                { text: ' • ' },
+                                { text: 'Огни трассы', navigationEndpoint: { browseEndpoint: { browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_ALBUM' } } } } },
+                                { text: ' • 3:20' },
+                              ] } } },
+                            ],
+                          },
+                        },
+                        {
+                          musicResponsiveListItemRenderer: {
+                            playlistItemData: { videoId: 'AbCdEfGhIjK' },
+                            thumbnail: { musicThumbnailRenderer: { thumbnail: { thumbnails: [{ url: 'https://lh3.googleusercontent.com/ytm2=w120-h120' }] } } },
+                            flexColumns: [
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: 'Ночной дождь' }] } } },
+                              { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [
+                                { text: 'Ночная Смена', navigationEndpoint: { browseEndpoint: { browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_ARTIST' } } } } },
+                                { text: ' • ' },
+                                { text: 'Сингл 2024', navigationEndpoint: { browseEndpoint: { browseEndpointContextSupportedConfigs: { browseEndpointContextMusicConfig: { pageType: 'MUSIC_PAGE_TYPE_ALBUM' } } } } },
+                                { text: ' • 2:55' },
+                              ] } } },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  }],
+                },
+              },
+            },
+          }],
+        },
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) =>
+      String(input).includes('musicbrainz.org') ? json(mbFixture) : json(ytmResponse),
+    ));
+    const merged = await searchCandidates({ title: 'Северный свет', artist: 'Ночная Смена' }, { query: 'merge-test-1' });
+    expect(merged.filter((c) => c.title === 'Северный свет' && c.album === 'Огни трассы')).toHaveLength(1);
+    const ytmOnly = merged.find((c) => c.id === 'ytm:AbCdEfGhIjK');
+    expect(ytmOnly).toMatchObject({ source: 'ytmusic', title: 'Ночной дождь', album: 'Сингл 2024', coverUrl: 'https://lh3.googleusercontent.com/ytm2=w544-h544' });
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) =>
+      String(input).includes('musicbrainz.org') ? new Response('', { status: 503 }) : json(ytmResponse),
+    ));
+    const fallback = await searchCandidates({ title: 'Ночной дождь', artist: 'Ночная Смена' }, { query: 'ytm-fallback-1' });
+    expect(fallback.some((c) => c.source === 'ytmusic')).toBe(true);
+  });
 });
 
 describe('candidate validation', () => {
-  it('trims known fields and ignores client-supplied URLs', () => {
+  it('trims known fields, keeps safe YTM cover URLs, and ignores unsafe URLs', () => {
     const candidate = validateCandidate({
       id: ' recording-id ',
       title: ' Song ',
@@ -218,6 +288,16 @@ describe('candidate validation', () => {
       score: 87,
       releaseId: RELEASE_ID,
     });
+    const ytm = validateCandidate({
+      id: 'ytm:AbCdEfGhIjK',
+      source: 'ytmusic',
+      title: 'Song',
+      artist: 'Artist',
+      album: 'Album',
+      coverUrl: 'https://lh3.googleusercontent.com/abc=w544-h544',
+    });
+    expect(ytm.coverUrl).toBe('https://lh3.googleusercontent.com/abc=w544-h544');
+    expect(ytm.source).toBe('ytmusic');
   });
 
   const invalid: [string, unknown][] = [

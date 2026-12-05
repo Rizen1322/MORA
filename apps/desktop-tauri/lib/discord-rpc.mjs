@@ -18,6 +18,8 @@ const DJ_STYLE_LABELS = {
   'space-reverb-wash': 'Реверб-фриз',
   'cross-filter-x-swap': 'Кросс-фильтр',
   'beat-gate-cut': 'Бит-гейт',
+  'beat-gate-vocal-first': 'Бит-гейт: вокал → бит',
+  'beat-gate-beat-first': 'Бит-гейт: бит → вокал',
   'sidechain-pump-blend': 'Сайдчейн-сведение',
   'double-drop': 'Дабл-дроп',
   'teaser-stabs': 'Тизер-стабы',

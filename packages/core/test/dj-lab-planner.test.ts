@@ -128,10 +128,10 @@ function assertValidPlan(plan: TransitionPlan, fxA: SynthDjFixture, fxB: SynthDj
 }
 
 describe('DJ Lab Planner', () => {
-  it('defines 24 unique styles', () => {
-    expect(DJ_LAB_STYLES).toHaveLength(24);
+  it('defines 26 unique styles', () => {
+    expect(DJ_LAB_STYLES).toHaveLength(26);
     expect(DJ_LAB_STYLES.filter((s) => s.category === 'upgraded')).toHaveLength(5);
-    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(19);
+    expect(DJ_LAB_STYLES.filter((s) => s.category === 'new')).toHaveLength(21);
     expect(new Set(DJ_LAB_STYLES.map((s) => s.id)).size).toBe(DJ_LAB_STYLES.length);
   });
 
@@ -165,6 +165,8 @@ describe('DJ Lab Planner', () => {
     { style: 'space-reverb-wash', getA: houseA, getB: hiphopB },
     { style: 'cross-filter-x-swap', getA: houseA, getB: technoB },
     { style: 'beat-gate-cut', getA: houseA, getB: dnbB },
+    { style: 'beat-gate-vocal-first', getA: houseA, getB: technoB },
+    { style: 'beat-gate-beat-first', getA: houseA, getB: technoB },
     { style: 'sidechain-pump-blend', getA: houseA, getB: technoB },
     { style: 'double-drop', getA: houseA, getB: houseB },
     { style: 'teaser-stabs', getA: houseA, getB: houseB },
@@ -514,6 +516,33 @@ describe('DJ Lab Planner', () => {
     const sendStart = fastSend.points.find(([, v]) => v > 0)![0];
     expect(sendStart).toBeGreaterThanOrEqual(fastEcho.swapAt - fastEcho.echo!.delay - 0.05);
 
+    // Beat Gate overhaul and staggered vocal/beat variations.
+    const gateCut = planDjLabTransition(fxA.track, fxB.track, DEFAULT_AUTOMIX_SETTINGS, 'beat-gate-cut')!;
+    expect(gateCut.djDsp?.gaterA?.duty).toBeLessThanOrEqual(0.45);
+    expect(gateCut.djDsp?.gaterA?.autoPan).toBeGreaterThan(0.3);
+    const gateCutLane = gateCut.automation.find((l) => l.deck === 'A' && l.lane === 'gate')!;
+    expect(gateCutLane.points.some(([, v]) => v >= 0.9)).toBe(true);
+
+    const vocalFirst = planDjLabTransition(houseA().track, technoB().track, DEFAULT_AUTOMIX_SETTINGS, 'beat-gate-vocal-first')!;
+    const vfMidA = vocalFirst.automation.find((l) => l.deck === 'A' && l.lane === 'mid')!;
+    const vfMidB = vocalFirst.automation.find((l) => l.deck === 'B' && l.lane === 'mid')!;
+    const vfLowA = vocalFirst.automation.find((l) => l.deck === 'A' && l.lane === 'low')!;
+    const vfLowB = vocalFirst.automation.find((l) => l.deck === 'B' && l.lane === 'low')!;
+    expect(vfMidA.points.some(([t, v]) => t < vocalFirst.swapAt && v <= 0.15)).toBe(true);
+    expect(vfMidB.points.some(([t, v]) => t < vocalFirst.swapAt && v === 1)).toBe(true);
+    expect(vfLowA.points.find(([t]) => t === vocalFirst.swapAt)?.[1]).toBe(0);
+    expect(vfLowB.points.find(([t]) => t === vocalFirst.swapAt)?.[1]).toBe(1);
+
+    const beatFirst = planDjLabTransition(houseA().track, technoB().track, DEFAULT_AUTOMIX_SETTINGS, 'beat-gate-beat-first')!;
+    const bfLowA = beatFirst.automation.find((l) => l.deck === 'A' && l.lane === 'low')!;
+    const bfLowB = beatFirst.automation.find((l) => l.deck === 'B' && l.lane === 'low')!;
+    const bfMidB = beatFirst.automation.find((l) => l.deck === 'B' && l.lane === 'mid')!;
+    const bfGateA = beatFirst.automation.find((l) => l.deck === 'A' && l.lane === 'gate')!;
+    expect(bfLowA.points.some(([t, v]) => t < beatFirst.swapAt && v === 0)).toBe(true);
+    expect(bfLowB.points.some(([t, v]) => t < beatFirst.swapAt && v === 1)).toBe(true);
+    expect(bfMidB.points.find(([t]) => t === beatFirst.swapAt)?.[1]).toBeLessThanOrEqual(0.2);
+    expect(bfMidB.points.at(-1)?.[1]).toBe(1);
+    expect(bfGateA.points.find(([t]) => t === beatFirst.swapAt)?.[1]).toBeGreaterThanOrEqual(0.9);
   });
 
   it('opens the echo under a filtered B, retaining more repeats than the short dub throw', () => {
