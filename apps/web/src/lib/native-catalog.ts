@@ -3,7 +3,7 @@ import { api, type PublicSource, type PublicTrack } from './api.ts';
 import type { Screen, Row, ItemAction, ActResult } from './native-pages.ts';
 import { useApp } from '../store/app.ts';
 import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
-import { asCatalog, SOURCE_LABEL } from '../pages/Search.tsx';
+import { asCatalog, SOURCE_LABEL } from './public-tracks.ts';
 import { publicTrackArtistLinks, publicAlbumHref, catalogAlbumHref, catalogArtistHref } from './router.ts';
 import { react } from '../components/TrackList.tsx';
 import { startRadio } from './radio.ts';

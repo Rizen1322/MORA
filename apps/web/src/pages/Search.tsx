@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { ArrowBendDownRight, ArrowClockwise, ArrowSquareOut, Clock, DotsThree, DownloadSimple, Heart, ListPlus, MagnifyingGlass, Play, Plus, Radio, SpinnerGap, Swap, X } from '@phosphor-icons/react';
 import { useIntentWarmup } from '../lib/intent-warmup.ts';
 import { startRadio } from '../lib/radio.ts';
-import type { CatalogTrack } from '@automix/core';
+import { asCatalog, ensurePublic, SOURCE_LABEL } from '../lib/public-tracks.ts';
+import { VersionTags } from '../components/VersionTags.tsx';
 import { api, type PublicSource, type PublicTrack, type Track } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
 import { publicAlbumHref, publicTrackArtistLinks, useRoute } from '../lib/router.ts';
@@ -15,16 +16,9 @@ import { openVersionPanel } from '../components/VersionPanel.tsx';
 
 type Filter = 'all' | PublicSource | 'local';
 const REMOTE: PublicSource[] = ['ytmusic', 'youtube', 'soundcloud'];
-export const SOURCE_LABEL: Record<PublicSource, string> = { ytmusic: 'YouTube Music', youtube: 'YouTube', soundcloud: 'SoundCloud' };
 const FILTERS: [Filter, string][] = [['all', 'Все'], ['ytmusic', 'YouTube Music'], ['youtube', 'YouTube'], ['soundcloud', 'SoundCloud'], ['local', 'Моя музыка']];
 const RECENT_KEY = 'mora.search.recent';
 const LEGACY_CATALOG_RECENT_KEY = 'automix.catalog.searches';
-const TAG_TEXT: Record<string, string> = {
-  explicit: 'E', clean: 'Clean', remix: 'Ремикс', live: 'Live', acoustic: 'Акустика', slowed: 'Slowed', 'sped-up': 'Sped up', reverb: 'Reverb',
-  nightcore: 'Nightcore', instrumental: 'Инструментал', karaoke: 'Караоке', cover: 'Кавер', remaster: 'Ремастер', extended: 'Extended',
-  'radio-edit': 'Radio edit', demo: 'Демо', mashup: 'Мэшап', 'bass-boosted': 'Bass boosted', '8d': '8D', uncensored: 'Uncensored',
-};
-
 interface Slot { status: 'loading' | 'done' | 'error'; items: PublicTrack[]; displayedQuery: string; error?: string }
 
 function readRecent(key: string): string[] {
@@ -45,26 +39,6 @@ export function useRecentSearches() {
     if (value) save([value, ...recent.filter((x) => x !== value)].slice(0, 12));
   };
   return { recent, remember, clear: () => save([]) };
-}
-
-/** CatalogPlayer works on the Yandex catalog shape; public results map onto it one-to-one. */
-export const asCatalog = (t: PublicTrack): CatalogTrack & { audioProvider: PublicTrack['audioProvider'] } => ({
-  externalId: t.externalId, title: t.title, artist: t.artist, album: t.album, duration: t.duration, coverUrl: t.coverUrl, pageUrl: t.pageUrl,
-  license: null, playable: t.playable, libraryTrackId: t.libraryTrackId, artists: [], albumId: t.albumId, explicit: t.explicit, audioProvider: t.audioProvider,
-});
-
-/** Prepares a public result and returns the library row (a technical one until saved). */
-export async function ensurePublic(t: PublicTrack): Promise<Track> {
-  const id = await publicPlayer.ensure(asCatalog(t));
-  return useApp.getState().tracks.get(id) ?? (await api.track(id));
-}
-
-export function VersionTags({ labels, explicit }: { labels: { tag: string; origin: 'source' | 'title' }[]; explicit?: boolean }) {
-  const shown = labels.filter((l) => l.tag !== 'explicit');
-  return <>
-    {(explicit || labels.some((l) => l.tag === 'explicit')) && <abbr className="version-tag explicit" title="Источник отмечает ненормативную лексику">E</abbr>}
-    {shown.map((l) => <span key={l.tag} className={`version-tag ${l.origin}`} title={l.origin === 'source' ? 'Так указано источником' : 'Предположение по названию'}>{TAG_TEXT[l.tag] ?? l.tag}</span>)}
-  </>;
 }
 
 export function SearchPage() {

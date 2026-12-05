@@ -318,6 +318,7 @@ final class NativeMixHost {
             if let policy = analysisPolicies[seedEntry] { before["mixingAllowed"] = policy }
         }
         before["duration"] = Double(current["totalFrames"] as? Int ?? 0) / sr
+        if let genre = current["genre"] { before["genre"] = genre }
         if before["mixingAllowed"] == nil { before["mixingAllowed"] = true }
         var nextItem = item
         nextItem["id"] = item["trackId"] ?? next["trackId"] ?? ""
@@ -429,6 +430,7 @@ final class NativeMixHost {
                     next["paused"] = next["paused"] as? Bool == true || self.interrupted || self.mediaResetPending
                     var track: [String: Any] = ["file": key, "totalFrames": frames, "gainDb": allowed ? next["gainDb"] as? Double ?? 0.0 : 0.0,
                         "trackId": trackId, "entryId": entryId, "title": item["title"] ?? "", "artist": item["artist"] ?? ""]
+                    if let genre = item["genre"] { track["genre"] = genre }
                     if early { track["growing"] = true; track["estimatedFrames"] = estimate }
                     if let artwork = item["artwork"] { track["artwork"] = artwork }
                     let previous = self.tracks.indices.contains(self.index) && self.available(self.index)
@@ -1246,6 +1248,7 @@ final class NativeMixHost {
                 "id": tid,
                 "duration": dur > 0 ? dur : (item["duration"] as? Double ?? 0),
                 "mixingAllowed": allowed,
+                "genre": pcm["genre"] ?? item["genre"] ?? NSNull(),
                 "analysis": item["analysis"] ?? NSNull(),
             ]
         }

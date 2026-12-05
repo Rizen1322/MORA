@@ -28,6 +28,7 @@ import { TransitionSummary } from '../components/TransitionSummary.tsx';
 import { PlaylistBackup } from '../components/PlaylistBackup.tsx';
 import { AppUpdates } from '../components/AppUpdates.tsx';
 import { DiskManagement } from '../components/DiskManagement.tsx';
+import { DjGenreRules } from '../components/DjGenreRules.tsx';
 import { openAppearanceEditor } from '../components/PlayerCustomizerModal.tsx';
 import '../styles/prefs.css';
 
@@ -50,9 +51,9 @@ function Row({ title, desc, children, wide = false }: { title: string; desc?: Re
 }
 
 /** A titled card of rows, as in iOS Settings; the footer explains the whole group. */
-function Group({ title, footer, children }: { title: string; footer?: React.ReactNode; children: React.ReactNode }) {
+function Group({ title, footer, children, id }: { title: string; footer?: React.ReactNode; children: React.ReactNode; id?: string }) {
   return (
-    <section className="pref-group" aria-label={title}>
+    <section className="pref-group" aria-label={title} id={id} tabIndex={id ? -1 : undefined}>
       <h2 className="pref-group-title">{title}</h2>
       <div className="pref-card">{children}</div>
       {footer && <p className="pref-footer">{footer}</p>}
@@ -306,35 +307,12 @@ function Hotkeys() {
   );
 }
 
-const SETTINGS_TABS = [
-  { href: '#/settings', path: '/settings', label: 'Основные', Icon: GearSix },
-  { href: '#/settings/automix', path: '/settings/automix', label: 'AutoMix', Icon: Waveform },
-  { href: '#/downloads', path: '/downloads', label: 'Загрузки', Icon: DownloadSimple },
-  { href: '#/sources', path: '/sources', label: 'Источники', Icon: Plugs },
-  { href: '#/history', path: '/history', label: 'История', Icon: ClockCounterClockwise },
-  { href: '#/diagnostics', path: '/diagnostics', label: 'Диагностика', Icon: ChartLine },
-];
-export const SETTINGS_PATHS = SETTINGS_TABS.map((t) => t.path);
-
 function SplashRow() {
   const [on, setOn] = useState(splashEnabled);
   return (
     <Row title="Заставка при запуске" desc="Короткая анимация перед главным экраном. Выключите, чтобы MORA открывалась сразу.">
       <Switch checked={on} onChange={(v) => { setSplashEnabled(v); setOn(v); }} label="Заставка при запуске" />
     </Row>
-  );
-}
-
-/** Section switcher shown above Settings and the pages that moved into it from the sidebar. */
-export function SettingsTabs({ path }: { path: string }) {
-  return (
-    <nav className="settings-tabs" aria-label="Разделы настроек">
-      {SETTINGS_TABS.map(({ href, path: p, label, Icon }) => (
-        <a key={p} href={href} aria-current={path === p || (p !== '/settings' && path.startsWith(`${p}/`)) ? 'page' : undefined}>
-          <Icon size={18} aria-hidden="true" /> {label}
-        </a>
-      ))}
-    </nav>
   );
 }
 
@@ -689,9 +667,20 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
     <div className="main-inner prefs-page">
       <h1 className="page-title">{mix ? 'AutoMix' : 'Настройки'}</h1>
       <p className="page-intro">{mix ? 'Переходы между треками, DJ-приёмы и обычный кроссфейд.' : 'Воспроизведение, оформление и хранение музыки на устройстве.'}</p>
+      <nav className="prefs-jump" aria-label="Быстрый переход по настройкам">
+        <span className="prefs-jump-label">На этой странице</span>
+        {(mix ? [ ['mix-transitions', 'Переходы'], ['mix-styles', 'DJ-стили'], ['mix-genres', 'Жанры'], ['mix-techniques', 'DJ-приёмы'], ['mix-limits', 'Пределы'] ] : [ ['prefs-playback', 'Воспроизведение'], ['prefs-offline', 'Офлайн'], ['prefs-appearance', 'Оформление'], ['prefs-library', 'Медиатека'], ['prefs-advanced', 'Дополнительно'] ]).map(([id, label]) => (
+          <button key={id} type="button" onClick={() => {
+            const target = document.getElementById(id);
+            if (target instanceof HTMLDetailsElement) target.open = true;
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+          }}>{label}</button>
+        ))}
+      </nav>
       <div className={mix ? 'settings-layout' : undefined}>
       <div className="prefs">
-        {mix && <Group title="Переходы">
+        {mix && <Group title="Переходы" id="mix-transitions">
           <Row title="AutoMix" desc="Плавные музыкальные переходы между треками.">
             <Switch checked={a.enabled} onChange={(v) => set({ enabled: v })} label="AutoMix" />
           </Row>
@@ -737,7 +726,10 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
               <option value="preserve">Сохранять начало</option>
             </select>
           </Row>
-          <details className="dj-styles-disclosure">
+        </Group>}
+
+        {mix && <Group title="DJ-стили и жанры">
+          <details className="dj-styles-disclosure" id="mix-styles" tabIndex={-1}>
             <summary>
               <span>Разрешённые DJ-стили</span>
               <span className="caption muted tnum">
@@ -767,9 +759,10 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
               })}
             </div>
           </details>
+          <DjGenreRules styles={djStyles} rules={a.djGenreRules} disabledStyles={disabledSet} disabled={off} onChange={(rules) => set({ djGenreRules: rules })} />
         </Group>}
 
-        {!mix && <><Group title="Воспроизведение">
+        {!mix && <><Group title="Воспроизведение" id="prefs-playback">
           <Row title="Продолжать радио после конца очереди" desc="Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.">
             <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
           </Row>
@@ -788,7 +781,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
           </Row>
         </Group>
 
-        <Group title="Офлайн" footer={<>Загрузка идёт через любое подключение, в том числе мобильное: встроенный браузер iPhone не сообщает приложению тип сети. Скачанное — в разделе <a href="#/downloads">Загрузки</a>.</>}>
+        <Group title="Офлайн" id="prefs-offline" footer={<>Загрузка идёт через любое подключение, в том числе мобильное: встроенный браузер iPhone не сообщает приложению тип сети. Скачанное — в разделе <a href="#/downloads">Загрузки</a>.</>}>
           <Row title="Скачивать лайкнутые треки" desc="Треки из YouTube, SoundCloud и Яндекс Музыки с отметкой «Нравится» сохраняются на устройство. Снятие отметки скачанное не удаляет.">
             <Switch checked={!!s.downloads?.autoLiked} onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), autoLiked: v } })} label="Скачивать лайкнутые треки" />
           </Row>
@@ -817,7 +810,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
         </Group>
 
         {desktop && <DiskManagement />}</>}
-        {mix && <Group title="DJ-приёмы" footer={off ? 'Включите AutoMix, чтобы использовать DJ-приёмы.' : undefined}>
+        {mix && <Group title="DJ-приёмы" id="mix-techniques" footer={off ? 'Включите AutoMix, чтобы использовать DJ-приёмы.' : undefined}>
           <Row title="Обмен басом" desc="Бас двух треков не звучит одновременно, середина приглушается при конфликте мелодий.">
             <Switch checked={a.eqHandoff} disabled={off} onChange={(v) => set({ eqHandoff: v })} label="Обмен басом и EQ" />
           </Row>
@@ -836,7 +829,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
           {vocalModel && (a.stemMixing ?? true) && <VocalPreparation stems={health?.stems} offline={healthOffline} loading={!health} onChange={() => void api.health().then(setHealth, () => {})} />}
         </Group>}
 
-        {!mix && <><Group title="Оформление">
+        {!mix && <><Group title="Оформление" id="prefs-appearance">
           <div className="theme-swatches" role="group" aria-label="Тема оформления">
             {THEME_OPTIONS.map((th) => (
               <button
@@ -874,7 +867,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
         <WatchFoldersGroup />
         <LanSyncGroup />
 
-        <Group title="Медиатека">
+        <Group title="Медиатека" id="prefs-library">
           <Row title="Проверить файлы" desc="Найти треки, файлы которых перемещены или удалены.">
             <button
               className="btn btn-ghost btn-sm"
@@ -892,7 +885,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
 
         {desktop && <DesktopSettings />}</>}
 
-        {mix ? <details className="pref-more">
+        {mix ? <details className="pref-more" id="mix-limits" tabIndex={-1}>
           <summary>
             <span className="pref-title">Пределы переходов</span>
           </summary>
@@ -907,7 +900,7 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
               <Slider label="Максимальная длина перехода" value={a.maxBlendSeconds} min={8} max={48} step={1} disabled={off} onChange={(v) => set({ maxBlendSeconds: v })} format={(v) => `${v} с`} />
             </Row>
           </Group>
-        </details> : <details className="pref-more">
+        </details> : <details className="pref-more" id="prefs-advanced" tabIndex={-1}>
           <summary><span className="pref-title">Дополнительно</span><span className="pref-desc">Служебные сведения, кэш и клавиши.</span></summary>
           {health && <Group title="Служебные сведения">
             <Row title="Декодер" desc={health.decoder ? `${health.decoder} (Rust). Для AAC и M4A — ${health.ffmpeg ?? 'ffmpeg не найден'}` : health.ffmpeg ?? 'ffmpeg не найден: установите его или укажите FFMPEG_PATH в .env'}>

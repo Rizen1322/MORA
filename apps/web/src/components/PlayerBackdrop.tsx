@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { controller, useApp } from '../store/app.ts';
-import { releaseWaveformAnalyser, retainWaveformAnalyser } from '../audio/desktop-engine.ts';
 import { startBackdropCanvas } from '../lib/backdrop-canvas.ts';
 import { useReducedMotion } from './common.tsx';
 import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
+import { visualFrames } from '../lib/visual-frames.ts';
 
 /**
  * Full-player backdrop: the current cover, shrunk to a few pixels so only its
@@ -15,22 +15,32 @@ import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
  * 30 fps, low internal resolution, stops while hidden. Reduced motion uses
  * the player's artwork-coloured CSS gradient without creating a renderer.
  */
-export function PlayerBackdrop({ cover, next, k = 0 }: { cover: string | null; next?: string | null; k?: number }) {
+export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cover: string | null; next?: string | null; k?: number; suspended?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const props = useRef({ cover, next, k });
+  const redraw = useRef<(settle?: number) => void>(() => {});
+  const enable = useRef<(enabled: boolean) => void>(() => {});
+  const isSuspended = useRef(suspended);
+  isSuspended.current = suspended;
   props.current = { cover, next, k };
   const reduced = useReducedMotion();
   const graphics=useApp(s=>s.settings?.ui.graphics??'auto');
+  const theme = useApp(s => s.settings?.ui.theme);
   useEffect(() => {
     const el = host.current;
     const player = el?.parentElement;
     if (!el || !player || reduced) return;
-    retainWaveformAnalyser();
     let disposed = false;
     let cleanup = () => {};
-    let fallbackCleanup:(()=>void)|null=null;
-    const useFallback=()=>{if(!disposed&&!fallbackCleanup)fallbackCleanup=startBackdropCanvas(el,player,reduced);};
-    if(graphics==='canvas'){useFallback();return ()=>{disposed=true;fallbackCleanup?.();releaseWaveformAnalyser();};}
+    let software: ReturnType<typeof startBackdropCanvas>;
+    const useFallback=()=>{
+      if (disposed || software) return;
+      software = startBackdropCanvas(el, player);
+      redraw.current = () => software?.invalidate();
+      enable.current = value => software?.setEnabled(value);
+      enable.current(!isSuspended.current);
+    };
+    if(graphics==='canvas'){useFallback();return ()=>{disposed=true;software?.dispose();};}
     void import('three').then((T) => {
       if (disposed) return;
       let renderer: InstanceType<typeof T.WebGLRenderer>;
@@ -83,6 +93,7 @@ export function PlayerBackdrop({ cover, next, k = 0 }: { cover: string | null; n
             g.putImageData(d, 0, 0);
             t!.image = small;
             t!.needsUpdate = true;
+            redraw.current();
           };
           img.src = url;
         }
@@ -136,7 +147,7 @@ export function PlayerBackdrop({ cover, next, k = 0 }: { cover: string | null; n
       const bins = new Float32Array(1024), waveform = new Float32Array(2048);
       const lv = new AudibleMotion();
       const view = { a: props.current.cover, b: undefined as string | null | undefined, f: 0 };
-      let raf = 0, last = 0, lastBeat = -1, visible = true, tintWait = 0;
+      let lastBeat = -1, tintWait = 0;
       let resizeRaf = 0, viewW = 0, viewH = 0;
 
       const frame = (dt: number) => {
@@ -179,25 +190,20 @@ export function PlayerBackdrop({ cover, next, k = 0 }: { cover: string | null; n
         if (beat !== lastBeat) { player.style.setProperty('--beat', String(beat)); lastBeat = beat; }
         renderer.render(scene, camera);
       };
-      const loop = (now: number) => {
-        raf = 0;
-        if (disposed || fallbackCleanup || !visible || document.hidden) return;
-        const fps = controller.state.status === 'playing' ? 30 : 8;
-        if (last && now - last < 1000 / fps - 2) { raf = requestAnimationFrame(loop); return; }
-        const dt = last ? Math.min((now - last) / 1000, .1) : 1 / 30;
-        last = now;
-        frame(dt);
-        raf = requestAnimationFrame(loop);
-      };
-      const resume = () => { if (!raf && !fallbackCleanup && visible && !document.hidden && !reduced) { last = 0; raf = requestAnimationFrame(loop); } };
-      const lost=(event:Event)=>{event.preventDefault();cancelAnimationFrame(raf);raf=0;useFallback();};
-      const restored=()=>{fallbackCleanup?.();fallbackCleanup=null;resize();};
-      renderer.debug.onShaderError=()=>{cancelAnimationFrame(raf);raf=0;useFallback();};
+      const frames = visualFrames(el, (_, dt) => frame(dt), 30, 12);
+      const refresh = (settle = 0) => { tintWait = 0; frames.invalidate(settle); };
+      redraw.current = refresh;
+      enable.current = frames.setEnabled;
+      frames.setEnabled(!isSuspended.current);
+      const failed = () => { frames.setEnabled(false); useFallback(); };
+      const lost=(event:Event)=>{event.preventDefault();failed();};
+      const restored=()=>{software?.dispose();software=undefined;redraw.current=refresh;enable.current=frames.setEnabled;frames.setEnabled(!isSuspended.current);resize();};
+      renderer.debug.onShaderError=failed;
       const resize = () => {
         if (resizeRaf) return;
         resizeRaf = requestAnimationFrame(() => {
           resizeRaf = 0;
-          if (disposed) return;
+          if (disposed || software) return;
           const { width, height } = el.getBoundingClientRect();
           const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
           // A canvas resize clears the drawing buffer. Keep its CSS size at 100% and
@@ -207,29 +213,24 @@ export function PlayerBackdrop({ cover, next, k = 0 }: { cover: string | null; n
             renderer.setSize(w, h, false);
           }
           material.uniforms.aspect.value = w / h;
-          last = 0;
-          frame(0);
-          if (!reduced) resume();
+          if (!document.hidden && !isSuspended.current) frame(0);
         });
       };
       const ro = new ResizeObserver(resize);
       renderer.domElement.addEventListener('webglcontextlost',lost);renderer.domElement.addEventListener('webglcontextrestored',restored);
       ro.observe(el);
-      const visibility = () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else resume(); };
-      document.addEventListener('visibilitychange', visibility);
-      const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; if (visible) resume(); });
-      io.observe(el);
       resize();
       cleanup = () => {
-        cancelAnimationFrame(raf); cancelAnimationFrame(resizeRaf); ro.disconnect(); io.disconnect();
-        document.removeEventListener('visibilitychange', visibility);
+        frames.dispose(); cancelAnimationFrame(resizeRaf); ro.disconnect();
         renderer.domElement.removeEventListener('webglcontextlost',lost);renderer.domElement.removeEventListener('webglcontextrestored',restored);
         textures.forEach((t) => t.dispose()); geometry.dispose(); material.dispose(); renderer.dispose(); renderer.forceContextLoss();
         renderer.domElement.remove();
         player.style.removeProperty('--beat');
       };
     }).catch(useFallback);
-    return () => { disposed = true; cleanup(); fallbackCleanup?.(); releaseWaveformAnalyser(); };
+    return () => { disposed = true; redraw.current = () => {}; enable.current = () => {}; cleanup(); software?.dispose(); };
   }, [reduced,graphics]);
+  useEffect(() => { redraw.current(1500); }, [cover, next, theme]);
+  useEffect(() => { enable.current(!suspended); }, [suspended]);
   return <div className="fp-backdrop" ref={host} aria-hidden="true" />;
 }

@@ -32,3 +32,13 @@ it('builds one track exactly as the full list does, without reading the whole li
   expect(a.services.lib.trackDTO('y1')!.reaction).toBe(1);
   expect(a.services.lib.trackDTO('w1')).toMatchObject({ likedAt: 7, binding: { assetId: 'r1', origin: { uploader: 'S' } } });
 });
+
+it('returns a batch of changed tracks, their binding dependents and deleted IDs', async () => {
+  const expected = a.services.lib.listDTO().filter(track => track.id === 'r1' || track.id === 'w1');
+  const changed = await a.app.inject({ method: 'POST', url: '/api/library/changes', payload: { ids: ['r1', 'deleted', 'r1'] } });
+  expect(changed.statusCode).toBe(200);
+  expect(changed.json()).toEqual({ tracks: expect.arrayContaining(expected), removed: ['deleted'] });
+  expect(changed.json().tracks).toHaveLength(2);
+  const tooLarge = await a.app.inject({ method: 'POST', url: '/api/library/changes', payload: { ids: Array(129).fill('r1') } });
+  expect(tooLarge.statusCode).toBe(400);
+});

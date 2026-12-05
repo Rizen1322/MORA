@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { controller, useApp } from '../store/app.ts';
-import { releaseWaveformAnalyser, retainWaveformAnalyser } from '../audio/desktop-engine.ts';
 import { useReducedMotion } from './common.tsx';
 import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
 import { startSculptureCanvas } from '../lib/sculpture-canvas.ts';
 import { WaveStill } from './WaveStill.tsx';
+import { visualFrames } from '../lib/visual-frames.ts';
 
 /** Lazy, isolated WebGL scene: no changes to the audio graph or playback clock. */
 export function WaveSculpture({ energy }: { energy: number }) {
   const host = useRef<HTMLDivElement>(null);
+  const redraw = useRef(() => {});
   const energyRef = useRef(energy);
   energyRef.current = energy;
   const reduced = useReducedMotion();
   const covered = useApp(s => s.fullPlayer);
   const graphics = useApp(s => s.settings?.ui.graphics ?? 'auto');
+  const theme = useApp(s => s.settings?.ui.theme);
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const el = host.current;
@@ -37,12 +39,13 @@ export function WaveSculpture({ energy }: { energy: number }) {
   useEffect(() => {
     const el = host.current;
     if (!el || !ready || reduced || covered) return;
-    retainWaveformAnalyser();
     let disposed = false;
     let cleanup = () => {};
-    let fallbackCleanup: (()=>void)|null=null;
-    const fallback=()=>{if(!disposed&&!fallbackCleanup){el.classList.remove('is-webgl');fallbackCleanup=startSculptureCanvas(el);}};
-    if(graphics==='canvas'){fallback();return ()=>{disposed=true;fallbackCleanup?.();releaseWaveformAnalyser();};}
+    let software: ReturnType<typeof startSculptureCanvas>;
+    const fallback=()=>{if(!disposed&&!software){
+      el.classList.remove('is-webgl');software=startSculptureCanvas(el);redraw.current=()=>software?.invalidate();
+    }};
+    if(graphics==='canvas'){fallback();return ()=>{disposed=true;software?.dispose();};}
     void import('three').then((T) => {
       if (disposed) return;
       let renderer: InstanceType<typeof T.WebGLRenderer>;
@@ -113,21 +116,13 @@ export function WaveSculpture({ energy }: { energy: number }) {
       }
       const geometry = new T.BufferGeometry(); geometry.setAttribute('position', new T.BufferAttribute(vertices, 3));
       geometries.push(geometry); group.add(new T.LineSegments(geometry, material));
-      let visible = true, contextLost = false, raf = 0, last = 0, time = 0;
-      renderer.debug.onShaderError=()=>{contextLost=true;cancelAnimationFrame(raf);raf=0;fallback();};
+      let time = 0;
       const pointer = { x: 0, y: 0 };
       const bins = new Float32Array(1024), waveform = new Float32Array(2048);
       const motion = new AudibleMotion();
       // Smoothed bands (fast attack, slow release) and a kick envelope from bass onsets.
       const lv = motion; let mix = 0;
-      const draw = (now: number) => {
-        raf = 0;
-        if (disposed || contextLost || !visible || document.hidden) return;
-        // Bound GPU work independently of 120–165 Hz display refresh.
-        const active = controller.state.status === 'playing';
-        if (last && now - last < 1000 / (active ? 45 : 12) - 2) { raf = requestAnimationFrame(draw); return; }
-        const dt = last ? Math.min((now - last) / 1000, .12) : 0;
-        last = now;
+      const draw = (now: number, dt: number) => {
         const an = controller.analyser;
         const st = controller.state;
         if (an && st.status === 'playing') {
@@ -149,9 +144,15 @@ export function WaveSculpture({ energy }: { energy: number }) {
         group.rotation.x += (.38 + pointer.y * .15 - group.rotation.x) * .025;
         group.rotation.z = -.35 + Math.sin(time * .18) * (.08 + lv.mid * .12);
         renderer.render(scene, camera);
-        raf = requestAnimationFrame(draw);
       };
-      const resume = () => { if (!raf && !contextLost && visible && !document.hidden) { last = 0; raf = requestAnimationFrame(draw); } };
+      const frames = visualFrames(el, draw, 45, 12);
+      const refresh = () => {
+        accentColor.set(getComputedStyle(el).getPropertyValue('--accent-soft').trim() || '#8bf5be');
+        frames.invalidate();
+      };
+      redraw.current = refresh;
+      const failed = () => { frames.setEnabled(false); fallback(); };
+      renderer.debug.onShaderError = failed;
       const resize = () => {
         const { width, height } = el.getBoundingClientRect();
         renderer.setSize(Math.max(1, width), Math.max(1, height));
@@ -159,35 +160,26 @@ export function WaveSculpture({ energy }: { energy: number }) {
         // Include deformation and kick expansion in the fit, on both axes.
         camera.position.z = 1.2 + 2.85 / Math.tan(36 * Math.PI / 360) / Math.min(1, Math.max(.2, camera.aspect));
         camera.updateProjectionMatrix();
-        resume();
+        frames.invalidate();
       };
       const ro = new ResizeObserver(resize);
       ro.observe(el);
-      const io = new IntersectionObserver(([entry]) => {
-        visible = entry.isIntersecting;
-        if (!visible) { cancelAnimationFrame(raf); raf = 0; } else resume();
-      });
-      io.observe(el);
       const move = (e: PointerEvent) => {
+        if (controller.state.status !== 'playing') return;
         const r = el.getBoundingClientRect();
         pointer.x = (e.clientX - r.left) / r.width - .5;
         pointer.y = (e.clientY - r.top) / r.height - .5;
       };
-      const visibility = () => {
-        if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else resume();
-      };
-      const lost = (e: Event) => { e.preventDefault(); contextLost = true; cancelAnimationFrame(raf); raf = 0; fallback(); };
-      const restored = () => { contextLost = false; fallbackCleanup?.();fallbackCleanup=null;el.dataset.renderer='webgl';el.classList.add('is-webgl');resume(); };
+      const lost = (e: Event) => { e.preventDefault(); failed(); };
+      const restored = () => { software?.dispose();software=undefined;el.dataset.renderer='webgl';el.classList.add('is-webgl');redraw.current=refresh;frames.setEnabled(true); };
       renderer.domElement.addEventListener('webglcontextlost', lost);
       renderer.domElement.addEventListener('webglcontextrestored', restored);
       el.addEventListener('pointermove', move);
-      document.addEventListener('visibilitychange', visibility);
       el.classList.add('is-webgl');
       el.dataset.renderer='webgl';
       resize();
       cleanup = () => {
-        cancelAnimationFrame(raf); ro.disconnect(); io.disconnect();
-        document.removeEventListener('visibilitychange', visibility);
+        frames.dispose(); ro.disconnect();
         el.removeEventListener('pointermove', move);
         renderer.domElement.removeEventListener('webglcontextlost', lost);
         renderer.domElement.removeEventListener('webglcontextrestored', restored);
@@ -195,7 +187,8 @@ export function WaveSculpture({ energy }: { energy: number }) {
         renderer.domElement.remove(); el.classList.remove('is-webgl');if(el.dataset.renderer==='webgl')delete el.dataset.renderer;
       };
     }).catch(fallback);
-    return () => { disposed = true; cleanup(); fallbackCleanup?.(); releaseWaveformAnalyser(); };
+    return () => { disposed = true; redraw.current = () => {}; cleanup(); software?.dispose(); };
   }, [ready, reduced, covered, graphics]);
+  useEffect(() => { redraw.current(); }, [energy, theme]);
   return <div className="wave-sculpture" ref={host} data-motion={reduced ? 'still' : 'full'} aria-hidden="true"><div className="wave-sculpture-fallback"><WaveStill /></div></div>;
 }

@@ -114,15 +114,6 @@ function Skeleton({ profile = false }: { profile?: boolean }) {
     {profile && <div className="catalog-skeleton-hero" aria-hidden="true" />}
     <div className="catalog-card-grid" aria-hidden="true">{Array.from({ length: 6 }, (_, i) => <div className="catalog-skeleton-card" key={i}><div /><span /><span /></div>)}</div></div>;
 }
-export function CatalogPlaybackNotice() {
-  const state = useCatalogPlayback();
-  if (state.phase === 'idle' && !state.error) return null;
-  return <div className={`catalog-playback-notice ${state.error ? 'error' : ''}`} role={state.error ? 'alert' : 'status'}>
-    {!state.error && <SpinnerGap className="catalog-spin" size={20} />}
-    <span>{state.error ?? `${state.phase === 'starting' ? 'Готовлю к воспроизведению' : 'Готовлю следующую песню'}: ${state.title}`}</span>
-    <button className="icon-btn" aria-label={state.error ? 'Закрыть сообщение' : 'Отменить подготовку очереди'} onClick={() => state.error ? catalogPlayer.dismissError() : catalogPlayer.cancel()}><X size={18} /></button>
-  </div>;
-}
 function ArtistLinks({ artists, fallback }: { artists: CatalogArtistRef[]; fallback?: string }) {
   if (!artists.length) return <>{fallback}</>;
   return <>{artists.map((artist, i) => <span key={artist.id}>{i > 0 && ', '}<a href={catalogArtistHref(artist.id)}>{artist.name}</a></span>)}</>;

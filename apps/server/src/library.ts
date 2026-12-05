@@ -438,17 +438,32 @@ export class Library {
   async verifySources(): Promise<{ ok: number; missing: number }> {
     let ok = 0;
     let missing = 0;
-    for (const t of this.all()) {
-      if (t.provider !== 'local') continue;
-      const has = this.sources(t.id).some((s) => s.path && fs.existsSync(s.path));
-      if (has) {
-        ok++;
-        if (t.status === 'missing') this.setStatus(t.id, 'ok', null);
-      } else {
-        missing++;
-        if (t.status !== 'missing') this.setStatus(t.id, 'missing', 'Файл не найден: переместите его обратно или импортируйте заново');
-      }
+    const tracks = new Map<string, { id: string; updatedAt: number; status: string; paths: string[] }>();
+    const sources = q(this.db, `SELECT t.id, t.updated_at AS updatedAt, t.status, s.path FROM tracks t
+      LEFT JOIN track_sources s ON s.track_id=t.id AND s.path IS NOT NULL WHERE t.provider='local'`).all() as
+      { id: string; updatedAt: number; status: string; path: string | null }[];
+    for (const source of sources) {
+      const track = tracks.get(source.id) ?? { id: source.id, updatedAt: source.updatedAt, status: source.status, paths: [] };
+      if (source.path) track.paths.push(source.path);
+      tracks.set(source.id, track);
     }
+    const entries = tracks.values();
+    await Promise.all(Array.from({ length: Math.min(tracks.size, 16) }, async () => {
+      for (let next = entries.next(); !next.done; next = entries.next()) {
+        const { id, updatedAt, status, paths } = next.value;
+        let found = false;
+        for (const path of paths) {
+          found = await fsp.access(path).then(() => true, () => false);
+          if (found) break;
+        }
+        if (found) ok++; else missing++;
+        if ((status === 'missing') === !found) continue;
+        const track = this.get(id);
+        if (!track || track.updated_at !== updatedAt || (track.status === 'missing') === !found) continue;
+        this.setStatus(id, found ? 'ok' : 'missing', found ? null : 'Файл не найден: переместите его обратно или импортируйте заново');
+        this.events.emit({ type: 'library', reason: 'sources-verified', trackId: id });
+      }
+    }));
     return { ok, missing };
   }
 
@@ -460,12 +475,14 @@ export class Library {
     const t = this.get(id);
     if (!t) return;
     const srcs = this.sources(id);
+    const dependents = q(this.db, 'SELECT track_id FROM track_bindings WHERE asset_id = ?').all(id) as { track_id: string }[];
     q(this.db, 'DELETE FROM tracks WHERE id = ?').run(id);
+    this.events.emit({ type: 'library', reason: 'deleted', trackId: id });
+    for (const { track_id } of dependents) this.events.emit({ type: 'library', reason: 'binding', trackId: track_id });
     // the app's own managed copy is removed; files linked in place are never touched
     for (const s of srcs) {
       if (s.kind === 'managed' && s.path && this.byHash(t.content_hash).length === 0) await fsp.rm(s.path, { force: true });
     }
-    this.events.emit({ type: 'library', reason: 'deleted', trackId: id });
   }
 
   updateMeta(id: string, patch: Partial<Pick<TrackRow, 'title' | 'artist' | 'album' | 'genre' | 'album_artist' | 'year'>>): TrackRow | null {
@@ -553,6 +570,14 @@ export class Library {
     return t ? this.listDTO([t])[0] : undefined;
   }
 
+  /** Include logical tracks whose playback metadata follows a changed recording. */
+  changedDTO(ids: string[]): TrackDTO[] {
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = q(this.db, `SELECT * FROM tracks WHERE id IN (${placeholders})
+      OR id IN (SELECT track_id FROM track_bindings WHERE asset_id IN (${placeholders}))`).all(...ids, ...ids) as unknown as TrackRow[];
+    return this.listDTO(rows);
+  }
+
   /** All tracks (or the given rows) as DTOs; related tables are read in bulk, not per track. */
   listDTO(only?: TrackRow[]): TrackDTO[] {
     const rows = only ?? this.all();
@@ -574,7 +599,7 @@ export class Library {
     }
     const sources = new Map<string, SourceRow>();
     const yandexIds = new Map<string, string[]>();
-    const snapshot = rows.length > 1 && [...byId.values()].some(t => t.provider === 'yandex') ? this.yandexReactionSnapshot?.() : undefined;
+    const snapshot = (!only || rows.length >= 32) && [...byId.values()].some(t => t.provider === 'yandex') ? this.yandexReactionSnapshot?.() : undefined;
     const sourceIds = ids ? [...byId.keys()] : null;
     for (const s of q(this.db, `SELECT * FROM track_sources${sourceIds ? ` WHERE track_id IN (${sourceIds.map(() => '?').join(',')})` : ''} ORDER BY id`).all(...(sourceIds ?? [])) as unknown as SourceRow[]) {
       if (!sources.has(s.track_id)) sources.set(s.track_id, s);

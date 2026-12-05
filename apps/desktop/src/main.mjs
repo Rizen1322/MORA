@@ -152,10 +152,20 @@ function saveAudio(values, device) {
   saveSettings();
 }
 
+let checkpointTask = Promise.resolve();
+let queuedCheckpoint;
 function checkpointPlayback() {
-  if (pendingRecovery || !desktopPlayback) return;
-  try { recovery.checkpoint(desktopPlayback.recoverySnapshot()); }
-  catch (error) { log(`playback checkpoint: ${error.message}`); }
+  if (quitting || pendingRecovery || !desktopPlayback) return;
+  const snapshot = desktopPlayback.recoverySnapshot();
+  const details = snapshot && JSON.stringify([snapshot.index, snapshot.position, snapshot.device, snapshot.station, snapshot.context]);
+  if (queuedCheckpoint?.details === details && queuedCheckpoint.snapshot?.queue === snapshot?.queue &&
+    queuedCheckpoint.snapshot?.loop === snapshot?.loop && queuedCheckpoint.snapshot?.settings === snapshot?.settings) return;
+  const requested = { details, snapshot };
+  queuedCheckpoint = requested;
+  checkpointTask = recovery.checkpointAsync(snapshot).catch(error => {
+    if (queuedCheckpoint === requested) queuedCheckpoint = undefined;
+    log(`playback checkpoint: ${error.message}`);
+  });
 }
 
 async function offerRecovery() {
@@ -169,8 +179,7 @@ async function offerRecovery() {
     log(`playback recovery failed: ${error.message}`);
   }
   pendingRecovery = null;
-  try { recovery.checkpoint(desktopPlayback?.recoverySnapshot() ?? null); }
-  catch (error) { log(`playback checkpoint: ${error.message}`); }
+  checkpointPlayback();
 }
 
 /** 32-byte key for provider secrets, stored encrypted with DPAPI via safeStorage. */
@@ -692,7 +701,7 @@ async function main() {
     powerWatch?.stop();
     tray?.destroy();
     mediaArtworkAbort?.abort();
-    void Promise.allSettled([windowsMedia.stop(), desktopPlayback ? desktopPlayback.stop() : rustAudio.stop(), stopBackend()]).finally(() => {
+    void Promise.allSettled([windowsMedia.stop(), desktopPlayback ? desktopPlayback.stop() : rustAudio.stop(), stopBackend(), checkpointTask]).finally(() => {
       try { recovery.clean(); } catch (error) { log(`playback clean shutdown: ${error.message}`); }
       for (const file of mediaArtworkFiles) { try { fs.unlinkSync(file); } catch { /* optional thumbnail */ } }
       app.quit();

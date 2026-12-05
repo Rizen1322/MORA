@@ -183,6 +183,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         var track: [String: Any] = ["file": fileKey, "totalFrames": frames,
                             "title": item["title"] ?? "", "artist": item["artist"] ?? "", "entryId": item["entryId"] ?? "",
                             "trackId": item["trackId"] ?? "", "gainDb": 0.0]
+                        if let genre = item["genre"] { track["genre"] = genre }
                         if let artwork = item["artwork"] { track["artwork"] = artwork }
                         else if let text = item["coverUrl"] as? String, let url = URL(string: text) {
                             track["coverUrl"] = text
@@ -336,7 +337,8 @@ final class NativeMixAnalysis: @unchecked Sendable {
             self.frames = frames
             // Never retain source URLs or credentials in the analysis queue/cache.
             self.value = ["id": value["trackId"] ?? "", "entryId": pcm["entryId"] ?? "", "duration": Double(frames) / 48000,
-                          "mixingAllowed": value["mixingAllowed"] ?? false, "analysis": value["analysis"] ?? NSNull()]
+                          "genre": value["genre"] as? String ?? "", "mixingAllowed": value["mixingAllowed"] ?? false,
+                          "analysis": value["analysis"] ?? NSNull()]
             url = folder.appendingPathComponent("\(UUID().uuidString).mir-pcm")
             // A private hard link pins the PCM independently of playback pruning.
             try FileManager.default.linkItem(at: folder.appendingPathComponent("\(file).f32le"), to: url)

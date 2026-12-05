@@ -1,4 +1,4 @@
-import { DEFAULT_AUTOMIX_SETTINGS, sanitizeSound } from '@automix/core';
+import { DEFAULT_AUTOMIX_SETTINGS, sanitizeDjGenreRules, sanitizeSound } from '@automix/core';
 import { DEFAULT_SETTINGS, type AppSettings } from './automix.ts';
 import { validateSmartRules, type SmartRules } from './smart-playlists.ts';
 
@@ -15,6 +15,7 @@ export function backupSettings(raw: AppSettings): AppSettings {
     disabledDjStyles: Array.isArray(raw.automix?.disabledDjStyles)
       ? raw.automix.disabledDjStyles.filter((s): s is string => typeof s === 'string').slice(0, 50)
       : [],
+    ...(raw.automix?.djGenreRules ? { djGenreRules: sanitizeDjGenreRules(raw.automix.djGenreRules) } : {}),
   };
   return {
     automix, sound: sanitizeSound(raw.sound),

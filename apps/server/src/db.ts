@@ -123,6 +123,14 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
 );
 CREATE INDEX IF NOT EXISTS idx_pl_tracks ON playlist_tracks(playlist_id, position);
 
+CREATE TABLE IF NOT EXISTS yandex_playlist_sources (
+  playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  owner TEXT,
+  kind TEXT NOT NULL,
+  keep_unavailable INTEGER NOT NULL,
+  entry_ids TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS transition_recipes (
   playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
   from_entry INTEGER NOT NULL REFERENCES playlist_tracks(id) ON DELETE CASCADE,
@@ -180,6 +188,7 @@ CREATE TABLE IF NOT EXISTS track_bindings (
   asset_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
   chosen_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_track_bindings_asset ON track_bindings(asset_id);
 
 CREATE TABLE IF NOT EXISTS watch_folders (
   id TEXT PRIMARY KEY,

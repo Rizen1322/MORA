@@ -2379,7 +2379,8 @@ img.cover {
 .update-banner h2 { margin: 0; font-size: 15px; }
 .update-banner p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.4; }
 .update-banner progress { display: block; width: 100%; height: 6px; margin-top: 9px; accent-color: var(--accent); }
-.update-banner-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.update-banner-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.update-banner-actions .context-link { margin-inline-end: auto; font-size: 12px; }
 @media (max-height: 230px) {
   .update-banner { inset-block-start: auto; inset-block-end: 8px; }
 }

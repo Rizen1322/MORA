@@ -3,10 +3,12 @@ import type { DjDropEvent, DjTrackFeatures } from '../mir/dj-features.ts';
 import { closureAt } from '../mir/repetition.ts';
 import { detectStrongSections, pickStrongBEntry, recommendedExitWindow } from '../mir/strong-section.ts';
 import {
+  DJ_GENRE_GROUPS,
   PLANNER_VERSION,
   type AutoMixSettings,
   type AutomationLane,
   type BeatGrid,
+  type DjGenreGroup,
   type PlannerTrack,
   type TrackAnalysis,
   type TransitionPlan,
@@ -361,7 +363,8 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
-  const revision = ['club-echo-drop', 'space-reverb-wash'].includes(styleId) ? 'djlab-v5'
+  const revision = ['club-echo-drop', 'slam-on-the-one'].includes(styleId) ? 'djlab-v6'
+    : styleId === 'space-reverb-wash' ? 'djlab-v5'
     : ['beat-gate-cut', 'last-beat-dub'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
   return {
     id: `djlab_${fnv1a(`${revision}|${keyStr}`)}`,
@@ -1010,12 +1013,12 @@ function planClubEchoDrop(
     const plan = makeBasePlan(a, b, A, B, settings, style, 'echo_out', aExit, bInfo.entry, D, effectivePre, bDelay);
     plan.echo = {
       delay,
-      feedback: dub ? 0.54 : 0.76,
+      feedback: dub ? 0.54 : 0.63,
       width: dub ? 0.72 : 0.80,
       lowpassHz: dub ? 3900 : 4600,
       interp: 'hermite',
       saturation: 0.12,
-      sidechainDuck: dub ? 0.18 : 0.26,
+      sidechainDuck: dub ? 0.18 : 0.38,
       clearAt: D,
     };
     plan.djDsp = {
@@ -1030,11 +1033,12 @@ function planClubEchoDrop(
 
     const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 : 1.12) * ga.period));
     const echoFullAt = r3(effectivePre - (dub ? 0.98 : 1) * ga.period);
-    const aSnapStart = r3(Math.max(0, effectivePre - 0.028));
+    const releaseStart = r3(Math.max(0, effectivePre - (dub ? 0.028 : 0.55 * ga.period)));
     const send = dub ? 0.82 : 0.65;
 
     const lb = new LaneBuilder(D, bDelay);
-    lb.set('A', 'gain', [[0, 1], [aSnapStart, 1], [effectivePre, 0], [D, 0]]);
+    lb.set('A', 'gain', dub ? [[0, 1], [releaseStart, 1], [effectivePre, 0], [D, 0]]
+      : [[0, 1], ...smoothCurve(releaseStart, effectivePre, u => Math.cos(u * Math.PI / 2)), [D, 0]]);
     lb.set('A', 'low', [[0, 1], [echoFullAt, 1], [effectivePre, 0.28], [D, 0]]);
     lb.set('A', 'echo', [
       [0, 0],
@@ -1044,7 +1048,7 @@ function planClubEchoDrop(
       [dub ? effectivePre - 0.33 * ga.period : Math.min(D, effectivePre + 0.02), 0],
       [D, 0],
     ]);
-    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, dub ? -0.26 : -0.64, dub ? 0.85 : 3.5, dub ? 0.35 : 1.15);
+    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, dub ? -0.26 : -0.42, dub ? 0.85 : 1.75, dub ? 0.35 : 0.85);
     plan.automation = lb.build();
     plan.confidence = dub ? 0.82 : 0.84;
     return plan;
@@ -1939,10 +1943,11 @@ function planSlamOnTheOne(
   const D = r3(pre + tail);
   if (D > maxBlend || bInfo.firstDownbeat + tail > B.audibleEnd) return null;
 
-  const handoffs = findHandoffs(a, A, ga, pre, 0.05, preferredHandoffA, 0.5);
+  const extraRelease = Math.min(0.25, 0.35 * gb.period);
+  const handoffs = findHandoffs(a, A, ga, pre, extraRelease + 0.05, preferredHandoffA, 0.5);
   for (const handoff of handoffs) {
     const aExit = handoff - pre;
-    if (aExit < A.audibleStart + 0.02 || aExit + pre > A.audibleEnd) continue;
+    if (aExit < A.audibleStart + 0.02 || handoff + extraRelease > A.audibleEnd) continue;
 
     const fxClear = r3(Math.min(D, pre + 2 * gb.period));
     const throwStart = r3(pre - beatA);
@@ -1960,7 +1965,7 @@ function planSlamOnTheOne(
     plan.reverb = { decay: 0.72, highpassHz: 300, damp: 0.35, sidechainDuck: 0.25, clearAt: fxClear };
     plan.djDsp = {
       riser: { fromHz: 450, toHz: 5300, q: 1.5 },
-      filterQ: { A: 1.3 },
+      filterQ: { A: 1.3, B: 0.85 },
       softClipMaster: true,
     };
     plan.entrySelection = {
@@ -1971,13 +1976,13 @@ function planSlamOnTheOne(
     };
 
     const lb = new LaneBuilder(D, bDelay);
-    lb.set('A', 'gain', [[0, 1], [pre - 0.012, 1], [pre, 0], [D, 0]]);
-    lb.set('A', 'low', [[0, 1], [pre, 1], [D, 0]]);
+    lb.set('A', 'gain', [[0, 1], [pre - 0.35 * beatA, 1], [pre, 0.22], [pre + extraRelease, 0], [D, 0]]);
+    lb.set('A', 'low', [[0, 1], [pre - 0.35 * beatA, 1], [pre, 0.12], [pre + extraRelease, 0], [D, 0]]);
     lb.set('A', 'filter', [[0, 0], [throwStart, 0], ...smoothCurve(throwStart, pre, (u) => 0.35 * smoothstep(u), 4), [D, 0.35]]);
     lb.set('A', 'echo', [[0, 0], [throwStart, 0], [pre - 0.6 * beatA, 0.36], [pre - 0.04, 0.36], [pre, 0], [D, 0]]);
     lb.set('A', 'reverb', [[0, 0], [throwStart, 0], [pre - 0.25 * beatA, 0.20], [pre, 0], [D, 0]]);
     lb.set('A', 'riser', [[0, 0], [throwStart, 0], [pre - 0.11, 0.21], [pre - 0.012, 0], [D, 0]]);
-    applyPunchBEntry(lb, D, bDelay, bInfo, true);
+    applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.36, 1.1, 0.65);
     plan.automation = lb.build();
     plan.confidence = 0.82;
     return plan;
@@ -2564,6 +2569,23 @@ const CHAOS_BOOST_STYLES = new Set<DjLabStyleId>([
   'beat-gate-cut',
 ]);
 
+export function sanitizeDjGenreRules(value: unknown): NonNullable<AutoMixSettings['djGenreRules']> {
+  const rules = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return Object.fromEntries(DJ_LAB_STYLES.flatMap(({ id }) => {
+    const groups = rules[id];
+    return Array.isArray(groups) ? [[id, DJ_GENRE_GROUPS.filter(group => groups.includes(group))]] : [];
+  }));
+}
+
+function genreFamily(genre: string | null | undefined): DjGenreGroup {
+  const tag = (genre ?? '').trim().toLowerCase().replace(/[-_]/g, ' ');
+  if (!tag || /^(unknown|unspecified|неизвестно)$/.test(tag)) return 'unknown';
+  if (/classical|ambient|acoustic|folk|jazz|ballad|piano|классик|джаз|акуст|эмбиент/.test(tag)) return 'quiet';
+  if (/hip\s*hop|rap|trap|grime|drill|boom\s*bap|рэп|хип\s*хоп|трэп/.test(tag)) return 'breaks';
+  if (/house|techno|trance|electronic|edm|garage|dance|dnb|drum\s*(and|&)\s*bass|хаус|техно|электрон/.test(tag)) return 'club';
+  return 'other';
+}
+
 export function chooseDjLabTransition(
   a: DjLabTrack,
   b: DjLabTrack,
@@ -2600,6 +2622,11 @@ export function chooseDjLabTransition(
   const gainB = computeNormGain(B, settings);
   const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
   const hasDropB = (b.dj?.drops.length ?? 0) > 0 || (maxSkip >= 4 && findBDrop(b, B, gb, maxSkip) !== null);
+  const genreA = genreFamily(a.genre), genreB = genreFamily(b.genre);
+  const quietPair = genreA === 'quiet' || genreB === 'quiet';
+  const clubPair = genreA === 'club' && genreB === 'club';
+  const unclassified = (genre: DjGenreGroup) => genre === 'unknown' || genre === 'other';
+  const brakeFits = !quietPair && !clubPair && (genreA === 'breaks' || genreB === 'breaks' || (unclassified(genreA) && unclassified(genreB) && hasDropB && bpmGap >= 12));
   const hasSafeLoopB =
     (b.dj?.safeLoops.some((l) => l.start <= B.audibleStart + 45 && l.meanVocal <= 0.35) ?? false) ||
     (B.intro.end - B.audibleStart >= 4 * gb.period &&
@@ -2610,6 +2637,13 @@ export function chooseDjLabTransition(
   for (const spec of DJ_LAB_STYLES) {
     if (disabledSet.has(spec.id)) continue;
     if (profile === 'chill' && (SHOCKER_STYLES.has(spec.id) || LOOP_FAMILY.has(spec.id))) continue;
+    const allowedGenres = settings.djGenreRules?.[spec.id];
+    if (allowedGenres) {
+      if (!allowedGenres.includes(genreB)) continue;
+    } else {
+      if (spec.id === 'club-vinyl-brake' && !brakeFits) continue;
+      if (quietPair && (SHOCKER_STYLES.has(spec.id) || spec.id === 'slam-on-the-one')) continue;
+    }
     const plan = planDjLabTransition(a, b, settings, spec.id, preferredHandoffA);
     if (!plan) continue;
 
@@ -2619,6 +2653,13 @@ export function chooseDjLabTransition(
 
     let score = plan.confidence * 0.5;
     const why: string[] = [];
+    if (quietPair && ['dry-phrase-cut', 'pickup-answer-cut', 'eq-ghost-blend'].includes(spec.id)) {
+      score += 0.14;
+      why.push('спокойная подача жанра');
+    } else if (clubPair && ['club-beatmatch-blend', 'phrase-bass-relay', 'cross-filter-x-swap'].includes(spec.id)) {
+      score += 0.12;
+      why.push('танцевальные жанры: сохранить непрерывный грув');
+    }
 
     if ((rel.m === 2 || rel.m === 0.5) && bpmGap <= 12 && spec.id === 'half-double-gearshift') {
       score += 0.34;

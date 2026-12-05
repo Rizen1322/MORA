@@ -5,9 +5,9 @@ import { fmtTime } from '../lib/format.ts';
 import { useApp } from '../store/app.ts';
 import { Cover } from '../components/common.tsx';
 import { openVersionPanel } from '../components/VersionPanel.tsx';
-import { VersionTags } from './Search.tsx';
+import { VersionTags } from '../components/VersionTags.tsx';
 
-const SOURCE: Record<string, string> = { spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube', soundcloud: 'SoundCloud', file: 'Файл' };
+const SOURCE: Record<string, string> = { spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube', soundcloud: 'SoundCloud', yandex: 'Яндекс Музыка', file: 'Файл' };
 const STATUS: Record<ImportRow['status'], string> = { matched: 'Найдено', uncertain: 'Проверьте', missing: 'Не найдено', pending: 'Ищем…' };
 
 /**
@@ -88,10 +88,10 @@ export function ImportPage() {
 
   return <div className="main-inner import-page">
     <h1 className="page-title">Импорт плейлиста</h1>
-    <p className="page-intro">Ссылка на плейлист или альбом Spotify, Apple Music, YouTube, SoundCloud — или файл CSV, JSON, M3U. Из сервисов берутся только названия; звук играет из найденной публичной записи, она указана у каждой строки.</p>
+    <p className="page-intro">Вставьте ссылку на плейлист Яндекс Музыки, Spotify, Apple Music, YouTube или SoundCloud. С подключённым Яндексом треки переносятся напрямую. Можно также загрузить CSV, JSON или M3U.</p>
     <form className="search-bar import-bar" onSubmit={(e) => { e.preventDefault(); if (url.trim()) void start({ url: url.trim() }); }}>
       <Link size={20} aria-hidden="true" />
-      <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://open.spotify.com/playlist/…" aria-label="Ссылка на плейлист" />
+      <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Ссылка на плейлист" aria-label="Ссылка на плейлист" />
       <button className="btn btn-primary btn-sm" disabled={busy || !url.trim()}>{reading ? 'Читаем…' : 'Прочитать'}</button>
     </form>
     <div className="import-actions">

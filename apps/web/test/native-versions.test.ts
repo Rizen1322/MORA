@@ -10,7 +10,7 @@ vi.mock('../src/store/app.ts', () => ({
   useApp: { getState: () => ({ providers: h.providers, tracks: h.tracks, order: [...h.tracks.keys()], upsertTrack: h.upsert }) },
   controller: { get currentEntry() { return h.current; }, state: { index: 2 }, startAt: (...a: any[]) => h.start(...a), onRecordingChanged: (...a: any[]) => h.changed(...a) },
 }));
-vi.mock('../src/pages/Search.tsx', () => ({ ensurePublic: (...a: any[]) => h.ensure(...a), SOURCE_LABEL: { ytmusic: 'YouTube Music', youtube: 'YouTube', soundcloud: 'SoundCloud' } }));
+vi.mock('../src/lib/public-tracks.ts', () => ({ ensurePublic: (...a: any[]) => h.ensure(...a), SOURCE_LABEL: { ytmusic: 'YouTube Music', youtube: 'YouTube', soundcloud: 'SoundCloud' } }));
 vi.mock('../src/store/catalog.ts', () => ({ catalogPlayer: { ensure: (...a: any[]) => h.catalogEnsure(...a) } }));
 vi.mock('../src/components/VersionPanel.tsx', () => ({ sameSong: (a: string, b: string) => b.includes(a) }));
 

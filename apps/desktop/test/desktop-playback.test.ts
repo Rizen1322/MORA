@@ -262,6 +262,7 @@ it('follows confirmed tokens and serializes rapid skips without exposing file co
   const commands: any[] = [], files: any[] = [];
   const logs: any[] = [];
   let musical = false;
+  let holdMix: Promise<void> | undefined;
   let host: DesktopPlayback;
   const audio = { process: {} as unknown, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
     feedFile: vi.fn(async (v: any) => { files.push(v); }), stop: vi.fn(async () => {}),
@@ -284,6 +285,7 @@ it('follows confirmed tokens and serializes rapid skips without exposing file co
     if (path === '/api/automix/log') { logs.push(JSON.parse(String(init?.body))); return Response.json({ id: logs.length }); }
     if (path === '/api/automix/mix-now' && musical) {
       const body = JSON.parse(String(init?.body));
+      await holdMix;
       return Response.json({ plan: planRequestedTransition({ id: body.from, duration: 20, mixingAllowed: true, analysis: null },
         { id: body.to, duration: 20, mixingAllowed: true, analysis: null }, body.position, DEFAULT_AUTOMIX_SETTINGS) });
     }
@@ -318,6 +320,23 @@ it('follows confirmed tokens and serializes rapid skips without exposing file co
   await vi.waitFor(() => expect(host.state().lastTransition?.logId).toBe(logs.length));
   expect(logs.at(-1).plan).toMatchObject({ fromTrackId: 'd', toTrackId: 'e', gainA: -6 });
   expect(logs.some(row => row.outcome.manual && row.plan.method === 'skip_fade')).toBe(true);
+  await host.prepareQueue(5, [entry('f')], 'e');
+  await vi.waitFor(() => expect(host.state().nextTrack?.entryId).toBe('entry-f'));
+  let releaseMix!: () => void;
+  holdMix = new Promise(resolve => { releaseMix = resolve; });
+  const next = host.command('nexttrack');
+  await vi.waitFor(() => expect(fakeFetch.mock.calls.some(([, request]) => {
+    const body = typeof request?.body === 'string' ? JSON.parse(request.body) : {};
+    return body.from === 'e' && body.to === 'f';
+  })).toBe(true));
+  await host.command('pause');
+  expect(host.state().playing).toBe(false);
+  expect(commands.at(-1)).toMatchObject({ cmd: 'pause', paused: true });
+  releaseMix();
+  await next;
+  expect(host.state()).toMatchObject({ entryId: 'entry-f', playing: false, waitingForPreparation: false });
+  await host.command('play');
+  expect(host.state().playing).toBe(true);
   await host.stop();
 });
 

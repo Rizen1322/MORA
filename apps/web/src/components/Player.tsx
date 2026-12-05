@@ -279,7 +279,7 @@ function Volume({ p }: { p: Pick<PlayerSnapshot, 'volume' | 'muted'> }) {
 
 function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'repeat' | 'shuffle' | 'context' | 'transition' | 'nextPlan'>; big?: boolean }) {
   const mixOnNext = useApp((s) => (s.settings?.automix.enabled ?? true) && (s.settings?.automix.mixOnNext ?? true));
-  const playing = p.status === 'playing' || p.status === 'buffering';
+  const playing = p.status === 'playing' || p.status === 'buffering' || p.status === 'loading';
   const size = big ? 28 : 20;
   const RepeatIcon = p.repeat === 'one' ? RepeatOnce : Repeat;
   const wave = p.context?.type === 'wave' || p.context?.type === 'yandex-wave';
@@ -652,7 +652,7 @@ export function FullPlayer() {
         if (event.button === 3) history.back();
         else history.forward();
       }}>
-      {custom.layout.showBackdrop && <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} />}
+      {custom.layout.showBackdrop && <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
       <div className="fp-top" {...swipeTop}>
         {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label="Свернуть" onClick={close}>

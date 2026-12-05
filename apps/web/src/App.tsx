@@ -11,18 +11,25 @@ import { OPEN_APPEARANCE_EDITOR, PlayerCustomizerModal } from './components/Play
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { react } from './components/TrackList.tsx';
 import { HomePage } from './pages/Home.tsx';
-import { WavePage } from './pages/Wave.tsx';
 import { AlbumPage, ArtistPage, LibraryPage } from './pages/Library.tsx';
-import { HistoryPage, LikedPage, PlaylistPage } from './pages/Collections.tsx';
-import { SourcesPage } from './pages/Sources.tsx';
-import { MorePage, SETTINGS_PATHS, SettingsPage, SettingsTabs } from './pages/Settings.tsx';
-import { YandexSearchPage, CatalogArtistPage, CatalogAlbumPage, CatalogPlaybackNotice } from './pages/Catalog.tsx';
-import { SearchPage } from './pages/Search.tsx';
-import { PublicCatalogPage } from './pages/PublicCatalog.tsx';
+import { SETTINGS_PATHS, SettingsTabs } from './components/SettingsTabs.tsx';
+import { CatalogPlaybackNotice } from './components/CatalogPlaybackNotice.tsx';
 import { VersionPanel } from './components/VersionPanel.tsx';
 import { SoundPanel } from './components/SoundPanel.tsx';
 import { LyricsPanel } from './components/LyricsPanel.tsx';
 
+const WavePage = lazy(() => import('./pages/Wave.tsx').then(m => ({ default: m.WavePage })));
+const HistoryPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.HistoryPage })));
+const LikedPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.LikedPage })));
+const PlaylistPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.PlaylistPage })));
+const SourcesPage = lazy(() => import('./pages/Sources.tsx').then(m => ({ default: m.SourcesPage })));
+const MorePage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.MorePage })));
+const SettingsPage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.SettingsPage })));
+const YandexSearchPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ default: m.YandexSearchPage })));
+const CatalogArtistPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ default: m.CatalogArtistPage })));
+const CatalogAlbumPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ default: m.CatalogAlbumPage })));
+const SearchPage = lazy(() => import('./pages/Search.tsx').then(m => ({ default: m.SearchPage })));
+const PublicCatalogPage = lazy(() => import('./pages/PublicCatalog.tsx').then(m => ({ default: m.PublicCatalogPage })));
 const DiagnosticsPage = lazy(() => import('./pages/Diagnostics.tsx').then(m => ({ default: m.DiagnosticsPage })));
 const SoundCloudArtistPage = lazy(() => import('./pages/SoundCloudArtist.tsx').then(m => ({ default: m.SoundCloudArtistPage })));
 const DownloadsPage = lazy(() => import('./pages/Downloads.tsx').then(m => ({ default: m.DownloadsPage })));
@@ -223,10 +230,9 @@ export function App() {
   useShortcuts();
   useEffect(() => {
     const st = useApp.getState();
-    void (async () => {
-      await Promise.all([st.loadLibrary(), st.loadPlaylists(), st.loadSettings(), st.loadProviders()]);
-      await controller.restore();
-    })();
+    void controller.restore(Promise.all([st.loadLibrary(), st.loadSettings()]));
+    void st.loadPlaylists();
+    void st.loadProviders();
     return connectEvents();
   }, []);
   if (path === '/year-in-review') {

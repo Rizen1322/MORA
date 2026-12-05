@@ -393,3 +393,43 @@
 .kbd-btn { padding: 0; border: 0; background: none; cursor: pointer; border-radius: 8px; }
 .kbd-btn:hover kbd { border-color: var(--accent-soft); }
 .kbd-btn[aria-pressed='true'] kbd { border-color: var(--accent); color: var(--accent-soft); }
+
+/* Compact page index keeps long settings pages easy to scan without changing routes. */
+.prefs-jump {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-width: 1000px;
+  margin: 20px 0 28px;
+}
+.prefs-jump-label {
+  margin-right: 5px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .025em;
+}
+.prefs-jump button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 160ms, color 160ms, border-color 160ms;
+}
+.prefs-jump button:hover { background: var(--surface-3); color: var(--text); border-color: var(--accent-soft); }
+.prefs-jump button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.prefs-page .pref-group, .prefs-page .pref-more, .prefs-page .dj-styles-disclosure { scroll-margin-top: 24px; }
+.prefs-page .pref-group-title { margin-left: 2px; color: var(--text-2); font-size: 13px; font-weight: 700; }
+.prefs-page .pref-card { border-radius: 20px; }
+.prefs-page .pref-row { padding-block: 15px; }
+@media (max-width: 767px) {
+  .prefs-jump { gap: 6px; margin: 16px 0 24px; }
+  .prefs-jump-label { flex-basis: 100%; margin-bottom: 2px; }
+  .prefs-jump button { min-height: 40px; }
+}

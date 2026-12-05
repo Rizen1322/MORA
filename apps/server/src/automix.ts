@@ -149,6 +149,7 @@ export class AutoMixService {
     return {
       id: t.id,
       duration: t.duration,
+      genre: t.genre || null,
       album: t.album || null,
       albumArtist: t.album_artist || t.artist || null,
       trackNo: t.track_no,
@@ -242,7 +243,7 @@ export class AutoMixService {
     const feedback = this.ratingStats();
     const key = fnv1a(
       // Invalidate automatic choices while preserving the exact IDs of listener-approved plans.
-      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-16-pro-dj-v7', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed,
+      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-16-pro-dj-v8', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed, pa.genre, pb.genre,
         ...(process.env.AUTOMIX_DESKTOP === '1' ? ['desktop-full-mix-1'] : []),
         a.album, b.album, pa.albumArtist, pb.albumArtist, a.track_no, b.track_no, a.disc_no, b.disc_no, !!pa.analysis, !!pb.analysis,
         // new ratings make new plans; without any the key stays as before

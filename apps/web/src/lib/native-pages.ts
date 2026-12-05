@@ -347,7 +347,7 @@ async function downloads(): Promise<Screen> {
 
 // MARK: Import
 
-const IMPORT_SOURCE: Record<string, string> = { spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube', soundcloud: 'SoundCloud', file: 'Файл' };
+const IMPORT_SOURCE: Record<string, string> = { spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube', soundcloud: 'SoundCloud', yandex: 'Яндекс Музыка', file: 'Файл' };
 const IMPORT_STATUS: Record<ImportRow['status'], string> = { matched: 'Найдено', uncertain: 'Проверьте', missing: 'Не найдено', pending: 'Ищем…' };
 let importJob: ImportJob | null = null;
 let importUncertain = false;
@@ -358,7 +358,7 @@ async function importPage(): Promise<Screen> {
     { kind: 'file', title: 'Добавить аудиофайлы', symbol: 'music.note', types: AUDIO, multiple: true, act: { name: 'importAudio' } },
     { kind: 'link', title: 'Свои файлы', symbol: 'arrow.down.circle', path: '/downloads' },
   ] };
-  const intro: Section = { title: 'Плейлист из сервиса', footer: 'Spotify, Apple Music, YouTube, SoundCloud или файл CSV, JSON, M3U. Берутся только названия; звук ищется в публичных записях.', rows: [
+  const intro: Section = { title: 'Плейлист из сервиса', footer: 'Яндекс Музыка, Spotify, Apple Music, YouTube, SoundCloud или файл CSV, JSON, M3U. С подключённым Яндексом его треки переносятся напрямую.', rows: [
     { kind: 'field', key: 'url', title: 'Ссылка на плейлист', placeholder: 'https://open.spotify.com/playlist/…' },
     button('Прочитать', 'importUrl', {}, { symbol: 'link', style: 'primary' }),
     { kind: 'file', title: 'Файл плейлиста (CSV, M3U, JSON)', symbol: 'doc', types: ['csv', 'json', 'm3u', 'm3u8', 'txt'], act: { name: 'importFile' } },

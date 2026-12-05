@@ -18,9 +18,15 @@ final class NativeImportState {
     private(set) var includeUncertain = false
     private var allowPartial = false
     private var generation = 0
-    static func handles(_ path: String) -> Bool { path == "/import" || path == "/yandex-playlists" }
+    private var refresh: (playlist: String, data: Row)?
+    private static func refreshPlaylist(_ path: String) -> String? {
+        let parts = path.split(separator: "/")
+        guard parts.count == 3, parts[0] == "playlist", parts[2] == "yandex-refresh" else { return nil }
+        return parts[1].removingPercentEncoding
+    }
+    static func handles(_ path: String) -> Bool { path == "/import" || path == "/yandex-playlists" || refreshPlaylist(path) != nil }
     static func supports(_ name: String) -> Bool {
-        ["importUrl", "openImport", "closeImport", "deleteImport", "resolveImport", "importUncertain", "importPartial", "importPlaylist", "importYandexPlaylist"].contains(name)
+        ["importUrl", "openImport", "closeImport", "deleteImport", "resolveImport", "importUncertain", "importPartial", "importPlaylist", "importYandexPlaylist", "previewYandexRefresh", "applyYandexRefresh"].contains(name)
     }
     static func component(_ value: Any?) throws -> String {
         guard let value = value as? String, !value.isEmpty, value.count <= 512,
@@ -57,6 +63,23 @@ final class NativeImportState {
         guard Self.supports(name) else { throw Failure(message: "Неизвестное действие импорта") }
         generation &+= 1
         switch name {
+        case "previewYandexRefresh", "applyYandexRefresh":
+            let id = try Self.component(args["id"])
+            let path = "/api/playlists/" + id + "/yandex-refresh"
+            if name == "previewYandexRefresh" {
+                refresh = nil
+                let form = args["form"] as? [String: String] ?? [:]
+                let url = (form["yandexUrl"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = try await request("POST", path + "/preview", url.isEmpty ? [:] : ["url": url])
+                refresh = (id, result)
+            } else {
+                guard refresh?.playlist == id, let previewId = refresh?.data["id"] as? String else {
+                    throw Failure(message: "Проверьте изменения снова")
+                }
+                _ = try await request("POST", path + "/apply", ["previewId": previewId])
+                refresh = nil
+                return Result(mutated: true, path: "/playlist/" + id, message: "Плейлист Яндекс Музыки обновлён")
+            }
         case "importUrl":
             let form = args["form"] as? [String: String] ?? [:], text = (form["url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let spotify = text.range(of: #"^spotify:(playlist|album):[A-Za-z0-9]+$"#, options: .regularExpression) != nil
@@ -93,6 +116,39 @@ final class NativeImportState {
         return Result()
     }
     func page(_ path: String, request: Request) async throws -> Row {
+        if let id = Self.refreshPlaylist(path) {
+            let encoded = try Self.component(id)
+            let details = try await request("GET", "/api/playlists/" + encoded, nil)
+            let linked = details["yandexLinked"] as? Bool == true
+            let preview = refresh?.playlist == encoded ? refresh?.data : nil
+            var rows: [Row] = []
+            if !linked {
+                rows.append(["kind": "field", "key": "yandexUrl", "title": "Ссылка на исходный плейлист", "placeholder": "https://music.yandex.ru/…"])
+                rows.append(text("При первой привязке существующие треки Яндекса сравниваются с источником."))
+            }
+            rows.append(button(preview == nil ? "Проверить изменения" : "Проверить заново", "previewYandexRefresh", ["id": id]))
+            var sections: [Row] = [["rows": rows]]
+            if let preview {
+                let changes = [("added", "Добавятся"), ("removed", "Удалятся из плейлиста"), ("moved", "Изменят порядок")]
+                var changed = false
+                for (key, title) in changes {
+                    let items = preview[key] as? [Row] ?? []
+                    if items.isEmpty { continue }
+                    changed = true
+                    sections.append(["title": "\(title) · \(items.count)", "rows": items.map { item -> Row in
+                        let position = (item["from"] as? Int).map { "\($0) → \(item["to"] as? Int ?? 0)" } ?? String(item["position"] as? Int ?? 0)
+                        return ["kind": "text", "title": item["title"] ?? "Трек", "detail": item["artist"] ?? "", "value": position]
+                    }])
+                }
+                var result: [Row] = []
+                if !changed { result.append(text("Состав и порядок треков совпадают.")) }
+                if let local = preview["local"] as? Int, local > 0 { result.append(text("Добавленные вручную треки (\(local)) сохранятся.")) }
+                if let unavailable = preview["unavailable"] as? Int, unavailable > 0 { result.append(text("Недоступно в Яндексе: \(unavailable).")) }
+                if changed || !linked { result.append(button(linked ? "Применить изменения" : "Связать и применить", "applyYandexRefresh", ["id": id])) }
+                sections.append(["rows": result])
+            }
+            return ["title": "Обновление из Яндекс Музыки", "sections": sections]
+        }
         if path == "/yandex-playlists" {
             let result = try await request("GET", "/api/providers/yandex/playlists", nil)
             guard let playlists = result["playlists"] as? [Row] else { throw Failure(message: "Не удалось прочитать плейлисты") }
@@ -116,7 +172,7 @@ final class NativeImportState {
             ["kind": "item", "title": value["name"] ?? "Импорт", "subtitle": value["state"] as? String == "matching" ? "Сопоставляется" : "Открыть отчёт", "act": act("openImport", ["id": value["id"] ?? ""]),
              "actions": [["title": "Удалить отчёт", "symbol": "trash", "destructive": true, "act": act("deleteImport", ["id": value["id"] ?? ""])]]]
         }
-        var page: Row = ["title": "Импорт", "sections": [audio, ["title": "Плейлист из сервиса", "footer": "Spotify, Apple Music, YouTube, SoundCloud или CSV, JSON, M3U. Берутся названия; звук ищется отдельно.", "rows": [
+        var page: Row = ["title": "Импорт", "sections": [audio, ["title": "Плейлист из сервиса", "footer": "Яндекс Музыка, Spotify, Apple Music, YouTube, SoundCloud или CSV, JSON, M3U. С подключённым Яндексом его треки переносятся напрямую.", "rows": [
             ["kind": "field", "key": "url", "title": "Ссылка на плейлист", "placeholder": "https://open.spotify.com/playlist/…"], button("Прочитать", "importUrl"),
             ["kind": "file", "title": "Файл плейлиста (CSV, M3U, JSON)", "types": ["csv", "json", "m3u", "m3u8", "txt"], "act": act("importFile")],
             ["kind": "link", "title": "Плейлисты Яндекса", "path": "/yandex-playlists", "symbol": "music.note.list"]]], ["title": "Недавние импорты", "rows": recent]]]

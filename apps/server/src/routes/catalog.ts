@@ -36,12 +36,15 @@ export function registerCatalogRoutes(app: FastifyInstance, services: Services):
   const catalog = services.providers.yandex.catalog;
   app.get('/api/providers/yandex/playlists', async (_req, reply) => respond(reply, async () => ({ playlists: await services.providers.yandex.playlists() })));
   app.post<{ Params: { kind: string } }>('/api/providers/yandex/playlists/:kind/import', async (req, reply) => respond(reply, async () => {
-    const playlist = await services.providers.yandex.importPlaylist(idOf(req.params.kind));
+    const kind = idOf(req.params.kind);
+    const playlist = await services.providers.yandex.importPlaylist(kind);
     if (!playlist.current()) throw new CatalogError(409, 'Подключение Яндекса изменилось');
     const id = crypto.randomUUID(), now = Date.now();
     tx(services.db, () => {
       q(services.db, 'INSERT INTO playlists(id,name,created_at,updated_at) VALUES(?,?,?,?)').run(id, playlist.name, now, now);
-      playlist.ids.forEach((track, at) => q(services.db, 'INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)').run(id, track, at, now));
+      const insert = q(services.db, 'INSERT INTO playlist_tracks(playlist_id,track_id,position,added_at) VALUES(?,?,?,?)');
+      const entryIds = playlist.ids.map((track, at) => Number(insert.run(id, track, at, now).lastInsertRowid));
+      services.imports.saveYandexSource(id, { owner: playlist.owner, kind, keepUnavailable: true, entryIds });
     });
     services.events.emit({ type: 'playlists' }); services.events.emit({ type: 'library', reason: 'yandex-playlist' });
     return { id, count: playlist.ids.length, unavailable: playlist.unavailable };

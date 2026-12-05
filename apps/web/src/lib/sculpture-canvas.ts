@@ -1,5 +1,6 @@
 import { controller } from '../store/app.ts';
 import { AudibleMotion, audibleDelay } from './audible-motion.ts';
+import { visualFrames } from './visual-frames.ts';
 
 export const SCULPTURE_RINGS=24, SCULPTURE_SEGMENTS=96;
 export interface SculptureMotion { bass:number; mid:number; high:number; kick:number; level:number; bands:ArrayLike<number> }
@@ -27,17 +28,15 @@ export function projectSculpture(out:Float32Array,time:number,m:SculptureMotion,
   if(extent>.47){const fit=.47/extent;for(let i=0;i<out.length;i+=2){out[i]=width*.5+(out[i]-width*.5)*fit;out[i+1]=height*.5+(out[i+1]-height*.5)*fit;}}
 }
 
-export function startSculptureCanvas(el:HTMLElement):()=>void {
+export function startSculptureCanvas(el:HTMLElement) {
   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:true});
-  if(!ctx)return ()=>{};
+  if(!ctx)return;
   canvas.className='wave-canvas-fallback';el.appendChild(canvas);el.classList.add('is-canvas');el.dataset.renderer='canvas';
   const vertices=new Float32Array(SCULPTURE_RINGS*(SCULPTURE_SEGMENTS+1)*2),bins=new Float32Array(1024),waveform=new Float32Array(2048),motion=new AudibleMotion();
-  let raf=0,last=0,time=0,visible=true,disposed=false,width=1,height=1;
-  const draw=(now:number)=>{
-    raf=0;if(disposed||!visible||document.hidden)return;
+  let time=0,width=1,height=1;
+  const draw=(now:number,dt:number)=>{
     const playing=controller.state.status==='playing';
-    if(last&&now-last<1000/(playing?24:10)-2){raf=requestAnimationFrame(draw);return;}
-    const dt=last?Math.min(.12,(now-last)/1000):0;last=now;time+=dt*.7;
+    time+=dt*.7;
     const an=controller.analyser;
     if(an&&playing){an.getFloatFrequencyData(bins);an.getFloatTimeDomainData(waveform);motion.update(bins,waveform,an.context.sampleRate,an.fftSize,dt,now/1000,audibleDelay(an.context,now));}
     else motion.update(null,null,48000,2048,dt,now/1000,0);
@@ -50,12 +49,12 @@ export function startSculptureCanvas(el:HTMLElement):()=>void {
       ctx.globalAlpha=.2+.2*(.5+.5*Math.cos(j/SCULPTURE_RINGS*Math.PI*2))+motion.level*.15;
       ctx.beginPath();for(let i=0;i<=SCULPTURE_SEGMENTS;i++){const x=vertices[at++],y=vertices[at++];if(!i)ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.stroke();
     }
-    raf=requestAnimationFrame(draw);
   };
-  const resume=()=>{if(!raf&&!disposed&&visible&&!document.hidden){last=0;raf=requestAnimationFrame(draw);}};
-  const resize=()=>{const r=el.getBoundingClientRect();width=Math.max(1,r.width);height=Math.max(1,r.height);const dpr=Math.min(1.25,window.devicePixelRatio||1);canvas.width=Math.ceil(width*dpr);canvas.height=Math.ceil(height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);resume();};
+  const frames = visualFrames(el, draw, 24, 10);
+  const resize=()=>{const r=el.getBoundingClientRect();width=Math.max(1,r.width);height=Math.max(1,r.height);const dpr=Math.min(1.25,window.devicePixelRatio||1);canvas.width=Math.ceil(width*dpr);canvas.height=Math.ceil(height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);frames.invalidate();};
   const ro=new ResizeObserver(resize);ro.observe(el);
-  const io=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;if(!visible){cancelAnimationFrame(raf);raf=0;}else resume();});io.observe(el);
-  const visibility=()=>{if(document.hidden){cancelAnimationFrame(raf);raf=0;}else resume();};document.addEventListener('visibilitychange',visibility);resize();
-  return ()=>{disposed=true;cancelAnimationFrame(raf);ro.disconnect();io.disconnect();document.removeEventListener('visibilitychange',visibility);canvas.remove();el.classList.remove('is-canvas');if(el.dataset.renderer==='canvas')delete el.dataset.renderer;};
+  resize();
+  return { invalidate: frames.invalidate, dispose: () => {
+    frames.dispose();ro.disconnect();canvas.remove();el.classList.remove('is-canvas');if(el.dataset.renderer==='canvas')delete el.dataset.renderer;
+  } };
 }

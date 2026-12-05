@@ -15,6 +15,7 @@ export interface NativePreparationItem {
   title: string;
   artist: string;
   duration: number;
+  genre?: string;
   mixingAllowed: boolean;
   source: NativeMediaSource;
   analysis?: TrackAnalysis | null;
@@ -30,7 +31,7 @@ export interface NativePreparationManifest {
   from: number;
   items: NativePreparationItem[];
   loopItems?: NativePreparationItem[];
-  previous: { trackId: string; duration: number; mixingAllowed: boolean; analysis?: TrackAnalysis | null };
+  previous: { trackId: string; duration: number; genre?: string; mixingAllowed: boolean; analysis?: TrackAnalysis | null };
   settings: AutoMixSettings;
   feedback?: RatingStats | null;
 }

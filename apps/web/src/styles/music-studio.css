@@ -116,10 +116,12 @@
     gap: 4px 12px;
     align-content: center;
   }
-  .studio-dock .pb-left > [data-player-cover] { grid-row: 1 / 3; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 22px -10px rgb(var(--art) / 0.9); }
+  .studio-dock .pb-left > [data-player-cover] { grid-area: 1 / 1 / 3 / 2; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 22px -10px rgb(var(--art) / 0.9); }
   .studio-dock .pb-left .thumb { width: 60px; height: 60px; border-radius: inherit; box-shadow: none; }
   .studio-dock .thumb > svg { width: 24px; height: 24px; }
-  .pb-track-info { min-width: 0; }
+  .pb-track-info { grid-column: 2; min-width: 0; }
+  .pb-track-info .swap { position: relative; }
+  .pb-track-info .swap-out { position: absolute; inset: 0; }
   .studio-dock .pb-left:not(:has(> .player-mix-actions > *)) > .pb-track-info {
     grid-row: 1 / 3;
     align-self: center;
@@ -224,4 +226,10 @@
   .library-masthead .studio-lead { max-width:18ch; }
   .library-studio .toolbar>.btn-secondary { min-width:44px; width:44px; padding:10px; font-size:0; }
   .studio-playlists:has(>.playlist-create-card:only-child) { grid-template-columns:minmax(0,1fr); }
+}
+.playlist-refresh-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }

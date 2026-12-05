@@ -4,7 +4,8 @@ import { useCatalogResource, type CatalogCacheEntry } from '../lib/catalog-resou
 import { useRoute } from '../lib/router.ts';
 import { publicPlayer, usePublicPlayback } from '../store/catalog.ts';
 import { Cover } from '../components/common.tsx';
-import { PublicRow, asCatalog } from './Search.tsx';
+import { PublicRow } from './Search.tsx';
+import { asCatalog } from '../lib/public-tracks.ts';
 import { PublicLikeAll } from './PublicCatalog.tsx';
 import '../styles/catalog.css';
 import '../styles/public-catalog.css';

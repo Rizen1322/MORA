@@ -25,7 +25,7 @@ export { planTransition, planFinalists, planFinalistsSteps, planRequestedTransit
 export { compilePhraseMix, createPhraseMixRecipe, phraseMixGrid, phraseSourceTime, PhraseMixValidationError } from './plan/phrase-mix.ts';
 export { humanTransitionScenarios } from './plan/human-scenarios.ts';
 export { CREATIVE_TRANSITION_STYLES, planCreativeTransition, type CreativeTransitionStyle } from './plan/creative.ts';
-export { DJ_LAB_STYLES, planDjLabTransition, chooseDjLabTransition, type DjLabStyleId, type DjLabTrack } from './plan/dj-lab.ts';
+export { DJ_LAB_STYLES, planDjLabTransition, chooseDjLabTransition, sanitizeDjGenreRules, type DjLabStyleId, type DjLabTrack } from './plan/dj-lab.ts';
 export { extractDjFeatures, type DjTrackFeatures, type DjDropEvent, type DjBuildupEvent, type DjSafeLoop, type DjFillEvent, type DjDrumSection } from './mir/dj-features.ts';
 export { ratingBias, ratingFeatures, ratingStats, type RatingStats } from './plan/feedback.ts';
 export { fallbackWithoutVocalStems } from './plan/first-words.ts';

@@ -18,7 +18,7 @@ vi.mock('../src/store/app.ts', () => ({
 vi.mock('../src/lib/importer.ts', () => ({ importFiles: (...a: any[]) => h.importFiles(...a) }));
 vi.mock('../src/lib/radio.ts', () => ({ startRadio: () => h.startRadio(), startArtistRadio: (artist: string) => h.startArtistRadio(artist), useRadio: { getState: () => h.radio, subscribe: vi.fn() } }));
 vi.mock('../src/store/catalog.ts', () => ({ catalogPlayer: {}, publicPlayer: {}, useCatalogPlayback: { getState: () => ({ phase: 'idle', title: '' }), subscribe: vi.fn() }, usePublicPlayback: { getState: () => ({ phase: 'idle', title: '' }), subscribe: vi.fn() } }));
-vi.mock('../src/pages/Search.tsx', () => ({ asCatalog: (t: any) => t, SOURCE_LABEL: {} }));
+vi.mock('../src/lib/public-tracks.ts', () => ({ asCatalog: (t: any) => t, SOURCE_LABEL: {} }));
 vi.mock('../src/components/TrackList.tsx', () => ({ react: vi.fn() }));
 vi.mock('../src/components/VersionPanel.tsx', () => ({
   openVersionPanel: (...a: any[]) => h.openVersionPanel(...a),

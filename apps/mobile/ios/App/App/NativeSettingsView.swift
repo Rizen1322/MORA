@@ -16,6 +16,7 @@ struct NativeSettingsView: View {
     @State private var message: String?
     @State private var advanced = false
     @State private var showDjStylesSheet = false
+    @State private var genreEffect = "club-vinyl-brake"
     @State private var health: [String: Any]?
     @State private var healthFailure: String?
     @State private var importing = false
@@ -517,6 +518,8 @@ struct NativeSettingsView: View {
                 }
                 .listRowBackground(Color.moraSurface)
 
+                djGenreSection(disabledSet)
+
                 Section {
                     ForEach(NativeSettingsState.djStyles, id: \.id) { style in
                         let isEnabled = !disabledSet.contains(style.id)
@@ -563,6 +566,44 @@ struct NativeSettingsView: View {
             }
         }
         .preferredColorScheme(themeManager.theme == .light ? .light : .dark)
+    }
+
+    private func djGenreSection(_ disabledStyles: Set<String>) -> some View {
+        let groups = [("breaks", "Хип-хоп, рэп и трэп"), ("club", "Клубная и электронная"),
+                      ("quiet", "Спокойная и акустическая"), ("other", "Другие жанры"), ("unknown", "Жанр неизвестен")]
+        let rules = settings?.value("automix", "djGenreRules") as? [String: [String]] ?? [:]
+        let genres = rules[genreEffect]
+        let locked = busy || disabledStyles.contains(genreEffect)
+        return Section {
+            Picker("Эффект", selection: $genreEffect) {
+                ForEach(NativeSettingsState.djStyles, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            Picker("Режим", selection: Binding(get: { genres != nil }, set: { custom in
+                var next = rules
+                next[genreEffect] = custom ? (genreEffect == "club-vinyl-brake" ? ["breaks"] : groups.map { $0.0 }) : nil
+                save("automix", "djGenreRules", next)
+            })) {
+                Text("Авто").tag(false)
+                Text("Выбрать жанры").tag(true)
+            }
+            .disabled(locked)
+            if let genres {
+                ForEach(groups.indices, id: \.self) { index in
+                    let group = groups[index]
+                    Toggle(group.1, isOn: Binding(get: { genres.contains(group.0) }, set: { enabled in
+                        var next = rules
+                        next[genreEffect] = enabled ? genres + [group.0] : genres.filter { $0 != group.0 }
+                        save("automix", "djGenreRules", next)
+                    }))
+                    .disabled(locked)
+                }
+            }
+        } header: {
+            Text("Эффекты по жанрам")
+        } footer: {
+            Text(disabledStyles.contains(genreEffect) ? "Эффект выключен в списке DJ-стилей." : "Правила действуют при автоматическом подборе по жанру следующего трека.")
+        }
+        .listRowBackground(Color.moraSurface)
     }
 }
 

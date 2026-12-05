@@ -888,13 +888,16 @@ export class DesktopPlayback {
         if (!item || !cur || this.current !== cur) return this.state();
         const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
         if (this.current !== cur || this.incoming !== item) return this.state();
-        if (this.paused || item.manualRequested || settings.automix.mixOnNext === false) await this.advance(true);
+        if (this.paused || item.manualRequested || !settings.automix.enabled || settings.automix.mixOnNext === false) await this.advance(true);
         else {
           item.manualRequested = true;
           try {
             const result = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now',
               { from: cur.trackId, to: item.trackId, position: this.position(cur) });
-            if (this.current === cur && this.incoming === item) await this.arm(cur, item, result.plan);
+            if (this.current === cur && this.incoming === item) {
+              if (this.paused) await this.advance(true);
+              else await this.arm(cur, item, result.plan);
+            }
           } catch {
             if (this.current === cur && this.incoming === item) await this.advance(true);
           }
@@ -1059,7 +1062,7 @@ export class DesktopPlayback {
       listeningOwned: true, active: !!cur && !this.failed, playing: !!cur && !this.paused && !this.ended && !this.waiting && !this.failed && !starved,
       index: cur?.index ?? 0, position, duration: cur ? cur.totalFrames / this.sampleRate : 0,
       currentTrack: track(cur), nextTrack: track(this.incoming === cur ? null : this.incoming), entryId: cur?.entryId,
-      sampleRate: this.sampleRate, ended: this.ended, failed: this.failed, waitingForPreparation: this.waiting || starved,
+      sampleRate: this.sampleRate, ended: this.ended, failed: this.failed, waitingForPreparation: !this.paused && (this.waiting || starved),
       preparing: !!this.preparing, count: this.history.length + this.future.length, lastTransition: this.lastTransition,
       blend: tr?.active && this.incoming ? { index: this.incoming.index, progress: tr.t / Math.max(1, ((this.incoming.plan?.duration ?? 1) + (this.incoming.plan?.gap ?? 0)) * this.sampleRate) } : null,
       preparation: { state: this.error ? 'error' : this.incoming ? 'ready' : this.preparing ? 'preparing' : 'idle',

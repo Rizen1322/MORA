@@ -545,38 +545,56 @@ export class YandexProvider implements Provider {
     return rows.filter(row => /^\d{1,24}$/.test(String(row.kind)) && typeof row.title === 'string')
       .map(row => ({ kind: String(row.kind), name: row.title.slice(0, 120), count: Math.max(0, Number(row.trackCount) || 0) }));
   }
-  async importPlaylist(kind: string): Promise<{ name: string; ids: string[]; unavailable: number; current: () => boolean }> {
-    if (!/^\d{1,24}$/.test(kind)) throw Error('Некорректный ID плейлиста');
+  async importPlaylist(kind: string, owner?: string, saveTracks = true) {
+    const shared = owner === undefined && /^(?:[a-z]{2}\.)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(kind);
+    if (!shared && (!/^\d{1,24}$/.test(kind) || (owner !== undefined && !/^[\w.-]{1,64}$/.test(owner)))) throw Error('Некорректный адрес плейлиста');
     const session = this.reactionSession();
     if (!session) throw Error('Подключите Яндекс Музыку');
-    const token = this.token()!, uid = await session.account();
-    const playlist = await this.call<{ title?: string; trackCount?: number; tracks?: { id: string | number; albumId?: string | number }[] }>('GET', `/users/${uid}/playlists/${kind}`, undefined, token);
+    const token = this.token()!;
+    const sourceOwner = shared ? undefined : owner ?? String(await session.account());
+    const endpoint = shared ? `/playlist/${kind}` : `/users/${encodeURIComponent(sourceOwner!)}/playlists/${kind}`;
+    const playlist = await this.call<{ title?: string; trackCount?: number; tracks?: { id: string | number; albumId?: string | number; track?: YTrack }[] }>('GET', endpoint, undefined, token);
     if (!session.current()) throw Error('Подключение Яндекса изменилось');
     if (!Array.isArray(playlist.tracks) || playlist.tracks.length > 10000 || (playlist.trackCount !== undefined && playlist.trackCount !== playlist.tracks.length)) throw Error('Состав плейлиста не получен целиком. Импорт не начат');
-    const externalIds = playlist.tracks.map(row => this.checkedId(row.albumId ? `${row.id}:${row.albumId}` : String(row.id)));
     const details = new Map<string, YTrack>();
+    const remember = (track: YTrack) => {
+      const base = this.checkedId(String(track.id)).split(':')[0];
+      details.set(base, track);
+      for (const album of track.albums ?? []) details.set(`${base}:${album.id}`, track);
+    };
+    const externalIds = playlist.tracks.map(row => {
+      const id = this.checkedId(String(row.id));
+      const [base, edition] = id.split(':');
+      const track = row.track;
+      if (track && String(track.id) === base && typeof track.title === 'string' && (track.durationMs ?? 0) > 0) remember(track);
+      const albumId = row.albumId ?? edition ?? track?.albums?.[0]?.id;
+      return this.checkedId(albumId ? `${base}:${albumId}` : id);
+    });
     const unique = [...new Set(externalIds)];
-    for (let at = 0; at < unique.length; at += 100) {
-      const batch = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': unique.slice(at, at + 100).join(',') }, token, true);
+    const missing = unique.filter(id => !details.has(id));
+    for (let at = 0; at < missing.length; at += 100) {
+      const batch = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': missing.slice(at, at + 100).join(',') }, token, true);
       if (!session.current()) throw Error('Подключение Яндекса изменилось');
       if (!Array.isArray(batch)) throw Error('Яндекс не вернул сведения о треках');
-      for (const track of batch) details.set(String(track.id).split(':')[0], track);
+      for (const track of batch) remember(track);
     }
-    const imported = new Map<string, string>(); let unavailable = 0;
+    const imported = new Map<string, { id: string; available: boolean }>();
     for (const id of unique) {
       if (!session.current()) throw Error('Подключение Яндекса изменилось');
-      const track = details.get(id.split(':')[0]);
+      const track = details.get(id);
       if (track && (track.available !== false || track.availableForPremiumUsers === true) && (track.durationMs ?? 0) > 0) {
-        imported.set(id, await this.saveTrack(track, id.split(':')[1], true));
+        imported.set(id, { id: await this.saveTrack(track, id.split(':')[1], true, saveTracks), available: true });
       } else {
         const existing = this.lib.tracksBySource(this.id, id)[0];
-        const row = existing ?? this.lib.addRemote({ provider: this.id, externalId: id, title: track?.title ?? 'Недоступный трек', artist: track?.artists?.map(a => a.name).join(', ') ?? '', duration: Math.max(0, (track?.durationMs ?? 0) / 1000), meta: {} });
+        const row = existing ?? this.lib.addRemote({ provider: this.id, externalId: id, title: track?.title ?? 'Недоступный трек', artist: track?.artists?.map(a => a.name).join(', ') ?? '', duration: Math.max(0, (track?.durationMs ?? 0) / 1000), meta: {}, saved: saveTracks });
         if (!existing) this.lib.setStatus(row.id, 'missing', 'Трек недоступен в этом аккаунте Яндекса');
-        imported.set(id, row.id); unavailable++;
+        imported.set(id, { id: row.id, available: row.status !== 'missing' && !!existing });
       }
-      this.lib.setSaved(imported.get(id)!, true);
+      if (saveTracks) this.lib.setSaved(imported.get(id)!.id, true);
     }
-    return { name: playlist.title?.trim().slice(0, 120) || 'Плейлист Яндекса', ids: externalIds.map(id => imported.get(id)!), unavailable, current: session.current };
+    const slots = externalIds.map(id => imported.get(id)!);
+    return { name: playlist.title?.trim().slice(0, 120) || 'Плейлист Яндекса', owner: sourceOwner,
+      ids: slots.map(slot => slot.id), slots, unavailable: slots.filter(slot => !slot.available).length, current: session.current };
   }
 
   /** The likes endpoint returns the library snapshot, not a 60-track recommendation page. */
@@ -737,7 +755,7 @@ export class YandexProvider implements Provider {
     return this.saveTrack(track, id.split(':')[1], metadataOnly);
   }
 
-  private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport): Promise<string> {
+  private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport, saved = true): Promise<string> {
     const album = requestedAlbumId ? track.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : track.albums?.[0];
     const ext = this.external(track, requestedAlbumId);
     if (!ext.playable || !(ext.duration > 0)) throw new Error('Этот трек недоступен вашему аккаунту');
@@ -749,7 +767,7 @@ export class YandexProvider implements Provider {
     const { id: trackId } = this.lib.addRemote({ provider: this.id, externalId: canonicalId, title: ext.title, artist: ext.artist, album: ext.album,
       duration: media?.probe.duration ?? ext.duration, year: album?.year ?? null, genre: album?.genre ?? '',
       trackNo: album?.trackPosition?.index ?? null, discNo: album?.trackPosition?.volume ?? null,
-      coverId: null,
+      coverId: null, saved,
       meta: { pageUrl: ext.pageUrl, coverUrl: ext.coverUrl, suffix: 'mp3', ...(media ? { audioHash: media.hash, bitrate: media.bitrate } : {}),
         ...(media?.origin ? { audioOrigin: media.origin } : {}),
         catalogArtists: (track.artists ?? []).filter((artist) => artist.id !== undefined && /^\d+$/.test(String(artist.id))).map((artist) => ({ id: String(artist.id), name: artist.name })),

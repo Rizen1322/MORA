@@ -221,7 +221,7 @@ export class PlayerController {
   constructor(
     private readonly track: TrackLookup,
     private readonly notify: (msg: string, kind?: 'error' | 'info') => void,
-    private readonly refreshLibrary: () => Promise<void> = async () => {},
+    private readonly refreshLibrary: (ids?: string[]) => Promise<void> = async () => {},
   ) {}
 
   subscribe(fn: (s: PlayerSnapshot) => void): () => void {
@@ -358,7 +358,8 @@ export class PlayerController {
       const state = await desktop.nativeMix.startStation({ ...station, offline: this.offlineOnly || undefined }, { sampleRate: NATIVE_SR, position: 0, ...this.nativeSettings() });
       // Pause, seek or a settings save also bump previewRevision; only a newer native start supersedes this one.
       if (nativeRevision !== this.nativeRevision) return;
-      await this.refreshLibrary();
+      const ids = this.unknownNativeTracks(state);
+      if (ids.length) await this.refreshLibrary(ids);
       if (nativeRevision !== this.nativeRevision) return;
       if (context) await desktop.nativeMix.setStation?.(station, context);
       this.finishPlay('skip'); this.nativeAt = state.index; this.nativeTracks = []; this.nativeManifestKey = '';
@@ -389,8 +390,8 @@ export class PlayerController {
   private nativeAbort = new AbortController();
   private nativeSyncing: Promise<void> | null = null;
   private nativeSyncAgain = false;
-  private nativeTimer: ReturnType<typeof setInterval> | null = null;
-  private nativePolledAt = 0;
+  private nativePolling = false;
+  private nativeTimer: ReturnType<typeof setTimeout> | null = null;
   private nativeManifestKey = '';
   private nativeQueueRevision = 0;
   private nativeQueuePollRevision?: string;
@@ -471,7 +472,7 @@ export class PlayerController {
         if (!track) throw Error('трек не найден в медиатеке');
         if (track.status === 'missing') throw new ApiError(track.error ?? 'файл не найден', 410);
         const s = await this.nativeMix.startSource({ ...entry },
-          { sampleRate: NATIVE_SR, position: seconds, paused: startPaused || this.state.status === 'paused',
+          { sampleRate: NATIVE_SR, position: seconds, paused: this.state.status === 'paused',
             gainDb: track.mixingAllowed === false ? 0 : gainFromSummary(track.analysis, this.loudnessTarget),
             ...(allowDisliked ? { allowDisliked: true } : {}),
             ...this.nativeSettings() }, abort.signal);
@@ -498,7 +499,7 @@ export class PlayerController {
       const prev = this.state.queue[index - 1], pf = prev && this.nativeFiles.get(prev.trackId);
       const tracks = [...(prev && pf ? [this.nativeItem(prev, pf)] : []), this.nativeItem(entry, f)];
       // Pause pressed while the track was loading keeps it paused.
-      const paused = startPaused || this.state.status === 'paused';
+      const paused = this.state.status === 'paused';
       const s = await this.nativeMix.start({ sampleRate: NATIVE_SR, position: seconds, index: tracks.length - 1, paused, tracks,
         ...this.nativeSettings() }, abort.signal);
       if (revision !== this.nativeRevision) return;
@@ -514,18 +515,20 @@ export class PlayerController {
       void this.nativeSync();
       this.scheduleSave();
     } catch (e) {
-      // A failed first start releases the native session together with its files.
-      if (!nativePlaybackControls()?.mixActive) { this.nativeFiles.clear(); this.nativeTracks = []; }
       if (revision !== this.nativeRevision) return;
       const isDislikeError = /дизлайк/i.test((e as Error)?.message ?? '');
       if (desktopNative && this.nativeAt >= 0) {
         if (isDislikeError) this.removeIndexSilently(index);
         else this.notify(`Не удалось воспроизвести: ${(e as Error).message}`, 'error');
-        void this.nativeMix.state().then(s => this.onNativeState(s), () => {});
+        const intent = this.previewRevision;
+        void this.nativeMix.state().then(s => {
+          if (revision === this.nativeRevision && intent === this.previewRevision) this.onNativeState(s);
+        }, () => {});
         return;
       }
+      if (!nativePlaybackControls()?.mixActive) { this.nativeFiles.clear(); this.nativeTracks = []; }
       if (unreachable(e)) {
-        this.set({ status: startPaused ? 'paused' : 'buffering' });
+        this.set({ status: this.state.status === 'paused' ? 'paused' : 'buffering' });
         setTimeout(() => { if (revision === this.nativeRevision && this.state.status !== 'paused') void this.nativeStartAt(index, seconds, endReason, false, allowDisliked); }, 2000);
         return;
       }
@@ -648,7 +651,8 @@ export class PlayerController {
   }
 
   private nativePoll(sampleRate = NATIVE_SR): void {
-    if (this.nativeTimer) return;
+    if (this.nativePolling) return;
+    this.nativePolling = true;
     if (desktop?.nativeMix && desktop.onAudio && !this.desktopUnsubscribe) {
       const analyser = new DesktopAnalyser(new DesktopAudioContext(sampleRate, 2048, desktop));
       this.analyser = analyser;
@@ -657,13 +661,43 @@ export class PlayerController {
         else if (event.type === 'audioHealth') this.onEngine(event);
       });
     }
-    let polling = false;
-    this.nativeTimer = setInterval(() => {
-      // A hidden page (if iOS keeps it running) checks less often.
-      if (polling || (document.hidden && performance.now() - this.nativePolledAt < 2000)) return;
-      polling = true; this.nativePolledAt = performance.now();
-      void this.nativeMix.state(this.nativeQueuePollRevision).then(s => this.onNativeState(s), () => {}).finally(() => { polling = false; });
-    }, 500);
+    let pending = false;
+    const interval = () => {
+      const active = this.state.status !== 'paused' && this.state.status !== 'idle';
+      return document.hidden ? (active ? 2000 : 8000) : (active ? 500 : 2500);
+    };
+    const schedule = (ms = interval()) => {
+      if (this.nativeTimer) clearTimeout(this.nativeTimer);
+      if (!pending) this.nativeTimer = setTimeout(poll, ms);
+    };
+    let delay = interval();
+    const changed = () => {
+      const next = interval();
+      if (next !== delay) { delay = next; schedule(document.hidden ? delay : 0); }
+    };
+    const visibility = () => { delay = interval(); schedule(document.hidden ? delay : 0); };
+    const unsubscribe = this.subscribe(changed);
+    document.addEventListener?.('visibilitychange', visibility);
+    const stop = () => {
+      if (this.nativeTimer) clearTimeout(this.nativeTimer);
+      this.nativeTimer = null;
+      unsubscribe();
+      document.removeEventListener?.('visibilitychange', visibility);
+      this.nativePolling = false;
+    };
+    const poll = () => {
+      if (this.nativeAt < 0 && !this.nativeStarting) { stop(); return; }
+      pending = true;
+      const revision = this.nativeRevision, intent = this.previewRevision;
+      void this.nativeMix.state(this.nativeQueuePollRevision).then(s => {
+        if (revision === this.nativeRevision && intent === this.previewRevision) this.onNativeState(s);
+      }, () => {}).finally(() => {
+        pending = false;
+        if (this.nativeAt < 0 && !this.nativeStarting) stop();
+        else schedule();
+      });
+    };
+    schedule();
   }
 
   private onNativeState(s: NativeMixState): void {
@@ -679,8 +713,9 @@ export class PlayerController {
       if (s.failed) this.notify('Нативное воспроизведение остановилось с ошибкой. Нажмите Play, чтобы продолжить.', 'error');
       return;
     }
-    if (s.queue && s.queue.some(e => !this.track(e.trackId))) {
-      this.nativeLibraryRefresh ??= this.refreshLibrary().catch(() => {}).finally(() => { this.nativeLibraryRefresh = null; });
+    const unknown = this.unknownNativeTracks(s);
+    if (unknown.length) {
+      this.nativeLibraryRefresh ??= this.refreshLibrary(unknown).catch(() => {}).finally(() => { this.nativeLibraryRefresh = null; });
     }
     if (s.station !== undefined) {
       this.nativeStation = s.station;
@@ -727,6 +762,11 @@ export class PlayerController {
     if (performance.now() - this.lastSaved > POSITION_SAVE_MS && status === 'playing') this.scheduleSave(true);
   }
 
+  private unknownNativeTracks(state: NativeMixState): string[] {
+    const ids = [state.currentTrack?.trackId, state.nextTrack?.trackId, ...(state.queue ?? []).map(entry => entry.trackId)];
+    return [...new Set(ids.filter((id): id is string => !!id && !this.track(id)))];
+  }
+
   /** The audible blend for the player UI: the next one before its start, the incoming one until it ends. */
   private nativeTransition(s: NativeMixState): Pick<PlayerSnapshot, 'transition' | 'nextPlan'> {
     const frame = s.position * NATIVE_SR;
@@ -758,7 +798,14 @@ export class PlayerController {
   }
 
   private nativeCommand(action: MediaSessionAction, seekTime?: number): void {
-    if (this.nativeAt >= 0 || this.nativeMix.startSource) void this.nativeMix.command(action, seekTime).catch(() => {});
+    if (this.nativeAt < 0 && !this.nativeMix.startSource) return;
+    const revision = this.nativeRevision, intent = this.previewRevision;
+    void this.nativeMix.command(action, seekTime).then(state => {
+      if (revision === this.nativeRevision && intent === this.previewRevision) this.onNativeState(state);
+    }).catch(() => {
+      if ((action === 'pause' || action === 'play') && revision === this.nativeRevision && intent === this.previewRevision)
+        this.notify('Не удалось изменить воспроизведение. Повторите команду.', 'error');
+    });
   }
 
   // ------------------------------------------------------------------ engine
@@ -1287,7 +1334,7 @@ export class PlayerController {
       let entries: QueueEntry[] = [];
       if (kind === 'yandex') {
         const w = await api.yandexWave(null, this.native && !desktop?.nativeMix ? { count: 1 } : undefined);
-        await this.refreshLibrary();
+        await this.refreshLibrary(w.items.flatMap(item => item.trackId ? [item.trackId] : []));
         if (revision !== this.previewRevision) return;
         this.yandexSession = { sessionId: w.sessionId, batchId: w.batchId };
         const known = new Set<string>();
@@ -1397,7 +1444,7 @@ export class PlayerController {
   }
 
   toggle(): void {
-    if (this.state.status === 'playing' || this.state.status === 'buffering') this.pause();
+    if (this.state.status === 'playing' || this.state.status === 'buffering' || this.state.status === 'loading') this.pause();
     else void this.resume();
   }
 
@@ -1415,7 +1462,8 @@ export class PlayerController {
     const intent = ++this.previewRevision;
     if (this.radioPlay) this.radioPlay.tick = performance.now();
     if (this.native) {
-      if (this.nativeAt >= 0) { this.nativeCommand('play'); this.set({ status: 'playing' }); }
+      if (this.nativeStarting) { this.nativeCommand('play'); this.set({ status: 'loading' }); }
+      else if (this.nativeAt >= 0) { this.nativeCommand('play'); this.set({ status: 'playing' }); }
       else if (this.state.index >= 0 && this.state.queue[this.state.index]) await this.startAt(this.state.index, this.restoredPosition || 0);
       return;
     }
@@ -2039,7 +2087,7 @@ export class PlayerController {
           const excluded = [...new Set(this.state.queue.flatMap((e) => e.yandexId ? [e.yandexId] : []))].slice(-200);
           const w = await api.yandexWave(session ?? null, { queue: excluded, count });
           if (!relevant()) return;
-          await this.refreshLibrary();
+          await this.refreshLibrary(w.items.flatMap(item => item.trackId ? [item.trackId] : []));
           if (!relevant()) return;
           this.yandexSession = { sessionId: w.sessionId, batchId: w.batchId };
           this.yandexSessionReset = false;
@@ -2843,12 +2891,17 @@ export class PlayerController {
     );
   }
 
-  async restore(): Promise<void> {
+  async restore(ready: Promise<unknown> = Promise.resolve()): Promise<void> {
     const intent = this.previewRevision, revision = this.nativeRevision, queueRevision = this.queueRevision;
     const stale = () => intent !== this.previewRevision || revision !== this.nativeRevision || queueRevision !== this.queueRevision ||
       !!this.current || !!this.state.queue.length || this.state.waveLoading || this.state.status === 'loading';
     try {
-      const q = (await api.queue().catch(() => null)) as {
+      const queued = api.queue().catch(() => null);
+      const desktopSettings = desktop?.getSettings?.().catch(() => null);
+      const controls = nativePlaybackControls();
+      const nativeState = controls?.mix ? Promise.resolve(controls.ready).then(() => controls.mix!.state()).catch(() => null) : Promise.resolve(null);
+      const [queue, native] = await Promise.all([queued, nativeState, ready]);
+      const q = queue as {
         items: QueueEntry[];
         index: number;
         position: number;
@@ -2858,9 +2911,6 @@ export class PlayerController {
         volume?: number;
         originalOrder?: QueueEntry[] | null;
       } | null;
-      const controls = nativePlaybackControls();
-      await controls?.ready;
-      const native = controls?.mix ? await controls.mix.state().catch(() => null) : null;
       // Initial provider/library loading can outlive the listener's first
       // Play/queue command. Restoration must never replace that newer intent.
       if (stale()) return;
@@ -2868,7 +2918,8 @@ export class PlayerController {
       const items = saved?.items.filter((e) => this.track(e.trackId)) ?? [];
       const active = native?.active && !native.failed && (!native.preparing || desktop?.nativeMix && native.currentTrack) ? native : null;
       const hostQueue = active?.queue;
-      if (hostQueue?.some(e => !this.track(e.trackId))) await this.refreshLibrary();
+      const unknown = active ? this.unknownNativeTracks(active) : [];
+      if (unknown.length) await this.refreshLibrary(unknown);
       // A native queue can outlive WebContent and its last persisted position.
       // Include audible/upcoming entries even if persistence preceded their arrival.
       if (hostQueue?.length) items.splice(0, items.length, ...[...new Map(hostQueue.map(e => [e.entryId, e])).values()].map(e => ({ ...e, origin: e.origin ?? 'user' as const })));
@@ -2879,7 +2930,7 @@ export class PlayerController {
       }
       const curId = active?.entryId || (saved && saved.items[saved.index]?.entryId);
       const index = Math.max(0, items.findIndex((e) => e.entryId === curId));
-      const audio = (await desktop?.getSettings?.().catch(() => null))?.audio;
+      const audio = (await desktopSettings)?.audio;
       if (stale()) return;
       this.originalOrder = saved?.originalOrder ?? null;
       this.restoredPosition = saved?.position ?? 0;

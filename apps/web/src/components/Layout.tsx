@@ -8,7 +8,7 @@ import { desktop } from '../lib/desktop.ts';
 import { CompactToggle } from './Player.tsx';
 import { useApp } from '../store/app.ts';
 import { Cover, PromptModal } from './common.tsx';
-import { SETTINGS_PATHS } from '../pages/Settings.tsx';
+import { SETTINGS_PATHS } from './SettingsTabs.tsx';
 
 function active(path: string, prefix: string, exact = false): 'page' | undefined {
   if (exact) return path === prefix ? 'page' : undefined;

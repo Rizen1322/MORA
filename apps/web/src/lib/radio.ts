@@ -3,7 +3,7 @@ import { api, type PublicTrack, type Track } from './api.ts';
 import type { PlayContext, QueueEntry } from '../audio/controller.ts';
 import { controller, useApp } from '../store/app.ts';
 import { publicPlayer } from '../store/catalog.ts';
-import { asCatalog } from '../pages/Search.tsx';
+import { asCatalog } from './public-tracks.ts';
 import { radioIdentity, rankRadio, tasteSeeds } from './radio-taste.ts';
 import { artistSeeds, continuationFilter, continuationLabel, continuationSeeds, wantsContinuation } from './continue-radio.ts';
 

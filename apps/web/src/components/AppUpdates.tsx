@@ -6,6 +6,19 @@ type UpdateAction = 'check' | 'update' | 'cancel';
 const releasesUrl = 'https://github.com/Rizen1322/MORA/releases';
 let activeUpdate: AbortController | null = null;
 
+function ReleaseNotes() {
+  const [failed, setFailed] = useState(false);
+  return <>
+    <a className="context-link" href={releasesUrl} target="_blank" rel="noreferrer" onClick={event => {
+      if (!desktop?.openReleaseNotes) return;
+      event.preventDefault();
+      setFailed(false);
+      void desktop.openReleaseNotes().catch(() => setFailed(true));
+    }}>Что нового</a>
+    {failed && <span className="caption muted" role="status">Не удалось открыть браузер.</span>}
+  </>;
+}
+
 function useAppUpdates() {
   const [status, setStatus] = useState<AppUpdateStatus | null>(null);
   const [error, setError] = useState('');
@@ -79,6 +92,7 @@ export function StartupUpdateBanner() {
       {!installing && <div className="update-banner-actions">
         {downloading ? <button type="button" className="btn btn-ghost btn-sm" disabled={phase !== 'downloading' || action === 'cancel'} onClick={() => void act('cancel')}>Отменить</button>
           : <>
+            <ReleaseNotes />
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDismissed(version)}>Позже</button>
             {(phase === 'available' || phase === 'downloaded') && <button type="button" className="btn btn-primary btn-sm" disabled={action !== null} onClick={() => void act('update')}>Обновить</button>}
             {phase === 'error' && !checking && <button type="button" className="btn btn-primary btn-sm" onClick={() => void act('check')}>Проверить ещё раз</button>}
@@ -105,7 +119,7 @@ export function AppUpdates() {
       <div style={{ fontWeight: 600 }}>Обновление MORA</div>
       <div className="desc" role="status" aria-live="polite">{status?.error || error || message}</div>
       {phase === 'downloading' && <progress max={100} value={status?.percent} aria-label="Загрузка обновления MORA" />}
-      <a className="context-link" href={releasesUrl} target="_blank" rel="noreferrer">Что нового</a>
+      <ReleaseNotes />
     </div>
     <div className="setting-control">
       {phase === 'available' || phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>Обновить</button>

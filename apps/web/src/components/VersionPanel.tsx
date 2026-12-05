@@ -6,7 +6,8 @@ import { api, type PublicSource, type PublicTrack, type Track } from '../lib/api
 import { fmtTime } from '../lib/format.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Cover } from './common.tsx';
-import { ensurePublic, SOURCE_LABEL, VersionTags } from '../pages/Search.tsx';
+import { ensurePublic, SOURCE_LABEL } from '../lib/public-tracks.ts';
+import { VersionTags } from './VersionTags.tsx';
 
 export interface VersionTarget {
   trackId?: string;

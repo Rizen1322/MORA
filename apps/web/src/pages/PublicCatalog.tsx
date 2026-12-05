@@ -6,7 +6,8 @@ import { LikeAllButton, likeLibraryTrack } from '../components/LikeAll.tsx';
 import { publicAlbumHref, publicArtistHref, useRoute } from '../lib/router.ts';
 import { publicPlayer, usePublicPlayback } from '../store/catalog.ts';
 import { Cover } from '../components/common.tsx';
-import { PublicRow, asCatalog } from './Search.tsx';
+import { PublicRow } from './Search.tsx';
+import { asCatalog } from '../lib/public-tracks.ts';
 import '../styles/catalog.css';
 import '../styles/public-catalog.css';
 

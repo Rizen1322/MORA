@@ -25,6 +25,7 @@ export interface DesktopBridge {
   appUpdateDownload(): Promise<AppUpdateStatus>;
   appUpdateCancel(): Promise<AppUpdateStatus>;
   appUpdateInstall(): Promise<AppUpdateStatus>;
+  openReleaseNotes?(): Promise<void>;
   onAppUpdate(cb: (status: AppUpdateStatus) => void): () => void;
   resolverStatus(): Promise<ResolverStatus>;
   resolverCheck(): Promise<ResolverStatus>;

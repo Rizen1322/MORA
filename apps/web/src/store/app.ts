@@ -70,6 +70,7 @@ interface AppState {
   analysisTick: number;
   remoteClients: number;
   loadLibrary: () => Promise<void>;
+  refreshTracks: (ids: string[]) => Promise<void>;
   loadPlaylists: () => Promise<void>;
   loadProviders: (force?: boolean) => Promise<void>;
   loadSettings: () => Promise<void>;
@@ -96,6 +97,15 @@ let playbackTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsRevision = 0;
 let settingsLoadRevision = 0;
 let settingsSaves: Promise<unknown> = Promise.resolve();
+let libraryReads: Promise<void> | undefined;
+
+function readLibrary(work: () => Promise<void>): Promise<void> {
+  const pending = libraryReads ? libraryReads.then(work) : work();
+  const settled = pending.catch(() => {});
+  libraryReads = settled;
+  void settled.then(() => { if (libraryReads === settled) libraryReads = undefined; });
+  return pending;
+}
 
 export const useApp = create<AppState>((set, get) => ({
   tracks: new Map(),
@@ -119,7 +129,7 @@ export const useApp = create<AppState>((set, get) => ({
   analysisTick: 0,
   remoteClients: 0,
 
-  loadLibrary: async () => {
+  loadLibrary: () => readLibrary(async () => {
     try {
       const { tracks } = await api.library();
       // Search results that were only played stay playable (map) but out of the collection (order).
@@ -127,6 +137,27 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e) {
       set({ loaded: true, loadError: (e as Error).message, serverOnline: false });
     }
+  }),
+  refreshTracks: async (ids) => {
+    if (!get().loaded || get().loadError) return get().loadLibrary();
+    try {
+      await readLibrary(async () => {
+        const { tracks, removed } = await api.libraryChanges(ids);
+        const state = get();
+        const updated = new Map(state.tracks);
+        let reorder = removed.some(id => updated.get(id)?.saved !== false && updated.has(id));
+        for (const id of removed) updated.delete(id);
+        for (const track of tracks) {
+          const previous = updated.get(track.id);
+          if ((previous?.saved !== false && !!previous) !== (track.saved !== false)
+            || (track.saved !== false && (previous?.title !== track.title || previous?.addedAt !== track.addedAt))) reorder = true;
+          updated.set(track.id, track);
+        }
+        const order = reorder ? [...updated.values()].filter(track => track.saved !== false)
+          .sort((a, b) => b.addedAt - a.addedAt || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0)).map(track => track.id) : state.order;
+        if (tracks.length || removed.some(id => state.tracks.has(id))) set({ tracks: updated, order });
+      });
+    } catch { await get().loadLibrary(); }
   },
   loadPlaylists: async () => {
     try {
@@ -272,7 +303,11 @@ export const useApp = create<AppState>((set, get) => ({
 export const controller = new PlayerController(
   (id) => useApp.getState().tracks.get(id),
   (msg, kind) => useApp.getState().toast(msg, kind === 'error' ? 'error' : 'info'),
-  () => useApp.getState().loadLibrary(),
+  (ids) => {
+    const st = useApp.getState();
+    if (!ids || ids.length > 128) return st.loadLibrary();
+    return ids.length ? st.refreshTracks([...new Set(ids)]) : Promise.resolve();
+  },
 );
 useApp.setState({ player: controller.state });
 // Phone: the engine's ~20 clock ticks a second re-rendered the whole player; 5 a second is enough there.
@@ -405,15 +440,30 @@ export function connectEvents(): () => void {
 
   const unsubRemote = controller.subscribe(() => pushRemote(false));
 
-  const reloadLib = () => {
-    if (libTimer) clearTimeout(libTimer);
-    libTimer = setTimeout(() => void useApp.getState().loadLibrary(), 250);
+  const changedTracks = new Set<string>();
+  let reloadAll = false;
+  let connectionLost = false;
+  const reloadLib = (id?: string) => {
+    if (id) changedTracks.add(id);
+    else reloadAll = true;
+    if (libTimer) return;
+    libTimer = setTimeout(() => {
+      libTimer = null;
+      const st = useApp.getState();
+      const all = reloadAll || changedTracks.size > 128;
+      const ids = [...changedTracks];
+      reloadAll = false;
+      changedTracks.clear();
+      if (all) void st.loadLibrary();
+      else if (ids.length) void st.refreshTracks(ids);
+    }, 140);
   };
   const open = () => {
     es = new EventSource('/api/events');
     es.onopen = () => {
-      void useApp.getState().loadSettings(); // Native screens may have saved while WebContent was suspended.
-      const reconnect=!useApp.getState().serverOnline;
+      const reconnect = connectionLost || !useApp.getState().serverOnline;
+      connectionLost = false;
+      if (reconnect) void useApp.getState().loadSettings(); // Native screens may have saved while WebContent was suspended.
       useApp.setState({serverOnline:true});
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('mora:events-connected'));
       if(reconnect)void useApp.getState().loadLibrary().then(()=>{
@@ -426,12 +476,12 @@ export function connectEvents(): () => void {
       const e = JSON.parse(m.data);
       const st = useApp.getState();
       if (e.type === 'import' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mora:import-progress', { detail: e }));
-      else if (e.type === 'library') reloadLib();
+      else if (e.type === 'library') reloadLib(typeof e.trackId === 'string' ? e.trackId : undefined);
       else if (e.type === 'settings') void st.loadSettings();
       else if(e.type==='lyrics'&&typeof e.trackId==='string'&&typeof e.hash==='string')useApp.setState({lyricsReady:{trackId:e.trackId,hash:e.hash}});
       else if (e.type === 'download') {
         useDownloads.getState().upsert(e.job);
-        if (e.job.state === 'done') reloadLib();
+        if (e.job.state === 'done') reloadLib(typeof e.job.trackId === 'string' ? e.job.trackId : undefined);
       }
       else if (e.type === 'playlists') void st.loadPlaylists();
       else if (e.type === 'transition-recipe' && typeof e.playlistId === 'string') controller.refreshPlaylistTransitions(e.playlistId);
@@ -492,6 +542,7 @@ export function connectEvents(): () => void {
       }
     };
     es.onerror = () => {
+      connectionLost = true;
       useApp.setState({ serverOnline: false });
       es?.close();
       retry = setTimeout(open, 3000);

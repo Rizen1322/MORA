@@ -3,7 +3,7 @@ import { catalogPlayer } from '../store/catalog.ts';
 import { api, type PublicSource, type PublicTrack, type Track } from './api.ts';
 import { controller, useApp } from '../store/app.ts';
 import { sameSong } from '../components/VersionPanel.tsx';
-import { ensurePublic, SOURCE_LABEL } from '../pages/Search.tsx';
+import { ensurePublic, SOURCE_LABEL } from './public-tracks.ts';
 
 type Args = Record<string, unknown>;
 type Choice = { local?: Track; remote?: PublicTrack; yandex?: CatalogTrack };

@@ -47,7 +47,10 @@ it('starts through native source preparation and sends Pause while it is downloa
   controller.state = { ...controller.state, queue: [{ trackId: 'a', entryId: 'entry-a', origin: 'user' }] };
   const starting = controller.startAt(0, 4);
   await vi.waitFor(() => expect(startSource).toHaveBeenCalledOnce());
-  controller.pause();expect(mix.command).toHaveBeenCalledWith('pause', undefined);
+  controller.toggle();expect(mix.command).toHaveBeenCalledWith('pause', undefined);
+  controller.toggle();expect(mix.command).toHaveBeenCalledWith('play', undefined);
+  expect(startSource).toHaveBeenCalledOnce();
+  controller.toggle();expect(mix.command.mock.calls.map(call => call[0])).toEqual(['pause', 'play', 'pause']);
   finish(state({ playing: false, position: 4, currentTrack: { trackId: 'a', entryId: 'entry-a', title: 'a', artist: '', totalFrames: frames, gainDb: 0 } }));
   await starting;await h.nativeSyncing;
   expect(controller.state.status).toBe('paused');
@@ -76,6 +79,33 @@ it('hydrates a reloaded page from the audible native track and controls it witho
   controller.pause(); await controller.resume();
   expect(mix.command.mock.calls.map(c => c[0])).toEqual(['pause', 'play']);
   expect(mix.upload).not.toHaveBeenCalled(); expect(mix.start).not.toHaveBeenCalled(); expect(mix.prepareQueue).not.toHaveBeenCalled();
+});
+it('polls a paused native player less often and refreshes immediately when it returns to view', async () => {
+  vi.useFakeTimers();
+  const doc = { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal('document', doc);
+  const read = vi.fn(async () => state({ playing: false }));
+  vi.stubGlobal('window', { moraNativePlayback: { route: 'native', mix: { state: read } } });
+  const player = new PlayerController(() => undefined, vi.fn());
+  const h = player as unknown as { nativeAt: number; nativeTimer: ReturnType<typeof setTimeout>; nativePoll(): void };
+  try {
+    h.nativeAt = 0;
+    player.state = { ...player.state, status: 'paused' };
+    h.nativePoll();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(read).toHaveBeenCalledOnce();
+    const visibility = doc.addEventListener.mock.calls.find(([event]) => event === 'visibilitychange')![1];
+    doc.hidden = true;
+    visibility();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(read).toHaveBeenCalledOnce();
+    doc.hidden = false;
+    visibility();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { clearTimeout(h.nativeTimer); vi.useRealTimers(); }
 });
 it('does not apply an old native restore after a newer playback intent', async () => {
   const entry = { trackId: 'old', entryId: 'entry-old', origin: 'user' as const };

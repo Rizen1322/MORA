@@ -224,6 +224,7 @@ enum NativeRoute {
             let parts = path.split(separator: "/")
             if parts.count == 2 && ["smart-playlist", "track-edit"].contains(parts[0]) { return .page }
             if parts.count == 3 && parts[0] == "smart-playlist" && parts[2] == "edit" { return .page }
+            if parts.count == 3 && parts[0] == "playlist" && parts[2] == "yandex-refresh" { return .page }
             if parts.count == 3 && ((["catalog", "public"].contains(parts.first) && ["artist", "album"].contains(parts[1])) || (parts.first == "catalog" && parts[1] == "playlist") || (parts.first == "soundcloud" && parts[1] == "artist")) { return .page }
             if (parts.first == "album" && parts.count == 3) || (["artist", "playlist"].contains(parts.first) && parts.count == 2) { return .page }
             return .web

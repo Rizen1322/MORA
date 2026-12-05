@@ -13,7 +13,7 @@ if (!services.ffmpegVersion) {
   console.warn('ВНИМАНИЕ: ffmpeg не найден. Установите ffmpeg или задайте FFMPEG_PATH и FFPROBE_PATH в .env — без него импорт и воспроизведение не работают.');
 }
 await app.listen({ host: cfg.host, port: cfg.port });
-void services.lib.verifySources().then(() => services.events.emit({ type: 'library', reason: 'sources-verified' })).catch(() => {});
+void services.lib.verifySources().catch(() => {});
 const url = `http://${loopback ? 'localhost' : cfg.host}:${cfg.port}`;
 console.log(`AutoMix запущен: ${url}`);
 console.log(`Данные: ${cfg.dataDir}`);

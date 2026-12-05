@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ context: { type: 'online-radio' }, history: [] as any[], intent: 1, owner: null as number | null, left: 15, items: [] as any[], queue: [] as any[], index: -1, tracks: new Map<string, any>(), callbacks: [] as (()=>void)[], play: vi.fn(), extend: vi.fn(), follow: vi.fn(), search: vi.fn(), related: vi.fn(), toast: vi.fn() }));
 vi.mock('../src/store/app.ts',()=>({controller:{get state(){return {queue:h.queue,index:h.index,context:h.context}},unlockAudio:async()=>{},get intentVersion(){return h.intent},subscribe:(fn:()=>void)=>h.callbacks.push(fn)},useApp:{subscribe:()=>()=>{},getState:()=>({tracks:h.tracks,settings:{wave:{mood:'normal',diversity:'balanced',mode:'mix'}},toast:h.toast})}}));
 vi.mock('../src/store/catalog.ts',()=>({publicPlayer:{get sessionVersion(){return h.owner},get remaining(){return h.left},get sessionItems(){return h.items},play:(...args:any[])=>h.play(...args),extend:(...args:any[])=>h.extend(...args),follow:(...args:any[])=>h.follow(...args)}}));
-vi.mock('../src/pages/Search.tsx',()=>({asCatalog:(t:any)=>t}));
+vi.mock('../src/lib/public-tracks.ts',()=>({asCatalog:(t:any)=>t}));
 vi.mock('../src/lib/api.ts',()=>({api:{history:async()=>({items:h.history}),publicSearch:(...args:any[])=>h.search(...args),publicRadio:(...args:any[])=>h.related(...args)}}));
 const candidate=(id:string,artist='artist')=>({externalId:id,title:id,artist,playable:true,audioProvider:'youtube'});
 beforeEach(()=>{

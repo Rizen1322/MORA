@@ -13,6 +13,7 @@ import { TransitionEditor } from '../components/TransitionEditor.tsx';
 import { LikeAllTracks } from '../components/LikeAll.tsx';
 import { desktop } from '../lib/desktop.ts';
 import { PlaylistPreparation } from '../components/PlaylistPreparation.tsx';
+import { YandexPlaylistRefresh } from '../components/YandexPlaylistRefresh.tsx';
 
 export function PlaylistPage() {
   const { parts } = useRoute();
@@ -28,6 +29,7 @@ export function PlaylistPage() {
   const [query, setQuery] = useState('');
   const [mix, setMix] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [yandexRefresh, setYandexRefresh] = useState(false);
   const [transitionEntry, setTransitionEntry] = useState<number | null>(null);
   const [actions, setActions] = useState<{ x: number; y: number } | null>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -48,7 +50,7 @@ export function PlaylistPage() {
     void load();
     return () => { loadRevision.current++; };
   }, [load, playlists]);
-  useEffect(() => { setQuery(''); setReorder(false); setMix(false); setErr(null); }, [id]);
+  useEffect(() => { setQuery(''); setReorder(false); setMix(false); setErr(null); setYandexRefresh(false); }, [id]);
 
   const rows = useMemo(() => (pl?.entries ?? []).map((e) => ({ e, t: map.get(e.trackId) })).filter((r): r is { e: PlaylistDetail['entries'][number]; t: Track } => !!r.t), [pl, map]);
   const visibleRows = rows.filter(({t}) => `${t.title} ${t.artist}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim()));
@@ -96,6 +98,7 @@ export function PlaylistPage() {
         <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label="Действия с плейлистом" aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> Ещё</button>
       </CollectionHeader>
       {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
+        <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? 'Проверить обновления из Яндекса' : 'Связать с плейлистом Яндекса'}</button>
         <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> Переименовать</button>
         <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> Изменить порядок</button>
         <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> Экспорт DJ-микса</button>
@@ -104,6 +107,12 @@ export function PlaylistPage() {
         <hr />
         <button role="menuitem" onClick={() => setModal('delete')}><Trash size={18} /> Удалить плейлист</button>
       </Menu>}
+      {yandexRefresh && <YandexPlaylistRefresh key={`yandex-refresh:${pl.id}`} playlistId={pl.id} linked={!!pl.yandexLinked}
+        onClose={() => setYandexRefresh(false)} onDone={() => {
+          setYandexRefresh(false);
+          void load();
+          toast('Плейлист Яндекс Музыки обновлён');
+        }} />}
       {desktop && tracks.length > 0 && <PlaylistPreparation key={pl.id} id={pl.id} />}
       {mix && (
         <PlaylistMix

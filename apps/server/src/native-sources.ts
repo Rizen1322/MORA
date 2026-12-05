@@ -101,6 +101,7 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
         } catch { /* Reordered or stale edges use the normal planner. */ }
       }
       items[index] = { ...entry, title: identity.title, artist: identity.artist, duration: track.duration,
+        genre: track.genre || undefined,
         mixingAllowed: s.lib.mixingPolicy.get(track.provider) === true, source,
         ...(phraseTransition ? { phraseTransition } : {}),
         analysis: includeAnalysis ? analysis : null, ...(artwork ? { artwork } : {}),
@@ -112,6 +113,7 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
   // Dead entries are not handed to native; the page removes them by entryId.
   const settings = getSettings(s.db);
   return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: { trackId: previousId, duration: previous.duration,
+    genre: previous.genre || undefined,
     mixingAllowed: s.lib.mixingPolicy.get(previous.provider) === true, analysis: s.analysis.get(previous.content_hash) },
     settings: settings.automix, sound: settings.sound, feedback: s.automix.ratingStats() };
 }

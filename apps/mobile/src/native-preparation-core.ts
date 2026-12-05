@@ -60,6 +60,8 @@ function pairCacheKey(a: PlannerTrack, b: PlannerTrack, settings: AutoMixSetting
     b.id,
     a.duration,
     b.duration,
+    a.genre ?? '',
+    b.genre ?? '',
     a.analysis?.version ?? '',
     b.analysis?.version ?? '',
     JSON.stringify(settings),

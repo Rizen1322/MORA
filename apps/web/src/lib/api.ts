@@ -138,7 +138,17 @@ export interface PlaylistDetail {
   id: string;
   name: string;
   description: string;
+  yandexLinked?: boolean;
   entries: { entryId: number; trackId: string; addedAt: number }[];
+}
+export interface YandexPlaylistPreview {
+  id: string;
+  added: { title: string; artist: string; position: number }[];
+  removed: { title: string; artist: string; position: number }[];
+  moved: { title: string; artist: string; from: number; to: number }[];
+  unavailable: number;
+  local: number;
+  linking: boolean;
 }
 
 export interface Capabilities {
@@ -486,6 +496,7 @@ export const api = {
   catalogArtist: (id: string, page = 0, signal?: AbortSignal) => req<CatalogArtistPage>('GET', `/api/catalog/yandex/artists/${encodeURIComponent(id)}?page=${page}`, undefined, signal),
   catalogAlbum: (id: string, signal?: AbortSignal) => req<CatalogAlbumPage>('GET', `/api/catalog/yandex/albums/${encodeURIComponent(id)}`, undefined, signal),
   library: () => req<{ tracks: Track[] }>('GET', '/api/library'),
+  libraryChanges: (ids: string[]) => req<{ tracks: Track[]; removed: string[] }>('POST', '/api/library/changes', { ids }),
   track: (id: string) => req<Track>('GET', `/api/tracks/${id}`),
   updateTrack: (id: string, patch: Partial<Pick<Track, 'title' | 'artist' | 'album' | 'genre' | 'albumArtist' | 'year'>>) => req('PATCH', `/api/tracks/${id}`, patch),
   updateArtwork: (id: string, base64: string) => req('POST', `/api/tracks/${id}/artwork`, { base64 }),
@@ -562,6 +573,8 @@ export const api = {
   playlists: () => req<{ playlists: PlaylistSummary[] }>('GET', '/api/playlists'),
   restorePlaylists: (data: unknown) => req<{ playlists: number; tracks: number; missingFiles: number }>('POST', '/api/backup/playlists/restore', data),
   playlist: (id: string) => req<PlaylistDetail>('GET', `/api/playlists/${id}`),
+  previewYandexPlaylist: (id: string, url?: string) => req<YandexPlaylistPreview>('POST', `/api/playlists/${encodeURIComponent(id)}/yandex-refresh/preview`, { url }),
+  applyYandexPlaylist: (id: string, previewId: string) => req<{ ok: boolean }>('POST', `/api/playlists/${encodeURIComponent(id)}/yandex-refresh/apply`, { previewId }),
   createPlaylist: (name: string, trackIds: string[] = []) => req<{ id: string }>('POST', '/api/playlists', { name, trackIds }),
   renamePlaylist: (id: string, name: string, description?: string) => req('PATCH', `/api/playlists/${id}`, { name, description }),
   deletePlaylist: (id: string) => req('DELETE', `/api/playlists/${id}`),

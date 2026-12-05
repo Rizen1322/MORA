@@ -11,7 +11,7 @@ vi.mock('../src/store/app.ts', () => ({ controller: { unlockAudio: async () => {
   useApp: { getState: () => ({ tracks: h.tracks, settings: h.settings, toast: h.toast }), subscribe: (fn: (s: any, prev: any) => void) => h.appListeners.push(fn) } }));
 vi.mock('../src/store/catalog.ts', () => ({ publicPlayer: { sessionVersion: 7, remaining: 15, sessionItems: [], follow: (...args: any[]) => h.follow(...args),
   ensure: (...args: any[]) => h.ensure(...args), play: (...args: any[]) => h.play(...args), extend: vi.fn() } }));
-vi.mock('../src/pages/Search.tsx', () => ({ asCatalog: (t: any) => t }));
+vi.mock('../src/lib/public-tracks.ts', () => ({ asCatalog: (t: any) => t }));
 vi.mock('../src/lib/api.ts', () => ({ api: { publicSearch: (...args: any[]) => h.search(...args), publicRadio: (...args: any[]) => h.related(...args), waveNext: (...args: any[]) => h.waveNext(...args) } }));
 
 const song = (id: string, artist: string, reaction = 0) => ({ id, title: id, artist, reaction, status: 'ok', addedAt: 1, playCount: 0, analysis: {} });

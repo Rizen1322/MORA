@@ -4,7 +4,7 @@ import type { EngineCommand, EngineEvent } from './engine.worklet.ts';
 
 let waveformRetainers = 0;
 
-/** Reference-counted demand signal so desktop only parses 23 Hz waveform SSE while a visualizer is mounted. */
+/** Reference-counted demand signal so desktop only parses waveform SSE when a visualizer uses it. */
 export function retainWaveformAnalyser(): void {
   waveformRetainers += 1;
   if (waveformRetainers === 1) desktop?.setWaveformEnabled?.(true);

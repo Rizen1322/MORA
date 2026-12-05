@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
 vi.mock('../src/lib/api.ts', () => ({ api: h.api }));
 vi.mock('../src/store/app.ts', () => ({ useApp: { getState: () => h.app } }));
 vi.mock('../src/store/catalog.ts', () => ({ catalogPlayer: h.catalog, publicPlayer: h.public }));
-vi.mock('../src/pages/Search.tsx', () => ({ asCatalog: (t: any) => ({ ...t, artists: [] }), SOURCE_LABEL: { ytmusic: 'YouTube Music', youtube: 'YouTube', soundcloud: 'SoundCloud' } }));
+vi.mock('../src/lib/public-tracks.ts', () => ({ asCatalog: (t: any) => ({ ...t, artists: [] }), SOURCE_LABEL: { ytmusic: 'YouTube Music', youtube: 'YouTube', soundcloud: 'SoundCloud' } }));
 vi.mock('../src/components/TrackList.tsx', () => ({ react: (...a: any[]) => h.react(...a) }));
 vi.mock('../src/lib/radio.ts', () => ({ startRadio: (...a: any[]) => h.radio(...a) }));
 const item = (id: string) => ({ externalId: id, title: id, artist: 'Artist', album: 'Album', artists: [{ id: 'artist', name: 'Artist' }],

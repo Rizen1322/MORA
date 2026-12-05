@@ -55,7 +55,7 @@ it.skipIf(!nativeAvailable)('renders moving echoes and bounded tails like the na
   expect(rust.events.some(e => e.type === 'transitionEnd')).toBe(true);
 });
 
-it.skipIf(!nativeAvailable)('keeps armed bass EQ warm and fades the frozen return to silence on a clashing key', async () => {
+it.skipIf(!nativeAvailable)('renders Beat Gate, Freeze, Slam and Echo in both mixers without underruns', async () => {
   const a = creativeTrack('fx-a'), b = creativeTrack('fx-b');
   for (const [track, key] of [[a, '8A'], [b, '2A']] as const) {
     track.analysis!.local!.keyConfidence.fill(0.9);
@@ -66,8 +66,10 @@ it.skipIf(!nativeAvailable)('keeps armed bass EQ warm and fades the frozen retur
     0.25 * Math.sin(i * 2 * Math.PI * 80 / sampleRate) + 0.12 * Math.sin(i * 2 * Math.PI * 900 / sampleRate));
   const outgoing = { L, R: L, sampleRate };
   const zero = new Float32Array(L.length);
-  const incoming = { L: zero, R: zero, sampleRate };
-  for (const style of ['beat-gate-cut', 'space-reverb-wash'] as const) {
+  const tone = Float32Array.from(L, (_, i) => 0.3 * Math.sin(i * 2 * Math.PI * 230 / sampleRate));
+  for (const style of ['beat-gate-cut', 'space-reverb-wash', 'slam-on-the-one', 'club-echo-drop'] as const) {
+    const samples = style === 'space-reverb-wash' ? zero : tone;
+    const incoming = { L: samples, R: samples, sampleRate };
     const plan = { ...planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, style)!, aExit: 1, bEntry: 0 };
     const ts = renderTransitionOffline(outgoing, incoming, plan, 1, 0.2);
     const rust = await renderRust(outgoing, incoming, plan, 1, 0.2);
@@ -76,6 +78,7 @@ it.skipIf(!nativeAvailable)('keeps armed bass EQ warm and fades the frozen retur
       error = Math.max(error, Math.abs(rust.L[i] - ts.L[i]), Math.abs(rust.R[i] - ts.R[i]));
     }
     expect(error).toBeLessThan(2e-6);
+    expect(rust.events.some(event => event.type === 'underrun' || event.type === 'fallback')).toBe(false);
     if (style === 'space-reverb-wash') {
       const clear = rust.transitionStartFrame + Math.round(plan.reverb!.clearAt! * sampleRate);
       // The master limiter adds lookahead. Measure the settled wet-only signal either side of the deadline.

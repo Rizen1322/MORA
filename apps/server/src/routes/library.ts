@@ -17,6 +17,17 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   const { lib, db, events, analysis } = s;
 
   app.get('/api/library', async () => ({ tracks: lib.listDTO() }));
+  app.post<{ Body: { ids?: unknown } }>('/api/library/changes', async (req, reply) => {
+    const ids = req.body?.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 128 ||
+      !ids.every((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 160)) {
+      return reply.code(400).send({ error: 'Укажите от 1 до 128 ID треков' });
+    }
+    const unique = [...new Set(ids)];
+    const tracks = lib.changedDTO(unique);
+    const found = new Set(tracks.map(track => track.id));
+    return { tracks, removed: unique.filter(id => !found.has(id)) };
+  });
 
   // Preserve provider order after concurrent batch imports, without sending any remote reactions.
   app.post<{ Body: { trackIds?: unknown } }>('/api/library/favorites/order', async (req, reply) => {
@@ -196,7 +207,9 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
       position: number;
       added_at: number;
     }[];
-    return { id: p.id, name: p.name, description: p.description, createdAt: p.created_at, updatedAt: p.updated_at, entries: entries.map((e) => ({ entryId: e.id, trackId: e.track_id, addedAt: e.added_at })) };
+    return { id: p.id, name: p.name, description: p.description, createdAt: p.created_at, updatedAt: p.updated_at,
+      yandexLinked: !!s.imports.yandexSource(p.id),
+      entries: entries.map((e) => ({ entryId: e.id, trackId: e.track_id, addedAt: e.added_at })) };
   });
 
   app.patch<{ Params: { id: string }; Body: { name?: string; description?: string } }>('/api/playlists/:id', async (req, reply) => {

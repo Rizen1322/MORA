@@ -342,6 +342,7 @@ extension NativeLibraryStore.Snapshot {
         menu.append(button("Переименовать", "renamePlaylist", ["id": id], ["symbol": "pencil", "prompt": ["title": "Переименовать плейлист", "initial": playlist.name, "placeholder": "Название"]]))
         menu.append(["kind": "choice", "title": "Порядок", "value": sort, "act": act("playlistSort", ["id": id]), "options": [["", "Как в плейлисте"], ["title", "По названию"], ["artist", "По исполнителю"], ["duration", "По длительности"]]])
         menu.append(link("Собрать микс", "/playlist/\(id)/mix", "wand.and.stars"))
+        menu.append(link("Обновить из Яндекс Музыки", "/playlist/\(id)/yandex-refresh", "arrow.clockwise"))
         menu.append(button("Удалить плейлист", "deletePlaylist", ["id": id], ["symbol": "trash", "style": "destructive", "confirm": ["title": "Удалить плейлист?", "text": "Плейлист «\(playlist.name)» будет удалён. Треки останутся в медиатеке.", "button": "Удалить"]]))
         var section: Row = ["play": ctx, "rows": list.map { entry -> Row in
             ["kind": "track", "id": entry.trackId, "remove": ["title": "Убрать из плейлиста", "symbol": "minus.circle", "act": act("removeFromPlaylist", ["id": id, "entry": entry.id])]]

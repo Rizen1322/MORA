@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
-import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeSound, type DjProfile } from '@automix/core';
+import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeDjGenreRules, sanitizeSound, type DjProfile } from '@automix/core';
 import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
 import { kvSet, q } from '../db.ts';
@@ -105,6 +105,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         disabledDjStyles: Array.isArray(b.automix?.disabledDjStyles)
           ? [...new Set(b.automix.disabledDjStyles.filter((id): id is string => typeof id === 'string' && VALID_DJ_STYLE_IDS.has(id)))]
           : cur.automix.disabledDjStyles ?? [],
+        djGenreRules: a.djGenreRules === undefined ? cur.automix.djGenreRules : sanitizeDjGenreRules(a.djGenreRules),
       },
       wave: {
         ...(cur.wave.yandexSeeds ? { yandexSeeds: cur.wave.yandexSeeds } : {}),

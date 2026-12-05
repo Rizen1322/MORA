@@ -474,7 +474,19 @@ export interface AutoMixSettings {
   djProfile?: DjProfile;
   /** DJ Lab style IDs disabled by the listener. */
   disabledDjStyles?: string[];
+  /** Explicit allowlists by incoming genre. Omitted styles use automatic selection. */
+  djGenreRules?: Record<string, DjGenreGroup[]>;
 }
+
+export const DJ_GENRE_GROUPS = ['breaks', 'club', 'quiet', 'other', 'unknown'] as const;
+export type DjGenreGroup = typeof DJ_GENRE_GROUPS[number];
+export const DJ_GENRE_LABELS: Record<DjGenreGroup, string> = {
+  breaks: 'Хип-хоп, рэп и трэп',
+  club: 'Клубная и электронная',
+  quiet: 'Спокойная и акустическая',
+  other: 'Другие жанры',
+  unknown: 'Жанр неизвестен',
+};
 
 export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
   enabled: true,
@@ -501,6 +513,7 @@ export const DEFAULT_AUTOMIX_SETTINGS: AutoMixSettings = {
 export interface PlannerTrack {
   id: string;
   duration: number;
+  genre?: string | null;
   album?: string | null;
   albumArtist?: string | null;
   trackNo?: number | null;
