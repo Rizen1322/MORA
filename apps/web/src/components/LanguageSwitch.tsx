@@ -6,11 +6,11 @@ const LANGUAGES: { code: Language; name: string }[] = [
   { code: 'en', name: 'English' },
 ];
 
-/** Compact RU/EN switch for the sidebar footer. */
+/** Compact RU/EN switch for Settings. */
 export function LanguageSwitch() {
   const { t, language, setLanguage } = useT();
   return (
-    <div role="group" aria-label={t('language.label')} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 12px 2px' }}>
+    <div role="group" aria-label={t('language.label')} style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
       {LANGUAGES.map(({ code, name }) => (
         <button
           key={code}

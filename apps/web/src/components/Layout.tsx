@@ -6,7 +6,6 @@ import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
 import { desktop } from '../lib/desktop.ts';
 import { useT } from '../i18n/index.ts';
-import { LanguageSwitch } from './LanguageSwitch.tsx';
 import { CompactToggle } from './Player.tsx';
 import { useApp } from '../store/app.ts';
 import { Cover, PromptModal } from './common.tsx';
@@ -113,7 +112,6 @@ export function Sidebar() {
       <div className="nav nav-utility" aria-label={t('nav.app')}>
         <a href="#/settings" aria-current={SETTINGS_PATHS.some((p) => active(path, p)) ? 'page' : undefined}><GearSix size={20} weight={SETTINGS_PATHS.some((p) => active(path, p)) ? 'fill' : 'regular'} /><span className="label-text">{t('nav.settings')}</span></a>
       </div>
-      <LanguageSwitch />
       {creating && (
         <PromptModal
           title={t('playlist.new')}

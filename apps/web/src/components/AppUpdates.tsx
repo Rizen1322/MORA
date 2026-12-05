@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { desktop, type AppUpdateStatus } from '../lib/desktop.ts';
 import { splashing } from '../lib/splash.ts';
+import { useApp } from '../store/app.ts';
 
 type UpdateAction = 'check' | 'update' | 'cancel';
 const releasesUrl = 'https://github.com/Rizen1322/MORA/releases';
@@ -61,6 +62,8 @@ function useAppUpdates() {
 
 export function StartupUpdateBanner() {
   const { status, error, action, act } = useAppUpdates();
+  const autoUpdateOnLaunch = useApp((st) => !!st.settings?.desktop?.autoUpdateOnLaunch);
+  const autoTriggered = useRef<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [introDone, setIntroDone] = useState(() => !splashing);
@@ -73,6 +76,13 @@ export function StartupUpdateBanner() {
     return () => window.removeEventListener('mora-splash', finish);
   }, []);
   useEffect(() => { if (candidate) setVersion(candidate); }, [candidate]);
+  useEffect(() => {
+    if (!autoUpdateOnLaunch || !introDone || !status?.version || action !== null) return;
+    if (phase !== 'available' && phase !== 'downloaded') return;
+    if (autoTriggered.current === status.version) return;
+    autoTriggered.current = status.version;
+    void act('update');
+  }, [autoUpdateOnLaunch, introDone, phase, status?.version, action]);
   if (!introDone || !version || version === dismissed || phase === 'current' || phase === 'disabled') return null;
 
   const downloading = phase === 'downloading' || (phase === 'available' && action === 'update');

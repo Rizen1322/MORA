@@ -208,7 +208,7 @@ export interface AppSettings {
   sound: SoundSettings;
   yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean; uncensored: boolean };
   downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
-  desktop?: { discordRpc?: boolean; discordClientId?: string; globalHotkeys?: boolean };
+  desktop?: { discordRpc?: boolean; discordClientId?: string; globalHotkeys?: boolean; autoUpdateOnLaunch?: boolean };
 }
 
 export interface DjStyleInfo {

@@ -33,6 +33,7 @@ import { DjGenreRules } from '../components/DjGenreRules.tsx';
 import { McpSettings } from '../components/McpSettings.tsx';
 import { ScrobbleSettings } from '../components/ScrobbleSettings.tsx';
 import { openAppearanceEditor } from '../components/PlayerCustomizerModal.tsx';
+import { LanguageSwitch } from '../components/LanguageSwitch.tsx';
 import { useT } from '../i18n/index.ts';
 import '../styles/prefs.css';
 
@@ -262,6 +263,13 @@ function DesktopSettings() {
       </Row>
       <Row title="Версия" desc={`MORA ${info.version} для Windows`}><span /></Row>
       <AppUpdates />
+      <Row title="Автообновление при запуске" desc="Если при запуске найдена новая версия, сразу скачивать и устанавливать обновление без нажатия кнопки.">
+        <Switch
+          checked={!!s?.desktop?.autoUpdateOnLaunch}
+          onChange={(v) => void save({ desktop: { ...(s?.desktop ?? {}), autoUpdateOnLaunch: v } })}
+          label="Автообновление при запуске"
+        />
+      </Row>
       <Row wide title="Компонент для YouTube и SoundCloud" desc={`yt-dlp: ${resolver?.selected === 'bundled' ? 'из комплекта MORA' : resolver?.selected ?? 'проверяем'}. Обновляется с официального GitHub с проверкой файла, музыка не прерывается.`}>
         <button className="btn btn-ghost btn-sm" disabled={updating} onClick={() => void resolverAction('check')}>{updating ? 'Подождите…' : 'Проверить обновление'}</button>
         {resolver?.latest && resolver.latest !== resolver.selected && <button className="btn btn-secondary btn-sm" disabled={updating} onClick={() => void resolverAction('install')}>Обновить до {resolver.latest}</button>}
@@ -646,6 +654,7 @@ function AudioQuality() {
 }
 
 export function SettingsPage({ mix = false }: { mix?: boolean }) {
+  const { t, language } = useT();
   const s = useApp((st) => st.settings);
   const save = useApp((st) => st.saveSettings);
   const toast = useApp((st) => st.toast);
@@ -868,6 +877,9 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
         </Group>}
 
         {!mix && <><Group title="Оформление" id="prefs-appearance">
+          <Row title={t('language.label')} desc={language === 'en' ? 'Interface language (Russian / English).' : 'Язык интерфейса (Русский / English).'}>
+            <LanguageSwitch />
+          </Row>
           <div className="theme-swatches" role="group" aria-label="Тема оформления">
             {THEME_OPTIONS.map((th) => (
               <button

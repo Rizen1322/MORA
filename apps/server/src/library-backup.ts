@@ -30,7 +30,7 @@ export function backupSettings(raw: AppSettings): AppSettings {
       ...(typeof raw.downloads.keepLikes === 'number' && Number.isFinite(raw.downloads.keepLikes) ? { keepLikes: Math.max(0, Math.min(200, Math.round(raw.downloads.keepLikes))) } : {}),
       ...(typeof raw.downloads.maxCacheGb === 'number' && Number.isFinite(raw.downloads.maxCacheGb) ? { maxCacheGb: Math.max(0.5, Math.min(32, raw.downloads.maxCacheGb)) } : {}) },
     analysis: { onlyWhenIdle: !!raw.analysis.onlyWhenIdle },
-    ...(raw.desktop && typeof raw.desktop === 'object' ? { desktop: { discordRpc: !!raw.desktop.discordRpc, globalHotkeys: raw.desktop.globalHotkeys !== false } } : {}),
+    ...(raw.desktop && typeof raw.desktop === 'object' ? { desktop: { discordRpc: !!raw.desktop.discordRpc, globalHotkeys: raw.desktop.globalHotkeys !== false, autoUpdateOnLaunch: !!raw.desktop.autoUpdateOnLaunch } } : {}),
   };
 }
 
