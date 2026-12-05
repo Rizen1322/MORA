@@ -328,6 +328,22 @@ export class YandexCatalog {
     return { ...result, popularTracks: await this.markKnown(result.popularTracks) };
   }
 
+  async artistTracks(id: string, page = 0, pageSize = 50, signal?: AbortSignal): Promise<{ tracks: CatalogTrack[]; page: number; total: number; hasMore: boolean }> {
+    const size = Math.max(1, Math.min(100, Math.trunc(pageSize) || 50));
+    const result = await this.cached(`artist-tracks:${id}:${page}:${size}`, signal, async (upstream) => {
+      const raw = object(await this.api('GET', `/artists/${id}/tracks?${new URLSearchParams({ page: String(page), 'page-size': String(size) })}`, undefined, false, upstream));
+      const tracks = compact(list(raw.tracks, size).map((track) => this.track(track)));
+      const pager = object(raw.pager);
+      const rawTotal = Number(pager.total);
+      const total = Number.isFinite(rawTotal) ? rawTotal : tracks.length;
+      const rawPerPage = Number(pager.perPage);
+      const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0 ? rawPerPage : size;
+      const hasMore = this.more(raw, page) || (Number.isFinite(rawTotal) && (page + 1) * perPage < rawTotal);
+      return { tracks, page, total, hasMore };
+    });
+    return { ...result, tracks: await this.markKnown(result.tracks) };
+  }
+
   async albumPage(id: string, signal?: AbortSignal): Promise<CatalogAlbumPage> {
     const result = await this.cached(`album:${id}`, signal, async (upstream) => {
       const raw = object(await this.api('GET', `/albums/${id}/with-tracks`, undefined, false, upstream)), album = this.album(raw);

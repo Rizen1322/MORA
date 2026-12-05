@@ -560,3 +560,37 @@ it('overridestyle replans incoming transition with the chosen style and arms it 
     expect(arms.at(-1)?.planId).toBe('plan-club-beatmatch-blend');
   } finally { await host.stop(); }
 });
+
+it('does not immediately skip a manually started disliked track when the next track finishes preparing', async () => {
+  let host: DesktopPlayback;
+  const arms: any[] = [];
+  const audio = { process: {}, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
+    feedFile: vi.fn(async () => {}), stop: vi.fn(async () => {}), command: vi.fn(async (v: any) => {
+      if (v.cmd === 'arm') arms.push(v.transition);
+      if (v.cmd === 'start') queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: false, main: v.deck,
+        decks: [0, 1].map(deck => ({ token: deck === v.deck ? v.token : null, playing: deck === v.deck,
+          position: v.frame, totalFrames: 960000, starved: false, ratio: 1, bufferedAhead: 960000 })), transition: null, limiterDb: 0, peak: 0 }));
+    }) };
+  const fetcher = async (url: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname, body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (path === '/internal/desktop/pcm-source') return Response.json({ path: 'private', finalPath: 'private', partPath: '',
+      format: 'f32le', totalFrames: 960000, availableFrames: 960000, complete: true,
+      track: { trackId: body.trackId, title: `Title ${body.trackId}`, artist: '', duration: 20, coverUrl: '', mixingAllowed: true } });
+    if (path === '/api/settings') return Response.json({ automix: DEFAULT_AUTOMIX_SETTINGS });
+    if (path === '/api/automix/plan') return Response.json({ plan: planTransition(
+      { id: 'a', duration: 20, mixingAllowed: true, analysis: null },
+      { id: 'b', duration: 20, mixingAllowed: true, analysis: null }, DEFAULT_AUTOMIX_SETTINGS), pending: [] });
+    return Response.json({});
+  };
+  host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: 'secret' }),
+    ready: vi.fn(), track: vi.fn(), fetch: fetcher as typeof fetch });
+  try {
+    await host.applyDislikes(['a']);
+    await host.startSource({ trackId: 'a', entryId: 'entry-a' }, { sampleRate: 48000, position: 0, allowDisliked: true });
+    await host.prepareQueue(1, [{ trackId: 'b', entryId: 'entry-b' }], 'a');
+    await vi.waitFor(() => expect(arms).toHaveLength(1));
+    expect(host.state().entryId).toBe('entry-a');
+    expect(host.state().currentTrack?.trackId).toBe('a');
+    expect(host.state().nextTrack?.entryId).toBe('entry-b');
+  } finally { await host.stop(); }
+});

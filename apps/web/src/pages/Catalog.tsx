@@ -287,13 +287,62 @@ export function CatalogArtistPage() {
   const resource = useResource<ArtistData>(`artist:${id}`, (signal) => api.catalogArtist(id, 0, signal), artistCache);
   const [saved, setSaved] = useState(() => stored<CatalogArtist>(SAVED_KEY).filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string'));
   const [showTracks, setShowTracks] = useState(false);
+  const [allTracks, setAllTracks] = useState<{ id: string; tracks: CatalogTrack[]; page: number; total: number; hasMore: boolean } | null>(null);
+  const [loadingTracks, setLoadingTracks] = useState(false);
+  const [tracksError, setTracksError] = useState<string | null>(null);
+  const tracksAbortRef = useRef<AbortController | null>(null);
   const [more, setMore] = useState<{ id: string; albums: CatalogAlbum[]; page: number; hasMore: boolean } | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const idRef = useRef(id); idRef.current = id;
-  useEffect(() => { setShowTracks(false); setBusy(false); setError(null); }, [id]);
+  useEffect(() => {
+    tracksAbortRef.current?.abort();
+    setShowTracks(false);
+    setLoadingTracks(false);
+    setTracksError(null);
+    setBusy(false);
+    setError(null);
+    return () => tracksAbortRef.current?.abort();
+  }, [id]);
   const data = resource.data;
   const moreHere = more?.id === id ? more : null;
+  const allTracksHere = allTracks?.id === id ? allTracks : null;
   const albums = unique([...(data?.albums ?? []), ...(moreHere?.albums ?? [])], (a) => a.id);
+  const loadAllTracks = async (startPage = 0, maxPages = 10) => {
+    tracksAbortRef.current?.abort();
+    const ctl = new AbortController();
+    tracksAbortRef.current = ctl;
+    const requested = id;
+    setLoadingTracks(true);
+    setTracksError(null);
+    let acc = startPage > 0 && allTracksHere ? [...allTracksHere.tracks] : [];
+    try {
+      for (let step = 0; step < maxPages; step++) {
+        const page = startPage + step;
+        const res = await api.catalogArtistTracks(requested, page, 50, ctl.signal);
+        if (ctl.signal.aborted || idRef.current !== requested) return;
+        acc = unique([...acc, ...res.tracks], (t) => t.externalId);
+        setAllTracks({ id: requested, tracks: acc, page: res.page, total: res.total, hasMore: res.hasMore });
+        if (!res.hasMore || res.tracks.length === 0) break;
+      }
+    } catch (e) {
+      if (!ctl.signal.aborted && idRef.current === requested) setTracksError((e as Error).message);
+    } finally {
+      if (!ctl.signal.aborted && idRef.current === requested) setLoadingTracks(false);
+    }
+  };
+  const toggleShowAllTracks = () => {
+    if (showTracks) {
+      setShowTracks(false);
+      return;
+    }
+    setShowTracks(true);
+    if (!allTracksHere) void loadAllTracks(0);
+  };
+  const displayedTracks = data
+    ? showTracks
+      ? (allTracksHere ? unique([...allTracksHere.tracks, ...data.popularTracks], (t) => t.externalId) : data.popularTracks)
+      : data.popularTracks.slice(0, 5)
+    : [];
   const moreAlbums = async () => {
     setBusy(true); setError(null); const requested = id;
     try { const next = await api.catalogArtist(id, (moreHere?.page ?? 0) + 1); if (idRef.current === requested) setMore({ id, albums: unique([...(moreHere?.albums ?? []), ...next.albums], (a) => a.id), page: next.page, hasMore: next.hasMoreAlbums }); }
@@ -302,9 +351,10 @@ export function CatalogArtistPage() {
   };
   const toggleSaved = () => { if (!data) return; const next = saved.some((a) => a.id === id) ? saved.filter((a) => a.id !== id) : [data.artist, ...saved].slice(0, 24); setSaved(next); persist(SAVED_KEY, next); };
   const play = (shuffle = false) => {
-    if (!data?.popularTracks.length) return;
-    const tracks = shuffle ? shuffled(data.popularTracks) : data.popularTracks;
-    void catalogPlayer.play(tracks, 0, { type: 'artist', id, label: data.artist.name });
+    const sourceTracks = showTracks && allTracksHere ? displayedTracks : data?.popularTracks ?? [];
+    if (!sourceTracks.length) return;
+    const tracks = shuffle ? shuffled(sourceTracks) : sourceTracks;
+    void catalogPlayer.play(tracks, 0, { type: 'artist', id, label: data!.artist.name });
   };
   return <div className="main-inner catalog-page"><CatalogNav />{resource.loading ? <Skeleton profile /> : resource.error ? <Failure message={resource.error} retry={resource.retry} /> : data && <>
     <header className="catalog-hero artist"><Cover url={data.artist.imageUrl} seed={id} round /><div className="catalog-hero-content"><p className="catalog-eyebrow">Исполнитель</p><h1>{data.artist.name}</h1>
@@ -318,11 +368,11 @@ export function CatalogArtistPage() {
         <button className="btn btn-ghost" onClick={() => void startArtistRadio(data.artist.name, data.popularTracks)}><Radio size={19} />Радио артиста</button>
         <div className="catalog-artist-library-actions">
           <button className="btn btn-ghost" onClick={toggleSaved} aria-label="Сохранить исполнителя" aria-pressed={saved.some((a) => a.id === id)}><BookmarkSimple size={19} weight={saved.some((a) => a.id === id) ? 'fill' : 'regular'} />{saved.some((a) => a.id === id) ? 'Сохранён' : 'Сохранить'}</button>
-          {data.popularTracks.length > 0 && <CatalogLikeAll tracks={data.popularTracks} />}
+          {data.popularTracks.length > 0 && <CatalogLikeAll tracks={showTracks && allTracksHere ? displayedTracks : data.popularTracks} />}
         </div>
       </div>
     </div></header>
-    <Section title="Популярное">{data.popularTracks.length ? <><CatalogTracks tracks={showTracks ? data.popularTracks : data.popularTracks.slice(0, 5)} label={data.artist.name} queueTracks={data.popularTracks} context={{ type: 'artist', id, label: data.artist.name }} />{data.popularTracks.length > 5 && <button className="catalog-text-button" onClick={() => setShowTracks((v) => !v)}>{showTracks ? 'Свернуть' : 'Показать все треки'}</button>}</> : <p className="muted">У этого исполнителя пока нет доступных треков.</p>}</Section>
+    <Section title={showTracks ? 'Все треки' : 'Популярное'}>{data.popularTracks.length ? <><CatalogTracks tracks={displayedTracks} label={data.artist.name} queueTracks={showTracks ? displayedTracks : data.popularTracks} context={{ type: 'artist', id, label: data.artist.name }} />{showTracks && loadingTracks && <p className="muted">Загружаю треки…</p>}{showTracks && tracksError && <Failure message={tracksError} retry={() => void loadAllTracks(allTracksHere ? allTracksHere.page + 1 : 0)} />}{showTracks && allTracksHere?.hasMore && !loadingTracks && <button className="btn btn-ghost catalog-load-more" onClick={() => void loadAllTracks(allTracksHere.page + 1)}>Загрузить ещё</button>}<button className="catalog-text-button" onClick={toggleShowAllTracks}>{showTracks ? 'Свернуть' : 'Показать все треки'}</button></> : <p className="muted">У этого исполнителя пока нет доступных треков.</p>}</Section>
     {albums.length > 0 && <Section title="Дискография"><div className="catalog-card-grid">{albums.map((album) => <AlbumCard key={album.id} album={album} />)}</div>
       {(moreHere?.hasMore ?? data.hasMoreAlbums) && <button className="btn btn-ghost catalog-load-more" disabled={busy} onClick={() => void moreAlbums()}>{busy ? 'Загружаю…' : 'Ещё релизы'}</button>}{error && <Failure message={error} retry={() => void moreAlbums()} />}</Section>}
     {data.artist.description && <Section title="Об исполнителе"><p className="catalog-biography">{data.artist.description}</p><a className="catalog-external" href={`https://music.yandex.ru/artist/${encodeURIComponent(id)}`} target="_blank" rel="noreferrer noopener">Страница на Яндекс Музыке <ArrowSquareOut size={15} /></a></Section>}

@@ -1,7 +1,7 @@
 import type { SoundSettings, PhraseMixRecipe } from '@automix/core';
 export interface TransitionRecipeContext { playlistId: string; fromItemId: number; toItemId: number }
 import type { TrackAnalysis, TransitionPlan, AutoMixSettings, TransitionRating, TransitionRatingReason } from '@automix/core';
-import type { CatalogAlbumPage, CatalogArtistPage, CatalogSearchResult, CatalogSearchType } from '@automix/core';
+import type { CatalogAlbumPage, CatalogArtistPage, CatalogSearchResult, CatalogSearchType, CatalogTrack } from '@automix/core';
 import { nativePlaybackControls } from './playback-trace.ts';
 export interface ReactionSync { status: 'synced' | 'pending' | 'error' | 'local'; error?: string }
 export interface ReactionResult { value: number; sync?: ReactionSync }
@@ -502,6 +502,13 @@ export const api = {
   catalogSearch: (q: string, type: CatalogSearchType = 'all', page = 0, signal?: AbortSignal) =>
     req<CatalogSearchResult>('GET', `/api/catalog/yandex/search?${new URLSearchParams({ q, type, page: String(page) })}`, undefined, signal),
   catalogArtist: (id: string, page = 0, signal?: AbortSignal) => req<CatalogArtistPage>('GET', `/api/catalog/yandex/artists/${encodeURIComponent(id)}?page=${page}`, undefined, signal),
+  catalogArtistTracks: (id: string, page = 0, pageSize = 50, signal?: AbortSignal) =>
+    req<{ tracks: CatalogTrack[]; page: number; total: number; hasMore: boolean }>(
+      'GET',
+      `/api/catalog/yandex/artists/${encodeURIComponent(id)}/tracks?page=${page}&pageSize=${pageSize}`,
+      undefined,
+      signal,
+    ),
   catalogAlbum: (id: string, signal?: AbortSignal) => req<CatalogAlbumPage>('GET', `/api/catalog/yandex/albums/${encodeURIComponent(id)}`, undefined, signal),
   library: () => req<{ tracks: Track[]; hiddenTrackIds?: string[] }>('GET', '/api/library'),
   setTracksHidden: (ids: string[], hidden: boolean) => req<{ hiddenTrackIds: string[] }>('PATCH', '/api/library/hidden', { ids, hidden }),

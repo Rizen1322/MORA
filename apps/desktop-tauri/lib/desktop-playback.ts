@@ -621,8 +621,9 @@ export class DesktopPlayback {
     if (plan === fallback || early?.pending.length) void this.refresh(cur, item, entry, generation, early ? undefined : planned);
     // Only two future starts are warmed; the shared cache still enforces its disk budget.
     for (const future of this.future.slice(1, 1 + this.budget.candidates())) void this.source(future, 'candidate').catch(() => {});
-    if (this.current === cur && (this.waiting || this.dislikes.has(cur.trackId))) {
-      await this.advance(this.dislikes.has(cur.trackId));
+    const blockedDislike = this.dislikes.has(cur.trackId) && this.manualDislikedEntryId !== cur.entryId;
+    if (this.current === cur && (this.waiting || blockedDislike)) {
+      await this.advance(blockedDislike);
       if (this.resumeAfterDislike && !this.dislikes.has(this.current?.trackId ?? '')) {
         await this.audio.command({ cmd: 'pause', paused: this.paused = false });
         this.resumeAfterDislike = false;

@@ -115,6 +115,13 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
         const page = Number(url.searchParams.get('page') ?? 0);
         return json(res, { albums: page === 0 ? [album(10), album(11)] : [album(12)], pager: { page, perPage: 2, total: 3 } });
       }
+      if (url.pathname === '/artists/7/tracks') {
+        const page = Number(url.searchParams.get('page') ?? 0);
+        return json(res, {
+          tracks: page === 0 ? [track(100), track(101)] : [track(102)],
+          pager: { page, perPage: 2, total: 3 },
+        });
+      }
       if (url.pathname === '/albums/10/with-tracks') return json(res, {
         ...album(), description: { text: '<p>Fixture album description</p>' },
         volumes: [[albumPageTrack(103, 2), albumPageTrack(100, 1)], [track(104, 99, 9, 9)]],
@@ -232,6 +239,17 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     expect(countTracks()).toBe(before);
   });
 
+  it('returns paginated artist tracks for show-all-tracks', async () => {
+    const first = await a.app.inject(`${CATALOG}/artists/7/tracks?page=0&pageSize=50`);
+    const next = await a.app.inject(`${CATALOG}/artists/7/tracks?page=1&pageSize=50`);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(next.statusCode, next.body).toBe(200);
+    expect(first.json()).toMatchObject({ page: 0, total: 3, hasMore: true });
+    expect(first.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['100:10', '101:10']);
+    expect(next.json()).toMatchObject({ page: 1, total: 3, hasMore: false });
+    expect(next.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['102:10']);
+  });
+
   it('requests rating order from Yandex on every page of the popular discography', async () => {
     const before = requests('/artists/7/direct-albums').length;
     for (const page of [0, 1]) {
@@ -258,6 +276,17 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     // Track 104 belongs only to release 99 in its metadata; that release's disc 9/position 9 must not leak into release 10.
     expect(data.tracks[2]).toMatchObject({ externalId: '104:10', disc: 2, position: 1 });
     expect(countTracks()).toBe(before);
+  });
+
+  it('returns paginated artist tracks for show-all-tracks', async () => {
+    const first = await a.app.inject(`${CATALOG}/artists/7/tracks?page=0&pageSize=50`);
+    const next = await a.app.inject(`${CATALOG}/artists/7/tracks?page=1&pageSize=50`);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(next.statusCode, next.body).toBe(200);
+    expect(first.json()).toMatchObject({ page: 0, total: 3, hasMore: true });
+    expect(first.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['100:10', '101:10']);
+    expect(next.json()).toMatchObject({ page: 1, total: 3, hasMore: false });
+    expect(next.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['102:10']);
   });
 
   it('builds a bounded home catalog from account likes without preparing audio or importing songs', async () => {
@@ -299,6 +328,17 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     expect(countTracks()).toBe(before);
   });
 
+  it('returns paginated artist tracks for show-all-tracks', async () => {
+    const first = await a.app.inject(`${CATALOG}/artists/7/tracks?page=0&pageSize=50`);
+    const next = await a.app.inject(`${CATALOG}/artists/7/tracks?page=1&pageSize=50`);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(next.statusCode, next.body).toBe(200);
+    expect(first.json()).toMatchObject({ page: 0, total: 3, hasMore: true });
+    expect(first.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['100:10', '101:10']);
+    expect(next.json()).toMatchObject({ page: 1, total: 3, hasMore: false });
+    expect(next.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['102:10']);
+  });
+
   it('evicts old search entries once the bounded metadata cache is full', async () => {
     await search('cache-oldest'); await search('cache-oldest');
     expect(searchRequests('cache-oldest')).toHaveLength(1);
@@ -336,6 +376,17 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     expect(pageData.description).toBe('Curated pack description');
     expect(pageData.tracks.map((item: { externalId: string }) => item.externalId)).toEqual(['100:10', '101:10']);
     expect(countTracks()).toBe(before);
+  });
+
+  it('returns paginated artist tracks for show-all-tracks', async () => {
+    const first = await a.app.inject(`${CATALOG}/artists/7/tracks?page=0&pageSize=50`);
+    const next = await a.app.inject(`${CATALOG}/artists/7/tracks?page=1&pageSize=50`);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(next.statusCode, next.body).toBe(200);
+    expect(first.json()).toMatchObject({ page: 0, total: 3, hasMore: true });
+    expect(first.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['100:10', '101:10']);
+    expect(next.json()).toMatchObject({ page: 1, total: 3, hasMore: false });
+    expect(next.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['102:10']);
   });
 
   it.each([
