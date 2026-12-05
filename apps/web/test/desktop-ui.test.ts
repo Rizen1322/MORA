@@ -37,7 +37,7 @@ vi.mock('react-dom', () => ({ createPortal: (node: unknown) => node }));
 vi.mock('zustand/react/shallow', () => ({ useShallow: (select: unknown) => select }));
 vi.mock('../src/store/app.ts', () => ({
   useApp: Object.assign((select: any) => select(h.state), { getState: () => h.state }),
-  controller: { playTracks: h.play, toggle: h.toggle }, trackOf: (id: string) => h.state.tracks.get(id),
+  controller: { playTracks: h.play, toggle: h.toggle, subscribe: () => () => {}, state: { shuffle: false } }, trackOf: (id: string) => h.state.tracks.get(id),
 }));
 vi.mock('../src/lib/desktop.ts', () => ({ desktop: null }));
 vi.mock('../src/lib/router.ts', () => ({ useRoute: () => h.route }));
@@ -56,6 +56,7 @@ import { LyricsPanel } from '../src/components/LyricsPanel.tsx';
 import { retimeLyricLine } from '../src/components/LyricsEditor.tsx';
 import { PlaylistBackup } from '../src/components/PlaylistBackup.tsx';
 import { TrackMenu } from '../src/components/TrackMenu.tsx';
+import { LikedPage } from '../src/pages/Collections.tsx';
 
 function render(fn: () => ReactElement, effects = false): ReactElement {
   for (let n = 0; n < 20; n++) {
@@ -207,4 +208,23 @@ it('accepts backups above the former 16 MiB limit and rejects oversized files be
   page = render(fn);
   expect(text).not.toHaveBeenCalled();
   expect(find(page, node => node.props?.role === 'alert').props.children).toContain('128 МБ');
+});
+
+it('keeps an unliked track visible in Liked until switching away and returning', () => {
+  const likedTrack = { ...track, id: 'liked-1', reaction: 1, likedAt: 100 };
+  h.state = { ...h.state, tracks: new Map([['liked-1', likedTrack]]), order: ['liked-1'] };
+  let page = render(LikedPage);
+  let list = find(page, node => node.type === TrackList);
+  expect(list.props.tracks.map((t: any) => t.id)).toEqual(['liked-1']);
+
+  h.state = { ...h.state, tracks: new Map([['liked-1', { ...likedTrack, reaction: 0 }]]) };
+  page = render(LikedPage);
+  list = find(page, node => node.type === TrackList);
+  expect(list.props.tracks.map((t: any) => ({ id: t.id, reaction: t.reaction }))).toEqual([{ id: 'liked-1', reaction: 0 }]);
+
+  // Switching tabs unmounts LikedPage; mounting it again drops the unliked track.
+  h.values = [];
+  page = render(LikedPage);
+  list = find(page, node => node.type === TrackList);
+  expect(list.props.tracks).toEqual([]);
 });

@@ -350,7 +350,22 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
 export function LikedPage() {
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
-  const liked = useMemo(() => order.map((id) => map.get(id)!).filter((t) => t && t.reaction > 0).sort((a, b) => (b.likedAt ?? b.addedAt) - (a.likedAt ?? a.addedAt) || a.id.localeCompare(b.id)), [order, map]);
+  const retained = useRef<Map<string, number>>(new Map());
+  const liked = useMemo(() => {
+    const items: Track[] = [];
+    for (const id of order) {
+      const t = map.get(id);
+      if (!t) continue;
+      if (t.reaction > 0) {
+        if (!retained.current.has(id)) retained.current.set(id, t.likedAt ?? t.addedAt);
+        items.push(t);
+      } else if (retained.current.has(id)) {
+        items.push(t);
+      }
+    }
+    return items.sort((a, b) => (retained.current.get(b.id) ?? b.likedAt ?? b.addedAt) - (retained.current.get(a.id) ?? a.likedAt ?? a.addedAt) || a.id.localeCompare(b.id));
+  }, [order, map]);
+  const activeLiked = liked.filter((t) => t.reaction > 0);
   const disliked = useMemo(() => order.map((id) => map.get(id)!).filter((t) => t && t.reaction < 0), [order, map]);
   const [query, setQuery] = useState('');
   const [showDisliked, setShowDisliked] = useState(false);
@@ -362,7 +377,7 @@ export function LikedPage() {
   };
   return (
     <div className="main-inner collection-studio liked-studio">
-      <CollectionHeader disabled={!filtered.length} kind="Коллекция" title="Любимое" sub={`${tracksWord(liked.length)} · ${fmtTotal(liked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => liked.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
+      <CollectionHeader disabled={!filtered.length} kind="Коллекция" title="Любимое" sub={`${tracksWord(activeLiked.length)} · ${fmtTotal(activeLiked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => filtered.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
       {liked.length > 0 && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">Поиск в любимом</span><input type="search" placeholder="Найти то самое" value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(filtered.length)}</span></div>}
       <TrackList tracks={filtered} onPlay={(i) => play(i)} emptyText={query ? 'Ничего не нашлось. Попробуйте другое название.' : 'Отмечайте треки сердцем — здесь будет ваша личная коллекция.'} />
       {disliked.length > 0 && (

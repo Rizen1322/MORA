@@ -311,6 +311,7 @@ export function LibraryPage() {
   const [energyBand, setEnergyBand] = useState<EnergyBand>('');
   const [camelotFilter, setCamelotFilter] = useState('');
   const [dupsOpen, setDupsOpen] = useState(false);
+  const retainedLiked = useRef<Set<string>>(new Set());
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (tab === 'search') searchRef.current?.focus();
@@ -325,7 +326,12 @@ export function LibraryPage() {
   const filtered = useMemo(() => {
     let l = all.filter(t => (blacklist ? blocked.has(t.id) : !blocked.has(t.id)) &&
       (!facet || !group || libraryFacet(t, facet).includes(group)) && matches(t, q));
-    if (filters.has('liked')) l = l.filter((t) => t.reaction > 0);
+    if (filters.has('liked')) {
+      for (const t of l) if (t.reaction > 0) retainedLiked.current.add(t.id);
+      l = l.filter((t) => t.reaction > 0 || retainedLiked.current.has(t.id));
+    } else {
+      retainedLiked.current.clear();
+    }
     if (filters.has('nodislike')) l = l.filter((t) => t.reaction >= 0);
     if (filters.has('analyzed')) l = l.filter((t) => t.analysis.status === 'done');
     if (filters.has('beat')) l = l.filter((t) => !!t.analysis.bpm);
