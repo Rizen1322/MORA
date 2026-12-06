@@ -3,17 +3,24 @@ import {
   ArrowsClockwise,
   Broadcast,
   Copy,
+  Crown,
   Globe,
   LockKey,
   LockKeyOpen,
   MusicNotes,
+  PaperPlaneRight,
+  Pause,
+  Play,
   Radio,
   ShareNetwork,
   SignOut,
+  SkipForward,
+  ThumbsUp,
   UsersThree,
   Waveform,
   WifiHigh,
 } from '@phosphor-icons/react';
+import { type ListenRoomDjMode } from '../lib/api.ts';
 import {
   DEFAULT_RELAY_URL,
   loadRoomPrefs,
@@ -48,12 +55,14 @@ export function ListenRoomGroup() {
   const toast = useApp((s) => s.toast);
   const currentTrackId = useApp((s) => s.player.queue[s.player.index]?.trackId ?? null);
   const currentTrack = currentTrackId ? trackOf(currentTrackId) : undefined;
+  const playerPlaying = useApp((s) => s.player.status === 'playing' || s.player.status === 'buffering');
   const yandexConnected = useApp((s) => s.providers.some((p) => p.id === 'yandex' && (p.status === 'connected' || (p.hasSecret && p.status === 'error'))));
   const waveContextType = useApp((s) => s.player.context?.type);
   const {
     room,
     membership,
     reconnecting,
+    realtime,
     connectionState,
     pingMs,
     isHost,
@@ -63,6 +72,11 @@ export function ListenRoomGroup() {
     setSyncEnabled,
     resyncNow,
     sendReaction,
+    sendChat,
+    voteSkip,
+    sendCommand,
+    setDjMode,
+    transferHost,
   } = useListenRoom();
   const autoEnqueueGuests = useRoomStore((s) => s.autoEnqueueGuests);
   const setAutoEnqueueGuests = useRoomStore((s) => s.setAutoEnqueueGuests);
@@ -73,6 +87,7 @@ export function ListenRoomGroup() {
   const [relayDraft, setRelayDraft] = useState(prefs.relayUrl);
   const [nameInput, setNameInput] = useState(prefs.name);
   const [codeInput, setCodeInput] = useState('');
+  const [chatDraft, setChatDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [startingQueue, setStartingQueue] = useState(false);
   const queueRequest = useRef(0);
@@ -200,12 +215,12 @@ export function ListenRoomGroup() {
     } finally { setBusy(false); }
   };
 
-  const leaveOrClose = async () => {
+  const leaveOrClose = async (transfer = false) => {
     if (!membership) return;
     setBusy(true);
     try {
-      if (isHost) await roomClose(mode, relayUrl, membership.code, hostToken);
-      else await roomLeave(mode, relayUrl, membership.code, membership.memberId);
+      if (isHost && !transfer) await roomClose(mode, relayUrl, membership.code, hostToken);
+      else await roomLeave(mode, relayUrl, membership.code, membership.memberId, transfer);
       clear();
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -279,6 +294,19 @@ export function ListenRoomGroup() {
 
   const nowCover = currentTrack?.id === room?.playback.trackId ? currentTrack?.coverUrl : room?.playback.coverUrl;
   const freshReactions = (room?.reactions ?? []).slice(-6);
+  const messages = (room?.messages ?? []).slice(-30);
+  const djMode: ListenRoomDjMode = room?.djMode ?? 'host';
+  const voters = room?.skipVotes?.voters ?? [];
+  const skipVoted = !!membership?.memberId && voters.includes(membership.memberId);
+  const skipThreshold = room ? (room.members.length <= 2 ? 1 : Math.ceil(room.members.length / 2)) : 1;
+
+  const submitChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = chatDraft.trim();
+    if (!clean || busy) return;
+    setChatDraft('');
+    await sendChat(clean);
+  };
 
   return (
     <section className="pref-group">
@@ -401,7 +429,9 @@ export function ListenRoomGroup() {
                     <i />
                     {reconnecting
                       ? tr('переподключение…', 'reconnecting…')
-                      : tr('в сети', 'live')}
+                      : realtime
+                        ? tr('WS Live', 'WS Live')
+                        : tr('в сети', 'live')}
                     {pingMs !== null && !reconnecting ? ` · ${pingMs} ms` : ''}
                   </span>
                 </div>
@@ -409,6 +439,17 @@ export function ListenRoomGroup() {
                   {room.members.map((m, i) => (
                     <span key={m.id} className={`listen-room-member-pill ${i === 0 ? 'host' : ''}`}>
                       {m.name}{i === 0 ? ` (${tr('хост', 'host')})` : ''}
+                      {isHost && i > 0 && (
+                        <button
+                          type="button"
+                          className="listen-room-crown-btn"
+                          title={tr(`Передать права хоста: ${m.name}`, `Pass host to ${m.name}`)}
+                          aria-label={tr(`Передать права хоста: ${m.name}`, `Pass host to ${m.name}`)}
+                          onClick={() => void transferHost(m.id)}
+                        >
+                          <Crown size={13} weight="fill" />
+                        </button>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -435,7 +476,18 @@ export function ListenRoomGroup() {
                     {room.open === false ? tr('Закрыта', 'Locked') : tr('Открыта', 'Open')}
                   </button>
                 )}
-                <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void leaveOrClose()}>
+                {isHost && room.members.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy}
+                    onClick={() => void leaveOrClose(true)}
+                    title={tr('Передать права хоста следующему участнику и выйти', 'Hand host to next member and leave')}
+                  >
+                    <Crown size={15} /> {tr('Выйти (передать хоста)', 'Pass host & leave')}
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void leaveOrClose(false)}>
                   <SignOut size={15} /> {isHost ? tr('Закрыть комнату', 'Close room') : tr('Выйти', 'Leave')}
                 </button>
               </div>
@@ -466,12 +518,43 @@ export function ListenRoomGroup() {
                 )}
               </div>
               <div className="listen-room-reactions">
-                <div className="listen-room-reaction-bar" role="group" aria-label={tr('Реакции', 'Reactions')}>
+                <div className="listen-room-reaction-bar" role="group" aria-label={tr('Реакции и управление', 'Reactions & controls')}>
                   {REACTION_EMOJIS.map((emoji) => (
                     <button key={emoji} type="button" className="listen-room-react-btn" onClick={() => void sendReaction(emoji)}>
                       {emoji}
                     </button>
                   ))}
+                  {(isHost || djMode === 'collaborative') ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        title={tr('Пауза / продолжить для комнаты', 'Toggle room playback')}
+                        onClick={() => isHost ? controller.toggle() : void sendCommand('toggle')}
+                      >
+                        {(isHost ? playerPlaying : room.playback.playing) ? <Pause size={15} weight="fill" /> : <Play size={15} weight="fill" />}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        title={tr('Следующий трек', 'Next track')}
+                        onClick={() => isHost ? void controller.nextTrack() : void sendCommand('next')}
+                      >
+                        <SkipForward size={15} weight="fill" /> {tr('Скип', 'Skip')}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`btn btn-secondary btn-sm ${skipVoted ? 'is-voted' : ''}`}
+                      disabled={skipVoted}
+                      onClick={() => void voteSkip()}
+                      title={tr('Голосовать за пропуск трека', 'Vote to skip track')}
+                    >
+                      <ThumbsUp size={15} weight={skipVoted ? 'fill' : 'regular'} />
+                      {tr('Голос за скип', 'Vote skip')} · {voters.length}/{skipThreshold}
+                    </button>
+                  )}
                 </div>
                 {freshReactions.length > 0 && (
                   <div className="listen-room-reaction-feed" aria-live="polite">
@@ -483,6 +566,42 @@ export function ListenRoomGroup() {
                   </div>
                 )}
               </div>
+            </div>
+
+            <div className="pref-row">
+              <div className="pref-text">
+                <div className="pref-title">{tr('Режим DJ в комнате', 'Room DJ mode')}</div>
+                <div className="pref-desc">
+                  {djMode === 'collaborative'
+                    ? tr('Общий DJ: все участники могут ставить паузу и пропускать треки.', 'Collaborative DJ: anyone in the room can pause or skip.')
+                    : djMode === 'round-robin'
+                      ? tr('По очереди: треки разных участников автоматически чередуются в общей очереди.', 'Round-robin: queued tracks from each member take turns fairly.')
+                      : tr('Только хост управляет воспроизведением; гости могут голосовать за пропуск.', 'Host only: guests suggest tracks and vote to skip.')}
+                </div>
+              </div>
+              {isHost ? (
+                <div className="pref-control tabs" role="group" aria-label={tr('Режим DJ', 'DJ mode')}>
+                  {([
+                    ['host', tr('Только хост', 'Host only')],
+                    ['collaborative', tr('Общий DJ', 'Collaborative')],
+                    ['round-robin', tr('По очереди', 'Round-robin')],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className="chip"
+                      aria-pressed={djMode === key}
+                      onClick={() => void setDjMode(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="listen-room-member-pill host">
+                  {djMode === 'collaborative' ? tr('Общий DJ', 'Collaborative') : djMode === 'round-robin' ? tr('По очереди', 'Round-robin') : tr('Только хост', 'Host only')}
+                </span>
+              )}
             </div>
 
             {isHost && (
@@ -566,6 +685,34 @@ export function ListenRoomGroup() {
               onClear={() => void clearQueue()}
               onAddCurrent={currentTrack ? () => void addTrack(roomTrackFromLibrary(currentTrack)) : undefined}
             />
+
+            <section className="listen-room-chat" aria-label={tr('Чат комнаты', 'Room chat')}>
+              <h3 className="listen-room-chat-title">{tr('Мини-чат комнаты', 'Room mini-chat')}</h3>
+              <div className="listen-room-chat-feed">
+                {messages.length === 0 ? (
+                  <p className="caption muted" style={{ margin: '6px 0' }}>{tr('Напишите участникам — сообщения видны в комнате, полноэкранном плеере и Party Mode.', 'Send a message — visible in the room, full player, and Party Mode.')}</p>
+                ) : (
+                  messages.map((m) => (
+                    <div key={m.id} className={`listen-room-chat-item ${m.memberId === membership?.memberId ? 'mine' : ''}`}>
+                      <strong>{m.from}:</strong> <span>{m.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <form className="listen-room-chat-form" onSubmit={(e) => void submitChat(e)}>
+                <input
+                  type="text"
+                  className="input"
+                  maxLength={240}
+                  placeholder={tr('Написать сообщение в комнату…', 'Message everyone in the room…')}
+                  value={chatDraft}
+                  onChange={(e) => setChatDraft(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !chatDraft.trim()}>
+                  <PaperPlaneRight size={15} weight="fill" /> {tr('Отправить', 'Send')}
+                </button>
+              </form>
+            </section>
           </>
         )}
       </div>

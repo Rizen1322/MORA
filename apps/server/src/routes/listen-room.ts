@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../app.ts';
 
+export type ListenRoomDjMode = 'host' | 'collaborative' | 'round-robin';
+
 export interface ListenRoomMember {
   id: string;
   name: string;
@@ -39,6 +41,27 @@ export interface ListenRoomReaction {
   at: number;
 }
 
+export interface ListenRoomChatMessage {
+  id: string;
+  from: string;
+  memberId: string | null;
+  text: string;
+  at: number;
+}
+
+export interface ListenRoomSkipVotes {
+  trackKey: string;
+  voters: string[];
+}
+
+export interface ListenRoomCommand {
+  seq: number;
+  type: 'next' | 'toggle' | 'play-index';
+  index?: number;
+  by: string;
+  at: number;
+}
+
 export interface ListenRoomPlayback {
   trackId: string | null;
   title: string;
@@ -59,17 +82,31 @@ export interface ListenRoom {
   code: string;
   hostName: string;
   open: boolean;
+  djMode?: ListenRoomDjMode;
   createdAt: number;
   members: ListenRoomMember[];
   queue: ListenRoomQueueItem[];
   reactions?: ListenRoomReaction[];
+  messages?: ListenRoomChatMessage[];
+  skipVotes?: ListenRoomSkipVotes;
+  pendingCommand?: ListenRoomCommand | null;
   nextTrack?: ListenRoomNextTrack | null;
   playback: ListenRoomPlayback;
 }
 
+interface NodeWs {
+  readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(event: 'open' | 'message' | 'close' | 'error', handler: (ev: { data?: unknown }) => void): void;
+}
+type NodeWsCtor = new (url: string) => NodeWs;
+
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MEMBER_STALE_MS = 45 * 1000;
+const HOST_STALE_MS = 60 * 1000;
 const REACTION_TTL_MS = 15 * 1000;
+const DJ_MODES = new Set<ListenRoomDjMode>(['host', 'collaborative', 'round-robin']);
 
 function makeRoomCode(): string {
   const bytes = randomBytes(6);
@@ -106,9 +143,64 @@ function sanitizeNext(raw: unknown): ListenRoomNextTrack | null {
   };
 }
 
+function trackKeyOf(pb: Pick<ListenRoomPlayback, 'trackId' | 'title' | 'artist'>): string {
+  return `${pb.trackId || ''}|${pb.title || ''}|${pb.artist || ''}`;
+}
+
+function interleaveRoundRobin(queue: ListenRoomQueueItem[]): ListenRoomQueueItem[] {
+  if (queue.length <= 2) return queue;
+  const order: string[] = [];
+  const buckets = new Map<string, ListenRoomQueueItem[]>();
+  for (const item of queue) {
+    const owner = item.addedById || item.addedBy || 'host';
+    let list = buckets.get(owner);
+    if (!list) {
+      list = [];
+      buckets.set(owner, list);
+      order.push(owner);
+    }
+    list.push(item);
+  }
+  const out: ListenRoomQueueItem[] = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const owner of order) {
+      const list = buckets.get(owner);
+      if (list && list.length > 0) {
+        out.push(list.shift()!);
+        added = true;
+      }
+    }
+  }
+  return out;
+}
+
+function parseRelayUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if ((parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function registerListenRoomRoutes(app: FastifyInstance, { events }: Services): void {
   let room: ListenRoom | null = null;
   let hostToken: string | null = null;
+  let pendingHostClaimId: string | null = null;
+
+  const promoteHost = (target: ListenRoomMember) => {
+    if (!room) return;
+    room.members = [target, ...room.members.filter((m) => m.id !== target.id)];
+    room.hostName = target.name;
+    hostToken = randomUUID();
+    pendingHostClaimId = target.id;
+  };
 
   const prune = (now = Date.now()) => {
     if (!room) return;
@@ -116,7 +208,18 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       room.reactions = room.reactions.filter((r) => now - r.at <= REACTION_TTL_MS).slice(-12);
     }
     if (room.members.length > 1) {
-      room.members = room.members.filter((m, i) => i === 0 || !m.lastSeen || now - m.lastSeen <= MEMBER_STALE_MS);
+      const host = room.members[0];
+      const hostStale = host?.lastSeen && now - host.lastSeen > HOST_STALE_MS;
+      const activeGuests = room.members.slice(1).filter((m) => !m.lastSeen || now - m.lastSeen <= MEMBER_STALE_MS);
+      if (hostStale && activeGuests.length > 0) {
+        room.members = activeGuests;
+        room.hostName = activeGuests[0].name;
+        hostToken = randomUUID();
+        pendingHostClaimId = activeGuests[0].id;
+        events.emit({ type: 'room', code: room.code });
+      } else {
+        room.members = [host, ...activeGuests].filter(Boolean) as ListenRoomMember[];
+      }
     }
   };
 
@@ -126,28 +229,140 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     if (member) member.lastSeen = now;
   };
 
+  const claimPayloadFor = (memberId?: string) =>
+    memberId && memberId === pendingHostClaimId && room?.members[0]?.id === memberId && hostToken
+      ? { claimedHostToken: hostToken }
+      : {};
+
   app.get<{ Querystring: { memberId?: string } }>('/api/room', async (request) => {
     const now = Date.now();
     if (!room) return { room: null };
     touchMember(request.query?.memberId, now);
     prune(now);
-    return { room, serverNow: Date.now() };
+    return { room, serverNow: Date.now(), ...claimPayloadFor(request.query?.memberId) };
   });
+
+  /**
+   * Same-origin SSE stream bridging either local LAN room events OR a remote
+   * Cloudflare Durable Object WebSocket without loosening WebView CSP (`connect-src 'self'`).
+   */
+  app.get<{ Querystring: { mode?: string; code?: string; memberId?: string; relayUrl?: string } }>(
+    '/api/room/events',
+    async (request, reply) => {
+      const mode = request.query?.mode === 'local' ? 'local' : 'relay';
+      const code = typeof request.query?.code === 'string' ? request.query.code.trim().toUpperCase() : '';
+      const memberId = typeof request.query?.memberId === 'string' ? request.query.memberId.trim() : '';
+
+      reply.hijack();
+      const raw = reply.raw;
+      raw.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+
+      const writeEvent = (event: string, data: unknown) => {
+        if (raw.destroyed) return;
+        try {
+          const payload = typeof data === 'string' ? data : JSON.stringify(data);
+          raw.write(event === 'message' ? `data: ${payload}\n\n` : `event: ${event}\ndata: ${payload}\n\n`);
+        } catch { /* socket closed */ }
+      };
+
+      if (mode === 'local') {
+        const pushLocal = () => {
+          if (!room || (code && room.code !== code)) return;
+          writeEvent('message', { type: 'room', room, serverNow: Date.now(), ...claimPayloadFor(memberId) });
+        };
+        pushLocal();
+        const unsub = events.on((ev) => {
+          if (ev.type === 'room') pushLocal();
+        });
+        const keepalive = setInterval(() => {
+          if (!raw.destroyed) {
+            try { raw.write(': ping\n\n'); } catch { /* ignore */ }
+          }
+        }, 25_000);
+        request.raw.on('close', () => {
+          clearInterval(keepalive);
+          unsub();
+        });
+        return;
+      }
+
+      const parsed = parseRelayUrl(typeof request.query?.relayUrl === 'string' ? request.query.relayUrl : '');
+      const WsCtor = (globalThis as unknown as { WebSocket?: NodeWsCtor }).WebSocket;
+      if (!parsed || !/^[A-Z0-9]{4,10}$/i.test(code) || !WsCtor) {
+        writeEvent('fallback', { reason: 'unsupported' });
+        raw.end();
+        return;
+      }
+
+      const wsOrigin = parsed.origin.replace(/^http/i, 'ws');
+      const qs = memberId ? `?memberId=${encodeURIComponent(memberId)}` : '';
+      let ws: NodeWs | null = null;
+      let pingTimer: ReturnType<typeof setInterval> | undefined;
+      let closed = false;
+
+      const teardown = () => {
+        if (closed) return;
+        closed = true;
+        if (pingTimer) clearInterval(pingTimer);
+        try { ws?.close(1000, 'SSE closed'); } catch { /* ignore */ }
+        if (!raw.destroyed) {
+          try { raw.end(); } catch { /* ignore */ }
+        }
+      };
+
+      try {
+        ws = new WsCtor(`${wsOrigin}/room/${encodeURIComponent(code)}/ws${qs}`);
+        ws.addEventListener('open', () => {
+          pingTimer = setInterval(() => {
+            if (ws && ws.readyState === 1) {
+              try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* ignore */ }
+            }
+          }, 20_000);
+        });
+        ws.addEventListener('message', (ev) => {
+          if (typeof ev.data === 'string') writeEvent('message', ev.data);
+        });
+        ws.addEventListener('error', () => {
+          writeEvent('fallback', { reason: 'ws-error' });
+          teardown();
+        });
+        ws.addEventListener('close', () => {
+          writeEvent('fallback', { reason: 'ws-close' });
+          teardown();
+        });
+      } catch {
+        writeEvent('fallback', { reason: 'ws-init' });
+        teardown();
+      }
+
+      request.raw.on('close', teardown);
+    },
+  );
 
   app.post<{ Body: { hostName?: string } }>('/api/room/create', async (request, reply) => {
     if (room) return reply.code(409).send({ error: 'На этом сервере уже открыта комната. Войдите по её коду.' });
     const hostName = cleanName(request.body?.hostName, 'Хост');
     const hostId = randomUUID();
     hostToken = randomUUID();
+    pendingHostClaimId = null;
     const now = Date.now();
     room = {
       code: makeRoomCode(),
       hostName,
       open: true,
+      djMode: 'host',
       createdAt: now,
       members: [{ id: hostId, name: hostName, joinedAt: now, lastSeen: now }],
       queue: [],
       reactions: [],
+      messages: [],
+      skipVotes: { trackKey: '||', voters: [] },
+      pendingCommand: null,
       nextTrack: null,
       playback: { trackId: null, title: '', artist: '', album: '', coverUrl: null, duration: null, speed: 1, contextLabel: null, source: null, externalId: null, playing: false, positionSec: 0, updatedAt: now },
     };
@@ -175,10 +390,116 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
   app.post<{ Body: { code?: string; hostToken?: string; open?: boolean } }>('/api/room/status', async (request, reply) => {
     if (!room || room.code !== request.body?.code) return reply.code(404).send({ error: 'Комната не найдена' });
     if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может менять доступ' });
+    pendingHostClaimId = null;
     room.open = request.body?.open === true;
     events.emit({ type: 'room', code: room.code });
     return { room, serverNow: Date.now() };
   });
+
+  app.post<{ Body: { code?: string; hostToken?: string; djMode?: string } }>(
+    '/api/room/dj-mode',
+    async (request, reply) => {
+      if (!room || room.code !== request.body?.code) return reply.code(404).send({ error: 'Комната не найдена' });
+      if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может менять режим DJ' });
+      pendingHostClaimId = null;
+      const mode = DJ_MODES.has(request.body?.djMode as ListenRoomDjMode) ? (request.body!.djMode as ListenRoomDjMode) : 'host';
+      room.djMode = mode;
+      if (mode === 'round-robin') room.queue = interleaveRoundRobin(room.queue);
+      events.emit({ type: 'room', code: room.code });
+      return { room, serverNow: Date.now() };
+    },
+  );
+
+  app.post<{ Body: { code?: string; memberId?: string; hostToken?: string; type?: string; index?: number } }>(
+    '/api/room/command',
+    async (request, reply) => {
+      const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
+      if (!room || room.code !== code) return reply.code(404).send({ error: 'Комната не найдена' });
+      const isHost = !!hostToken && request.body?.hostToken === hostToken;
+      const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : '';
+      const member = room.members.find((m) => m.id === memberId);
+      if (!isHost && (!member || room.djMode !== 'collaborative')) {
+        return reply.code(403).send({ error: 'Управление доступно хосту или в совместном режиме DJ' });
+      }
+      const type = request.body?.type === 'toggle' || request.body?.type === 'play-index' ? request.body.type : 'next';
+      const by = isHost ? room.hostName : (member?.name ?? 'Участник');
+      touchMember(memberId, Date.now());
+      room.pendingCommand = {
+        seq: (room.pendingCommand?.seq ?? 0) + 1,
+        type,
+        ...(type === 'play-index' && Number.isFinite(request.body?.index) ? { index: Math.max(0, Number(request.body!.index)) } : {}),
+        by,
+        at: Date.now(),
+      };
+      events.emit({ type: 'room', code: room.code });
+      return { room, serverNow: Date.now() };
+    },
+  );
+
+  app.post<{ Body: { code?: string; memberId?: string } }>(
+    '/api/room/vote-skip',
+    async (request, reply) => {
+      const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
+      if (!room || room.code !== code) return reply.code(404).send({ error: 'Комната не найдена' });
+      const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : '';
+      if (!memberId || !room.members.some((m) => m.id === memberId)) {
+        return reply.code(403).send({ error: 'Участник не найден' });
+      }
+      const now = Date.now();
+      touchMember(memberId, now);
+      const currentKey = trackKeyOf(room.playback);
+      if (!room.skipVotes || room.skipVotes.trackKey !== currentKey) {
+        room.skipVotes = { trackKey: currentKey, voters: [] };
+      }
+      if (!room.skipVotes.voters.includes(memberId)) {
+        room.skipVotes.voters = [...room.skipVotes.voters, memberId];
+      }
+      const threshold = room.members.length <= 2 ? 1 : Math.ceil(room.members.length / 2);
+      if (room.skipVotes.voters.length >= threshold) {
+        room.skipVotes = { trackKey: currentKey, voters: [] };
+        room.pendingCommand = {
+          seq: (room.pendingCommand?.seq ?? 0) + 1,
+          type: 'next',
+          by: 'Голосование',
+          at: now,
+        };
+      }
+      events.emit({ type: 'room', code: room.code });
+      return { room, serverNow: Date.now() };
+    },
+  );
+
+  app.post<{ Body: { code?: string; memberId?: string; from?: string; text?: string } }>(
+    '/api/room/chat',
+    async (request, reply) => {
+      const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
+      if (!room || room.code !== code) return reply.code(404).send({ error: 'Комната не найдена' });
+      const text = cleanName(request.body?.text, '', 240);
+      if (!text) return reply.code(400).send({ error: 'Пустое сообщение' });
+      const now = Date.now();
+      const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : null;
+      const member = memberId ? room.members.find((m) => m.id === memberId) : null;
+      const from = member?.name || cleanName(request.body?.from, room.hostName, 32);
+      touchMember(memberId ?? undefined, now);
+      room.messages = [...(room.messages ?? []).slice(-39), { id: randomUUID(), from, memberId, text, at: now }];
+      events.emit({ type: 'room', code: room.code });
+      return { room, serverNow: Date.now() };
+    },
+  );
+
+  app.post<{ Body: { code?: string; hostToken?: string; targetMemberId?: string } }>(
+    '/api/room/transfer-host',
+    async (request, reply) => {
+      const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
+      if (!room || room.code !== code) return reply.code(404).send({ error: 'Комната не найдена' });
+      if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может передать права' });
+      const target = room.members.find((m) => m.id === request.body?.targetMemberId);
+      if (!target) return reply.code(404).send({ error: 'Участник не найден' });
+      promoteHost(target);
+      events.emit({ type: 'room', code: room.code });
+      return { room, serverNow: Date.now() };
+    },
+  );
 
   app.post<{ Body: { code?: string; memberId?: string; trackId?: string; title?: string; artist?: string; coverUrl?: string | null; source?: string; externalId?: string; addedBy?: string } }>(
     '/api/room/queue',
@@ -205,7 +526,8 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         addedById: typeof request.body?.memberId === 'string' ? request.body.memberId : null,
         addedAt: now,
       };
-      room.queue = [...room.queue.slice(-99), item];
+      const nextQueue = [...room.queue.slice(-99), item];
+      room.queue = room.djMode === 'round-robin' ? interleaveRoundRobin(nextQueue) : nextQueue;
       events.emit({ type: 'room', code: room.code });
       return { room, serverNow: Date.now() };
     },
@@ -288,9 +610,10 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       }
       if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может синхронизировать позицию' });
       const now = Date.now();
+      pendingHostClaimId = null;
       touchMember(room.members[0]?.id, now);
       prune(now);
-      room.playback = {
+      const nextPlayback: ListenRoomPlayback = {
         trackId: typeof request.body?.trackId === 'string' && request.body.trackId ? request.body.trackId : null,
         title: typeof request.body?.title === 'string' ? request.body.title.slice(0, 160) : '',
         artist: typeof request.body?.artist === 'string' ? request.body.artist.slice(0, 160) : '',
@@ -305,6 +628,10 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         positionSec: Number.isFinite(request.body?.positionSec) ? Math.max(0, Number(request.body?.positionSec)) : 0,
         updatedAt: now,
       };
+      if (trackKeyOf(nextPlayback) !== trackKeyOf(room.playback)) {
+        room.skipVotes = { trackKey: trackKeyOf(nextPlayback), voters: [] };
+      }
+      room.playback = nextPlayback;
       if (request.body?.nextTrack !== undefined) {
         room.nextTrack = sanitizeNext(request.body.nextTrack);
       }
@@ -313,11 +640,21 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     },
   );
 
-  app.post<{ Body: { code?: string; memberId?: string } }>('/api/room/leave', async (request) => {
+  app.post<{ Body: { code?: string; memberId?: string; transfer?: boolean } }>('/api/room/leave', async (request) => {
     if (!room || room.code !== request.body?.code) return { room: null, serverNow: Date.now() };
     const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : '';
     const code = room.code;
-    if (!memberId || room.members[0]?.id === memberId) return { room, serverNow: Date.now() };
+    if (!memberId) return { room, serverNow: Date.now() };
+    if (room.members[0]?.id === memberId) {
+      if (request.body?.transfer === true && room.members.length > 1) {
+        const remaining = room.members.filter((m) => m.id !== memberId);
+        promoteHost(remaining[0]);
+        room.members = remaining;
+        events.emit({ type: 'room', code });
+        return { room: null, serverNow: Date.now() };
+      }
+      return { room, serverNow: Date.now() };
+    }
     room.members = room.members.filter((m) => m.id !== memberId);
     events.emit({ type: 'room', code });
     return { room, serverNow: Date.now() };
@@ -329,6 +666,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может закрыть комнату' });
     room = null;
     hostToken = null;
+    pendingHostClaimId = null;
     events.emit({ type: 'room', code });
     return { ok: true, serverNow: Date.now() };
   });
@@ -340,15 +678,9 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       const relPath = typeof request.body?.path === 'string' ? request.body.path.trim() : '';
       const method = request.body?.method === 'POST' ? 'POST' : request.body?.method === 'GET' ? 'GET' : null;
       if (!method) return reply.code(400).send({ error: 'Некорректный HTTP-метод' });
-      let parsed: URL;
-      try {
-        parsed = new URL(rawUrl);
-      } catch {
-        return reply.code(400).send({ error: 'Некорректный URL Relay-сервера' });
-      }
-      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
-      if ((parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) || parsed.username || parsed.password) {
-        return reply.code(400).send({ error: 'Relay-сервер должен использовать HTTPS' });
+      const parsed = parseRelayUrl(rawUrl);
+      if (!parsed) {
+        return reply.code(400).send({ error: 'Relay-сервер должен использовать корректный HTTPS URL' });
       }
       if (!/^\/room(?:\/[A-Za-z0-9_-]+){0,4}(?:\?memberId=[A-Za-z0-9_-]{1,80})?$/.test(relPath)) {
         return reply.code(400).send({ error: 'Некорректный путь Relay API' });

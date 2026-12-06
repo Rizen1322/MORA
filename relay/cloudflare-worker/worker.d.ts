@@ -6,8 +6,16 @@ export interface RelayStorage {
 }
 
 export class RoomDurableObject {
-  constructor(state: { storage: RelayStorage });
+  constructor(state: {
+    storage: RelayStorage;
+    acceptWebSocket?: (ws: unknown, tags?: string[]) => void;
+    getWebSockets?: () => unknown[];
+    getTags?: (ws: unknown) => string[];
+  });
   fetch(request: Request): Promise<Response>;
+  webSocketMessage?(ws: unknown, message: string | ArrayBuffer): Promise<void> | void;
+  webSocketClose?(ws: unknown, code: number, reason: string, wasClean: boolean): Promise<void> | void;
+  webSocketError?(ws: unknown, error: unknown): Promise<void> | void;
 }
 
 declare const worker: { fetch(request: Request, env: { ROOMS: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } } }): Promise<Response> };

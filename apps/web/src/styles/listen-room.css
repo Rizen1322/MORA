@@ -270,3 +270,151 @@
   .listen-room-upcoming { border-left: 0; border-top: 1px solid var(--line); padding: 10px 0 0; }
   .listen-room-empty { min-height: 88px; }
 }
+
+.listen-room-crown-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 2px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.listen-room-crown-btn:hover { color: var(--accent-soft); background: var(--accent-wash); }
+
+.listen-room-chat {
+  margin: 0 14px 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface-1);
+}
+.listen-room-chat-title { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
+.listen-room-chat-feed {
+  max-height: 150px;
+  overflow-y: auto;
+  display: grid;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.listen-room-chat-item { font-size: 13px; color: var(--text-2); line-height: 1.4; }
+.listen-room-chat-item.mine strong { color: var(--accent-soft); }
+.listen-room-chat-form { display: flex; gap: 8px; }
+.listen-room-chat-form .input { flex: 1; min-width: 0; }
+
+/* Live Room Overlay inside FullPlayer and PartyMode */
+.room-live-overlay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  z-index: 25;
+}
+.room-live-overlay.full {
+  padding: 0 24px 18px;
+}
+.room-live-overlay.party {
+  margin-bottom: 10px;
+}
+.room-live-stream {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+.room-live-chip,
+.room-live-chat-peek {
+  padding: 4px 10px;
+  border-radius: 99px;
+  background: rgba(18, 22, 20, 0.72);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f4f7f5;
+  font-size: 12px;
+}
+.room-live-chat-peek { cursor: pointer; max-width: min(360px, 80vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-live-chat-peek strong { color: var(--accent-soft); margin-right: 4px; }
+
+.room-live-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 99px;
+  background: rgba(14, 18, 16, 0.72);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+.room-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 99px;
+  background: var(--accent-wash);
+  color: var(--accent-soft);
+  font-size: 12px;
+  font-weight: 650;
+  text-decoration: none;
+}
+.room-live-badge i { width: 7px; height: 7px; border-radius: 50%; background: #f5b951; }
+.room-live-badge i.ws { background: #48d597; }
+.room-live-emojis { display: inline-flex; gap: 2px; }
+.room-live-emojis button {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  cursor: pointer;
+  font-size: 15px;
+  transition: transform 0.12s, background 0.12s;
+}
+.room-live-emojis button:hover { transform: scale(1.15); background: rgba(255, 255, 255, 0.1); }
+.room-live-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef3ef;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.room-live-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+.room-live-btn.voted,
+.room-live-btn.active { border-color: var(--tint-accent-line); background: var(--accent-wash); color: var(--accent-soft); }
+.room-live-chat-drawer {
+  width: min(380px, 92vw);
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(16, 20, 18, 0.9);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f2f5f3;
+}
+.room-live-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.room-live-chat-head span { display: inline-flex; align-items: center; gap: 6px; }
+.room-live-chat-list { max-height: 150px; overflow-y: auto; display: grid; gap: 5px; margin-bottom: 8px; }
+.room-live-chat-msg { font-size: 12px; line-height: 1.4; }
+.room-live-chat-msg strong { color: var(--accent-soft); margin-right: 6px; }
+.room-live-chat-form { display: flex; gap: 6px; }
+.room-live-chat-form .input { flex: 1; min-width: 0; height: 32px; font-size: 12px; }

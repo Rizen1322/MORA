@@ -10,6 +10,7 @@ import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { WindowControls } from './WindowControls.tsx';
 import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
+import { RoomLiveOverlay } from './RoomLiveOverlay.tsx';
 import { buildVariantWordLines, matchSecondaryLine } from '../lib/lyrics-sync.ts';
 import { methodShort } from '../lib/format.ts';
 import { useT } from '../i18n/index.ts';
@@ -213,6 +214,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
       </div>
 
       <footer className="party-bottom">
+        <RoomLiveOverlay variant="party" />
         <WaveformSeekbar p={p} trackId={t.id} />
         <div className="party-controls-row">
           <div className="small muted ellipsis">{p.context?.label ?? 'Очередь'}</div>

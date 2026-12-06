@@ -18,6 +18,7 @@ interface RoomUiState {
   room: ListenRoom | null;
   membership: RoomMembership | null;
   connectionState: RoomConnectionState;
+  realtime: boolean;
   pingMs: number | null;
   clockOffsetMs: number;
   autoEnqueueGuests: boolean;
@@ -40,6 +41,7 @@ export const useRoomStore = create<RoomUiState>((set) => ({
   room: null,
   membership: null,
   connectionState: 'idle',
+  realtime: false,
   pingMs: null,
   clockOffsetMs: 0,
   autoEnqueueGuests: initialAutoEnqueue(),

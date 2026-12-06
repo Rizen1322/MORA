@@ -1,5 +1,14 @@
 import { publicTrackLink } from '@automix/core/public-track-link.ts';
-import { api, ApiError, type ListenRoom, type ListenRoomNextTrack, type ListenRoomQueueItem, type PublicTrack, type Track } from './api.ts';
+import {
+  api,
+  ApiError,
+  type ListenRoom,
+  type ListenRoomDjMode,
+  type ListenRoomNextTrack,
+  type ListenRoomQueueItem,
+  type PublicTrack,
+  type Track,
+} from './api.ts';
 import { trackOf, useApp } from '../store/app.ts';
 
 export type RoomMode = 'local' | 'relay';
@@ -16,23 +25,36 @@ export interface StoredRoomPrefs {
 export interface RoomTelemetry {
   rttMs: number | null;
   clockOffsetMs: number;
+  claimedHostToken: string | null;
 }
 
-const telemetry: RoomTelemetry = { rttMs: null, clockOffsetMs: 0 };
+const telemetry: RoomTelemetry = { rttMs: null, clockOffsetMs: 0, claimedHostToken: null };
 export const getRoomTelemetry = (): RoomTelemetry => ({ ...telemetry });
+export function consumeClaimedHostToken(): string | null {
+  const tok = telemetry.claimedHostToken;
+  telemetry.claimedHostToken = null;
+  return tok;
+}
 
-async function measured<T extends { serverNow?: number }>(fn: () => Promise<T>): Promise<T> {
+export function applyServerClockSample(serverNow: number, t0: number, t1: number): void {
+  const rttMs = Math.max(0, t1 - t0);
+  telemetry.rttMs = rttMs;
+  const sample = serverNow - Math.round((t0 + t1) / 2);
+  telemetry.clockOffsetMs = telemetry.clockOffsetMs === 0
+    ? sample
+    : Math.round(telemetry.clockOffsetMs * 0.6 + sample * 0.4);
+}
+
+async function measured<T extends { serverNow?: number; claimedHostToken?: string }>(fn: () => Promise<T>): Promise<T> {
   const t0 = Date.now();
   const res = await fn();
   const t1 = Date.now();
-  const rttMs = Math.max(0, t1 - t0);
-  telemetry.rttMs = rttMs;
+  telemetry.rttMs = Math.max(0, t1 - t0);
   if (typeof res?.serverNow === 'number' && Number.isFinite(res.serverNow)) {
-    // Smoothed clock offset so minor single-request spikes don't cause seeks.
-    const sample = res.serverNow - Math.round((t0 + t1) / 2);
-    telemetry.clockOffsetMs = telemetry.clockOffsetMs === 0
-      ? sample
-      : Math.round(telemetry.clockOffsetMs * 0.6 + sample * 0.4);
+    applyServerClockSample(res.serverNow, t0, t1);
+  }
+  if (typeof res?.claimedHostToken === 'string' && res.claimedHostToken) {
+    telemetry.claimedHostToken = res.claimedHostToken;
   }
   return res;
 }
@@ -109,6 +131,42 @@ export async function roomJoin(mode: RoomMode, relayUrl: string, code: string, n
 export async function roomSetOpen(mode: RoomMode, relayUrl: string, code: string, hostToken: string, open: boolean): Promise<ListenRoom> {
   if (mode === 'local') return (await measured(() => api.roomSetOpen(code, hostToken, open))).room;
   return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/status`, 'POST', { hostToken, open })).room;
+}
+
+export async function roomSetDjMode(mode: RoomMode, relayUrl: string, code: string, hostToken: string, djMode: ListenRoomDjMode): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomSetDjMode(code, hostToken, djMode))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/dj-mode`, 'POST', { hostToken, djMode })).room;
+}
+
+export async function roomCommand(
+  mode: RoomMode,
+  relayUrl: string,
+  code: string,
+  payload: { memberId?: string; hostToken?: string; type: 'next' | 'toggle' | 'play-index'; index?: number },
+): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomCommand(code, payload))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/command`, 'POST', payload)).room;
+}
+
+export async function roomVoteSkip(mode: RoomMode, relayUrl: string, code: string, memberId: string): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomVoteSkip(code, memberId))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/vote-skip`, 'POST', { memberId })).room;
+}
+
+export async function roomChat(
+  mode: RoomMode,
+  relayUrl: string,
+  code: string,
+  text: string,
+  opts: { memberId?: string; from?: string },
+): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomChat(code, text, opts))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/chat`, 'POST', { text, ...opts })).room;
+}
+
+export async function roomTransferHost(mode: RoomMode, relayUrl: string, code: string, hostToken: string, targetMemberId: string): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomTransferHost(code, hostToken, targetMemberId))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/transfer-host`, 'POST', { hostToken, targetMemberId })).room;
 }
 
 export async function roomAddQueue(
@@ -197,9 +255,14 @@ export async function roomSync(
   return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken })).room;
 }
 
-export async function roomLeave(mode: RoomMode, relayUrl: string, code: string, memberId: string): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await api.roomLeave(code, memberId)).room;
-  return (await relayReq<{ room: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/leave`, 'POST', { memberId })).room;
+export async function roomLeave(mode: RoomMode, relayUrl: string, code: string, memberId: string, transfer = false): Promise<ListenRoom | null> {
+  if (mode === 'local') return (await api.roomLeave(code, memberId, transfer)).room;
+  return (await relayReq<{ room: ListenRoom | null; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(code)}/leave`,
+    'POST',
+    { memberId, ...(transfer ? { transfer: true } : {}) },
+  )).room;
 }
 
 export async function roomClose(mode: RoomMode, relayUrl: string, code: string, hostToken: string): Promise<void> {

@@ -1,17 +1,24 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useT } from '../i18n/index.ts';
-import type { ListenRoom } from '../lib/api.ts';
+import type { ListenRoom, ListenRoomDjMode } from '../lib/api.ts';
 import {
+  applyServerClockSample,
+  consumeClaimedHostToken,
   getRoomTelemetry,
   nextTrackFromLibrary,
   prewarmRoomTrack,
   resolveRoomTrack,
+  roomChat,
+  roomCommand,
   roomJoin,
   roomQueueAfter,
   roomReact,
+  roomSetDjMode,
   roomStatus,
   roomSync,
   roomTrackFromLibrary,
+  roomTransferHost,
+  roomVoteSkip,
   type RoomMode,
 } from '../lib/room-client.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
@@ -57,10 +64,11 @@ function persistMembership(membership: Membership | null): void {
   } catch { /* Storage may be disabled. */ }
 }
 
-const RoomContext = createContext<{
+export interface ListenRoomContextValue {
   room: ListenRoom | null;
   membership: Membership | null;
   reconnecting: boolean;
+  realtime: boolean;
   connectionState: RoomConnectionState;
   pingMs: number | null;
   clockOffsetMs: number;
@@ -71,9 +79,20 @@ const RoomContext = createContext<{
   setSyncEnabled: (enabled: boolean) => void;
   resyncNow: () => Promise<void>;
   sendReaction: (emoji: string) => Promise<void>;
-} | null>(null);
+  sendChat: (text: string) => Promise<void>;
+  voteSkip: () => Promise<void>;
+  sendCommand: (type: 'next' | 'toggle' | 'play-index', index?: number) => Promise<void>;
+  setDjMode: (djMode: ListenRoomDjMode) => Promise<void>;
+  transferHost: (targetMemberId: string) => Promise<void>;
+}
 
-export function useListenRoom() {
+const RoomContext = createContext<ListenRoomContextValue | null>(null);
+
+export function useOptionalListenRoom(): ListenRoomContextValue | null {
+  return useContext(RoomContext);
+}
+
+export function useListenRoom(): ListenRoomContextValue {
   const context = useContext(RoomContext);
   if (!context) throw Error('ListenRoomProvider is missing');
   return context;
@@ -101,6 +120,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   const [membership, setMembership] = useState(storedMembership);
   const [room, setRoom] = useState<ListenRoom | null>(null);
   const [connectionState, setConnectionState] = useState<RoomConnectionState>(() => (membership ? 'connecting' : 'idle'));
+  const [realtime, setRealtime] = useState(false);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const autoEnqueueGuests = useRoomStore((s) => s.autoEnqueueGuests);
@@ -108,9 +128,12 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   const revision = useRef(0);
   const latest = useRef({ membership, room });
   latest.current = { membership, room };
+  const realtimeRef = useRef(false);
+  realtimeRef.current = realtime;
   const mirror = useRef<{ key: string; localId: string | null; retryAt: number } | null>(null);
   const resolving = useRef(false);
   const seenQueueIds = useRef<Set<string>>(new Set());
+  const lastCommandSeq = useRef(0);
   const pollNowRef = useRef<() => Promise<void>>(async () => {});
   const hostPushRef = useRef<() => Promise<void>>(async () => {});
 
@@ -129,24 +152,39 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       room,
       membership,
       connectionState,
+      realtime,
       pingMs,
       clockOffsetMs,
     });
-  }, [clockOffsetMs, connectionState, membership, pingMs, room]);
+  }, [clockOffsetMs, connectionState, membership, pingMs, realtime, room]);
 
-  const applyTelemetry = useCallback(() => {
+  const handleHostClaim = useCallback((claimed?: string | null) => {
+    const token = claimed || consumeClaimedHostToken();
+    if (!token) return;
+    setMembership((old) => {
+      if (!old || old.hostToken === token) return old;
+      useApp.getState().toast(tr('Вы стали хостом комнаты', 'You are now the room host'), 'success');
+      lastCommandSeq.current = latest.current.room?.pendingCommand?.seq ?? lastCommandSeq.current;
+      return { ...old, hostToken: token };
+    });
+  }, [tr]);
+
+  const applyTelemetry = useCallback((claimed?: string | null) => {
     const t = getRoomTelemetry();
     setPingMs(t.rttMs);
     setClockOffsetMs(t.clockOffsetMs);
-  }, []);
+    handleHostClaim(claimed ?? t.claimedHostToken);
+  }, [handleHostClaim]);
 
   const clear = useCallback(() => {
     revision.current++;
     latest.current = { membership: null, room: null };
     mirror.current = null;
     seenQueueIds.current.clear();
+    lastCommandSeq.current = 0;
     setMembership(null);
     setRoom(null);
+    setRealtime(false);
     setConnectionState('idle');
     setPingMs(null);
     setClockOffsetMs(0);
@@ -156,6 +194,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     revision.current++;
     mirror.current = null;
     seenQueueIds.current = new Set(next.queue.map((q) => q.id));
+    lastCommandSeq.current = next.pendingCommand?.seq ?? 0;
     const member = { ...session, code: next.code, syncEnabled: true };
     latest.current = { membership: member, room: next };
     setRoom(next);
@@ -176,7 +215,74 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     persistMembership(membership);
   }, [membership]);
 
-  // Adaptive polling with exponential backoff and live RTT/clock skew telemetry.
+  // Real-time SSE bridge (LAN EventHub or Cloudflare Durable Object WebSocket).
+  useEffect(() => {
+    if (!code || !memberId || !mode || relayUrl === undefined || typeof EventSource === 'undefined') {
+      setRealtime(false);
+      return;
+    }
+    let closed = false;
+    let source: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const connect = () => {
+      if (closed) return;
+      const params = new URLSearchParams({
+        mode,
+        code,
+        memberId,
+        ...(mode === 'relay' ? { relayUrl } : {}),
+      });
+      source = new EventSource(`/api/room/events?${params.toString()}`);
+
+      source.addEventListener('message', (ev) => {
+        if (closed || typeof ev.data !== 'string') return;
+        try {
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            room?: ListenRoom;
+            serverNow?: number;
+            claimedHostToken?: string;
+          };
+          const now = Date.now();
+          if (typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow)) {
+            applyServerClockSample(msg.serverNow, now, now);
+            setClockOffsetMs(getRoomTelemetry().clockOffsetMs);
+          }
+          if (msg.type === 'room' && msg.room) {
+            if (latest.current.membership?.code !== msg.room.code) return;
+            setRoom(msg.room);
+            setRealtime(true);
+            setConnectionState('connected');
+            handleHostClaim(msg.claimedHostToken);
+          }
+        } catch { /* ignore malformed push frame */ }
+      });
+
+      const dropToPoll = () => {
+        source?.close();
+        source = null;
+        if (!closed) {
+          setRealtime(false);
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connect, 15_000);
+        }
+      };
+
+      source.addEventListener('fallback', dropToPoll);
+      source.onerror = dropToPoll;
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(reconnectTimer);
+      source?.close();
+      setRealtime(false);
+    };
+  }, [code, handleHostClaim, memberId, mode, relayUrl]);
+
+  // Adaptive HTTP polling: 12s heartbeat when WebSocket/SSE stream is active, 2s..8s fallback otherwise.
   useEffect(() => {
     if (!code || !memberId || !mode || relayUrl === undefined) return;
     const abort = new AbortController();
@@ -224,7 +330,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       } finally {
         polling = false;
         if (!abort.signal.aborted) {
-          const delay = failCount === 0 ? 2000 : Math.min(8000, 2000 * Math.pow(1.6, failCount));
+          const base = realtimeRef.current ? 12_000 : 2000;
+          const delay = failCount === 0 ? base : Math.min(8000, 2000 * Math.pow(1.6, failCount));
           schedule(delay);
         }
       }
@@ -302,6 +409,21 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       unsub();
     };
   }, [applyTelemetry, code, hostToken, isHost, mode, relayUrl, syncEnabled]);
+
+  // Execute collaborative / vote-skip commands on the host's live player.
+  useEffect(() => {
+    const cmd = room?.pendingCommand;
+    if (!room || !isHost || !cmd) return;
+    if (cmd.seq <= lastCommandSeq.current) return;
+    lastCommandSeq.current = cmd.seq;
+
+    if (cmd.type === 'next') {
+      useApp.getState().toast(tr(`${cmd.by}: следующий трек`, `${cmd.by}: skipped track`));
+      void controller.nextTrack();
+    } else if (cmd.type === 'toggle') {
+      controller.toggle();
+    }
+  }, [isHost, room, tr]);
 
   // Host auto-enqueues guest tracks into live MORA playback queue when autoEnqueueGuests is enabled.
   useEffect(() => {
@@ -383,15 +505,80 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     if (!m || !r) return;
     const senderName = r.members.find((x) => x.id === m.memberId)?.name ?? r.hostName;
     try {
-      const next = await roomReact(m.mode, m.relayUrl, r.code, emoji, { memberId: m.memberId, from: senderName });
-      updateRoom(next);
-    } catch { /* non-fatal reaction failure */ }
+      updateRoom(await roomReact(m.mode, m.relayUrl, r.code, emoji, { memberId: m.memberId, from: senderName }));
+    } catch { /* non-fatal */ }
   }, [updateRoom]);
+
+  const sendChat = useCallback(async (text: string) => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    const clean = text.trim();
+    if (!m || !r || !clean) return;
+    const senderName = r.members.find((x) => x.id === m.memberId)?.name ?? r.hostName;
+    try {
+      updateRoom(await roomChat(m.mode, m.relayUrl, r.code, clean, { memberId: m.memberId, from: senderName }));
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [updateRoom]);
+
+  const voteSkip = useCallback(async () => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r) return;
+    try {
+      updateRoom(await roomVoteSkip(m.mode, m.relayUrl, r.code, m.memberId));
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [updateRoom]);
+
+  const sendCommand = useCallback(async (type: 'next' | 'toggle' | 'play-index', index?: number) => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r) return;
+    try {
+      updateRoom(await roomCommand(m.mode, m.relayUrl, r.code, {
+        memberId: m.memberId,
+        hostToken: m.hostToken || undefined,
+        type,
+        index,
+      }));
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [updateRoom]);
+
+  const setDjMode = useCallback(async (djMode: ListenRoomDjMode) => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r || !m.hostToken) return;
+    try {
+      updateRoom(await roomSetDjMode(m.mode, m.relayUrl, r.code, m.hostToken, djMode));
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [updateRoom]);
+
+  const transferHost = useCallback(async (targetMemberId: string) => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r || !m.hostToken) return;
+    try {
+      const next = await roomTransferHost(m.mode, m.relayUrl, r.code, m.hostToken, targetMemberId);
+      setMembership((old) => old ? { ...old, hostToken: '' } : null);
+      updateRoom(next);
+      useApp.getState().toast(tr('Права хоста переданы', 'Host privileges transferred'), 'success');
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [tr, updateRoom]);
 
   return <RoomContext.Provider value={{
     room,
     membership,
     reconnecting,
+    realtime,
     connectionState,
     pingMs,
     clockOffsetMs,
@@ -402,5 +589,10 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     setSyncEnabled: (enabled) => setMembership((old) => old ? { ...old, syncEnabled: enabled } : null),
     resyncNow,
     sendReaction,
+    sendChat,
+    voteSkip,
+    sendCommand,
+    setDjMode,
+    transferHost,
   }}>{children}</RoomContext.Provider>;
 }

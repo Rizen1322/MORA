@@ -158,6 +158,8 @@ export interface YandexPlaylistPreview {
   linking: boolean;
 }
 
+export type ListenRoomDjMode = 'host' | 'collaborative' | 'round-robin';
+
 export interface ListenRoomMember {
   id: string;
   name: string;
@@ -195,6 +197,27 @@ export interface ListenRoomReaction {
   at: number;
 }
 
+export interface ListenRoomChatMessage {
+  id: string;
+  from: string;
+  memberId: string | null;
+  text: string;
+  at: number;
+}
+
+export interface ListenRoomSkipVotes {
+  trackKey: string;
+  voters: string[];
+}
+
+export interface ListenRoomCommand {
+  seq: number;
+  type: 'next' | 'toggle' | 'play-index';
+  index?: number;
+  by: string;
+  at: number;
+}
+
 export interface ListenRoomPlayback {
   trackId: string | null;
   title: string;
@@ -215,10 +238,14 @@ export interface ListenRoom {
   code: string;
   hostName: string;
   open?: boolean;
+  djMode?: ListenRoomDjMode;
   createdAt: number;
   members: ListenRoomMember[];
   queue: ListenRoomQueueItem[];
   reactions?: ListenRoomReaction[];
+  messages?: ListenRoomChatMessage[];
+  skipVotes?: ListenRoomSkipVotes;
+  pendingCommand?: ListenRoomCommand | null;
   nextTrack?: ListenRoomNextTrack | null;
   playback: ListenRoomPlayback;
 }
@@ -698,13 +725,23 @@ export const api = {
   pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
   remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),
   roomStatus: (signal?: AbortSignal, memberId?: string) =>
-    req<{ room: ListenRoom | null; serverNow?: number }>('GET', `/api/room${memberId ? `?memberId=${encodeURIComponent(memberId)}` : ''}`, undefined, signal),
+    req<{ room: ListenRoom | null; serverNow?: number; claimedHostToken?: string }>('GET', `/api/room${memberId ? `?memberId=${encodeURIComponent(memberId)}` : ''}`, undefined, signal),
   roomCreate: (hostName?: string) =>
     req<{ room: ListenRoom; memberId: string; hostToken: string; serverNow?: number }>('POST', '/api/room/create', { hostName }),
   roomJoin: (code: string, name?: string) =>
     req<{ room: ListenRoom; memberId: string; serverNow?: number }>('POST', '/api/room/join', { code, name }),
   roomSetOpen: (code: string, hostToken: string, open: boolean) =>
     req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/status', { code, hostToken, open }),
+  roomSetDjMode: (code: string, hostToken: string, djMode: ListenRoomDjMode) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/dj-mode', { code, hostToken, djMode }),
+  roomCommand: (code: string, payload: { memberId?: string; hostToken?: string; type: 'next' | 'toggle' | 'play-index'; index?: number }) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/command', { code, ...payload }),
+  roomVoteSkip: (code: string, memberId: string) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/vote-skip', { code, memberId }),
+  roomChat: (code: string, text: string, opts: { memberId?: string; from?: string }) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/chat', { code, text, ...opts }),
+  roomTransferHost: (code: string, hostToken: string, targetMemberId: string) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/transfer-host', { code, hostToken, targetMemberId }),
   roomAddQueue: (payload: {
     code: string;
     memberId?: string;
@@ -739,8 +776,8 @@ export const api = {
     positionSec: number;
     nextTrack?: ListenRoomNextTrack | null;
   }) => req<{ ok: boolean; room: ListenRoom; serverNow?: number }>('POST', '/api/room/sync', payload),
-  roomLeave: (code: string, memberId: string) =>
-    req<{ room: ListenRoom | null; serverNow?: number }>('POST', '/api/room/leave', { code, memberId }),
+  roomLeave: (code: string, memberId: string, transfer = false) =>
+    req<{ room: ListenRoom | null; serverNow?: number }>('POST', '/api/room/leave', { code, memberId, ...(transfer ? { transfer: true } : {}) }),
   roomClose: (code: string, hostToken: string) =>
     req<{ ok: boolean; serverNow?: number }>('POST', '/api/room/close', { code, hostToken }),
   roomRelay: <T = unknown>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal) =>

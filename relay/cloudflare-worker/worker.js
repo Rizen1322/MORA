@@ -1,7 +1,9 @@
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
 const MEMBER_STALE_MS = 45 * 1000;
+const HOST_STALE_MS = 60 * 1000;
 const REACTION_TTL_MS = 15 * 1000;
+const DJ_MODES = new Set(['host', 'collaborative', 'round-robin']);
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -32,7 +34,6 @@ function cleanOptionalUrl(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().slice(0, 400);
   if (!trimmed) return null;
-  // Local asset URLs (/api/...) aren't useful across remote devices; allow https/http covers only.
   return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
@@ -51,22 +52,57 @@ function sanitizeNextTrack(raw) {
   };
 }
 
+function trackKeyOf(pb) {
+  return `${pb?.trackId || ''}|${pb?.title || ''}|${pb?.artist || ''}`;
+}
+
+function interleaveRoundRobin(queue) {
+  if (!Array.isArray(queue) || queue.length <= 2) return queue;
+  const order = [];
+  const buckets = new Map();
+  for (const item of queue) {
+    const owner = item.addedById || item.addedBy || 'host';
+    if (!buckets.has(owner)) {
+      buckets.set(owner, []);
+      order.push(owner);
+    }
+    buckets.get(owner).push(item);
+  }
+  const out = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const owner of order) {
+      const list = buckets.get(owner);
+      if (list && list.length > 0) {
+        out.push(list.shift());
+        added = true;
+      }
+    }
+  }
+  return out;
+}
+
 /**
- * Durable Object holding a single Listen Together room (lightweight REST lobby
- * with serverNow clock-skew telemetry, nextTrack pre-warming, reactions & queue edits).
+ * Durable Object holding a single Listen Together room:
+ * - Real-time Hibernatable WebSockets (`/room/:code/ws`)
+ * - Collaborative DJ modes (`host` | `collaborative` | `round-robin`)
+ * - Vote Skip, Live Mini-Chat, Reactions & Automatic Host Handover
  */
 export class RoomDurableObject {
   constructor(state) {
     this.state = state;
     this.room = null;
     this.hostToken = null;
+    this.pendingHostClaimId = null;
   }
 
   async load() {
     if (!this.room) {
-      const saved = await this.state.storage.get(['room', 'hostToken']);
+      const saved = await this.state.storage.get(['room', 'hostToken', 'pendingHostClaimId']);
       this.room = saved.get('room') ?? null;
       this.hostToken = saved.get('hostToken') ?? null;
+      this.pendingHostClaimId = saved.get('pendingHostClaimId') ?? null;
     }
     if (this.room) {
       if (Date.now() - this.room.playback.updatedAt > ROOM_TTL_MS && Date.now() - this.room.createdAt > ROOM_TTL_MS) {
@@ -74,7 +110,13 @@ export class RoomDurableObject {
         return;
       }
       if (!Array.isArray(this.room.reactions)) this.room.reactions = [];
+      if (!Array.isArray(this.room.messages)) this.room.messages = [];
       if (!('nextTrack' in this.room)) this.room.nextTrack = null;
+      if (!DJ_MODES.has(this.room.djMode)) this.room.djMode = 'host';
+      if (!this.room.skipVotes || typeof this.room.skipVotes !== 'object') {
+        this.room.skipVotes = { trackKey: trackKeyOf(this.room.playback), voters: [] };
+      }
+      if (!('pendingCommand' in this.room)) this.room.pendingCommand = null;
     }
   }
 
@@ -89,10 +131,23 @@ export class RoomDurableObject {
       }
     }
     if (Array.isArray(this.room.members) && this.room.members.length > 1) {
-      const kept = this.room.members.filter((m, idx) => idx === 0 || !m.lastSeen || now - m.lastSeen <= MEMBER_STALE_MS);
-      if (kept.length !== this.room.members.length) {
-        this.room.members = kept;
+      const host = this.room.members[0];
+      const hostStale = host?.lastSeen && now - host.lastSeen > HOST_STALE_MS;
+      const activeGuests = this.room.members.slice(1).filter((m) => !m.lastSeen || now - m.lastSeen <= MEMBER_STALE_MS);
+
+      if (hostStale && activeGuests.length > 0) {
+        // Host disappeared without closing cleanly -> automatically promote the next active member.
+        this.room.members = activeGuests;
+        this.room.hostName = activeGuests[0].name;
+        this.hostToken = crypto.randomUUID();
+        this.pendingHostClaimId = activeGuests[0].id;
         changed = true;
+      } else {
+        const kept = [host, ...activeGuests].filter(Boolean);
+        if (kept.length !== this.room.members.length) {
+          this.room.members = kept;
+          changed = true;
+        }
       }
     }
     return changed;
@@ -107,15 +162,66 @@ export class RoomDurableObject {
     return now - prev > 10_000;
   }
 
+  promoteHost(targetMember) {
+    if (!this.room || !targetMember) return;
+    this.room.members = [targetMember, ...this.room.members.filter((m) => m.id !== targetMember.id)];
+    this.room.hostName = targetMember.name;
+    this.hostToken = crypto.randomUUID();
+    this.pendingHostClaimId = targetMember.id;
+  }
+
+  nextCommandSeq() {
+    return (this.room?.pendingCommand?.seq ?? 0) + 1;
+  }
+
+  broadcast() {
+    if (!this.room || typeof this.state?.getWebSockets !== 'function') return;
+    const sockets = this.state.getWebSockets();
+    const serverNow = Date.now();
+    for (const ws of sockets) {
+      try {
+        const tags = typeof this.state.getTags === 'function' ? this.state.getTags(ws) : [];
+        const tag = Array.isArray(tags) ? tags[0] : undefined;
+        const claim = tag && tag === this.pendingHostClaimId && this.room.members[0]?.id === tag
+          ? { claimedHostToken: this.hostToken }
+          : {};
+        ws.send(JSON.stringify({ type: 'room', room: this.room, serverNow, ...claim }));
+      } catch { /* Dead socket cleaned by runtime */ }
+    }
+  }
+
   async save() {
-    await this.state.storage.put({ room: this.room, hostToken: this.hostToken });
+    await this.state.storage.put({
+      room: this.room,
+      hostToken: this.hostToken,
+      pendingHostClaimId: this.pendingHostClaimId,
+    });
   }
 
   async clear() {
+    if (typeof this.state?.getWebSockets === 'function') {
+      for (const ws of this.state.getWebSockets()) {
+        try { ws.close(1000, 'Room closed'); } catch { /* ignore */ }
+      }
+    }
     this.room = null;
     this.hostToken = null;
+    this.pendingHostClaimId = null;
     await this.state.storage.deleteAll();
   }
+
+  async webSocketMessage(ws, message) {
+    if (typeof message !== 'string') return;
+    try {
+      const parsed = JSON.parse(message);
+      if (parsed?.type === 'ping') {
+        ws.send(JSON.stringify({ type: 'pong', serverNow: Date.now() }));
+      }
+    } catch { /* ignore malformed client message */ }
+  }
+
+  async webSocketClose() {}
+  async webSocketError() {}
 
   async fetch(request) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -141,14 +247,19 @@ export class RoomDurableObject {
       const hostToken = crypto.randomUUID();
       const now = Date.now();
       this.hostToken = hostToken;
+      this.pendingHostClaimId = null;
       this.room = {
         code,
         hostName,
         open: true,
+        djMode: 'host',
         createdAt: now,
         members: [{ id: memberId, name: hostName, joinedAt: now, lastSeen: now }],
         queue: [],
         reactions: [],
+        messages: [],
+        skipVotes: { trackKey: '||', voters: [] },
+        pendingCommand: null,
         nextTrack: null,
         playback: {
           trackId: null,
@@ -174,13 +285,42 @@ export class RoomDurableObject {
       return json({ error: 'Комната не найдена' }, 404);
     }
 
+    // Real-time Durable Object WebSocket upgrade
+    if (request.method === 'GET' && action === 'ws' && request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      const memberId = url.searchParams.get('memberId') || '';
+      if (memberId) {
+        const touched = this.touchMember(memberId, Date.now());
+        if (touched) await this.save();
+      }
+      if (typeof this.state?.acceptWebSocket === 'function') {
+        this.state.acceptWebSocket(server, memberId ? [memberId] : []);
+      } else {
+        server.accept();
+      }
+      const claim = memberId && memberId === this.pendingHostClaimId && this.room.members[0]?.id === memberId
+        ? { claimedHostToken: this.hostToken }
+        : {};
+      try {
+        server.send(JSON.stringify({ type: 'room', room: this.room, serverNow: Date.now(), ...claim }));
+      } catch { /* ignore */ }
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
     if (request.method === 'GET' && !action) {
       const now = Date.now();
       const memberId = url.searchParams.get('memberId');
       const touched = this.touchMember(memberId, now);
       const pruned = this.prune(now);
-      if (touched || pruned) await this.save();
-      return json({ room: this.room, serverNow: Date.now() });
+      if (touched || pruned) {
+        await this.save();
+        if (pruned) this.broadcast();
+      }
+      const claim = memberId && memberId === this.pendingHostClaimId && this.room.members[0]?.id === memberId
+        ? { claimedHostToken: this.hostToken }
+        : {};
+      return json({ room: this.room, serverNow: Date.now(), ...claim });
     }
 
     if (request.method === 'POST' && action === 'join') {
@@ -194,6 +334,7 @@ export class RoomDurableObject {
       const name = cleanText(body.name, `Гость ${this.room.members.length + 1}`);
       this.room.members.push({ id: memberId, name, joinedAt: now, lastSeen: now });
       await this.save();
+      this.broadcast();
       return json({ room: this.room, memberId, serverNow: Date.now() });
     }
 
@@ -202,8 +343,112 @@ export class RoomDurableObject {
       if (!this.hostToken || body.hostToken !== this.hostToken) {
         return json({ error: 'Только хост может менять доступ' }, 403);
       }
+      this.pendingHostClaimId = null;
       this.room.open = body.open === true;
       await this.save();
+      this.broadcast();
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'dj-mode') {
+      const body = await readJson();
+      if (!this.hostToken || body.hostToken !== this.hostToken) {
+        return json({ error: 'Только хост может менять режим DJ' }, 403);
+      }
+      const djMode = DJ_MODES.has(body.djMode) ? body.djMode : 'host';
+      this.pendingHostClaimId = null;
+      this.room.djMode = djMode;
+      if (djMode === 'round-robin') {
+        this.room.queue = interleaveRoundRobin(this.room.queue);
+      }
+      await this.save();
+      this.broadcast();
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'command') {
+      const body = await readJson();
+      const isHost = !!this.hostToken && body.hostToken === this.hostToken;
+      const memberId = typeof body.memberId === 'string' ? body.memberId : '';
+      const member = this.room.members.find((m) => m.id === memberId);
+      if (!isHost && (!member || this.room.djMode !== 'collaborative')) {
+        return json({ error: 'Управление доступно хосту или в совместном режиме DJ' }, 403);
+      }
+      const type = body.type === 'toggle' || body.type === 'play-index' ? body.type : 'next';
+      const by = isHost ? this.room.hostName : (member?.name ?? 'Участник');
+      this.touchMember(memberId, Date.now());
+      this.room.pendingCommand = {
+        seq: this.nextCommandSeq(),
+        type,
+        ...(type === 'play-index' && Number.isFinite(body.index) ? { index: Math.max(0, Number(body.index)) } : {}),
+        by,
+        at: Date.now(),
+      };
+      await this.save();
+      this.broadcast();
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'vote-skip') {
+      const body = await readJson();
+      const memberId = typeof body.memberId === 'string' ? body.memberId : '';
+      if (!memberId || !this.room.members.some((m) => m.id === memberId)) {
+        return json({ error: 'Участник не найден' }, 403);
+      }
+      const now = Date.now();
+      this.touchMember(memberId, now);
+      const currentKey = trackKeyOf(this.room.playback);
+      if (!this.room.skipVotes || this.room.skipVotes.trackKey !== currentKey) {
+        this.room.skipVotes = { trackKey: currentKey, voters: [] };
+      }
+      if (!this.room.skipVotes.voters.includes(memberId)) {
+        this.room.skipVotes.voters = [...this.room.skipVotes.voters, memberId];
+      }
+      const memberCount = this.room.members.length;
+      const threshold = memberCount <= 2 ? 1 : Math.ceil(memberCount / 2);
+      if (this.room.skipVotes.voters.length >= threshold) {
+        this.room.skipVotes = { trackKey: currentKey, voters: [] };
+        this.room.pendingCommand = {
+          seq: this.nextCommandSeq(),
+          type: 'next',
+          by: 'Голосование',
+          at: now,
+        };
+      }
+      await this.save();
+      this.broadcast();
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'chat') {
+      const body = await readJson();
+      const text = cleanText(body.text, '', 240);
+      if (!text) return json({ error: 'Пустое сообщение' }, 400);
+      const now = Date.now();
+      const memberId = typeof body.memberId === 'string' ? body.memberId : null;
+      const member = memberId ? this.room.members.find((m) => m.id === memberId) : null;
+      const from = member?.name || cleanText(body.from, this.room.hostName, 32);
+      this.touchMember(memberId, now);
+      this.room.messages = [
+        ...(this.room.messages ?? []).slice(-39),
+        { id: crypto.randomUUID(), from, memberId, text, at: now },
+      ];
+      await this.save();
+      this.broadcast();
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'transfer-host') {
+      const body = await readJson();
+      if (!this.hostToken || body.hostToken !== this.hostToken) {
+        return json({ error: 'Только хост может передать права' }, 403);
+      }
+      const targetId = typeof body.targetMemberId === 'string' ? body.targetMemberId : '';
+      const target = this.room.members.find((m) => m.id === targetId);
+      if (!target) return json({ error: 'Участник не найден' }, 404);
+      this.promoteHost(target);
+      await this.save();
+      this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
     }
 
@@ -213,7 +458,7 @@ export class RoomDurableObject {
       if (!trackId) return json({ error: 'Укажите trackId' }, 400);
       const now = Date.now();
       this.touchMember(typeof body.memberId === 'string' ? body.memberId : '', now);
-      this.room.queue = [
+      const nextQueue = [
         ...this.room.queue.slice(-99),
         {
           id: crypto.randomUUID(),
@@ -228,7 +473,9 @@ export class RoomDurableObject {
           addedAt: now,
         },
       ];
+      this.room.queue = this.room.djMode === 'round-robin' ? interleaveRoundRobin(nextQueue) : nextQueue;
       await this.save();
+      this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
     }
 
@@ -244,6 +491,7 @@ export class RoomDurableObject {
       }
       this.room.queue = this.room.queue.filter((q) => q.id !== itemId);
       await this.save();
+      this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
     }
 
@@ -254,6 +502,7 @@ export class RoomDurableObject {
       }
       this.room.queue = [];
       await this.save();
+      this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
     }
 
@@ -272,6 +521,7 @@ export class RoomDurableObject {
         { id: crypto.randomUUID(), emoji, from, at: now },
       ];
       await this.save();
+      this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
     }
 
@@ -281,9 +531,10 @@ export class RoomDurableObject {
         return json({ error: 'Только хост может синхронизировать позицию' }, 403);
       }
       const now = Date.now();
+      this.pendingHostClaimId = null;
       this.touchMember(this.room.members[0]?.id, now);
       this.prune(now);
-      this.room.playback = {
+      const nextPlayback = {
         trackId: typeof body.trackId === 'string' && body.trackId ? body.trackId : null,
         title: cleanText(body.title, '', 160),
         artist: cleanText(body.artist, '', 160),
@@ -298,10 +549,15 @@ export class RoomDurableObject {
         positionSec: Number.isFinite(body.positionSec) ? Math.max(0, Number(body.positionSec)) : 0,
         updatedAt: now,
       };
+      if (trackKeyOf(nextPlayback) !== trackKeyOf(this.room.playback)) {
+        this.room.skipVotes = { trackKey: trackKeyOf(nextPlayback), voters: [] };
+      }
+      this.room.playback = nextPlayback;
       if (body.nextTrack !== undefined) {
         this.room.nextTrack = sanitizeNextTrack(body.nextTrack);
       }
       await this.save();
+      this.broadcast();
       return json({ ok: true, room: this.room, serverNow: Date.now() });
     }
 
@@ -309,8 +565,17 @@ export class RoomDurableObject {
       const body = await readJson();
       const memberId = typeof body.memberId === 'string' ? body.memberId : '';
       const isHost = memberId && this.room.members[0]?.id === memberId;
-      // Leaving the page as host must not destroy the room for everyone: only explicit close does that.
-      if (isHost) return json({ room: this.room, serverNow: Date.now() });
+      if (isHost) {
+        if (body.transfer === true && this.room.members.length > 1) {
+          const remaining = this.room.members.filter((m) => m.id !== memberId);
+          this.promoteHost(remaining[0]);
+          this.room.members = remaining;
+          await this.save();
+          this.broadcast();
+          return json({ room: null, serverNow: Date.now() });
+        }
+        return json({ room: this.room, serverNow: Date.now() });
+      }
       if (memberId) {
         this.room.members = this.room.members.filter((m) => m.id !== memberId);
       }
@@ -319,6 +584,7 @@ export class RoomDurableObject {
         return json({ room: null, serverNow: Date.now() });
       }
       await this.save();
+      this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
     }
 

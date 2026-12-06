@@ -54,6 +54,7 @@ import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
 import { PartyMode } from './PartyMode.tsx';
+import { RoomLiveOverlay } from './RoomLiveOverlay.tsx';
 import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
@@ -730,7 +731,7 @@ export function FullPlayer() {
           {p.transition?.fallback && (desktop ? <div className="caption player-next-help">{tr('Звук продолжается с простым переходом.', 'Playback continues with a plain crossfade.')} <button className="link" onClick={() => setShowQueue(true)}>{tr('Проверить следующий трек', 'Check next track')}</button><details><summary>{tr('Подробнее', 'Details')}</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}
         </div>
       </div>
-      <div />
+      <RoomLiveOverlay variant="full" />
     </div>
     {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
   </>);
