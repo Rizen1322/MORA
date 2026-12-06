@@ -16,10 +16,21 @@
   const importListeners = new Set();
   const roomJoinListeners = new Set();
   let pendingRoomJoin = null;
+  let lastRoomJoinKey = '';
+  let lastRoomJoinAt = 0;
   const triggerRoomJoin = (rawInvite) => {
     if (!rawInvite || typeof rawInvite.code !== 'string') return;
-    const invite = { code: rawInvite.code.trim().toUpperCase(), relayUrl: typeof rawInvite.relayUrl === 'string' ? rawInvite.relayUrl : '' };
+    let relayUrl = typeof rawInvite.relayUrl === 'string' ? rawInvite.relayUrl.trim() : '';
+    if (relayUrl && /^https?%3A/i.test(relayUrl)) {
+      try { relayUrl = decodeURIComponent(relayUrl); } catch { /* keep original */ }
+    }
+    const invite = { code: rawInvite.code.trim().toUpperCase(), relayUrl };
     if (!invite.code) return;
+    const key = `${invite.code}|${invite.relayUrl}`;
+    const now = Date.now();
+    if (key === lastRoomJoinKey && now - lastRoomJoinAt < 1500) return;
+    lastRoomJoinKey = key;
+    lastRoomJoinAt = now;
     if (roomJoinListeners.size > 0) {
       for (const fn of roomJoinListeners) fn(invite);
     } else {

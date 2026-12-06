@@ -10,6 +10,7 @@ const root = path.resolve(here, '../..');
 export function unifiedConfig(legacy, version, output, resources) {
   return { ...legacy, directories: { output, buildResources: resources }, extraResources: [],
     extraMetadata: { version }, electronVersion: '44.9.2',
+    protocols: [{ name: 'MORA', schemes: ['mora'] }],
     win: { ...legacy.win, executableName: 'MORA', signAndEditExecutable: false },
     nsis: { ...legacy.nsis, installerLanguages: ['ru_RU', 'en_US'], displayLanguageSelector: false } };
 }
