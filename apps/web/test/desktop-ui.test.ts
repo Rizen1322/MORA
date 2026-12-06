@@ -42,6 +42,11 @@ vi.mock('../src/store/app.ts', () => ({
 vi.mock('../src/lib/desktop.ts', () => ({ desktop: null }));
 vi.mock('../src/lib/router.ts', () => ({ useRoute: () => h.route }));
 vi.mock('../src/store/catalog.ts', () => ({ usePublicPlayback: () => ({ phase: 'idle' }), publicPlayer: {} }));
+vi.mock('../src/store/room.ts', () => {
+  const roomState = { room: null, membership: null, connectionState: 'idle', realtime: false, pingMs: null, clockOffsetMs: 0, autoEnqueueGuests: true };
+  return { useRoomStore: Object.assign((select: any) => select(roomState), { getState: () => roomState }) };
+});
+vi.mock('../src/components/ListenRoomProvider.tsx', () => ({ useOptionalListenRoom: () => null }));
 vi.mock('../src/lib/api.ts', () => ({ api: { publicSearch: h.publicSearch, setLyricsOffset: h.lyricsOffset, restorePlaylists: h.restore, updateTrack: h.updateTrack } }));
 vi.mock('../src/lib/intent-warmup.ts', () => ({ useIntentWarmup: () => ({}) }));
 vi.mock('../src/lib/radio.ts', () => ({}));

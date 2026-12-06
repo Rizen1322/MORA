@@ -97,7 +97,11 @@ export interface ListenRoomContextValue {
 const RoomContext = createContext<ListenRoomContextValue | null>(null);
 
 export function useOptionalListenRoom(): ListenRoomContextValue | null {
-  return useContext(RoomContext);
+  try {
+    return useContext(RoomContext);
+  } catch {
+    return null;
+  }
 }
 
 export function useListenRoom(): ListenRoomContextValue {
