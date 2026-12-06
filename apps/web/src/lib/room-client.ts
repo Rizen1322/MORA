@@ -90,6 +90,11 @@ export function saveRoomPrefs(patch: Partial<StoredRoomPrefs>): StoredRoomPrefs 
   return next;
 }
 
+function requireRoom(res: { room?: ListenRoom | null } | null | undefined): ListenRoom {
+  if (res?.room && typeof res.room.code === 'string' && res.room.code) return res.room;
+  throw Error('Relay-сервер вернул неполный ответ. Обновите Cloudflare Worker (npx wrangler deploy) или переподключитесь.');
+}
+
 async function relayReq<T extends { serverNow?: number }>(
   relayUrl: string,
   path: string,
@@ -110,7 +115,8 @@ export async function roomStatus(mode: RoomMode, relayUrl: string, code: string,
   }
   try {
     const q = memberId ? `?memberId=${encodeURIComponent(memberId)}` : '';
-    return (await relayReq<{ room: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}${q}`, 'GET', undefined, signal)).room;
+    const res = await relayReq<{ room?: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}${q}`, 'GET', undefined, signal);
+    return res?.room?.code ? res.room : null;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return null;
     throw error;
@@ -118,24 +124,30 @@ export async function roomStatus(mode: RoomMode, relayUrl: string, code: string,
 }
 
 export async function roomCreate(mode: RoomMode, relayUrl: string, hostName?: string): Promise<{ room: ListenRoom; memberId: string; hostToken?: string }> {
-  if (mode === 'local') return measured(() => api.roomCreate(hostName));
-  return relayReq<{ room: ListenRoom; memberId: string; hostToken: string; serverNow?: number }>(relayUrl, '/room/create', 'POST', { hostName });
+  const res = mode === 'local'
+    ? await measured(() => api.roomCreate(hostName))
+    : await relayReq<{ room: ListenRoom; memberId: string; hostToken: string; serverNow?: number }>(relayUrl, '/room/create', 'POST', { hostName });
+  requireRoom(res);
+  return res;
 }
 
 export async function roomJoin(mode: RoomMode, relayUrl: string, code: string, name?: string): Promise<{ room: ListenRoom; memberId: string }> {
   const clean = code.trim().toUpperCase();
-  if (mode === 'local') return measured(() => api.roomJoin(clean, name));
-  return relayReq<{ room: ListenRoom; memberId: string; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(clean)}/join`, 'POST', { name });
+  const res = mode === 'local'
+    ? await measured(() => api.roomJoin(clean, name))
+    : await relayReq<{ room: ListenRoom; memberId: string; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(clean)}/join`, 'POST', { name });
+  requireRoom(res);
+  return res;
 }
 
 export async function roomSetOpen(mode: RoomMode, relayUrl: string, code: string, hostToken: string, open: boolean): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomSetOpen(code, hostToken, open))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/status`, 'POST', { hostToken, open })).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomSetOpen(code, hostToken, open)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/status`, 'POST', { hostToken, open }));
 }
 
 export async function roomSetDjMode(mode: RoomMode, relayUrl: string, code: string, hostToken: string, djMode: ListenRoomDjMode): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomSetDjMode(code, hostToken, djMode))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/dj-mode`, 'POST', { hostToken, djMode })).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomSetDjMode(code, hostToken, djMode)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/dj-mode`, 'POST', { hostToken, djMode }));
 }
 
 export async function roomCommand(
@@ -144,13 +156,13 @@ export async function roomCommand(
   code: string,
   payload: { memberId?: string; hostToken?: string; type: 'next' | 'toggle' | 'play-index'; index?: number },
 ): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomCommand(code, payload))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/command`, 'POST', payload)).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomCommand(code, payload)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/command`, 'POST', payload));
 }
 
 export async function roomVoteSkip(mode: RoomMode, relayUrl: string, code: string, memberId: string): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomVoteSkip(code, memberId))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/vote-skip`, 'POST', { memberId })).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomVoteSkip(code, memberId)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/vote-skip`, 'POST', { memberId }));
 }
 
 export async function roomChat(
@@ -160,13 +172,13 @@ export async function roomChat(
   text: string,
   opts: { memberId?: string; from?: string },
 ): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomChat(code, text, opts))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/chat`, 'POST', { text, ...opts })).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomChat(code, text, opts)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/chat`, 'POST', { text, ...opts }));
 }
 
 export async function roomTransferHost(mode: RoomMode, relayUrl: string, code: string, hostToken: string, targetMemberId: string): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomTransferHost(code, hostToken, targetMemberId))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/transfer-host`, 'POST', { hostToken, targetMemberId })).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomTransferHost(code, hostToken, targetMemberId)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/transfer-host`, 'POST', { hostToken, targetMemberId }));
 }
 
 export async function roomAddQueue(
@@ -184,8 +196,8 @@ export async function roomAddQueue(
     addedBy?: string;
   },
 ): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomAddQueue(payload))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/queue`, 'POST', payload)).room;
+  if (mode === 'local') return requireRoom(await measured(() => api.roomAddQueue(payload)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/queue`, 'POST', payload));
 }
 
 export async function roomRemoveQueueItem(
@@ -195,23 +207,23 @@ export async function roomRemoveQueueItem(
   itemId: string,
   opts: { memberId?: string; hostToken?: string },
 ): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomRemoveQueueItem(code, itemId, opts))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(
+  if (mode === 'local') return requireRoom(await measured(() => api.roomRemoveQueueItem(code, itemId, opts)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(
     relayUrl,
     `/room/${encodeURIComponent(code)}/queue/remove`,
     'POST',
     { itemId, ...opts },
-  )).room;
+  ));
 }
 
 export async function roomClearQueue(mode: RoomMode, relayUrl: string, code: string, hostToken: string): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomClearQueue(code, hostToken))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(
+  if (mode === 'local') return requireRoom(await measured(() => api.roomClearQueue(code, hostToken)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(
     relayUrl,
     `/room/${encodeURIComponent(code)}/queue/clear`,
     'POST',
     { hostToken },
-  )).room;
+  ));
 }
 
 export async function roomReact(
@@ -221,13 +233,13 @@ export async function roomReact(
   emoji: string,
   opts: { memberId?: string; from?: string },
 ): Promise<ListenRoom> {
-  if (mode === 'local') return (await measured(() => api.roomReact(code, emoji, opts))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(
+  if (mode === 'local') return requireRoom(await measured(() => api.roomReact(code, emoji, opts)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(
     relayUrl,
     `/room/${encodeURIComponent(code)}/react`,
     'POST',
     { emoji, ...opts },
-  )).room;
+  ));
 }
 
 export async function roomSync(
@@ -251,18 +263,22 @@ export async function roomSync(
     nextTrack?: ListenRoomNextTrack | null;
   },
 ): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await measured(() => api.roomSync({ ...payload, hostToken }))).room;
-  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken })).room;
+  const res = mode === 'local'
+    ? await measured(() => api.roomSync({ ...payload, hostToken }))
+    : await relayReq<{ room?: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken });
+  return res?.room?.code ? res.room : null;
 }
 
 export async function roomLeave(mode: RoomMode, relayUrl: string, code: string, memberId: string, transfer = false): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await api.roomLeave(code, memberId, transfer)).room;
-  return (await relayReq<{ room: ListenRoom | null; serverNow?: number }>(
-    relayUrl,
-    `/room/${encodeURIComponent(code)}/leave`,
-    'POST',
-    { memberId, ...(transfer ? { transfer: true } : {}) },
-  )).room;
+  const res = mode === 'local'
+    ? await api.roomLeave(code, memberId, transfer)
+    : await relayReq<{ room?: ListenRoom | null; serverNow?: number }>(
+      relayUrl,
+      `/room/${encodeURIComponent(code)}/leave`,
+      'POST',
+      { memberId, ...(transfer ? { transfer: true } : {}) },
+    );
+  return res?.room?.code ? res.room : null;
 }
 
 export async function roomClose(mode: RoomMode, relayUrl: string, code: string, hostToken: string): Promise<void> {

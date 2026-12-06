@@ -75,7 +75,7 @@ export interface ListenRoomContextValue {
   isHost: boolean;
   attach: (room: ListenRoom, session: Omit<Membership, 'code' | 'syncEnabled'>) => void;
   clear: () => void;
-  updateRoom: (next: ListenRoom) => void;
+  updateRoom: (next: ListenRoom | null | undefined) => void;
   setSyncEnabled: (enabled: boolean) => void;
   resyncNow: () => Promise<void>;
   sendReaction: (emoji: string) => Promise<void>;
@@ -191,9 +191,10 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const attach = useCallback((next: ListenRoom, session: Omit<Membership, 'code' | 'syncEnabled'>) => {
+    if (!next?.code) throw Error('Relay-сервер вернул неполный ответ (нет данных комнаты)');
     revision.current++;
     mirror.current = null;
-    seenQueueIds.current = new Set(next.queue.map((q) => q.id));
+    seenQueueIds.current = new Set((next.queue ?? []).map((q) => q.id));
     lastCommandSeq.current = next.pendingCommand?.seq ?? 0;
     const member = { ...session, code: next.code, syncEnabled: true };
     latest.current = { membership: member, room: next };
@@ -203,8 +204,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     applyTelemetry();
   }, [applyTelemetry]);
 
-  const updateRoom = useCallback((next: ListenRoom) => {
-    if (latest.current.membership?.code !== next.code) return;
+  const updateRoom = useCallback((next: ListenRoom | null | undefined) => {
+    if (!next?.code || latest.current.membership?.code !== next.code) return;
     revision.current++;
     setRoom(next);
     setConnectionState('connected');

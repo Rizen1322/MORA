@@ -692,8 +692,16 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
           body: method === 'POST' && request.body?.body !== undefined ? JSON.stringify(request.body.body) : undefined,
           signal: AbortSignal.timeout(10000),
         });
-        const data = await upstream.json().catch(() => ({}));
-        return reply.code(upstream.status).send(data);
+        const text = await upstream.text();
+        let data: unknown;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch {
+          return upstream.ok
+            ? reply.code(502).send({ error: 'Relay-сервер вернул некорректный ответ (не JSON)' })
+            : reply.code(upstream.status).send({ error: `Relay вернул ошибку (${upstream.status})` });
+        }
+        return reply.code(upstream.status).send(data ?? {});
       } catch (e) {
         return reply.code(502).send({ error: `Relay недоступен: ${(e as Error).message}` });
       }
