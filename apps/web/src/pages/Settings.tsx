@@ -10,14 +10,19 @@ import {
   ClockCounterClockwise,
   Copy,
   Desktop,
+  DiscordLogo,
   DownloadSimple,
   FolderPlus,
+  Gauge,
   GearSix,
   Keyboard,
   Palette,
   Plugs,
+  SlidersHorizontal,
+  Sparkle,
   SpeakerHigh,
   Trash,
+  VinylRecord,
   Waveform,
 } from '@phosphor-icons/react';
 import { desktop } from '../lib/desktop.ts';
@@ -686,6 +691,8 @@ function AudioQuality() {
 
 export type SettingsTab = 'general' | 'automix' | 'integrations';
 type GeneralSection = 'playback' | 'appearance' | 'library' | 'app' | 'system';
+type MixSection = 'transitions' | 'styles' | 'techniques' | 'limits';
+type IntegrationsSection = 'scrobble' | 'discord' | 'mcp' | 'lan';
 
 export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   const { t, tr, language } = useT();
@@ -693,6 +700,8 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   const save = useApp((st) => st.saveSettings);
   const toast = useApp((st) => st.toast);
   const [section, setSection] = useState<GeneralSection>('playback');
+  const [mixSection, setMixSection] = useState<MixSection>('transitions');
+  const [integrationSection, setIntegrationSection] = useState<IntegrationsSection>('scrobble');
   const player = useApp(useShallow((st) => ({
     plan: st.player.transition?.plan ?? st.player.nextPlan,
     active: st.player.transition?.active,
@@ -753,6 +762,18 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
     ...(desktop ? [{ id: 'app' as const, label: t('settings.cat.app'), Icon: Desktop }] : []),
     { id: 'system', label: t('settings.cat.system'), Icon: Keyboard },
   ];
+  const mixCategories: { id: MixSection; label: string; Icon: typeof SpeakerHigh }[] = [
+    { id: 'transitions', label: tr('Переходы', 'Transitions'), Icon: Waveform },
+    { id: 'styles', label: tr('Стили и жанры', 'Styles & genres'), Icon: SlidersHorizontal },
+    { id: 'techniques', label: tr('DJ-приёмы', 'DJ techniques'), Icon: Sparkle },
+    { id: 'limits', label: tr('Пределы', 'Limits'), Icon: Gauge },
+  ];
+  const integrationCategories: { id: IntegrationsSection; label: string; Icon: typeof SpeakerHigh }[] = [
+    { id: 'scrobble', label: tr('Скробблинг', 'Scrobbling'), Icon: VinylRecord },
+    ...(desktop ? [{ id: 'discord' as const, label: 'Discord', Icon: DiscordLogo }] : []),
+    { id: 'mcp', label: tr('MCP-сервер', 'MCP Server'), Icon: Plugs },
+    { id: 'lan', label: tr('Wi-Fi и Handoff', 'Wi-Fi & Handoff'), Icon: Broadcast },
+  ];
   const title = mix ? 'AutoMix' : integrations ? t('settings.tabs.integrations') : t('nav.settings');
   const intro = mix
     ? tr('Переходы между треками, DJ-приёмы и обычный кроссфейд.', 'Track transitions, DJ techniques, and standard crossfade.')
@@ -763,29 +784,9 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
     <div className="main-inner prefs-page">
       <h1 className="page-title">{title}</h1>
       <p className="page-intro">{intro}</p>
-      {mix && (
-        <nav className="prefs-jump" aria-label={tr('Быстрый переход по настройкам', 'Jump to setting section')}>
-          <span className="prefs-jump-label">{tr('На этой странице', 'On this page')}</span>
-          {[
-            ['mix-transitions', tr('Переходы', 'Transitions')],
-            ['mix-styles', tr('DJ-стили', 'DJ styles')],
-            ['mix-genres', tr('Жанры', 'Genres')],
-            ['mix-techniques', tr('DJ-приёмы', 'DJ techniques')],
-            ['mix-limits', tr('Пределы', 'Limits')],
-          ].map(([id, label]) => (
-            <button key={id} type="button" onClick={() => {
-              const target = document.getElementById(id);
-              if (target instanceof HTMLDetailsElement) target.open = true;
-              target?.focus({ preventScroll: true });
-              target?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
-            }}>{label}</button>
-          ))}
-        </nav>
-      )}
-      <div className={mix ? 'settings-layout' : tab === 'general' ? 'prefs-split' : undefined}>
-      {tab === 'general' && (
+      <div className="prefs-split">
         <nav className="prefs-nav" aria-label={t('settings.tabs.label')}>
-          {categories.map(({ id, label, Icon }) => (
+          {tab === 'general' && categories.map(({ id, label, Icon }) => (
             <button
               key={id}
               type="button"
@@ -797,10 +798,34 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
               <span>{label}</span>
             </button>
           ))}
+          {mix && mixCategories.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="prefs-nav-item"
+              aria-current={mixSection === id ? 'true' : undefined}
+              onClick={() => setMixSection(id)}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+          {integrations && integrationCategories.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="prefs-nav-item"
+              aria-current={integrationSection === id ? 'true' : undefined}
+              onClick={() => setIntegrationSection(id)}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
         </nav>
-      )}
-      <div className="prefs">
-        {mix && <Group title={tr('Переходы', 'Transitions')} id="mix-transitions">
+        <div className={mix ? 'prefs-main prefs-main-mix' : 'prefs-main'}>
+          <div className="prefs">
+            {mix && mixSection === 'transitions' && <Group title={tr('Переходы', 'Transitions')} id="mix-transitions">
           <Row title="AutoMix" desc={tr('Плавные музыкальные переходы между треками.', 'Seamless musical transitions between tracks.')}>
             <Switch checked={a.enabled} onChange={(v) => set({ enabled: v })} label="AutoMix" />
           </Row>
@@ -857,39 +882,44 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           </Row>
         </Group>}
 
-        {mix && <Group title={tr('DJ-стили и жанры', 'DJ styles & genres')}>
-          <details className="dj-styles-disclosure" id="mix-styles" tabIndex={-1}>
-            <summary>
-              <span>{tr('Разрешённые DJ-стили', 'Allowed DJ styles')}</span>
-              <span className="caption muted tnum">
-                {djStyles.length - disabledSet.size} {tr('из', 'of')} {djStyles.length}
-              </span>
-            </summary>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-              <span className="caption muted">{tr('Отключите приёмы, которые не хотите слышать в автоматических переходах.', 'Disable transitions you do not want to hear in automatic mixes.')}</span>
-              {disabledSet.size > 0 && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => set({ disabledDjStyles: [] })}>
-                  {tr('Включить все', 'Enable all')}
-                </button>
-              )}
-            </div>
-            <div className="dj-styles-grid">
-              {djStyles.map((st) => {
-                const enabledStyle = !disabledSet.has(st.id);
-                return (
-                  <div key={st.id} className={`dj-style-card ${enabledStyle ? '' : 'is-disabled'}`}>
-                    <div style={{ minWidth: 0 }}>
-                      <div className="small" style={{ fontWeight: 600 }}>{st.name}</div>
-                      <div className="caption muted" style={{ marginTop: 2 }}>{st.description}</div>
-                    </div>
-                    <Switch checked={enabledStyle} disabled={off} onChange={() => toggleDjStyle(st.id)} label={st.name} />
+        {mix && mixSection === 'styles' && (
+          <>
+            <Group title={tr('Разрешённые DJ-стили', 'Allowed DJ styles')} id="mix-styles">
+              <div className="dj-styles-panel">
+                <div className="dj-styles-panel-head">
+                  <span className="caption muted">{tr('Отключите приёмы, которые не хотите слышать в автоматических переходах.', 'Disable transitions you do not want to hear in automatic mixes.')}</span>
+                  <div className="dj-styles-panel-meta">
+                    <span className="caption muted tnum">
+                      {djStyles.length - disabledSet.size} {tr('из', 'of')} {djStyles.length}
+                    </span>
+                    {disabledSet.size > 0 && (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => set({ disabledDjStyles: [] })}>
+                        {tr('Включить все', 'Enable all')}
+                      </button>
+                    )}
                   </div>
-                );
-              })}
-            </div>
-          </details>
-          <DjGenreRules styles={djStyles} rules={a.djGenreRules} disabledStyles={disabledSet} disabled={off} onChange={(rules) => set({ djGenreRules: rules })} />
-        </Group>}
+                </div>
+                <div className="dj-styles-grid">
+                  {djStyles.map((st) => {
+                    const enabledStyle = !disabledSet.has(st.id);
+                    return (
+                      <div key={st.id} className={`dj-style-card ${enabledStyle ? '' : 'is-disabled'}`}>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="small" style={{ fontWeight: 600 }}>{st.name}</div>
+                          <div className="caption muted" style={{ marginTop: 2 }}>{st.description}</div>
+                        </div>
+                        <Switch checked={enabledStyle} disabled={off} onChange={() => toggleDjStyle(st.id)} label={st.name} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </Group>
+            <Group title={tr('Правила по жанрам', 'Genre rules')} id="mix-genres">
+              <DjGenreRules styles={djStyles} rules={a.djGenreRules} disabledStyles={disabledSet} disabled={off} onChange={(rules) => set({ djGenreRules: rules })} />
+            </Group>
+          </>
+        )}
 
         {tab === 'general' && section === 'playback' && (
           <Group title={tr('Воспроизведение', 'Playback')} id="prefs-playback">
@@ -964,7 +994,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           </>
         )}
 
-        {mix && <Group title={tr('DJ-приёмы', 'DJ techniques')} id="mix-techniques" footer={off ? tr('Включите AutoMix, чтобы использовать DJ-приёмы.', 'Enable AutoMix to use DJ techniques.') : undefined}>
+        {mix && mixSection === 'techniques' && <Group title={tr('DJ-приёмы', 'DJ techniques')} id="mix-techniques" footer={off ? tr('Включите AutoMix, чтобы использовать DJ-приёмы.', 'Enable AutoMix to use DJ techniques.') : undefined}>
           <Row title={tr('Обмен басом', 'Bass swap')} desc={tr('Бас двух треков не звучит одновременно, середина приглушается при конфликте мелодий.', 'Prevents two basslines from clashing and dips mids when melodies compete.')}>
             <Switch checked={a.eqHandoff} disabled={off} onChange={(v) => set({ eqHandoff: v })} label={tr('Обмен басом и EQ', 'Bass swap and EQ')} />
           </Row>
@@ -1051,24 +1081,21 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           </>
         )}
 
-        {integrations && (
-          <>
-            <Group title={tr('Скробблинг', 'Scrobbling')} id="prefs-scrobble" footer={tr('Секреты Last.fm и ListenBrainz хранятся зашифрованными и не возвращаются в интерфейс.', 'Last.fm and ListenBrainz secrets are stored encrypted and never returned to the UI.')}>
-              <ScrobbleSettings />
-            </Group>
-            <Group title={tr('MCP-сервер', 'MCP Server')} id="prefs-mcp">
-              <McpSettings />
-            </Group>
-            {desktop && <DiscordSettingsGroup />}
-            <LanSyncGroup />
-          </>
+        {integrations && integrationSection === 'scrobble' && (
+          <Group title={tr('Скробблинг', 'Scrobbling')} id="prefs-scrobble" footer={tr('Секреты Last.fm и ListenBrainz хранятся зашифрованными и не возвращаются в интерфейс.', 'Last.fm and ListenBrainz secrets are stored encrypted and never returned to the UI.')}>
+            <ScrobbleSettings />
+          </Group>
         )}
+        {integrations && integrationSection === 'discord' && desktop && <DiscordSettingsGroup />}
+        {integrations && integrationSection === 'mcp' && (
+          <Group title={tr('MCP-сервер', 'MCP Server')} id="prefs-mcp">
+            <McpSettings />
+          </Group>
+        )}
+        {integrations && integrationSection === 'lan' && <LanSyncGroup />}
 
-        {mix && <details className="pref-more" id="mix-limits" tabIndex={-1}>
-          <summary>
-            <span className="pref-title">{tr('Пределы переходов', 'Transition limits')}</span>
-          </summary>
-          <Group title={tr('Тонкая настройка переходов', 'Fine-tune transitions')} footer={tr('Это пределы: точные точки и длину AutoMix выбирает по анализу музыки.', 'These are upper bounds: AutoMix chooses exact points and durations from audio analysis.')}>
+        {mix && mixSection === 'limits' && (
+          <Group title={tr('Пределы переходов', 'Transition limits')} id="mix-limits" footer={tr('Это пределы: точные точки и длину AutoMix выбирает по анализу музыки.', 'These are upper bounds: AutoMix chooses exact points and durations from audio analysis.')}>
             {(a.entryMode ?? 'smart') === 'smart' && <Row wide title={tr('Пропуск вступления', 'Intro skip')} desc={tr('Насколько глубоко можно войти в следующий трек.', 'How deep into the next track playback may enter.')}>
               <Slider label={tr('Максимальный пропуск вступления', 'Maximum intro skip')} value={a.maxEntrySkipSeconds ?? 45} min={0} max={75} step={1} disabled={off} onChange={(v) => set({ maxEntrySkipSeconds: v })} format={(v) => `${v} ${tr('с', 's')}`} />
             </Row>}
@@ -1079,12 +1106,13 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
               <Slider label={tr('Максимальная длина перехода', 'Maximum transition length')} value={a.maxBlendSeconds} min={8} max={48} step={1} disabled={off} onChange={(v) => set({ maxBlendSeconds: v })} format={(v) => `${v} ${tr('с', 's')}`} />
             </Row>
           </Group>
-        </details>}
-      </div>
-      {mix && <aside className="settings-context">
-        {player.plan ? <TransitionSummary plan={player.plan} active={player.active} details /> : <div className="mix-explainer"><Waveform size={26} aria-hidden="true" /><h2>{tr('Переход начинается с музыки', 'Transitions start with the music')}</h2><p>{tr('AutoMix ищет подходящий участок следующего трека и может начать с него, пропустив часть вступления.', 'AutoMix finds the right section in the next track and can enter there, skipping part of the intro.')}</p><p>{tr('Включите несколько треков — здесь появятся реальные точки входа и выхода.', 'Play a few tracks to see real entry and exit cue points here.')}</p></div>}
-        <a className="context-link" href="#/diagnostics"><ChartLine size={17} aria-hidden="true" /> {tr('Посмотреть, как сводятся треки', 'Inspect how tracks are mixed')}</a>
-      </aside>}
+        )}
+          </div>
+          {mix && <aside className="settings-context">
+            {player.plan ? <TransitionSummary plan={player.plan} active={player.active} details /> : <div className="mix-explainer"><Waveform size={26} aria-hidden="true" /><h2>{tr('Переход начинается с музыки', 'Transitions start with the music')}</h2><p>{tr('AutoMix ищет подходящий участок следующего трека и может начать с него, пропустив часть вступления.', 'AutoMix finds the right section in the next track and can enter there, skipping part of the intro.')}</p><p>{tr('Включите несколько треков — здесь появятся реальные точки входа и выхода.', 'Play a few tracks to see real entry and exit cue points here.')}</p></div>}
+            <a className="context-link" href="#/diagnostics"><ChartLine size={17} aria-hidden="true" /> {tr('Посмотреть, как сводятся треки', 'Inspect how tracks are mixed')}</a>
+          </aside>}
+        </div>
       </div>
       {confirm && (
         <ConfirmModal

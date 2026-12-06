@@ -539,3 +539,41 @@
     white-space: nowrap;
   }
 }
+
+.prefs-main {
+  min-width: 0;
+}
+
+.prefs-main-mix {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 24px;
+  align-items: start;
+}
+
+.dj-styles-panel {
+  padding: 14px 18px 18px;
+}
+
+.dj-styles-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dj-styles-panel-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 1200px) {
+  .prefs-main-mix {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .prefs-main-mix .settings-context {
+    position: static;
+  }
+}
