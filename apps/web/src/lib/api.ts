@@ -672,6 +672,8 @@ export const api = {
   roomSync: (payload: { code: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
   roomLeave: (memberId?: string) => req<{ room: ListenRoom | null }>('POST', '/api/room/leave', { memberId }),
   roomClose: () => req<{ ok: boolean }>('POST', '/api/room/close', {}),
+  roomRelay: <T = unknown>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown) =>
+    req<T>('POST', '/api/room/relay', { relayUrl, path, method, ...(body !== undefined ? { body } : {}) }),
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),

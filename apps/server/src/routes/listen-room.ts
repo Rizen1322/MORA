@@ -168,4 +168,39 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     if (code) events.emit({ type: 'room', code });
     return { ok: true };
   });
+
+  app.post<{ Body: { relayUrl?: string; path?: string; method?: string; body?: unknown } }>(
+    '/api/room/relay',
+    async (request, reply) => {
+      const rawUrl = typeof request.body?.relayUrl === 'string' ? request.body.relayUrl.trim() : '';
+      const relPath = typeof request.body?.path === 'string' ? request.body.path.trim() : '';
+      const method = request.body?.method === 'POST' ? 'POST' : request.body?.method === 'GET' ? 'GET' : null;
+      if (!method) return reply.code(400).send({ error: 'Некорректный HTTP-метод' });
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        return reply.code(400).send({ error: 'Некорректный URL Relay-сервера' });
+      }
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if ((parsed.protocol !== 'https:' && !(isLocal && parsed.protocol === 'http:')) || parsed.username || parsed.password) {
+        return reply.code(400).send({ error: 'Relay-сервер должен использовать HTTPS' });
+      }
+      if (!/^\/room(?:\/[A-Za-z0-9_-]+){0,3}$/.test(relPath)) {
+        return reply.code(400).send({ error: 'Некорректный путь Relay API' });
+      }
+      try {
+        const upstream = await fetch(`${parsed.origin}${relPath}`, {
+          method,
+          headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+          body: method === 'POST' && request.body?.body !== undefined ? JSON.stringify(request.body.body) : undefined,
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = await upstream.json().catch(() => ({}));
+        return reply.code(upstream.status).send(data);
+      } catch (e) {
+        return reply.code(502).send({ error: `Relay недоступен: ${(e as Error).message}` });
+      }
+    },
+  );
 }

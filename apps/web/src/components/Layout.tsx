@@ -1,7 +1,6 @@
 import { WindowControls } from './WindowControls.tsx';
 import { useEffect, useState } from 'react';
-import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar, SidebarSimple, Command } from '@phosphor-icons/react';
-import { openCommandPalette } from '../lib/command-palette.ts';
+import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar, SidebarSimple } from '@phosphor-icons/react';
 import { api } from '../lib/api.ts';
 import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
@@ -111,11 +110,6 @@ export function Sidebar() {
         </div>
       </div>
       <div className="nav nav-utility" aria-label={t('nav.app')}>
-        <button type="button" className="sidebar-cmd-btn" onClick={openCommandPalette} title="Ctrl+K">
-          <Command size={18} aria-hidden="true" />
-          <span className="label-text">{t('nav.search') === 'Search' ? 'Quick actions' : 'Быстрые команды'}</span>
-          <kbd className="cmd-kbd">Ctrl+K</kbd>
-        </button>
         <a href="#/settings" aria-current={SETTINGS_PATHS.some((p) => active(path, p)) ? 'page' : undefined}><GearSix size={20} weight={SETTINGS_PATHS.some((p) => active(path, p)) ? 'fill' : 'regular'} /><span className="label-text">{t('nav.settings')}</span></a>
       </div>
       {creating && (

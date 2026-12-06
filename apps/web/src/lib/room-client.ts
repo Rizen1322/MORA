@@ -43,17 +43,10 @@ export function saveRoomPrefs(patch: Partial<StoredRoomPrefs>): StoredRoomPrefs 
   return next;
 }
 
-async function relayReq<T>(relayUrl: string, path: string, method = 'GET', body?: unknown): Promise<T> {
+async function relayReq<T>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<T> {
   const base = normalizeRelayUrl(relayUrl);
   if (!base) throw Error('Укажите URL Relay-сервера');
-  const res = await fetch(`${base}${path}`, {
-    method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Error((data as { error?: string }).error || `Relay HTTP ${res.status}`);
-  return data as T;
+  return api.roomRelay<T>(base, path, method, body);
 }
 
 export async function roomStatus(mode: RoomMode, relayUrl: string, code: string): Promise<ListenRoom | null> {
