@@ -57,7 +57,8 @@ fs.writeFileSync(cargoLockPath, nextCargoLock);
 console.log(`Version bumped: ${currentVersion} -> ${targetVersion}`);
 
 const run = (cmd, cmdArgs) => {
-  const res = spawnSync(cmd, cmdArgs, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' });
+  const res = spawnSync(cmd, cmdArgs, { cwd: root, stdio: 'inherit' });
+  if (res.error) throw res.error;
   if (res.status !== 0) process.exit(res.status ?? 1);
 };
 
