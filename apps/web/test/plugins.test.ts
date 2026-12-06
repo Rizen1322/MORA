@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   AI_PLUGIN_PROMPT_TEMPLATE,
   exportPluginJson,
+  getPluginUnsafeScripts,
   importPluginJson,
   installPlugin,
   removePlugin,
   renderPluginTemplate,
   sanitizePlugin,
+  setPluginUnsafeScripts,
   STARTER_PLUGINS,
   togglePlugin,
   getPlugins,
@@ -95,5 +97,13 @@ describe('MORA plugin system', () => {
       expect(res.scoped).toContain('color: red');
       expect(res.scoped).not.toContain('position');
     }
+  });
+
+  it('toggles unsafe plugin script execution state', () => {
+    expect(getPluginUnsafeScripts()).toBe(false);
+    setPluginUnsafeScripts(true);
+    expect(getPluginUnsafeScripts()).toBe(true);
+    setPluginUnsafeScripts(false);
+    expect(getPluginUnsafeScripts()).toBe(false);
   });
 });

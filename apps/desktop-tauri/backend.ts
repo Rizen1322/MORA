@@ -12,6 +12,7 @@ import { AppUpdates } from './lib/app-update.mjs';
 import { GithubNsisUpdater } from './app-updater.mjs';
 import { startLanListener } from './lan.ts';
 import { registerLanAudioRoutes } from './lan-audio.ts';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const token = process.env.AUTOMIX_LAUNCH_TOKEN ?? '';
@@ -100,8 +101,25 @@ try {
     lanChange = change.then(() => {}, () => {});
     return change;
   });
+  const unsafePluginFile = path.join(profile, 'plugin-unsafe-mode.json');
+  let unsafePluginScripts = false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(unsafePluginFile, 'utf8')) as { enabled?: unknown };
+    if (typeof raw?.enabled === 'boolean') unsafePluginScripts = raw.enabled;
+  } catch { /* defaults to strict CSP */ }
+  created.app.get('/api/desktop/plugin-unsafe-mode', async () => ({ enabled: unsafePluginScripts }));
+  created.app.post<{ Body: { enabled?: unknown } }>('/api/desktop/plugin-unsafe-mode', async (request, reply) => {
+    const enabled = request.body?.enabled;
+    if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Укажите состояние небезопасного режима' });
+    unsafePluginScripts = enabled;
+    try {
+      fs.writeFileSync(unsafePluginFile, JSON.stringify({ enabled }), 'utf8');
+    } catch { /* best-effort persistence */ }
+    return { enabled: unsafePluginScripts };
+  });
   created.app.addHook('onSend', async (_request, reply, payload) => {
-    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    const scriptSrc = unsafePluginScripts ? "script-src 'self' 'unsafe-eval'" : "script-src 'self'";
+    reply.header('Content-Security-Policy', `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
     return payload;
   });
   analysis = created.services.analysis;

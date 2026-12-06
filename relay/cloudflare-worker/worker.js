@@ -769,6 +769,67 @@ export default {
       return json({ ok: true, service: 'mora-listen-relay' });
     }
 
+    if (parts[0] === 'join' && parts[1] && /^[A-Z0-9]{4,10}$/i.test(parts[1]) && request.method === 'GET') {
+      const code = parts[1].toUpperCase();
+      const relayOverride = url.searchParams.get('relay') || '';
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+      let hostName = '';
+      let nowTitle = '';
+      let nowArtist = '';
+      try {
+        const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
+        const infoRes = await stub.fetch(`https://relay.local/room/${code}`);
+        if (infoRes.ok) {
+          const data = await infoRes.json();
+          if (data?.room) {
+            hostName = data.room.hostName || '';
+            nowTitle = data.room.playback?.title || '';
+            nowArtist = data.room.playback?.artist || '';
+          }
+        }
+      } catch { /* fallback if DO unavailable */ }
+      const deepLink = `mora://join/${code}${relayOverride ? `?relay=${encodeURIComponent(relayOverride)}` : ''}`;
+      const html = `<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>MORA — Комната ${esc(code)}</title>
+<style>
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0c0d0f;color:#f2f4f7;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;padding:24px}
+  .card{width:min(420px,100%);padding:28px;border-radius:20px;background:#121316;border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 60px rgba(0,0,0,.6);display:grid;gap:16px;text-align:center}
+  .kicker{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#93f2c0}
+  h1{margin:0;font-size:28px;letter-spacing:.12em}
+  .track{padding:12px 14px;border-radius:12px;background:#191b1f;border:1px solid rgba(255,255,255,.08)}
+  .track strong{display:block;font-size:15px}
+  .track span{color:#b4bac4;font-size:13px}
+  .actions{display:grid;gap:10px}
+  a.btn,button.btn{display:inline-flex;align-items:center;justify-content:center;height:44px;border-radius:12px;font:inherit;font-weight:700;text-decoration:none;cursor:pointer;border:0}
+  .primary{background:#4ade9a;color:#04150d}
+  .secondary{background:#22252b;color:#f2f4f7;border:1px solid rgba(255,255,255,.12)}
+  .note{margin:0;font-size:12.5px;color:#8c939e}
+</style>
+</head>
+<body>
+  <div class="card">
+    <span class="kicker">MORA · Совместное прослушивание</span>
+    <h1>${esc(code)}</h1>
+    ${nowTitle ? `<div class="track"><strong>${esc(nowTitle)}</strong><span>${esc(nowArtist)}</span></div>` : hostName ? `<p class="note">Хост комнаты: ${esc(hostName)}</p>` : ''}
+    <div class="actions">
+      <a class="btn primary" href="${esc(deepLink)}">Открыть в MORA</a>
+      <button class="btn secondary" type="button" onclick="navigator.clipboard?.writeText('${esc(code)}');this.textContent='Код скопирован ✓'">Скопировать код ${esc(code)}</button>
+    </div>
+    <p class="note">Если приложение MORA уже установлено на ПК, оно откроется автоматически.</p>
+  </div>
+  <script>location.href=${JSON.stringify(deepLink)};</script>
+</body>
+</html>`;
+      return new Response(html, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+
     if (parts[0] === 'room' && parts[1] === 'create' && request.method === 'POST') {
       const code = makeRoomCode();
       const stub = env.ROOMS.get(env.ROOMS.idFromName(code));

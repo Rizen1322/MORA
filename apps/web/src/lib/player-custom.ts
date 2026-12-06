@@ -64,6 +64,7 @@ export interface PlayerCustomLayout {
   backdropStyle?: BackdropStyle;
   showVolume: boolean;
   showControlPanel: boolean;
+  showRoomOverlay?: boolean;
   fontFamily: PlayerFontFamily;
 }
 
@@ -78,6 +79,7 @@ export interface PlayerCustomConfig {
     radius: number | null;
     glassBlur?: number | null;
     ambientIntensity?: number | null;
+    showRoomReactions?: boolean;
   };
   blocks: CustomBlock[];
   customCss: string;
@@ -207,7 +209,7 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   scrubberStyle: PLAYER_PRESETS.studio.scrubberStyle,
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
   home: { order: ALL_HOME_BLOCKS, hidden: [] },
-  app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null },
+  app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null, showRoomReactions: true },
   blocks: [],
   customCss: '',
   customVars: {},
@@ -365,6 +367,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       backdropStyle,
       showVolume: boolChoice(lay?.showVolume, base.layout.showVolume),
       showControlPanel: boolChoice(lay?.showControlPanel, base.layout.showControlPanel),
+      showRoomOverlay: boolChoice(lay?.showRoomOverlay, true),
     },
     home: {
       order: [...new Set([...sanitizeIds(r.home?.order, homeIds), ...homeIds])],
@@ -375,6 +378,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       radius: radiusChoice(r.app?.radius, 36),
       glassBlur: radiusChoice(r.app?.glassBlur, 32),
       ambientIntensity: radiusChoice(r.app?.ambientIntensity, 100),
+      showRoomReactions: boolChoice(r.app?.showRoomReactions, true),
     },
     blocks,
     customCss,
@@ -584,6 +588,7 @@ export function applyPlayerPreset(presetId: Exclude<PlayerPresetId, 'custom'>): 
     scrubberStyle: p.scrubberStyle,
     layout: {
       ...p.layout,
+      showRoomOverlay: currentConfig.layout.showRoomOverlay,
       controlsOrder: [...p.layout.controlsOrder, ...currentConfig.layout.controlsOrder.filter((id) => id.startsWith('custom-'))],
       hiddenBlocks: currentConfig.layout.hiddenBlocks.filter((id) => id.startsWith('custom-')),
     },

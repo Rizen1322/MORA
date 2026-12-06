@@ -47,7 +47,16 @@ export interface DesktopBridge {
   openDataFolder(): Promise<string>;
   importLibrary(): Promise<{ status: 'done' | 'cancelled' | 'error'; message?: string }>;
   restartBackend(): Promise<void>;
-  reportPlayer(s: { playing: boolean; title: string; artist: string }): void;
+  reportPlayer(s: {
+    playing: boolean;
+    title: string;
+    artist: string;
+    liked?: boolean;
+    muted?: boolean;
+    volume?: number;
+    roomCode?: string | null;
+    roomMembers?: number;
+  }): void;
   reportMediaTrack?(s: { token: string; title: string; artist: string; album: string; coverUrl: string | null }): void;
   onCommand(cb: (cmd: 'toggle' | 'play' | 'pause' | 'next' | 'prev') => void): () => void;
   onSeek?(cb: (position: number) => void): () => void;

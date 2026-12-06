@@ -253,7 +253,7 @@ export function ScrobbleSettings() {
         </div>
       </div>
 
-      <div style={{ display: 'grid', gap: 12, padding: '4px 0 14px' }}>
+      <div style={{ display: 'grid', gap: 12, padding: '4px 16px 14px' }}>
         <Field
           id="scrobble-lastfm-key"
           label={t('scrobble.lastfmKeyLabel')}
@@ -292,7 +292,7 @@ export function ScrobbleSettings() {
         </div>
       </div>
 
-      <div style={{ display: 'grid', gap: 12, padding: '4px 0 14px' }}>
+      <div style={{ display: 'grid', gap: 12, padding: '4px 16px 14px' }}>
         <Field
           id="scrobble-listenbrainz-token"
           label={t('scrobble.lbTokenLabel')}
@@ -302,7 +302,7 @@ export function ScrobbleSettings() {
         />
       </div>
 
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '4px 0 10px' }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '4px 16px 10px' }}>
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={submit}>
           {t('common.save')}
         </button>
@@ -324,7 +324,7 @@ export function ScrobbleSettings() {
         </button>
       </div>
 
-      <div style={{ display: 'grid', gap: 6, paddingBottom: 12 }}>
+      <div style={{ display: 'grid', gap: 6, padding: '2px 16px 14px' }}>
         <p className="caption muted">
           {config.enabled && (status.lastfmConfigured || status.listenbrainzConfigured) ? t('scrobble.statusOn') : t('scrobble.statusOff')} · {t('scrobble.pending', { count: status.pending })}
           {status.active > 0 ? ` · ${t('scrobble.active', { count: status.active })}` : ''}

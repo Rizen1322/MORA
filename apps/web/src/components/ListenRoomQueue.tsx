@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowUp, MagnifyingGlass, MusicNote, Play, Playlist, Plus, Shuffle, Trash } from '@phosphor-icons/react';
 import { useT } from '../i18n/index.ts';
 import { api, type ListenRoomNextTrack, type ListenRoomQueueItem, type PublicSource } from '../lib/api.ts';
-import { normalizeRoomSearch, roomTrackFromLibrary, roomTrackFromPublic, roomTrackLink, type RoomTrack, type RoomTrackLink } from '../lib/room-client.ts';
+import { normalizeRoomSearch, resolveLocalRoomCover, roomTrackFromLibrary, roomTrackFromPublic, roomTrackLink, type RoomTrack, type RoomTrackLink } from '../lib/room-client.ts';
 import { useApp } from '../store/app.ts';
 import { Cover } from './common.tsx';
 import '../styles/listen-room.css';
@@ -215,7 +215,7 @@ export function ListenRoomQueue({
                 const canRemove = !!onRemove && (isHost || (memberId && (!track.addedById || track.addedById === memberId)));
                 return (
                   <li key={track.id} className="listen-room-track">
-                    <Cover url={tracks.get(track.trackId)?.coverUrl ?? track.coverUrl} seed={track.trackId} size={40} />
+                    <Cover url={resolveLocalRoomCover(track, tracks)} seed={track.trackId} size={40} />
                     <div className="listen-room-track-text">
                       <strong title={track.title}>{track.title}</strong>
                       <span>{[track.artist, track.addedBy, track.source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music')
@@ -253,7 +253,7 @@ export function ListenRoomQueue({
               <ol className="listen-room-tracks" aria-label={tr('Следующие треки волны', 'Upcoming wave tracks')}>
                 {upcoming.map((track, idx) => (
                   <li key={`${track.title}-${track.artist}-${idx}`} className="listen-room-track is-live-preview">
-                    <Cover url={track.coverUrl ?? null} seed={`${track.title}-${track.artist}`} size={40} />
+                    <Cover url={resolveLocalRoomCover(track, tracks)} seed={`${track.title}-${track.artist}`} size={40} />
                     <div className="listen-room-track-text">
                       <strong title={track.title}>{track.title}</strong>
                       <span>{[track.artist, track.source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music')

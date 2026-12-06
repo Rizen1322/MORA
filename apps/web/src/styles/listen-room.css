@@ -1105,9 +1105,8 @@
 }
 
 .room-chat-feed {
-  flex: 1 1 200px;
-  min-height: 180px;
-  max-height: 360px;
+  flex: 1 1 0;
+  min-height: 220px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1682,330 +1681,42 @@
 }
 
 /* ============================================================
- * 5-Second Combo / Spam Mega-Effects
+ * 5-Second Combo / Spam Mega-Effects (Canvas Engine)
  * ============================================================ */
 .room-mega-layer,
-.room-mega-wrap {
+.room-mega-canvas {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   overflow: hidden;
 }
 
-.room-mega-fire,
-.room-mega-heart,
-.room-mega-clap,
-.room-mega-mind,
-.room-mega-vibe,
-.room-mega-rain,
-.room-mega-dance,
-.room-mega-bolt {
-  position: absolute;
-  inset: 0;
-  animation: room-mega-fade var(--mega-dur, 5200ms) ease-out forwards;
-}
-
-@keyframes room-mega-fade {
-  0% { opacity: 0; }
-  8% { opacity: 1; }
-  82% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
-/* 1. Fire blaze along the bottom edge */
-.room-mega-fire-bed {
-  position: absolute;
-  left: -5%;
-  right: -5%;
-  bottom: -24px;
-  height: 190px;
-  background: radial-gradient(ellipse 65% 85% at 50% 100%, rgba(255, 112, 34, 0.72), rgba(255, 59, 48, 0.36) 52%, transparent 78%);
-  filter: blur(18px);
-  animation: room-mega-bed-pulse 900ms ease-in-out infinite alternate;
-}
-
-.room-mega-flame {
-  position: absolute;
-  bottom: -18px;
-  width: 96px;
-  height: 155px;
-  border-radius: 50% 50% 35% 35% / 75% 75% 25% 25%;
-  background: radial-gradient(circle at 50% 78%, rgba(255, 245, 168, 0.92), rgba(255, 136, 40, 0.85) 48%, rgba(230, 42, 42, 0.05) 84%);
-  filter: blur(6px);
-  transform-origin: bottom center;
-  animation: room-mega-flame-dance 740ms ease-in-out infinite alternate;
-}
-
-.room-mega-ember {
-  position: absolute;
-  bottom: 12px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #ffe07d;
-  box-shadow: 0 0 10px #ff7b29;
-  animation: room-mega-ember-rise 1800ms ease-out infinite;
-}
-
-@keyframes room-mega-bed-pulse {
-  from { transform: scaleY(0.92); }
-  to { transform: scaleY(1.12); }
-}
-
-@keyframes room-mega-flame-dance {
-  0% { transform: scaleY(calc(var(--fl-scale, 1) * 0.82)) scaleX(0.95) skewX(-3deg); opacity: 0.72; }
-  100% { transform: scaleY(calc(var(--fl-scale, 1) * 1.18)) scaleX(1.06) skewX(3deg); opacity: 0.96; }
-}
-
-@keyframes room-mega-ember-rise {
-  0% { opacity: 0; transform: translate3d(0, 0, 0) scale(0.5); }
-  18% { opacity: 1; }
-  100% { opacity: 0; transform: translate3d(24px, -38vh, 0) scale(0.2); }
-}
-
-/* 2. Heartbeat screen vignette & rose rings */
-.room-mega-heart-vignette {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 55%, transparent 45%, rgba(248, 43, 94, 0.28) 100%);
-  animation: room-mega-pulse 860ms ease-in-out infinite alternate;
-}
-
-.room-mega-heart-ring {
-  position: absolute;
+.room-mega-banner {
+  position: fixed;
+  top: 76px;
   left: 50%;
-  top: 50%;
-  width: 240px;
-  height: 240px;
-  margin: -120px 0 0 -120px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 102, 146, 0.55);
-  box-shadow: 0 0 36px rgba(248, 43, 94, 0.35);
-  animation: room-mega-shock 1900ms cubic-bezier(0.16, 0.8, 0.3, 1) infinite;
-}
-
-.room-mega-heart-ring.is-2 {
-  animation-delay: 850ms;
-}
-
-.room-mega-spark {
-  position: absolute;
-  bottom: 10px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: room-mega-ember-rise 2200ms ease-out infinite;
-}
-
-.room-mega-spark.is-rose {
-  background: #ff80a4;
-  box-shadow: 0 0 14px #f82b5e;
-}
-
-@keyframes room-mega-pulse {
-  from { opacity: 0.45; }
-  to { opacity: 0.95; }
-}
-
-/* 3. Encore stage spotlights & gold confetti */
-.room-mega-beam {
-  position: absolute;
-  top: -15%;
-  width: 34vw;
-  height: 140vh;
-  background: linear-gradient(180deg, rgba(255, 224, 122, 0.32), rgba(255, 184, 56, 0.08) 55%, transparent 82%);
-  transform-origin: top center;
-  filter: blur(12px);
-}
-
-.room-mega-beam.is-left {
-  left: 8%;
-  animation: room-mega-sweep-a 2400ms ease-in-out infinite alternate;
-}
-
-.room-mega-beam.is-right {
-  right: 8%;
-  animation: room-mega-sweep-b 2400ms ease-in-out infinite alternate;
-}
-
-.room-mega-confetti {
-  position: absolute;
-  top: -20px;
-  width: 8px;
-  height: 14px;
-  border-radius: 3px;
-  animation: room-mega-fall 2200ms linear infinite;
-}
-
-.room-mega-confetti.is-gold {
-  background: linear-gradient(180deg, #fff2a6, #f59e0b);
-}
-
-.room-mega-confetti.is-disco-0 { background: #ff4f87; }
-.room-mega-confetti.is-disco-1 { background: #4ade9a; }
-.room-mega-confetti.is-disco-2 { background: #60a5fa; }
-
-@keyframes room-mega-sweep-a {
-  from { transform: rotate(-18deg); }
-  to { transform: rotate(16deg); }
-}
-
-@keyframes room-mega-sweep-b {
-  from { transform: rotate(18deg); }
-  to { transform: rotate(-16deg); }
-}
-
-@keyframes room-mega-fall {
-  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(0deg); }
-  12% { opacity: 0.95; }
-  100% { opacity: 0; transform: translate3d(28px, 102vh, 0) rotate(260deg); }
-}
-
-/* 4. Mind-blown plasma shockwave rings */
-.room-mega-shock {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 220px;
-  height: 220px;
-  margin: -110px 0 0 -110px;
-  border-radius: 50%;
-  border: 3px solid rgba(167, 139, 250, 0.72);
-  box-shadow: 0 0 42px rgba(255, 79, 135, 0.45), inset 0 0 32px rgba(123, 245, 190, 0.25);
-  animation: room-mega-shock 1700ms cubic-bezier(0.14, 0.82, 0.25, 1) infinite;
-}
-
-.room-mega-shock.is-2 {
-  border-color: rgba(255, 122, 89, 0.68);
-  animation-delay: 520ms;
-}
-
-.room-mega-shock.is-3 {
-  border-color: rgba(74, 222, 154, 0.68);
-  animation-delay: 1040ms;
-}
-
-@keyframes room-mega-shock {
-  0% { opacity: 0.95; transform: scale(0.25); }
-  100% { opacity: 0; transform: scale(5.4); }
-}
-
-/* 5. Studio jade equalizer along bottom */
-.room-mega-eq-bed {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 150px;
-  background: linear-gradient(0deg, rgba(74, 222, 154, 0.22), transparent);
-}
-
-.room-mega-eq {
-  position: absolute;
-  left: 3%;
-  right: 3%;
-  bottom: 0;
-  height: 120px;
-  display: grid;
-  grid-template-columns: repeat(28, minmax(0, 1fr));
-  align-items: end;
-  gap: 6px;
-}
-
-.room-mega-eq-bar {
-  height: 100%;
-  border-radius: 6px 6px 0 0;
-  background: linear-gradient(180deg, #93f2c0, #4ade9a 55%, rgba(74, 222, 154, 0.15));
-  transform-origin: bottom;
-  animation: room-mega-eq-bounce 560ms ease-in-out infinite alternate;
-}
-
-@keyframes room-mega-eq-bounce {
-  0% { transform: scaleY(0.18); opacity: 0.55; }
-  100% { transform: scaleY(1); opacity: 0.92; }
-}
-
-/* 6. Rainstorm streaks & cool mist */
-.room-mega-rain-mist {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 180px;
-  background: linear-gradient(0deg, rgba(46, 150, 255, 0.24), transparent);
-}
-
-.room-mega-drop {
-  position: absolute;
-  top: -80px;
-  width: 2px;
-  height: 76px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
   border-radius: 99px;
-  background: linear-gradient(180deg, transparent, rgba(124, 231, 255, 0.8));
-  animation: room-mega-rain-fall 1150ms linear infinite;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(14, 16, 20, 0.72);
+  backdrop-filter: blur(14px);
+  color: #f4f7f5;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  animation: room-mega-banner-in 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes room-mega-rain-fall {
-  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(10deg); }
-  15% { opacity: 0.85; }
-  100% { opacity: 0; transform: translate3d(-44px, 112vh, 0) rotate(10deg); }
-}
-
-/* 7. Disco lasers */
-.room-mega-laser {
-  position: absolute;
-  top: -10%;
-  width: 4px;
-  height: 145vh;
-  transform-origin: top center;
-  filter: blur(1px);
-}
-
-.room-mega-laser.is-a {
-  left: 20%;
-  background: linear-gradient(180deg, rgba(255, 79, 135, 0.85), transparent 85%);
-  box-shadow: 0 0 18px #ff4f87;
-  animation: room-mega-sweep-a 1600ms ease-in-out infinite alternate;
-}
-
-.room-mega-laser.is-b {
-  left: 50%;
-  background: linear-gradient(180deg, rgba(74, 222, 154, 0.85), transparent 85%);
-  box-shadow: 0 0 18px #4ade9a;
-  animation: room-mega-sweep-b 1400ms ease-in-out infinite alternate;
-}
-
-.room-mega-laser.is-c {
-  left: 80%;
-  background: linear-gradient(180deg, rgba(96, 165, 250, 0.85), transparent 85%);
-  box-shadow: 0 0 18px #60a5fa;
-  animation: room-mega-sweep-a 1800ms ease-in-out infinite alternate-reverse;
-}
-
-/* 8. Electric lightning arcs */
-.room-mega-bolt-flash {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 45%, rgba(255, 233, 125, 0.16), transparent 68%);
-  animation: room-mega-flash 650ms ease-in-out infinite alternate;
-}
-
-.room-mega-bolt-svg {
-  position: absolute;
-  top: 8%;
-  width: clamp(90px, 12vw, 150px);
-  height: auto;
-  filter: drop-shadow(0 0 18px rgba(255, 208, 56, 0.85));
-  animation: room-mega-flash 520ms ease-in-out infinite alternate;
-}
-
-.room-mega-bolt-svg.is-left { left: 4%; }
-.room-mega-bolt-svg.is-right { right: 4%; animation-delay: 240ms; }
-
-@keyframes room-mega-flash {
-  0%, 35% { opacity: 0.25; }
-  65% { opacity: 0.98; }
-  100% { opacity: 0.55; }
+@keyframes room-mega-banner-in {
+  from { opacity: 0; transform: translate(-50%, -10px) scale(0.94); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
 
 /* ============================================================
