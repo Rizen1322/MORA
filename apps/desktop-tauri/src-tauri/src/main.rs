@@ -568,7 +568,7 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     let hidden = env::var_os("AUTOMIX_TEST").is_some();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(format!("{origin}/").parse()?))
         .title("MORA").decorations(false).inner_size(1280.0, 820.0).min_inner_size(960.0, 680.0).visible(false)
-        .background_color(tauri::window::Color(5, 13, 10, 255))
+        .background_color(tauri::window::Color(12, 13, 15, 255))
         .data_directory(profile.join("webview2")).initialization_script(script)
         // Tauri's native file-drop handler swallows HTML5 drag-and-drop in WebView2 (queue, playlists).
         .disable_drag_drop_handler()

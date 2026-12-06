@@ -152,7 +152,7 @@ export function WaveformSeekbar({
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [peaks, setPeaks] = useState<number[] | null>(() => (trackId ? peaksCache.get(trackId) ?? null : null));
   const analysisStatus = useApp((s) => (trackId ? s.tracks.get(trackId)?.analysis.status : undefined));
-  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
+  const theme = useApp((s) => s.settings?.ui.theme ?? 'dark');
 
   useEffect(() => {
     if (!trackId) {

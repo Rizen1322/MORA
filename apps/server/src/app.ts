@@ -84,7 +84,8 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   const ffmpegVersion = await ff.version();
   const lib = new Library(db, cfg, ff, events);
   const ytdlp = new YtDlp({ bin: cfg.ytdlp, jsRuntime: cfg.ytdlpJsRuntime, runtimeIsElectron: cfg.ytdlpRuntimeIsElectron,
-    ffmpegDir: path.isAbsolute(cfg.ffmpeg) ? path.dirname(cfg.ffmpeg) : null, cacheDir: path.join(cfg.dataDir, 'cache', 'yt-dlp'), concurrency: 2, proxies: cfg.publicProxies });
+    ffmpegDir: path.isAbsolute(cfg.ffmpeg) ? path.dirname(cfg.ffmpeg) : null, cacheDir: path.join(cfg.dataDir, 'cache', 'yt-dlp'), concurrency: 2, proxies: cfg.publicProxies,
+    getQuality: () => cfg.desktopAudioQuality });
   const publicMusic = new PublicMusic(db, lib, ff, cfg, ytdlp);
   const providers = new ProviderRegistry(db, cfg, lib, publicMusic);
   if (getSettings(db).yandex.uncensored) providers.yandex.warmUncensored();

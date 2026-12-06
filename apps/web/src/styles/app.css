@@ -8,16 +8,16 @@
  */
 :root {
   color-scheme: dark;
-  --bg: #050d0a;
-  --surface-1: #0a1712;
-  --surface-2: #10221a;
-  --surface-3: #183126;
-  --surface-4: #1f3d30;
-  --line: rgba(196, 240, 214, 0.08);
-  --line-strong: rgba(196, 240, 214, 0.16);
-  --text: #ecf5ee;
-  --text-2: #b3c9bb;
-  --text-3: #93ad9f;
+  --bg: #0c0d0f;
+  --surface-1: #121316;
+  --surface-2: #191b1f;
+  --surface-3: #22252b;
+  --surface-4: #2c3038;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --text: #f2f4f7;
+  --text-2: #b4bac4;
+  --text-3: #8c939e;
   --on-accent: #04150d;
   --accent: #4ade9a;
   --accent-soft: #93f2c0;
@@ -27,8 +27,8 @@
   --on-glow: #1d1404;
   --danger: #ff9585;
   --ok: #93f2c0;
-  --art: 28 74 52;
-  --art-2: 8 26 18;
+  --art: 42 48 58;
+  --art-2: 18 20 24;
   --font-ui: 'Onest Variable', Onest, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Unbounded Variable', Unbounded, 'Onest Variable', ui-sans-serif, sans-serif;
   --radius-card: 14px;
@@ -36,8 +36,8 @@
   --radius-art: 10px;
   --radius-key: 32%;
   --radius-pill: 9999px;
-  --shadow-lg: 0 18px 40px -12px rgba(0, 8, 4, 0.7), 0 2px 6px rgba(0, 8, 4, 0.4);
-  --shadow-art: 0 22px 44px -18px rgba(0, 10, 5, 0.85);
+  --shadow-lg: 0 18px 40px -12px rgba(0, 0, 0, 0.7), 0 2px 6px rgba(0, 0, 0, 0.4);
+  --shadow-art: 0 22px 44px -18px rgba(0, 0, 0, 0.85);
   --sidebar-w: 232px;
   --queue-w: 340px;
   --player-h: 102px;

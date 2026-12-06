@@ -124,7 +124,7 @@ function glideArt(target: [Rgb, Rgb], instant: boolean) {
  */
 export function useArtColor(url: string | null | undefined, nextUrl?: string | null, k = 0): void {
   const reduced = useReducedMotion();
-  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
+  const theme = useApp((s) => s.settings?.ui.theme ?? 'dark');
   const dynamicTheme = theme === 'dynamic';
   const [pairs, setPairs] = useState<[[Rgb, Rgb], [Rgb, Rgb]] | null>(null);
   useEffect(() => {

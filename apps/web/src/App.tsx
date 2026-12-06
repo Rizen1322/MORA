@@ -229,7 +229,8 @@ export function App() {
     };
   }, []);
   const motion = useApp((s) => s.settings?.ui.motion ?? 'system');
-  const theme = useApp((s) => s.settings?.ui.theme ?? 'emerald');
+  const rawTheme = useApp((s) => s.settings?.ui.theme);
+  const theme = rawTheme === 'amoled' || rawTheme === 'dynamic' || rawTheme === 'light' ? rawTheme : 'dark';
   useEffect(() => { document.documentElement.dataset.motion = motion; }, [motion]);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   const queueOpen = useApp((s) => s.queueOpen);

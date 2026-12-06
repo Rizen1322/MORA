@@ -25,6 +25,7 @@ export interface YtDlpConfig {
   cacheDir: string;
   concurrency: number;
   proxies?: { youtube?: string; soundcloud?: string };
+  getQuality?: () => 'economy' | 'high' | 'lossless' | undefined;
 }
 
 export class ResolverError extends Error {
@@ -257,12 +258,13 @@ export class YtDlp {
     const warmed = opts.skipWarm ? null : this.warmInfo(target);
     const infoFile = path.join(stagingDir, '.source-info.json');
     if (warmed) await fsp.writeFile(infoFile, JSON.stringify(warmed));
+    const format = this.cfg.getQuality?.() === 'economy' ? 'bestaudio[abr<=96]/worstaudio/bestaudio/best' : 'bestaudio/best';
     // yt-dlp keeps site challenges/format selection; direct playback bytes use the pooled native client.
     const host = new URL(target).hostname;
     // shortcut: YouTube keeps yt-dlp's transport after a measured CDN slowdown; require live parity before enabling native transfers.
     if (opts.preserveContainer && (host === 'soundcloud.com' || host.endsWith('.soundcloud.com')) && rustNetworkEnabled()) {
       try {
-        const raw = await this.run(['-f', 'bestaudio/best', '--skip-download', '-J', ...(warmed ? ['--load-info-json', infoFile] : ['--', target])],
+        const raw = await this.run(['-f', format, '--skip-download', '-J', ...(warmed ? ['--load-info-json', infoFile] : ['--', target])],
           { priority: opts.priority, timeoutMs: 25000, signal: opts.signal, maxBytes: 4 << 20, networkTarget: target });
         const info = JSON.parse(raw) as Record<string, unknown>;
         const selected = Array.isArray(info.requested_downloads) && info.requested_downloads.length === 1 ? info.requested_downloads[0] as Record<string, unknown> : info;
@@ -306,7 +308,7 @@ export class YtDlp {
     let raw: string;
     try { raw = await this.run([
       // A growing reader cannot switch byte offsets from WebM into extracted Opus.
-      '-f', 'bestaudio/best', ...(opts.preserveContainer ? ['--fixup', 'never'] : ['-x']), '--no-part', '--no-mtime', '--max-filesize', `${opts.maxMb ?? 200}M`,
+      '-f', format, ...(opts.preserveContainer ? ['--fixup', 'never'] : ['-x']), '--no-part', '--no-mtime', '--max-filesize', `${opts.maxMb ?? 200}M`,
       '-P', stagingDir, '-o', '%(id)s.%(ext)s', '--print', `after_move:%(.{${fields}})j`, '--print', 'after_move:filepath', '--no-simulate',
       ...(opts.onProgress ? ['--progress', '--newline', '--progress-template', 'download:MORAPROG %(progress._percent_str)s'] : []),
       ...(warmed ? ['--load-info-json', infoFile] : ['--', target]),

@@ -1,43 +1,43 @@
 /*
  * MORA Visual Themes & Wave 2 Component Tokens:
- *   emerald (default), amoled, dynamic, light.
+ *   dark (default), amoled, dynamic, light.
  */
 
 :root,
-:root[data-theme="emerald"] {
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --tint-subtle: rgba(196, 240, 214, 0.06);
-  --tint-hover: rgba(196, 240, 214, 0.11);
-  --tint-track: rgba(196, 240, 214, 0.16);
+  --tint-subtle: rgba(255, 255, 255, 0.06);
+  --tint-hover: rgba(255, 255, 255, 0.11);
+  --tint-track: rgba(255, 255, 255, 0.16);
   --tint-accent-line: rgba(147, 242, 192, 0.45);
   --btn-primary-bg: linear-gradient(180deg, #6ae8ad, var(--accent));
   --btn-primary-hover: linear-gradient(180deg, #86f0bf, #5be6a6);
-  --btn-primary-shadow: 0 10px 24px -10px rgba(74, 222, 154, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  --btn-primary-shadow: 0 10px 24px -10px rgba(74, 222, 154, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.35);
   --play-circle-bg: linear-gradient(145deg, var(--accent-soft), var(--accent) 55%, #27b874);
-  --play-circle-shadow: 0 12px 26px -10px rgba(74, 222, 154, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -2px 0 rgba(0, 40, 20, 0.18);
-  --dock-bg: radial-gradient(ellipse at 0% 80%, rgb(var(--art) / 0.3), transparent 40%), linear-gradient(120deg, #14271bed, #0b1912f5);
-  --dock-border: rgba(188, 232, 205, 0.1);
-  --mini-bg: linear-gradient(115deg, rgb(var(--art) / 0.8), #102319ee);
-  --tabbar-bg: linear-gradient(to top, #030a07 55%, rgba(3, 10, 7, 0.82));
-  --hero-bg: radial-gradient(ellipse at 75% 65%, #346b4535, transparent 60%), linear-gradient(130deg, #173a28, #0b1c14);
-  --session-bg: radial-gradient(ellipse at 50% 25%, rgb(var(--art) / 0.45), transparent 75%), #10231a;
-  --discover-bg: linear-gradient(140deg, #20382a, #102018);
-  --head-sticky-bg: rgb(10 23 18 / 0.9);
-  --menu-bg: color-mix(in srgb, var(--accent) 16%, var(--surface-2));
-  --toast-bg: rgb(24 49 38 / 0.94);
-  --modal-back-bg: rgba(2, 8, 5, 0.7);
-  --lyrics-bg: rgba(3, 12, 8, 0.86);
-  --lyrics-border: rgba(222, 246, 232, 0.12);
-  --lyrics-text: #c1cdc6;
-  --lyrics-text-past: #a2b4a9;
-  --lyrics-text-now: #f5fff9;
-  --lyrics-plain: #e0ebe4;
-  --lyrics-empty: #cfddd4;
-  --app-glow: radial-gradient(60% 50% at 0% 0%, rgba(40, 110, 78, 0.22), transparent 70%), radial-gradient(40% 40% at 100% 100%, rgb(var(--art) / 0.16), transparent 70%);
-  --main-art-wash: radial-gradient(120% 420px at 15% -80px, rgb(var(--art) / 0.42), transparent 70%), linear-gradient(180deg, rgb(var(--art) / 0.1), transparent 520px);
-  --wave-source-bg: rgba(6, 17, 11, 0.6);
-  --wave-source-active: #284c38;
-  --wave-tuning-bg: rgba(13, 32, 23, 0.95);
+  --play-circle-shadow: 0 12px 26px -10px rgba(74, 222, 154, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -2px 0 rgba(0, 40, 20, 0.18);
+  --dock-bg: radial-gradient(ellipse at 0% 80%, rgb(var(--art) / 0.24), transparent 40%), linear-gradient(120deg, #181a1fed, #101114f5);
+  --dock-border: rgba(255, 255, 255, 0.1);
+  --mini-bg: linear-gradient(115deg, rgb(var(--art) / 0.55), #131519ee);
+  --tabbar-bg: linear-gradient(to top, #0c0d0f 55%, rgba(12, 13, 15, 0.82));
+  --hero-bg: radial-gradient(ellipse at 75% 65%, rgba(74, 222, 154, 0.12), transparent 60%), linear-gradient(130deg, #1b1d23, #111317);
+  --session-bg: radial-gradient(ellipse at 50% 25%, rgb(var(--art) / 0.35), transparent 75%), #14161a;
+  --discover-bg: linear-gradient(140deg, #1e2128, #131519);
+  --head-sticky-bg: rgb(18 19 22 / 0.9);
+  --menu-bg: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+  --toast-bg: rgb(26 29 35 / 0.94);
+  --modal-back-bg: rgba(6, 7, 9, 0.72);
+  --lyrics-bg: rgba(12, 13, 16, 0.88);
+  --lyrics-border: rgba(255, 255, 255, 0.12);
+  --lyrics-text: #c3c8d0;
+  --lyrics-text-past: #9aa2ad;
+  --lyrics-text-now: #ffffff;
+  --lyrics-plain: #e2e6ec;
+  --lyrics-empty: #cbd1d9;
+  --app-glow: radial-gradient(60% 50% at 0% 0%, rgba(255, 255, 255, 0.04), transparent 70%), radial-gradient(40% 40% at 100% 100%, rgb(var(--art) / 0.14), transparent 70%);
+  --main-art-wash: radial-gradient(120% 420px at 15% -80px, rgb(var(--art) / 0.32), transparent 70%), linear-gradient(180deg, rgb(var(--art) / 0.08), transparent 520px);
+  --wave-source-bg: rgba(18, 20, 24, 0.72);
+  --wave-source-active: #272b33;
+  --wave-tuning-bg: rgba(20, 22, 27, 0.95);
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2393f2c0' fill='none' stroke-width='1.5'/%3E%3C/svg%3E");
 }
 

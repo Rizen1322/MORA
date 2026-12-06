@@ -357,7 +357,7 @@ function SplashRow() {
 }
 
 const THEME_OPTIONS: { id: UiTheme; label: string; desc: string; bg: string; card: string; accent: string }[] = [
-  { id: 'emerald', label: 'Изумрудная', desc: 'Хвойная ночь', bg: '#050d0a', card: '#10221a', accent: '#4ade9a' },
+  { id: 'dark', label: 'Тёмная', desc: 'Классическая тёмная', bg: '#0c0d0f', card: '#191b1f', accent: '#4ade9a' },
   { id: 'amoled', label: 'AMOLED Чёрная', desc: 'Чистый чёрный фон', bg: '#000000', card: '#0d0d0d', accent: '#4ade9a' },
   { id: 'dynamic', label: 'Динамическая обложка', desc: 'Палитра текущего трека', bg: '#0c1014', card: 'linear-gradient(135deg, #275675, #6c2d4f)', accent: '#f5c86e' },
   { id: 'light', label: 'Светлая', desc: 'Дневной режим', bg: '#f4f7f5', card: '#ffffff', accent: '#138452' },
@@ -651,9 +651,9 @@ function LanSyncGroup() {
 const mb = (bytes: number, unit = 'МБ') => `${(bytes / 1024 / 1024).toFixed(0)} ${unit}`;
 
 const AUDIO_QUALITIES = [
-  { mode: 'economy', title: 'Экономия трафика', enTitle: 'Data saver', description: 'Меньше данных при новых загрузках из Яндекс Музыки.', enDescription: 'Uses less data for new Yandex Music downloads.' },
-  { mode: 'high', title: 'Хорошее', enTitle: 'High quality', description: 'Максимальный доступный битрейт Яндекс Музыки.', enDescription: 'Highest available bitrate from Yandex Music.' },
-  { mode: 'lossless', title: 'Lossless', enTitle: 'Lossless', description: 'Вывод до 24 бит / 192 кГц для файлов без потерь.', enDescription: 'Up to 24-bit / 192 kHz output for lossless files.' },
+  { mode: 'economy', title: 'Экономия трафика', enTitle: 'Data saver', description: 'Сниженный битрейт для новых загрузок из всех онлайн-источников.', enDescription: 'Lower bitrate for new downloads from all online sources.' },
+  { mode: 'high', title: 'Хорошее', enTitle: 'High quality', description: 'Максимальный доступный битрейт для всех онлайн-источников.', enDescription: 'Highest available bitrate across all online sources.' },
+  { mode: 'lossless', title: 'Lossless', enTitle: 'Lossless', description: 'Максимальное качество всех источников и вывод до 24 бит / 192 кГц для файлов без потерь.', enDescription: 'Highest quality across all sources plus up to 24-bit / 192 kHz output for lossless files.' },
 ] as const;
 
 function AudioQuality() {
@@ -745,7 +745,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
     else next.add(styleId);
     set({ disabledDjStyles: [...next] });
   };
-  const currentTheme: UiTheme = s.ui.theme ?? 'emerald';
+  const currentTheme: UiTheme = s.ui.theme === 'amoled' || s.ui.theme === 'dynamic' || s.ui.theme === 'light' ? s.ui.theme : 'dark';
   const categories: { id: GeneralSection; label: string; Icon: typeof SpeakerHigh }[] = [
     { id: 'playback', label: t('settings.cat.playback'), Icon: SpeakerHigh },
     { id: 'appearance', label: t('settings.cat.appearance'), Icon: Palette },
@@ -991,7 +991,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
             <div className="theme-swatches" role="group" aria-label={tr('Тема оформления', 'Theme')}>
               {THEME_OPTIONS.map((th) => {
                 const themeEn: Record<UiTheme, [string, string]> = {
-                  emerald: ['Emerald', 'Pine night'],
+                  dark: ['Dark', 'Classic dark'],
                   amoled: ['AMOLED Black', 'Pure black background'],
                   dynamic: ['Dynamic Cover', 'Palette of current track'],
                   light: ['Light', 'Daytime mode'],

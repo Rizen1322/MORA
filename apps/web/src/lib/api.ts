@@ -199,7 +199,7 @@ export interface ExternalTrack {
   libraryTrackId?: string | null;
 }
 
-export type UiTheme = 'emerald' | 'amoled' | 'dynamic' | 'light';
+export type UiTheme = 'dark' | 'amoled' | 'dynamic' | 'light';
 
 export interface AppSettings {
   automix: AutoMixSettings;

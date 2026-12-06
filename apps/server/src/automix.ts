@@ -37,7 +37,7 @@ export interface AppSettings {
   automix: AutoMixSettings;
   /** continueRadio: a finished queue goes on as a station of similar music. */
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: 'emerald'|'amoled'|'dynamic'|'light' };
+  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: 'dark'|'amoled'|'dynamic'|'light' };
   sound: SoundSettings;
   yandex: YandexIntegrationSettings;
   /** autoLiked: liking an online track also downloads it for offline listening. */
@@ -61,7 +61,7 @@ export interface YandexIntegrationSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   automix: DEFAULT_AUTOMIX_SETTINGS,
   wave: { mood: 'normal', diversity: 'balanced', mode: 'normal', continueRadio: true },
-  ui: { showDiagnostics: false, theme: 'emerald' },
+  ui: { showDiagnostics: false, theme: 'dark' },
   sound: sanitizeSound(undefined),
   yandex: { syncLikes: true, syncDislikes: true, importLikes: true, waveFeedback: true, uncensored: false },
   downloads: { autoLiked: false },
@@ -89,7 +89,12 @@ export function getSettings(db: Db): AppSettings {
   return {
     automix: { ...DEFAULT_SETTINGS.automix, ...(s.automix ?? {}) },
     wave: { ...DEFAULT_SETTINGS.wave, ...(s.wave ?? {}) },
-    ui: { ...DEFAULT_SETTINGS.ui, motion: process.env.AUTOMIX_DESKTOP === '1' ? 'full' : 'system', ...(s.ui ?? {}) },
+    ui: {
+      ...DEFAULT_SETTINGS.ui,
+      motion: process.env.AUTOMIX_DESKTOP === '1' ? 'full' : 'system',
+      ...(s.ui ?? {}),
+      theme: s.ui?.theme === 'amoled' || s.ui?.theme === 'dynamic' || s.ui?.theme === 'light' ? s.ui.theme : 'dark',
+    },
     // Older settings have no sound section: flat and bypassed.
     sound: sanitizeSound(s.sound),
     // Older settings predate the integration switches: everything stays enabled.

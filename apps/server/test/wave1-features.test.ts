@@ -98,10 +98,12 @@ describe('Wave 1 server features', () => {
     expect(saved.ui.theme).toBe('amoled');
     expect(saved.downloads.keepLikes).toBe(200);
     expect(saved.downloads.maxCacheGb).toBe(12.5);
-    expect(saved.desktop).toEqual({ discordRpc: true, globalHotkeys: false });
+    expect(saved.desktop).toEqual({ discordRpc: true, globalHotkeys: false, autoUpdateOnLaunch: false });
 
-    // Reset automix settings back to defaults for subsequent tests
-    await app.app.inject({ method: 'PUT', url: '/api/settings', payload: { automix: DEFAULT_AUTOMIX_SETTINGS } });
+    // Legacy 'emerald' theme normalizes to 'dark'; reset automix settings back to defaults
+    const legacy = await app.app.inject({ method: 'PUT', url: '/api/settings', payload: { ui: { theme: 'emerald' as never }, automix: DEFAULT_AUTOMIX_SETTINGS } });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.json().ui.theme).toBe('dark');
   });
 
   it('supports style override in GET /api/automix/plan and POST /api/automix/mix-now', async () => {

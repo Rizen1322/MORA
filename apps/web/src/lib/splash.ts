@@ -17,12 +17,12 @@ export const T = { bloom: 0.5, grid: 1.75, word: 2, dot: 2.5, hold: 2.75, fade: 
 const LINE_END = 1.7, FLOOD = 0.7, MAX_WAIT = 10;
 
 const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-const BG = hex('#050d0a');
+const BG = hex('#0c0d0f');
 const JADE = hex('#4ade9a');
 /** --glow, deepened so it holds on paper. */
 const SUN = hex('#e8a13a');
 // the ink is --bg itself: when it floods the sheet, mark and word dissolve into it without a seam
-const PAPER = '#ece3cf', GRAPH = '#f3f1ea', INK = '#050d0a';
+const PAPER = '#ece3cf', GRAPH = '#f3f1ea', INK = '#0c0d0f';
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const smooth = (v: number) => { const x = clamp(v); return x * x * (3 - 2 * x); };
 const out = (v: number) => 1 - Math.pow(1 - clamp(v), 3);

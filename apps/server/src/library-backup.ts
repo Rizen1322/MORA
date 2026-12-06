@@ -23,7 +23,7 @@ export function backupSettings(raw: AppSettings): AppSettings {
     ui: { showDiagnostics: !!raw.ui.showDiagnostics,
       motion: ['system', 'full', 'reduced'].includes(raw.ui.motion ?? '') ? raw.ui.motion : 'system',
       graphics: raw.ui.graphics === 'canvas' ? 'canvas' : 'auto',
-      theme: ['emerald', 'amoled', 'dynamic', 'light'].includes(raw.ui.theme ?? '') ? raw.ui.theme : 'emerald' },
+      theme: ['dark', 'amoled', 'dynamic', 'light'].includes(raw.ui.theme ?? '') ? raw.ui.theme : 'dark' },
     yandex: primitives(DEFAULT_SETTINGS.yandex, raw.yandex),
     downloads: { autoLiked: !!raw.downloads.autoLiked, wifiOnly: !!raw.downloads.wifiOnly,
       keepWave: [5, 10, 20, 50].includes(raw.downloads.keepWave ?? 0) ? raw.downloads.keepWave : 0,

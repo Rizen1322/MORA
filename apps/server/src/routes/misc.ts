@@ -16,7 +16,7 @@ const clampNum = (v: unknown, a: number, b: number, d: number) => {
 
 const VALID_DJ_STYLE_IDS = new Set<string>(DJ_LAB_STYLES.map((st) => st.id));
 const VALID_DJ_PROFILES = new Set<string>(['chill', 'balanced', 'club', 'chaos']);
-const VALID_THEMES = new Set<string>(['emerald', 'amoled', 'dynamic', 'light']);
+const VALID_THEMES = new Set<string>(['dark', 'amoled', 'dynamic', 'light']);
 
 export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
   const { db, providers, lib, events, pcm, analysis, automix } = s;
@@ -119,7 +119,11 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
         motion: b.ui?.motion === 'full' || b.ui?.motion === 'reduced' || b.ui?.motion === 'system' ? b.ui.motion : cur.ui.motion ?? 'system',
         graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto',
-        theme: typeof b.ui?.theme === 'string' && VALID_THEMES.has(b.ui.theme) ? b.ui.theme as AppSettings['ui']['theme'] : cur.ui.theme ?? 'emerald',
+        theme: (b.ui?.theme as string | undefined) === 'emerald'
+          ? 'dark'
+          : typeof b.ui?.theme === 'string' && VALID_THEMES.has(b.ui.theme)
+            ? b.ui.theme as AppSettings['ui']['theme']
+            : cur.ui.theme ?? 'dark',
       },
       sound: b.sound ? sanitizeSound({ ...cur.sound, ...b.sound,
         tone: b.sound.tone ? { ...cur.sound.tone, ...b.sound.tone } : cur.sound.tone }) : cur.sound,
