@@ -109,13 +109,17 @@ try {
   });
   const version = process.env.AUTOMIX_VERSION || '0.0.0';
   const updates = new AppUpdates({ currentVersion: version, enabled: !process.env.AUTOMIX_TEST && !!process.env.AUTOMIX_VERSION,
-    updater: new GithubNsisUpdater({ directory: path.join(profile, 'app-updates'), currentVersion: version, fetcher: network.fetch }) });
+    updater: new GithubNsisUpdater({ directory: path.join(profile, 'app-updates'), currentVersion: version, fetcher: network.fetch, fallbackFetcher: globalThis.fetch }) });
   updates.start();
   created.app.get('/api/desktop/app-update', async () => updates.status());
   created.app.post<{ Params: { action: string } }>('/api/desktop/app-update/:action', async (request, reply) => {
     const action = request.params.action;
     if (action === 'install-failed') return updates.installFailed();
-    if (action === 'check' || action === 'download' || action === 'cancel' || action === 'install') return updates[action]();
+    if (action === 'download') {
+      void updates.download();
+      return updates.status();
+    }
+    if (action === 'check' || action === 'cancel' || action === 'install') return updates[action]();
     return reply.code(400).send({ error: 'Некорректная команда' });
   });
   let port = 0;

@@ -123,3 +123,80 @@ it.each(['truncated', 'oversized', 'network', 'cancel', 'disk'] as const)('clean
     expect(fs.readFileSync(path.join(directory, 'MORA-Setup-0.4.3.exe'))).toEqual(installer);
   } finally { writer?.mockRestore(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+it('resumes a dropped mid-stream download using HTTP Range and verifies sha512', async () => {
+  const installer = Buffer.alloc(128 * 1024, 73);
+  installer.write('MZ', 0);
+  const metadata = feed(installer);
+  const split = 48 * 1024;
+  let calls = 0;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-app-update-resume-'));
+  const updater = new GithubNsisUpdater({
+    directory,
+    currentVersion: '0.4.2',
+    feed: 'https://feed.test/',
+    retryBaseDelayMs: 1,
+    fetcher: async (url: string, init?: RequestInit) => {
+      if (url.endsWith('latest.yml')) return metadata(url);
+      calls++;
+      if (calls === 1) {
+        let sent = false;
+        return new Response(new ReadableStream<Uint8Array>({
+          async pull(ctl) {
+            if (!sent) {
+              sent = true;
+              ctl.enqueue(installer.subarray(0, split));
+            } else {
+              await new Promise((r) => setTimeout(r, 20));
+              ctl.error(Error('HTTP body interrupted'));
+            }
+          },
+        }));
+      }
+      const range = new Headers(init?.headers).get('Range');
+      expect(range).toBe(`bytes=${split}-`);
+      return new Response(installer.subarray(split), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${split}-${installer.length - 1}/${installer.length}` },
+      });
+    },
+  });
+  const updates = new AppUpdates({ updater, currentVersion: '0.4.2', enabled: true });
+  try {
+    await updates.check();
+    expect(await updates.download()).toMatchObject({ phase: 'downloaded', percent: 100 });
+    expect(calls).toBe(2);
+    expect(fs.readFileSync(path.join(directory, 'MORA-Setup-0.4.3.exe'))).toEqual(installer);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+it('falls back to secondary fetcher after repeated primary connection failures', async () => {
+  const installer = Buffer.from('MZ fallback installer');
+  const metadata = feed(installer);
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-app-update-fallback-'));
+  const updater = new GithubNsisUpdater({
+    directory,
+    currentVersion: '0.4.2',
+    feed: 'https://feed.test/',
+    retryBaseDelayMs: 1,
+    fetcher: async (url: string) => {
+      if (url.endsWith('latest.yml')) return metadata(url);
+      primaryCalls++;
+      throw Error('HTTP request timed out');
+    },
+    fallbackFetcher: async (url: string) => {
+      fallbackCalls++;
+      return metadata(url);
+    },
+  });
+  const updates = new AppUpdates({ updater, currentVersion: '0.4.2', enabled: true });
+  try {
+    await updates.check();
+    expect(await updates.download()).toMatchObject({ phase: 'downloaded', percent: 100 });
+    expect(primaryCalls).toBe(2);
+    expect(fallbackCalls).toBe(1);
+    expect(fs.readFileSync(path.join(directory, 'MORA-Setup-0.4.3.exe'))).toEqual(installer);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});

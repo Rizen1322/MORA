@@ -107,6 +107,7 @@ fn client(app: &App, proxy: &Option<String>, fast: bool) -> Result<reqwest::Clie
     let mut builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls_config()?)
         .redirect(reqwest::redirect::Policy::none())
+        .read_timeout(Duration::from_secs(45))
         .pool_max_idle_per_host(5)
         .pool_idle_timeout(Duration::from_secs(90));
     if fast {
@@ -477,8 +478,8 @@ async fn send_with_proxies(
             let last_attempt = attempt + 1 == CONNECT_ATTEMPTS;
             let mut request = client(app, proxy, !last_attempt)?
                 .request(method.clone(), url.clone())
-                .headers(headers.clone())
-                .timeout(Duration::from_millis(timeout_ms));
+                .headers(headers.clone());
+            let _ = timeout_ms;
             if let Some(body) = body {
                 request = request.body(body.clone());
             }

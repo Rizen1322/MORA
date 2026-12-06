@@ -82,12 +82,15 @@
     );
     return status;
   };
+  const refreshUpdate = () => { void invoke('/api/desktop/app-update').then(publishUpdate, () => {}); };
+  window.addEventListener('focus', refreshUpdate);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshUpdate(); });
   const updateAction = action => () => {
     const pending = invoke(`/api/desktop/app-update/${action}`, {}).then(publishUpdate);
-    setTimeout(() => void invoke('/api/desktop/app-update').then(publishUpdate, () => {}), 300);
+    setTimeout(refreshUpdate, 300);
     return pending;
   };
-  setTimeout(() => void invoke('/api/desktop/app-update').then(publishUpdate, () => {}), 2000);
+  setTimeout(refreshUpdate, 2000);
   window.automixDesktop = {
     exportPlaylists: async playlist => {
       const data = await invoke('/api/backup/playlists' + (playlist ? '?playlist=' + encodeURIComponent(playlist) : ''));

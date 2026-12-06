@@ -6,7 +6,12 @@ import { useT } from '../i18n/index.ts';
 
 type UpdateAction = 'check' | 'update' | 'cancel';
 const releasesUrl = 'https://github.com/Rizen1322/MORA/releases';
-let activeUpdate: AbortController | null = null;
+let pendingInstallVersion: string | null = null;
+const pendingListeners = new Set<() => void>();
+const setPendingInstall = (version: string | null) => {
+  pendingInstallVersion = version;
+  for (const fn of pendingListeners) fn();
+};
 
 function ReleaseNotes({ error }: { error?: boolean }) {
   const { tr } = useT();
@@ -26,6 +31,14 @@ function useAppUpdates() {
   const [status, setStatus] = useState<AppUpdateStatus | null>(null);
   const [error, setError] = useState('');
   const [action, setAction] = useState<UpdateAction | null>(null);
+  const [, setPendingTick] = useState(0);
+
+  useEffect(() => {
+    const sync = () => setPendingTick((v) => v + 1);
+    pendingListeners.add(sync);
+    return () => { pendingListeners.delete(sync); };
+  }, []);
+
   useEffect(() => {
     if (!desktop?.onAppUpdate) return;
     let active = true;
@@ -36,28 +49,50 @@ function useAppUpdates() {
     });
     return () => { active = false; unsubscribe(); };
   }, []);
+
+  useEffect(() => {
+    if (!desktop || !status) return;
+    if (status.phase === 'error' || status.phase === 'current' || status.phase === 'disabled') {
+      if (pendingInstallVersion) setPendingInstall(null);
+      return;
+    }
+    if (status.phase === 'downloaded' && pendingInstallVersion && (pendingInstallVersion === '*' || pendingInstallVersion === status.version)) {
+      setPendingInstall(null);
+      void desktop.appUpdateInstall().catch(() => {
+        setError('Не удалось запустить установщик. Попробуйте нажать «Обновить» ещё раз.');
+      });
+    }
+  }, [status]);
+
   const act = async (next: UpdateAction) => {
-    if (!desktop || (next === 'update' && activeUpdate)) return;
+    if (!desktop) return;
     setError('');
     setAction(next);
     try {
       if (next === 'cancel') {
-        activeUpdate?.abort();
+        setPendingInstall(null);
         await desktop.appUpdateCancel();
       } else if (next === 'check') {
         await desktop.appUpdateCheck();
       } else {
-        const run = new AbortController();
-        activeUpdate = run;
-        try {
-          const ready = status?.phase === 'downloaded' ? status : await desktop.appUpdateDownload();
-          if (!run.signal.aborted && ready.phase === 'downloaded' && ready.version === status?.version) {
+        if (status?.phase === 'downloaded') {
+          setPendingInstall(null);
+          await desktop.appUpdateInstall();
+        } else {
+          setPendingInstall(status?.version ?? '*');
+          const updated = await desktop.appUpdateDownload();
+          if (updated.phase === 'downloaded') {
+            setPendingInstall(null);
             await desktop.appUpdateInstall();
           }
-        } finally { activeUpdate = null; }
+        }
       }
-    } catch { setError('Не удалось выполнить действие. Повторите попытку после окончания других операций.'); }
-    finally { setAction(current => current === next ? null : current); }
+    } catch {
+      setPendingInstall(null);
+      setError('Не удалось выполнить действие. Повторите попытку.');
+    } finally {
+      setAction(current => current === next ? null : current);
+    }
   };
   return { status, error, action, act };
 }
@@ -105,10 +140,10 @@ export function StartupUpdateBanner() {
       {!installing && <div className="update-banner-actions">
         {downloading ? <button type="button" className="btn btn-ghost btn-sm" disabled={phase !== 'downloading' || action === 'cancel'} onClick={() => void act('cancel')}>{tr('Отменить', 'Cancel')}</button>
           : <>
-            <ReleaseNotes />
+            <ReleaseNotes error={phase === 'error'} />
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDismissed(version)}>{tr('Позже', 'Later')}</button>
             {(phase === 'available' || phase === 'downloaded') && <button type="button" className="btn btn-primary btn-sm" disabled={action !== null} onClick={() => void act('update')}>{tr('Обновить', 'Update')}</button>}
-            {phase === 'error' && !checking && <button type="button" className="btn btn-primary btn-sm" onClick={() => void act('check')}>{tr('Проверить ещё раз', 'Check again')}</button>}
+            {phase === 'error' && !checking && <button type="button" className="btn btn-primary btn-sm" onClick={() => void act('update')}>{tr('Повторить', 'Retry')}</button>}
           </>}
       </div>}
     </aside>
@@ -137,6 +172,7 @@ export function AppUpdates() {
     </div>
     <div className="setting-control">
       {phase === 'available' || phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>{tr('Обновить', 'Update')}</button>
+        : phase === 'error' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>{tr('Повторить', 'Retry')}</button>
         : phase === 'downloading' ? <button className="btn btn-ghost btn-sm" disabled={action === 'cancel'} onClick={() => void act('cancel')}>{tr('Отменить загрузку', 'Cancel download')}</button>
         : <button className="btn btn-ghost btn-sm" disabled={action !== null || !status || phase === 'disabled' || phase === 'checking' || phase === 'installing'} onClick={() => void act('check')}>{tr('Проверить обновления', 'Check for updates')}</button>}
     </div>
