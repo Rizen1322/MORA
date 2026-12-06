@@ -18,6 +18,7 @@ import {
   SignOut,
   SkipForward,
   SlidersHorizontal,
+  Sparkle,
   ThumbsUp,
   UsersThree,
   Waveform,
@@ -94,6 +95,9 @@ export function ListenRoomGroup() {
     transferHost,
     promoteQueueItem,
     shuffleQueue,
+    sharedWave,
+    setSharedWave,
+    toggleSharedWave,
   } = useListenRoom();
   const autoEnqueueGuests = useRoomStore((s) => s.autoEnqueueGuests);
   const setAutoEnqueueGuests = useRoomStore((s) => s.setAutoEnqueueGuests);
@@ -772,23 +776,31 @@ export function ListenRoomGroup() {
               <div className="room-wave-triggers">
                 <button
                   type="button"
-                  className={`room-rail-btn ${waveContextType === 'wave' ? 'active' : ''}`}
-                  onClick={() => void controller.startWave('own')}
+                  className={`room-rail-btn ${sharedWave ? 'active' : ''}`}
+                  onClick={() => void toggleSharedWave()}
+                  title={tr('Случайный микс из вашей волны и волн друзей', 'Blend random tracks from everyone’s waves')}
+                >
+                  <Sparkle size={15} weight={sharedWave ? 'fill' : 'regular'} /> {tr('Общая волна', 'Shared Wave')}
+                </button>
+                <button
+                  type="button"
+                  className={`room-rail-btn ${!sharedWave && waveContextType === 'wave' ? 'active' : ''}`}
+                  onClick={() => { setSharedWave(false); void controller.startWave('own'); }}
                 >
                   <Waveform size={15} /> {tr('Моя волна', 'My Wave')}
                 </button>
                 <button
                   type="button"
-                  className={`room-rail-btn ${waveContextType === 'online-radio' ? 'active' : ''}`}
-                  onClick={() => void startOnlineRadio()}
+                  className={`room-rail-btn ${!sharedWave && waveContextType === 'online-radio' ? 'active' : ''}`}
+                  onClick={() => { setSharedWave(false); void startOnlineRadio(); }}
                 >
                   <Radio size={15} /> {tr('Онлайн-радио', 'Online radio')}
                 </button>
                 {yandexConnected && (
                   <button
                     type="button"
-                    className={`room-rail-btn ${waveContextType === 'yandex-wave' ? 'active' : ''}`}
-                    onClick={() => void controller.startWave('yandex')}
+                    className={`room-rail-btn ${!sharedWave && waveContextType === 'yandex-wave' ? 'active' : ''}`}
+                    onClick={() => { setSharedWave(false); void controller.startWave('yandex'); }}
                   >
                     <MusicNotes size={15} /> {tr('Яндекс Волна', 'Yandex Wave')}
                   </button>
@@ -799,11 +811,13 @@ export function ListenRoomGroup() {
             <div className="room-rail-group">
               <span className="room-rail-label">{tr('Пульт', 'Booth')}</span>
               <span className="room-rail-hint">
-                {djMode === 'collaborative'
-                  ? tr('Общий DJ: все управляют плеером', 'Collaborative DJ: everyone can pause or skip')
-                  : djMode === 'round-robin'
-                    ? tr('Очередь чередуется между участниками', 'Queue rotates fairly between members')
-                    : tr('Предлагайте треки в очередь и голосуйте за скип', 'Add tracks to the queue and vote to skip')}
+                {sharedWave
+                  ? tr('Общая волна: волны всех участников смешиваются в эфире', 'Shared Wave active: everyone’s waves blend live')
+                  : djMode === 'collaborative'
+                    ? tr('Общий DJ: все управляют плеером', 'Collaborative DJ: everyone can pause or skip')
+                    : djMode === 'round-robin'
+                      ? tr('Очередь чередуется между участниками', 'Queue rotates fairly between members')
+                      : tr('Предлагайте треки в очередь и голосуйте за скип', 'Add tracks to the queue and vote to skip')}
               </span>
             </div>
           )}
@@ -840,6 +854,7 @@ export function ListenRoomGroup() {
       <div className="room-workspace">
         <ListenRoomQueue
           queue={room.queue}
+          upcoming={room.upcoming}
           canPlay={isHost || !syncEnabled}
           isHost={isHost}
           canControlQueue={isHost || djMode === 'collaborative'}

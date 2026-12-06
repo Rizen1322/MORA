@@ -92,6 +92,8 @@ export interface ListenRoom {
   skipVotes?: ListenRoomSkipVotes;
   pendingCommand?: ListenRoomCommand | null;
   nextTrack?: ListenRoomNextTrack | null;
+  upcoming?: ListenRoomNextTrack[];
+  sharedWave?: boolean;
   playback: ListenRoomPlayback;
 }
 
@@ -150,6 +152,32 @@ function sanitizeNext(raw: unknown): ListenRoomNextTrack | null {
     source: typeof r.source === 'string' ? r.source.slice(0, 32) : null,
     externalId: typeof r.externalId === 'string' ? r.externalId.slice(0, 128) : null,
   };
+}
+
+function sanitizeUpcoming(raw: unknown): ListenRoomNextTrack[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ListenRoomNextTrack[] = [];
+  for (const entry of raw.slice(0, 8)) {
+    const clean = sanitizeNext(entry);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
+async function relayFetch(url: string, init: RequestInit): Promise<Response> {
+  const attempt = async (fn: typeof fetch) =>
+    fn(url, { ...init, signal: AbortSignal.timeout(6000) });
+
+  try {
+    return await attempt(networkFetch);
+  } catch {
+    try {
+      return await attempt(fetch);
+    } catch {
+      await new Promise((r) => setTimeout(r, 250));
+      return attempt(fetch);
+    }
+  }
 }
 
 function trackKeyOf(pb: Pick<ListenRoomPlayback, 'trackId' | 'title' | 'artist'>): string {
@@ -406,6 +434,8 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       skipVotes: { trackKey: '||', voters: [] },
       pendingCommand: null,
       nextTrack: null,
+      upcoming: [],
+      sharedWave: false,
       playback: { trackId: null, title: '', artist: '', album: '', coverUrl: null, duration: null, speed: 1, contextLabel: null, source: null, externalId: null, playing: false, positionSec: 0, updatedAt: now },
     };
     events.emit({ type: 'room', code: room.code });
@@ -690,6 +720,8 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       playing?: boolean;
       positionSec?: number;
       nextTrack?: unknown;
+      upcoming?: unknown;
+      sharedWave?: boolean;
     };
   }>(
     '/api/room/sync',
@@ -724,6 +756,12 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       room.playback = nextPlayback;
       if (request.body?.nextTrack !== undefined) {
         room.nextTrack = sanitizeNext(request.body.nextTrack);
+      }
+      if (request.body?.upcoming !== undefined) {
+        room.upcoming = sanitizeUpcoming(request.body.upcoming);
+      }
+      if (typeof request.body?.sharedWave === 'boolean') {
+        room.sharedWave = request.body.sharedWave;
       }
       events.emit({ type: 'room', code: room.code });
       return { ok: true, room, serverNow: Date.now() };
@@ -789,11 +827,10 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         }
       }
       try {
-        const upstream = await networkFetch(`${parsed.origin}${relPath}`, {
+        const upstream = await relayFetch(`${parsed.origin}${relPath}`, {
           method,
           headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
           body: method === 'POST' && request.body?.body !== undefined ? JSON.stringify(request.body.body) : undefined,
-          signal: AbortSignal.timeout(10000),
         });
         const text = await upstream.text();
         let data: unknown;

@@ -311,11 +311,21 @@ export async function roomSync(
     playing: boolean;
     positionSec: number;
     nextTrack?: ListenRoomNextTrack | null;
+    upcoming?: ListenRoomNextTrack[];
+    sharedWave?: boolean;
   },
 ): Promise<ListenRoom | null> {
-  const res = mode === 'local'
-    ? await measured(() => api.roomSync({ ...payload, hostToken }))
-    : await relayReq<{ room?: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken });
+  if (mode === 'local') {
+    const res = await measured(() => api.roomSync({ ...payload, hostToken }));
+    return res?.room?.code ? res.room : null;
+  }
+  const res = await relayReq<{ room?: ListenRoom | null; fastPath?: boolean; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(payload.code)}/sync`,
+    'POST',
+    { ...payload, hostToken },
+  );
+  if (res?.fastPath) return null;
   return res?.room?.code ? res.room : null;
 }
 
@@ -558,4 +568,57 @@ export function prewarmRoomTrack(nextTrack?: ListenRoomNextTrack | null): void {
     source: nextTrack.source ?? null,
     externalId: nextTrack.externalId ?? null,
   }).catch(() => {});
+}
+
+/** Fetches a fresh randomized batch of tracks from this listener's Yandex Wave or local My Wave. */
+export async function fetchLocalWaveBatch(count = 3, excludeKeys?: Set<string>): Promise<RoomTrack[]> {
+  const state = useApp.getState();
+  const yandex = state.providers.some((p) => p.id === 'yandex' && (p.status === 'connected' || (p.hasSecret && p.status === 'error')));
+  const out: RoomTrack[] = [];
+  const seen = new Set(excludeKeys ?? []);
+
+  const pushUnique = (item: RoomTrack) => {
+    const key = `${normalizeRoomSearch(item.title)}|${normalizeRoomSearch(item.artist)}`;
+    if (!item.title || seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+
+  if (yandex) {
+    try {
+      const w = await api.yandexWave(null, { count: Math.max(count, 4) });
+      for (const item of w.items ?? []) {
+        const local = item.trackId ? state.tracks.get(item.trackId) : undefined;
+        if (local) {
+          pushUnique(roomTrackFromLibrary(local));
+        } else {
+          pushUnique({
+            trackId: `yandex:${item.yandexId}`,
+            title: item.title,
+            artist: item.artist,
+            coverUrl: null,
+            source: 'yandex',
+            externalId: item.yandexId,
+          });
+        }
+      }
+    } catch { /* fallback to local wave */ }
+  }
+
+  if (out.length < count) {
+    try {
+      const currentId = state.player.queue[state.player.index]?.trackId ?? null;
+      const w = await api.waveNext({ currentId, session: [], count: Math.max(count, 4) });
+      for (const pick of w.picks ?? []) {
+        const t = trackOf(pick.id);
+        if (t) pushUnique(roomTrackFromLibrary(t));
+      }
+    } catch { /* ignore */ }
+  }
+
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out.slice(0, count);
 }
