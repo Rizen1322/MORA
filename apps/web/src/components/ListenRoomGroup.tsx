@@ -29,6 +29,7 @@ import {
   DEFAULT_RELAY_URL,
   loadRoomPrefs,
   normalizeRelayUrl,
+  resolveLocalRoomCover,
   resolveRoomLink,
   resolveRoomTrack,
   roomTrackFromLibrary,
@@ -69,6 +70,7 @@ function memberInitial(name: string): string {
 export function ListenRoomGroup() {
   const { tr } = useT();
   const toast = useApp((s) => s.toast);
+  const tracksMap = useApp((s) => s.tracks);
   const currentTrackId = useApp((s) => s.player.queue[s.player.index]?.trackId ?? null);
   const currentTrack = currentTrackId ? trackOf(currentTrackId) : undefined;
   const playerPlaying = useApp((s) => s.player.status === 'playing' || s.player.status === 'buffering');
@@ -467,7 +469,9 @@ export function ListenRoomGroup() {
     );
   }
 
-  const nowCover = currentTrack?.id === room.playback.trackId ? currentTrack?.coverUrl : room.playback.coverUrl;
+  const nowCover = currentTrack?.id === room.playback.trackId
+    ? currentTrack?.coverUrl
+    : resolveLocalRoomCover(room.playback, tracksMap);
   const visibleReactions = showAllReactions ? ROOM_REACTIONS : ROOM_REACTIONS.slice(0, 5);
   const freshReactions = (room.reactions ?? []).slice(-6);
   const messages = (room.messages ?? []).slice(-30);

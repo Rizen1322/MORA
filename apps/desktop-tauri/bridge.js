@@ -16,6 +16,17 @@
   const importListeners = new Set();
   const roomJoinListeners = new Set();
   let pendingRoomJoin = null;
+  const triggerRoomJoin = (rawInvite) => {
+    if (!rawInvite || typeof rawInvite.code !== 'string') return;
+    const invite = { code: rawInvite.code.trim().toUpperCase(), relayUrl: typeof rawInvite.relayUrl === 'string' ? rawInvite.relayUrl : '' };
+    if (!invite.code) return;
+    if (roomJoinListeners.size > 0) {
+      for (const fn of roomJoinListeners) fn(invite);
+    } else {
+      pendingRoomJoin = invite;
+    }
+  };
+  window.__moraDispatchRoomJoin = triggerRoomJoin;
   let importing = false;
   let failedTimer;
   const events = new EventSource('/api/desktop/audio-events?stream=control');
@@ -37,13 +48,8 @@
         return;
       }
       if (value && value.type === 'discord-room-join' && typeof value.code === 'string') {
-        const invite = { code: value.code, relayUrl: typeof value.relayUrl === 'string' ? value.relayUrl : '' };
         void shell('window-focus').catch(() => {});
-        if (roomJoinListeners.size > 0) {
-          for (const fn of roomJoinListeners) fn(invite);
-        } else {
-          pendingRoomJoin = invite;
-        }
+        triggerRoomJoin(value);
         return;
       }
       for (const fn of audioListeners) fn(value);
@@ -172,8 +178,16 @@
       return result;
     },
     setTitlebarOverlay: transparent => shell('overlay', transparent === true), onCompact: subscribe(compactListeners),
-    reportPlayer: state => { void shell('player-state', { playing: state?.playing === true,
-      title: String(state?.title ?? '').slice(0, 200), artist: String(state?.artist ?? '').slice(0, 200) }).catch(() => {}); },
+    reportPlayer: state => { void shell('player-state', {
+      playing: state?.playing === true,
+      title: String(state?.title ?? '').slice(0, 200),
+      artist: String(state?.artist ?? '').slice(0, 200),
+      liked: state?.liked === true,
+      muted: state?.muted === true,
+      volume: Number.isFinite(Number(state?.volume)) ? Math.max(0, Math.min(100, Math.round(Number(state.volume)))) : 100,
+      roomCode: typeof state?.roomCode === 'string' ? state.roomCode.slice(0, 12) : '',
+      roomMembers: Number.isFinite(Number(state?.roomMembers)) ? Math.max(0, Math.round(Number(state.roomMembers))) : 0,
+    }).catch(() => {}); },
     reportMediaTrack: track => { void invoke('/api/desktop/media-track', track).catch(() => {}); },
     onCommand: noEvents, onSeek: noEvents, onBackend: subscribe(backendListeners), onImport: subscribe(importListeners),
   };

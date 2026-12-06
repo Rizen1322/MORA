@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::{env, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Mutex}, time::{Duration, Instant}};
 use std::os::windows::process::CommandExt;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri::{menu::MenuBuilder, tray::{TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState}};
+use tauri::{menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder}, tray::{TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState}};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 struct Session {
@@ -35,6 +35,164 @@ struct Session {
     webview_visible: Mutex<Option<bool>>,
     prefs: Mutex<Value>,
     window_bounds: Mutex<Option<(Instant, Value)>>,
+    tray_state: Mutex<TrayState>,
+}
+
+#[derive(Clone)]
+struct TrayState {
+    playing: bool,
+    title: String,
+    artist: String,
+    liked: bool,
+    muted: bool,
+    volume: u8,
+    room_code: String,
+    room_members: u32,
+    window_visible: bool,
+    compact: bool,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            title: String::new(),
+            artist: String::new(),
+            liked: false,
+            muted: false,
+            volume: 100,
+            room_code: String::new(),
+            room_members: 0,
+            window_visible: true,
+            compact: false,
+        }
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn format_tray_tooltip(t: &TrayState) -> String {
+    let room_tag = if !t.room_code.is_empty() {
+        format!(" · Комната {} ({})", t.room_code, t.room_members.max(1))
+    } else {
+        String::new()
+    };
+    if t.title.is_empty() {
+        return format!("MORA{room_tag}\nГотов к воспроизведению");
+    }
+    let prefix = if t.playing { "▶" } else { "⏸" };
+    let title = truncate_chars(&t.title, 44);
+    let artist = truncate_chars(&t.artist, 36);
+    if artist.is_empty() {
+        format!("{prefix} {title}\nMORA{room_tag}")
+    } else {
+        format!("{prefix} {title}\n{artist}\nMORA{room_tag}")
+    }
+}
+
+fn build_tray_menu(app: &tauri::AppHandle, t: &TrayState) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let header_text = if t.title.is_empty() {
+        "MORA — Ничего не играет".to_string()
+    } else {
+        let icon = if t.playing { "▶" } else { "⏸" };
+        let title = truncate_chars(&t.title, 34);
+        let artist = truncate_chars(&t.artist, 24);
+        if artist.is_empty() { format!("{icon}  {title}") } else { format!("{icon}  {title} — {artist}") }
+    };
+    let header = MenuItemBuilder::with_id("now_playing", header_text).enabled(false).build(app)?;
+    let mut builder = MenuBuilder::new(app).item(&header);
+    if !t.room_code.is_empty() {
+        builder = builder.text("open_room", format!("●  Комната {} · {} уч.", t.room_code, t.room_members.max(1)));
+    }
+
+    let vol_title = if t.muted || t.volume == 0 {
+        "🔇  Без звука".to_string()
+    } else {
+        format!("🔊  Громкость ({}%)", t.volume)
+    };
+    let mark = |target: u8| if !t.muted && t.volume.abs_diff(target) <= 8 { "● " } else { "   " };
+    let volume_menu = SubmenuBuilder::with_id(app, "volume_menu", vol_title)
+        .text("vol-100", format!("{}100%", mark(100)))
+        .text("vol-75", format!("{}75%", mark(75)))
+        .text("vol-50", format!("{}50%", mark(50)))
+        .text("vol-25", format!("{}25%", mark(25)))
+        .separator()
+        .text("mute", if t.muted || t.volume == 0 { "🔊  Включить звук" } else { "🔇  Выключить звук" })
+        .build()?;
+
+    builder
+        .separator()
+        .text("toggle", if t.playing { "⏸  Пауза" } else { "▶  Продолжить" })
+        .text("next", "⏭  Следующий трек")
+        .text("prev", "⏮  Предыдущий трек")
+        .text("like", if t.liked { "♥  Убрать из любимого" } else { "♡  Нравится" })
+        .text("dislike", "✕  Не нравится")
+        .separator()
+        .item(&volume_menu)
+        .separator()
+        .text("toggle_window", if t.window_visible { "▣  Свернуть в трей" } else { "▣  Открыть MORA" })
+        .text("toggle_compact", if t.compact { "◱  Обычное окно" } else { "◱  Мини-плеер" })
+        .text("quit", "⏻  Выйти из MORA")
+        .build()
+}
+
+fn refresh_tray(app: &tauri::AppHandle) {
+    let Some(tray) = app.tray_by_id("mora") else { return; };
+    let snapshot = app.state::<Session>().tray_state.lock().unwrap().clone();
+    let _ = tray.set_tooltip(Some(format_tray_tooltip(&snapshot)));
+    if let Ok(menu) = build_tray_menu(app, &snapshot) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+fn parse_mora_join_arg(args: &[String]) -> Option<(String, Option<String>)> {
+    for raw in args {
+        let trimmed = raw.trim();
+        let Some(rest) = trimmed.strip_prefix("mora://").or_else(|| trimmed.strip_prefix("MORA://")) else {
+            continue;
+        };
+        let rest = rest.trim_matches('/');
+        let (path_part, query_part) = rest.split_once('?').unwrap_or((rest, ""));
+        let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.len() >= 2 && segments[0].eq_ignore_ascii_case("join") {
+            let code = segments[1].trim().to_uppercase();
+            if (4..=10).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                let mut relay = None;
+                for pair in query_part.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        if k == "relay" && !v.is_empty() {
+                            relay = Some(v.to_string());
+                        }
+                    }
+                }
+                return Some((code, relay));
+            }
+        }
+    }
+    None
+}
+
+fn register_mora_protocol() {
+    let Ok(exe) = env::current_exe() else { return; };
+    let exe_str = exe.to_string_lossy();
+    let command = format!("\"{exe_str}\" \"%1\"");
+    let _ = Command::new("reg.exe").args(["add", r"HKCU\Software\Classes\mora", "/ve", "/d", "URL:MORA Protocol", "/f"]).creation_flags(0x08000000).output();
+    let _ = Command::new("reg.exe").args(["add", r"HKCU\Software\Classes\mora", "/v", "URL Protocol", "/d", "", "/f"]).creation_flags(0x08000000).output();
+    let _ = Command::new("reg.exe").args(["add", r"HKCU\Software\Classes\mora\shell\open\command", "/ve", "/d", &command, "/f"]).creation_flags(0x08000000).output();
+}
+
+fn dispatch_room_join(window: &tauri::WebviewWindow, code: &str, relay: Option<&str>) {
+    show_window(window);
+    let payload = json!({ "code": code, "relayUrl": relay });
+    let _ = window.eval(format!("window.__moraDispatchRoomJoin?.({payload});"));
 }
 struct Maintenance<'a>(&'a AtomicBool);
 impl Drop for Maintenance<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
@@ -463,16 +621,26 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             }
             save_preferences(&state, "compactOnTop", json!(top))?;
             window.set_always_on_top(on && top).map_err(|e| e.to_string())?;
+            state.tray_state.lock().unwrap().compact = on;
+            refresh_tray(&window.app_handle());
             Ok(json!({"on":on,"onTop":top}))
         }
         "overlay" => Ok(json!({"transparent": value.and_then(|v| v.as_bool()).unwrap_or(false)})),
         "player-state" => {
-            if let (Some(value), Some(tray)) = (value, window.app_handle().tray_by_id("mora")) {
-                let title: String = value["title"].as_str().unwrap_or("").chars().take(40).collect();
-                let artist: String = value["artist"].as_str().unwrap_or("").chars().take(15).collect();
-                let tooltip = if title.is_empty() { "MORA".into() } else if artist.is_empty() { format!("MORA — {title}") } else { format!("MORA — {title} — {artist}") };
-                let _ = tray.set_tooltip(Some(tooltip));
+            if let Some(value) = value {
+                let mut tray = state.tray_state.lock().unwrap();
+                tray.playing = value["playing"].as_bool().unwrap_or(false);
+                tray.title = value["title"].as_str().unwrap_or("").trim().to_string();
+                tray.artist = value["artist"].as_str().unwrap_or("").trim().to_string();
+                tray.liked = value["liked"].as_bool().unwrap_or(false);
+                tray.muted = value["muted"].as_bool().unwrap_or(false);
+                if let Some(vol) = value["volume"].as_u64() {
+                    tray.volume = vol.min(100) as u8;
+                }
+                tray.room_code = value["roomCode"].as_str().unwrap_or("").trim().to_uppercase();
+                tray.room_members = value["roomMembers"].as_u64().unwrap_or(0).min(99) as u32;
             }
+            refresh_tray(&window.app_handle());
             Ok(Value::Null)
         },
         _ => Err("Недоступная команда".into()),
@@ -522,6 +690,10 @@ fn set_webview_visible(window: &tauri::WebviewWindow, visible: bool) {
 fn show_window(window: &tauri::WebviewWindow) {
     let _ = window.show(); let _ = window.unminimize(); let _ = window.set_focus();
     set_webview_visible(window, true);
+    if let Some(state) = window.try_state::<Session>() {
+        state.tray_state.lock().unwrap().window_visible = true;
+    }
+    refresh_tray(&window.app_handle());
 }
 fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), String> {
     let profile = match env::var_os("AUTOMIX_PROFILE_DIR") {
@@ -558,7 +730,7 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
         profile, data_dir, resources, token, pcm, port, quitting: AtomicBool::new(false), exit_ready: AtomicBool::new(false),
         maintenance: AtomicBool::new(false), power: AtomicUsize::new(0), restart_generation: AtomicUsize::new(0),
         webview_visible: Mutex::new(None), prefs: Mutex::new(saved.clone()),
-        window_bounds: Mutex::new(None) }, saved, commands))
+        window_bounds: Mutex::new(None), tray_state: Mutex::new(TrayState::default()) }, saved, commands))
 }
 fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: mpsc::Receiver<&'static str>) -> Result<(), Box<dyn std::error::Error>> {
     let profile = session.profile.clone();
@@ -610,34 +782,115 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     // Windows show it at the default spot first and jump to the saved bounds later.
     if !hidden { show_window(&window); }
     if !hidden {
-        let menu = MenuBuilder::new(app).text("toggle", "Слушать / пауза").text("next", "Следующий трек")
-            .text("prev", "Предыдущий трек").separator().text("show", "Открыть MORA").text("quit", "Выйти").build()?;
-        let mut tray = TrayIconBuilder::with_id("mora").menu(&menu).show_menu_on_left_click(false).tooltip("MORA")
+        register_mora_protocol();
+        let initial_state = app.state::<Session>().tray_state.lock().unwrap().clone();
+        let menu = build_tray_menu(app, &initial_state)?;
+        let initial_tooltip = format_tray_tooltip(&initial_state);
+        let mut tray = TrayIconBuilder::with_id("mora").menu(&menu).show_menu_on_left_click(false).tooltip(initial_tooltip)
             .on_menu_event(|app, event| match event.id().as_ref() {
-                "show" => { if let Some(w) = app.get_webview_window("main") { show_window(&w); } },
+                "show" | "toggle_window" => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let visible = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
+                        if visible && event.id().as_ref() == "toggle_window" {
+                            set_webview_visible(&w, false);
+                            let _ = w.hide();
+                            app.state::<Session>().tray_state.lock().unwrap().window_visible = false;
+                            refresh_tray(app);
+                        } else {
+                            show_window(&w);
+                        }
+                    }
+                },
+                "open_room" => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        show_window(&w);
+                        let _ = w.eval("location.hash = '#/room';");
+                    }
+                },
+                "toggle_compact" => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        show_window(&w);
+                        let _ = w.eval("window.automixDesktop?.setCompact?.(!document.documentElement.classList.contains('compact'));");
+                    }
+                },
                 "quit" => app.exit(0),
-                action @ ("toggle" | "next" | "prev") => {
+                action @ ("toggle" | "next" | "prev" | "like" | "dislike" | "mute" | "vol-100" | "vol-75" | "vol-50" | "vol-25") => {
                     let session = app.state::<Session>();
                     if !session.maintenance.load(Ordering::Acquire) {
-                        let command = match action { "toggle" => "toggle", "next" => "next", _ => "prev" };
+                        let command: &'static str = match action {
+                            "toggle" => "toggle",
+                            "next" => "next",
+                            "prev" => "prev",
+                            "like" => "like",
+                            "dislike" => "dislike",
+                            "mute" => "mute",
+                            "vol-100" => "vol-100",
+                            "vol-75" => "vol-75",
+                            "vol-50" => "vol-50",
+                            _ => "vol-25",
+                        };
                         let _ = session.transport.try_send(command);
                     }
                 }, _ => {}
-            }).on_tray_icon_event(|tray, event| {
-                if matches!(event, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
-                    if let Some(w) = tray.app_handle().get_webview_window("main") { show_window(&w); }
-                }
+            }).on_tray_icon_event(|tray, event| match event {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
+                    let app = tray.app_handle();
+                    if let Some(w) = app.get_webview_window("main") {
+                        let visible = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
+                        if visible && w.is_focused().unwrap_or(false) {
+                            set_webview_visible(&w, false);
+                            let _ = w.hide();
+                            app.state::<Session>().tray_state.lock().unwrap().window_visible = false;
+                            refresh_tray(app);
+                        } else {
+                            show_window(&w);
+                        }
+                    }
+                },
+                TrayIconEvent::Click { button: MouseButton::Middle, button_state: MouseButtonState::Up, .. } => {
+                    let session = tray.app_handle().state::<Session>();
+                    if !session.maintenance.load(Ordering::Acquire) {
+                        let _ = session.transport.try_send("toggle");
+                    }
+                },
+                _ => {}
             });
         if let Some(icon) = app.default_window_icon() { tray = tray.icon(icon.clone()); }
         tray.build(app)?;
+        let launch_args: Vec<String> = env::args().collect();
+        if let Some((code, relay)) = parse_mora_join_arg(&launch_args) {
+            let win_clone = window.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1200));
+                dispatch_room_join(&win_clone, &code, relay.as_deref());
+            });
+        }
     }
     let w = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             stage_window_bounds(&w);
-            if *w.state::<Session>().close_to_tray.lock().unwrap() { api.prevent_close(); set_webview_visible(&w, false); let _ = w.hide(); }
+            if *w.state::<Session>().close_to_tray.lock().unwrap() {
+                api.prevent_close();
+                set_webview_visible(&w, false);
+                let _ = w.hide();
+                w.state::<Session>().tray_state.lock().unwrap().window_visible = false;
+                refresh_tray(&w.app_handle());
+            }
         },
-        WindowEvent::Resized(_) => { set_webview_visible(&w, w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)); stage_window_bounds(&w); },
+        WindowEvent::Resized(_) => {
+            let vis = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
+            set_webview_visible(&w, vis);
+            stage_window_bounds(&w);
+            if let Some(state) = w.try_state::<Session>() {
+                let mut t = state.tray_state.lock().unwrap();
+                if t.window_visible != vis {
+                    t.window_visible = vis;
+                    drop(t);
+                    refresh_tray(&w.app_handle());
+                }
+            }
+        },
         WindowEvent::Moved(_) => {
             if w.state::<Session>().compact.lock().unwrap().is_some() { handle_compact_moved(&w); }
             else { stage_window_bounds(&w); }
@@ -718,9 +971,15 @@ fn main() {
     }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if env::var_os("AUTOMIX_TEST").is_none() {
-                if let Some(w) = app.get_webview_window("main") { show_window(&w); }
+                if let Some(w) = app.get_webview_window("main") {
+                    if let Some((code, relay)) = parse_mora_join_arg(&args) {
+                        dispatch_room_join(&w, &code, relay.as_deref());
+                    } else {
+                        show_window(&w);
+                    }
+                }
             }
         }))
         .invoke_handler(tauri::generate_handler![desktop_action])

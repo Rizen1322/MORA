@@ -91,6 +91,7 @@ export interface TrackDTO {
   sampleRate: number | null;
   bitrate: number | null;
   coverUrl: string | null;
+  remoteCoverUrl?: string | null;
   provider: string;
   sourceKind: string;
   sourceUrl: string | null;
@@ -576,12 +577,14 @@ export class Library {
 
   dto(t: TrackRow, reaction: number, analysis: AnalysisSummary, src: SourceRow | null | undefined = this.sources(t.id)[0], remote?: { reaction: number; sync: ReactionSync }): TrackDTO {
     let sourceUrl: string | null = null;
+    let remoteCoverUrl: string | null = null;
     let catalog: Pick<TrackDTO, 'catalogArtists' | 'catalogAlbumId'> = {};
     let origin: TrackDTO['origin'];
     if (src?.kind === 'remote') {
       try {
         const m = JSON.parse(src.meta || '{}');
         sourceUrl = typeof m.pageUrl === 'string' ? m.pageUrl : null;
+        remoteCoverUrl = typeof m.coverUrl === 'string' && /^https?:\/\//i.test(m.coverUrl) ? m.coverUrl : null;
         if (typeof m.metadataSource === 'string') {
           origin = {
             metadataSource: m.metadataSource, uploader: typeof m.uploader === 'string' ? m.uploader : '', explicit: m.explicit === true,
@@ -614,6 +617,7 @@ export class Library {
       sampleRate: t.sample_rate,
       bitrate: t.bitrate,
       coverUrl: t.provider === 'yandex' ? `/api/tracks/${t.id}/cover` : t.cover_id ? `/api/covers/${t.cover_id}` : src?.kind === 'remote' && ['youtube', 'soundcloud'].includes(src.provider) ? `/api/tracks/${t.id}/cover` : null,
+      ...(remoteCoverUrl ? { remoteCoverUrl } : {}),
       provider: t.provider,
       sourceKind: src?.kind ?? 'none',
       sourceUrl,

@@ -48,6 +48,7 @@ export interface Track {
   sampleRate: number | null;
   bitrate: number | null;
   coverUrl: string | null;
+  remoteCoverUrl?: string | null;
   provider: string;
   sourceKind: string;
   sourceUrl: string | null;

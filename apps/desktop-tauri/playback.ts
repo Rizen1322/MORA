@@ -537,6 +537,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
           : Number((value as { volume?: unknown } | undefined)?.volume);
         if (!Number.isFinite(raw)) throw Error('Некорректная громкость');
         const clamped = Math.max(0, Math.min(1, raw));
+        if (clamped > 0.001) lastNonZeroVolume = clamped;
         await playback.settings({ userVolume: clamped, volume: clamped });
         return playback.state();
       }
@@ -549,12 +550,31 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     syncPlaybackPresence(true);
     return result;
   };
+  let lastNonZeroVolume = 1;
   return {
     hasRecovery: () => !!pending,
     resolveRecovery,
     transport: (command: string, value?: unknown) => {
       if (command === 'like' || command === 'dislike') {
         void toggleReaction(command).catch(console.error);
+        return;
+      }
+      if (command === 'mute') {
+        const cur = playback.snapshot().volume ?? 1;
+        if (cur > 0.001) {
+          lastNonZeroVolume = cur;
+          void playback.settings({ userVolume: 0, volume: 0 }).catch(console.error);
+        } else {
+          const restored = lastNonZeroVolume > 0.05 ? lastNonZeroVolume : 0.75;
+          void playback.settings({ userVolume: restored, volume: restored }).catch(console.error);
+        }
+        return;
+      }
+      const volMatch = /^vol-(100|75|50|25)$/.exec(command);
+      if (volMatch) {
+        const nextVol = Number(volMatch[1]) / 100;
+        lastNonZeroVolume = nextVol;
+        void playback.settings({ userVolume: nextVol, volume: nextVol }).catch(console.error);
         return;
       }
       if (command === 'mixnow') {

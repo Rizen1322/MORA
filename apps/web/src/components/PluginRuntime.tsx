@@ -6,8 +6,10 @@ import {
   clearPluginRuntimeState,
   renderPluginTemplate,
   setPluginRuntimeState,
+  setPluginUnsafeScripts,
   usePluginRuntime,
   usePlugins,
+  usePluginUnsafeScripts,
   type MoraPlugin,
   type PluginWidgetSlot,
 } from '../lib/plugins.ts';
@@ -212,7 +214,11 @@ function runPluginScript(plugin: MoraPlugin, applyVar: (k: string, v: string) =>
     );
     setPluginRuntimeState(plugin.id, { error: null });
   } catch (err) {
-    setPluginRuntimeState(plugin.id, { error: (err as Error)?.message ?? String(err) });
+    const rawMsg = (err as Error)?.message ?? String(err);
+    const friendly = /unsafe-eval|Content Security Policy/i.test(rawMsg)
+      ? 'CSP блокирует запуск JS — перезагрузите окно MORA, чтобы применить небезопасный режим.'
+      : rawMsg;
+    setPluginRuntimeState(plugin.id, { error: friendly });
   }
 
   return () => {
@@ -227,10 +233,25 @@ function runPluginScript(plugin: MoraPlugin, applyVar: (k: string, v: string) =>
 /** Hosts CSS injection and sandboxed JS execution for all enabled MORA plugins. */
 export function PluginRuntimeHost() {
   const plugins = usePlugins();
+  const unsafeScripts = usePluginUnsafeScripts();
   const enabledKey = useMemo(
     () => plugins.filter((p) => p.enabled).map((p) => `${p.id}:${p.version}:${p.css ?? ''}:${p.script ?? ''}`).join('\n---\n'),
     [plugins],
   );
+
+  useEffect(() => {
+    if (typeof fetch !== 'function') return;
+    let alive = true;
+    fetch('/api/desktop/plugin-unsafe-mode')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { enabled?: unknown } | null) => {
+        if (alive && typeof data?.enabled === 'boolean') {
+          setPluginUnsafeScripts(data.enabled);
+        }
+      })
+      .catch(() => { /* ignore when desktop route unavailable */ });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -276,6 +297,12 @@ export function PluginRuntimeHost() {
     const disposers: Array<() => void> = [];
     for (const p of enabled) {
       if (!p.script) continue;
+      if (!unsafeScripts) {
+        setPluginRuntimeState(p.id, {
+          error: 'Выполнение JS-скриптов отключено. Включите «Небезопасный режим» во вкладке «Плагины».',
+        });
+        continue;
+      }
       const dispose = runPluginScript(p, (name, value) => {
         if (!value) dynamicVars.delete(name);
         else dynamicVars.set(name, value);
@@ -289,7 +316,7 @@ export function PluginRuntimeHost() {
       dynamicVars.clear();
       syncVarSheet();
     };
-  }, [enabledKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabledKey, unsafeScripts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return null;
 }

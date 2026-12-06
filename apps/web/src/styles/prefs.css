@@ -578,3 +578,45 @@
     position: static;
   }
 }
+
+/* ----------------------------------------------------------- MCP inside card */
+
+.pref-card .mcp-settings {
+  padding-bottom: 14px;
+}
+
+.pref-card .mcp-settings > .settings-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 4px;
+  margin: 0;
+}
+
+.pref-card .mcp-settings > p {
+  padding-inline: 16px;
+  margin: 8px 0 10px;
+}
+
+.pref-card .mcp-settings > .field {
+  padding: 10px 16px 4px;
+  margin: 0;
+}
+
+.pref-card .mcp-settings > pre.json {
+  margin: 4px 16px 12px;
+}
+
+.pref-card .mcp-settings > .caption {
+  padding-inline: 16px;
+  margin: 4px 0 0;
+}
+
+.pref-card .mcp-settings > * + .setting::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 0;
+  border-top: 1px solid var(--line);
+}

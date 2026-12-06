@@ -164,13 +164,13 @@ export function buildActivity(trackState) {
   if (!hasTrack && room) {
     activity = {
       type: 2,
-      details: clampText(`Комната MORA · ${room.code}`, 128),
-      state: clampText(room.hostName ? `Хост: ${room.hostName} · Присоединяйтесь` : 'Слушаем вместе в MORA', 128),
+      details: clampText(room.hostName ? `Хост: ${room.hostName}` : 'Совместное прослушивание', 128),
+      state: clampText('Подбирают следующий трек в MORA', 128),
       assets: {
         large_image: 'mora_logo',
-        large_text: 'MORA · Совместное прослушивание',
+        large_text: 'MORA',
         small_image: 'play',
-        small_text: room.open ? 'Открытая комната' : 'Закрытая комната',
+        small_text: 'Слушает в MORA',
       },
       instance: false,
     };
@@ -196,17 +196,13 @@ export function buildActivity(trackState) {
 
     const largeText = blending && styleText
       ? clampText(`MORA AutoMix · ${styleText}`, 128)
-      : room
-        ? clampText(`Комната MORA · ${room.code}`, 128)
-        : clampText(trackState.album, 128, 'MORA AutoMix');
+      : clampText(trackState.album, 128, 'MORA AutoMix');
     const smallImage = !playing ? 'pause' : blending ? 'mora_mix' : 'play';
     const smallText = !playing
       ? 'На паузе'
       : blending && styleText
         ? clampText(`Сведение: ${styleText}`, 128)
-        : room
-          ? clampText(`Комната ${room.code}`, 128)
-          : 'Слушает в MORA';
+        : 'Слушает в MORA';
     const state = playing ? artist : clampText(`${artist} · На паузе`, 128);
 
     activity = {
@@ -238,18 +234,17 @@ export function buildActivity(trackState) {
     }
   }
 
-  if (room) {
-    activity.party = {
-      id: `mora-room-${room.code}`,
-      size: [room.memberCount, room.maxMembers],
-    };
-    if (room.open && trackState?.allowSecrets !== false) {
-      const joinSecret = encodeRoomJoinSecret(room.code, room.relayUrl);
-      if (joinSecret) {
-        activity.secrets = { join: joinSecret };
-        activity.instance = true;
-      }
-    }
+  if (room && room.open && trackState?.allowSecrets !== false) {
+    const relayBase = room.relayUrl || DEFAULT_RELAY_URL;
+    const customParam = room.relayUrl && room.relayUrl !== DEFAULT_RELAY_URL
+      ? `?relay=${encodeURIComponent(room.relayUrl)}`
+      : '';
+    activity.buttons = [
+      {
+        label: 'Слушать вместе',
+        url: `${relayBase}/join/${encodeURIComponent(room.code)}${customParam}`,
+      },
+    ];
   }
 
   return activity;
@@ -468,7 +463,7 @@ export class DiscordRpc {
       }
     }
     this.clearFlushTimer();
-    this.lastSentHasSecrets = Boolean(activity?.secrets?.join);
+    this.lastSentHasSecrets = Boolean(activity?.secrets?.join || activity?.buttons?.length);
     this.sendActivityPayload(activity, false);
     this.lastWriteAt = nowMs;
     this.lastSentSig = sig;

@@ -17,6 +17,7 @@ void restoreDesktopAppearance();
 import { App } from './App.tsx';
 import { StartupUpdateBanner } from './components/AppUpdates.tsx';
 import { controller, trackOf, useApp } from './store/app.ts';
+import { useRoomStore } from './store/room.ts';
 import { desktop } from './lib/desktop.ts';
 import { startNativeUi } from './lib/native-ui.ts';
 import { playSplash, splashEnabled } from './lib/splash.ts';
@@ -39,12 +40,26 @@ if (desktop) {
   });
   desktop.onSeek?.((position) => controller.seek(position));
   let last = '';
-  controller.subscribe((s) => {
+  const publishTray = () => {
+    const s = controller.state;
     const t = trackOf(s.queue[s.index]?.trackId);
-    const report = { playing: s.status === 'playing' || s.status === 'buffering', title: t?.title ?? '', artist: t?.artist ?? '' };
+    const r = useRoomStore.getState().room;
+    const report = {
+      playing: s.status === 'playing' || s.status === 'buffering',
+      title: t?.title ?? '',
+      artist: t?.artist ?? '',
+      liked: (t?.reaction ?? 0) > 0,
+      muted: s.muted,
+      volume: Math.round((s.muted ? 0 : s.volume) * 100),
+      roomCode: r?.code ?? null,
+      roomMembers: r?.members.length ?? 0,
+    };
     const key = JSON.stringify(report);
     if (key !== last) { last = key; desktop!.reportPlayer(report); }
-  });
+  };
+  controller.subscribe(publishTray);
+  useApp.subscribe(publishTray);
+  useRoomStore.subscribe(publishTray);
 }
 
 // Launch intro on the desktop app; `?splash` shows it in a browser too. The iPhone app has its

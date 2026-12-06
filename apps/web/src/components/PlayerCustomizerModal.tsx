@@ -30,10 +30,12 @@ import {
   importPluginJson,
   installPlugin,
   removePlugin,
+  setPluginUnsafeScripts,
   STARTER_PLUGINS,
   togglePlugin,
   usePluginRuntime,
   usePlugins,
+  usePluginUnsafeScripts,
   type MoraPlugin,
 } from '../lib/plugins.ts';
 import { useApp } from '../store/app.ts';
@@ -90,6 +92,8 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
 
   const plugins = usePlugins();
   const pluginRuntime = usePluginRuntime();
+  const unsafePluginScripts = usePluginUnsafeScripts();
+  const [unsafeBusy, setUnsafeBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('style');
   const [area, setArea] = useState<CustomBlock['area']>('player');
   const [editing, setEditing] = useState<CustomBlock['id'] | null>(null);
@@ -272,6 +276,41 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
       toast(tr(`Плагин «${saved.name}» установлен`, `Plugin “${saved.name}” installed`), 'success');
     } catch (err) {
       toast((err as Error).message || tr('Некорректный JSON плагина', 'Invalid plugin JSON'), 'error');
+    }
+  };
+
+  const toggleUnsafeMode = async (next: boolean) => {
+    setUnsafeBusy(true);
+    setPluginUnsafeScripts(next);
+    try {
+      const res = await fetch('/api/desktop/plugin-unsafe-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next }),
+      });
+      if (res.ok) {
+        toast(
+          next
+            ? tr('Небезопасный режим включён — обновляем окно…', 'Unsafe mode enabled — reloading window…')
+            : tr('Небезопасный режим выключен — возвращаем строгий CSP…', 'Unsafe mode disabled — restoring strict CSP…'),
+          'success',
+        );
+        window.setTimeout(() => window.location.reload(), 260);
+        return;
+      }
+      toast(
+        next
+          ? tr('Выполнение JS-скриптов разрешено', 'Plugin JS execution enabled')
+          : tr('Выполнение JS-скриптов отключено', 'Plugin JS execution disabled'),
+      );
+    } catch {
+      toast(
+        next
+          ? tr('Выполнение JS-скриптов разрешено', 'Plugin JS execution enabled')
+          : tr('Выполнение JS-скриптов отключено', 'Plugin JS execution disabled'),
+      );
+    } finally {
+      setUnsafeBusy(false);
     }
   };
 
@@ -587,6 +626,14 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                     <span>{tr('Панель за кнопками управления', 'Glass panel behind controls')}</span>
                     <input type="checkbox" checked={cfg.layout.showControlPanel} onChange={(e) => patchLayout({ showControlPanel: e.target.checked })} />
                   </label>
+                  <label className="pc-toggle">
+                    <span>{tr('Интерфейс комнаты в полном плеере', 'Room interface in fullscreen player')}</span>
+                    <input type="checkbox" checked={cfg.layout.showRoomOverlay !== false} onChange={(e) => patchLayout({ showRoomOverlay: e.target.checked })} />
+                  </label>
+                  <label className="pc-toggle">
+                    <span>{tr('Всплывающие реакции и эффекты комнаты (везде)', 'Floating room reactions & effects (everywhere)')}</span>
+                    <input type="checkbox" checked={cfg.app.showRoomReactions !== false} onChange={(e) => commit({ ...cfg, app: { ...cfg.app, showRoomReactions: e.target.checked } })} />
+                  </label>
                 </div>
               </>}
               <div className="pc-label">{tr('Блоки и порядок', 'Blocks & order')}</div>
@@ -702,6 +749,24 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
 
           {tab === 'plugins' && (
             <div className="pc-section">
+              <div className={`pc-plugin-unsafe-card${unsafePluginScripts ? ' is-active' : ''}`}>
+                <div className="pc-plugin-unsafe-text">
+                  <strong>{tr('Небезопасный режим (JS-скрипты)', 'Unsafe mode (JS scripts)')}</strong>
+                  <p className="caption muted">
+                    {tr(
+                      'Разрешает плагинам выполнять пользовательский JavaScript-код (включает \'unsafe-eval\' в CSP и перезагружает окно). Включайте только для плагинов, которым доверяете.',
+                      'Allows plugins to execute custom JavaScript (enables \'unsafe-eval\' in CSP and reloads the window). Enable only for trusted plugins.',
+                    )}
+                  </p>
+                </div>
+                <Switch
+                  checked={unsafePluginScripts}
+                  disabled={unsafeBusy}
+                  onChange={(val) => void toggleUnsafeMode(val)}
+                  label={tr('Небезопасный режим для JS-плагинов', 'Unsafe mode for JS plugins')}
+                />
+              </div>
+
               <div className="pc-ai-help">
                 <strong>
                   <Sparkle size={16} weight="duotone" style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />

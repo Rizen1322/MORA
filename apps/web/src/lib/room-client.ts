@@ -426,17 +426,55 @@ export function roomTrackFromCatalog(
   };
 }
 
+function shareableCoverUrl(track: Track): string | null {
+  if (track.remoteCoverUrl && /^https?:\/\//i.test(track.remoteCoverUrl)) return track.remoteCoverUrl;
+  if (track.coverUrl && /^https?:\/\//i.test(track.coverUrl)) return track.coverUrl;
+  return null;
+}
+
 export function roomTrackFromLibrary(track: Track): RoomTrack {
   const recording = track.binding ? trackOf(track.binding.assetId) ?? track : track;
-  const coverUrl = recording.coverUrl && /^https?:\/\//i.test(recording.coverUrl) ? recording.coverUrl : null;
   return {
     trackId: track.id,
     title: recording.title,
     artist: recording.artist,
-    coverUrl,
+    coverUrl: shareableCoverUrl(recording) ?? shareableCoverUrl(track),
     source: recording.provider,
     externalId: recording.sourceExternalId ?? null,
   };
+}
+
+/** Resolves a displayable cover URL for a shared room item using its own coverUrl or the listener's local library. */
+export function resolveLocalRoomCover(
+  item: { trackId?: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; coverUrl?: string | null },
+  tracks: ReadonlyMap<string, Track>,
+): string | null {
+  if (item.coverUrl && /^(?:https?:\/\/|\/api\/)/i.test(item.coverUrl)) return item.coverUrl;
+  if (item.trackId) {
+    const byId = tracks.get(item.trackId);
+    if (byId?.coverUrl) return byId.coverUrl;
+    if (byId?.remoteCoverUrl) return byId.remoteCoverUrl;
+  }
+  if (item.source && item.externalId) {
+    for (const candidate of tracks.values()) {
+      if (candidate.provider === item.source && candidate.sourceExternalId === item.externalId) {
+        if (candidate.coverUrl) return candidate.coverUrl;
+        if (candidate.remoteCoverUrl) return candidate.remoteCoverUrl;
+      }
+    }
+  }
+  const title = item.title ? normalizeRoomSearch(item.title) : '';
+  const artist = item.artist ? normalizeRoomSearch(item.artist) : '';
+  if (title) {
+    for (const candidate of tracks.values()) {
+      if (normalizeRoomSearch(candidate.title) === title
+        && (!artist || normalizeRoomSearch(candidate.artist).includes(artist) || artist.includes(normalizeRoomSearch(candidate.artist)))) {
+        if (candidate.coverUrl) return candidate.coverUrl;
+        if (candidate.remoteCoverUrl) return candidate.remoteCoverUrl;
+      }
+    }
+  }
+  return null;
 }
 
 /** The shared queue entries after the host's current track, so a guest shows the same next track. */
@@ -453,12 +491,11 @@ export function roomQueueAfter(room: ListenRoom): ListenRoomQueueItem[] {
 
 export function nextTrackFromLibrary(track: Track): ListenRoomNextTrack {
   const recording = track.binding ? trackOf(track.binding.assetId) ?? track : track;
-  const coverUrl = recording.coverUrl && /^https?:\/\//i.test(recording.coverUrl) ? recording.coverUrl : null;
   return {
     title: recording.title,
     artist: recording.artist,
     album: recording.album || undefined,
-    coverUrl,
+    coverUrl: shareableCoverUrl(recording) ?? shareableCoverUrl(track),
     duration: recording.duration || null,
     source: recording.provider,
     externalId: recording.sourceExternalId ?? null,

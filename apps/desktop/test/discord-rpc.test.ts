@@ -475,7 +475,7 @@ describe('Discord IPC framing & buildActivity', () => {
     expect(decodeRoomJoinSecret('garbage')).toBeNull();
   });
 
-  it('attaches party & secrets.join for active rooms (including idle lobby with no track)', () => {
+  it('attaches Spotify-style "Слушать вместе" button on open rooms without leaking room code text in details', () => {
     const lobby = buildActivity({
       trackId: null,
       title: '',
@@ -484,12 +484,27 @@ describe('Discord IPC framing & buildActivity', () => {
     });
     expect(lobby).toMatchObject({
       type: 2,
-      details: 'Комната MORA · WDH3TG',
-      state: 'Хост: Аяз · Присоединяйтесь',
-      party: { id: 'mora-room-WDH3TG', size: [2, 16] },
-      secrets: { join: 'mora:v1:WDH3TG' },
-      instance: true,
+      details: 'Хост: Аяз',
+      buttons: [
+        { label: 'Слушать вместе', url: 'https://mora-listen-relay.morarelay.workers.dev/join/WDH3TG' },
+      ],
     });
+    expect((lobby as any).secrets).toBeUndefined();
+
+    const playingInOpenRoom = buildActivity({
+      trackId: 't1',
+      title: 'Am I Dreaming',
+      artist: 'Metro Boomin',
+      album: 'Spider-Verse',
+      playing: true,
+      room: { code: 'QC9LLF', memberCount: 2, maxMembers: 16, open: true },
+    });
+    expect(playingInOpenRoom?.details).toBe('Am I Dreaming');
+    expect(playingInOpenRoom?.assets.large_text).toBe('Spider-Verse');
+    expect(playingInOpenRoom?.assets.large_text).not.toContain('Комната');
+    expect((playingInOpenRoom as any).buttons).toEqual([
+      { label: 'Слушать вместе', url: 'https://mora-listen-relay.morarelay.workers.dev/join/QC9LLF' },
+    ]);
 
     const closedRoom = buildActivity({
       trackId: 't1',
@@ -498,12 +513,11 @@ describe('Discord IPC framing & buildActivity', () => {
       playing: true,
       room: { code: 'LOCKED', memberCount: 3, maxMembers: 8, open: false },
     });
-    expect(closedRoom?.party).toEqual({ id: 'mora-room-LOCKED', size: [3, 8] });
+    expect((closedRoom as any).buttons).toBeUndefined();
     expect((closedRoom as any).secrets).toBeUndefined();
-    expect(closedRoom?.instance).toBe(false);
   });
 
-  it('subscribes to ACTIVITY_JOIN, forwards DISPATCH invites, and falls back if Discord rejects secrets', async () => {
+  it('subscribes to ACTIVITY_JOIN, forwards DISPATCH invites, and falls back if Discord rejects buttons', async () => {
     let socket: FakePipeSocket | null = null;
     const onJoinRoom = vi.fn();
     const rpc = new DiscordRpc({
@@ -529,13 +543,15 @@ describe('Discord IPC framing & buildActivity', () => {
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
       expect(decodedPayloads(socket!).some(p => p.cmd === 'SUBSCRIBE' && p.evt === 'ACTIVITY_JOIN')).toBe(true);
       const initial = activityPayloads(socket!)[0];
-      expect(initial.args.activity.secrets).toEqual({ join: 'mora:v1:JOIN99' });
+      expect(initial.args.activity.buttons).toEqual([
+        { label: 'Слушать вместе', url: 'https://mora-listen-relay.morarelay.workers.dev/join/JOIN99' },
+      ]);
 
-      // Simulate Discord rejecting secrets on unverified App ID -> auto-fallback retries without secrets
-      socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', evt: 'ERROR', data: { message: 'secrets not allowed' } }));
+      // Simulate Discord rejecting buttons/secrets -> auto-fallback retries cleanly without them
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', evt: 'ERROR', data: { message: 'buttons not allowed' } }));
       const activities = activityPayloads(socket!);
       expect(activities).toHaveLength(2);
-      expect(activities[1].args.activity.secrets).toBeUndefined();
+      expect(activities[1].args.activity.buttons).toBeUndefined();
       expect(activities[1].args.activity.details).toBe('Room Track');
 
       // Incoming Discord ACTIVITY_JOIN dispatch invokes onJoinRoom

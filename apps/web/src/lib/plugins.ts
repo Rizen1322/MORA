@@ -28,6 +28,7 @@ export interface PluginRuntimeState {
 }
 
 const STORAGE_KEY = 'mora.plugins.v1';
+const UNSAFE_MODE_KEY = 'mora.plugins.unsafeScripts.v1';
 const VALID_ID = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const VALID_SLOTS: ReadonlySet<PluginWidgetSlot> = new Set(['player', 'home', 'player-bar']);
 
@@ -275,8 +276,40 @@ function loadStoredPlugins(): MoraPlugin[] {
 
 let plugins: MoraPlugin[] = loadStoredPlugins();
 let runtimeState: Record<string, PluginRuntimeState> = {};
+let unsafeScripts: boolean = (() => {
+  if (typeof localStorage === 'undefined') return false;
+  try { return localStorage.getItem(UNSAFE_MODE_KEY) === '1'; } catch { return false; }
+})();
 const pluginListeners = new Set<() => void>();
 const runtimeListeners = new Set<() => void>();
+const unsafeListeners = new Set<() => void>();
+
+export function getPluginUnsafeScripts(): boolean {
+  return unsafeScripts;
+}
+
+export function setPluginUnsafeScripts(enabled: boolean): void {
+  const next = Boolean(enabled);
+  if (next === unsafeScripts) return;
+  unsafeScripts = next;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(UNSAFE_MODE_KEY, next ? '1' : '0');
+    } catch { /* ignore quota */ }
+  }
+  for (const fn of unsafeListeners) fn();
+}
+
+export function usePluginUnsafeScripts(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      unsafeListeners.add(cb);
+      return () => unsafeListeners.delete(cb);
+    },
+    getPluginUnsafeScripts,
+    () => false,
+  );
+}
 
 function persistAndNotify(): void {
   if (typeof localStorage !== 'undefined') {
