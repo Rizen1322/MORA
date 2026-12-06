@@ -10,10 +10,15 @@ import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { WindowControls } from './WindowControls.tsx';
 import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
+import { buildVariantWordLines, matchSecondaryLine } from '../lib/lyrics-sync.ts';
 import { methodShort } from '../lib/format.ts';
+import { useT } from '../i18n/index.ts';
+
+type PartyVariant = 'original' | 'dual' | 'translation' | 'romanized';
 
 /** Fullscreen TV / Party karaoke overlay with synced word-level lyrics and live DJ HUD. */
 export function PartyMode({ onClose }: { onClose: () => void }) {
+  const { tr } = useT();
   const p = useApp(useShallow((s) => ({
     queue: s.player.queue,
     index: s.player.index,
@@ -47,6 +52,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
   }, [leaving]);
 
   const [lyrics, setLyrics] = useState<{ id: string; data?: Lyrics }>({ id: '' });
+  const [variant, setVariant] = useState<PartyVariant>('original');
   const recording = `${t?.id ?? ''}/${t?.binding?.assetId ?? ''}`;
   const lyricsRequest = useRef<AbortController | null>(null);
 
@@ -64,6 +70,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     if (!t) return;
+    setVariant('original');
     loadLyrics(t.id, recording);
     return () => lyricsRequest.current?.abort();
   }, [t?.id, t?.binding?.assetId, recording, loadLyrics]);
@@ -86,9 +93,22 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
           : [],
     [data, duration],
   );
+  const translationSync = useMemo(
+    () => (data?.translation ? buildVariantWordLines(data.translation, lines, duration) : null),
+    [data?.translation, lines, duration],
+  );
+  const romanizedSync = useMemo(
+    () => (data?.romanized ? buildVariantWordLines(data.romanized, lines, duration) : null),
+    [data?.romanized, lines, duration],
+  );
+  const displayLines = useMemo(() => {
+    if (variant === 'translation' && translationSync?.synced) return translationSync.lines;
+    if (variant === 'romanized' && romanizedSync?.synced) return romanizedSync.lines;
+    return lines;
+  }, [variant, translationSync, romanizedSync, lines]);
   const now = p.position + offset;
   let active = -1;
-  for (let i = 0; i < lines.length && lines[i].t <= now; i++) active = i;
+  for (let i = 0; i < displayLines.length && displayLines[i].t <= now; i++) active = i;
 
   useEffect(() => {
     if (active < 0) return;
@@ -148,13 +168,33 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="party-lyrics-box" ref={lyricsBoxRef} aria-label="Караоке-текст">
+          {(data?.translation || data?.romanized) && (
+            <div style={{ marginBottom: 14, display: 'flex', justifyContent: 'flex-end' }}>
+              <select
+                className="select"
+                aria-label={tr('Версия текста', 'Lyrics version')}
+                value={variant}
+                onChange={(e) => setVariant(e.target.value as PartyVariant)}
+              >
+                <option value="original">{tr('Оригинал', 'Original')}</option>
+                {data.translation && lines.length > 0 && <option value="dual">{tr('Оригинал + перевод', 'Original + translation')}</option>}
+                {data.translation && <option value="translation">{tr('Перевод', 'Translation')}</option>}
+                {data.romanized && <option value="romanized">{tr('Романизация', 'Romanized')}</option>}
+              </select>
+            </div>
+          )}
           {!data ? (
             <p className="muted">Загружаем текст…</p>
-          ) : lines.length > 0 ? (
-            lines.map((line, i) => (
+          ) : (variant === 'translation' && data.translation && !translationSync?.synced) || (variant === 'romanized' && data.romanized && !romanizedSync?.synced) ? (
+            <div className="lyrics-plain" style={{ fontSize: 'clamp(20px, 2.2vw, 30px)', lineHeight: 1.65 }}>
+              {(variant === 'romanized' ? data.romanized : data.translation)!.replace(/^\[[^\]]+\]/gm, '')}
+            </div>
+          ) : displayLines.length > 0 ? (
+            displayLines.map((line, i) => (
               <WordLyricLine
-                key={i}
+                key={`${variant}-${i}`}
                 line={line}
+                secondary={variant === 'dual' && translationSync?.synced ? matchSecondaryLine(line, i, translationSync.lines) : undefined}
                 index={i}
                 active={i === active}
                 past={i < active}

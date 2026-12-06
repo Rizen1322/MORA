@@ -135,4 +135,115 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
     kvSet(db, `lyricsOffset:${media.content_hash.replace(/[^a-zA-Z0-9]/g, '_')}`, Math.round(ms));
     return { ok: true };
   });
+
+  /** Translates lyrics line-by-line while preserving [mm:ss.xx] LRC timestamps and metadata tags. */
+  app.post<{ Body: { text?: unknown; source?: unknown; target?: unknown } }>(
+    '/api/lyrics/translate',
+    { bodyLimit: 300_000 },
+    async (req, reply) => {
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const target = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
+      const source = typeof req.body?.source === 'string' && req.body.source.trim() ? req.body.source.trim() : 'auto';
+      if (!text.trim() || text.length > 180_000) {
+        return reply.code(400).send({ error: 'Передайте текст песни для перевода' });
+      }
+      if (!/^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/.test(target)) {
+        return reply.code(400).send({ error: 'Укажите корректный язык перевода' });
+      }
+      if (source !== 'auto' && !/^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/.test(source)) {
+        return reply.code(400).send({ error: 'Укажите корректный исходный язык' });
+      }
+
+      const headerRe = /^\s*\[(?:ti|ar|al|au|by|offset|length|re|ve|la):[^\]]*\]\s*$/i;
+      const lineStampRe = /^((?:\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)\s*(.*)$/;
+      const wordTagRe = /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g;
+      const rawLines = text.split(/\r?\n/);
+
+      interface LineEntry {
+        rawIndex: number;
+        prefix: string;
+        cleanBody: string;
+      }
+
+      const outLines = [...rawLines];
+      const toTranslate: LineEntry[] = [];
+
+      rawLines.forEach((line, rawIndex) => {
+        if (!line.trim() || headerRe.test(line)) return;
+        const m = lineStampRe.exec(line);
+        const prefix = m ? m[1] : '';
+        const body = m ? m[2] : line;
+        const cleanBody = body.replace(wordTagRe, '').replace(/\s+/g, ' ').trim();
+        if (!cleanBody) {
+          outLines[rawIndex] = prefix;
+          return;
+        }
+        toTranslate.push({ rawIndex, prefix, cleanBody });
+      });
+
+      if (toTranslate.length === 0) {
+        return { translated: outLines.join('\n') };
+      }
+
+      const gtxTranslate = async (q: string): Promise<{ text: string; detectedSource?: string }> => {
+        const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(source)}&tl=${encodeURIComponent(target)}&dt=t&q=${encodeURIComponent(q)}`;
+        const res = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const payload = await res.json() as unknown[];
+        const segments = Array.isArray(payload[0]) ? (payload[0] as unknown[][]) : [];
+        const joined = segments.map((seg) => (typeof seg?.[0] === 'string' ? seg[0] : '')).join('');
+        const detectedSource = typeof payload[2] === 'string' ? payload[2] : undefined;
+        return { text: joined, detectedSource };
+      };
+
+      const chunks: LineEntry[][] = [];
+      let current: LineEntry[] = [];
+      let currentLen = 0;
+      for (const entry of toTranslate) {
+        const nextLen = currentLen + entry.cleanBody.length + 1;
+        if (current.length > 0 && (nextLen > 1400 || current.length >= 30)) {
+          chunks.push(current);
+          current = [];
+          currentLen = 0;
+        }
+        current.push(entry);
+        currentLen += entry.cleanBody.length + 1;
+      }
+      if (current.length > 0) chunks.push(current);
+
+      let detectedSource: string | undefined;
+      try {
+        for (const chunk of chunks) {
+          const joined = chunk.map((item) => item.cleanBody).join('\n');
+          const res = await gtxTranslate(joined);
+          detectedSource ??= res.detectedSource;
+          const translatedParts = res.text.split(/\r?\n/).map((s) => s.trim());
+
+          if (translatedParts.length === chunk.length) {
+            chunk.forEach((entry, i) => {
+              const lineText = translatedParts[i] || entry.cleanBody;
+              outLines[entry.rawIndex] = entry.prefix ? `${entry.prefix}${lineText}` : lineText;
+            });
+          } else {
+            // Fallback per-line translation in small parallel slices if newline alignment shifted.
+            for (let i = 0; i < chunk.length; i += 5) {
+              const slice = chunk.slice(i, i + 5);
+              const singleResults = await Promise.all(slice.map((item) => gtxTranslate(item.cleanBody)));
+              slice.forEach((entry, offset) => {
+                const lineText = singleResults[offset].text.replace(/\r?\n/g, ' ').trim() || entry.cleanBody;
+                outLines[entry.rawIndex] = entry.prefix ? `${entry.prefix}${lineText}` : lineText;
+              });
+            }
+          }
+        }
+        return { translated: outLines.join('\n'), ...(detectedSource ? { detectedSource } : {}) };
+      } catch (error) {
+        req.log.warn({ err: error }, 'Lyrics translate failed');
+        return reply.code(502).send({ error: 'Сервис перевода временно недоступен. Попробуйте чуть позже или используйте локальный перевод.' });
+      }
+    },
+  );
 }

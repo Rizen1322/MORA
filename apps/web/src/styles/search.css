@@ -129,6 +129,20 @@
 .lyrics-line.now .lyrics-word:not(.now):not(.past) { color: var(--text-3); }
 .lyrics-line.now .lyrics-word.past { color: var(--text); }
 .lyrics-word.now { color: var(--accent-soft); text-shadow: 0 0 18px color-mix(in srgb, var(--accent-soft) 28%, transparent); }
+.lyrics-primary { display: block; }
+.lyrics-subline {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-ui);
+  font-size: 0.64em;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--text-2);
+  opacity: 0.9;
+}
+.lyrics-line.now .lyrics-subline .lyrics-word:not(.now):not(.past) { color: var(--text-3); }
+.lyrics-line.now .lyrics-subline .lyrics-word.past { color: var(--text-2); }
+.lyrics-line.now .lyrics-subline .lyrics-word.now { color: var(--accent-soft); }
 .lyrics-plain { white-space: pre-wrap; font-size: 15px; line-height: 1.7; color: var(--text-2); }
 .lyrics-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; color: var(--text-2); }
 .lyrics-source { margin-top: 18px; }

@@ -1,16 +1,27 @@
 import { useRef, useState } from 'react';
-import { Clock, Code, DownloadSimple, ListBullets, Pause, Play, Plus, Translate, Trash } from '@phosphor-icons/react';
+import {
+  ArrowDown,
+  Clock,
+  Code,
+  DownloadSimple,
+  ListBullets,
+  Pause,
+  Play,
+  Plus,
+  Sparkle,
+  Timer,
+  Translate,
+  Trash,
+} from '@phosphor-icons/react';
 import { api, type Lyrics, type Track } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
+import { copyTimestampsFromOriginal, formatLrcStamp, romanizeLyrics, shiftLrcTimestamps } from '../lib/lyrics-sync.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Modal } from './common.tsx';
+import { useT } from '../i18n/index.ts';
 import './LyricsEditor.css';
 
-const stamp = (seconds: number, word = false) => {
-  const ms = Math.max(0, Math.round(seconds * 1000));
-  const value = `${String(Math.floor(ms / 60000)).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
-  return word ? `<${value}>` : `[${value}]`;
-};
+const stamp = formatLrcStamp;
 const lineStamp = /^(?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+/;
 const timePattern = /\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g;
 const wordPattern = /<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>/g;
@@ -20,6 +31,7 @@ const firstTime = (line: string) => {
   const first = line.match(lineStamp)?.[0].matchAll(timePattern).next().value;
   return first ? seconds(first[1], first[2]) : null;
 };
+
 export function retimeLyricLine(line: string, time: number): string {
   const original = firstTime(line);
   if (original === null) return stamp(time) + line;
@@ -27,11 +39,36 @@ export function retimeLyricLine(line: string, time: number): string {
   return line.replace(lineStamp, prefix => prefix.replace(timePattern, (_, m, s) => stamp(seconds(m, s) + delta)))
     .replace(wordPattern, (_, m, s) => stamp(seconds(m, s) + delta, true));
 }
+
 const normalized = (text: string) => text.normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
-const cyrillic = Object.fromEntries([...('абвгдеёжзийклмнопрстуфхцчшщъыьэюя')].map((letter, index) =>
-  [letter, 'a b v g d e yo zh z i y k l m n o p r s t u f kh ts ch sh shch  y  e yu ya'.split(' ')[index]]));
-const languages = { en: 'Английский', ru: 'Русский', es: 'Испанский', fr: 'Французский', de: 'Немецкий',
-  it: 'Итальянский', pt: 'Португальский', uk: 'Украинский', ko: 'Корейский', ja: 'Японский' };
+
+const SOURCE_LANGUAGES: Record<string, [string, string]> = {
+  auto: ['Авто (определить)', 'Auto-detect'],
+  en: ['Английский', 'English'],
+  ru: ['Русский', 'Russian'],
+  ja: ['Японский', 'Japanese'],
+  ko: ['Корейский', 'Korean'],
+  es: ['Испанский', 'Spanish'],
+  fr: ['Французский', 'French'],
+  de: ['Немецкий', 'German'],
+  it: ['Итальянский', 'Italian'],
+  pt: ['Португальский', 'Portuguese'],
+  uk: ['Украинский', 'Ukrainian'],
+};
+
+const TARGET_LANGUAGES: Record<string, [string, string]> = {
+  ru: ['Русский', 'Russian'],
+  en: ['Английский', 'English'],
+  uk: ['Украинский', 'Ukrainian'],
+  es: ['Испанский', 'Spanish'],
+  fr: ['Французский', 'French'],
+  de: ['Немецкий', 'German'],
+  it: ['Итальянский', 'Italian'],
+  pt: ['Португальский', 'Portuguese'],
+  ko: ['Корейский', 'Korean'],
+  ja: ['Японский', 'Japanese'],
+};
+
 const localTranslator = (globalThis as typeof globalThis & { Translator?: {
   create(options: { sourceLanguage: string; targetLanguage: string; signal: AbortSignal }): Promise<{
     translate(text: string, options: { signal: AbortSignal }): Promise<string>;
@@ -52,6 +89,7 @@ export function lyricText(data?: Lyrics): string {
 }
 
 function LyricTransport() {
+  const { tr } = useT();
   const second = useApp(state => Math.floor(state.player.position));
   const playing = useApp(state => state.player.status === 'playing' || state.player.status === 'buffering');
   const seek = (delta: number) => {
@@ -59,12 +97,12 @@ function LyricTransport() {
     controller.seek(Math.max(0, Math.min(duration, position + delta)));
   };
   const length = useApp(state => Math.floor(state.player.duration));
-  return <div className="lyrics-editor-transport" role="group" aria-label="Прослушивание для разметки">
-    <button className="btn btn-ghost btn-sm" aria-label="Назад на 5 секунд" onClick={() => seek(-5)}>−5 с</button>
+  return <div className="lyrics-editor-transport" role="group" aria-label={tr('Прослушивание для разметки', 'Preview playback for timing')}>
+    <button className="btn btn-ghost btn-sm" aria-label={tr('Назад на 5 секунд', 'Back 5 seconds')} onClick={() => seek(-5)}>−5 с</button>
     <button className="btn btn-secondary btn-sm" onClick={() => controller.toggle()}>
-      {playing ? <Pause size={15} weight="fill" /> : <Play size={15} weight="fill" />}{playing ? 'Пауза' : 'Слушать'}
+      {playing ? <Pause size={15} weight="fill" /> : <Play size={15} weight="fill" />}{playing ? tr('Пауза', 'Pause') : tr('Слушать', 'Play')}
     </button>
-    <button className="btn btn-ghost btn-sm" aria-label="Вперёд на 5 секунд" onClick={() => seek(5)}>+5 с</button>
+    <button className="btn btn-ghost btn-sm" aria-label={tr('Вперёд на 5 секунд', 'Forward 5 seconds')} onClick={() => seek(5)}>+5 с</button>
     <span className="tnum"><strong>{fmtTime(second)}</strong><small> / {fmtTime(length)}</small></span>
   </div>;
 }
@@ -72,34 +110,62 @@ function LyricTransport() {
 export function LyricsEditor({ track, data, onSave, onClose }: {
   track: Track; data?: Lyrics; onSave: (lyrics: Lyrics) => void; onClose: () => void;
 }) {
+  const { tr, language: uiLang } = useT();
+  const isEn = uiLang === 'en';
+  const position = useApp(state => state.player.position);
   const [text, setText] = useState(() => lyricText(data));
   const [translation, setTranslation] = useState(data?.translation ?? '');
   const [romanized, setRomanized] = useState(data?.romanized ?? '');
   const [target, setTarget] = useState<'library' | 'sidecar' | 'tags'>('library');
   const [busy, setBusy] = useState(false);
-  const [language, setLanguage] = useState({ source: 'en', target: 'ru' });
+  const [language, setLanguage] = useState({ source: 'auto', target: isEn ? 'en' : 'ru' });
   const [translating, setTranslating] = useState(false);
   const [message, setMessage] = useState('');
   const [view, setView] = useState<'lines' | 'lrc' | 'translation'>('lines');
   const input = useRef<HTMLTextAreaElement>(null);
   const lineList = useRef<HTMLDivElement>(null);
+
   const rows = text.split(/\r?\n/);
   const fileOffset = Number(/\[offset:\s*([+-]?\d+)\s*\]/i.exec(text)?.[1] ?? 0) / 1000;
   const offset = fileOffset + (data?.offsetMs ?? 0) / 1000;
   const playTime = () => Math.max(0, controller.state.position + offset);
+
+  const nowSeconds = position + offset;
+  let activeRowIndex = -1;
+  rows.forEach((row, idx) => {
+    const t = firstTime(row);
+    if (t !== null && t <= nowSeconds) activeRowIndex = idx;
+  });
+
   const updateLine = (index: number, fn: (line: string) => string) => {
     setText(value => value.split(/\r?\n/).map((line, at) => at === index ? fn(line) : line).join('\n'));
   };
+
+  const stampAndAdvance = (index: number) => {
+    const time = playTime();
+    updateLine(index, old => retimeLyricLine(old, time));
+    const nextIndex = index + 1;
+    requestAnimationFrame(() => {
+      const nextInput = lineList.current?.querySelector<HTMLInputElement>(`[data-lyric-row="${nextIndex}"]`);
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
+
   const addLine = () => {
     const index = text ? rows.length : 0;
     setText(value => value ? value + '\n' : value);
     requestAnimationFrame(() => lineList.current?.querySelector<HTMLInputElement>(`[data-lyric-row="${index}"]`)?.focus());
   };
+
   const openRawLine = (index: number) => {
     const start = rows.slice(0, index).reduce((total, row) => total + row.length + (text.includes('\r\n') ? 2 : 1), 0);
     setView('lrc');
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(start, start + rows[index].length); });
   };
+
   const addStamp = () => {
     const selection = input.current?.selectionStart ?? 0;
     const start = selection > 0 ? text.lastIndexOf('\n', selection - 1) + 1 : 0;
@@ -110,12 +176,21 @@ export function LyricsEditor({ track, data, onSave, onClose }: {
     const caret = start + (updated.match(lineStamp)?.[0].length ?? 0);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(caret, caret); });
   };
+
   const addWordStamp = () => {
     const position = input.current?.selectionStart ?? 0;
     const marker = stamp(playTime(), true);
     setText(text.slice(0, position) + marker + text.slice(position));
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(position + marker.length, position + marker.length); });
   };
+
+  const shiftAll = (deltaSec: number) => {
+    setText(v => shiftLrcTimestamps(v, deltaSec));
+    if (lineStamp.test(translation)) setTranslation(v => shiftLrcTimestamps(v, deltaSec));
+    if (lineStamp.test(romanized)) setRomanized(v => shiftLrcTimestamps(v, deltaSec));
+    setMessage(tr(`Все метки сдвинуты на ${deltaSec > 0 ? '+' : ''}${deltaSec} с`, `Shifted all timestamps by ${deltaSec > 0 ? '+' : ''}${deltaSec}s`));
+  };
+
   const autoSync = () => {
     const anchors = data?.wordLines?.length ? data.wordLines : data?.lines ?? [];
     let cursor = 0, matched = 0;
@@ -133,32 +208,63 @@ export function LyricsEditor({ track, data, onSave, onClose }: {
       cursor = at + 1; matched++;
       return stamp(anchors[at].t + fileOffset) + line;
     }).join('\n'));
-    setMessage(matched ? `Расставлено меток: ${matched}` : 'Совпадающие строки с таймингом не найдены');
+    setMessage(matched ? tr(`Расставлено меток: ${matched}`, `Matched timestamps: ${matched}`) : tr('Совпадающие строки с таймингом не найдены', 'No matching timed lines found'));
   };
+
   const translate = async () => {
-    if (!localTranslator) return;
-    setTranslating(true); setMessage('Подготавливаем локальный перевод…');
-    const signal = AbortSignal.timeout(90_000);
+    if (!text.trim()) return;
+    setTranslating(true);
+    setMessage(tr('Переводим текст с сохранением таймингов…', 'Translating lyrics with timestamps…'));
+    const signal = AbortSignal.timeout(45_000);
     try {
-      const translator = await localTranslator.create({ sourceLanguage: language.source, targetLanguage: language.target, signal });
-      try {
-        const plain = text.replace(/^(?:\[[a-z]+:[^\]]*\])\s*$/gim, '')
-          .replace(/^\s*(?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+/gm, '')
-          .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '').trim();
-        if (!plain) throw new Error('В тексте остались только метки');
-        setTranslation(await translator.translate(plain, { signal }));
-        setMessage('Перевод готов. Его можно отредактировать перед сохранением.');
-      } finally { translator.destroy(); }
-    } catch (error) {
-      setMessage((error as Error).name === 'TimeoutError' ? 'Перевод занял слишком много времени' : 'Локальный перевод для этой пары языков недоступен. Поле можно заполнить вручную.');
-    } finally { setTranslating(false); }
+      const res = await api.translateLyrics(text, language.target, language.source, signal);
+      setTranslation(res.translated);
+      const synced = lineStamp.test(res.translated);
+      setMessage(
+        synced
+          ? tr('Готово! Перевод синхронизирован (word-sync активен). Не забудьте сохранить.', 'Done! Translation is synced (word-sync enabled). Save to apply.')
+          : tr('Перевод готов. Добавьте тайминги или сохраните.', 'Translation is ready. Save to apply.'),
+      );
+    } catch (serverError) {
+      // Offline fallback to Chrome's built-in on-device Translator when available.
+      if (localTranslator && language.source !== 'auto' && language.source !== language.target) {
+        try {
+          const translator = await localTranslator.create({ sourceLanguage: language.source, targetLanguage: language.target, signal });
+          try {
+            const plain = text.replace(/^(?:\[[a-z]+:[^\]]*\])\s*$/gim, '')
+              .replace(/^\s*(?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+/gm, '')
+              .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '').trim();
+            if (!plain) throw new Error('В тексте остались только метки');
+            const translatedPlain = await translator.translate(plain, { signal });
+            setTranslation(copyTimestampsFromOriginal(text, translatedPlain));
+            setMessage(tr('Переведено локально с сохранением таймингов.', 'Translated offline with timestamps preserved.'));
+            return;
+          } finally { translator.destroy(); }
+        } catch { /* show original error below */ }
+      }
+      setMessage((serverError as Error).message || tr('Не удалось выполнить автоматический перевод', 'Automatic translation failed'));
+    } finally {
+      setTranslating(false);
+    }
   };
+
+  const handleRomanize = () => {
+    const out = romanizeLyrics(text);
+    setRomanized(out);
+    setMessage(
+      lineStamp.test(out)
+        ? tr('Романизация с таймингами готова (поддерживаются кириллица, японский, корейский, греческий).', 'Synced romanization ready (supports Cyrillic, Japanese Kana, Korean Hangul, Greek).')
+        : tr('Романизация готова.', 'Romanization ready.'),
+    );
+  };
+
   const save = async () => {
     setBusy(true); setMessage('');
     try { onSave(await api.saveLyrics(track.id, { text, translation, romanized, target })); }
     catch (error) { setMessage((error as Error).message); }
     finally { setBusy(false); }
   };
+
   const download = () => {
     const href = URL.createObjectURL(new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' }));
     const link = document.createElement('a');
@@ -166,27 +272,38 @@ export function LyricsEditor({ track, data, onSave, onClose }: {
     link.click();
     setTimeout(() => URL.revokeObjectURL(href), 1000);
   };
-  const views = [['lines', 'Строки', ListBullets], ['lrc', 'Исходный LRC', Code], ['translation', 'Перевод', Translate]] as const;
-  return <Modal className="lyrics-editor" title="Редактор текста" onClose={() => { if (!busy) onClose(); }} actions={<div className="lyrics-editor-footer">
-    <label className="lyrics-editor-destination"><span>Сохранить в</span><select className="select" value={target} onChange={event => setTarget(event.target.value as typeof target)}>
-      <option value="library">Медиатеку</option>
-      {track.provider === 'local' && <option value="sidecar">Файл .lrc рядом с аудио</option>}
-      {track.writableTags && <option value="tags">Теги аудиофайла</option>}
+
+  const translationSynced = lineStamp.test(translation) || (!!translation.trim() && lineStamp.test(text));
+  const romanizedSynced = lineStamp.test(romanized) || (!!romanized.trim() && lineStamp.test(text));
+
+  const views = [
+    ['lines', tr('Строки', 'Lines'), ListBullets],
+    ['lrc', tr('Исходный LRC', 'Raw LRC'), Code],
+    ['translation', tr('Перевод и романизация', 'Translate & Romanize'), Translate],
+  ] as const;
+
+  return <Modal className="lyrics-editor" title={tr('Редактор текста', 'Lyrics editor')} onClose={() => { if (!busy) onClose(); }} actions={<div className="lyrics-editor-footer">
+    <label className="lyrics-editor-destination"><span>{tr('Сохранить в', 'Save to')}</span><select className="select" value={target} onChange={event => setTarget(event.target.value as typeof target)}>
+      <option value="library">{tr('Медиатеку', 'Library')}</option>
+      {track.provider === 'local' && <option value="sidecar">{tr('Файл .lrc рядом с аудио', '.lrc sidecar file')}</option>}
+      {track.writableTags && <option value="tags">{tr('Теги аудиофайла', 'Audio file tags')}</option>}
     </select></label>
     <div className="lyrics-editor-controls">
-      <button className="btn btn-ghost" onClick={onClose} disabled={busy}>Отмена</button>
-      <button className="btn btn-secondary" onClick={download} disabled={!text.trim()}><DownloadSimple size={16} /> Скачать LRC</button>
-      <button className="btn btn-primary" onClick={() => void save()} disabled={busy || !text.trim()}>{busy ? 'Сохраняем…' : 'Сохранить'}</button>
+      <button className="btn btn-ghost" onClick={onClose} disabled={busy}>{tr('Отмена', 'Cancel')}</button>
+      <button className="btn btn-secondary" onClick={download} disabled={!text.trim()}><DownloadSimple size={16} /> {tr('Скачать LRC', 'Download LRC')}</button>
+      <button className="btn btn-primary" onClick={() => void save()} disabled={busy || !text.trim()}>{busy ? tr('Сохраняем…', 'Saving…') : tr('Сохранить', 'Save')}</button>
     </div>
   </div>}>
     <div className="lyrics-editor-context"><p className="ellipsis">{track.title}<span>{track.artist ? ` · ${track.artist}` : ''}</span></p><LyricTransport /></div>
-    <div className="lyrics-editor-views" aria-label="Режим редактора">
+    <div className="lyrics-editor-views" aria-label={tr('Режим редактора', 'Editor view')}>
       {views.map(([key, label, Icon]) => <button key={key} type="button" aria-pressed={view === key} onClick={() => { setView(key); setMessage(''); }}>
         <Icon size={16} /> {label}
       </button>)}
     </div>
     {view === 'lines' && <>
-      <p className="lyrics-editor-help">«Отметить» ставит время воспроизведения у строки. Нажмите на метку, чтобы прослушать с этого места.</p>
+      <p className="lyrics-editor-help">
+        {tr('«Отметить» ставит время у строки; стрелка «Отметить и далее» (или F2) сразу переходит к следующей строке для быстрой разметки на слух.', '“Stamp” sets playback time on the row; the arrow button (or F2) stamps and jumps straight to the next line.')}
+      </p>
       <div className="lyrics-editor-list" ref={lineList}>
         {rows.map((line, index) => {
           if (headerPattern.test(line)) return null;
@@ -194,52 +311,123 @@ export function LyricsEditor({ track, data, onSave, onClose }: {
           const body = line.replace(lineStamp, '');
           const visible = body.replace(wordPattern, '');
           const wordTimed = body !== visible;
-          return <div className="lyrics-editor-row" key={index}>
+          const isNow = index === activeRowIndex;
+          return <div className={`lyrics-editor-row ${isNow ? 'is-now' : ''}`} key={index}>
             {time === null ? <span className="lyrics-editor-time muted">—</span> : <button className="lyrics-editor-time" type="button"
-              onClick={() => controller.seek(Math.max(0, time - offset))} title="Перейти к строке"
-              aria-label={`Перейти к строке ${index + 1}, ${stamp(time).slice(1, -1)}`}>{stamp(time).slice(1, -1)}</button>}
-            <input className="input" type="text" data-lyric-row={index} aria-label={`Строка ${index + 1}`}
-              value={visible} readOnly={wordTimed} placeholder="Введите строку песни"
+              onClick={() => controller.seek(Math.max(0, time - offset))} title={tr('Перейти к строке', 'Seek to line')}
+              aria-label={`${tr('Перейти к строке', 'Seek to line')} ${index + 1}`}>{stamp(time).slice(1, -1)}</button>}
+            <input className="input" type="text" data-lyric-row={index} aria-label={`${tr('Строка', 'Line')} ${index + 1}`}
+              value={visible} readOnly={wordTimed} placeholder={tr('Введите строку песни', 'Enter lyric line')}
+              onKeyDown={(e) => {
+                if (e.key === 'F2' || (e.altKey && e.key === 'Enter')) {
+                  e.preventDefault();
+                  stampAndAdvance(index);
+                }
+              }}
               onChange={event => updateLine(index, old => (old.match(lineStamp)?.[0] ?? '') + event.target.value)} />
-            {wordTimed && <button className="icon-btn" type="button" title="Пословные метки в LRC" aria-label={`Открыть пословные метки строки ${index + 1}`}
+            {wordTimed && <button className="icon-btn" type="button" title={tr('Пословные метки в LRC', 'Word timestamps in LRC')} aria-label={`${tr('Открыть пословные метки строки', 'Open word timestamps')} ${index + 1}`}
               onClick={() => openRawLine(index)}><Code size={17} /></button>}
             <button type="button" className="btn btn-secondary btn-sm lyrics-mark" onClick={() => updateLine(index, old => retimeLyricLine(old, playTime()))}
-              title="Взять время с дорожки" aria-label={`Поставить текущее время для строки ${index + 1}`}><Clock size={16} /> <span>Отметить</span></button>
-            <button type="button" className="icon-btn" aria-label={`Удалить строку ${index + 1}`} onClick={() =>
+              title={tr('Поставить текущее время', 'Set current timestamp')}><Clock size={16} /> <span>{tr('Отметить', 'Stamp')}</span></button>
+            <button type="button" className="icon-btn" onClick={() => stampAndAdvance(index)}
+              title={tr('Отметить и к следующей (F2)', 'Stamp & next line (F2)')} aria-label={tr('Отметить и перейти к следующей строке', 'Stamp and jump to next line')}>
+              <ArrowDown size={15} />
+            </button>
+            <button type="button" className="icon-btn" aria-label={`${tr('Удалить строку', 'Delete line')} ${index + 1}`} onClick={() =>
               setText(value => value.split(/\r?\n/).filter((_, at) => at !== index).join('\n'))}><Trash size={16} /></button>
           </div>;
         })}
       </div>
-      <div className="lyrics-editor-controls"><button className="btn btn-ghost btn-sm" type="button" onClick={addLine}><Plus size={16} /> Добавить строку</button>
-        <button className="btn btn-secondary btn-sm" type="button" onClick={autoSync}>Подставить известные метки</button></div>
+      <div className="lyrics-editor-controls">
+        <button className="btn btn-ghost btn-sm" type="button" onClick={addLine}><Plus size={16} /> {tr('Добавить строку', 'Add line')}</button>
+        <button className="btn btn-secondary btn-sm" type="button" onClick={autoSync}>{tr('Подставить известные метки', 'Match known timings')}</button>
+        <div className="lyrics-editor-shift" role="group" aria-label={tr('Сдвиг всех меток', 'Shift all timestamps')}>
+          <Timer size={15} />
+          <button className="btn btn-ghost btn-sm" type="button" onClick={() => shiftAll(-0.5)}>−0.5с</button>
+          <button className="btn btn-ghost btn-sm" type="button" onClick={() => shiftAll(-0.25)}>−0.25с</button>
+          <button className="btn btn-ghost btn-sm" type="button" onClick={() => shiftAll(0.25)}>+0.25с</button>
+          <button className="btn btn-ghost btn-sm" type="button" onClick={() => shiftAll(0.5)}>+0.5с</button>
+        </div>
+      </div>
     </>}
     {view === 'lrc' && <>
-      <label className="field"><span>Текст с метками LRC</span><textarea className="input lyrics-editor-input lyrics-editor-raw" rows={10} ref={input}
+      <label className="field"><span>{tr('Текст с метками LRC', 'LRC text')}</span><textarea className="input lyrics-editor-input lyrics-editor-raw" rows={10} ref={input}
         spellCheck={false} value={text} onChange={event => setText(event.target.value)} /></label>
       <div className="lyrics-editor-controls">
-        <button className="btn btn-secondary btn-sm" type="button" onClick={addStamp}>Отметить строку</button>
-        <button className="btn btn-secondary btn-sm" type="button" onClick={addWordStamp} title="Поставьте метки до и после слова">Метка слова</button>
-        <button className="btn btn-ghost btn-sm" type="button" onClick={autoSync}>Подставить известные метки</button>
+        <button className="btn btn-secondary btn-sm" type="button" onClick={addStamp}>{tr('Отметить строку', 'Stamp line')}</button>
+        <button className="btn btn-secondary btn-sm" type="button" onClick={addWordStamp} title={tr('Поставьте метки до и после слова', 'Place timestamps before and after a word')}>{tr('Метка слова', 'Word stamp')}</button>
+        <button className="btn btn-ghost btn-sm" type="button" onClick={autoSync}>{tr('Подставить известные метки', 'Match known timings')}</button>
       </div>
     </>}
     {view === 'translation' && <div className="lyrics-editor-translation">
-      <label className="field"><span>Перевод</span><textarea className="input lyrics-editor-input" rows={4} value={translation} onChange={event => setTranslation(event.target.value)} /></label>
-      {localTranslator && <div className="playlist-refresh-actions">
-        <select className="select" aria-label="Язык оригинала" value={language.source} onChange={event => setLanguage({ ...language, source: event.target.value })}>
-          {Object.entries(languages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+      <div className="lyrics-editor-translate-bar">
+        <select className="select" aria-label={tr('Язык оригинала', 'Source language')} value={language.source} onChange={event => setLanguage({ ...language, source: event.target.value })}>
+          {Object.entries(SOURCE_LANGUAGES).map(([code, [ru, en]]) => <option key={code} value={code}>{isEn ? en : ru}</option>)}
         </select>
-        <select className="select" aria-label="Язык перевода" value={language.target} onChange={event => setLanguage({ ...language, target: event.target.value })}>
-          {Object.entries(languages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+        <span className="muted">→</span>
+        <select className="select" aria-label={tr('Язык перевода', 'Target language')} value={language.target} onChange={event => setLanguage({ ...language, target: event.target.value })}>
+          {Object.entries(TARGET_LANGUAGES).map(([code, [ru, en]]) => <option key={code} value={code}>{isEn ? en : ru}</option>)}
         </select>
-        <button className="btn btn-secondary btn-sm" type="button" disabled={translating || !text.trim() || language.source === language.target}
-          onClick={() => void translate()}>{translating ? 'Переводим…' : 'Перевести на устройстве'}</button>
-      </div>}
-      <label className="field"><span>Романизация</span><textarea className="input lyrics-editor-input" rows={4} value={romanized} onChange={event => setRomanized(event.target.value)} /></label>
-      <button className="btn btn-secondary btn-sm" type="button" onClick={() => setRomanized(text.replace(/[а-яё]/gi, letter => {
-        const mapped = cyrillic[letter.toLowerCase()] ?? '';
-        return letter === letter.toLowerCase() ? mapped : mapped.charAt(0).toUpperCase() + mapped.slice(1);
-      }))}>Транслитерировать кириллицу</button>
+        <button className="btn btn-primary btn-sm" type="button" disabled={translating || !text.trim() || language.source === language.target}
+          onClick={() => void translate()}>
+          <Sparkle size={15} weight="fill" /> {translating ? tr('Переводим…', 'Translating…') : tr('Перевести с таймингом', 'Auto-translate (synced)')}
+        </button>
+      </div>
+
+      <label className="field">
+        <div className="lyrics-editor-field-head">
+          <span>{tr('Перевод (с LRC-таймингом для word-sync)', 'Translation (with LRC timing for word-sync)')}</span>
+          <div className="lyrics-editor-field-actions">
+            {translation.trim() && (
+              <span className={`lyrics-sync-pill ${translationSynced ? 'synced' : ''}`}>
+                {translationSynced ? tr('Word-sync активен', 'Word-sync ready') : tr('Без таймингов', 'No timing')}
+              </span>
+            )}
+            {translation.trim() && !lineStamp.test(translation) && lineStamp.test(text) && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                setTranslation(copyTimestampsFromOriginal(text, translation));
+                setMessage(tr('Тайминги скопированы из оригинала', 'Copied timestamps from original'));
+              }}>
+                {tr('Копировать тайминги', 'Sync from original')}
+              </button>
+            )}
+          </div>
+        </div>
+        <textarea className="input lyrics-editor-input lyrics-editor-raw" rows={5} value={translation}
+          placeholder={tr('Нажмите «Перевести с таймингом» выше или вставьте свой перевод', 'Click “Auto-translate (synced)” above or paste your translation')}
+          onChange={event => setTranslation(event.target.value)} />
+      </label>
+
+      <label className="field">
+        <div className="lyrics-editor-field-head">
+          <span>{tr('Романизация / транслит', 'Romanized / transliteration')}</span>
+          <div className="lyrics-editor-field-actions">
+            {romanized.trim() && (
+              <span className={`lyrics-sync-pill ${romanizedSynced ? 'synced' : ''}`}>
+                {romanizedSynced ? tr('Word-sync активен', 'Word-sync ready') : tr('Без таймингов', 'No timing')}
+              </span>
+            )}
+            {romanized.trim() && !lineStamp.test(romanized) && lineStamp.test(text) && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                setRomanized(copyTimestampsFromOriginal(text, romanized));
+                setMessage(tr('Тайминги скопированы из оригинала', 'Copied timestamps from original'));
+              }}>
+                {tr('Копировать тайминги', 'Sync from original')}
+              </button>
+            )}
+          </div>
+        </div>
+        <textarea className="input lyrics-editor-input lyrics-editor-raw" rows={5} value={romanized}
+          placeholder={tr('Нажмите «Романизировать с таймингом» ниже (поддерживаются RU, JP, KR, EL)', 'Click “Auto-romanize (synced)” below (supports RU, JP, KR, EL)')}
+          onChange={event => setRomanized(event.target.value)} />
+      </label>
+
+      <div className="lyrics-editor-controls">
+        <button className="btn btn-secondary btn-sm" type="button" disabled={!text.trim()} onClick={handleRomanize}>
+          <Translate size={15} /> {tr('Романизировать с таймингом', 'Auto-romanize (synced)')}
+        </button>
+      </div>
     </div>}
-    {message && <p role="status">{message}</p>}
+    {message && <p role="status" className="lyrics-editor-status">{message}</p>}
   </Modal>;
 }

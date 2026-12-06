@@ -58,6 +58,54 @@
 }
 .lyrics-editor-row:last-child { border-bottom: 0; }
 .lyrics-editor-row:focus-within { background: var(--tint-subtle); }
+.lyrics-editor-row.is-now { background: var(--accent-wash); }
+.lyrics-editor-shift {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: var(--tint-subtle);
+  color: var(--text-2);
+}
+.lyrics-editor-translate-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.lyrics-editor-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.lyrics-editor-field-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lyrics-sync-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--tint-subtle);
+  color: var(--text-2);
+}
+.lyrics-sync-pill.synced {
+  background: var(--accent-wash);
+  color: var(--accent-soft);
+}
+.lyrics-editor-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--accent-soft);
+}
 .lyrics-editor-time {
   min-width: 72px;
   flex: none;
