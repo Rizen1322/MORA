@@ -38,6 +38,8 @@ struct NativeSettingsState {
         ("space-reverb-wash", "Space Reverb Wash (Freeze)", "Атмосфера", "Заморозка реверба A и мягкий вход B сквозь LPF."),
         ("cross-filter-x-swap", "Cross-Filter X-Swap", "Фильтры", "Встречные HPF на A и LPF на B со сменой баса."),
         ("beat-gate-cut", "Beat-Gate Cut", "Ритм", "Гейт рубит A на восьмые в последнем такте. Первый удар B проходит с открытым спектром."),
+        ("beat-gate-vocal-first", "Бит-гейт: вокал → бит", "Ритм", "Сначала вступает вокал B поверх бита A, затем вступает бит B."),
+        ("beat-gate-beat-first", "Бит-гейт: бит → вокал", "Ритм", "Сначала вступает бит B под вокалом A, затем вступает вокал B."),
         ("sidechain-pump-blend", "Sidechain Pump Blend", "Ритм", "Длинное сведение, где бочка B качает хвост A."),
         ("double-drop", "Double Drop", "Клуб", "Совмещение дропов A и B с перекличкой баса."),
         ("teaser-stabs", "Teaser Stabs", "Клуб", "Ритмичные эхо-тизеры B на тактах разгона."),

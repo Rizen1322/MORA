@@ -29,7 +29,7 @@ function localFile(s: Services, trackId: string): string | null {
     ?? s.publicMusic.cachedAudioPath(t.id)
     ?? yandexCachedAudio(s, t);
 }
-export async function nativeSources(s: Services, entries: Entry[], previousId: string, nativeFiles: string[] = []) {
+export async function nativeSources(s: Services, entries: Entry[], previousId: string, nativeFiles: string[] = [], offlineOnly = false) {
   if (!Array.isArray(entries) || entries.length > 1000 || entries.some(e => !e || typeof e.trackId !== 'string'
     || typeof e.entryId !== 'string' || !Number.isSafeInteger(e.file) || e.file < 0 || e.file >= 1000000)) throw Error('Неверная очередь');
   if (!Array.isArray(nativeFiles) || nativeFiles.length > 1000 || nativeFiles.some(id => typeof id !== 'string' || id.length > 512)) throw Error('Неверные локальные файлы');
@@ -51,6 +51,7 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
         const local = localFile(s, track.id);
         if (local && await fs.stat(local).then(stat => stat.isFile()).catch(() => false))
           return { kind: 'upload', trackId: track.id, ...(local.startsWith('/data/') ? { serverPath: local } : {}) };
+        if (offlineOnly) return { kind: 'unavailable' };
         const cached = resolved.get(track.id);
         if (cached && Date.now() - cached.at < RESOLVED_TTL_MS) return cached.source;
         let found: NativeMediaSource;
@@ -167,7 +168,7 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
     return { ok: true };
   });
   app.post('/api/mobile/native-sources', async (req: any, reply: any) => {
-    try { return await nativeSources(services, req.body?.entries, req.body?.previousId, req.body?.nativeFiles); }
+    try { return await nativeSources(services, req.body?.entries, req.body?.previousId, req.body?.nativeFiles, req.body?.offlineOnly === true); }
     catch { return reply.code(409).send({ error: 'Не удалось передать источники очереди. Откройте приложение и повторите.' }); }
   });
   app.get('/api/mobile/native-file', async (req: any, reply: any) => {

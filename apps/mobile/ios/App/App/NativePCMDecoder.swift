@@ -15,7 +15,17 @@ enum NativePreparationFiles {
 
 /// File conversion on the preparation queue; never called by the audio renderer.
 enum NativePCMDecoder {
-    enum Failure: Error { case invalid, cancelled, limit }
+    enum Failure: LocalizedError {
+        case invalid, cancelled, limit
+
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "Не удалось прочитать аудиофайл."
+            case .cancelled: return "Подготовка трека отменена."
+            case .limit: return "Аудиофайл слишком большой для воспроизведения."
+            }
+        }
+    }
     static func decode(_ source: URL, to destination: URL, sampleRate: Double,
                        cancelled: @escaping () -> Bool = { false }) throws -> Int {
         let file = try AVAudioFile(forReading: source)
@@ -82,6 +92,7 @@ enum NativePCMDecoder {
         var frames = 0, idle = 0
         while true {
             if cancelled() { throw Failure.cancelled }
+            output.frameLength = 0
             var error: NSError?, inputError: Error?
             let result = converter.convert(to: output, error: &error) { requested, status in
                 do {

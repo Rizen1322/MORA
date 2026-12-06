@@ -1111,7 +1111,7 @@ final class NativeShellStore: ObservableObject {
 
     @MainActor private func syncQueueControllerState() {
         let qc = NativeQueueController.shared
-        let playing = qc.isWave && (player.playing || host?.active == true)
+        let playing = qc.isWave && player.playing && qc.currentEntry?.entryId == player.entryId
         // The page's snapshot knows nothing about the Swift queue: only override what the controller owns.
         if !qc.entries.isEmpty {
             let mapped = qc.entries.compactMap { NativeQueuedTrack(["entryId": $0.entryId, "trackId": $0.trackId]) }
@@ -1665,6 +1665,7 @@ final class NativeShellStore: ObservableObject {
     }
     static func isCancelled(_ error: Error) -> Bool {
         if case NativeMediaHTTP.Failure.cancelled = error { return true }
+        if case NativePCMDecoder.Failure.cancelled = error { return true }
         return error is PageCancelled || error is CancellationError
     }
 
