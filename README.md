@@ -34,7 +34,7 @@
 
 > [!TIP]
 > Готовый установщик для Windows (`MORA-Setup-<версия>.exe`) доступен в разделе **[GitHub Releases](https://github.com/Rizen1322/MORA/releases/latest)**.  
-> Внутри уже собраны **Node.js, Rust-аудиодвижок, декодеры и FFmpeg** — требуется только системный WebView2. Автообновление работает из приложения с проверкой SHA-256 и `.blockmap` ([подробнее](docs/desktop-auto-update.md)).
+> Внутри уже собраны **Node.js, Rust-аудиодвижок, декодеры и FFmpeg** — требуется только системный WebView2. Автообновление работает из приложения с проверкой SHA-256 и `.blockmap`.
 
 ---
 
@@ -173,12 +173,10 @@ node apps/desktop-tauri/scripts/unified-installer.mjs
 
 ---
 
-## 📚 Документация и проверки
+## 📚 Документация и релизы
 
-- **Сборка и обновление десктопа:** [`apps/desktop-tauri/README.md`](apps/desktop-tauri/README.md) · [`docs/desktop-auto-update.md`](docs/desktop-auto-update.md) · [`docs/desktop-windows.md`](docs/desktop-windows.md)
-- **Источники и интеграции:** [`docs/public-sources.md`](docs/public-sources.md) · [`docs/yandex-integration.md`](docs/yandex-integration.md) · [`docs/yandex-uncensored.md`](docs/yandex-uncensored.md)
-- **Аудиоанализ и валидация:** [`docs/apple-automix.md`](docs/apple-automix.md) · [`docs/validation.md`](docs/validation.md) · [`docs/real-library-validation.md`](docs/real-library-validation.md)
-- **Релизы:** [`docs/release-notes-0.4.49.md`](docs/release-notes-0.4.49.md)
+- **Сборка десктопа:** [`apps/desktop-tauri/README.md`](apps/desktop-tauri/README.md)
+- **Релизы и список изменений:** **[GitHub Releases](https://github.com/Rizen1322/MORA/releases)**
 
 ### 📱 Доступ с телефона и локальная сеть
 

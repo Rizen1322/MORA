@@ -17,11 +17,16 @@ examples/transitions/
 *.zip.sha256
 # third-party design skills (own licenses) and local agent state
 skill/
-.claude/scheduled_tasks.lock
+.claude/
+CLAUDE.md
+docs/*
+!docs/screenshots/
+docs/screenshots/*
+!docs/screenshots/v0.4/
 
 # Rust build output (iOS static library, desktop host)
 packages/audio-rust/target/
-
+examples/
 # Local release artifacts (IPAs, installers) and build scratch, never published
 builds/
 .mora-merge/
