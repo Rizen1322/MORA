@@ -7,8 +7,15 @@ import {
   OP_HANDSHAKE,
   buildActivity,
   decodeIpcFrames,
+  decodeRoomJoinSecret,
   encodeIpcFrame,
+  encodeRoomJoinSecret,
 } from '../../desktop-tauri/lib/discord-rpc.mjs';
+
+const decodedPayloads = (sock: { writes: Buffer[] }) =>
+  decodeIpcFrames(Buffer.concat(sock.writes)).frames.map(f => f.payload as any);
+const activityPayloads = (sock: { writes: Buffer[] }) =>
+  decodedPayloads(sock).filter(p => p && typeof p === 'object' && p.cmd === 'SET_ACTIVITY');
 
 class FakePipeSocket extends EventEmitter {
   writes: Buffer[] = [];
@@ -138,13 +145,11 @@ describe('Discord IPC framing & buildActivity', () => {
     expect(handshake.frames[0].opcode).toBe(OP_HANDSHAKE);
     expect(handshake.frames[0].payload).toMatchObject({ v: 1 });
 
-    // Server replies READY -> client sends SET_ACTIVITY
+    // Server replies READY -> client sends SUBSCRIBE ACTIVITY_JOIN + SET_ACTIVITY
     activeSocket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
-    await vi.waitFor(() => expect(activeSocket!.writes.length).toBeGreaterThanOrEqual(2));
-    const setActivity = decodeIpcFrames(activeSocket!.writes[1]);
-    expect(setActivity.frames[0].opcode).toBe(OP_FRAME);
-    expect((setActivity.frames[0].payload as any).cmd).toBe('SET_ACTIVITY');
-    expect((setActivity.frames[0].payload as any).args.activity.details).toBe('Track');
+    await vi.waitFor(() => expect(activityPayloads(activeSocket!).length).toBe(1));
+    expect(decodedPayloads(activeSocket!).some(p => p.cmd === 'SUBSCRIBE' && p.evt === 'ACTIVITY_JOIN')).toBe(true);
+    expect(activityPayloads(activeSocket!)[0].args.activity.details).toBe('Track');
 
     await rpc.close();
     const allFrames = decodeIpcFrames(Buffer.concat(activeSocket!.writes)).frames;
@@ -192,7 +197,7 @@ describe('Discord IPC framing & buildActivity', () => {
       expect(decodeIpcFrames(sockets[1].writes[0]).frames[0].payload).toMatchObject({ client_id: '234567890123456789' });
       sockets[1].emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
       expect(rpc.status()).toEqual({ state: 'connected', error: null });
-      expect(decodeIpcFrames(sockets[1].writes[1]).frames[0].payload).toMatchObject({ cmd: 'SET_ACTIVITY' });
+      expect(activityPayloads(sockets[1])).toHaveLength(1);
     } finally { await rpc.close(); }
   });
 
@@ -234,24 +239,25 @@ describe('Discord IPC framing & buildActivity', () => {
       await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
       rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 10.2, playing: true, now: fakeNow });
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
-      expect(socket!.writes).toHaveLength(2); // handshake + initial SET_ACTIVITY
+      expect(activityPayloads(socket!)).toHaveLength(1); // initial SET_ACTIVITY
 
       // Simulated periodic playback ticks: wall clock advances in lockstep with position (+0.4s, +2.0s)
       fakeNow += 400;
       rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 10.6, playing: true, now: fakeNow });
       fakeNow += 2000;
       rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 12.6, playing: true, now: fakeNow });
-      expect(socket!.writes).toHaveLength(2);
+      expect(activityPayloads(socket!)).toHaveLength(1);
 
       // Pause arrives within minUpdateIntervalMs: scheduled via trailing timer, not dropped
       fakeNow += 500;
       rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 13.1, playing: false, now: fakeNow });
-      expect(socket!.writes).toHaveLength(2);
+      expect(activityPayloads(socket!)).toHaveLength(1);
 
       fakeNow += 1500;
       await vi.advanceTimersByTimeAsync(1500);
-      expect(socket!.writes).toHaveLength(3);
-      const pauseFrame = decodeIpcFrames(socket!.writes[2]).frames[0].payload as any;
+      const activities = activityPayloads(socket!);
+      expect(activities).toHaveLength(2);
+      const pauseFrame = activities[1];
       expect(pauseFrame.args.activity.assets.small_image).toBe('pause');
       expect(pauseFrame.args.activity.timestamps).toBeUndefined();
     } finally {
@@ -278,13 +284,13 @@ describe('Discord IPC framing & buildActivity', () => {
       await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
       rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 120, position: 5, playing: true });
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
-      expect(socket!.writes).toHaveLength(2);
+      expect(activityPayloads(socket!)).toHaveLength(1);
 
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', evt: 'ERROR', data: { message: 'rate limit' } }));
       expect(rpc.status().error).toBe('Discord отклонил публикацию статуса');
 
       await vi.advanceTimersByTimeAsync(5000);
-      expect(socket!.writes).toHaveLength(3);
+      expect(activityPayloads(socket!)).toHaveLength(2);
 
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', data: {} }));
       expect(rpc.status().error).toBeNull();
@@ -349,18 +355,19 @@ describe('Discord IPC framing & buildActivity', () => {
       await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
       rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 0, playing: true, now: fakeNow });
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
-      expect(socket!.writes).toHaveLength(2);
+      expect(activityPayloads(socket!)).toHaveLength(1);
 
       // Track 2 starts 500ms later (well inside 4000ms minUpdateIntervalMs)
       fakeNow += 500;
       rpc.update({ trackId: 't2', title: 'Track 2', artist: 'Artist 2', duration: 240, position: 0, playing: true, now: fakeNow });
-      expect(socket!.writes).toHaveLength(2);
+      expect(activityPayloads(socket!)).toHaveLength(1);
 
       // Advances only 250ms (far less than 4000ms) -> flushed promptly with accurate timestamps
       fakeNow += 250;
       await vi.advanceTimersByTimeAsync(250);
-      expect(socket!.writes).toHaveLength(3);
-      const frame = decodeIpcFrames(socket!.writes[2]).frames[0].payload as any;
+      const activities = activityPayloads(socket!);
+      expect(activities).toHaveLength(2);
+      const frame = activities[1];
       expect(frame.args.activity.details).toBe('Track 2');
       // 0.25s elapsed since t2 started at fakeNow-250 -> start stays aligned cleanly
       expect(frame.args.activity.timestamps).toEqual({
@@ -417,9 +424,9 @@ describe('Discord IPC framing & buildActivity', () => {
       await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
       rpc.update({ trackId: 't-utc', title: 'Track UTC', artist: 'Artist', duration: 180, position: 5, playing: true, now: localBehindMs });
       socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
-      await vi.waitFor(() => expect(socket!.writes.length).toBe(3));
+      await vi.waitFor(() => expect(activityPayloads(socket!).length).toBe(2));
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      const syncedFrame = decodeIpcFrames(socket!.writes[2]).frames[0].payload as any;
+      const syncedFrame = activityPayloads(socket!)[1];
       expect(syncedFrame.args.activity.timestamps).toEqual({
         start: Math.floor(realUtcMs / 1000) - 5,
         end: Math.floor(realUtcMs / 1000) - 5 + 180,
@@ -453,5 +460,90 @@ describe('Discord IPC framing & buildActivity', () => {
     expect(hiddenStyleAndTime?.assets.large_text).toBe('Album');
     expect(hiddenStyleAndTime?.assets.small_text).toBe('Слушает в MORA');
     expect(hiddenStyleAndTime?.timestamps).toBeUndefined();
+  });
+
+  it('encodes/decodes Discord room join secrets cleanly and rejects invalid secrets', () => {
+    const defSecret = encodeRoomJoinSecret('wdh3tg', 'https://mora-listen-relay.morarelay.workers.dev');
+    expect(defSecret).toBe('mora:v1:WDH3TG');
+    expect(decodeRoomJoinSecret(defSecret)).toEqual({ code: 'WDH3TG', relayUrl: null });
+
+    const customSecret = encodeRoomJoinSecret('AB12CD', 'https://custom-relay.example.com/');
+    expect(customSecret).toMatch(/^mora:v1:AB12CD:/);
+    expect(decodeRoomJoinSecret(customSecret)).toEqual({ code: 'AB12CD', relayUrl: 'https://custom-relay.example.com' });
+
+    expect(encodeRoomJoinSecret('bad!', '')).toBeNull();
+    expect(decodeRoomJoinSecret('garbage')).toBeNull();
+  });
+
+  it('attaches party & secrets.join for active rooms (including idle lobby with no track)', () => {
+    const lobby = buildActivity({
+      trackId: null,
+      title: '',
+      artist: '',
+      room: { code: 'WDH3TG', memberCount: 2, maxMembers: 16, open: true, hostName: 'Аяз' },
+    });
+    expect(lobby).toMatchObject({
+      type: 2,
+      details: 'Комната MORA · WDH3TG',
+      state: 'Хост: Аяз · Присоединяйтесь',
+      party: { id: 'mora-room-WDH3TG', size: [2, 16] },
+      secrets: { join: 'mora:v1:WDH3TG' },
+      instance: true,
+    });
+
+    const closedRoom = buildActivity({
+      trackId: 't1',
+      title: 'Track',
+      artist: 'Artist',
+      playing: true,
+      room: { code: 'LOCKED', memberCount: 3, maxMembers: 8, open: false },
+    });
+    expect(closedRoom?.party).toEqual({ id: 'mora-room-LOCKED', size: [3, 8] });
+    expect((closedRoom as any).secrets).toBeUndefined();
+    expect(closedRoom?.instance).toBe(false);
+  });
+
+  it('subscribes to ACTIVITY_JOIN, forwards DISPATCH invites, and falls back if Discord rejects secrets', async () => {
+    let socket: FakePipeSocket | null = null;
+    const onJoinRoom = vi.fn();
+    const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
+      platform: 'win32',
+      enabled: true,
+      onJoinRoom,
+      connect: () => {
+        socket = new FakePipeSocket();
+        queueMicrotask(() => socket!.emit('connect'));
+        return socket as any;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
+      rpc.update({
+        trackId: 't1',
+        title: 'Room Track',
+        artist: 'Artist',
+        playing: true,
+        room: { code: 'JOIN99', memberCount: 1, maxMembers: 16, open: true },
+      });
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+      expect(decodedPayloads(socket!).some(p => p.cmd === 'SUBSCRIBE' && p.evt === 'ACTIVITY_JOIN')).toBe(true);
+      const initial = activityPayloads(socket!)[0];
+      expect(initial.args.activity.secrets).toEqual({ join: 'mora:v1:JOIN99' });
+
+      // Simulate Discord rejecting secrets on unverified App ID -> auto-fallback retries without secrets
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'SET_ACTIVITY', evt: 'ERROR', data: { message: 'secrets not allowed' } }));
+      const activities = activityPayloads(socket!);
+      expect(activities).toHaveLength(2);
+      expect(activities[1].args.activity.secrets).toBeUndefined();
+      expect(activities[1].args.activity.details).toBe('Room Track');
+
+      // Incoming Discord ACTIVITY_JOIN dispatch invokes onJoinRoom
+      const secret = encodeRoomJoinSecret('ROOM42', 'https://relay.custom.test');
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { cmd: 'DISPATCH', evt: 'ACTIVITY_JOIN', data: { secret } }));
+      expect(onJoinRoom).toHaveBeenCalledWith({ code: 'ROOM42', relayUrl: 'https://relay.custom.test' });
+    } finally {
+      await rpc.close();
+    }
   });
 });

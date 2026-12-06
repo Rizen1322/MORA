@@ -307,6 +307,12 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             Ok(Value::Null)
         }
         "window-close" => { window.close().map_err(|e| e.to_string())?; Ok(Value::Null) }
+        "window-focus" => {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            Ok(Value::Null)
+        }
         "close-to-tray" => {
             let enabled = value.and_then(|v| v.as_bool()).ok_or("invalid setting")?;
             save_preferences(&state, "closeToTray", json!(enabled))?;
