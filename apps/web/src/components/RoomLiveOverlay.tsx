@@ -3,8 +3,15 @@ import { ChatCircleDots, PaperPlaneRight, SkipForward, ThumbsUp, UsersThree, X }
 import { useT } from '../i18n/index.ts';
 import { useRoomStore } from '../store/room.ts';
 import { useOptionalListenRoom } from './ListenRoomProvider.tsx';
+import { QUICK_ROOM_REACTIONS, REACTION_LABELS, RoomReactionIcon } from './RoomReactionIcon.tsx';
 
-const QUICK_REACTIONS = ['🔥', '❤️', '👏', '🤯', '🎧', '⚡'] as const;
+function formatDockTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
 
 export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'party' }) {
   const { tr } = useT();
@@ -73,13 +80,14 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
   const votes = room.skipVotes?.voters ?? [];
   const voted = !!memberId && votes.includes(memberId);
   const threshold = room.members.length <= 2 ? 1 : Math.ceil(room.members.length / 2);
-  const freshReactions = (room.reactions ?? []).slice(-4);
+  const freshReactions = (room.reactions ?? []).slice(-3);
   const latestMessage = messages[messages.length - 1];
+  const dockReactions = QUICK_ROOM_REACTIONS.slice(0, 5);
   const quickReplies = [
-    tr('Огонь 🔥', 'Fire 🔥'),
-    tr('На повтор 🔁', 'Run it back 🔁'),
-    tr('В очередь!', 'Queue up!'),
-    tr('Скип 😅', 'Skip 😅'),
+    { emoji: '🔥', label: tr('Огонь', 'Fire') },
+    { emoji: '🎧', label: tr('На повтор', 'Run it back') },
+    { emoji: '👏', label: tr('В очередь', 'Queue up') },
+    { emoji: '⚡', label: tr('Скип', 'Skip') },
   ];
 
   const sendQuickReply = async (text: string) => {
@@ -108,16 +116,17 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
   return (
     <div className={`room-live-overlay ${variant}`} aria-label={tr('Живая панель комнаты', 'Live room overlay')}>
       {!chatOpen && (freshReactions.length > 0 || latestMessage) && (
-        <div className="room-live-stream" aria-live="polite">
+        <div className="room-dock-stream" aria-live="polite">
           {freshReactions.map((r) => (
-            <span key={r.id} className="room-live-chip">
-              {r.emoji} <small>{r.from}</small>
+            <span key={r.id} className="room-dock-chip">
+              <RoomReactionIcon emoji={r.emoji} size={14} />
+              <small>{r.from}</small>
             </span>
           ))}
           {latestMessage && (
             <button
               type="button"
-              className="room-live-chat-peek"
+              className="room-dock-whisper"
               onClick={() => setChatOpen(true)}
               title={tr('Открыть чат комнаты', 'Open room chat')}
             >
@@ -128,33 +137,43 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
       )}
 
       {chatOpen && (
-        <div className="room-live-chat-drawer" role="region" aria-label={tr('Мини-чат комнаты', 'Room mini-chat')}>
-          <div className="room-live-chat-head">
-            <span><UsersThree size={14} /> {tr('Чат комнаты', 'Room chat')} · {room.code}</span>
+        <div className="room-dock-chat" role="region" aria-label={tr('Мини-чат комнаты', 'Room mini-chat')}>
+          <div className="room-dock-chat-head">
+            <span><UsersThree size={14} weight="duotone" /> {tr('Чат', 'Chat')} · <strong>{room.code}</strong></span>
             <button type="button" className="icon-btn" onClick={() => setChatOpen(false)} aria-label={tr('Свернуть чат', 'Close chat')}>
               <X size={15} />
             </button>
           </div>
-          <div className="room-live-chat-list" ref={listRef}>
+          <div className="room-dock-chat-list" ref={listRef}>
             {messages.length === 0 ? (
               <p className="caption muted" style={{ margin: '8px 0' }}>{tr('Пока нет сообщений — напишите первым!', 'No messages yet — say hi!')}</p>
             ) : (
               messages.map((m) => (
-                <div key={m.id} className={`room-live-chat-msg ${m.memberId === memberId ? 'mine' : ''}`}>
-                  <strong>{m.from}</strong>
-                  <span>{m.text}</span>
+                <div key={m.id} className={`room-dock-chat-msg ${m.memberId === memberId ? 'mine' : ''}`}>
+                  <div className="room-dock-chat-msg-head">
+                    <strong>{m.from}</strong>
+                    <time>{formatDockTime(m.at)}</time>
+                  </div>
+                  <p>{m.text}</p>
                 </div>
               ))
             )}
           </div>
-          <div className="room-live-quick-replies">
-            {quickReplies.map((text) => (
-              <button key={text} type="button" className="room-live-quick-chip" disabled={sending} onClick={() => void sendQuickReply(text)}>
-                {text}
+          <div className="room-dock-quick">
+            {quickReplies.map((q) => (
+              <button
+                key={q.label}
+                type="button"
+                className="room-dock-quick-chip"
+                disabled={sending}
+                onClick={() => void sendQuickReply(q.label)}
+              >
+                <RoomReactionIcon emoji={q.emoji} size={12} />
+                <span>{q.label}</span>
               </button>
             ))}
           </div>
-          <form className="room-live-chat-form" onSubmit={(e) => void handleSendChat(e)}>
+          <form className="room-dock-chat-form" onSubmit={(e) => void handleSendChat(e)}>
             <input
               type="text"
               className="input"
@@ -170,54 +189,61 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
         </div>
       )}
 
-      <div className="room-live-bar">
-        <a href="#/room" className="room-live-badge" title={tr('Перейти в комнату', 'Open room')}>
-          <i className={realtime ? 'ws' : ''} />
-          <span>{room.code}</span>
-          <small>· {room.members.length}</small>
+      <div className="room-dock">
+        <a href="#/room" className="room-dock-id" title={tr('Перейти в комнату', 'Open room')}>
+          <span className={`room-dock-dot ${realtime ? 'ws' : ''}`} aria-hidden="true" />
+          <span className="room-dock-code">{room.code}</span>
+          <span className="room-dock-count">· {room.members.length}</span>
         </a>
 
-        <div className="room-live-emojis" role="group" aria-label={tr('Быстрые реакции', 'Quick reactions')}>
-          {QUICK_REACTIONS.map((emoji) => (
-            <button key={emoji} type="button" onClick={() => void ctx.sendReaction(emoji)}>
-              {emoji}
-            </button>
-          ))}
+        <span className="room-dock-sep" aria-hidden="true" />
+
+        <div className="room-dock-emojis" role="group" aria-label={tr('Быстрые реакции', 'Quick reactions')}>
+          {dockReactions.map((emoji) => {
+            const [ru, en] = REACTION_LABELS[emoji] ?? [emoji, emoji];
+            return (
+              <button key={emoji} type="button" title={tr(ru, en)} aria-label={tr(ru, en)} onClick={() => void ctx.sendReaction(emoji)}>
+                <RoomReactionIcon emoji={emoji} size={18} />
+              </button>
+            );
+          })}
         </div>
+
+        <span className="room-dock-sep" aria-hidden="true" />
 
         {(isHost || djMode === 'collaborative') ? (
           <button
             type="button"
-            className="room-live-btn"
+            className="room-dock-action"
             onClick={() => void ctx.sendCommand('next')}
             title={tr('Переключить следующий трек для всех', 'Skip track for everyone')}
           >
-            <SkipForward size={15} weight="fill" />
+            <SkipForward size={14} weight="fill" />
             <span>{tr('Скип', 'Skip')}</span>
           </button>
         ) : (
           <button
             type="button"
-            className={`room-live-btn ${voted ? 'voted' : ''}`}
+            className={`room-dock-action ${voted ? 'voted' : ''}`}
             disabled={voted}
             onClick={() => void ctx.voteSkip()}
             title={tr('Проголосовать за пропуск трека', 'Vote to skip current track')}
           >
-            <ThumbsUp size={15} weight={voted ? 'fill' : 'regular'} />
+            <ThumbsUp size={14} weight={voted ? 'fill' : 'regular'} />
             <span>{tr('Скип', 'Skip')} {votes.length}/{threshold}</span>
           </button>
         )}
 
         <button
           type="button"
-          className={`room-live-btn ${chatOpen ? 'active' : ''}`}
+          className={`room-dock-action ${chatOpen ? 'active' : ''}`}
           onClick={() => setChatOpen((v) => !v)}
           aria-expanded={chatOpen}
           title={tr('Чат комнаты', 'Room chat')}
         >
-          <ChatCircleDots size={15} />
+          <ChatCircleDots size={15} weight={chatOpen ? 'fill' : 'regular'} />
           <span>{messages.length > 0 ? messages.length : tr('Чат', 'Chat')}</span>
-          {!chatOpen && unreadCount > 0 && <span className="room-live-unread">{unreadCount > 9 ? '9+' : unreadCount}</span>}
+          {!chatOpen && unreadCount > 0 && <span className="room-dock-unread">{unreadCount > 9 ? '9+' : unreadCount}</span>}
         </button>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { desktop } from './desktop.ts';
 
-export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'custom';
+export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'neon-studio' | 'warm-analog' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'center' | 'ambient';
 export type BackdropStyle = 'shader' | 'cover' | 'amoled';
@@ -73,7 +73,12 @@ export interface PlayerCustomConfig {
   scrubberStyle: ScrubberStyle;
   layout: PlayerCustomLayout;
   home: { order: (HomeBlockId | CustomBlockId)[]; hidden: (HomeBlockId | CustomBlockId)[] };
-  app: { fontFamily: PlayerFontFamily; radius: number | null };
+  app: {
+    fontFamily: PlayerFontFamily;
+    radius: number | null;
+    glassBlur?: number | null;
+    ambientIntensity?: number | null;
+  };
   blocks: CustomBlock[];
   customCss: string;
   customVars: Record<string, string>;
@@ -158,6 +163,42 @@ export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
       fontFamily: 'system',
     },
   },
+  'neon-studio': {
+    label: 'Неоновая студия',
+    desc: 'Волна по центру, живой градиент и геометрический гротеск',
+    scrubberStyle: 'waveform',
+    layout: {
+      coverPosition: 'center',
+      coverRadius: 22,
+      controlsOrder: ['meta', 'scrubber', 'transport', 'automix', 'extras', 'next'],
+      hiddenBlocks: [],
+      showVinyl: false,
+      showAutomixPill: true,
+      showBackdrop: true,
+      backdropStyle: 'shader',
+      showVolume: true,
+      showControlPanel: true,
+      fontFamily: 'grotesk',
+    },
+  },
+  'warm-analog': {
+    label: 'Тёплый аналог',
+    desc: 'Классический винил, антиква и тёплая витрина',
+    scrubberStyle: 'bar',
+    layout: {
+      coverPosition: 'left',
+      coverRadius: 12,
+      controlsOrder: ALL_BLOCKS,
+      hiddenBlocks: [],
+      showVinyl: true,
+      showAutomixPill: true,
+      showBackdrop: true,
+      backdropStyle: 'cover',
+      showVolume: true,
+      showControlPanel: true,
+      fontFamily: 'serif',
+    },
+  },
 };
 
 export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
@@ -166,7 +207,7 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   scrubberStyle: PLAYER_PRESETS.studio.scrubberStyle,
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
   home: { order: ALL_HOME_BLOCKS, hidden: [] },
-  app: { fontFamily: 'inherit', radius: null },
+  app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null },
   blocks: [],
   customCss: '',
   customVars: {},
@@ -179,7 +220,7 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
 
 ЧТО МОЖНО МЕНЯТЬ
 - Цвет акцента и фона: --accent, --accent-soft, --accent-wash, --on-accent, --bg, --surface-1, --surface-2, --text, --text-2, --glow.
-- Форму: --radius-card, --radius-panel, --fp-cover-radius, --fp-panel-radius; шрифты: --font-ui, --font-display, --fp-font.
+- Форму и стекло: --radius-card, --radius-panel, --fp-cover-radius, --fp-panel-radius, --mora-glass-blur; шрифты: --font-ui, --font-display, --fp-font.
 - Пластинку в полном плеере: --fp-vinyl-label (цвет пятачка), --fp-vinyl-outer и --fp-vinyl-groove (цвет и бороздки), --fp-vinyl-sheen (блик).
 - Стеклянную панель: --fp-panel-bg, --fp-panel-border, --fp-panel-shadow, --fp-panel-padding.
 
@@ -191,6 +232,7 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
 СЕЛЕКТОРЫ
 - .app — всё приложение, .sidebar — меню, .main — содержимое, .titlebar — верхняя панель.
 - .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки.
+- .room-shell, .room-masthead, .room-stage, .room-workspace, .room-chat-panel, .room-dock — комната совместного прослушивания и плавающий док.
 - .track-row, .btn, .icon-btn, .input, .select — строки и элементы управления.
 - .menu, .menu button — контекстное меню; его фон и скругления задают --menu-bg, --menu-hover и --menu-radius.
 - .player-bar, .mini-player — нижний и мини-плеер.
@@ -263,7 +305,7 @@ function radiusChoice(value: unknown, max: number): number | null {
     : null;
 }
 
-function isLocalCssValue(value: string): boolean {
+export function isLocalCssValue(value: string): boolean {
   // Escaped function names and resource-loading functions are excluded.
   return !/\\|\/\*|(?:url|src|(?:-webkit-)?image-set|image)\s*\(/i.test(value);
 }
@@ -272,7 +314,8 @@ function isLocalCssValue(value: string): boolean {
 const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|box-shadow|text-shadow|font-(?:family|weight|style|variant.*)|letter-spacing|word-spacing|text-transform|text-decoration(?:-.+)?|opacity|backdrop-filter|accent-color|fill|stroke(?:-.+)?|outline(?:-.+)?|transition(?:-.+)?|animation(?:-.+)?|mix-blend-mode)$/i;
 /** Shell geometry must never come from an AI-generated theme. */
 const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|safe-)/i;
-const isSafeVar = (name: string) => !LAYOUT_VAR.test(name);
+export const isSafeCssVar = (name: string) => !LAYOUT_VAR.test(name);
+const isSafeVar = isSafeCssVar;
 
 function boolChoice(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
@@ -327,7 +370,12 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       order: [...new Set([...sanitizeIds(r.home?.order, homeIds), ...homeIds])],
       hidden: sanitizeIds(r.home?.hidden, homeIds),
     },
-    app: { fontFamily: fontChoice(r.app?.fontFamily), radius: radiusChoice(r.app?.radius, 36) },
+    app: {
+      fontFamily: fontChoice(r.app?.fontFamily),
+      radius: radiusChoice(r.app?.radius, 36),
+      glassBlur: radiusChoice(r.app?.glassBlur, 32),
+      ambientIntensity: radiusChoice(r.app?.ambientIntensity, 100),
+    },
     blocks,
     customCss,
     customVars,
@@ -457,6 +505,14 @@ function localCss(raw: string): { scoped: string; rootTokens: string; skipped: s
   };
 }
 
+export function sanitizeScopedCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
+  try {
+    return localCss(raw);
+  } catch {
+    return { scoped: '', rootTokens: '', skipped: ['syntax'] };
+  }
+}
+
 export function inspectPlayerCss(raw: string) {
   const { scoped, rootTokens, skipped } = localCss(raw);
   return { applied: !!(scoped || rootTokens), skipped };
@@ -476,6 +532,12 @@ export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
       '--radius-card': cfg.app.radius + 'px',
       '--radius-panel': cfg.app.radius + 'px',
       '--radius-art': cfg.app.radius + 'px',
+    }),
+    ...(cfg.app.glassBlur == null ? {} : {
+      '--mora-glass-blur': cfg.app.glassBlur + 'px',
+    }),
+    ...(cfg.app.ambientIntensity == null ? {} : {
+      '--mora-ambient-strength': (cfg.app.ambientIntensity / 100).toFixed(2),
     }),
     ...accentVars(cfg.customVars),
   };

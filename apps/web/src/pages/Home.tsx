@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
+import { PluginWidgets } from '../components/PluginRuntime.tsx';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
 import { RadioTuning } from '../components/RadioTuning.tsx';
@@ -266,6 +267,7 @@ export function HomePage() {
         const block = custom.blocks.find((entry) => entry.id === id);
         return block ? <CustomLayoutBlock key={id} block={block} /> : null;
       })}
+      <PluginWidgets slot="home" />
     </div>
   );
 }

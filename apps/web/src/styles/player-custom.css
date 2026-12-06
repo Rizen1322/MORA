@@ -599,3 +599,166 @@
   background: transparent;
   cursor: pointer;
 }
+
+.pc-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--accent-wash);
+  color: var(--accent-soft);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.pc-plugin-textarea {
+  min-height: 120px;
+}
+
+.pc-plugin-starters,
+.pc-plugin-list {
+  display: grid;
+  gap: 8px;
+}
+
+.pc-plugin-starter-card,
+.pc-plugin-card {
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--tint-subtle, rgba(255, 255, 255, 0.04));
+}
+
+.pc-plugin-starter-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pc-plugin-starter-card strong {
+  font-size: 13.5px;
+}
+
+.pc-plugin-starter-card p,
+.pc-plugin-meta p {
+  margin: 3px 0 0;
+}
+
+.pc-plugin-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pc-plugin-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.pc-plugin-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pc-plugin-ver {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-plugin-badge {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.pc-plugin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.pc-plugin-err {
+  color: var(--danger, #ff9585);
+  font-size: 12px;
+  margin: 5px 0 0;
+}
+
+/* Mounted MORA Plugin Widgets */
+.fp-backdrop,
+.fp-cover-backdrop {
+  opacity: var(--mora-ambient-strength, 1);
+}
+
+.mora-plugin-slot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mora-plugin-slot.is-home {
+  margin-block: 14px;
+}
+
+.mora-plugin-slot.is-player {
+  margin-top: 8px;
+}
+
+.mora-plugin-slot.is-player-bar {
+  flex: none;
+  gap: 4px;
+}
+
+.mora-plugin-widget {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+
+.mora-plugin-slot.is-player-bar .mora-plugin-widget {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+}
+
+.mora-plugin-widget.is-link:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+}
+
+.mora-plugin-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 650;
+  color: var(--accent-soft);
+  white-space: nowrap;
+}
+
+.mora-plugin-body {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
