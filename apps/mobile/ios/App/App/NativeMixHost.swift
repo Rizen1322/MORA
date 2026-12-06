@@ -44,6 +44,7 @@ final class NativeMixHost {
     private var position = 0.0
     private var blend: NativeMixBlend?
     private var wantsPlaying = false
+    private var waveContinuationPaused = false
     private var resumeAfterInterruption = false
     private var done = false
     private var ended = false
@@ -101,7 +102,16 @@ final class NativeMixHost {
     private var levelTimer: DispatchSourceTimer?
     private lazy var levelMeter = NativeLevelMeter()
     private var levelObservers: [NSObjectProtocol] = []
-    private enum Failure: Error { case invalid, playback }
+    private enum Failure: LocalizedError {
+        case invalid, playback
+
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "Действие сейчас недоступно."
+            case .playback: return "Не удалось запустить воспроизведение."
+            }
+        }
+    }
     typealias Reply = (Result<[String: Any], Error>) -> Void
 
     init(makeEngine: @escaping () -> AVAudioEngine = { AVAudioEngine() }, preparationScript: String? = nil) {
@@ -155,6 +165,7 @@ final class NativeMixHost {
             "outputBufferCount": outputBufferCount, "outputLatency": outputLatency,
             "artworkReady": artworks.indices.contains(index) && artworks[index] != nil, "count": tracks.count, "ended": ended,
             "waitingForPreparation": continueWhenPrepared && ended, "pendingSkips": pendingSkips,
+            "canContinueWave": !failed && (wantsPlaying || (ended && !waveContinuationPaused)),
             "entryId": tracks.indices.contains(index) ? tracks[index]["entryId"] as? String ?? "" : ""]
         var result = state
         result["stateSavedAt"] = Date().timeIntervalSince1970
@@ -413,9 +424,15 @@ final class NativeMixHost {
                 // On work: starts the prepared song; early starts it while it still decodes (it then grows).
                 let begin: @Sendable (Int, Bool) -> Bool = { [weak self] frames, early in
                     guard let self else { return false }
+                    guard self.initialTicket === ticket, !ticket.cancelled, self.id == id, self.folder == folder else {
+                        if !early {
+                            try? FileManager.default.removeItem(at: pcm)
+                            self.reply(replyOnce, .failure(NativeMediaHTTP.Failure.cancelled))
+                        }
+                        return false
+                    }
                     let estimate = early ? NativeMixTimeline.estimatedFrames(item, decoded: frames) : frames
-                    guard self.initialTicket === ticket, !ticket.cancelled, self.id == id, self.folder == folder,
-                          frames > 0, estimate <= Int.max / 8,
+                    guard frames > 0, estimate <= Int.max / 8,
                           self.bytes.values.reduce(0, +) + estimate * 8 <= 768 * 1024 * 1024 else {
                         if early { return false } // the finished file decides
                         try? FileManager.default.removeItem(at: pcm)
@@ -496,7 +513,7 @@ final class NativeMixHost {
                     self?.work.async { [weak self] in
                         guard let self else { return }
                         if self.initialTicket === ticket { self.initialTicket = nil; self.initialConfig = [:] }
-                        self.reply(replyOnce, .failure(error))
+                        self.reply(replyOnce, .failure(ticket.cancelled ? NativeMediaHTTP.Failure.cancelled : error))
                     }
                 }
             }
@@ -873,6 +890,7 @@ final class NativeMixHost {
         guard available(index) else { throw Failure.invalid }
         if engine == nil && playing && !interrupted && !mediaResetPending { try buildGraph() }
         epoch += 1; wantsPlaying = false
+        waveContinuationPaused = !playing
         player?.stop(); engine?.pause()
         pending = 0; rendered = 0; queued = 0; completed = 0; presented = 0; marks.removeAll(); done = false; ended = false; levelBlocks.removeAll()
         lastLogFrame = -1
@@ -1146,12 +1164,16 @@ final class NativeMixHost {
                             MPRemoteCommandCenter.shared().dislikeCommand.isActive = value < 0
                         }
                     }
-                case "pause": self.continueWhenPrepared = false; self.skipTarget = -1; self.wantsPlaying = false; self.player?.pause(); self.engine?.pause()
+                case "pause":
+                    self.waveContinuationPaused = true
+                    self.continueWhenPrepared = false; self.skipTarget = -1; self.wantsPlaying = false; self.player?.pause(); self.engine?.pause()
                 case "play", "toggle":
                     if action == "toggle" && self.wantsPlaying {
+                        self.waveContinuationPaused = true
                         self.continueWhenPrepared = false; self.skipTarget = -1
                         self.wantsPlaying = false; self.player?.pause(); self.engine?.pause()
                     } else {
+                        self.waveContinuationPaused = false
                         let wasPlaying = self.wantsPlaying
                         try AVAudioSession.sharedInstance().setActive(true)
                         self.mediaResetPending = false
@@ -1179,7 +1201,10 @@ final class NativeMixHost {
                         // Stopping the engine here could suspend preparation in the background.
                         let skips = NativeMixTimeline.pendingSkips(self.pendingSkips, ahead: self.tracks.count - 1 - self.index,
                                                                    remaining: self.preparation?.remainingItems ?? 0)
-                        guard skips > 0 else { throw Failure.invalid }
+                        guard skips > 0 else {
+                            self.reply(completion, .success(self.snapshot))
+                            return
+                        }
                         self.skipTarget = self.index + skips
                         self.preparation?.gate.advance(self.skipTarget)
                     }

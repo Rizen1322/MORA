@@ -1097,7 +1097,7 @@ struct NativePageView: View {
                 if let path = result?["go"] as? String { store.go(path) }
                 if let id = result?["versions"] as? String { store.presentVersions(id: id) }
             } catch {
-                store.show(Self.message(error))
+                if !NativeShellStore.isCancelled(error) { store.show(Self.message(error)) }
             }
         }
     }
