@@ -15,6 +15,7 @@ import { searchSoundCloud } from './soundcloud.ts';
 import { radioCandidates } from './radio-candidates.ts';
 import { searchYtm, type YtmItem } from './ytmusic.ts';
 import { ResolverError, type Priority, type YtDlp } from './ytdlp.ts';
+import { publicTrackLink } from '@automix/core/public-track-link.ts';
 import { SharedPreparation } from './shared-preparation.ts';
 import { growingAudioInput, type GrowingAudio } from './growing-audio.ts';
 
@@ -122,6 +123,17 @@ export class PublicMusic {
       labels: versionLabels(title), artistId: p === 'soundcloud' && /^\d{1,20}$/.test(String(e.artist_id ?? ''))
         && /^[\w-]{1,100}$/.test(String(e.artist_permalink ?? '')) ? String(e.artist_id) : null, albumId: null,
     };
+  }
+
+  async resolveLink(input: string): Promise<PublicTrack | null> {
+    const link = publicTrackLink(input);
+    if (!link) return null;
+    const info = await this.ytdlp.metadata(link.url);
+    if (info._type === 'playlist' || info._type === 'multi_video') return null;
+    const track = this.fromYtdlp({ ...info, url: undefined, webpage_url: link.url }, link.provider);
+    if (!track) return null;
+    this.seen.set(`${track.audioProvider}:${track.externalId}`, track);
+    return track;
   }
 
   /** One source at a time, so the client shows each as soon as it is ready. */

@@ -1,24 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { Copy, Globe, LockKey, LockKeyOpen, Play, Plus, SignOut, UsersThree, WifiHigh } from '@phosphor-icons/react';
-import type { ListenRoom } from '../lib/api.ts';
+import { useRef, useState } from 'react';
+import { Copy, Globe, LockKey, LockKeyOpen, SignOut, UsersThree, WifiHigh } from '@phosphor-icons/react';
 import {
   DEFAULT_RELAY_URL,
   loadRoomPrefs,
   normalizeRelayUrl,
-  resolveAndPlayRoomTrack,
+  resolveRoomLink,
+  resolveRoomTrack,
+  roomTrackFromLibrary,
   roomAddQueue,
   roomClose,
   roomCreate,
   roomJoin,
   roomLeave,
   roomSetOpen,
-  roomStatus,
-  roomSync,
   saveRoomPrefs,
   type RoomMode,
+  type RoomTrack,
+  type RoomTrackLink,
 } from '../lib/room-client.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Switch } from './common.tsx';
+import { useListenRoom } from './ListenRoomProvider.tsx';
+import { ListenRoomQueue } from './ListenRoomQueue.tsx';
 import { useT } from '../i18n/index.ts';
 
 export function ListenRoomGroup() {
@@ -26,101 +29,25 @@ export function ListenRoomGroup() {
   const toast = useApp((s) => s.toast);
   const currentTrackId = useApp((s) => s.player.queue[s.player.index]?.trackId ?? null);
   const currentTrack = currentTrackId ? trackOf(currentTrackId) : undefined;
-  const order = useApp((s) => s.order);
-  const tracks = useApp((s) => s.tracks);
-
-  const initPrefs = useRef(loadRoomPrefs());
-  const [mode, setMode] = useState<RoomMode>(initPrefs.current.mode);
-  const [relayUrl, setRelayUrl] = useState(initPrefs.current.relayUrl);
-  const [relayDraft, setRelayDraft] = useState(initPrefs.current.relayUrl);
-  const [room, setRoom] = useState<ListenRoom | null>(null);
-  const [memberId, setMemberId] = useState('');
-  const [hostToken, setHostToken] = useState('');
-  const [nameInput, setNameInput] = useState(initPrefs.current.name);
+  const { room, membership, reconnecting, isHost, attach, clear, updateRoom, setSyncEnabled } = useListenRoom();
+  const [prefs] = useState(loadRoomPrefs);
+  const [preferredMode, setMode] = useState<RoomMode>(prefs.mode);
+  const [preferredRelay, setRelayUrl] = useState(prefs.relayUrl);
+  const [relayDraft, setRelayDraft] = useState(prefs.relayUrl);
+  const [nameInput, setNameInput] = useState(prefs.name);
   const [codeInput, setCodeInput] = useState('');
-  const [pickTrackId, setPickTrackId] = useState('');
-  const [syncEnabled, setSyncEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
-  const lastResolvedKey = useRef('');
-  const resolvingRef = useRef(false);
-
-  const pollRoom = () => {
-    const code = room?.code ?? '';
-    if (mode === 'relay' && !code) return;
-    void roomStatus(mode, relayUrl, code).then((next) => {
-      if (next) setRoom(next);
-      else if (mode === 'local') setRoom(null);
-    }).catch(() => {});
-  };
-
-  useEffect(() => {
-    pollRoom();
-    const timer = setInterval(pollRoom, 3000);
-    return () => clearInterval(timer);
-  }, [mode, relayUrl, room?.code]);
-
-  const isHost = !!room && (mode === 'relay' ? !!hostToken : (memberId ? room.members[0]?.id === memberId : true));
-
-  // Host pushes live playback state while room & sync are active; listeners mirror playback across libraries.
-  useEffect(() => {
-    if (!room || !syncEnabled) return;
-    if (isHost) {
-      const push = () => {
-        const snap = controller.state;
-        const tid = snap.queue[snap.index]?.trackId ?? null;
-        const t = tid ? trackOf(tid) : undefined;
-        void roomSync(mode, relayUrl, hostToken, {
-          code: room.code,
-          trackId: tid,
-          title: t?.title ?? '',
-          artist: t?.artist ?? '',
-          source: t?.provider ?? null,
-          externalId: t?.binding?.assetId ?? null,
-          playing: snap.status === 'playing',
-          positionSec: snap.position ?? 0,
-        }).catch(() => {});
-      };
-      push();
-      const timer = setInterval(push, 2500);
-      return () => clearInterval(timer);
-    }
-
-    const pb = room.playback;
-    if (!pb.trackId && !pb.title) return;
-    const roomKey = `${pb.trackId ?? ''}|${pb.title}|${pb.artist}`;
-    const snap = controller.state;
-    const activeId = snap.queue[snap.index]?.trackId ?? null;
-    const activeTrack = activeId ? trackOf(activeId) : undefined;
-    const matchesCurrent = (!!pb.trackId && activeId === pb.trackId)
-      || (!!pb.title && !!activeTrack && activeTrack.title.toLowerCase() === pb.title.toLowerCase());
-
-    if (!matchesCurrent && lastResolvedKey.current !== roomKey && !resolvingRef.current) {
-      lastResolvedKey.current = roomKey;
-      resolvingRef.current = true;
-      void resolveAndPlayRoomTrack(pb, `${tr('Комната', 'Room')} ${room.code}`)
-        .then(() => {
-          if (pb.positionSec > 2) controller.seek(pb.positionSec);
-          if (!pb.playing && controller.state.status === 'playing') controller.toggle();
-        })
-        .finally(() => { resolvingRef.current = false; });
-    } else if (matchesCurrent) {
-      const targetPos = pb.playing ? pb.positionSec + Math.max(0, (Date.now() - pb.updatedAt) / 1000) : pb.positionSec;
-      if (Math.abs((snap.position ?? 0) - targetPos) > 3.5) {
-        controller.seek(targetPos);
-      }
-      const isPlaying = snap.status === 'playing';
-      if (pb.playing !== isPlaying) controller.toggle();
-    }
-  }, [room, syncEnabled, isHost, mode, relayUrl, hostToken, tr]);
+  const [startingQueue, setStartingQueue] = useState(false);
+  const queueRequest = useRef(0);
+  const mode = membership?.mode ?? preferredMode;
+  const relayUrl = membership?.relayUrl ?? preferredRelay;
+  const hostToken = membership?.hostToken ?? '';
+  const syncEnabled = membership?.syncEnabled ?? false;
 
   const switchMode = (nextMode: RoomMode) => {
+    if (busy || membership) return;
     setMode(nextMode);
     saveRoomPrefs({ mode: nextMode });
-    setRoom(null);
-    setMemberId('');
-    setHostToken('');
-    setSyncEnabled(false);
-    lastResolvedKey.current = '';
   };
 
   const saveRelay = () => {
@@ -141,10 +68,7 @@ export function ListenRoomGroup() {
       const displayName = nameInput.trim() || tr('Хост', 'Host');
       saveRoomPrefs({ name: nameInput.trim() });
       const res = await roomCreate(mode, relayUrl, displayName);
-      setRoom(res.room);
-      setMemberId(res.memberId);
-      setHostToken(res.hostToken ?? '');
-      setSyncEnabled(true);
+      attach(res.room, { mode, relayUrl, memberId: res.memberId, hostToken: res.hostToken ?? '' });
       toast(tr(`Комната ${res.room.code} создана`, `Room ${res.room.code} created`), 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -160,14 +84,12 @@ export function ListenRoomGroup() {
     }
     const code = codeInput.trim().toUpperCase();
     if (!code) return;
+    void controller.unlockAudio().catch(() => {});
     setBusy(true);
     try {
       saveRoomPrefs({ name: nameInput.trim() });
       const res = await roomJoin(mode, relayUrl, code, nameInput.trim() || undefined);
-      setRoom(res.room);
-      setMemberId(res.memberId);
-      setHostToken('');
-      lastResolvedKey.current = '';
+      attach(res.room, { mode, relayUrl, memberId: res.memberId, hostToken: '' });
       toast(tr(`Вы в комнате ${res.room.code}`, `Joined room ${res.room.code}`), 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -180,7 +102,7 @@ export function ListenRoomGroup() {
     if (!room || !isHost) return;
     setBusy(true);
     try {
-      setRoom(await roomSetOpen(mode, relayUrl, room.code, hostToken, open));
+      updateRoom(await roomSetOpen(mode, relayUrl, room.code, hostToken, open));
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -188,63 +110,76 @@ export function ListenRoomGroup() {
     }
   };
 
-  const addTrack = async (trackId: string) => {
-    if (!room || !trackId) return;
-    const t = trackOf(trackId);
+  const addTrack = async (track: RoomTrack) => {
+    if (!room || busy) return;
     setBusy(true);
     try {
-      const updated = await roomAddQueue(mode, relayUrl, {
-        code: room.code,
-        trackId,
-        title: t?.title,
-        artist: t?.artist,
-        source: t?.provider ?? null,
-        externalId: t?.binding?.assetId ?? null,
-        addedBy: nameInput.trim() || room.hostName,
-      });
-      setRoom(updated);
-      toast(tr('Трек добавлен в общую очередь', 'Track added to shared queue'), 'success');
+      await queueTrack(track);
     } catch (e) {
       toast((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
+  };
+
+  const queueTrack = async (track: RoomTrack) => {
+    if (!room) return;
+    updateRoom(await roomAddQueue(mode, relayUrl, {
+      ...track,
+      code: room.code,
+      addedBy: room.members.find((member) => member.id === membership?.memberId)?.name ?? nameInput.trim(),
+    }));
+  };
+
+  const addLink = async (link: RoomTrackLink) => {
+    if (!room || busy) return;
+    setBusy(true);
+    try {
+      await queueTrack(await resolveRoomLink(link));
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally { setBusy(false); }
   };
 
   const leaveOrClose = async () => {
-    if (!room) return;
+    if (!membership) return;
     setBusy(true);
     try {
-      if (isHost) {
-        await roomClose(mode, relayUrl, room.code, hostToken);
-        setRoom(null);
-      } else {
-        await roomLeave(mode, relayUrl, room.code, memberId);
-        setRoom(null);
-      }
-      setMemberId('');
-      setHostToken('');
-      setSyncEnabled(false);
-      lastResolvedKey.current = '';
+      if (isHost) await roomClose(mode, relayUrl, membership.code, hostToken);
+      else await roomLeave(mode, relayUrl, membership.code, membership.memberId);
+      clear();
     } catch (e) {
       toast((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   };
 
-  const playSharedQueue = async () => {
-    if (!room || !room.queue.length) return;
-    const localIds = room.queue.map((q) => q.trackId).filter((id) => !!trackOf(id));
-    if (localIds.length === room.queue.length) {
-      void controller.playTracks(localIds, 0, { type: 'library', label: `${tr('Комната', 'Room')} ${room.code}` });
-      return;
-    }
-    const first = room.queue[0];
-    await resolveAndPlayRoomTrack(
-      { ...room.playback, trackId: first.trackId, title: first.title, artist: first.artist, source: first.source, externalId: first.externalId },
-      `${tr('Комната', 'Room')} ${room.code}`,
-    );
+  const playSharedQueue = async (from: number) => {
+    if (!room || startingQueue) return;
+    setStartingQueue(true);
+    const request = ++queueRequest.current;
+    const intent = controller.intentVersion;
+    let queueVersion: number | null = null;
+    let skipped = 0;
+    try {
+      await controller.unlockAudio();
+      for (const track of room.queue.slice(from)) {
+        if (request !== queueRequest.current) return;
+        const id = await resolveRoomTrack(track).catch(() => null);
+        if (request !== queueRequest.current ||
+          (queueVersion === null ? intent !== controller.intentVersion : queueVersion !== controller.queueVersion)) return;
+        if (!id) { skipped++; continue; }
+        if (queueVersion === null) {
+          const start = controller.playTracks([id], 0, { type: 'library', label: `${tr('Комната', 'Room')} ${room.code}` });
+          queueVersion = controller.queueVersion;
+          await start;
+          setStartingQueue(false);
+        } else {
+          controller.addToQueue([id]);
+        }
+      }
+      if (skipped) toast(queueVersion === null ? tr('В очереди нет доступных треков', 'No playable tracks in the queue')
+        : tr(`Пропущено недоступных треков: ${skipped}`, `Unavailable tracks skipped: ${skipped}`), queueVersion === null ? 'error' : undefined);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally { if (request === queueRequest.current) setStartingQueue(false); }
   };
 
   const copyCode = async () => {
@@ -271,16 +206,16 @@ export function ListenRoomGroup() {
             </div>
           </div>
           <div className="pref-control tabs" role="group" aria-label={tr('Режим комнаты', 'Room mode')}>
-            <button type="button" className="chip" aria-pressed={mode === 'relay'} onClick={() => switchMode('relay')}>
+            <button type="button" className="chip" disabled={busy || !!membership} aria-pressed={mode === 'relay'} onClick={() => switchMode('relay')}>
               <Globe size={15} /> {tr('Интернет (Relay)', 'Internet (Relay)')}
             </button>
-            <button type="button" className="chip" aria-pressed={mode === 'local'} onClick={() => switchMode('local')}>
+            <button type="button" className="chip" disabled={busy || !!membership} aria-pressed={mode === 'local'} onClick={() => switchMode('local')}>
               <WifiHigh size={15} /> {tr('Локальная сеть', 'Local LAN')}
             </button>
           </div>
         </div>
 
-        {mode === 'relay' && !room && (
+        {mode === 'relay' && !membership && (
           <div className="pref-row">
             <div className="pref-text">
               <div className="pref-title">{tr('Адрес Relay-сервера', 'Relay server URL')}</div>
@@ -316,7 +251,11 @@ export function ListenRoomGroup() {
           </div>
         )}
 
-        {!room ? (
+        {!room && membership ? (
+          <div className="listen-room-banner" role="status">
+            {tr('Восстанавливаем подключение к комнате', 'Reconnecting to room')} {membership.code}
+          </div>
+        ) : !room ? (
           <>
             <div className="pref-row">
               <div className="pref-text">
@@ -336,7 +275,7 @@ export function ListenRoomGroup() {
             <div className="pref-row">
               <div className="pref-text">
                 <div className="pref-title">{tr('Создать новую комнату', 'Create a new room')}</div>
-                <div className="pref-desc">{tr('Выдаётся 6-значный код. Треки автоматически подхватываются у друзей из медиатеки или YouTube Music.', 'Generates a 6-char room code. Tracks resolve across friends from their library or YouTube Music.')}</div>
+                <div className="pref-desc">{tr('Поделитесь кодом комнаты с друзьями, чтобы собирать общую очередь.', 'Share the room code with friends to build a shared queue.')}</div>
               </div>
               <div className="pref-control">
                 <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void createRoom()}>
@@ -403,7 +342,7 @@ export function ListenRoomGroup() {
                 <div className="pref-desc">
                   {isHost
                     ? tr('Транслировать текущий трек и позицию другим участникам комнаты.', 'Broadcast active track and timestamp to room members.')
-                    : tr('Автоматически синхронизировать ваш плеер с хостом (из медиатеки или YouTube Music).', 'Automatically mirror the room host (via library or YouTube Music).')}
+                    : tr('Следить за текущим треком и позицией хоста.', 'Follow the host’s current track and playback position.')}
                 </div>
               </div>
               <Switch
@@ -424,49 +363,19 @@ export function ListenRoomGroup() {
               </div>
             )}
 
-            <div className="pref-row pref-row-wide">
-              <div className="pref-text">
-                <div className="pref-title">{tr(`Общая очередь (${room.queue.length})`, `Shared queue (${room.queue.length})`)}</div>
-                <div className="pref-desc">{tr('Добавьте текущий трек или выберите из медиатеки.', 'Add the playing track or pick one from your library.')}</div>
-              </div>
-              <div className="pref-control" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                {currentTrack && (
-                  <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void addTrack(currentTrack.id)}>
-                    <Plus size={15} /> {tr('Добавить текущий трек', 'Add current track')}
-                  </button>
-                )}
-                <select
-                  className="select"
-                  aria-label={tr('Выбрать трек для комнаты', 'Select track for room')}
-                  value={pickTrackId}
-                  onChange={(e) => setPickTrackId(e.target.value)}
-                >
-                  <option value="">{tr('Выбрать из медиатеки…', 'Pick from library…')}</option>
-                  {order.slice(0, 60).map((id) => {
-                    const t = tracks.get(id);
-                    if (!t) return null;
-                    return <option key={id} value={id}>{t.title} — {t.artist}</option>;
-                  })}
-                </select>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={busy || !pickTrackId} onClick={() => { void addTrack(pickTrackId); setPickTrackId(''); }}>
-                  {tr('Добавить', 'Add')}
-                </button>
-                {room.queue.length > 0 && (
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => void playSharedQueue()}>
-                    <Play size={15} weight="fill" /> {tr('Играть очередь', 'Play queue')}
-                  </button>
-                )}
-              </div>
-              {room.queue.length > 0 && (
-                <ul style={{ margin: '10px 0 0', paddingLeft: 18, width: '100%' }}>
-                  {room.queue.map((q) => (
-                    <li key={q.id} className="small" style={{ marginBottom: 4 }}>
-                      <strong>{q.title}</strong> <span className="muted">— {q.artist} · {tr('добавил', 'by')} {q.addedBy}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            {reconnecting && <div className="listen-room-banner" role="status">
+              {tr('Связь с комнатой прервалась. Переподключаемся…', 'Connection interrupted. Reconnecting…')}
+            </div>}
+            <ListenRoomQueue
+              queue={room.queue}
+              canPlay={isHost || !syncEnabled}
+              busy={busy || reconnecting}
+              startingQueue={startingQueue}
+              onAdd={(track) => void addTrack(track)}
+              onAddLink={(link) => void addLink(link)}
+              onPlay={(index) => void playSharedQueue(index)}
+              onAddCurrent={currentTrack ? () => void addTrack(roomTrackFromLibrary(currentTrack)) : undefined}
+            />
           </>
         )}
       </div>

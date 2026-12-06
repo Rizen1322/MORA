@@ -1,5 +1,6 @@
-import { api, type ListenRoom } from './api.ts';
-import { controller, trackOf, useApp } from '../store/app.ts';
+import { publicTrackLink } from '@automix/core/public-track-link.ts';
+import { api, ApiError, type ListenRoom, type ListenRoomQueueItem, type PublicTrack, type Track } from './api.ts';
+import { trackOf, useApp } from '../store/app.ts';
 
 export type RoomMode = 'local' | 'relay';
 
@@ -43,19 +44,23 @@ export function saveRoomPrefs(patch: Partial<StoredRoomPrefs>): StoredRoomPrefs 
   return next;
 }
 
-async function relayReq<T>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown): Promise<T> {
+async function relayReq<T>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const base = normalizeRelayUrl(relayUrl);
   if (!base) throw Error('Укажите URL Relay-сервера');
-  return api.roomRelay<T>(base, path, method, body);
+  return api.roomRelay<T>(base, path, method, body, signal ?? AbortSignal.timeout(12_000));
 }
 
-export async function roomStatus(mode: RoomMode, relayUrl: string, code: string): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await api.roomStatus()).room;
+export async function roomStatus(mode: RoomMode, relayUrl: string, code: string, signal?: AbortSignal): Promise<ListenRoom | null> {
   if (!code) return null;
+  if (mode === 'local') {
+    const { room } = await api.roomStatus(signal);
+    return room?.code === code ? room : null;
+  }
   try {
-    return (await relayReq<{ room: ListenRoom | null }>(relayUrl, `/room/${encodeURIComponent(code)}`)).room;
-  } catch {
-    return null;
+    return (await relayReq<{ room: ListenRoom | null }>(relayUrl, `/room/${encodeURIComponent(code)}`, 'GET', undefined, signal)).room;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
   }
 }
 
@@ -71,7 +76,7 @@ export async function roomJoin(mode: RoomMode, relayUrl: string, code: string, n
 }
 
 export async function roomSetOpen(mode: RoomMode, relayUrl: string, code: string, hostToken: string, open: boolean): Promise<ListenRoom> {
-  if (mode === 'local') return (await api.roomSetOpen(open)).room;
+  if (mode === 'local') return (await api.roomSetOpen(code, hostToken, open)).room;
   return (await relayReq<{ room: ListenRoom }>(relayUrl, `/room/${encodeURIComponent(code)}/status`, 'POST', { hostToken, open })).room;
 }
 
@@ -90,63 +95,122 @@ export async function roomSync(
   hostToken: string,
   payload: { code: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number },
 ): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await api.roomSync(payload)).room;
+  if (mode === 'local') return (await api.roomSync({ ...payload, hostToken })).room;
   return (await relayReq<{ room: ListenRoom }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken })).room;
 }
 
 export async function roomLeave(mode: RoomMode, relayUrl: string, code: string, memberId: string): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await api.roomLeave(memberId)).room;
+  if (mode === 'local') return (await api.roomLeave(code, memberId)).room;
   return (await relayReq<{ room: ListenRoom | null }>(relayUrl, `/room/${encodeURIComponent(code)}/leave`, 'POST', { memberId })).room;
 }
 
 export async function roomClose(mode: RoomMode, relayUrl: string, code: string, hostToken: string): Promise<void> {
   if (mode === 'local') {
-    await api.roomClose();
+    await api.roomClose(code, hostToken);
     return;
   }
   await relayReq(relayUrl, `/room/${encodeURIComponent(code)}/close`, 'POST', { hostToken });
 }
 
-const norm = (s: string) => s.normalize('NFKD').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
+export type RoomTrack = Pick<ListenRoomQueueItem, 'trackId' | 'title' | 'artist' | 'source' | 'externalId'>;
+type TrackIdentity = Omit<RoomTrack, 'trackId'> & { trackId: string | null };
+export const normalizeRoomSearch = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-/**
- * Resolves a room's playing track across different friends' libraries:
- * 1) exact local ID, 2) fuzzy title+artist match in local library, 3) public search (YouTube Music).
- * Returns the local resolved trackId if playback started.
- */
-export async function resolveAndPlayRoomTrack(
-  pb: ListenRoom['playback'],
-  roomLabel: string,
-): Promise<string | null> {
-  if (pb.trackId && trackOf(pb.trackId)) {
-    await controller.playTracks([pb.trackId], 0, { type: 'library', label: roomLabel });
-    return pb.trackId;
-  }
-
-  const targetTitle = norm(pb.title);
-  const targetArtist = norm(pb.artist);
-  if (targetTitle) {
-    for (const track of useApp.getState().tracks.values()) {
-      if (norm(track.title) === targetTitle && (!targetArtist || norm(track.artist).includes(targetArtist) || targetArtist.includes(norm(track.artist)))) {
-        await controller.playTracks([track.id], 0, { type: 'library', label: roomLabel });
-        return track.id;
-      }
-    }
-  }
-
-  const query = `${pb.artist} ${pb.title}`.trim();
-  if (!query) return null;
+export function yandexRoomLink(text: string): string | null {
   try {
-    const found = (await api.publicSearch('ytmusic', query)).items.find((t) => t.playable);
-    if (!found) return null;
-    const [{ asCatalog }, { publicPlayer }] = await Promise.all([
-      import('./public-tracks.ts'),
-      import('../store/catalog.ts'),
-    ]);
-    const cat = asCatalog(found);
-    await publicPlayer.play([cat], 0, { type: 'search', label: roomLabel });
-    return controller.state.queue[controller.state.index]?.trackId ?? null;
-  } catch {
-    return null;
+    const url = new URL(text.trim());
+    if (url.protocol !== 'https:' || !['music.yandex.ru', 'music.yandex.com'].includes(url.hostname)) return null;
+    const match = url.pathname.match(/^\/(?:album\/(\d+)\/)?track\/(\d+)\/?$/);
+    if (match) return match[1] ? `${match[2]}:${match[1]}` : match[2];
+  } catch { /* The input can also be a track or artist name. */ }
+  return null;
+}
+
+export type RoomTrackLink = NonNullable<ReturnType<typeof publicTrackLink>> | { provider: 'yandex'; externalId: string };
+
+export function roomTrackLink(text: string): RoomTrackLink | null {
+  const yandex = yandexRoomLink(text);
+  return yandex ? { provider: 'yandex', externalId: yandex } : publicTrackLink(text);
+}
+
+export function roomTrackFromPublic(track: PublicTrack): RoomTrack {
+  return {
+    trackId: track.libraryTrackId ?? `${track.audioProvider}:${track.externalId}`,
+    title: track.title, artist: track.artist, source: track.audioProvider, externalId: track.externalId,
+  };
+}
+
+export async function resolveRoomLink(link: RoomTrackLink): Promise<RoomTrack> {
+  if (link.provider !== 'yandex') return roomTrackFromPublic(await api.publicResolveLink(link.url));
+  const track = await prepareRoomYandexTrack(link.externalId);
+  return { ...roomTrackFromLibrary(track), source: 'yandex', externalId: track.sourceExternalId ?? link.externalId };
+}
+
+export async function prepareRoomYandexTrack(externalId: string): Promise<Track> {
+  const { trackId } = await api.providerImport('yandex', {
+    externalId, title: '', artist: '', album: '', duration: 0, coverUrl: null, pageUrl: null, license: null, playable: true,
+  }, true);
+  const track = await api.track(trackId);
+  useApp.getState().upsertTrack(track);
+  return track;
+}
+
+export function roomTrackFromLibrary(track: Track): RoomTrack {
+  const recording = track.binding ? trackOf(track.binding.assetId) ?? track : track;
+  return {
+    trackId: track.id,
+    title: recording.title,
+    artist: recording.artist,
+    source: recording.provider,
+    externalId: recording.sourceExternalId ?? null,
+  };
+}
+
+function matchesRecording(target: TrackIdentity, candidate: { title: string; artist: string }) {
+  const title = normalizeRoomSearch(target.title);
+  const artist = normalizeRoomSearch(target.artist);
+  const otherArtist = normalizeRoomSearch(candidate.artist);
+  return !!title && normalizeRoomSearch(candidate.title) === title
+    && (!artist || (!!otherArtist && (artist.includes(otherArtist) || otherArtist.includes(artist))));
+}
+
+export async function resolveRoomTrack(track: TrackIdentity): Promise<string | null> {
+  const state = useApp.getState();
+  const exact = track.trackId ? state.tracks.get(track.trackId) : undefined;
+  if (exact?.status === 'ok') return exact.id;
+  if (track.source && track.externalId) {
+    const same = [...state.tracks.values()].find((item) =>
+      item.status === 'ok' && item.provider === track.source && item.sourceExternalId === track.externalId);
+    if (same) return same.id;
   }
+  const query = `${track.artist} ${track.title}`.trim();
+  const { catalogPlayer, publicPlayer } = await import('../store/catalog.ts');
+  if (track.source === 'yandex' && state.providers.some((p) => p.id === 'yandex' && p.status === 'connected')) {
+    try {
+      if (track.externalId) {
+        return (await prepareRoomYandexTrack(track.externalId)).id;
+      }
+      const { tracks } = await api.catalogSearch(query, 'track');
+      const found = tracks.find((item) => item.playable && matchesRecording(track, item));
+      if (found) return await catalogPlayer.ensure(found);
+    } catch { /* Try a copy available to this listener. */ }
+  }
+  const local = [...state.tracks.values()].find((item) => item.status === 'ok' && matchesRecording(track, item));
+  if (local) return local.id;
+
+  if ((track.source === 'youtube' || track.source === 'soundcloud') && track.externalId) {
+    try {
+      const { trackId } = await api.publicPrepare(track.source, track.externalId);
+      state.upsertTrack(await api.track(trackId));
+      return trackId;
+    } catch { /* Continue with a catalog search. */ }
+  }
+  if (!query) return null;
+  const searchSource = track.source === 'soundcloud' ? 'soundcloud' : 'ytmusic';
+  const items = (await api.publicSearch(searchSource, query)).items;
+  const found = items.find((item) => item.playable && item.externalId === track.externalId)
+    ?? items.find((item) => item.playable && matchesRecording(track, item));
+  if (!found) return null;
+  const { asCatalog } = await import('./public-tracks.ts');
+  return publicPlayer.ensure(asCatalog(found));
 }

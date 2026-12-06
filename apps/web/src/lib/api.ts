@@ -51,6 +51,7 @@ export interface Track {
   provider: string;
   sourceKind: string;
   sourceUrl: string | null;
+  sourceExternalId?: string | null;
   status: 'ok' | 'missing' | 'error';
   error: string | null;
   addedAt: number;
@@ -498,6 +499,7 @@ export const api = {
   publicCatalog: (type: 'artist' | 'album', id: string, signal?: AbortSignal) => req<PublicCatalogPage>('GET', `/api/catalog/public/${type}s/${encodeURIComponent(id)}`, undefined, signal),
   soundCloudArtist: (id: string, signal?: AbortSignal) => req<SoundCloudArtistPage>('GET', `/api/catalog/soundcloud/artists/${encodeURIComponent(id)}`, undefined, signal),
   publicPrepare: (provider: 'youtube' | 'soundcloud', externalId: string, priority = 0) => req<{ trackId: string }>('POST', '/api/public/prepare', { provider, externalId, priority, progressive: true }),
+  publicResolveLink: (url: string) => req<PublicTrack>('POST', '/api/public/resolve-link', { url }),
   publicRadio: (videoId: string, signal?: AbortSignal) => req<{ items: PublicTrack[] }>('GET', `/api/public/radio/${encodeURIComponent(videoId)}`, undefined, signal),
   saveTrack: (id: string, saved = true) => req<{ ok: true }>('POST', `/api/tracks/${id}/save`, { saved }),
   lyrics: (id: string, refresh = false, signal?: AbortSignal) => req<Lyrics>('GET', `/api/tracks/${id}/lyrics${refresh ? '?refresh=1' : ''}`, undefined, signal),
@@ -664,16 +666,16 @@ export const api = {
   remoteState: () => req<{ state: RemoteStatePayload | null; clients?: number }>('GET', '/api/remote/state'),
   pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
   remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),
-  roomStatus: () => req<{ room: ListenRoom | null }>('GET', '/api/room'),
-  roomCreate: (hostName?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/create', { hostName }),
+  roomStatus: (signal?: AbortSignal) => req<{ room: ListenRoom | null }>('GET', '/api/room', undefined, signal),
+  roomCreate: (hostName?: string) => req<{ room: ListenRoom; memberId: string; hostToken: string }>('POST', '/api/room/create', { hostName }),
   roomJoin: (code: string, name?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/join', { code, name }),
-  roomSetOpen: (open: boolean) => req<{ room: ListenRoom }>('POST', '/api/room/status', { open }),
+  roomSetOpen: (code: string, hostToken: string, open: boolean) => req<{ room: ListenRoom }>('POST', '/api/room/status', { code, hostToken, open }),
   roomAddQueue: (payload: { code: string; trackId: string; title?: string; artist?: string; source?: string | null; externalId?: string | null; addedBy?: string }) => req<{ room: ListenRoom }>('POST', '/api/room/queue', payload),
-  roomSync: (payload: { code: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
-  roomLeave: (memberId?: string) => req<{ room: ListenRoom | null }>('POST', '/api/room/leave', { memberId }),
-  roomClose: () => req<{ ok: boolean }>('POST', '/api/room/close', {}),
-  roomRelay: <T = unknown>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown) =>
-    req<T>('POST', '/api/room/relay', { relayUrl, path, method, ...(body !== undefined ? { body } : {}) }),
+  roomSync: (payload: { code: string; hostToken: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
+  roomLeave: (code: string, memberId: string) => req<{ room: ListenRoom | null }>('POST', '/api/room/leave', { code, memberId }),
+  roomClose: (code: string, hostToken: string) => req<{ ok: boolean }>('POST', '/api/room/close', { code, hostToken }),
+  roomRelay: <T = unknown>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal) =>
+    req<T>('POST', '/api/room/relay', { relayUrl, path, method, ...(body !== undefined ? { body } : {}) }, signal),
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),

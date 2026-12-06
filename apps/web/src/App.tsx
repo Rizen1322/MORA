@@ -16,6 +16,7 @@ import { HomePage } from './pages/Home.tsx';
 import { AlbumPage, ArtistPage, LibraryPage } from './pages/Library.tsx';
 import { SETTINGS_PATHS, SettingsTabs } from './components/SettingsTabs.tsx';
 import { CatalogPlaybackNotice } from './components/CatalogPlaybackNotice.tsx';
+import { ListenRoomProvider } from './components/ListenRoomProvider.tsx';
 
 const PlayerCustomizerModal = lazy(() => import('./components/PlayerCustomizerModal.tsx').then(m => ({ default: m.PlayerCustomizerModal })));
 const CommandPalette = lazy(() => import('./components/CommandPalette.tsx').then(m => ({ default: m.CommandPalette })));
@@ -214,6 +215,10 @@ function OfflineNotice() {
 }
 
 export function App() {
+  return <ListenRoomProvider><AppContent /></ListenRoomProvider>;
+}
+
+function AppContent() {
   const { t, tr } = useT();
   const { path, query } = useRoute();
   const [customizing, setCustomizing] = useState(false);

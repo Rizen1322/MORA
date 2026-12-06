@@ -197,7 +197,6 @@ body::after {
     --sidebar-w: 76px;
   }
   .app.sidebar-collapsed .sidebar .label-text,
-  .app.sidebar-collapsed .sidebar .side-section,
   .app.sidebar-collapsed .sidebar .brand span,
   .app.sidebar-collapsed .sidebar .sidebar-collapse-btn {
     display: none;
@@ -425,7 +424,7 @@ body::after {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  flex: 1;
+  flex: 1 0 auto;
 }
 
 .side-head {
@@ -441,7 +440,6 @@ body::after {
 }
 
 .side-list {
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -468,6 +466,13 @@ body::after {
   font-size: 12px;
   color: var(--text-3);
 }
+
+.side-item-info { min-width: 0; }
+.app.sidebar-collapsed .side-section { padding-inline: 0; }
+.app.sidebar-collapsed .side-head,
+.app.sidebar-collapsed .side-item-info,
+.app.sidebar-collapsed .side-list > p { display: none; }
+.app.sidebar-collapsed .side-item { justify-content: center; padding-inline: 0; }
 
 /* ---------------------------------------------------------------- buttons */
 
@@ -2735,7 +2740,6 @@ pre.json {
     --sidebar-w: 76px;
   }
   .sidebar .label-text,
-  .sidebar .side-section,
   .brand span,
   .sidebar-collapse-btn {
     display: none;
@@ -2743,6 +2747,11 @@ pre.json {
   .sidebar-brand-row {
     justify-content: center;
   }
+  .sidebar .side-section { padding-inline: 0; }
+  .sidebar .side-head,
+  .sidebar .side-item-info,
+  .sidebar .side-list > p { display: none; }
+  .sidebar .side-item { justify-content: center; padding-inline: 0; }
   .sidebar .nav .label-text { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .nav a {
     justify-content: center;

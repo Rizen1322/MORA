@@ -97,9 +97,9 @@ export function Sidebar() {
         <div className="side-list">
           {playlists.length === 0 && <p className="caption dim" style={{ padding: '0 6px' }}>{t('playlists.empty')}</p>}
           {playlists.map((p) => (
-            <a key={p.id} className="side-item" href={`#/playlist/${p.id}`} aria-current={path === `/playlist/${p.id}` ? 'page' : undefined}>
+            <a key={p.id} className="side-item" href={`#/playlist/${p.id}`} title={p.name} aria-label={p.name} aria-current={path === `/playlist/${p.id}` ? 'page' : undefined}>
               <Cover url={p.coverUrl} seed={p.id} size={40} />
-              <span style={{ minWidth: 0 }}>
+              <span className="side-item-info">
                 <div className="ellipsis" style={{ fontWeight: 600, color: 'var(--text)' }}>
                   {p.name}
                 </div>

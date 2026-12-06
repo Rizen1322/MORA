@@ -54,6 +54,19 @@ export function registerSearchRoutes(app: FastifyInstance, s: Services): void {
     catch { return { ready: false }; }
   });
 
+  app.post<{ Body: { url?: string } }>('/api/public/resolve-link', async (req, reply) => {
+    const url = req.body?.url;
+    if (typeof url !== 'string' || url.length > 2048) return reply.code(400).send({ error: 'Укажите ссылку на трек' });
+    try {
+      const track = await publicMusic.resolveLink(url);
+      if (!track) return reply.code(404).send({ error: 'Доступный трек по этой ссылке не найден' });
+      return { ...track, libraryTrackId: publicMusic.known(track.audioProvider, [track.externalId]).get(track.externalId) ?? null };
+    } catch (e) {
+      const kind = e instanceof ResolverError ? e.kind : 'failed';
+      return reply.code(kind === 'not-installed' ? 503 : 502).send({ error: (e as Error).message, kind });
+    }
+  });
+
   app.post<{ Body: { provider?: string; externalId?: string; priority?: number; progressive?: boolean } }>('/api/public/prepare', async (req, reply) => {
     const provider = req.body?.provider as AudioProvider;
     const externalId = String(req.body?.externalId ?? '');

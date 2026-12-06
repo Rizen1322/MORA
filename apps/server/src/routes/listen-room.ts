@@ -49,19 +49,22 @@ function makeRoomCode(): string {
   return out;
 }
 
-function cleanName(raw: unknown, fallback: string): string {
-  const value = typeof raw === 'string' ? raw.trim().slice(0, 48) : '';
+function cleanName(raw: unknown, fallback: string, limit = 48): string {
+  const value = typeof raw === 'string' ? raw.trim().slice(0, limit) : '';
   return value || fallback;
 }
 
 export function registerListenRoomRoutes(app: FastifyInstance, { events }: Services): void {
   let room: ListenRoom | null = null;
+  let hostToken: string | null = null;
 
   app.get('/api/room', async () => ({ room }));
 
-  app.post<{ Body: { hostName?: string } }>('/api/room/create', async (request) => {
+  app.post<{ Body: { hostName?: string } }>('/api/room/create', async (request, reply) => {
+    if (room) return reply.code(409).send({ error: 'На этом сервере уже открыта комната. Войдите по её коду.' });
     const hostName = cleanName(request.body?.hostName, 'Хост');
     const hostId = randomUUID();
+    hostToken = randomUUID();
     const now = Date.now();
     room = {
       code: makeRoomCode(),
@@ -73,7 +76,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       playback: { trackId: null, title: '', artist: '', source: null, externalId: null, playing: false, positionSec: 0, updatedAt: now },
     };
     events.emit({ type: 'room', code: room.code });
-    return { room, memberId: hostId };
+    return { room, memberId: hostId, hostToken };
   });
 
   app.post<{ Body: { code?: string; name?: string } }>('/api/room/join', async (request, reply) => {
@@ -91,8 +94,9 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     return { room, memberId };
   });
 
-  app.post<{ Body: { open?: boolean } }>('/api/room/status', async (request, reply) => {
-    if (!room) return reply.code(404).send({ error: 'Комната не найдена' });
+  app.post<{ Body: { code?: string; hostToken?: string; open?: boolean } }>('/api/room/status', async (request, reply) => {
+    if (!room || room.code !== request.body?.code) return reply.code(404).send({ error: 'Комната не найдена' });
+    if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может менять доступ' });
     room.open = request.body?.open === true;
     events.emit({ type: 'room', code: room.code });
     return { room };
@@ -112,8 +116,8 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       const item: ListenRoomQueueItem = {
         id: randomUUID(),
         trackId,
-        title: cleanName(request.body?.title, trackId),
-        artist: cleanName(request.body?.artist, 'Неизвестный исполнитель'),
+        title: cleanName(request.body?.title, trackId, 160),
+        artist: cleanName(request.body?.artist, 'Неизвестный исполнитель', 160),
         source: typeof request.body?.source === 'string' ? request.body.source : null,
         externalId: typeof request.body?.externalId === 'string' ? request.body.externalId : null,
         addedBy: cleanName(request.body?.addedBy, room.hostName),
@@ -125,13 +129,14 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     },
   );
 
-  app.post<{ Body: { code?: string; trackId?: string | null; title?: string; artist?: string; source?: string; externalId?: string; playing?: boolean; positionSec?: number } }>(
+  app.post<{ Body: { code?: string; hostToken?: string; trackId?: string | null; title?: string; artist?: string; source?: string; externalId?: string; playing?: boolean; positionSec?: number } }>(
     '/api/room/sync',
     async (request, reply) => {
       const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
       if (!room || room.code !== code) {
         return reply.code(404).send({ error: 'Комната не найдена' });
       }
+      if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может синхронизировать позицию' });
       room.playback = {
         trackId: typeof request.body?.trackId === 'string' && request.body.trackId ? request.body.trackId : null,
         title: typeof request.body?.title === 'string' ? request.body.title.slice(0, 160) : '',
@@ -147,25 +152,23 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     },
   );
 
-  app.post<{ Body: { memberId?: string } }>('/api/room/leave', async (request) => {
-    if (!room) return { room: null };
+  app.post<{ Body: { code?: string; memberId?: string } }>('/api/room/leave', async (request) => {
+    if (!room || room.code !== request.body?.code) return { room: null };
     const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : '';
     const code = room.code;
-    const isHost = room.members[0]?.id === memberId;
-    if (!memberId || isHost) {
-      room = null;
-    } else {
-      room.members = room.members.filter((m) => m.id !== memberId);
-      if (room.members.length === 0) room = null;
-    }
+    if (!memberId || room.members[0]?.id === memberId) return { room };
+    room.members = room.members.filter((m) => m.id !== memberId);
     events.emit({ type: 'room', code });
     return { room };
   });
 
-  app.post('/api/room/close', async () => {
-    const code = room?.code ?? '';
+  app.post<{ Body: { code?: string; hostToken?: string } }>('/api/room/close', async (request, reply) => {
+    const code = request.body?.code;
+    if (!room || room.code !== code) return { ok: true };
+    if (request.body?.hostToken !== hostToken) return reply.code(403).send({ error: 'Только хост может закрыть комнату' });
     room = null;
-    if (code) events.emit({ type: 'room', code });
+    hostToken = null;
+    events.emit({ type: 'room', code });
     return { ok: true };
   });
 

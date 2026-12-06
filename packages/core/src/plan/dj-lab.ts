@@ -375,7 +375,7 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
-  const revision = styleId === 'club-echo-drop' ? 'djlab-v8'
+  const revision = styleId === 'club-echo-drop' ? 'djlab-v9'
     : styleId === 'slam-on-the-one' ? 'djlab-v6'
     : ['space-reverb-wash', 'beat-gate-cut'].includes(styleId) ? 'djlab-v5'
     : ['last-beat-dub', 'club-slowing-echo', 'filter-stutter-drop', 'beat-gate-vocal-first', 'beat-gate-beat-first'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
@@ -1044,12 +1044,13 @@ function planClubEchoDrop(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    // Never open the send earlier than one delay period before the cut so the first repeat lands after A cuts out.
-    const capture = dub ? ga.period : Math.min(ga.period, delay);
-    const echoStart = r3(Math.max(0, effectivePre - capture - (dub ? 0.05 * ga.period : 0.045)));
-    const echoFullAt = r3(effectivePre - (dub ? 0.98 * ga.period : capture));
+    // Echo Drop opens one beat of B before the handoff so the first repeat lands
+    // on B's downbeat, even when A's last beat is shorter.
+    const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 * ga.period : delay)));
+    const echoFullAt = r3(dub ? effectivePre - 0.98 * ga.period
+      : echoStart + Math.min(0.014, 0.025 * delay));
     const releaseStart = r3(Math.max(0, effectivePre - (dub ? 0.028 : Math.min(0.055, 0.12 * ga.period))));
-    const send = dub ? 0.82 : 0.76;
+    const send = dub ? 0.82 : 0.80;
 
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', dub ? [[0, 1], [releaseStart, 1], [effectivePre, 0], [D, 0]]
@@ -1065,7 +1066,7 @@ function planClubEchoDrop(
       [D, 0],
     ]);
     if (dub) applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.26, 0.85, 0.35);
-    else applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.34, 1.12, 0.045);
+    else applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.43, 1.5, 0.045);
     plan.automation = lb.build();
     plan.confidence = dub ? 0.82 : 0.84;
     return plan;

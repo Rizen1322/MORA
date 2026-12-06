@@ -94,6 +94,7 @@ export interface TrackDTO {
   provider: string;
   sourceKind: string;
   sourceUrl: string | null;
+  sourceExternalId?: string | null;
   status: string;
   error: string | null;
   addedAt: number;
@@ -616,6 +617,7 @@ export class Library {
       provider: t.provider,
       sourceKind: src?.kind ?? 'none',
       sourceUrl,
+      ...(src?.kind === 'remote' ? { sourceExternalId: src.external_id } : {}),
       status: t.status,
       error: t.error,
       addedAt: t.added_at,

@@ -604,7 +604,8 @@ describe('DJ Lab Planner', () => {
     const a = creativeTrack('fx-a'), b = creativeTrack('fx-b');
     const echo = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
     const send = echo.automation.find(l => l.lane === 'echo')!;
-    expect(send.points).toContainEqual([echo.swapAt - 0.5, 0.76]);
+    expect(send.points).toContainEqual([echo.swapAt - 0.5, 0]);
+    expect(send.points.find(([, v]) => v === 0.80)![0] - (echo.swapAt - 0.5)).toBeLessThan(0.015);
     expect(send.points).toContainEqual([echo.swapAt, 0]);
     expect(echo.automation.find(l => l.deck === 'A' && l.lane === 'gain')!.points).toContainEqual([echo.swapAt, 0]);
     a.analysis!.local!.keyConfidence.fill(0.9);
@@ -616,6 +617,36 @@ describe('DJ Lab Planner', () => {
     expect(clash.reverb!.clearAt).toBeCloseTo(clash.swapAt + 0.5, 3);
     b.analysis!.local!.camelot.fill('8A');
     expect(wash().reverb!.clearAt).toBe(wash().duration);
+  });
+
+  it('starts the first echo on the incoming downbeat when the two tempos differ', () => {
+    for (const [bpmA, bpmB] of [[130, 70], [70, 130]]) {
+      const a = creativeTrack(`echo-${bpmA}`, bpmA);
+      const b = creativeTrack(`echo-${bpmB}`, bpmB);
+      const plan = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
+      const send = plan.automation.find(({ lane }) => lane === 'echo')!.points;
+      const firstSend = send.findIndex(([, value]) => value > 0);
+      expect(send[firstSend - 1][0] + plan.echo!.delay).toBeCloseTo(plan.swapAt, 2);
+      expect(send[firstSend][0] + plan.echo!.delay - plan.swapAt).toBeLessThan(0.016);
+    }
+  });
+
+  it('renders the echo of the outgoing audio after the downbeat at 130 → 70 BPM', () => {
+    const a = creativeTrack('echo-audio-a', 130);
+    const b = creativeTrack('echo-audio-b', 70);
+    const plan = planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, 'club-echo-drop')!;
+    const sampleRate = 12000;
+    const outgoing = new Float32Array(Math.ceil(a.duration * sampleRate));
+    const silent = new Float32Array(Math.ceil(b.duration * sampleRate));
+    const captureAt = plan.aExit + plan.swapAt - plan.echo!.delay + 0.05;
+    for (let i = 0; i < 0.1 * sampleRate; i++) {
+      outgoing[Math.round(captureAt * sampleRate) + i] = 0.3 * Math.sin(2 * Math.PI * i * 500 / sampleRate);
+    }
+    const render = renderTransitionOffline({ L: outgoing, R: outgoing, sampleRate }, { L: silent, R: silent, sampleRate }, plan, 0.3, 0.3);
+    expect(render.transitionStartFrame).toBeGreaterThanOrEqual(0);
+    const handoff = render.transitionStartFrame + Math.round(plan.swapAt * sampleRate);
+    expect(rms(render.L.subarray(handoff, handoff + Math.round(0.035 * sampleRate)))).toBeLessThan(0.005);
+    expect(rms(render.L.subarray(handoff + Math.round(0.06 * sampleRate), handoff + Math.round(0.15 * sampleRate)))).toBeGreaterThan(0.025);
   });
 
   it('preserves a recorded pickup for slam and reaches full B gain on the downbeat', () => {
