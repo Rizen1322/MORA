@@ -71,7 +71,21 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     };
   };
   let lastDesktopSettings = readDesktopSettings();
-  const discord = new DiscordRpc({ enabled: lastDesktopSettings.discordRpc, clientId: lastDesktopSettings.discordClientId });
+  let activeRoom: {
+    code: string;
+    relayUrl?: string;
+    memberCount?: number;
+    maxMembers?: number;
+    open?: boolean;
+    hostName?: string;
+  } | null = null;
+  const discord = new DiscordRpc({
+    enabled: lastDesktopSettings.discordRpc,
+    clientId: lastDesktopSettings.discordClientId,
+    onJoinRoom: (invite: { code: string; relayUrl?: string | null }) => {
+      emit({ type: 'discord-room-join', code: invite.code, relayUrl: invite.relayUrl ?? '' });
+    },
+  });
   const recovery = new PlaybackRecovery(path.join(profile, 'playback-recovery.json'));
   let pending = recovery.begin();
   const restartFile = path.join(profile, 'playback-restart.json');
@@ -244,6 +258,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       showStyle: lastDesktopSettings.discordShowStyle,
       showPaused: lastDesktopSettings.discordShowPaused,
       showTimestamps: lastDesktopSettings.discordShowTimestamps,
+      room: activeRoom,
       now: Date.now(),
     };
   };
@@ -400,6 +415,32 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     discord.setEnabled(enabled);
     if (enabled) discord.update(buildEnrichedSnapshot());
     return { ok: true, enabled, discordRpc: enabled };
+  });
+  app.post<{ Body: { room?: unknown } }>('/api/desktop/discord-room', async (request, reply) => {
+    const raw = request.body?.room;
+    if (raw === null || raw === undefined) {
+      activeRoom = null;
+    } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+      const r = raw as Record<string, unknown>;
+      const code = typeof r.code === 'string' ? r.code.trim().toUpperCase() : '';
+      if (!/^[A-Z0-9]{4,10}$/.test(code)) {
+        return reply.code(400).send({ error: 'Некорректный код комнаты' });
+      }
+      activeRoom = {
+        code,
+        relayUrl: typeof r.relayUrl === 'string' ? r.relayUrl.trim() : undefined,
+        memberCount: Number.isFinite(Number(r.memberCount)) ? Number(r.memberCount) : 1,
+        maxMembers: Number.isFinite(Number(r.maxMembers)) ? Number(r.maxMembers) : 16,
+        open: r.open !== false,
+        hostName: typeof r.hostName === 'string' ? r.hostName.trim().slice(0, 64) : '',
+      };
+    } else {
+      return reply.code(400).send({ error: 'Некорректные данные комнаты' });
+    }
+    if (lastDesktopSettings.discordRpc) {
+      discord.update(buildEnrichedSnapshot());
+    }
+    return { ok: true, room: activeRoom };
   });
   const operations: Record<string, (...args: any[]) => Promise<unknown> | unknown> = {
     startStation: (station, config) => playback.startStation(station, config),

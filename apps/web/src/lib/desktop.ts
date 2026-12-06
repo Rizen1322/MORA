@@ -40,6 +40,8 @@ export interface DesktopBridge {
   onCompact(cb: (on: boolean) => void): () => void;
   setCloseToTray(value: boolean): Promise<{ closeToTray: boolean }>;
   setDiscordRpc?(enabled: boolean): Promise<{ ok?: boolean }>;
+  reportRoom?(room: { code: string; relayUrl?: string; memberCount?: number; maxMembers?: number; open?: boolean; hostName?: string } | null): void;
+  onDiscordRoomJoin?(cb: (invite: { code: string; relayUrl?: string }) => void): () => void;
   setGlobalHotkeys?(enabled: boolean): Promise<{ ok?: boolean }>;
   pickFolder(): Promise<string | null>;
   openDataFolder(): Promise<string>;

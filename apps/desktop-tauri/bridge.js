@@ -14,6 +14,8 @@
   const audioListeners = new Set();
   const backendListeners = new Set();
   const importListeners = new Set();
+  const roomJoinListeners = new Set();
+  let pendingRoomJoin = null;
   let importing = false;
   let failedTimer;
   const events = new EventSource('/api/desktop/audio-events?stream=control');
@@ -31,6 +33,16 @@
       if (value && value.type === 'desktop-settings') {
         if (typeof value.globalHotkeys === 'boolean') {
           void shell('global-hotkeys', { enabled: value.globalHotkeys }).catch(() => {});
+        }
+        return;
+      }
+      if (value && value.type === 'discord-room-join' && typeof value.code === 'string') {
+        const invite = { code: value.code, relayUrl: typeof value.relayUrl === 'string' ? value.relayUrl : '' };
+        void shell('window-focus').catch(() => {});
+        if (roomJoinListeners.size > 0) {
+          for (const fn of roomJoinListeners) fn(invite);
+        } else {
+          pendingRoomJoin = invite;
         }
         return;
       }
@@ -136,6 +148,17 @@
     setCloseToTray: value => shell('close-to-tray', value === true),
     setGlobalHotkeys: enabled => shell('global-hotkeys', { enabled: enabled === true }),
     setDiscordRpc: enabled => invoke('/api/desktop/discord-rpc', { enabled: enabled === true }),
+    reportRoom: room => { void invoke('/api/desktop/discord-room', { room: room ?? null }).catch(() => {}); },
+    onDiscordRoomJoin: callback => {
+      if (typeof callback !== 'function') return () => {};
+      roomJoinListeners.add(callback);
+      if (pendingRoomJoin) {
+        const invite = pendingRoomJoin;
+        pendingRoomJoin = null;
+        queueMicrotask(() => { if (roomJoinListeners.has(callback)) callback(invite); });
+      }
+      return () => roomJoinListeners.delete(callback);
+    },
     pickFolder: () => shell('pick-folder'),
     openDataFolder: () => shell('open-data-folder'), importLibrary: async () => {
       importing = true; for (const fn of backendListeners) fn('importing');

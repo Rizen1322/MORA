@@ -4,14 +4,18 @@ import type { ListenRoom, ListenRoomDjMode } from '../lib/api.ts';
 import {
   applyServerClockSample,
   consumeClaimedHostToken,
+  DEFAULT_RELAY_URL,
   getRoomTelemetry,
+  loadRoomPrefs,
   nextTrackFromLibrary,
+  normalizeRelayUrl,
   prewarmRoomTrack,
   resolveRoomTrack,
   roomAddQueue,
   roomChat,
   roomCommand,
   roomJoin,
+  roomLeave,
   roomPromoteQueueItem,
   roomQueueAfter,
   roomReact,
@@ -22,9 +26,12 @@ import {
   roomTrackFromLibrary,
   roomTransferHost,
   roomVoteSkip,
+  saveRoomPrefs,
   type RoomMode,
   type RoomTrack,
 } from '../lib/room-client.ts';
+import { desktop } from '../lib/desktop.ts';
+import { go } from '../lib/router.ts';
 import { emitLocalReactionBurst } from './RoomReactionStage.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { useRoomStore, type RoomConnectionState, type RoomMembership } from '../store/room.ts';
@@ -230,6 +237,72 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     persistMembership(membership);
   }, [membership]);
+
+  // Publish active Relay room to Desktop Discord Rich Presence (`party` + `secrets.join`).
+  useEffect(() => {
+    if (!desktop?.reportRoom) return;
+    if (room && membership?.mode === 'relay') {
+      desktop.reportRoom({
+        code: room.code,
+        relayUrl: membership.relayUrl,
+        memberCount: room.members.length,
+        maxMembers: 16,
+        open: room.open,
+        hostName: room.hostName,
+      });
+    } else {
+      desktop.reportRoom(null);
+    }
+    return () => {
+      desktop?.reportRoom?.(null);
+    };
+  }, [membership?.mode, membership?.relayUrl, room]);
+
+  // Auto-join Listen Together room when user clicks "Join" / "Ask to Join" in Discord.
+  useEffect(() => {
+    if (!desktop?.onDiscordRoomJoin) return;
+    let joining = false;
+    return desktop.onDiscordRoomJoin((invite) => {
+      const cleanCode = invite?.code?.trim().toUpperCase();
+      if (!cleanCode || joining) return;
+      if (latest.current.membership?.code === cleanCode) {
+        go('/room');
+        useApp.getState().toast(tr(`Вы уже в комнате ${cleanCode}`, `Already in room ${cleanCode}`));
+        return;
+      }
+      joining = true;
+      void controller.unlockAudio().catch(() => {});
+      void (async () => {
+        try {
+          const curMember = latest.current.membership;
+          if (curMember && curMember.code !== cleanCode) {
+            await roomLeave(curMember.mode, curMember.relayUrl, curMember.code, curMember.memberId, false).catch(() => {});
+          }
+          const prefs = loadRoomPrefs();
+          const targetRelay = normalizeRelayUrl(invite.relayUrl || '') || prefs.relayUrl || DEFAULT_RELAY_URL;
+          const displayName = prefs.name.trim() || undefined;
+          const res = await roomJoin('relay', targetRelay, cleanCode, displayName);
+          attach(res.room, {
+            mode: 'relay',
+            relayUrl: targetRelay,
+            memberId: res.memberId,
+            hostToken: '',
+            name: displayName ?? '',
+          });
+          saveRoomPrefs({ mode: 'relay', relayUrl: targetRelay });
+          go('/room');
+          useApp.getState().toast(
+            tr(`Вы подключились к комнате ${res.room.code} из Discord`, `Joined room ${res.room.code} from Discord`),
+            'success',
+          );
+        } catch (e) {
+          useApp.getState().toast((e as Error).message, 'error');
+        } finally {
+          joining = false;
+        }
+      })();
+    });
+  }, [attach, tr]);
 
   // Real-time SSE bridge (LAN EventHub or Cloudflare Durable Object WebSocket).
   useEffect(() => {

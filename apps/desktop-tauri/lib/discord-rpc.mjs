@@ -7,6 +7,70 @@ export const OP_CLOSE = 2;
 
 const validClientId = value => typeof value === 'string' && /^\d{17,20}$/.test(value);
 const MORA_CLIENT_ID = '1577751786113081463';
+const DEFAULT_RELAY_URL = 'https://mora-listen-relay.morarelay.workers.dev';
+const ROOM_CODE_RE = /^[A-Z0-9]{4,10}$/;
+
+function validRelayUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const local = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if ((parsed.protocol !== 'https:' && !(local && parsed.protocol === 'http:')) || parsed.username || parsed.password) {
+      return '';
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+/** Encodes a Listen Together room code (and optional custom relay URL) into a Discord `secrets.join` string. */
+export function encodeRoomJoinSecret(code, relayUrl = '') {
+  const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (!ROOM_CODE_RE.test(cleanCode)) return null;
+  const cleanRelay = validRelayUrl(relayUrl);
+  if (!cleanRelay || cleanRelay === DEFAULT_RELAY_URL) {
+    return `mora:v1:${cleanCode}`;
+  }
+  const encoded = Buffer.from(cleanRelay, 'utf8').toString('base64url');
+  const full = `mora:v1:${cleanCode}:${encoded}`;
+  return full.length <= 128 ? full : `mora:v1:${cleanCode}`;
+}
+
+/** Decodes a Discord `ACTIVITY_JOIN` secret back into `{ code, relayUrl }`. */
+export function decodeRoomJoinSecret(secret) {
+  const match = /^mora:v1:([A-Za-z0-9]{4,10})(?::([A-Za-z0-9_-]+))?$/.exec(String(secret ?? '').trim());
+  if (!match) return null;
+  const code = match[1].toUpperCase();
+  let relayUrl = null;
+  if (match[2]) {
+    try {
+      const decoded = Buffer.from(match[2], 'base64url').toString('utf8');
+      relayUrl = validRelayUrl(decoded) || null;
+    } catch {
+      relayUrl = null;
+    }
+  }
+  return { code, relayUrl };
+}
+
+function normalizeRoom(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const code = typeof raw.code === 'string' ? raw.code.trim().toUpperCase() : '';
+  if (!ROOM_CODE_RE.test(code)) return null;
+  const memberCount = Math.max(1, Math.min(99, Number.isFinite(Number(raw.memberCount)) ? Math.round(Number(raw.memberCount)) : 1));
+  const maxMembers = Math.max(memberCount, Math.min(99, Number.isFinite(Number(raw.maxMembers)) ? Math.round(Number(raw.maxMembers)) : 16));
+  return {
+    code,
+    relayUrl: validRelayUrl(raw.relayUrl),
+    memberCount,
+    maxMembers,
+    open: raw.open !== false,
+    hostName: typeof raw.hostName === 'string' ? raw.hostName.trim() : '',
+  };
+}
 
 const DJ_STYLE_LABELS = {
   'club-beatmatch-blend': 'Клубный beatmatch-blend',
@@ -88,67 +152,104 @@ export function decodeIpcFrames(buffer) {
   return { frames, rest: buffer.subarray(offset) };
 }
 
-/** Builds a Discord Rich Presence activity payload from a playback snapshot. */
+/** Builds a Discord Rich Presence activity payload from a playback snapshot and optional Listen Together room. */
 export function buildActivity(trackState) {
-  if (!trackState || trackState.active === false || (!trackState.trackId && !String(trackState.title ?? '').trim())) {
+  const room = normalizeRoom(trackState?.room);
+  const hasTrack = Boolean(trackState && trackState.active !== false && (trackState.trackId || String(trackState.title ?? '').trim()));
+  if (!hasTrack && !room) {
     return null;
   }
-  const title = clampText(trackState.title, 128, 'MORA');
-  const artist = clampText(trackState.artist, 128, 'Неизвестный исполнитель');
-  const playing = trackState.playing === true;
-  if (!playing && trackState.showPaused === false) {
-    return null;
+
+  let activity;
+  if (!hasTrack && room) {
+    activity = {
+      type: 2,
+      details: clampText(`Комната MORA · ${room.code}`, 128),
+      state: clampText(room.hostName ? `Хост: ${room.hostName} · Присоединяйтесь` : 'Слушаем вместе в MORA', 128),
+      assets: {
+        large_image: 'mora_logo',
+        large_text: 'MORA · Совместное прослушивание',
+        small_image: 'play',
+        small_text: room.open ? 'Открытая комната' : 'Закрытая комната',
+      },
+      instance: false,
+    };
+  } else {
+    const title = clampText(trackState.title, 128, 'MORA');
+    const artist = clampText(trackState.artist, 128, 'Неизвестный исполнитель');
+    const playing = trackState.playing === true;
+    if (!playing && trackState.showPaused === false && !room) {
+      return null;
+    }
+    const showStyle = trackState.showStyle !== false;
+    const showTimestamps = trackState.showTimestamps !== false;
+    const blending = trackState.transition?.active === true;
+    const rawStyle = trackState.transition?.styleName
+      || trackState.transition?.styleId
+      || trackState.activeDjStyle
+      || trackState.transition?.method
+      || '';
+    const styleText = showStyle && blending ? djStyleLabel(rawStyle) : '';
+
+    const coverUrl = typeof trackState.coverUrl === 'string' ? trackState.coverUrl.trim() : '';
+    const largeImage = /^https:\/\//i.test(coverUrl) && coverUrl.length <= 256 ? coverUrl : 'mora_logo';
+
+    const largeText = blending && styleText
+      ? clampText(`MORA AutoMix · ${styleText}`, 128)
+      : room
+        ? clampText(`Комната MORA · ${room.code}`, 128)
+        : clampText(trackState.album, 128, 'MORA AutoMix');
+    const smallImage = !playing ? 'pause' : blending ? 'mora_mix' : 'play';
+    const smallText = !playing
+      ? 'На паузе'
+      : blending && styleText
+        ? clampText(`Сведение: ${styleText}`, 128)
+        : room
+          ? clampText(`Комната ${room.code}`, 128)
+          : 'Слушает в MORA';
+    const state = playing ? artist : clampText(`${artist} · На паузе`, 128);
+
+    activity = {
+      type: 2,
+      details: title,
+      state,
+      assets: {
+        large_image: largeImage,
+        large_text: largeText,
+        small_image: smallImage,
+        small_text: smallText,
+      },
+      instance: false,
+    };
+
+    const duration = Number(trackState.duration);
+    const position = Number(trackState.position);
+    if (showTimestamps && playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
+      const rate = Number.isFinite(trackState.speed) && trackState.speed > 0 ? trackState.speed : 1;
+      const nowMs = Number.isFinite(trackState.now) ? trackState.now : Date.now();
+      const clockOffsetMs = Number.isFinite(trackState.clockOffsetMs) ? trackState.clockOffsetMs : 0;
+      const capturedAt = Number.isFinite(trackState.capturedAt) ? trackState.capturedAt : null;
+      const elapsedSinceCapture = capturedAt !== null && nowMs > capturedAt ? (nowMs - capturedAt) / 1000 : 0;
+      const effectivePos = position + elapsedSinceCapture * rate;
+      const clampedPos = Math.max(0, Math.min(duration, effectivePos));
+      const start = Math.floor((nowMs + clockOffsetMs) / 1000 - clampedPos / rate);
+      const end = start + Math.max(1, Math.round(duration / rate));
+      activity.timestamps = { start, end };
+    }
   }
-  const showStyle = trackState.showStyle !== false;
-  const showTimestamps = trackState.showTimestamps !== false;
-  const blending = trackState.transition?.active === true;
-  const rawStyle = trackState.transition?.styleName
-    || trackState.transition?.styleId
-    || trackState.activeDjStyle
-    || trackState.transition?.method
-    || '';
-  const styleText = showStyle && blending ? djStyleLabel(rawStyle) : '';
 
-  const coverUrl = typeof trackState.coverUrl === 'string' ? trackState.coverUrl.trim() : '';
-  const largeImage = /^https:\/\//i.test(coverUrl) && coverUrl.length <= 256 ? coverUrl : 'mora_logo';
-
-  const largeText = blending && styleText
-    ? clampText(`MORA AutoMix · ${styleText}`, 128)
-    : clampText(trackState.album, 128, 'MORA AutoMix');
-  const smallImage = !playing ? 'pause' : blending ? 'mora_mix' : 'play';
-  const smallText = !playing
-    ? 'На паузе'
-    : blending && styleText
-      ? clampText(`Сведение: ${styleText}`, 128)
-      : 'Слушает в MORA';
-  const state = playing ? artist : clampText(`${artist} · На паузе`, 128);
-
-  const activity = {
-    type: 2,
-    details: title,
-    state,
-    assets: {
-      large_image: largeImage,
-      large_text: largeText,
-      small_image: smallImage,
-      small_text: smallText,
-    },
-    instance: false,
-  };
-
-  const duration = Number(trackState.duration);
-  const position = Number(trackState.position);
-  if (showTimestamps && playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
-    const rate = Number.isFinite(trackState.speed) && trackState.speed > 0 ? trackState.speed : 1;
-    const nowMs = Number.isFinite(trackState.now) ? trackState.now : Date.now();
-    const clockOffsetMs = Number.isFinite(trackState.clockOffsetMs) ? trackState.clockOffsetMs : 0;
-    const capturedAt = Number.isFinite(trackState.capturedAt) ? trackState.capturedAt : null;
-    const elapsedSinceCapture = capturedAt !== null && nowMs > capturedAt ? (nowMs - capturedAt) / 1000 : 0;
-    const effectivePos = position + elapsedSinceCapture * rate;
-    const clampedPos = Math.max(0, Math.min(duration, effectivePos));
-    const start = Math.floor((nowMs + clockOffsetMs) / 1000 - clampedPos / rate);
-    const end = start + Math.max(1, Math.round(duration / rate));
-    activity.timestamps = { start, end };
+  if (room) {
+    activity.party = {
+      id: `mora-room-${room.code}`,
+      size: [room.memberCount, room.maxMembers],
+    };
+    if (room.open && trackState?.allowSecrets !== false) {
+      const joinSecret = encodeRoomJoinSecret(room.code, room.relayUrl);
+      if (joinSecret) {
+        activity.secrets = { join: joinSecret };
+        activity.instance = true;
+      }
+    }
   }
 
   return activity;
@@ -175,6 +276,7 @@ export class DiscordRpc {
     this.connectFn = options.connect || net.createConnection;
     this.platform = options.platform ?? process.platform;
     this.log = typeof options.log === 'function' ? options.log : () => {};
+    this.onJoinRoom = typeof options.onJoinRoom === 'function' ? options.onJoinRoom : null;
     this.reconnectMinMs = options.reconnectMinMs ?? 5000;
     this.reconnectMaxMs = options.reconnectMaxMs ?? 60000;
     this.minUpdateIntervalMs = options.minUpdateIntervalMs ?? 4000;
@@ -207,6 +309,8 @@ export class DiscordRpc {
     this.lastWriteAt = 0;
     this.flushTimer = null;
     this.errorRetries = 0;
+    this.secretsRejected = false;
+    this.lastSentHasSecrets = false;
     this.loggedUnavailable = false;
     this.lastError = null;
     this.invalidClient = false;
@@ -232,6 +336,8 @@ export class DiscordRpc {
     this.teardownSocket(true);
     this.clientId = clientId;
     this.invalidClient = false;
+    this.secretsRejected = false;
+    this.lastSentHasSecrets = false;
     this.lastError = null;
     this.backoffMs = this.reconnectMinMs;
     this.ensureConnected();
@@ -257,6 +363,8 @@ export class DiscordRpc {
     this.lastWriteAt = 0;
     this.errorRetries = 0;
     this.invalidClient = false;
+    this.secretsRejected = false;
+    this.lastSentHasSecrets = false;
     this.lastError = null;
     this.ensureConnected();
     void this.syncClockOffset();
@@ -322,7 +430,7 @@ export class DiscordRpc {
     if (!this.enabled || !this.ready || !this.socket || this.socket.destroyed) return;
     const nowMs = this.nowFn();
     const stateForBuild = this.lastTrackState
-      ? { ...this.lastTrackState, now: nowMs, clockOffsetMs: this.clockOffsetMs }
+      ? { ...this.lastTrackState, now: nowMs, clockOffsetMs: this.clockOffsetMs, allowSecrets: !this.secretsRejected }
       : null;
     const activity = buildActivity(stateForBuild);
     const sig = activitySignature(activity);
@@ -360,6 +468,7 @@ export class DiscordRpc {
       }
     }
     this.clearFlushTimer();
+    this.lastSentHasSecrets = Boolean(activity?.secrets?.join);
     this.sendActivityPayload(activity, false);
     this.lastWriteAt = nowMs;
     this.lastSentSig = sig;
@@ -383,6 +492,20 @@ export class DiscordRpc {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
+    }
+  }
+
+  sendSubscribeActivityJoin() {
+    if (!this.socket || this.socket.destroyed || !this.ready) return;
+    try {
+      const frame = encodeIpcFrame(OP_FRAME, {
+        cmd: 'SUBSCRIBE',
+        evt: 'ACTIVITY_JOIN',
+        nonce: randomUUID(),
+      });
+      this.socket.write(frame);
+    } catch {
+      this.teardownSocket(false);
     }
   }
 
@@ -504,10 +627,27 @@ export class DiscordRpc {
             this.lastSentEnd = null;
             this.lastWriteAt = 0;
             this.errorRetries = 0;
+            this.secretsRejected = false;
+            this.lastSentHasSecrets = false;
             void this.syncClockOffset();
+            this.sendSubscribeActivityJoin();
             this.flushActivity(true);
+          } else if (frame.payload.cmd === 'DISPATCH' && frame.payload.evt === 'ACTIVITY_JOIN') {
+            const invite = decodeRoomJoinSecret(frame.payload.data?.secret);
+            if (invite) {
+              try { this.onJoinRoom?.(invite); } catch { /* ignore listener errors */ }
+            }
           } else if (frame.payload.cmd === 'SET_ACTIVITY') {
             if (frame.payload.evt === 'ERROR') {
+              if (this.lastSentHasSecrets && !this.secretsRejected) {
+                this.secretsRejected = true;
+                this.lastSentHasSecrets = false;
+                this.lastSentSig = null;
+                this.lastSentStart = null;
+                this.lastSentEnd = null;
+                this.flushActivity(true);
+                return;
+              }
               this.lastError = 'Discord отклонил публикацию статуса';
               this.lastSentSig = null;
               this.lastSentStart = null;
