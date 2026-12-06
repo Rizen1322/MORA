@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useT } from '../i18n/index.ts';
 import type { ListenRoom } from '../lib/api.ts';
-import { resolveRoomTrack, roomStatus, roomSync, roomTrackFromLibrary, type RoomMode } from '../lib/room-client.ts';
+import { resolveRoomTrack, roomJoin, roomQueueAfter, roomStatus, roomSync, roomTrackFromLibrary, type RoomMode } from '../lib/room-client.ts';
 import { controller, trackOf } from '../store/app.ts';
 
 interface Membership {
@@ -10,18 +10,48 @@ interface Membership {
   code: string;
   memberId: string;
   hostToken: string;
+  name: string;
   syncEnabled: boolean;
 }
 
-const SESSION_KEY = 'mora.listenRoom.membership.v1';
-function restoredMembership(): Membership | null {
+const STORAGE_KEY = 'mora.listenRoom.membership.v1';
+
+function parseMembership(raw: string | null): Membership | null {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? 'null') as Membership | null;
+    const saved = JSON.parse(raw ?? 'null') as Membership | null;
     if (saved && (saved.mode === 'local' || saved.mode === 'relay') && /^[A-Z0-9]{6}$/.test(saved.code)
       && typeof saved.memberId === 'string' && saved.memberId && typeof saved.relayUrl === 'string'
-      && typeof saved.hostToken === 'string' && typeof saved.syncEnabled === 'boolean') return saved;
+      && typeof saved.hostToken === 'string' && typeof saved.syncEnabled === 'boolean') {
+      return typeof saved.name === 'string' ? saved : { ...saved, name: '' };
+    }
   } catch { /* Storage may be disabled. */ }
   return null;
+}
+
+// The room must survive a window reload or an app update: sessionStorage dropped it
+// and the member fell back to the join form while still listed in room.members.
+export function storedMembership(): Membership | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const saved = parseMembership(localStorage.getItem(STORAGE_KEY));
+    if (saved) return saved;
+  } catch { /* Storage may be disabled. */ }
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const legacy = parseMembership(sessionStorage.getItem(STORAGE_KEY));
+    if (!legacy) return null;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(legacy));
+    return legacy;
+  } catch { /* Storage may be disabled. */ }
+  return null;
+}
+
+function persistMembership(membership: Membership | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (membership) localStorage.setItem(STORAGE_KEY, JSON.stringify(membership));
+    else localStorage.removeItem(STORAGE_KEY);
+  } catch { /* Storage may be disabled. */ }
 }
 
 const RoomContext = createContext<{
@@ -48,7 +78,7 @@ const targetPosition = (pb: ListenRoom['playback']) =>
 
 export function ListenRoomProvider({ children }: { children: ReactNode }) {
   const { tr } = useT();
-  const [membership, setMembership] = useState(restoredMembership);
+  const [membership, setMembership] = useState(storedMembership);
   const [room, setRoom] = useState<ListenRoom | null>(null);
   const [reconnecting, setReconnecting] = useState(!!membership);
   const revision = useRef(0);
@@ -61,6 +91,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   const mode = membership?.mode;
   const relayUrl = membership?.relayUrl;
   const hostToken = membership?.hostToken;
+  const memberName = membership?.name;
   const syncEnabled = membership?.syncEnabled;
   const isHost = !!hostToken;
 
@@ -90,10 +121,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    try {
-      if (membership) sessionStorage.setItem(SESSION_KEY, JSON.stringify(membership));
-      else sessionStorage.removeItem(SESSION_KEY);
-    } catch { /* Storage may be disabled. */ }
+    persistMembership(membership);
   }, [membership]);
 
   useEffect(() => {
@@ -109,8 +137,22 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
         const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
         const next = await roomStatus(mode, relayUrl, code, signal);
         if (!isCurrent()) return;
-        if (!next?.members.some((member) => member.id === memberId)) {
+        if (!next) {
           clear();
+          return;
+        }
+        if (!next.members.some((member) => member.id === memberId)) {
+          // A guest whose window was reloaded still holds the room in storage but may
+          // have lost the member row; re-enter instead of dropping to the lobby.
+          if (hostToken || !next.open) {
+            clear();
+            return;
+          }
+          const joined = await roomJoin(mode, relayUrl, code, memberName || undefined);
+          if (!isCurrent()) return;
+          setMembership((old) => old ? { ...old, memberId: joined.memberId } : null);
+          setRoom(joined.room);
+          setReconnecting(false);
           return;
         }
         setRoom(next);
@@ -127,7 +169,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       clearInterval(timer);
       window.removeEventListener('online', poll);
     };
-  }, [clear, code, memberId, mode, relayUrl]);
+  }, [clear, code, hostToken, memberId, memberName, mode, relayUrl]);
 
   useEffect(() => {
     if (!code || !mode || relayUrl === undefined || !isHost || (!syncEnabled && mode !== 'relay')) return;
@@ -177,9 +219,20 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       const now = latest.current;
       if (!id || !now.room || now.membership?.memberId !== memberId || !now.membership.syncEnabled
         || playingKey(now.room.playback) !== key) return;
-      await controller.playTracks([id], 0, { type: 'library', label: `${tr('Комната', 'Room')} ${room.code}` },
+      await controller.playTracks([id], 0, { type: 'library', label: `${tr('Комната', 'Room')} ${room.code}`, room: true },
         undefined, { paused: !now.room.playback.playing, position: targetPosition(now.room.playback) });
       mirror.current = { key, localId: id, retryAt: Date.now() + 8000 };
+      resolving.current = false;
+      // Fill the guest's up-next from the shared queue; continuation stays off so the
+      // room, not a local radio, decides what plays after the current track.
+      for (const item of roomQueueAfter(now.room)) {
+        if (mirror.current?.key !== key || latest.current.membership?.memberId !== memberId) return;
+        const queued = await resolveRoomTrack(item).catch(() => null);
+        if (!queued || mirror.current?.key !== key || latest.current.membership?.memberId !== memberId) return;
+        if (latest.current.room && playingKey(latest.current.room.playback) !== key) return;
+        if (controller.state.queue.some((entry) => entry.trackId === queued)) continue;
+        controller.addToQueue([queued]);
+      }
     }).catch(() => { /* Keep polling when this recording is temporarily unavailable. */ })
       .finally(() => { resolving.current = false; });
   }, [isHost, memberId, room, syncEnabled, tr]);

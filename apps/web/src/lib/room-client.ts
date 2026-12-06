@@ -166,6 +166,17 @@ export function roomTrackFromLibrary(track: Track): RoomTrack {
   };
 }
 
+/** The shared queue entries after the host's current track, so a guest shows the same next track. */
+export function roomQueueAfter(room: ListenRoom): ListenRoomQueueItem[] {
+  const playback = room.playback;
+  const title = normalizeRoomSearch(playback.title), artist = normalizeRoomSearch(playback.artist);
+  const index = room.queue.findIndex((item) =>
+    (!!playback.trackId && item.trackId === playback.trackId)
+    || (!!playback.externalId && item.source === playback.source && item.externalId === playback.externalId)
+    || (!!title && normalizeRoomSearch(item.title) === title && normalizeRoomSearch(item.artist) === artist));
+  return index < 0 ? [] : room.queue.slice(index + 1, index + 4);
+}
+
 function matchesRecording(target: TrackIdentity, candidate: { title: string; artist: string }) {
   const title = normalizeRoomSearch(target.title);
   const artist = normalizeRoomSearch(target.artist);

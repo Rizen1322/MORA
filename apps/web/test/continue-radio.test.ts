@@ -23,6 +23,9 @@ describe('queue-end radio: when to continue', () => {
     for (const type of ['wave', 'yandex-wave', 'online-radio'] as const) expect(wantsContinuation(transport({ context: { type, label: 'x' } }), true)).toBe(false);
     expect(wantsContinuation(transport({ context: { type: 'queue', id: 'preview', label: 'Прослушивание перехода' } }), true)).toBe(false);
   });
+  it('never continues room-following playback with local radio', () => {
+    expect(wantsContinuation(transport({ context: { type: 'library', label: 'Комната ABC123', room: true } }), true)).toBe(false);
+  });
 });
 
 describe('queue-end radio: seeds and exclusions', () => {

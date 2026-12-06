@@ -18,4 +18,6 @@ export interface PlayContext {
   type: 'library' | 'album' | 'artist' | 'playlist' | 'liked' | 'wave' | 'yandex-wave' | 'online-radio' | 'search' | 'queue' | 'history';
   id?: string;
   label: string;
+  /** Mirrored Listen Together playback: the room decides what follows, never local radio. */
+  room?: boolean;
 }

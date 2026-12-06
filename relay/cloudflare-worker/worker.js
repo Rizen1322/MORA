@@ -177,10 +177,9 @@ export class RoomDurableObject {
       const body = await readJson();
       const memberId = typeof body.memberId === 'string' ? body.memberId : '';
       const isHost = memberId && this.room.members[0]?.id === memberId;
-      if (isHost) {
-        await this.clear();
-        return json({ room: null });
-      }
+      // Leaving the page as host must not destroy the room for everyone: only
+      // the explicit close action does that.
+      if (isHost) return json({ room: this.room });
       if (memberId) {
         this.room.members = this.room.members.filter((m) => m.id !== memberId);
       }

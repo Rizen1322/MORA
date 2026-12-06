@@ -13,7 +13,7 @@ type Transport = Pick<PlayerSnapshot, 'status' | 'queue' | 'index' | 'repeat' | 
 export function wantsContinuation(p: Transport, enabled: boolean): boolean {
   const type = p.context?.type;
   // Stations continue themselves; a listening check of one transition is not a queue to extend.
-  if (!enabled || p.repeat !== 'off' || p.status !== 'playing' || !p.context || p.context.id === 'preview') return false;
+  if (!enabled || p.repeat !== 'off' || p.status !== 'playing' || !p.context || p.context.id === 'preview' || p.context.room) return false;
   if (type === 'wave' || type === 'yandex-wave' || type === 'online-radio') return false;
   return p.index >= 0 && p.index === p.queue.length - 1 && p.duration > 0 && p.duration - p.position <= CONTINUE_LEAD_SECONDS;
 }

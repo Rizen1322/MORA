@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api, ApiError, type Track } from '../src/lib/api.ts';
-import { resolveRoomLink, resolveRoomTrack, roomStatus, roomTrackLink, yandexRoomLink } from '../src/lib/room-client.ts';
+import { api, ApiError, type ListenRoom, type Track } from '../src/lib/api.ts';
+import { resolveRoomLink, resolveRoomTrack, roomQueueAfter, roomStatus, roomTrackLink, yandexRoomLink } from '../src/lib/room-client.ts';
 
 const state = vi.hoisted(() => ({
   tracks: new Map<string, Track>(),
@@ -55,4 +55,19 @@ it.each([
   expect(link).toEqual({ provider, url });
   await expect(resolveRoomLink(link)).resolves.toMatchObject({ trackId: `${provider}:${externalId}`, source: provider, externalId });
   expect(resolve).toHaveBeenCalledWith(url);
+});
+
+const queueItem = (trackId: string, title: string, artist: string) => ({
+  id: `${trackId}-item`, trackId, title, artist, addedBy: 'Host', addedAt: 1, source: null, externalId: null,
+});
+const roomOf = (playback: Partial<ListenRoom['playback']>, queue: ReturnType<typeof queueItem>[]) => ({
+  code: 'ABC123', hostName: 'Host', open: true, createdAt: 1, members: [], queue,
+  playback: { trackId: null, title: '', artist: '', source: null, externalId: null, playing: true, positionSec: 0, updatedAt: 1, ...playback },
+}) as ListenRoom;
+
+it('mirrors only the shared queue entries after the host current track', () => {
+  const queue = [queueItem('a', 'First', 'Artist'), queueItem('b', 'Second', 'Artist'), queueItem('c', 'Third', 'Artist'), queueItem('d', 'Fourth', 'Artist'), queueItem('e', 'Fifth', 'Artist')];
+  expect(roomQueueAfter(roomOf({ trackId: 'b' }, queue)).map((item) => item.trackId)).toEqual(['c', 'd', 'e']);
+  expect(roomQueueAfter(roomOf({ trackId: 'zzz', title: 'Third', artist: 'Artist' }, queue)).map((item) => item.trackId)).toEqual(['d', 'e']);
+  expect(roomQueueAfter(roomOf({ trackId: 'nope', title: 'Unknown', artist: 'Nobody' }, queue))).toEqual([]);
 });

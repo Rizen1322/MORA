@@ -68,7 +68,7 @@ export function ListenRoomGroup() {
       const displayName = nameInput.trim() || tr('Хост', 'Host');
       saveRoomPrefs({ name: nameInput.trim() });
       const res = await roomCreate(mode, relayUrl, displayName);
-      attach(res.room, { mode, relayUrl, memberId: res.memberId, hostToken: res.hostToken ?? '' });
+      attach(res.room, { mode, relayUrl, memberId: res.memberId, hostToken: res.hostToken ?? '', name: displayName });
       toast(tr(`Комната ${res.room.code} создана`, `Room ${res.room.code} created`), 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -89,7 +89,7 @@ export function ListenRoomGroup() {
     try {
       saveRoomPrefs({ name: nameInput.trim() });
       const res = await roomJoin(mode, relayUrl, code, nameInput.trim() || undefined);
-      attach(res.room, { mode, relayUrl, memberId: res.memberId, hostToken: '' });
+      attach(res.room, { mode, relayUrl, memberId: res.memberId, hostToken: '', name: nameInput.trim() });
       toast(tr(`Вы в комнате ${res.room.code}`, `Joined room ${res.room.code}`), 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
