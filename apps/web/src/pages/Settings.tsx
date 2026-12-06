@@ -22,6 +22,7 @@ import {
   Sparkle,
   SpeakerHigh,
   Trash,
+  UsersThree,
   VinylRecord,
   Waveform,
 } from '@phosphor-icons/react';
@@ -42,6 +43,7 @@ import { DiskManagement } from '../components/DiskManagement.tsx';
 import { DjGenreRules } from '../components/DjGenreRules.tsx';
 import { McpSettings } from '../components/McpSettings.tsx';
 import { ScrobbleSettings } from '../components/ScrobbleSettings.tsx';
+import { ListenRoomGroup } from '../components/ListenRoomGroup.tsx';
 import { openAppearanceEditor } from '../lib/player-custom.ts';
 import { LanguageSwitch } from '../components/LanguageSwitch.tsx';
 import { useT } from '../i18n/index.ts';
@@ -719,7 +721,7 @@ function AudioQuality() {
 export type SettingsTab = 'general' | 'automix' | 'integrations';
 type GeneralSection = 'playback' | 'appearance' | 'library' | 'app' | 'system';
 type MixSection = 'transitions' | 'styles' | 'techniques' | 'limits';
-type IntegrationsSection = 'scrobble' | 'discord' | 'mcp' | 'lan';
+type IntegrationsSection = 'scrobble' | 'discord' | 'mcp' | 'lan' | 'room';
 
 export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   const { t, tr, language } = useT();
@@ -800,6 +802,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
     ...(desktop ? [{ id: 'discord' as const, label: 'Discord', Icon: DiscordLogo }] : []),
     { id: 'mcp', label: tr('MCP-сервер', 'MCP Server'), Icon: Plugs },
     { id: 'lan', label: tr('Wi-Fi и Handoff', 'Wi-Fi & Handoff'), Icon: Broadcast },
+    { id: 'room', label: tr('Совместная комната', 'Listen Together'), Icon: UsersThree },
   ];
   const title = mix ? 'AutoMix' : integrations ? t('settings.tabs.integrations') : t('nav.settings');
   const intro = mix
@@ -1120,6 +1123,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           </Group>
         )}
         {integrations && integrationSection === 'lan' && <LanSyncGroup />}
+        {integrations && integrationSection === 'room' && <ListenRoomGroup />}
 
         {mix && mixSection === 'limits' && (
           <Group title={tr('Пределы переходов', 'Transition limits')} id="mix-limits" footer={tr('Это пределы: точные точки и длину AutoMix выбирает по анализу музыки.', 'These are upper bounds: AutoMix chooses exact points and durations from audio analysis.')}>

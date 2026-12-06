@@ -44,6 +44,7 @@ import { YandexLikesImport } from './yandex-likes-import.ts';
 import { registerYandexLikesImportRoutes } from './routes/yandex-likes-import.ts';
 import { registerMixExportRoutes } from './routes/mix-export.ts';
 import { getOrCreateLanToken, registerLanSyncRoutes } from './routes/lan-sync.ts';
+import { registerListenRoomRoutes } from './routes/listen-room.ts';
 import { WatchFolderService, registerWatchFolderRoutes } from './watch-folders.ts';
 
 export interface Services {
@@ -209,6 +210,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   const mixExports = registerMixExportRoutes(app, services);
   registerWatchFolderRoutes(app, services);
   registerLanSyncRoutes(app, services);
+  registerListenRoomRoutes(app, services);
 
   if (fs.existsSync(path.join(cfg.webDist, 'index.html'))) {
     await app.register(fastifyStatic, { root: cfg.webDist, prefix: '/', index: ['index.html'] });

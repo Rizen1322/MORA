@@ -24,6 +24,7 @@ export type ServerEvent =
   | { type: 'transition-recipe'; playlistId: string }
   | { type: 'mix-export'; jobId: string; status: 'running' | 'done' | 'error'; progress: number; trackIndex: number; totalTracks: number; error?: string }
   | { type: 'handoff'; snapshot: HandoffSnapshot }
+  | { type: 'room'; code: string }
   | { type: 'remote'; command: string; value?: unknown }
   | { type: 'download'; job: { id: string; key: string; title: string; state: string; progress: number; error: string | null; trackId: string | null } };
 

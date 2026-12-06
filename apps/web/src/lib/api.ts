@@ -157,6 +157,37 @@ export interface YandexPlaylistPreview {
   linking: boolean;
 }
 
+export interface ListenRoomMember {
+  id: string;
+  name: string;
+  joinedAt: number;
+}
+
+export interface ListenRoomQueueItem {
+  id: string;
+  trackId: string;
+  title: string;
+  artist: string;
+  addedBy: string;
+  addedAt: number;
+}
+
+export interface ListenRoom {
+  code: string;
+  hostName: string;
+  createdAt: number;
+  members: ListenRoomMember[];
+  queue: ListenRoomQueueItem[];
+  playback: {
+    trackId: string | null;
+    title: string;
+    artist: string;
+    playing: boolean;
+    positionSec: number;
+    updatedAt: number;
+  };
+}
+
 export interface Capabilities {
   search: boolean;
   library: boolean;
@@ -628,6 +659,13 @@ export const api = {
   remoteState: () => req<{ state: RemoteStatePayload | null; clients?: number }>('GET', '/api/remote/state'),
   pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
   remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),
+  roomStatus: () => req<{ room: ListenRoom | null }>('GET', '/api/room'),
+  roomCreate: (hostName?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/create', { hostName }),
+  roomJoin: (code: string, name?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/join', { code, name }),
+  roomAddQueue: (payload: { code: string; trackId: string; title?: string; artist?: string; addedBy?: string }) => req<{ room: ListenRoom }>('POST', '/api/room/queue', payload),
+  roomSync: (payload: { code: string; trackId: string | null; title?: string; artist?: string; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
+  roomLeave: (memberId?: string) => req<{ room: ListenRoom | null }>('POST', '/api/room/leave', { memberId }),
+  roomClose: () => req<{ ok: boolean }>('POST', '/api/room/close', {}),
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),
