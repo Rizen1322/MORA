@@ -103,6 +103,14 @@ interface NodeWs {
 }
 type NodeWsCtor = new (url: string) => NodeWs;
 
+interface RelaySocketEntry {
+  ws: NodeWs;
+  wsWrite: boolean;
+}
+
+const activeRelaySockets = new Map<string, RelaySocketEntry>();
+const WS_FAST_PATH_RE = /^\/room\/([A-Z0-9]{4,10})\/(react|chat|sync|command)$/i;
+
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MEMBER_STALE_MS = 45 * 1000;
 const HOST_STALE_MS = 60 * 1000;
@@ -301,32 +309,65 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       }
 
       const wsOrigin = parsed.origin.replace(/^http/i, 'ws');
+      const socketKey = `${parsed.origin}|${code}`;
       const qs = memberId ? `?memberId=${encodeURIComponent(memberId)}` : '';
       let ws: NodeWs | null = null;
       let pingTimer: ReturnType<typeof setInterval> | undefined;
       let closed = false;
+      const entry: RelaySocketEntry = { ws: null as unknown as NodeWs, wsWrite: false };
 
       const teardown = () => {
         if (closed) return;
         closed = true;
         if (pingTimer) clearInterval(pingTimer);
+        if (activeRelaySockets.get(socketKey) === entry) {
+          activeRelaySockets.delete(socketKey);
+        }
         try { ws?.close(1000, 'SSE closed'); } catch { /* ignore */ }
         if (!raw.destroyed) {
           try { raw.end(); } catch { /* ignore */ }
         }
       };
 
+      const sendPing = () => {
+        if (ws && ws.readyState === 1) {
+          try { ws.send(JSON.stringify({ type: 'ping', t: Date.now() })); } catch { /* ignore */ }
+        }
+      };
+
       try {
         ws = new WsCtor(`${wsOrigin}/room/${encodeURIComponent(code)}/ws${qs}`);
+        entry.ws = ws;
+        activeRelaySockets.set(socketKey, entry);
         ws.addEventListener('open', () => {
-          pingTimer = setInterval(() => {
-            if (ws && ws.readyState === 1) {
-              try { ws.send(JSON.stringify({ type: 'ping' })); } catch { /* ignore */ }
-            }
-          }, 20_000);
+          sendPing();
+          pingTimer = setInterval(sendPing, 10_000);
         });
         ws.addEventListener('message', (ev) => {
-          if (typeof ev.data === 'string') writeEvent('message', ev.data);
+          if (typeof ev.data !== 'string') return;
+          try {
+            const parsedMsg = JSON.parse(ev.data) as {
+              type?: string;
+              t?: number;
+              serverNow?: number;
+              caps?: string[];
+            };
+            if (Array.isArray(parsedMsg?.caps) && parsedMsg.caps.includes('ws-write')) {
+              entry.wsWrite = true;
+            }
+            if (parsedMsg?.type === 'pong') {
+              const rttMs = typeof parsedMsg.t === 'number' && Number.isFinite(parsedMsg.t)
+                ? Math.max(0, Date.now() - parsedMsg.t)
+                : undefined;
+              writeEvent('message', {
+                type: 'pong',
+                ...(rttMs !== undefined ? { rttMs } : {}),
+                serverNow: parsedMsg.serverNow,
+              });
+              return;
+            }
+          } catch { /* forward raw string if non-JSON */ }
+          writeEvent('message', ev.data);
         });
         ws.addEventListener('error', () => {
           writeEvent('fallback', { reason: 'ws-error' });
@@ -733,6 +774,19 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       }
       if (!/^\/room(?:\/[A-Za-z0-9_-]+){0,4}(?:\?memberId=[A-Za-z0-9_-]{1,80})?$/.test(relPath)) {
         return reply.code(400).send({ error: 'Некорректный путь Relay API' });
+      }
+      if (method === 'POST') {
+        const fastMatch = relPath.match(WS_FAST_PATH_RE);
+        if (fastMatch) {
+          const [, code, action] = fastMatch;
+          const sock = activeRelaySockets.get(`${parsed.origin}|${code.toUpperCase()}`);
+          if (sock?.wsWrite && sock.ws.readyState === 1) {
+            try {
+              sock.ws.send(JSON.stringify({ type: action.toLowerCase(), body: request.body?.body ?? {} }));
+              return { ok: true, fastPath: true, serverNow: Date.now() };
+            } catch { /* fall back to HTTP below */ }
+          }
+        }
       }
       try {
         const upstream = await networkFetch(`${parsed.origin}${relPath}`, {
