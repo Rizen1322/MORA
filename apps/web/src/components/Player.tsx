@@ -32,6 +32,7 @@ import {
   DotsThree,
   TextAa,
   PaintBrush,
+  UsersThree,
 } from '@phosphor-icons/react';
 import { desktop } from '../lib/desktop.ts';
 import { setSleep, sleepEndOfTrack, sleepLeft, sleepMinutes, useSleep } from '../lib/sleepTimer.ts';
@@ -53,6 +54,7 @@ import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
 import { PartyMode } from './PartyMode.tsx';
+import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
 type Rgb = [number, number, number];
@@ -378,6 +380,8 @@ export function PlayerBar() {
   const panel = useApp((s) => s.panel);
   const setPanel = useApp((s) => s.setPanel);
   const setFull = useApp((s) => s.setFullPlayer);
+  const room = useRoomStore((s) => s.room);
+  const roomConnection = useRoomStore((s) => s.connectionState);
   const t = trackOf(p.queue[p.index]?.trackId);
   const blend = useBlend(p);
   const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
@@ -425,6 +429,27 @@ export function PlayerBar() {
         <button className="icon-btn" aria-pressed={panel === 'sound'} aria-label={tr('Звук', 'Sound')} title={tr('Звук', 'Sound')} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}>
           <SlidersHorizontal size={20} />
         </button>
+        {room ? (
+          <a
+            href="#/room"
+            className={`pb-room-pill ${roomConnection}`}
+            title={tr(`Комната ${room.code} · участников: ${room.members.length}`, `Room ${room.code} · members: ${room.members.length}`)}
+            aria-label={tr(`Комната ${room.code}`, `Room ${room.code}`)}
+          >
+            <span className="pb-room-dot" aria-hidden="true" />
+            <span>{room.code}</span>
+            <span className="pb-room-count">· {room.members.length}</span>
+          </a>
+        ) : (
+          <button
+            className="icon-btn"
+            aria-label={tr('Совместное прослушивание', 'Listen Together')}
+            title={tr('Совместное прослушивание', 'Listen Together')}
+            onClick={() => go('/room')}
+          >
+            <UsersThree size={20} />
+          </button>
+        )}
         <Volume p={p} />
         <button className="icon-btn" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}>
           <ArrowsOutSimple size={18} />

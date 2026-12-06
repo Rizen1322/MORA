@@ -37,6 +37,7 @@ const CatalogAlbumPage = lazy(() => import('./pages/Catalog.tsx').then(m => ({ d
 const SearchPage = lazy(() => import('./pages/Search.tsx').then(m => ({ default: m.SearchPage })));
 const PublicCatalogPage = lazy(() => import('./pages/PublicCatalog.tsx').then(m => ({ default: m.PublicCatalogPage })));
 const DiagnosticsPage = lazy(() => import('./pages/Diagnostics.tsx').then(m => ({ default: m.DiagnosticsPage })));
+const RoomPage = lazy(() => import('./pages/Room.tsx').then(m => ({ default: m.RoomPage })));
 const SoundCloudArtistPage = lazy(() => import('./pages/SoundCloudArtist.tsx').then(m => ({ default: m.SoundCloudArtistPage })));
 const DownloadsPage = lazy(() => import('./pages/Downloads.tsx').then(m => ({ default: m.DownloadsPage })));
 const ImportPage = lazy(() => import('./pages/Import.tsx').then(m => ({ default: m.ImportPage })));
@@ -116,6 +117,8 @@ function PageContent() {
       return <StatsPage />;
     case 'diagnostics':
       return <DiagnosticsPage />;
+    case 'room':
+      return <RoomPage />;
     case 'more':
       return <MorePage />;
     default:

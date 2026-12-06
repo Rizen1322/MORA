@@ -1,5 +1,5 @@
 import { publicTrackLink } from '@automix/core/public-track-link.ts';
-import { api, ApiError, type ListenRoom, type ListenRoomQueueItem, type PublicTrack, type Track } from './api.ts';
+import { api, ApiError, type ListenRoom, type ListenRoomNextTrack, type ListenRoomQueueItem, type PublicTrack, type Track } from './api.ts';
 import { trackOf, useApp } from '../store/app.ts';
 
 export type RoomMode = 'local' | 'relay';
@@ -11,6 +11,30 @@ export interface StoredRoomPrefs {
   mode: RoomMode;
   relayUrl: string;
   name: string;
+}
+
+export interface RoomTelemetry {
+  rttMs: number | null;
+  clockOffsetMs: number;
+}
+
+const telemetry: RoomTelemetry = { rttMs: null, clockOffsetMs: 0 };
+export const getRoomTelemetry = (): RoomTelemetry => ({ ...telemetry });
+
+async function measured<T extends { serverNow?: number }>(fn: () => Promise<T>): Promise<T> {
+  const t0 = Date.now();
+  const res = await fn();
+  const t1 = Date.now();
+  const rttMs = Math.max(0, t1 - t0);
+  telemetry.rttMs = rttMs;
+  if (typeof res?.serverNow === 'number' && Number.isFinite(res.serverNow)) {
+    // Smoothed clock offset so minor single-request spikes don't cause seeks.
+    const sample = res.serverNow - Math.round((t0 + t1) / 2);
+    telemetry.clockOffsetMs = telemetry.clockOffsetMs === 0
+      ? sample
+      : Math.round(telemetry.clockOffsetMs * 0.6 + sample * 0.4);
+  }
+  return res;
 }
 
 export function normalizeRelayUrl(raw: string): string {
@@ -44,20 +68,27 @@ export function saveRoomPrefs(patch: Partial<StoredRoomPrefs>): StoredRoomPrefs 
   return next;
 }
 
-async function relayReq<T>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+async function relayReq<T extends { serverNow?: number }>(
+  relayUrl: string,
+  path: string,
+  method: 'GET' | 'POST' = 'GET',
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const base = normalizeRelayUrl(relayUrl);
   if (!base) throw Error('Укажите URL Relay-сервера');
-  return api.roomRelay<T>(base, path, method, body, signal ?? AbortSignal.timeout(12_000));
+  return measured(() => api.roomRelay<T>(base, path, method, body, signal ?? AbortSignal.timeout(12_000)));
 }
 
-export async function roomStatus(mode: RoomMode, relayUrl: string, code: string, signal?: AbortSignal): Promise<ListenRoom | null> {
+export async function roomStatus(mode: RoomMode, relayUrl: string, code: string, signal?: AbortSignal, memberId?: string): Promise<ListenRoom | null> {
   if (!code) return null;
   if (mode === 'local') {
-    const { room } = await api.roomStatus(signal);
+    const { room } = await measured(() => api.roomStatus(signal, memberId));
     return room?.code === code ? room : null;
   }
   try {
-    return (await relayReq<{ room: ListenRoom | null }>(relayUrl, `/room/${encodeURIComponent(code)}`, 'GET', undefined, signal)).room;
+    const q = memberId ? `?memberId=${encodeURIComponent(memberId)}` : '';
+    return (await relayReq<{ room: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}${q}`, 'GET', undefined, signal)).room;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return null;
     throw error;
@@ -65,43 +96,110 @@ export async function roomStatus(mode: RoomMode, relayUrl: string, code: string,
 }
 
 export async function roomCreate(mode: RoomMode, relayUrl: string, hostName?: string): Promise<{ room: ListenRoom; memberId: string; hostToken?: string }> {
-  if (mode === 'local') return api.roomCreate(hostName);
-  return relayReq<{ room: ListenRoom; memberId: string; hostToken: string }>(relayUrl, '/room/create', 'POST', { hostName });
+  if (mode === 'local') return measured(() => api.roomCreate(hostName));
+  return relayReq<{ room: ListenRoom; memberId: string; hostToken: string; serverNow?: number }>(relayUrl, '/room/create', 'POST', { hostName });
 }
 
 export async function roomJoin(mode: RoomMode, relayUrl: string, code: string, name?: string): Promise<{ room: ListenRoom; memberId: string }> {
   const clean = code.trim().toUpperCase();
-  if (mode === 'local') return api.roomJoin(clean, name);
-  return relayReq<{ room: ListenRoom; memberId: string }>(relayUrl, `/room/${encodeURIComponent(clean)}/join`, 'POST', { name });
+  if (mode === 'local') return measured(() => api.roomJoin(clean, name));
+  return relayReq<{ room: ListenRoom; memberId: string; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(clean)}/join`, 'POST', { name });
 }
 
 export async function roomSetOpen(mode: RoomMode, relayUrl: string, code: string, hostToken: string, open: boolean): Promise<ListenRoom> {
-  if (mode === 'local') return (await api.roomSetOpen(code, hostToken, open)).room;
-  return (await relayReq<{ room: ListenRoom }>(relayUrl, `/room/${encodeURIComponent(code)}/status`, 'POST', { hostToken, open })).room;
+  if (mode === 'local') return (await measured(() => api.roomSetOpen(code, hostToken, open))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/status`, 'POST', { hostToken, open })).room;
 }
 
 export async function roomAddQueue(
   mode: RoomMode,
   relayUrl: string,
-  payload: { code: string; trackId: string; title?: string; artist?: string; source?: string | null; externalId?: string | null; addedBy?: string },
+  payload: {
+    code: string;
+    memberId?: string;
+    trackId: string;
+    title?: string;
+    artist?: string;
+    coverUrl?: string | null;
+    source?: string | null;
+    externalId?: string | null;
+    addedBy?: string;
+  },
 ): Promise<ListenRoom> {
-  if (mode === 'local') return (await api.roomAddQueue(payload)).room;
-  return (await relayReq<{ room: ListenRoom }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/queue`, 'POST', payload)).room;
+  if (mode === 'local') return (await measured(() => api.roomAddQueue(payload))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/queue`, 'POST', payload)).room;
+}
+
+export async function roomRemoveQueueItem(
+  mode: RoomMode,
+  relayUrl: string,
+  code: string,
+  itemId: string,
+  opts: { memberId?: string; hostToken?: string },
+): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomRemoveQueueItem(code, itemId, opts))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(code)}/queue/remove`,
+    'POST',
+    { itemId, ...opts },
+  )).room;
+}
+
+export async function roomClearQueue(mode: RoomMode, relayUrl: string, code: string, hostToken: string): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomClearQueue(code, hostToken))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(code)}/queue/clear`,
+    'POST',
+    { hostToken },
+  )).room;
+}
+
+export async function roomReact(
+  mode: RoomMode,
+  relayUrl: string,
+  code: string,
+  emoji: string,
+  opts: { memberId?: string; from?: string },
+): Promise<ListenRoom> {
+  if (mode === 'local') return (await measured(() => api.roomReact(code, emoji, opts))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(code)}/react`,
+    'POST',
+    { emoji, ...opts },
+  )).room;
 }
 
 export async function roomSync(
   mode: RoomMode,
   relayUrl: string,
   hostToken: string,
-  payload: { code: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number },
+  payload: {
+    code: string;
+    trackId: string | null;
+    title?: string;
+    artist?: string;
+    album?: string;
+    coverUrl?: string | null;
+    duration?: number | null;
+    speed?: number;
+    contextLabel?: string | null;
+    source?: string | null;
+    externalId?: string | null;
+    playing: boolean;
+    positionSec: number;
+    nextTrack?: ListenRoomNextTrack | null;
+  },
 ): Promise<ListenRoom | null> {
-  if (mode === 'local') return (await api.roomSync({ ...payload, hostToken })).room;
-  return (await relayReq<{ room: ListenRoom }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken })).room;
+  if (mode === 'local') return (await measured(() => api.roomSync({ ...payload, hostToken }))).room;
+  return (await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/sync`, 'POST', { ...payload, hostToken })).room;
 }
 
 export async function roomLeave(mode: RoomMode, relayUrl: string, code: string, memberId: string): Promise<ListenRoom | null> {
   if (mode === 'local') return (await api.roomLeave(code, memberId)).room;
-  return (await relayReq<{ room: ListenRoom | null }>(relayUrl, `/room/${encodeURIComponent(code)}/leave`, 'POST', { memberId })).room;
+  return (await relayReq<{ room: ListenRoom | null; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/leave`, 'POST', { memberId })).room;
 }
 
 export async function roomClose(mode: RoomMode, relayUrl: string, code: string, hostToken: string): Promise<void> {
@@ -109,12 +207,20 @@ export async function roomClose(mode: RoomMode, relayUrl: string, code: string, 
     await api.roomClose(code, hostToken);
     return;
   }
-  await relayReq(relayUrl, `/room/${encodeURIComponent(code)}/close`, 'POST', { hostToken });
+  await relayReq<{ serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/close`, 'POST', { hostToken });
 }
 
-export type RoomTrack = Pick<ListenRoomQueueItem, 'trackId' | 'title' | 'artist' | 'source' | 'externalId'>;
+export type RoomTrack = Pick<ListenRoomQueueItem, 'trackId' | 'title' | 'artist' | 'source' | 'externalId' | 'coverUrl'>;
 type TrackIdentity = Omit<RoomTrack, 'trackId'> & { trackId: string | null };
 export const normalizeRoomSearch = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+const resolvedCache = new Map<string, { trackId: string; expiresAt: number }>();
+const RESOLUTION_TTL_MS = 15 * 60 * 1000;
+const prewarmedKeys = new Set<string>();
+
+function cacheKeyOf(track: TrackIdentity): string {
+  return `${track.source ?? ''}|${track.externalId ?? ''}|${normalizeRoomSearch(track.title)}|${normalizeRoomSearch(track.artist)}`;
+}
 
 export function yandexRoomLink(text: string): string | null {
   try {
@@ -136,7 +242,11 @@ export function roomTrackLink(text: string): RoomTrackLink | null {
 export function roomTrackFromPublic(track: PublicTrack): RoomTrack {
   return {
     trackId: track.libraryTrackId ?? `${track.audioProvider}:${track.externalId}`,
-    title: track.title, artist: track.artist, source: track.audioProvider, externalId: track.externalId,
+    title: track.title,
+    artist: track.artist,
+    coverUrl: track.coverUrl ?? null,
+    source: track.audioProvider,
+    externalId: track.externalId,
   };
 }
 
@@ -157,10 +267,12 @@ export async function prepareRoomYandexTrack(externalId: string): Promise<Track>
 
 export function roomTrackFromLibrary(track: Track): RoomTrack {
   const recording = track.binding ? trackOf(track.binding.assetId) ?? track : track;
+  const coverUrl = recording.coverUrl && /^https?:\/\//i.test(recording.coverUrl) ? recording.coverUrl : null;
   return {
     trackId: track.id,
     title: recording.title,
     artist: recording.artist,
+    coverUrl,
     source: recording.provider,
     externalId: recording.sourceExternalId ?? null,
   };
@@ -169,12 +281,27 @@ export function roomTrackFromLibrary(track: Track): RoomTrack {
 /** The shared queue entries after the host's current track, so a guest shows the same next track. */
 export function roomQueueAfter(room: ListenRoom): ListenRoomQueueItem[] {
   const playback = room.playback;
-  const title = normalizeRoomSearch(playback.title), artist = normalizeRoomSearch(playback.artist);
+  const title = normalizeRoomSearch(playback.title);
+  const artist = normalizeRoomSearch(playback.artist);
   const index = room.queue.findIndex((item) =>
     (!!playback.trackId && item.trackId === playback.trackId)
     || (!!playback.externalId && item.source === playback.source && item.externalId === playback.externalId)
     || (!!title && normalizeRoomSearch(item.title) === title && normalizeRoomSearch(item.artist) === artist));
   return index < 0 ? [] : room.queue.slice(index + 1, index + 4);
+}
+
+export function nextTrackFromLibrary(track: Track): ListenRoomNextTrack {
+  const recording = track.binding ? trackOf(track.binding.assetId) ?? track : track;
+  const coverUrl = recording.coverUrl && /^https?:\/\//i.test(recording.coverUrl) ? recording.coverUrl : null;
+  return {
+    title: recording.title,
+    artist: recording.artist,
+    album: recording.album || undefined,
+    coverUrl,
+    duration: recording.duration || null,
+    source: recording.provider,
+    externalId: recording.sourceExternalId ?? null,
+  };
 }
 
 function matchesRecording(target: TrackIdentity, candidate: { title: string; artist: string }) {
@@ -194,34 +321,76 @@ export async function resolveRoomTrack(track: TrackIdentity): Promise<string | n
       item.status === 'ok' && item.provider === track.source && item.sourceExternalId === track.externalId);
     if (same) return same.id;
   }
+
+  const cKey = cacheKeyOf(track);
+  const cached = resolvedCache.get(cKey);
+  if (cached && cached.expiresAt > Date.now() && state.tracks.get(cached.trackId)?.status === 'ok') {
+    return cached.trackId;
+  }
+
+  const remember = (id: string) => {
+    resolvedCache.set(cKey, { trackId: id, expiresAt: Date.now() + RESOLUTION_TTL_MS });
+    return id;
+  };
+
   const query = `${track.artist} ${track.title}`.trim();
   const { catalogPlayer, publicPlayer } = await import('../store/catalog.ts');
   if (track.source === 'yandex' && state.providers.some((p) => p.id === 'yandex' && p.status === 'connected')) {
     try {
       if (track.externalId) {
-        return (await prepareRoomYandexTrack(track.externalId)).id;
+        return remember((await prepareRoomYandexTrack(track.externalId)).id);
       }
       const { tracks } = await api.catalogSearch(query, 'track');
       const found = tracks.find((item) => item.playable && matchesRecording(track, item));
-      if (found) return await catalogPlayer.ensure(found);
+      if (found) return remember(await catalogPlayer.ensure(found));
     } catch { /* Try a copy available to this listener. */ }
   }
   const local = [...state.tracks.values()].find((item) => item.status === 'ok' && matchesRecording(track, item));
-  if (local) return local.id;
+  if (local) return remember(local.id);
 
   if ((track.source === 'youtube' || track.source === 'soundcloud') && track.externalId) {
     try {
       const { trackId } = await api.publicPrepare(track.source, track.externalId);
       state.upsertTrack(await api.track(trackId));
-      return trackId;
+      return remember(trackId);
     } catch { /* Continue with a catalog search. */ }
   }
   if (!query) return null;
-  const searchSource = track.source === 'soundcloud' ? 'soundcloud' : 'ytmusic';
-  const items = (await api.publicSearch(searchSource, query)).items;
-  const found = items.find((item) => item.playable && item.externalId === track.externalId)
-    ?? items.find((item) => item.playable && matchesRecording(track, item));
-  if (!found) return null;
-  const { asCatalog } = await import('./public-tracks.ts');
-  return publicPlayer.ensure(asCatalog(found));
+
+  const sources: ('ytmusic' | 'soundcloud')[] = track.source === 'soundcloud'
+    ? ['soundcloud', 'ytmusic']
+    : ['ytmusic', 'soundcloud'];
+
+  for (const searchSource of sources) {
+    try {
+      const items = (await api.publicSearch(searchSource, query)).items;
+      const found = items.find((item) => item.playable && item.externalId === track.externalId)
+        ?? items.find((item) => item.playable && matchesRecording(track, item))
+        ?? (searchSource === 'ytmusic' ? items.find((item) => item.playable) : undefined);
+      if (found) {
+        const { asCatalog } = await import('./public-tracks.ts');
+        return remember(await publicPlayer.ensure(asCatalog(found)));
+      }
+    } catch { /* Try fallback public source */ }
+  }
+  return null;
+}
+
+/** Silently pre-resolves the host's upcoming track so track transitions in the room feel instant. */
+export function prewarmRoomTrack(nextTrack?: ListenRoomNextTrack | null): void {
+  if (!nextTrack?.title) return;
+  const key = `${nextTrack.source ?? ''}|${nextTrack.externalId ?? ''}|${nextTrack.title}|${nextTrack.artist}`;
+  if (prewarmedKeys.has(key)) return;
+  prewarmedKeys.add(key);
+  if (prewarmedKeys.size > 50) {
+    const first = prewarmedKeys.values().next().value;
+    if (first) prewarmedKeys.delete(first);
+  }
+  void resolveRoomTrack({
+    trackId: null,
+    title: nextTrack.title,
+    artist: nextTrack.artist,
+    source: nextTrack.source ?? null,
+    externalId: nextTrack.externalId ?? null,
+  }).catch(() => {});
 }

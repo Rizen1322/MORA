@@ -22,6 +22,7 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  UsersThree,
   Waveform,
   X,
 } from '@phosphor-icons/react';
@@ -93,6 +94,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       { id: 'nav:settings', group: navGroup, label: tr('Настройки', 'Settings'), sub: '#/settings', Icon: GearSix, run: () => go('/settings') },
       { id: 'nav:automix', group: navGroup, label: tr('Настройки AutoMix', 'AutoMix settings'), sub: '#/settings/automix', Icon: Waveform, run: () => go('/settings/automix') },
       { id: 'nav:integrations', group: navGroup, label: tr('Интеграции', 'Integrations'), sub: '#/settings/integrations', Icon: ShareNetwork, run: () => go('/settings/integrations') },
+      { id: 'nav:room', group: navGroup, label: tr('Совместная комната (Listen Together)', 'Listen Together Room'), sub: '#/room', Icon: UsersThree, run: () => go('/room') },
       { id: 'nav:downloads', group: navGroup, label: tr('Загрузки', 'Downloads'), sub: '#/downloads', Icon: DownloadSimple, run: () => go('/downloads') },
       { id: 'nav:sources', group: navGroup, label: tr('Источники', 'Sources'), sub: '#/sources', Icon: Plugs, run: () => go('/sources') },
       { id: 'nav:history', group: navGroup, label: tr('История', 'History'), sub: '#/history', Icon: ClockCounterClockwise, run: () => go('/history') },

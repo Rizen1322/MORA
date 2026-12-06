@@ -1,5 +1,19 @@
 import { useRef, useState } from 'react';
-import { Copy, Globe, LockKey, LockKeyOpen, SignOut, UsersThree, WifiHigh } from '@phosphor-icons/react';
+import {
+  ArrowsClockwise,
+  Broadcast,
+  Copy,
+  Globe,
+  LockKey,
+  LockKeyOpen,
+  MusicNotes,
+  Radio,
+  ShareNetwork,
+  SignOut,
+  UsersThree,
+  Waveform,
+  WifiHigh,
+} from '@phosphor-icons/react';
 import {
   DEFAULT_RELAY_URL,
   loadRoomPrefs,
@@ -8,10 +22,12 @@ import {
   resolveRoomTrack,
   roomTrackFromLibrary,
   roomAddQueue,
+  roomClearQueue,
   roomClose,
   roomCreate,
   roomJoin,
   roomLeave,
+  roomRemoveQueueItem,
   roomSetOpen,
   saveRoomPrefs,
   type RoomMode,
@@ -19,17 +35,38 @@ import {
   type RoomTrackLink,
 } from '../lib/room-client.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
-import { Switch } from './common.tsx';
+import { useRoomStore } from '../store/room.ts';
+import { Cover, Switch } from './common.tsx';
 import { useListenRoom } from './ListenRoomProvider.tsx';
 import { ListenRoomQueue } from './ListenRoomQueue.tsx';
 import { useT } from '../i18n/index.ts';
+
+const REACTION_EMOJIS = ['🔥', '❤️', '👏', '🤯', '🎧'] as const;
 
 export function ListenRoomGroup() {
   const { tr } = useT();
   const toast = useApp((s) => s.toast);
   const currentTrackId = useApp((s) => s.player.queue[s.player.index]?.trackId ?? null);
   const currentTrack = currentTrackId ? trackOf(currentTrackId) : undefined;
-  const { room, membership, reconnecting, isHost, attach, clear, updateRoom, setSyncEnabled } = useListenRoom();
+  const yandexConnected = useApp((s) => s.providers.some((p) => p.id === 'yandex' && (p.status === 'connected' || (p.hasSecret && p.status === 'error'))));
+  const waveContextType = useApp((s) => s.player.context?.type);
+  const {
+    room,
+    membership,
+    reconnecting,
+    connectionState,
+    pingMs,
+    isHost,
+    attach,
+    clear,
+    updateRoom,
+    setSyncEnabled,
+    resyncNow,
+    sendReaction,
+  } = useListenRoom();
+  const autoEnqueueGuests = useRoomStore((s) => s.autoEnqueueGuests);
+  const setAutoEnqueueGuests = useRoomStore((s) => s.setAutoEnqueueGuests);
+
   const [prefs] = useState(loadRoomPrefs);
   const [preferredMode, setMode] = useState<RoomMode>(prefs.mode);
   const [preferredRelay, setRelayUrl] = useState(prefs.relayUrl);
@@ -125,8 +162,32 @@ export function ListenRoomGroup() {
     updateRoom(await roomAddQueue(mode, relayUrl, {
       ...track,
       code: room.code,
+      memberId: membership?.memberId,
       addedBy: room.members.find((member) => member.id === membership?.memberId)?.name ?? nameInput.trim(),
     }));
+  };
+
+  const removeQueueItem = async (itemId: string) => {
+    if (!room || busy) return;
+    setBusy(true);
+    try {
+      updateRoom(await roomRemoveQueueItem(mode, relayUrl, room.code, itemId, {
+        memberId: membership?.memberId,
+        hostToken: hostToken || undefined,
+      }));
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally { setBusy(false); }
+  };
+
+  const clearQueue = async () => {
+    if (!room || !isHost || busy) return;
+    setBusy(true);
+    try {
+      updateRoom(await roomClearQueue(mode, relayUrl, room.code, hostToken));
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally { setBusy(false); }
   };
 
   const addLink = async (link: RoomTrackLink) => {
@@ -182,6 +243,16 @@ export function ListenRoomGroup() {
     } finally { if (request === queueRequest.current) setStartingQueue(false); }
   };
 
+  const startOnlineRadio = async () => {
+    try {
+      await controller.unlockAudio();
+      const { startRadio } = await import('../lib/radio.ts');
+      await startRadio();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+
   const copyCode = async () => {
     if (!room) return;
     try {
@@ -191,6 +262,23 @@ export function ListenRoomGroup() {
       toast(tr('Не удалось скопировать код', 'Could not copy code'), 'error');
     }
   };
+
+  const copyInvite = async () => {
+    if (!room) return;
+    const text = tr(
+      `Залетай в MORA слушать музыку вместе! Код комнаты: ${room.code}`,
+      `Join my MORA Listen Together room! Room code: ${room.code}`,
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(tr('Приглашение скопировано', 'Invite copied'), 'success');
+    } catch {
+      toast(tr('Не удалось скопировать приглашение', 'Could not copy invite'), 'error');
+    }
+  };
+
+  const nowCover = currentTrack?.id === room?.playback.trackId ? currentTrack?.coverUrl : room?.playback.coverUrl;
+  const freshReactions = (room?.reactions ?? []).slice(-6);
 
   return (
     <section className="pref-group">
@@ -220,7 +308,7 @@ export function ListenRoomGroup() {
             <div className="pref-text">
               <div className="pref-title">{tr('Адрес Relay-сервера', 'Relay server URL')}</div>
               <div className="pref-desc">
-                {tr('Бесплатный воркер из папки relay/cloudflare-worker (wrangler deploy). Достаточно указать один раз.', 'Free worker from relay/cloudflare-worker (wrangler deploy). Enter the same URL on host and guests.')}
+                {tr('Публичный воркер MORA уже настроен по умолчанию. Можно указать свой из relay/cloudflare-worker.', 'The public MORA relay is pre-configured. You can also use your own from relay/cloudflare-worker.')}
               </div>
             </div>
             <div className="pref-control" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -260,7 +348,7 @@ export function ListenRoomGroup() {
             <div className="pref-row">
               <div className="pref-text">
                 <div className="pref-title">{tr('Ваше имя в комнате', 'Your display name')}</div>
-                <div className="pref-desc">{tr('Отображается участникам рядом с добавленными треками.', 'Shown to room members next to queued tracks.')}</div>
+                <div className="pref-desc">{tr('Отображается участникам рядом с добавленными треками и реакциями.', 'Shown to room members next to queued tracks and reactions.')}</div>
               </div>
               <div className="pref-control">
                 <input
@@ -275,7 +363,7 @@ export function ListenRoomGroup() {
             <div className="pref-row">
               <div className="pref-text">
                 <div className="pref-title">{tr('Создать новую комнату', 'Create a new room')}</div>
-                <div className="pref-desc">{tr('Поделитесь кодом комнаты с друзьями, чтобы собирать общую очередь.', 'Share the room code with friends to build a shared queue.')}</div>
+                <div className="pref-desc">{tr('Выдаётся 6-значный код. Можно сразу включить «Мою волну» и собирать общую очередь.', 'Generates a 6-character code. Launch My Wave together and share a live queue.')}</div>
               </div>
               <div className="pref-control">
                 <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void createRoom()}>
@@ -307,16 +395,33 @@ export function ListenRoomGroup() {
           <>
             <div className="pref-row">
               <div className="pref-text">
-                <div className="pref-title">
-                  {tr('Комната', 'Room')} <code>{room.code}</code>
+                <div className="pref-title listen-room-header-title">
+                  <span>{tr('Комната', 'Room')} <code>{room.code}</code></span>
+                  <span className={`listen-room-status ${connectionState}`}>
+                    <i />
+                    {reconnecting
+                      ? tr('переподключение…', 'reconnecting…')
+                      : tr('в сети', 'live')}
+                    {pingMs !== null && !reconnecting ? ` · ${pingMs} ms` : ''}
+                  </span>
                 </div>
-                <div className="pref-desc">
-                  {tr(`Участников: ${room.members.length} (${room.members.map((m) => m.name).join(', ')})`, `Members: ${room.members.length} (${room.members.map((m) => m.name).join(', ')})`)}
+                <div className="listen-room-members">
+                  {room.members.map((m, i) => (
+                    <span key={m.id} className={`listen-room-member-pill ${i === 0 ? 'host' : ''}`}>
+                      {m.name}{i === 0 ? ` (${tr('хост', 'host')})` : ''}
+                    </span>
+                  ))}
                 </div>
               </div>
               <div className="pref-control" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyCode()}>
-                  <Copy size={15} /> {tr('Копировать код', 'Copy code')}
+                  <Copy size={15} /> {tr('Код', 'Code')}
+                </button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyInvite()}>
+                  <ShareNetwork size={15} /> {tr('Пригласить', 'Invite')}
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => void resyncNow()} title={tr('Синхронизировать сейчас', 'Resync now')}>
+                  <ArrowsClockwise size={15} /> {tr('Синхра', 'Resync')}
                 </button>
                 {isHost && (
                   <button
@@ -327,7 +432,7 @@ export function ListenRoomGroup() {
                     title={room.open === false ? tr('Открыть вход новым гостям', 'Allow new guests to join') : tr('Закрыть вход по коду', 'Lock room from new guests')}
                   >
                     {room.open === false ? <LockKey size={15} /> : <LockKeyOpen size={15} />}
-                    {room.open === false ? tr('Вход закрыт', 'Locked') : tr('Открыта', 'Open')}
+                    {room.open === false ? tr('Закрыта', 'Locked') : tr('Открыта', 'Open')}
                   </button>
                 )}
                 <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void leaveOrClose()}>
@@ -336,13 +441,91 @@ export function ListenRoomGroup() {
               </div>
             </div>
 
+            <div className="listen-room-hero">
+              <Cover url={nowCover} seed={room.playback.trackId || room.code} size={64} />
+              <div className="listen-room-hero-copy">
+                <div className="listen-room-hero-badges">
+                  <span className="listen-room-badge">
+                    <Broadcast size={13} />
+                    {room.playback.playing ? tr('В эфире', 'On air') : tr('Пауза', 'Paused')}
+                  </span>
+                  {room.playback.contextLabel && (
+                    <span className="listen-room-badge subtle">{room.playback.contextLabel}</span>
+                  )}
+                </div>
+                <strong className="ellipsis">
+                  {room.playback.title || tr('Пока ничего не играет', 'Nothing playing yet')}
+                </strong>
+                <span className="ellipsis muted">
+                  {room.playback.artist || (isHost ? tr('Запустите трек или Мою волну ниже', 'Start a track or My Wave below') : tr('Ожидаем трек от хоста…', 'Waiting for host playback…'))}
+                </span>
+                {room.nextTrack?.title && (
+                  <span className="listen-room-next ellipsis">
+                    {tr('Дальше:', 'Up next:')} {room.nextTrack.title}{room.nextTrack.artist ? ` — ${room.nextTrack.artist}` : ''}
+                  </span>
+                )}
+              </div>
+              <div className="listen-room-reactions">
+                <div className="listen-room-reaction-bar" role="group" aria-label={tr('Реакции', 'Reactions')}>
+                  {REACTION_EMOJIS.map((emoji) => (
+                    <button key={emoji} type="button" className="listen-room-react-btn" onClick={() => void sendReaction(emoji)}>
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+                {freshReactions.length > 0 && (
+                  <div className="listen-room-reaction-feed" aria-live="polite">
+                    {freshReactions.map((r) => (
+                      <span key={r.id} className="listen-room-reaction-chip">
+                        {r.emoji} <small>{r.from}</small>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {isHost && (
+              <div className="pref-row">
+                <div className="pref-text">
+                  <div className="pref-title">{tr('Волна и радио в комнате', 'Wave & radio for everyone')}</div>
+                  <div className="pref-desc">{tr('Запустите бесконечный поток для всех участников прямо из комнаты.', 'Start an endless stream for everyone right inside the room.')}</div>
+                </div>
+                <div className="pref-control listen-room-wave-bar">
+                  <button
+                    type="button"
+                    className={`chip ${waveContextType === 'wave' ? 'active' : ''}`}
+                    onClick={() => void controller.startWave('own')}
+                  >
+                    <Waveform size={15} /> {tr('Моя волна', 'My Wave')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip ${waveContextType === 'online-radio' ? 'active' : ''}`}
+                    onClick={() => void startOnlineRadio()}
+                  >
+                    <Radio size={15} /> {tr('Онлайн-радио', 'Online radio')}
+                  </button>
+                  {yandexConnected && (
+                    <button
+                      type="button"
+                      className={`chip ${waveContextType === 'yandex-wave' ? 'active' : ''}`}
+                      onClick={() => void controller.startWave('yandex')}
+                    >
+                      <MusicNotes size={15} /> {tr('Яндекс Волна', 'Yandex Wave')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="pref-row">
               <div className="pref-text">
                 <div className="pref-title">{tr('Синхронизация воспроизведения', 'Playback sync')}</div>
                 <div className="pref-desc">
                   {isHost
-                    ? tr('Транслировать текущий трек и позицию другим участникам комнаты.', 'Broadcast active track and timestamp to room members.')
-                    : tr('Следить за текущим треком и позицией хоста.', 'Follow the host’s current track and playback position.')}
+                    ? tr('Транслировать текущий трек, волну и позицию другим участникам комнаты.', 'Broadcast active track, wave, and timestamp to room members.')
+                    : tr('Автоматически следить за текущим треком и позицией хоста.', 'Automatically follow the host’s track and timestamp.')}
                 </div>
               </div>
               <Switch
@@ -352,14 +535,17 @@ export function ListenRoomGroup() {
               />
             </div>
 
-            {room.playback.title && (
+            {isHost && (
               <div className="pref-row">
                 <div className="pref-text">
-                  <div className="pref-title">{tr('Сейчас в комнате', 'Now playing in room')}</div>
-                  <div className="pref-desc">
-                    {room.playback.title} · {room.playback.artist} ({room.playback.playing ? tr('играет', 'playing') : tr('пауза', 'paused')})
-                  </div>
+                  <div className="pref-title">{tr('Авто-очередь треков от друзей', 'Auto-queue guest requests')}</div>
+                  <div className="pref-desc">{tr('Новые треки, добавленные друзьями в комнату, сразу попадают в вашу очередь воспроизведения.', 'Tracks queued by friends are automatically added to your playback queue.')}</div>
                 </div>
+                <Switch
+                  checked={autoEnqueueGuests}
+                  onChange={setAutoEnqueueGuests}
+                  label={tr('Авто-очередь треков от друзей', 'Auto-queue guest requests')}
+                />
               </div>
             )}
 
@@ -369,11 +555,15 @@ export function ListenRoomGroup() {
             <ListenRoomQueue
               queue={room.queue}
               canPlay={isHost || !syncEnabled}
+              isHost={isHost}
+              memberId={membership?.memberId}
               busy={busy || reconnecting}
               startingQueue={startingQueue}
               onAdd={(track) => void addTrack(track)}
               onAddLink={(link) => void addLink(link)}
               onPlay={(index) => void playSharedQueue(index)}
+              onRemove={(itemId) => void removeQueueItem(itemId)}
+              onClear={() => void clearQueue()}
               onAddCurrent={currentTrack ? () => void addTrack(roomTrackFromLibrary(currentTrack)) : undefined}
             />
           </>

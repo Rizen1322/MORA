@@ -162,6 +162,7 @@ export interface ListenRoomMember {
   id: string;
   name: string;
   joinedAt: number;
+  lastSeen?: number;
 }
 
 export interface ListenRoomQueueItem {
@@ -169,10 +170,45 @@ export interface ListenRoomQueueItem {
   trackId: string;
   title: string;
   artist: string;
+  coverUrl?: string | null;
   source?: string | null;
   externalId?: string | null;
   addedBy: string;
+  addedById?: string | null;
   addedAt: number;
+}
+
+export interface ListenRoomNextTrack {
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string | null;
+  duration?: number | null;
+  source?: string | null;
+  externalId?: string | null;
+}
+
+export interface ListenRoomReaction {
+  id: string;
+  emoji: string;
+  from: string;
+  at: number;
+}
+
+export interface ListenRoomPlayback {
+  trackId: string | null;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string | null;
+  duration?: number | null;
+  speed?: number;
+  contextLabel?: string | null;
+  source?: string | null;
+  externalId?: string | null;
+  playing: boolean;
+  positionSec: number;
+  updatedAt: number;
 }
 
 export interface ListenRoom {
@@ -182,16 +218,9 @@ export interface ListenRoom {
   createdAt: number;
   members: ListenRoomMember[];
   queue: ListenRoomQueueItem[];
-  playback: {
-    trackId: string | null;
-    title: string;
-    artist: string;
-    source?: string | null;
-    externalId?: string | null;
-    playing: boolean;
-    positionSec: number;
-    updatedAt: number;
-  };
+  reactions?: ListenRoomReaction[];
+  nextTrack?: ListenRoomNextTrack | null;
+  playback: ListenRoomPlayback;
 }
 
 export interface Capabilities {
@@ -506,6 +535,8 @@ export const api = {
   setLyricsOffset: (id: string, offsetMs: number) => req<{ ok: true }>('PUT', `/api/tracks/${id}/lyrics/offset`, { offsetMs }),
   saveLyrics: (id: string, body: { text: string; translation: string; romanized: string; target: 'library' | 'sidecar' | 'tags' }) =>
     req<Lyrics>('PUT', `/api/tracks/${id}/lyrics/edit`, body),
+  translateLyrics: (text: string, target: string, source = 'auto', signal?: AbortSignal) =>
+    req<{ translated: string; detectedSource?: string }>('POST', '/api/lyrics/translate', { text, target, source }, signal),
   imports: () => req<{ jobs: ImportJob[] }>('GET', '/api/imports'),
   importJob: (id: string) => req<ImportJob>('GET', `/api/imports/${id}`),
   startImport: (body: { url?: string; file?: { name: string; text: string } }) => req<ImportJob>('POST', '/api/imports', body),
@@ -666,14 +697,52 @@ export const api = {
   remoteState: () => req<{ state: RemoteStatePayload | null; clients?: number }>('GET', '/api/remote/state'),
   pushRemoteState: (state: RemoteStatePayload) => req<{ ok: boolean; clients?: number }>('POST', '/api/remote/state', state),
   remoteCommand: (command: string, payload?: Record<string, unknown>) => req<{ ok: boolean }>('POST', '/api/remote/command', { command, ...(payload ?? {}) }),
-  roomStatus: (signal?: AbortSignal) => req<{ room: ListenRoom | null }>('GET', '/api/room', undefined, signal),
-  roomCreate: (hostName?: string) => req<{ room: ListenRoom; memberId: string; hostToken: string }>('POST', '/api/room/create', { hostName }),
-  roomJoin: (code: string, name?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/join', { code, name }),
-  roomSetOpen: (code: string, hostToken: string, open: boolean) => req<{ room: ListenRoom }>('POST', '/api/room/status', { code, hostToken, open }),
-  roomAddQueue: (payload: { code: string; trackId: string; title?: string; artist?: string; source?: string | null; externalId?: string | null; addedBy?: string }) => req<{ room: ListenRoom }>('POST', '/api/room/queue', payload),
-  roomSync: (payload: { code: string; hostToken: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
-  roomLeave: (code: string, memberId: string) => req<{ room: ListenRoom | null }>('POST', '/api/room/leave', { code, memberId }),
-  roomClose: (code: string, hostToken: string) => req<{ ok: boolean }>('POST', '/api/room/close', { code, hostToken }),
+  roomStatus: (signal?: AbortSignal, memberId?: string) =>
+    req<{ room: ListenRoom | null; serverNow?: number }>('GET', `/api/room${memberId ? `?memberId=${encodeURIComponent(memberId)}` : ''}`, undefined, signal),
+  roomCreate: (hostName?: string) =>
+    req<{ room: ListenRoom; memberId: string; hostToken: string; serverNow?: number }>('POST', '/api/room/create', { hostName }),
+  roomJoin: (code: string, name?: string) =>
+    req<{ room: ListenRoom; memberId: string; serverNow?: number }>('POST', '/api/room/join', { code, name }),
+  roomSetOpen: (code: string, hostToken: string, open: boolean) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/status', { code, hostToken, open }),
+  roomAddQueue: (payload: {
+    code: string;
+    memberId?: string;
+    trackId: string;
+    title?: string;
+    artist?: string;
+    coverUrl?: string | null;
+    source?: string | null;
+    externalId?: string | null;
+    addedBy?: string;
+  }) => req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue', payload),
+  roomRemoveQueueItem: (code: string, itemId: string, opts: { memberId?: string; hostToken?: string }) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue/remove', { code, itemId, ...opts }),
+  roomClearQueue: (code: string, hostToken: string) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue/clear', { code, hostToken }),
+  roomReact: (code: string, emoji: string, opts: { memberId?: string; from?: string }) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/react', { code, emoji, ...opts }),
+  roomSync: (payload: {
+    code: string;
+    hostToken: string;
+    trackId: string | null;
+    title?: string;
+    artist?: string;
+    album?: string;
+    coverUrl?: string | null;
+    duration?: number | null;
+    speed?: number;
+    contextLabel?: string | null;
+    source?: string | null;
+    externalId?: string | null;
+    playing: boolean;
+    positionSec: number;
+    nextTrack?: ListenRoomNextTrack | null;
+  }) => req<{ ok: boolean; room: ListenRoom; serverNow?: number }>('POST', '/api/room/sync', payload),
+  roomLeave: (code: string, memberId: string) =>
+    req<{ room: ListenRoom | null; serverNow?: number }>('POST', '/api/room/leave', { code, memberId }),
+  roomClose: (code: string, hostToken: string) =>
+    req<{ ok: boolean; serverNow?: number }>('POST', '/api/room/close', { code, hostToken }),
   roomRelay: <T = unknown>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal) =>
     req<T>('POST', '/api/room/relay', { relayUrl, path, method, ...(body !== undefined ? { body } : {}) }, signal),
   settings: () => req<AppSettings>('GET', '/api/settings'),
