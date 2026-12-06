@@ -136,11 +136,12 @@ export function buildActivity(trackState) {
   if (playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
     const rate = Number.isFinite(trackState.speed) && trackState.speed > 0 ? trackState.speed : 1;
     const nowMs = Number.isFinite(trackState.now) ? trackState.now : Date.now();
+    const clockOffsetMs = Number.isFinite(trackState.clockOffsetMs) ? trackState.clockOffsetMs : 0;
     const capturedAt = Number.isFinite(trackState.capturedAt) ? trackState.capturedAt : null;
     const elapsedSinceCapture = capturedAt !== null && nowMs > capturedAt ? (nowMs - capturedAt) / 1000 : 0;
     const effectivePos = position + elapsedSinceCapture * rate;
     const clampedPos = Math.max(0, Math.min(duration, effectivePos));
-    const start = Math.floor(nowMs / 1000 - clampedPos / rate);
+    const start = Math.floor((nowMs + clockOffsetMs) / 1000 - clampedPos / rate);
     const end = start + Math.max(1, Math.round(duration / rate));
     activity.timestamps = { start, end };
   }
@@ -174,6 +175,15 @@ export class DiscordRpc {
     this.minUpdateIntervalMs = options.minUpdateIntervalMs ?? 4000;
     this.contentCoalesceMs = options.contentCoalesceMs ?? 200;
     this.nowFn = typeof options.now === 'function' ? options.now : Date.now;
+    this.fetchFn = options.fetch === false
+      ? null
+      : (typeof options.fetch === 'function' ? options.fetch : (options.connect ? null : globalThis.fetch));
+    this.clockSyncUrls = Array.isArray(options.clockSyncUrls)
+      ? options.clockSyncUrls
+      : ['https://discord.com/api/v10/gateway', 'https://api.github.com', 'https://ya.ru'];
+    this.clockOffsetMs = 0;
+    this.clockSyncedAt = 0;
+    this.clockSyncing = false;
 
     this.socket = null;
     this.connecting = false;
@@ -244,8 +254,45 @@ export class DiscordRpc {
     this.invalidClient = false;
     this.lastError = null;
     this.ensureConnected();
+    void this.syncClockOffset();
     if (this.ready && this.lastTrackState) {
       this.flushActivity(true);
+    }
+  }
+
+  async syncClockOffset(force = false) {
+    if (!this.fetchFn || this.closed || this.clockSyncing) return;
+    if (!force && this.clockSyncedAt > 0 && (this.nowFn() - this.clockSyncedAt) < 30 * 60 * 1000) return;
+    this.clockSyncing = true;
+    try {
+      for (const url of this.clockSyncUrls) {
+        if (this.closed) return;
+        try {
+          const t0 = this.nowFn();
+          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(4000)
+            : undefined;
+          const res = await this.fetchFn(url, signal ? { method: 'HEAD', signal } : { method: 'HEAD' });
+          const t1 = this.nowFn();
+          const dateHeader = res?.headers?.get?.('date');
+          const serverMs = dateHeader ? Date.parse(dateHeader) : NaN;
+          if (!Number.isFinite(serverMs)) continue;
+          const mid = Math.round((t0 + t1) / 2);
+          const rawOffset = serverMs - mid;
+          const nextOffset = Math.abs(rawOffset) >= 3000 && Math.abs(rawOffset) < 86_400_000 ? rawOffset : 0;
+          const changed = Math.abs(nextOffset - this.clockOffsetMs) >= 3000;
+          this.clockOffsetMs = nextOffset;
+          this.clockSyncedAt = t1;
+          if (changed && this.ready && this.lastTrackState && !this.closed) {
+            this.flushActivity(true);
+          }
+          return;
+        } catch {
+          // Try next endpoint if unreachable or timed out.
+        }
+      }
+    } finally {
+      this.clockSyncing = false;
     }
   }
 
@@ -262,13 +309,16 @@ export class DiscordRpc {
       this.ensureConnected();
       return;
     }
+    void this.syncClockOffset();
     this.flushActivity(false);
   }
 
   flushActivity(force = false, fromTimer = false) {
     if (!this.enabled || !this.ready || !this.socket || this.socket.destroyed) return;
     const nowMs = this.nowFn();
-    const stateForBuild = this.lastTrackState ? { ...this.lastTrackState, now: nowMs } : null;
+    const stateForBuild = this.lastTrackState
+      ? { ...this.lastTrackState, now: nowMs, clockOffsetMs: this.clockOffsetMs }
+      : null;
     const activity = buildActivity(stateForBuild);
     const sig = activitySignature(activity);
     const start = activity?.timestamps?.start ?? null;
@@ -449,6 +499,7 @@ export class DiscordRpc {
             this.lastSentEnd = null;
             this.lastWriteAt = 0;
             this.errorRetries = 0;
+            void this.syncClockOffset();
             this.flushActivity(true);
           } else if (frame.payload.cmd === 'SET_ACTIVITY') {
             if (frame.payload.evt === 'ERROR') {

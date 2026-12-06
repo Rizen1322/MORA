@@ -372,4 +372,60 @@ describe('Discord IPC framing & buildActivity', () => {
       await rpc.close();
     }
   });
+
+  it('applies HTTP-synced UTC clock offset so other clients do not see local clock skew', async () => {
+    const skewed = buildActivity({
+      trackId: 't-skew',
+      title: 'Skewed Track',
+      artist: 'Artist',
+      duration: 200,
+      position: 5,
+      playing: true,
+      capturedAt: 1_700_000_000_000,
+      now: 1_700_000_010_000, // 10s elapsed locally -> effective pos = 15s
+      clockOffsetMs: 60_000, // local PC clock is 60s behind real UTC
+    });
+    expect(skewed!.timestamps).toEqual({
+      start: 1_700_000_010 + 60 - 15,
+      end: 1_700_000_010 + 60 - 15 + 200,
+    });
+
+    let socket: FakePipeSocket | null = null;
+    const localBehindMs = 1_700_000_000_000;
+    const realUtcMs = localBehindMs + 60_000;
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('first endpoint blocked'))
+      .mockResolvedValueOnce({
+        headers: { get: (name: string) => (name.toLowerCase() === 'date' ? new Date(realUtcMs).toUTCString() : null) },
+      });
+
+    const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
+      platform: 'win32',
+      enabled: true,
+      now: () => localBehindMs,
+      fetch: fetchMock,
+      clockSyncUrls: ['https://blocked.test/gateway', 'https://fallback.test/'],
+      connect: () => {
+        socket = new FakePipeSocket();
+        queueMicrotask(() => socket!.emit('connect'));
+        return socket as any;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
+      rpc.update({ trackId: 't-utc', title: 'Track UTC', artist: 'Artist', duration: 180, position: 5, playing: true, now: localBehindMs });
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+      await vi.waitFor(() => expect(socket!.writes.length).toBe(3));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const syncedFrame = decodeIpcFrames(socket!.writes[2]).frames[0].payload as any;
+      expect(syncedFrame.args.activity.timestamps).toEqual({
+        start: Math.floor(realUtcMs / 1000) - 5,
+        end: Math.floor(realUtcMs / 1000) - 5 + 180,
+      });
+    } finally {
+      await rpc.close();
+    }
+  });
 });
