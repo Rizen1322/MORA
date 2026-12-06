@@ -945,7 +945,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
 
         {tab === 'general' && section === 'library' && (
           <>
-            <Group title={tr('Офлайн', 'Offline')} id="prefs-offline" footer={<>{tr('Загрузка идёт через любое подключение, в том числе мобильное: встроенный браузер iPhone не сообщает приложению тип сети. Скачанное — в разделе', 'Downloads use any active connection, including cellular: the iOS webview does not report connection type. Saved items live in')} <a href="#/downloads">{tr('Загрузки', 'Downloads')}</a>.</>}>
+            <Group title={tr('Офлайн', 'Offline')} id="prefs-offline">
               <Row title={tr('Скачивать лайкнутые треки', 'Download liked tracks')} desc={tr('Треки из YouTube, SoundCloud и Яндекс Музыки с отметкой «Нравится» сохраняются на устройство. Снятие отметки скачанное не удаляет.', 'Liked tracks from YouTube, SoundCloud, and Yandex Music are saved offline automatically. Unliking does not remove downloaded files.')}>
                 <Switch checked={!!s.downloads?.autoLiked} onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), autoLiked: v } })} label={tr('Скачивать лайкнутые треки', 'Download liked tracks')} />
               </Row>
