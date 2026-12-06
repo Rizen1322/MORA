@@ -14,6 +14,12 @@ const source = path.join(root, 'apps/desktop/build');
 const output = path.join(here, 'build');
 const node = spawnSync(process.execPath, [path.join(here, 'fetch-node.mjs')], { stdio: 'inherit', windowsHide: true });
 if (node.status !== 0) throw Error('Unable to prepare Node runtime');
+const vite = spawnSync(
+  process.execPath,
+  [path.join(root, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'apps/web/vite.config.ts', '--outDir', path.join(source, 'web'), '--logLevel', 'warn', 'apps/web'],
+  { cwd: root, stdio: 'inherit', windowsHide: true },
+);
+if (vite.status !== 0) throw Error('Unable to build web bundle');
 for (const name of ['web', 'audio', 'decoder', 'network', 'ffmpeg', 'yt-dlp']) {
   if (!fs.existsSync(path.join(source, name))) throw Error(`Missing desktop build resource: ${name}`);
 }
