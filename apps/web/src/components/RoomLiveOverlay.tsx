@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChatCircleDots, PaperPlaneRight, SkipForward, ThumbsUp, UsersThree, X } from '@phosphor-icons/react';
 import { useT } from '../i18n/index.ts';
 import { useRoomStore } from '../store/room.ts';
 import { useOptionalListenRoom } from './ListenRoomProvider.tsx';
 
-const QUICK_REACTIONS = ['🔥', '❤️', '👏', '🤯', '🎧'] as const;
+const QUICK_REACTIONS = ['🔥', '❤️', '👏', '🤯', '🎧', '⚡'] as const;
 
 export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'party' }) {
   const { tr } = useT();
@@ -15,6 +15,55 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
   const [chatOpen, setChatOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const seenMessageIds = useRef(new Set<string>());
+  const initializedCode = useRef<string | null>(null);
+
+  const messages = (room?.messages ?? []).slice(-18);
+
+  useEffect(() => {
+    if (!room) {
+      initializedCode.current = null;
+      seenMessageIds.current.clear();
+      setUnreadCount(0);
+      return;
+    }
+    const all = room.messages ?? [];
+    if (initializedCode.current !== room.code) {
+      initializedCode.current = room.code;
+      seenMessageIds.current = new Set(all.map((m) => m.id));
+      setUnreadCount(0);
+      return;
+    }
+    let added = 0;
+    for (const m of all) {
+      if (seenMessageIds.current.has(m.id)) continue;
+      seenMessageIds.current.add(m.id);
+      if (!chatOpen && m.memberId !== membership?.memberId) added++;
+    }
+    if (added > 0) setUnreadCount((c) => c + added);
+  }, [chatOpen, membership?.memberId, room]);
+
+  useEffect(() => {
+    if (!chatOpen) return;
+    setUnreadCount(0);
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [chatOpen, messages.length]);
+
+  useEffect(() => {
+    if (!chatOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        e.preventDefault();
+        setChatOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [chatOpen]);
 
   if (!room || !ctx) return null;
 
@@ -25,8 +74,23 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
   const voted = !!memberId && votes.includes(memberId);
   const threshold = room.members.length <= 2 ? 1 : Math.ceil(room.members.length / 2);
   const freshReactions = (room.reactions ?? []).slice(-4);
-  const messages = (room.messages ?? []).slice(-18);
   const latestMessage = messages[messages.length - 1];
+  const quickReplies = [
+    tr('Огонь 🔥', 'Fire 🔥'),
+    tr('На повтор 🔁', 'Run it back 🔁'),
+    tr('В очередь!', 'Queue up!'),
+    tr('Скип 😅', 'Skip 😅'),
+  ];
+
+  const sendQuickReply = async (text: string) => {
+    if (sending) return;
+    setSending(true);
+    try {
+      await ctx.sendChat(text);
+    } finally {
+      setSending(false);
+    }
+  };
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,14 +107,14 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
 
   return (
     <div className={`room-live-overlay ${variant}`} aria-label={tr('Живая панель комнаты', 'Live room overlay')}>
-      {(freshReactions.length > 0 || (!chatOpen && latestMessage)) && (
+      {!chatOpen && (freshReactions.length > 0 || latestMessage) && (
         <div className="room-live-stream" aria-live="polite">
           {freshReactions.map((r) => (
             <span key={r.id} className="room-live-chip">
               {r.emoji} <small>{r.from}</small>
             </span>
           ))}
-          {!chatOpen && latestMessage && (
+          {latestMessage && (
             <button
               type="button"
               className="room-live-chat-peek"
@@ -71,7 +135,7 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
               <X size={15} />
             </button>
           </div>
-          <div className="room-live-chat-list">
+          <div className="room-live-chat-list" ref={listRef}>
             {messages.length === 0 ? (
               <p className="caption muted" style={{ margin: '8px 0' }}>{tr('Пока нет сообщений — напишите первым!', 'No messages yet — say hi!')}</p>
             ) : (
@@ -82,6 +146,13 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
                 </div>
               ))
             )}
+          </div>
+          <div className="room-live-quick-replies">
+            {quickReplies.map((text) => (
+              <button key={text} type="button" className="room-live-quick-chip" disabled={sending} onClick={() => void sendQuickReply(text)}>
+                {text}
+              </button>
+            ))}
           </div>
           <form className="room-live-chat-form" onSubmit={(e) => void handleSendChat(e)}>
             <input
@@ -146,6 +217,7 @@ export function RoomLiveOverlay({ variant = 'full' }: { variant?: 'full' | 'part
         >
           <ChatCircleDots size={15} />
           <span>{messages.length > 0 ? messages.length : tr('Чат', 'Chat')}</span>
+          {!chatOpen && unreadCount > 0 && <span className="room-live-unread">{unreadCount > 9 ? '9+' : unreadCount}</span>}
         </button>
       </div>
     </div>

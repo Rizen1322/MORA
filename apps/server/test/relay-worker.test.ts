@@ -15,7 +15,8 @@ interface RoomBody {
   room: {
     djMode?: string;
     members: { id: string; name?: string }[];
-    queue: { trackId: string; addedBy?: string }[];
+    queue: { id: string; trackId: string; addedBy?: string }[];
+    reactions?: { id: string; emoji: string; from: string }[];
     messages?: { text: string; from: string }[];
     skipVotes?: { trackKey: string; voters: string[] };
     pendingCommand?: { seq: number; type: string; by: string } | null;
@@ -83,4 +84,38 @@ it('supports round-robin DJ queue, vote skip, mini-chat, and automatic host hand
   expect(poll.room.members[0].id).toBe(g1.memberId);
   expect(poll.claimedHostToken).toBeTruthy();
   expect(poll.claimedHostToken).not.toBe(host.hostToken);
+});
+
+it('supports playNext insertion, queue promote, queue shuffle, and retains up to 40 reactions', async () => {
+  const { RoomDurableObject } = await import('../../../relay/cloudflare-worker/worker.js');
+  const room = new RoomDurableObject(fakeState());
+  const host = await read(await room.fetch(request('/room/QWE456/create', { hostName: 'DJ' })));
+  const guest = await read(await room.fetch(request('/room/QWE456/join', { name: 'Guest' })));
+
+  await room.fetch(request('/room/QWE456/queue', { trackId: 't1', title: 'T1', artist: 'A', memberId: host.memberId }));
+  await room.fetch(request('/room/QWE456/queue', { trackId: 't2', title: 'T2', artist: 'A', memberId: host.memberId }));
+  const insertedTop = await read(await room.fetch(request('/room/QWE456/queue', {
+    trackId: 't0', title: 'Urgent', artist: 'A', memberId: guest.memberId, playNext: true,
+  })));
+  expect(insertedTop.room.queue.map((q) => q.trackId)).toEqual(['t0', 't1', 't2']);
+
+  // Promote last item to top (requires host or collaborative DJ)
+  const forbidden = await room.fetch(request('/room/QWE456/queue/promote', { itemId: insertedTop.room.queue[2].id, memberId: guest.memberId }));
+  expect(forbidden.status).toBe(403);
+
+  const promoted = await read(await room.fetch(request('/room/QWE456/queue/promote', {
+    itemId: insertedTop.room.queue[2].id, hostToken: host.hostToken,
+  })));
+  expect(promoted.room.queue.map((q) => q.trackId)).toEqual(['t2', 't0', 't1']);
+
+  const shuffled = await read(await room.fetch(request('/room/QWE456/queue/shuffle', { hostToken: host.hostToken })));
+  expect(shuffled.room.queue.map((q) => q.trackId).sort()).toEqual(['t0', 't1', 't2']);
+
+  // Rapid reaction burst retains >12 and caps at 40
+  let latestReactions = 0;
+  for (let i = 0; i < 45; i++) {
+    const r = await read(await room.fetch(request('/room/QWE456/react', { emoji: '🔥', memberId: guest.memberId })));
+    latestReactions = r.room.reactions?.length ?? 0;
+  }
+  expect(latestReactions).toBe(40);
 });

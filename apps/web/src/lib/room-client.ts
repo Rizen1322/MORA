@@ -194,10 +194,42 @@ export async function roomAddQueue(
     source?: string | null;
     externalId?: string | null;
     addedBy?: string;
+    playNext?: boolean;
   },
 ): Promise<ListenRoom> {
   if (mode === 'local') return requireRoom(await measured(() => api.roomAddQueue(payload)));
   return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(payload.code)}/queue`, 'POST', payload));
+}
+
+export async function roomPromoteQueueItem(
+  mode: RoomMode,
+  relayUrl: string,
+  code: string,
+  itemId: string,
+  opts: { memberId?: string; hostToken?: string },
+): Promise<ListenRoom> {
+  if (mode === 'local') return requireRoom(await measured(() => api.roomPromoteQueueItem(code, itemId, opts)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(code)}/queue/promote`,
+    'POST',
+    { itemId, ...opts },
+  ));
+}
+
+export async function roomShuffleQueue(
+  mode: RoomMode,
+  relayUrl: string,
+  code: string,
+  opts: { memberId?: string; hostToken?: string },
+): Promise<ListenRoom> {
+  if (mode === 'local') return requireRoom(await measured(() => api.roomShuffleQueue(code, opts)));
+  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(
+    relayUrl,
+    `/room/${encodeURIComponent(code)}/queue/shuffle`,
+    'POST',
+    opts,
+  ));
 }
 
 export async function roomRemoveQueueItem(
@@ -342,6 +374,27 @@ export async function prepareRoomYandexTrack(externalId: string): Promise<Track>
   const track = await api.track(trackId);
   useApp.getState().upsertTrack(track);
   return track;
+}
+
+export function roomTrackFromCatalog(
+  track: {
+    externalId: string;
+    title: string;
+    artist: string;
+    coverUrl: string | null;
+    libraryTrackId?: string | null;
+  },
+  source = 'yandex',
+): RoomTrack {
+  const coverUrl = track.coverUrl && /^https?:\/\//i.test(track.coverUrl) ? track.coverUrl : null;
+  return {
+    trackId: track.libraryTrackId ?? `${source}:${track.externalId}`,
+    title: track.title,
+    artist: track.artist,
+    coverUrl,
+    source,
+    externalId: track.externalId,
+  };
 }
 
 export function roomTrackFromLibrary(track: Track): RoomTrack {

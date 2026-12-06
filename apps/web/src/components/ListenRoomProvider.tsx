@@ -8,19 +8,24 @@ import {
   nextTrackFromLibrary,
   prewarmRoomTrack,
   resolveRoomTrack,
+  roomAddQueue,
   roomChat,
   roomCommand,
   roomJoin,
+  roomPromoteQueueItem,
   roomQueueAfter,
   roomReact,
   roomSetDjMode,
+  roomShuffleQueue,
   roomStatus,
   roomSync,
   roomTrackFromLibrary,
   roomTransferHost,
   roomVoteSkip,
   type RoomMode,
+  type RoomTrack,
 } from '../lib/room-client.ts';
+import { emitLocalReactionBurst } from './RoomReactionStage.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { useRoomStore, type RoomConnectionState, type RoomMembership } from '../store/room.ts';
 
@@ -84,6 +89,9 @@ export interface ListenRoomContextValue {
   sendCommand: (type: 'next' | 'toggle' | 'play-index', index?: number) => Promise<void>;
   setDjMode: (djMode: ListenRoomDjMode) => Promise<void>;
   transferHost: (targetMemberId: string) => Promise<void>;
+  enqueueToRoom: (track: RoomTrack, opts?: { playNext?: boolean; silentToast?: boolean }) => Promise<boolean>;
+  promoteQueueItem: (itemId: string) => Promise<void>;
+  shuffleQueue: () => Promise<void>;
 }
 
 const RoomContext = createContext<ListenRoomContextValue | null>(null);
@@ -133,6 +141,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   const mirror = useRef<{ key: string; localId: string | null; retryAt: number } | null>(null);
   const resolving = useRef(false);
   const seenQueueIds = useRef<Set<string>>(new Set());
+  const queueInitializedCode = useRef<string | null>(null);
   const lastCommandSeq = useRef(0);
   const pollNowRef = useRef<() => Promise<void>>(async () => {});
   const hostPushRef = useRef<() => Promise<void>>(async () => {});
@@ -180,6 +189,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     revision.current++;
     latest.current = { membership: null, room: null };
     mirror.current = null;
+    queueInitializedCode.current = null;
     seenQueueIds.current.clear();
     lastCommandSeq.current = 0;
     setMembership(null);
@@ -194,6 +204,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     if (!next?.code) throw Error('Relay-сервер вернул неполный ответ (нет данных комнаты)');
     revision.current++;
     mirror.current = null;
+    queueInitializedCode.current = next.code;
     seenQueueIds.current = new Set((next.queue ?? []).map((q) => q.id));
     lastCommandSeq.current = next.pendingCommand?.seq ?? 0;
     const member = { ...session, code: next.code, syncEnabled: true };
@@ -426,21 +437,31 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     }
   }, [isHost, room, tr]);
 
-  // Host auto-enqueues guest tracks into live MORA playback queue when autoEnqueueGuests is enabled.
+  // Notify all members when friends queue tracks, and auto-enqueue them onto the host's live player.
   useEffect(() => {
-    if (!room || !isHost || !autoEnqueueGuests) return;
-    const fresh = room.queue.filter((item) => {
+    if (!room) return;
+    if (queueInitializedCode.current !== room.code) {
+      queueInitializedCode.current = room.code;
+      seenQueueIds.current = new Set((room.queue ?? []).map((item) => item.id));
+      return;
+    }
+    const fresh = (room.queue ?? []).filter((item) => {
       if (seenQueueIds.current.has(item.id)) return false;
       seenQueueIds.current.add(item.id);
       return !item.addedById || item.addedById !== memberId;
     });
     if (!fresh.length) return;
     for (const item of fresh) {
-      void resolveRoomTrack(item).then((trackId) => {
-        if (trackId) controller.addToQueue([trackId]);
-      }).catch(() => {});
+      const who = item.addedBy || tr('Участник', 'Member');
+      useApp.getState().toast(tr(`${who} добавил(а) «${item.title}» в очередь комнаты`, `${who} added "${item.title}" to the room queue`));
+      if (isHost && autoEnqueueGuests) {
+        const atTop = room.queue[0]?.id === item.id && room.queue.length > 1;
+        void resolveRoomTrack(item).then((trackId) => {
+          if (trackId) controller.addToQueue([trackId], atTop);
+        }).catch(() => {});
+      }
     }
-  }, [autoEnqueueGuests, isHost, memberId, room]);
+  }, [autoEnqueueGuests, isHost, memberId, room, tr]);
 
   // Guest playback mirror & drift correction + nextTrack pre-warming.
   useEffect(() => {
@@ -505,10 +526,69 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     const r = latest.current.room;
     if (!m || !r) return;
     const senderName = r.members.find((x) => x.id === m.memberId)?.name ?? r.hostName;
+    emitLocalReactionBurst(emoji, senderName);
     try {
       updateRoom(await roomReact(m.mode, m.relayUrl, r.code, emoji, { memberId: m.memberId, from: senderName }));
     } catch { /* non-fatal */ }
   }, [updateRoom]);
+
+  const enqueueToRoom = useCallback(async (track: RoomTrack, opts?: { playNext?: boolean; silentToast?: boolean }) => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r) return false;
+    const senderName = r.members.find((x) => x.id === m.memberId)?.name ?? m.name ?? r.hostName;
+    try {
+      const next = await roomAddQueue(m.mode, m.relayUrl, {
+        ...track,
+        code: r.code,
+        memberId: m.memberId,
+        addedBy: senderName,
+        ...(opts?.playNext ? { playNext: true } : {}),
+      });
+      for (const item of next.queue ?? []) seenQueueIds.current.add(item.id);
+      updateRoom(next);
+      if (!opts?.silentToast) {
+        useApp.getState().toast(
+          opts?.playNext
+            ? tr(`«${track.title}» сыграет следующим в комнате`, `"${track.title}" will play next in the room`)
+            : tr(`«${track.title}» добавлен в очередь комнаты`, `"${track.title}" added to room queue`),
+        );
+      }
+      return true;
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+      return false;
+    }
+  }, [tr, updateRoom]);
+
+  const promoteQueueItem = useCallback(async (itemId: string) => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r) return;
+    try {
+      updateRoom(await roomPromoteQueueItem(m.mode, m.relayUrl, r.code, itemId, {
+        memberId: m.memberId,
+        hostToken: m.hostToken || undefined,
+      }));
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [updateRoom]);
+
+  const shuffleQueue = useCallback(async () => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r) return;
+    try {
+      updateRoom(await roomShuffleQueue(m.mode, m.relayUrl, r.code, {
+        memberId: m.memberId,
+        hostToken: m.hostToken || undefined,
+      }));
+      useApp.getState().toast(tr('Очередь комнаты перемешана', 'Room queue shuffled'));
+    } catch (e) {
+      useApp.getState().toast((e as Error).message, 'error');
+    }
+  }, [tr, updateRoom]);
 
   const sendChat = useCallback(async (text: string) => {
     const m = latest.current.membership;
@@ -595,5 +675,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     sendCommand,
     setDjMode,
     transferHost,
+    enqueueToRoom,
+    promoteQueueItem,
+    shuffleQueue,
   }}>{children}</RoomContext.Provider>;
 }

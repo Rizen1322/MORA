@@ -205,7 +205,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
   const prune = (now = Date.now()) => {
     if (!room) return;
     if (Array.isArray(room.reactions)) {
-      room.reactions = room.reactions.filter((r) => now - r.at <= REACTION_TTL_MS).slice(-12);
+      room.reactions = room.reactions.filter((r) => now - r.at <= REACTION_TTL_MS).slice(-40);
     }
     if (room.members.length > 1) {
       const host = room.members[0];
@@ -501,7 +501,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     },
   );
 
-  app.post<{ Body: { code?: string; memberId?: string; trackId?: string; title?: string; artist?: string; coverUrl?: string | null; source?: string; externalId?: string; addedBy?: string } }>(
+  app.post<{ Body: { code?: string; memberId?: string; trackId?: string; title?: string; artist?: string; coverUrl?: string | null; source?: string; externalId?: string; addedBy?: string; playNext?: boolean } }>(
     '/api/room/queue',
     async (request, reply) => {
       const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
@@ -526,8 +526,56 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         addedById: typeof request.body?.memberId === 'string' ? request.body.memberId : null,
         addedAt: now,
       };
-      const nextQueue = [...room.queue.slice(-99), item];
-      room.queue = room.djMode === 'round-robin' ? interleaveRoundRobin(nextQueue) : nextQueue;
+      if (request.body?.playNext === true) {
+        room.queue = [item, ...room.queue.slice(0, 99)];
+      } else {
+        const nextQueue = [...room.queue.slice(-99), item];
+        room.queue = room.djMode === 'round-robin' ? interleaveRoundRobin(nextQueue) : nextQueue;
+      }
+      events.emit({ type: 'room', code: room.code });
+      return { room, serverNow: Date.now() };
+    },
+  );
+
+  app.post<{ Body: { code?: string; memberId?: string; hostToken?: string; itemId?: string } }>(
+    '/api/room/queue/promote',
+    async (request, reply) => {
+      const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
+      if (!room || room.code !== code) return reply.code(404).send({ error: 'Комната не найдена' });
+      const isHost = !!hostToken && request.body?.hostToken === hostToken;
+      const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : '';
+      const isMember = !!memberId && room.members.some((m) => m.id === memberId);
+      if (!isHost && !(room.djMode === 'collaborative' && isMember)) {
+        return reply.code(403).send({ error: 'Только хост или общий DJ может менять порядок очереди' });
+      }
+      const itemId = typeof request.body?.itemId === 'string' ? request.body.itemId : '';
+      const idx = room.queue.findIndex((q) => q.id === itemId);
+      if (idx > 0) {
+        const [item] = room.queue.splice(idx, 1);
+        room.queue = [item, ...room.queue];
+        events.emit({ type: 'room', code: room.code });
+      }
+      return { room, serverNow: Date.now() };
+    },
+  );
+
+  app.post<{ Body: { code?: string; memberId?: string; hostToken?: string } }>(
+    '/api/room/queue/shuffle',
+    async (request, reply) => {
+      const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
+      if (!room || room.code !== code) return reply.code(404).send({ error: 'Комната не найдена' });
+      const isHost = !!hostToken && request.body?.hostToken === hostToken;
+      const memberId = typeof request.body?.memberId === 'string' ? request.body.memberId : '';
+      const isMember = !!memberId && room.members.some((m) => m.id === memberId);
+      if (!isHost && !(room.djMode === 'collaborative' && isMember)) {
+        return reply.code(403).send({ error: 'Только хост или общий DJ может перемешивать очередь' });
+      }
+      const copy = [...room.queue];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      room.queue = copy;
       events.emit({ type: 'room', code: room.code });
       return { room, serverNow: Date.now() };
     },
@@ -577,7 +625,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
       const from = member?.name || cleanName(request.body?.from, room.hostName, 32);
       touchMember(memberId, now);
       prune(now);
-      room.reactions = [...(room.reactions ?? []).slice(-11), { id: randomUUID(), emoji, from, at: now }];
+      room.reactions = [...(room.reactions ?? []).slice(-39), { id: randomUUID(), emoji, from, at: now }];
       events.emit({ type: 'room', code: room.code });
       return { room, serverNow: Date.now() };
     },

@@ -13,6 +13,9 @@ import { Cover, Menu } from '../components/common.tsx';
 import { react } from '../components/TrackList.tsx';
 import { TrackMenu } from '../components/TrackMenu.tsx';
 import { openVersionPanel } from '../components/VersionPanel.tsx';
+import { roomTrackFromLibrary, roomTrackFromPublic } from '../lib/room-client.ts';
+import { useOptionalListenRoom } from '../components/ListenRoomProvider.tsx';
+import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
 type Filter = 'all' | PublicSource | 'local';
@@ -166,6 +169,8 @@ export function SearchPage() {
 
 function LocalRow({ t, id, active, onPlay }: { t: Track; id: string; active: boolean; onPlay: () => void }) {
   const { tr } = useT();
+  const roomCtx = useOptionalListenRoom();
+  const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
   const current = useApp((s) => s.player.queue[s.player.index]?.trackId);
   const toast = useApp((s) => s.toast);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -173,6 +178,16 @@ function LocalRow({ t, id, active, onPlay }: { t: Track; id: string; active: boo
     e.preventDefault();
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setMenu({ x: r.right - 220, y: r.bottom + 4 });
+  };
+  const queueLocal = () => {
+    if (inRoom && roomCtx) {
+      void roomCtx.enqueueToRoom(roomTrackFromLibrary(t)).then((ok) => {
+        if (ok && roomCtx.isHost) controller.addToQueue([t.id]);
+      });
+    } else {
+      controller.addToQueue([t.id]);
+      toast(tr('Добавлено в очередь', 'Added to queue'));
+    }
   };
   return <div id={`sr-${id}`} role="option" aria-selected={active} className={`search-row ${active ? 'selected' : ''} ${current === t.id ? 'playing' : ''}`}>
     <button className="search-row-main" onClick={onPlay} aria-label={`${tr('Слушать', 'Play')}: ${t.title}`}>
@@ -182,7 +197,7 @@ function LocalRow({ t, id, active, onPlay }: { t: Track; id: string; active: boo
     <span className="search-row-time tnum">{fmtTime(t.duration)}</span>
     <div className="search-row-actions">
       <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label={tr('Нравится', 'Like')} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}><Heart size={18} weight={t.reaction > 0 ? 'fill' : 'regular'} /></button>
-      <button className="icon-btn" aria-label={`${tr('В очередь', 'Add to queue')}: ${t.title}`} title={tr('В очередь', 'Add to queue')} disabled={t.status !== 'ok'} onClick={() => { controller.addToQueue([t.id]); toast(tr('Добавлено в очередь', 'Added to queue')); }}><ListPlus size={18} /></button>
+      <button className="icon-btn" aria-label={`${inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')}: ${t.title}`} title={inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')} disabled={t.status !== 'ok'} onClick={queueLocal}><ListPlus size={18} /></button>
       <button className="icon-btn" aria-label={`${tr('Действия', 'Actions')}: ${t.title}`} aria-haspopup="menu" aria-expanded={!!menu} onClick={openMenu}><DotsThree size={20} weight="bold" /></button>
     </div>
     {menu && <TrackMenu track={t} x={menu.x} y={menu.y} onClose={() => setMenu(null)} onPlay={onPlay} />}
@@ -210,6 +225,8 @@ export function TrackActionsMenu({ title, className = '', children }: { title: s
 
 export function PublicRow({ t, id, active, onPlay, compact = false }: { t: PublicTrack; id: string; active: boolean; onPlay: () => void; compact?: boolean }) {
   const { tr } = useT();
+  const roomCtx = useOptionalListenRoom();
+  const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
   const warmup = useIntentWarmup(t.audioProvider, t.externalId, active);
   const prep = usePublicPlayback();
   const tracks = useApp((s) => s.tracks);
@@ -221,6 +238,17 @@ export function PublicRow({ t, id, active, onPlay, compact = false }: { t: Publi
   const credits = publicTrackArtistLinks(t);
   const albumLink = t.source === 'ytmusic' && /^MPRE[\w-]{6,80}$/.test(t.albumId ?? '') ? publicAlbumHref(t.albumId!) : null;
   const withTrack = (fn: (track: Track) => unknown) => { void ensurePublic(t).then(fn).catch((e) => toast((e as Error).message, 'error')); };
+  const queuePublic = (playNext = false) => {
+    if (inRoom && roomCtx) {
+      void roomCtx.enqueueToRoom(roomTrackFromPublic(t), { playNext }).then(async (ok) => {
+        if (!ok || !roomCtx.isHost) return;
+        const ensured = await publicPlayer.ensure(asCatalog(t));
+        controller.addToQueue([ensured], playNext);
+      }).catch((e) => toast((e as Error).message, 'error'));
+    } else {
+      void publicPlayer.enqueue(asCatalog(t), playNext);
+    }
+  };
   return <div {...warmup} id={`sr-${id}`} role="option" aria-selected={active} className={`search-row ${active ? 'selected' : ''} ${known && current === known ? 'playing' : ''}`}>
     <div className="search-row-main">
       <button className="search-row-art" onClick={onPlay} aria-label={`${tr('Слушать', 'Play')}: ${t.title}`} disabled={!t.playable}><Cover url={t.coverUrl} seed={t.externalId} size={44} />{busy ? <SpinnerGap size={20} className="spin" /> : <Play size={18} weight="fill" />}</button>
@@ -230,12 +258,12 @@ export function PublicRow({ t, id, active, onPlay, compact = false }: { t: Publi
     <span className="search-row-time tnum">{t.duration ? fmtTime(t.duration) : ''}</span>
     <div className="search-row-actions">
       <button className={`icon-btn ${lib && lib.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!lib && lib.reaction > 0} aria-label={`${tr('Нравится', 'Like')}: ${t.title}`} onClick={() => withTrack((x) => react(x, x.reaction > 0 ? 0 : 1))}><Heart size={18} weight={lib && lib.reaction > 0 ? 'fill' : 'regular'} /></button>
-      {!compact && <button className="icon-btn" aria-label={`${tr('В очередь', 'Add to queue')}: ${t.title}`} title={tr('В очередь', 'Add to queue')} onClick={() => void publicPlayer.enqueue(asCatalog(t))}><ListPlus size={18} /></button>}
+      {!compact && <button className="icon-btn" aria-label={`${inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')}: ${t.title}`} title={inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')} onClick={() => queuePublic(false)}><ListPlus size={18} /></button>}
       <TrackActionsMenu title={t.title}>
         {((t.source === 'ytmusic' && /^UC[\w-]{22}$/.test(t.artistId ?? '')) || (t.source === 'soundcloud' && /^\d{1,20}$/.test(t.artistId ?? ''))) && credits[0] && <a role="menuitem" href={credits[0].href}>{tr('Открыть исполнителя', 'Open artist')}</a>}
         {albumLink && <a role="menuitem" href={albumLink}>{tr('Открыть альбом', 'Open album')}</a>}
-        <button role="menuitem" onClick={() => void publicPlayer.enqueue(asCatalog(t), true)}><ArrowBendDownRight size={17} /> {tr('Играть следующим', 'Play next')}</button>
-        <button role="menuitem" onClick={() => void publicPlayer.enqueue(asCatalog(t))}><ListPlus size={17} /> {tr('Добавить в очередь', 'Add to queue')}</button>
+        <button role="menuitem" onClick={() => queuePublic(true)}><ArrowBendDownRight size={17} /> {inRoom ? tr('Следующим в комнате', 'Play next in room') : tr('Играть следующим', 'Play next')}</button>
+        <button role="menuitem" onClick={() => queuePublic(false)}><ListPlus size={17} /> {inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('Добавить в очередь', 'Add to queue')}</button>
         <button role="menuitem" disabled={!!lib?.saved} onClick={() => withTrack(async (x) => { await api.saveTrack(x.id); useApp.getState().upsertTrack({ ...x, saved: true }); toast(tr(`«${x.title}» в медиатеке`, `"${x.title}" saved to library`), 'success'); })}><Plus size={17} /> {lib?.saved ? tr('Уже в медиатеке', 'Already in library') : tr('Сохранить в медиатеку', 'Save to library')}</button>
         <button role="menuitem" disabled={!!lib?.pinned} onClick={() => void api.download({ provider: t.audioProvider, externalId: t.externalId, title: t.title }).then(() => toast(tr('Скачиваем — прогресс в «Загрузках»', 'Downloading — see progress in Downloads'))).catch((e) => toast((e as Error).message, 'error'))}><DownloadSimple size={17} /> {lib?.pinned ? tr('Скачано', 'Downloaded') : tr('Скачать', 'Download')}</button>
         <button role="menuitem" onClick={() => void startRadio({ title: t.title, artist: t.artist })}><Radio size={17} /> {tr('Радио по треку', 'Track radio')}</button>

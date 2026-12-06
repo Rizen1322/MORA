@@ -48,7 +48,7 @@ import { useListenRoom } from './ListenRoomProvider.tsx';
 import { ListenRoomQueue } from './ListenRoomQueue.tsx';
 import { useT } from '../i18n/index.ts';
 
-const REACTION_EMOJIS = ['🔥', '❤️', '👏', '🤯', '🎧'] as const;
+const REACTION_EMOJIS = ['🔥', '❤️', '👏', '🤯', '🎧', '😭', '💃', '⚡'] as const;
 
 export function ListenRoomGroup() {
   const { tr } = useT();
@@ -77,6 +77,8 @@ export function ListenRoomGroup() {
     sendCommand,
     setDjMode,
     transferHost,
+    promoteQueueItem,
+    shuffleQueue,
   } = useListenRoom();
   const autoEnqueueGuests = useRoomStore((s) => s.autoEnqueueGuests);
   const setAutoEnqueueGuests = useRoomStore((s) => s.setAutoEnqueueGuests);
@@ -675,6 +677,7 @@ export function ListenRoomGroup() {
               queue={room.queue}
               canPlay={isHost || !syncEnabled}
               isHost={isHost}
+              canControlQueue={isHost || djMode === 'collaborative'}
               memberId={membership?.memberId}
               busy={busy || reconnecting}
               startingQueue={startingQueue}
@@ -682,6 +685,8 @@ export function ListenRoomGroup() {
               onAddLink={(link) => void addLink(link)}
               onPlay={(index) => void playSharedQueue(index)}
               onRemove={(itemId) => void removeQueueItem(itemId)}
+              onPromote={(itemId) => void promoteQueueItem(itemId)}
+              onShuffle={() => void shuffleQueue()}
               onClear={() => void clearQueue()}
               onAddCurrent={currentTrack ? () => void addTrack(roomTrackFromLibrary(currentTrack)) : undefined}
             />

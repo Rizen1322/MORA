@@ -124,7 +124,7 @@ export class RoomDurableObject {
     if (!this.room) return false;
     let changed = false;
     if (Array.isArray(this.room.reactions)) {
-      const fresh = this.room.reactions.filter((r) => now - r.at <= REACTION_TTL_MS).slice(-12);
+      const fresh = this.room.reactions.filter((r) => now - r.at <= REACTION_TTL_MS).slice(-40);
       if (fresh.length !== this.room.reactions.length) {
         this.room.reactions = fresh;
         changed = true;
@@ -458,22 +458,62 @@ export class RoomDurableObject {
       if (!trackId) return json({ error: 'Укажите trackId' }, 400);
       const now = Date.now();
       this.touchMember(typeof body.memberId === 'string' ? body.memberId : '', now);
-      const nextQueue = [
-        ...this.room.queue.slice(-99),
-        {
-          id: crypto.randomUUID(),
-          trackId,
-          title: cleanText(body.title, trackId, 160),
-          artist: cleanText(body.artist, 'Неизвестный исполнитель', 160),
-          coverUrl: cleanOptionalUrl(body.coverUrl),
-          source: typeof body.source === 'string' ? body.source : null,
-          externalId: typeof body.externalId === 'string' ? body.externalId : null,
-          addedBy: cleanText(body.addedBy, this.room.hostName),
-          addedById: typeof body.memberId === 'string' ? body.memberId : null,
-          addedAt: now,
-        },
-      ];
-      this.room.queue = this.room.djMode === 'round-robin' ? interleaveRoundRobin(nextQueue) : nextQueue;
+      const item = {
+        id: crypto.randomUUID(),
+        trackId,
+        title: cleanText(body.title, trackId, 160),
+        artist: cleanText(body.artist, 'Неизвестный исполнитель', 160),
+        coverUrl: cleanOptionalUrl(body.coverUrl),
+        source: typeof body.source === 'string' ? body.source : null,
+        externalId: typeof body.externalId === 'string' ? body.externalId : null,
+        addedBy: cleanText(body.addedBy, this.room.hostName),
+        addedById: typeof body.memberId === 'string' ? body.memberId : null,
+        addedAt: now,
+      };
+      if (body.playNext === true) {
+        this.room.queue = [item, ...this.room.queue.slice(0, 99)];
+      } else {
+        const nextQueue = [...this.room.queue.slice(-99), item];
+        this.room.queue = this.room.djMode === 'round-robin' ? interleaveRoundRobin(nextQueue) : nextQueue;
+      }
+      await this.save();
+      this.broadcast();
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'queue' && subAction === 'promote') {
+      const body = await readJson();
+      const isHost = !!this.hostToken && body.hostToken === this.hostToken;
+      const memberId = typeof body.memberId === 'string' ? body.memberId : '';
+      const isMember = !!memberId && this.room.members.some((m) => m.id === memberId);
+      if (!isHost && !(this.room.djMode === 'collaborative' && isMember)) {
+        return json({ error: 'Только хост или общий DJ может менять порядок очереди' }, 403);
+      }
+      const itemId = typeof body.itemId === 'string' ? body.itemId : '';
+      const idx = this.room.queue.findIndex((q) => q.id === itemId);
+      if (idx > 0) {
+        const [item] = this.room.queue.splice(idx, 1);
+        this.room.queue = [item, ...this.room.queue];
+        await this.save();
+        this.broadcast();
+      }
+      return json({ room: this.room, serverNow: Date.now() });
+    }
+
+    if (request.method === 'POST' && action === 'queue' && subAction === 'shuffle') {
+      const body = await readJson();
+      const isHost = !!this.hostToken && body.hostToken === this.hostToken;
+      const memberId = typeof body.memberId === 'string' ? body.memberId : '';
+      const isMember = !!memberId && this.room.members.some((m) => m.id === memberId);
+      if (!isHost && !(this.room.djMode === 'collaborative' && isMember)) {
+        return json({ error: 'Только хост или общий DJ может перемешивать очередь' }, 403);
+      }
+      const copy = [...this.room.queue];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      this.room.queue = copy;
       await this.save();
       this.broadcast();
       return json({ room: this.room, serverNow: Date.now() });
@@ -517,7 +557,7 @@ export class RoomDurableObject {
       this.touchMember(memberId, now);
       this.prune(now);
       this.room.reactions = [
-        ...(this.room.reactions ?? []).slice(-11),
+        ...(this.room.reactions ?? []).slice(-39),
         { id: crypto.randomUUID(), emoji, from, at: now },
       ];
       await this.save();

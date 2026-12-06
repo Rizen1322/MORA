@@ -11,6 +11,9 @@ import { Cover, Modal, PromptModal, Switch } from '../components/common.tsx';
 import { SleeveScene } from '../components/SleeveScene.tsx';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { TrackList, type SortKey } from '../components/TrackList.tsx';
+import { roomTrackFromLibrary } from '../lib/room-client.ts';
+import { useOptionalListenRoom } from '../components/ListenRoomProvider.tsx';
+import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
 type Filter = 'liked' | 'nodislike' | 'analyzed' | 'beat' | 'issues';
@@ -370,6 +373,8 @@ export function LibraryPage() {
   }, [all, q, filters, bpmMin, bpmMax, energyBand, camelotFilter, sort, blacklist, blocked, facet, group]);
   useEffect(() => { setSelected(new Set()); setAnchor(undefined); }, [tab, group]);
   const visibleSelected = filtered.filter(t => selected.has(t.id)).map(t => t.id);
+  const roomCtx = useOptionalListenRoom();
+  const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
   const selection = selecting ? {
     ids: selected,
     toggle: (id: string, range: boolean) => {
@@ -578,7 +583,19 @@ export function LibraryPage() {
               setSelecting(!selecting); setSelected(new Set()); setAnchor(undefined);
             }}>{selecting ? tr('Готово', 'Done') : tr('Выбрать треки', 'Select tracks')}</button>
             {selecting && <><span className="caption muted">{tr('Выбрано', 'Selected')} {visibleSelected.length}</span>
-              {!blacklist && <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length} onClick={() => controller.addToQueue(visibleSelected)}>{tr('В очередь', 'Queue')}</button>}
+              {!blacklist && <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length} onClick={() => {
+                if (inRoom && roomCtx) {
+                  const picks = visibleSelected.slice(0, 15).map((id) => useApp.getState().tracks.get(id)).filter((t): t is Track => !!t && t.status === 'ok');
+                  void (async () => {
+                    for (let i = 0; i < picks.length; i++) {
+                      const ok = await roomCtx.enqueueToRoom(roomTrackFromLibrary(picks[i]), { silentToast: i < picks.length - 1 });
+                      if (ok && roomCtx.isHost) controller.addToQueue([picks[i].id]);
+                    }
+                  })();
+                } else {
+                  controller.addToQueue(visibleSelected);
+                }
+              }}>{inRoom ? tr('В очередь комнаты', 'Queue in room') : tr('В очередь', 'Queue')}</button>}
               <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length || savingHidden} onClick={() => void setBlockedTracks(visibleSelected)}>
                 {blacklist ? tr('Вернуть в медиатеку', 'Restore to library') : tr('Скрыть из медиатеки', 'Hide from library')}
               </button>

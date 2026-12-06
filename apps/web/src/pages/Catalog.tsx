@@ -18,6 +18,9 @@ import { startArtistRadio } from '../lib/radio.ts';
 import { useCatalogResource, type CatalogCacheEntry } from '../lib/catalog-resource.ts';
 import { tr, useT } from '../i18n/index.ts';
 import { TrackActionsMenu, useRecentSearches } from './Search.tsx';
+import { roomTrackFromCatalog } from '../lib/room-client.ts';
+import { useOptionalListenRoom } from '../components/ListenRoomProvider.tsx';
+import { useRoomStore } from '../store/room.ts';
 import '../styles/catalog.css';
 
 const SAVED_KEY = 'automix.catalog.artists';
@@ -143,12 +146,25 @@ function AlbumCard({ album, onVisit }: { album: CatalogAlbum; onVisit?: () => vo
 
 function CatalogTracks({ tracks, label, artwork = true, albums = true, queueTracks = tracks, context = { type: 'search', label }, onPlay }: { tracks: CatalogTrack[]; label: string; artwork?: boolean; albums?: boolean; queueTracks?: CatalogTrack[]; context?: PlayContext; onPlay?: () => void }) {
   const { tr } = useT();
+  const roomCtx = useOptionalListenRoom();
+  const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
   const preparation = useCatalogPlayback();
   const library = useApp((s) => s.tracks);
   const player = useApp(useShallow((s) => ({ queue: s.player.queue, index: s.player.index })));
   const reactions = useReactions((s) => s.values);
   const current = player.queue[player.index]?.trackId;
   const play = (track: CatalogTrack) => { onPlay?.(); void catalogPlayer.play(queueTracks, queueTracks.indexOf(track), context); };
+  const enqueueTrack = (track: CatalogTrack) => {
+    if (inRoom && roomCtx) {
+      void roomCtx.enqueueToRoom(roomTrackFromCatalog(track, 'yandex')).then(async (ok) => {
+        if (!ok || !roomCtx.isHost) return;
+        const id = await catalogPlayer.ensure(track);
+        controller.addToQueue([id]);
+      }).catch((e) => useApp.getState().toast((e as Error).message, 'error'));
+    } else {
+      void catalogPlayer.enqueue(track);
+    }
+  };
   return <div className={`catalog-track-list ${artwork ? '' : 'no-art'} ${albums ? '' : 'no-album'}`} role="list" aria-label={label}>
     {tracks.map((track, i) => {
       const known = catalogPlayer.known(track), busy = preparation.pending.includes(track.externalId);
@@ -174,9 +190,9 @@ function CatalogTracks({ tracks, label, artwork = true, albums = true, queueTrac
           <button className={`icon-btn catalog-dislike ${reaction < 0 ? 'liked' : ''}`} aria-pressed={reaction < 0} aria-label={reaction < 0 ? tr(`Убрать дизлайк: ${track.title}`, `Remove dislike: ${track.title}`) : tr(`Не нравится: ${track.title}`, `Dislike: ${track.title}`)} title={tr('Не нравится · Яндекс Музыка', 'Dislike · Yandex Music')} onClick={() => void catalogReact(track, reaction < 0 ? 0 : -1)}><ThumbsDown size={18} weight={reaction < 0 ? 'fill' : 'regular'} /></button>
           <button className="icon-btn catalog-save-button" aria-label={known ? tr(`В медиатеке: ${track.title}`, `In library: ${track.title}`) : tr(`Добавить в медиатеку: ${track.title}`, `Add to library: ${track.title}`)} title={known ? tr('В медиатеке', 'In library') : tr('Добавить в медиатеку', 'Add to library')} disabled={!!known || busy || !available} onClick={() => void catalogPlayer.save(track)}>
           {busy ? <SpinnerGap className="catalog-spin" size={18} /> : known ? <Check size={18} /> : <Plus size={18} />}</button>
-          <button className="icon-btn catalog-queue-button" aria-label={tr(`В очередь: ${track.title}`, `Queue: ${track.title}`)} title={tr('Добавить в очередь', 'Add to queue')} disabled={busy || !available} onClick={() => void catalogPlayer.enqueue(track)}><ListPlus size={19} /></button>
+          <button className="icon-btn catalog-queue-button" aria-label={tr(`${inRoom ? 'В очередь комнаты' : 'В очередь'}: ${track.title}`, `${inRoom ? 'Add to room queue' : 'Queue'}: ${track.title}`)} title={inRoom ? tr('Добавить в очередь комнаты', 'Add to room queue') : tr('Добавить в очередь', 'Add to queue')} disabled={busy || !available} onClick={() => enqueueTrack(track)}><ListPlus size={19} /></button>
           <TrackActionsMenu className="catalog-options" title={track.title}>
-            <button role="menuitem" disabled={busy || !available} onClick={() => void catalogPlayer.enqueue(track)}><ListPlus size={19} />{tr('Добавить в очередь', 'Add to queue')}</button>
+            <button role="menuitem" disabled={busy || !available} onClick={() => enqueueTrack(track)}><ListPlus size={19} />{inRoom ? tr('Добавить в очередь комнаты', 'Add to room queue') : tr('Добавить в очередь', 'Add to queue')}</button>
             <button role="menuitem" disabled={!!known || busy || !available} onClick={() => void catalogPlayer.save(track)}><Plus size={19} />{known ? tr('Уже в медиатеке', 'Already in library') : tr('Добавить в медиатеку', 'Add to library')}</button>
             <button role="menuitem" onClick={() => void catalogReact(track, reaction < 0 ? 0 : -1)}><ThumbsDown size={19} weight={reaction < 0 ? 'fill' : 'regular'} />{reaction < 0 ? tr('Убрать дизлайк', 'Remove dislike') : tr('Не нравится', 'Dislike')}</button>
           </TrackActionsMenu></div>

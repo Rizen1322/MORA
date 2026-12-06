@@ -10,10 +10,15 @@ import { ConfirmModal, Cover, Menu, Modal, PromptModal } from './common.tsx';
 import { AutoTagModal } from './AutoTagModal.tsx';
 import { react } from './TrackList.tsx';
 import { desktop } from '../lib/desktop.ts';
+import { roomTrackFromLibrary } from '../lib/room-client.ts';
+import { useOptionalListenRoom } from './ListenRoomProvider.tsx';
+import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
 export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Track; x: number; y: number; onClose: () => void; onPlay: () => void; extra?: ReactNode }) {
   const { t, tr } = useT();
+  const roomCtx = useOptionalListenRoom();
+  const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
   const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | 'autotag' | null>(null);
   const [section, setSection] = useState<'discover' | 'info' | 'manage' | null>(null);
   const returnFocus = useRef(document.activeElement as HTMLElement | null);
@@ -35,20 +40,32 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
           <button
             role="menuitem"
             onClick={() => {
-              controller.addToQueue([track.id], true);
-              toast(tr(`«${track.title}» сыграет следующим`, `"${track.title}" will play next`));
+              if (inRoom && roomCtx) {
+                void roomCtx.enqueueToRoom(roomTrackFromLibrary(track), { playNext: true }).then((ok) => {
+                  if (ok && roomCtx.isHost) controller.addToQueue([track.id], true);
+                });
+              } else {
+                controller.addToQueue([track.id], true);
+                toast(tr(`«${track.title}» сыграет следующим`, `"${track.title}" will play next`));
+              }
             }}
           >
-            <ArrowBendDownRight size={18} /> {tr('Играть следующим', 'Play next')}
+            <ArrowBendDownRight size={18} /> {inRoom ? tr('Следующим в комнате', 'Play next in room') : tr('Играть следующим', 'Play next')}
           </button>
           <button
             role="menuitem"
             onClick={() => {
-              controller.addToQueue([track.id]);
-              toast(tr('Добавлено в очередь', 'Added to queue'));
+              if (inRoom && roomCtx) {
+                void roomCtx.enqueueToRoom(roomTrackFromLibrary(track)).then((ok) => {
+                  if (ok && roomCtx.isHost) controller.addToQueue([track.id]);
+                });
+              } else {
+                controller.addToQueue([track.id]);
+                toast(tr('Добавлено в очередь', 'Added to queue'));
+              }
             }}
           >
-            <ListPlus size={18} /> {tr('Добавить в очередь', 'Add to queue')}
+            <ListPlus size={18} /> {inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('Добавить в очередь', 'Add to queue')}
           </button>
           <button
             role="menuitem"

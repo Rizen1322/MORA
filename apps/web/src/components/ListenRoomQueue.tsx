@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { MagnifyingGlass, MusicNote, Play, Playlist, Plus, Trash } from '@phosphor-icons/react';
+import { ArrowUp, MagnifyingGlass, MusicNote, Play, Playlist, Plus, Shuffle, Trash } from '@phosphor-icons/react';
 import { useT } from '../i18n/index.ts';
 import { api, type ListenRoomQueueItem, type PublicSource } from '../lib/api.ts';
 import { normalizeRoomSearch, roomTrackFromLibrary, roomTrackFromPublic, roomTrackLink, type RoomTrack, type RoomTrackLink } from '../lib/room-client.ts';
@@ -24,7 +24,10 @@ export function ListenRoomQueue({
   onPlay,
   onAddCurrent,
   onRemove,
+  onPromote,
+  onShuffle,
   onClear,
+  canControlQueue = false,
 }: {
   queue: ListenRoomQueueItem[];
   busy: boolean;
@@ -37,7 +40,10 @@ export function ListenRoomQueue({
   onPlay: (index: number) => void;
   onAddCurrent?: () => void;
   onRemove?: (itemId: string) => void;
+  onPromote?: (itemId: string) => void;
+  onShuffle?: () => void;
   onClear?: () => void;
+  canControlQueue?: boolean;
 }) {
   const { tr } = useT();
   const order = useApp((s) => s.order);
@@ -120,6 +126,9 @@ export function ListenRoomQueue({
           {canPlay && queue.length > 0 && <button type="button" className="btn btn-primary btn-sm" disabled={busy || startingQueue} onClick={() => onPlay(0)}>
             <Play size={15} weight="fill" /> {playLabel}
           </button>}
+          {canControlQueue && queue.length > 1 && onShuffle && <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onShuffle} title={tr('Перемешать очередь', 'Shuffle queue')}>
+            <Shuffle size={15} /> {tr('Перемешать', 'Shuffle')}
+          </button>}
           {isHost && queue.length > 0 && onClear && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onClear} title={tr('Очистить очередь', 'Clear queue')}>
             <Trash size={15} /> {tr('Очистить', 'Clear')}
           </button>}
@@ -178,6 +187,9 @@ export function ListenRoomQueue({
                   </div>
                   {canPlay && <button type="button" className="icon-btn" disabled={busy || startingQueue}
                     aria-label={tr(`Играть с «${track.title}»`, `Play from “${track.title}”`)} onClick={() => onPlay(index)}><Play size={17} weight="fill" /></button>}
+                  {canControlQueue && index > 0 && onPromote && <button type="button" className="icon-btn" disabled={busy}
+                    aria-label={tr(`Поставить «${track.title}» следующим`, `Play "${track.title}" next`)} title={tr('Следующим в очереди', 'Play next in queue')}
+                    onClick={() => onPromote(track.id)}><ArrowUp size={15} /></button>}
                   {canRemove && <button type="button" className="icon-btn" disabled={busy}
                     aria-label={tr(`Удалить «${track.title}»`, `Remove “${track.title}”`)} title={tr('Удалить из очереди', 'Remove from queue')}
                     onClick={() => onRemove(track.id)}><Trash size={15} /></button>}

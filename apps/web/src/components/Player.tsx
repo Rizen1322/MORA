@@ -55,6 +55,7 @@ import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
 import { PartyMode } from './PartyMode.tsx';
 import { RoomLiveOverlay } from './RoomLiveOverlay.tsx';
+import { useOptionalListenRoom } from './ListenRoomProvider.tsx';
 import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
@@ -383,6 +384,8 @@ export function PlayerBar() {
   const setFull = useApp((s) => s.setFullPlayer);
   const room = useRoomStore((s) => s.room);
   const roomConnection = useRoomStore((s) => s.connectionState);
+  const roomCtx = useOptionalListenRoom();
+  const [reactPopOpen, setReactPopOpen] = useState(false);
   const t = trackOf(p.queue[p.index]?.trackId);
   const blend = useBlend(p);
   const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
@@ -431,16 +434,37 @@ export function PlayerBar() {
           <SlidersHorizontal size={20} />
         </button>
         {room ? (
-          <a
-            href="#/room"
-            className={`pb-room-pill ${roomConnection}`}
-            title={tr(`Комната ${room.code} · участников: ${room.members.length}`, `Room ${room.code} · members: ${room.members.length}`)}
-            aria-label={tr(`Комната ${room.code}`, `Room ${room.code}`)}
-          >
-            <span className="pb-room-dot" aria-hidden="true" />
-            <span>{room.code}</span>
-            <span className="pb-room-count">· {room.members.length}</span>
-          </a>
+          <div className="pb-room-wrap">
+            {reactPopOpen && roomCtx && (
+              <div className="pb-room-react-pop" role="group" aria-label={tr('Быстрые реакции комнаты', 'Quick room reactions')}>
+                {['🔥', '❤️', '👏', '🤯', '🎧', '⚡'].map((emoji) => (
+                  <button key={emoji} type="button" onClick={() => void roomCtx.sendReaction(emoji)}>
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              className="pb-room-react-btn"
+              aria-expanded={reactPopOpen}
+              aria-label={tr('Отправить реакцию в комнату', 'Send room reaction')}
+              title={tr('Быстрая реакция', 'Quick reaction')}
+              onClick={() => setReactPopOpen((v) => !v)}
+            >
+              🔥
+            </button>
+            <a
+              href="#/room"
+              className={`pb-room-pill ${roomConnection}`}
+              title={tr(`Комната ${room.code} · участников: ${room.members.length}`, `Room ${room.code} · members: ${room.members.length}`)}
+              aria-label={tr(`Комната ${room.code}`, `Room ${room.code}`)}
+            >
+              <span className="pb-room-dot" aria-hidden="true" />
+              <span>{room.code}</span>
+              <span className="pb-room-count">· {room.members.length}</span>
+            </a>
+          </div>
         ) : (
           <button
             className="icon-btn"

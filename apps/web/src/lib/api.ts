@@ -752,9 +752,14 @@ export const api = {
     source?: string | null;
     externalId?: string | null;
     addedBy?: string;
+    playNext?: boolean;
   }) => req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue', payload),
   roomRemoveQueueItem: (code: string, itemId: string, opts: { memberId?: string; hostToken?: string }) =>
     req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue/remove', { code, itemId, ...opts }),
+  roomPromoteQueueItem: (code: string, itemId: string, opts: { memberId?: string; hostToken?: string }) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue/promote', { code, itemId, ...opts }),
+  roomShuffleQueue: (code: string, opts: { memberId?: string; hostToken?: string }) =>
+    req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue/shuffle', { code, ...opts }),
   roomClearQueue: (code: string, hostToken: string) =>
     req<{ room: ListenRoom; serverNow?: number }>('POST', '/api/room/queue/clear', { code, hostToken }),
   roomReact: (code: string, emoji: string, opts: { memberId?: string; from?: string }) =>
