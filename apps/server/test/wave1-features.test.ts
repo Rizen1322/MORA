@@ -88,7 +88,7 @@ describe('Wave 1 server features', () => {
         automix: { djProfile: 'club', disabledDjStyles: ['beat-gate-cut', 'backspin-slam', 'nonexistent-style'] },
         ui: { theme: 'amoled' },
         downloads: { keepLikes: 999, maxCacheGb: 12.5 },
-        desktop: { discordRpc: true, globalHotkeys: false },
+        desktop: { discordRpc: true, globalHotkeys: false, discordShowPaused: false },
       },
     });
     expect(put.statusCode).toBe(200);
@@ -98,7 +98,10 @@ describe('Wave 1 server features', () => {
     expect(saved.ui.theme).toBe('amoled');
     expect(saved.downloads.keepLikes).toBe(200);
     expect(saved.downloads.maxCacheGb).toBe(12.5);
-    expect(saved.desktop).toEqual({ discordRpc: true, globalHotkeys: false, autoUpdateOnLaunch: false });
+    expect(saved.desktop).toEqual({
+      discordRpc: true, globalHotkeys: false, autoUpdateOnLaunch: false,
+      discordShowPaused: false, discordShowStyle: true, discordShowTimestamps: true,
+    });
 
     // Legacy 'emerald' theme normalizes to 'dark'; reset automix settings back to defaults
     const legacy = await app.app.inject({ method: 'PUT', url: '/api/settings', payload: { ui: { theme: 'emerald' as never }, automix: DEFAULT_AUTOMIX_SETTINGS } });
