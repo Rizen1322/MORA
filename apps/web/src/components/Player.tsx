@@ -55,6 +55,8 @@ import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
 import { PartyMode } from './PartyMode.tsx';
 import { RoomLiveOverlay } from './RoomLiveOverlay.tsx';
+import { PluginWidgets } from './PluginRuntime.tsx';
+import { QUICK_ROOM_REACTIONS, REACTION_LABELS, RoomReactionIcon } from './RoomReactionIcon.tsx';
 import { useOptionalListenRoom } from './ListenRoomProvider.tsx';
 import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
@@ -416,15 +418,19 @@ export function PlayerBar() {
       </div>
       <div className="pb-right">
         <div className="pb-right-top">
+          <PluginWidgets slot="player-bar" />
           {room && (
             <div className="pb-room-wrap">
               {reactPopOpen && roomCtx && (
                 <div className="pb-room-react-pop" role="group" aria-label={tr('Быстрые реакции комнаты', 'Quick room reactions')}>
-                  {['🔥', '❤️', '👏', '🤯', '🎧', '⚡'].map((emoji) => (
-                    <button key={emoji} type="button" onClick={() => void roomCtx.sendReaction(emoji)}>
-                      {emoji}
-                    </button>
-                  ))}
+                  {QUICK_ROOM_REACTIONS.map((emoji) => {
+                    const [ru, en] = REACTION_LABELS[emoji] ?? [emoji, emoji];
+                    return (
+                      <button key={emoji} type="button" aria-label={tr(ru, en)} title={tr(ru, en)} onClick={() => void roomCtx.sendReaction(emoji)}>
+                        <RoomReactionIcon emoji={emoji} size={20} />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <button
@@ -435,7 +441,7 @@ export function PlayerBar() {
                 title={tr('Быстрая реакция', 'Quick reaction')}
                 onClick={() => setReactPopOpen((v) => !v)}
               >
-                🔥
+                <RoomReactionIcon emoji="🔥" size={16} />
               </button>
               <a
                 href="#/room"
@@ -755,6 +761,7 @@ export function FullPlayer() {
         </div>
         <div className="fp-info">
           {custom.layout.controlsOrder.map(renderBlock)}
+          <PluginWidgets slot="player" onNavigate={close} />
           {p.transition?.fallback && (desktop ? <div className="caption player-next-help">{tr('Звук продолжается с простым переходом.', 'Playback continues with a plain crossfade.')} <button className="link" onClick={() => setShowQueue(true)}>{tr('Проверить следующий трек', 'Check next track')}</button><details><summary>{tr('Подробнее', 'Details')}</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}
         </div>
       </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, DotsSixVertical, Download, Eye, PaintBrush, Plus, Sliders, Trash, Upload, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, DotsSixVertical, Download, Eye, PaintBrush, Plus, PuzzlePiece, Sliders, Sparkle, Trash, Upload, X } from '@phosphor-icons/react';
 import {
   ACCENT_PRESETS,
   AI_STYLE_PROMPT_TEMPLATE,
@@ -24,13 +24,25 @@ import {
   type PlayerPresetId,
   type ScrubberStyle,
 } from '../lib/player-custom.ts';
+import {
+  AI_PLUGIN_PROMPT_TEMPLATE,
+  exportPluginJson,
+  importPluginJson,
+  installPlugin,
+  removePlugin,
+  STARTER_PLUGINS,
+  togglePlugin,
+  usePluginRuntime,
+  usePlugins,
+  type MoraPlugin,
+} from '../lib/plugins.ts';
 import { useApp } from '../store/app.ts';
-import { useDialogFocus } from './common.tsx';
+import { Switch, useDialogFocus } from './common.tsx';
 import { useT } from '../i18n/index.ts';
 
 export { OPEN_APPEARANCE_EDITOR, openAppearanceEditor };
 
-type Tab = 'style' | 'layout' | 'code';
+type Tab = 'style' | 'layout' | 'code' | 'plugins';
 const FONTS: Record<PlayerFontFamily, [string, string]> = {
   inherit: ['Стандартный MORA', 'Default MORA'],
   system: ['Системный', 'System UI'],
@@ -43,6 +55,8 @@ const PRESET_EN: Record<Exclude<PlayerPresetId, 'custom'>, [string, string]> = {
   'yandex-clean': ['Clean Bar', 'Simple progress bar without visual noise'],
   'vinyl-club': ['Vinyl Club', 'Large vinyl, large cover, and waveform'],
   minimal: ['Minimal', 'Maximum air, thin line, and quiet UI'],
+  'neon-studio': ['Neon Studio', 'Centered artwork, waveform, geometric grotesk'],
+  'warm-analog': ['Warm Analog', 'Classic vinyl, serif titles, warm backdrop'],
 };
 const PLAYER_BLOCK_EN: Record<string, string> = {
   meta: 'Title, artist, and album',
@@ -71,14 +85,19 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
   const backdropRef = useRef<HTMLDialogElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const pluginFileRef = useRef<HTMLInputElement>(null);
   useDialogFocus(dialogRef, onClose);
 
+  const plugins = usePlugins();
+  const pluginRuntime = usePluginRuntime();
   const [tab, setTab] = useState<Tab>('style');
   const [area, setArea] = useState<CustomBlock['area']>('player');
   const [editing, setEditing] = useState<CustomBlock['id'] | null>(null);
   const [cssDraft, setCssDraft] = useState(cfg.customCss);
   const [accentVar, setAccentVar] = useState(cfg.customVars['--accent'] ?? '');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [copiedPluginPrompt, setCopiedPluginPrompt] = useState(false);
+  const [pluginDraft, setPluginDraft] = useState('');
   const [peek, setPeek] = useState(false);
   const [dragged, setDragged] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
@@ -232,6 +251,49 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const copyPluginPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(AI_PLUGIN_PROMPT_TEMPLATE);
+      setCopiedPluginPrompt(true);
+      setTimeout(() => setCopiedPluginPrompt(false), 1800);
+      toast(tr('Промпт для ИИ-плагинов скопирован', 'AI plugin prompt copied'), 'success');
+    } catch {
+      toast(tr('Не удалось скопировать в буфер обмена', 'Failed to copy to clipboard'), 'error');
+    }
+  };
+
+  const installPluginFromText = (raw: string) => {
+    if (!raw.trim()) return;
+    try {
+      const parsed = importPluginJson(raw);
+      const saved = installPlugin(parsed);
+      setPluginDraft('');
+      setStatus(tr(`Плагин «${saved.name}» установлен`, `Plugin “${saved.name}” installed`));
+      toast(tr(`Плагин «${saved.name}» установлен`, `Plugin “${saved.name}” installed`), 'success');
+    } catch (err) {
+      toast((err as Error).message || tr('Некорректный JSON плагина', 'Invalid plugin JSON'), 'error');
+    }
+  };
+
+  const handleImportPluginFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      installPluginFromText(await file.text());
+    } catch {
+      toast(tr('Не удалось прочитать файл плагина', 'Failed to read plugin file'), 'error');
+    }
+  };
+
+  const handleExportPlugin = (plugin: MoraPlugin) => {
+    const blob = new Blob([exportPluginJson(plugin)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${plugin.id}.mora-plugin.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleExport = () => {
     const blob = new Blob([exportPlayerCustomJson(cfg)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -285,7 +347,13 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
             <Sliders size={16} /> {tr('Редактор макета', 'Layout editor')}
           </button>
           <button type="button" role="tab" aria-selected={tab === 'code'} className={`pc-tab ${tab === 'code' ? 'active' : ''}`} onClick={() => setTab('code')}>
-            <Code size={16} /> {tr('Свой CSS / JSON', 'Custom CSS / JSON')}
+            <Code size={16} /> {tr('CSS / JSON', 'CSS / JSON')}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'plugins'} className={`pc-tab ${tab === 'plugins' ? 'active' : ''}`} onClick={() => setTab('plugins')}>
+            <PuzzlePiece size={16} /> {tr('Плагины', 'Plugins')}
+            {plugins.filter((p) => p.enabled).length > 0 && (
+              <span className="pc-tab-count">{plugins.filter((p) => p.enabled).length}</span>
+            )}
           </button>
         </div>
 
@@ -337,6 +405,40 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   <span className="pc-slider-value">{cfg.app.radius === null ? tr('По теме', 'Theme') : `${cfg.app.radius} px`}</span>
                   <button type="button" className="icon-btn" aria-label={tr('Сбросить скругление приложения', 'Reset app rounding')} title={tr('По теме', 'Theme')} disabled={cfg.app.radius === null}
                     onClick={() => commit({ ...cfg, app: { ...cfg.app, radius: null } })}>
+                    <ArrowCounterClockwise size={16} />
+                  </button>
+                </div>
+              </div>
+              <div className="pc-row pc-slider-row">
+                <label htmlFor="app-blur">
+                  <span className="pc-row-title">{tr('Глубина стекла (Blur)', 'Glass blur depth')}</span>
+                  <span className="caption muted">{tr('Размытие док-панели, чата и всплывающих окон', 'Backdrop blur on live dock, chat, and overlays')}</span>
+                </label>
+                <div className="pc-slider-control">
+                  <input id="app-blur" className="range" type="range" min={0} max={32} step={2}
+                    value={cfg.app.glassBlur ?? 18} style={fill(cfg.app.glassBlur ?? 18, 0, 32)}
+                    aria-valuetext={cfg.app.glassBlur == null ? tr('По теме', 'Theme') : `${cfg.app.glassBlur} px`}
+                    onChange={(event) => commit({ ...cfg, app: { ...cfg.app, glassBlur: Number(event.target.value) } }, 'app-blur')} />
+                  <span className="pc-slider-value">{cfg.app.glassBlur == null ? tr('По теме', 'Theme') : `${cfg.app.glassBlur} px`}</span>
+                  <button type="button" className="icon-btn" aria-label={tr('Сбросить размытие', 'Reset blur')} title={tr('По теме', 'Theme')} disabled={cfg.app.glassBlur == null}
+                    onClick={() => commit({ ...cfg, app: { ...cfg.app, glassBlur: null } })}>
+                    <ArrowCounterClockwise size={16} />
+                  </button>
+                </div>
+              </div>
+              <div className="pc-row pc-slider-row">
+                <label htmlFor="app-ambient">
+                  <span className="pc-row-title">{tr('Интенсивность подсветки обложки', 'Ambient tint strength')}</span>
+                  <span className="caption muted">{tr('Насыщенность фонового свечения от обложки трека', 'Strength of dynamic artwork tinting')}</span>
+                </label>
+                <div className="pc-slider-control">
+                  <input id="app-ambient" className="range" type="range" min={0} max={100} step={5}
+                    value={cfg.app.ambientIntensity ?? 100} style={fill(cfg.app.ambientIntensity ?? 100, 0, 100)}
+                    aria-valuetext={cfg.app.ambientIntensity == null ? tr('По теме', 'Theme') : `${cfg.app.ambientIntensity}%`}
+                    onChange={(event) => commit({ ...cfg, app: { ...cfg.app, ambientIntensity: Number(event.target.value) } }, 'app-ambient')} />
+                  <span className="pc-slider-value">{cfg.app.ambientIntensity == null ? tr('100%', '100%') : `${cfg.app.ambientIntensity}%`}</span>
+                  <button type="button" className="icon-btn" aria-label={tr('Сбросить подсветку', 'Reset tint strength')} title={tr('По умолчанию', 'Default')} disabled={cfg.app.ambientIntensity == null}
+                    onClick={() => commit({ ...cfg, app: { ...cfg.app, ambientIntensity: null } })}>
                     <ArrowCounterClockwise size={16} />
                   </button>
                 </div>
@@ -595,6 +697,138 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   {tr('Применить', 'Apply')}
                 </button>
               </div>
+            </div>
+          )}
+
+          {tab === 'plugins' && (
+            <div className="pc-section">
+              <div className="pc-ai-help">
+                <strong>
+                  <Sparkle size={16} weight="duotone" style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+                  {tr('Создавайте свои плагины через ИИ', 'Create custom plugins with AI')}
+                </strong>
+                <ol>
+                  <li>{tr('Скопируйте готовый системный промпт — в нём описаны API плеера, виджеты и правила безопасности.', 'Copy the AI plugin prompt — it documents player APIs, widget tokens, and sandbox rules.')}</li>
+                  <li>{tr('Вставьте его в ChatGPT, Claude или Gemini и опишите свою идею (таймер, индикатор BPM, авто-громкость и т.д.).', 'Paste it into ChatGPT, Claude, or Gemini and describe what plugin you want.')}</li>
+                  <li>{tr('Вставьте полученный JSON ниже и нажмите «Установить плагин».', 'Paste the returned JSON below and click Install plugin.')}</li>
+                </ol>
+                <div className="pc-code-actions">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyPluginPrompt()}>
+                    {copiedPluginPrompt ? <Check size={15} /> : <Copy size={15} />}
+                    {tr('Скопировать промпт для ИИ-плагина', 'Copy AI plugin prompt')}
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => pluginFileRef.current?.click()}>
+                    <Upload size={15} /> {tr('Импорт .json', 'Import .json')}
+                  </button>
+                  <input
+                    ref={pluginFileRef}
+                    type="file"
+                    accept="application/json,.json"
+                    hidden
+                    onChange={(e) => void handleImportPluginFile(e.target.files?.[0])}
+                  />
+                </div>
+              </div>
+
+              <label className="pc-label" htmlFor="pc-plugin-json">
+                {tr('Установить плагин из JSON (от ИИ или друга)', 'Install plugin from JSON')}
+              </label>
+              <textarea
+                id="pc-plugin-json"
+                className="pc-textarea pc-plugin-textarea"
+                spellCheck={false}
+                placeholder={'{\n  "id": "my-plugin",\n  "name": "Мой плагин",\n  "version": "1.0.0",\n  "widget": { "slot": "player", "title": "Статус", "template": "{{bpm}} BPM" }\n}'}
+                value={pluginDraft}
+                onChange={(e) => setPluginDraft(e.target.value)}
+              />
+              <div className="pc-code-footer">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!pluginDraft.trim()}
+                  onClick={() => installPluginFromText(pluginDraft)}
+                >
+                  <Plus size={15} /> {tr('Установить плагин', 'Install plugin')}
+                </button>
+              </div>
+
+              <div className="pc-label">{tr('Готовые примеры (в 1 клик)', 'Starter examples (1 click)')}</div>
+              <div className="pc-plugin-starters">
+                {STARTER_PLUGINS.map((starter) => {
+                  const already = plugins.some((p) => p.id === starter.id);
+                  return (
+                    <div key={starter.id} className="pc-plugin-starter-card">
+                      <div>
+                        <strong>{starter.name}</strong>
+                        <p className="caption muted">{starter.description}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${already ? 'btn-ghost' : 'btn-secondary'}`}
+                        onClick={() => {
+                          installPlugin({ ...starter, enabled: true, createdAt: Date.now() });
+                          toast(tr(`Плагин «${starter.name}» установлен`, `Plugin “${starter.name}” installed`), 'success');
+                        }}
+                      >
+                        {already ? tr('Обновить', 'Reinstall') : tr('Установить', 'Install')}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="pc-label">{tr('Установленные плагины', 'Installed plugins')} ({plugins.length})</div>
+              {plugins.length === 0 ? (
+                <p className="caption muted">{tr('Пока ни одного плагина не установлено. Попробуйте готовый пример выше или сгенерируйте свой через ИИ.', 'No plugins installed yet. Try a starter example above or generate one with AI.')}</p>
+              ) : (
+                <div className="pc-plugin-list">
+                  {plugins.map((p) => {
+                    const err = pluginRuntime[p.id]?.error;
+                    return (
+                      <div key={p.id} className="pc-plugin-card">
+                        <div className="pc-plugin-card-head">
+                          <div className="pc-plugin-meta">
+                            <div className="pc-plugin-title-row">
+                              <strong>{p.name}</strong>
+                              <span className="pc-plugin-ver">v{p.version}</span>
+                              {p.widget && <span className="pc-plugin-badge">{tr('Виджет', 'Widget')}</span>}
+                              {p.css && <span className="pc-plugin-badge">CSS</span>}
+                              {p.script && <span className="pc-plugin-badge">JS</span>}
+                            </div>
+                            {p.description && <p className="caption muted">{p.description}</p>}
+                            {err && <p className="pc-plugin-err">{tr('Ошибка:', 'Error:')} {err}</p>}
+                          </div>
+                          <div className="pc-plugin-actions">
+                            <Switch
+                              checked={p.enabled}
+                              onChange={(val) => togglePlugin(p.id, val)}
+                              label={tr(`Включить плагин ${p.name}`, `Enable plugin ${p.name}`)}
+                            />
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={tr('Экспорт .json', 'Export .json')}
+                              aria-label={tr(`Экспортировать ${p.name}`, `Export ${p.name}`)}
+                              onClick={() => handleExportPlugin(p)}
+                            >
+                              <Download size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={tr('Удалить плагин', 'Remove plugin')}
+                              aria-label={tr(`Удалить ${p.name}`, `Remove ${p.name}`)}
+                              onClick={() => removePlugin(p.id)}
+                            >
+                              <Trash size={15} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

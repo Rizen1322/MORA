@@ -18,6 +18,7 @@ import { SETTINGS_PATHS, SettingsTabs } from './components/SettingsTabs.tsx';
 import { CatalogPlaybackNotice } from './components/CatalogPlaybackNotice.tsx';
 import { ListenRoomProvider } from './components/ListenRoomProvider.tsx';
 import { RoomReactionStage } from './components/RoomReactionStage.tsx';
+import { PluginRuntimeHost } from './components/PluginRuntime.tsx';
 
 const PlayerCustomizerModal = lazy(() => import('./components/PlayerCustomizerModal.tsx').then(m => ({ default: m.PlayerCustomizerModal })));
 const CommandPalette = lazy(() => import('./components/CommandPalette.tsx').then(m => ({ default: m.CommandPalette })));
@@ -299,6 +300,7 @@ function AppContent() {
       <Suspense fallback={null}><VersionPanel /></Suspense>
       <Toasts />
       <RoomReactionStage />
+      <PluginRuntimeHost />
       <UploadCard />
       <DropTarget />
     </div>
