@@ -4,7 +4,23 @@ import { desktop } from './desktop.ts';
 export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'center' | 'ambient';
+export type BackdropStyle = 'shader' | 'cover' | 'amoled';
 export type PlayerFontFamily = 'inherit' | 'system' | 'grotesk' | 'mono' | 'serif';
+
+export const OPEN_APPEARANCE_EDITOR = 'mora:open-appearance-editor';
+export function openAppearanceEditor(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(OPEN_APPEARANCE_EDITOR));
+}
+
+export const ACCENT_PRESETS: ReadonlyArray<{ id: string; label: string; enLabel: string; color: string | null }> = [
+  { id: 'default', label: 'По теме', enLabel: 'Theme', color: null },
+  { id: 'mint', label: 'Мята', enLabel: 'Mint', color: '#4ade9a' },
+  { id: 'rose', label: 'Роза', enLabel: 'Rose', color: '#ff6b8b' },
+  { id: 'amber', label: 'Янтарь', enLabel: 'Amber', color: '#f59e0b' },
+  { id: 'nord', label: 'Небо', enLabel: 'Nord', color: '#60a5fa' },
+  { id: 'violet', label: 'Фиолет', enLabel: 'Violet', color: '#a78bfa' },
+  { id: 'crimson', label: 'Рубин', enLabel: 'Crimson', color: '#f87171' },
+];
 export const PLAYER_BLOCKS = {
   meta: 'Название, артист и альбом',
   automix: 'AutoMix',
@@ -45,6 +61,7 @@ export interface PlayerCustomLayout {
   showVinyl: boolean;
   showAutomixPill: boolean;
   showBackdrop: boolean;
+  backdropStyle?: BackdropStyle;
   showVolume: boolean;
   showControlPanel: boolean;
   fontFamily: PlayerFontFamily;
@@ -274,6 +291,9 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
     ? lay.coverPosition
     : base.layout.coverPosition;
+  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader'
+    ? lay.backdropStyle
+    : 'shader';
   const blocks = sanitizeBlocks(r.blocks);
   const controlIds = [...base.layout.controlsOrder, ...blocks.filter((block) => block.area === 'player').map((block) => block.id)];
   const homeIds = [...ALL_HOME_BLOCKS, ...blocks.filter((block) => block.area === 'home').map((block) => block.id)];
@@ -299,6 +319,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showVinyl: boolChoice(lay?.showVinyl, base.layout.showVinyl),
       showAutomixPill: boolChoice(lay?.showAutomixPill, base.layout.showAutomixPill),
       showBackdrop: boolChoice(lay?.showBackdrop, base.layout.showBackdrop),
+      backdropStyle,
       showVolume: boolChoice(lay?.showVolume, base.layout.showVolume),
       showControlPanel: boolChoice(lay?.showControlPanel, base.layout.showControlPanel),
     },

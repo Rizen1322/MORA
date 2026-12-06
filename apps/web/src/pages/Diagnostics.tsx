@@ -10,6 +10,7 @@ import { controller, trackOf, useApp } from '../store/app.ts';
 import { TransitionSummary, type RatingTarget } from '../components/TransitionSummary.tsx';
 import '../styles/prefs.css';
 import { PlaybackDiagnostics } from '../components/PlaybackDiagnostics.tsx';
+import { useT } from '../i18n/index.ts';
 
 const PRE = 8;
 const POST = 8;
@@ -45,6 +46,7 @@ function laneVal(plan: TransitionPlan, deck: 'A' | 'B', lane: string, t: number)
 }
 
 const TransitionSvg = memo(function TransitionSvg({ plan, a, b }: { plan: TransitionPlan; a: TrackAnalysis | null; b: TrackAnalysis | null }) {
+  const { tr } = useT();
   // With an intentional pause the incoming deck starts only after A's fade
   // and the whole gap. In a normal overlap it starts at output time zero.
   const bOffset = plan.gap > 0 ? plan.duration + plan.gap : 0;
@@ -150,13 +152,13 @@ const TransitionSvg = memo(function TransitionSvg({ plan, a, b }: { plan: Transi
     return out;
   };
   return (
-    <svg className="wave-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Две волновые формы перехода с точками входа и выхода">
+    <svg className="wave-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={tr('Две волновые формы перехода с точками входа и выхода', 'Two transition waveforms with entry and exit cue points')}>
       <rect x={x(0)} y={0} width={x(plan.duration + plan.gap) - x(0)} height={H} fill="rgba(245,200,110,0.08)" />
       <text x={8} y={20} fill="#b3c9bb" fontSize={12}>
-        A · выход {fmtTime(plan.aExit)}
+        A · {tr('выход', 'exit')} {fmtTime(plan.aExit)}
       </text>
       <text x={8} y={yB - 6} fill="#b3c9bb" fontSize={12}>
-        B · вход {fmtTime(plan.bEntry)}
+        B · {tr('вход', 'entry')} {fmtTime(plan.bEntry)}
       </text>
       {a && <path d={area(a, mapA, yA)} fill="rgba(253,252,254,0.55)" />}
       {b && <path d={area(b, mapB, yB)} fill="rgba(201,167,255,0.6)" />}
@@ -172,9 +174,9 @@ const TransitionSvg = memo(function TransitionSvg({ plan, a, b }: { plan: Transi
       <path d={vocalCurve('A', yA)} stroke="#c9a7ff" strokeWidth={2.5} fill="none" strokeDasharray="8 4" />
       <path d={vocalCurve('B', yB)} stroke="#c9a7ff" strokeWidth={2.5} fill="none" strokeDasharray="8 4" />
       {[
-        [0, 'старт'],
-        [plan.swapAt, 'смена'],
-        [plan.duration + plan.gap, 'конец'],
+        [0, tr('старт', 'start')],
+        [plan.swapAt, tr('смена', 'swap')],
+        [plan.duration + plan.gap, tr('конец', 'end')],
       ].map(([t, l]) => (
         <g key={String(l)}>
           <line x1={x(Number(t))} x2={x(Number(t))} y1={0} y2={H - 20} stroke="#f5c86e" strokeWidth={2} />
@@ -187,7 +189,7 @@ const TransitionSvg = memo(function TransitionSvg({ plan, a, b }: { plan: Transi
         .filter((s) => s % 4 === 0)
         .map((s) => (
           <text key={s} x={x(s)} y={H - 22} fill="#93ad9f" fontSize={10} textAnchor="middle">
-            {s > 0 ? `+${s}` : s} с
+            {s > 0 ? `+${s}` : s} {tr('с', 's')}
           </text>
         ))}
     </svg>
@@ -195,65 +197,73 @@ const TransitionSvg = memo(function TransitionSvg({ plan, a, b }: { plan: Transi
 });
 
 function PlanInfo({ plan }: { plan: TransitionPlan }) {
+  const { tr } = useT();
+  const sec = tr('с', 's');
   const ba = plan.beatAlign;
   const bridgeRateA = plan.tempoA?.at(-1)?.[1] ?? 1;
   const bridgeRateB = plan.tempoB[0]?.[1] ?? 1;
   const speedChange = (rate: number) => `${rate >= 1 ? '+' : ''}${((rate - 1) * 100).toFixed(2)} %`;
   return (
     <div className="panel">
-      <h3>Параметры перехода</h3>
+      <h3>{tr('Параметры перехода', 'Transition parameters')}</h3>
       <dl className="kv">
-        {plan.debug.requested === true && <><dt>Запуск</dt><dd>По кнопке «Следующий»</dd></>}
-        <dt>Уверенность</dt>
+        {plan.debug.requested === true && <><dt>{tr('Запуск', 'Trigger')}</dt><dd>{tr('По кнопке «Следующий»', 'Via Next button')}</dd></>}
+        <dt>{tr('Уверенность', 'Confidence')}</dt>
         <dd>{Math.round(plan.confidence * 100)} %</dd>
-        <dt>Выход A / вход B</dt>
+        <dt>{tr('Выход A / вход B', 'A exit / B entry')}</dt>
         <dd>
-          {fmtTime(plan.aExit)} ({plan.aExit.toFixed(3)} с) / {fmtTime(plan.bEntry)} ({plan.bEntry.toFixed(3)} с)
+          {fmtTime(plan.aExit)} ({plan.aExit.toFixed(3)} {sec}) / {fmtTime(plan.bEntry)} ({plan.bEntry.toFixed(3)} {sec})
         </dd>
-        <dt>Длительность</dt>
+        <dt>{tr('Длительность', 'Duration')}</dt>
         <dd>
-          {plan.duration.toFixed(2)} с{plan.gap ? `, пауза ${plan.gap.toFixed(2)} с` : ''}
+          {plan.duration.toFixed(2)} {sec}{plan.gap ? tr(`, пауза ${plan.gap.toFixed(2)} с`, `, gap ${plan.gap.toFixed(2)} s`) : ''}
         </dd>
         {ba && (
           <>
-            <dt>Темп</dt>
+            <dt>{tr('Темп', 'Tempo')}</dt>
             <dd>
               {ba.bpmA.toFixed(2)} → {ba.bpmB.toFixed(2)} BPM{ba.relation !== 1 ? ` (×${ba.relation})` : ''}
             </dd>
-            <dt>{ba.bridge ? 'Изменение темпа A / B' : 'Изменение темпа B'}</dt>
+            <dt>{ba.bridge ? tr('Изменение темпа A / B', 'Tempo stretch A / B') : tr('Изменение темпа B', 'Tempo stretch B')}</dt>
             <dd>
-              {ba.bridge ? `${speedChange(bridgeRateA)} / ${speedChange(bridgeRateB)}` : `${ba.stretchPercent.toFixed(2)} % (×${ba.ratio.toFixed(4)})`}, высота тона сохраняется
+              {ba.bridge ? `${speedChange(bridgeRateA)} / ${speedChange(bridgeRateB)}` : `${ba.stretchPercent.toFixed(2)} % (×${ba.ratio.toFixed(4)})`}, {tr('высота тона сохраняется', 'pitch preserved')}
             </dd>
-            {ba.bridge && <><dt>Общий темп</dt><dd>{ba.bridge.commonBpm.toFixed(2)} BPM через {ba.bridge.lockAt.toFixed(2)} с; высота тона сохраняется</dd></>}
-            <dt>Смена темпа</dt>
-            <dd>{ba.bridge ? `Оба трека сходятся в общем темпе. После перехода B возвращается к исходному темпу за ${ba.bridge.recoverySeconds.toFixed(2)} с` : ba.masterDeck === 'A' ? `Текущий вокал сохраняет свой темп. B подстраивается и возвращается к исходному темпу за ${(ba.recoverySeconds ?? 0).toFixed(2)} с после сведения` : ba.glide ? 'Оба трека плавно меняют темп вместе' : 'Синхронизация входящего трека'}</dd>
-            <dt>Наложение</dt>
+            {ba.bridge && <><dt>{tr('Общий темп', 'Bridge tempo')}</dt><dd>{ba.bridge.commonBpm.toFixed(2)} BPM {tr(`через ${ba.bridge.lockAt.toFixed(2)} с; высота тона сохраняется`, `in ${ba.bridge.lockAt.toFixed(2)} s; pitch preserved`)}</dd></>}
+            <dt>{tr('Смена темпа', 'Tempo curve')}</dt>
+            <dd>{ba.bridge
+              ? tr(`Оба трека сходятся в общем темпе. После перехода B возвращается к исходному темпу за ${ba.bridge.recoverySeconds.toFixed(2)} с`, `Both tracks converge at bridge tempo. After the mix B returns to native tempo over ${ba.bridge.recoverySeconds.toFixed(2)} s`)
+              : ba.masterDeck === 'A'
+                ? tr(`Текущий вокал сохраняет свой темп. B подстраивается и возвращается к исходному темпу за ${(ba.recoverySeconds ?? 0).toFixed(2)} с после сведения`, `Active vocal holds its tempo. B adapts and recovers over ${(ba.recoverySeconds ?? 0).toFixed(2)} s after the transition`)
+                : ba.glide
+                  ? tr('Оба трека плавно меняют темп вместе', 'Both tracks glide tempo smoothly together')
+                  : tr('Синхронизация входящего трека', 'Incoming track beatmatch sync')}</dd>
+            <dt>{tr('Наложение', 'Overlap')}</dt>
             <dd>
-              {ba.overlapBeats} {plural(ba.overlapBeats,'доля','доли','долей')} ({ba.overlapBeats / 4} {plural(ba.overlapBeats/4,'такт','такта','тактов')}){ba.phraseAligned ? ', по фразам' : ''}
+              {ba.overlapBeats} {tr(plural(ba.overlapBeats,'доля','доли','долей'), Math.abs(ba.overlapBeats) === 1 ? 'beat' : 'beats')} ({ba.overlapBeats / 4} {tr(plural(ba.overlapBeats/4,'такт','такта','тактов'), ba.overlapBeats / 4 === 1 ? 'bar' : 'bars')}){ba.phraseAligned ? tr(', по фразам', ', phrase-aligned') : ''}
             </dd>
           </>
         )}
         {plan.keyInfo && (
           <>
-            <dt>Тональность</dt>
+            <dt>{tr('Тональность', 'Key')}</dt>
             <dd>
               {plan.keyInfo.a} → {plan.keyInfo.b}: {plan.keyInfo.label}
             </dd>
           </>
         )}
-        <dt>Громкость</dt>
+        <dt>{tr('Громкость', 'Gain')}</dt>
         <dd>
           A {plan.gainA > 0 ? '+' : ''}
-          {plan.gainA.toFixed(1)} дБ, B {plan.gainB > 0 ? '+' : ''}
-          {plan.gainB.toFixed(1)} дБ
+          {plan.gainA.toFixed(1)} {tr('дБ', 'dB')}, B {plan.gainB > 0 ? '+' : ''}
+          {plan.gainB.toFixed(1)} {tr('дБ', 'dB')}
         </dd>
-        <dt>Карта темпа B</dt>
-        <dd>{plan.tempoB.map(([t, r]) => `${t.toFixed(1)} с: ×${r.toFixed(4)}`).join(' → ')}</dd>
-        {plan.tempoA && <><dt>Карта темпа A</dt><dd>{plan.tempoA.map(([t, r]) => `${t.toFixed(1)} с: ×${r.toFixed(4)}`).join(' → ')}</dd></>}
-        {plan.loopA && <><dt>Инструментальная петля A</dt><dd>{fmtTime(plan.loopA.start)}–{fmtTime(plan.loopA.end)}, до конца перехода. Стык {Math.round(plan.loopA.crossfade * 1000)} мс; волна показывает повторяемый участок.</dd></>}
-        {!!(plan.vocalA?.length || plan.vocalB?.length) && <><dt>Вокальная партия</dt><dd>Вокал передаётся отдельно от инструментала; используются подготовленные партии локальной модели.</dd></>}
-        {!!plan.vocalA?.length && <><dt>Вокал A</dt><dd>{plan.vocalA!.map(([t, gain]) => `${t.toFixed(1)} с: ${Math.round(gain * 100)} %`).join(' → ')}</dd></>}
-        {!!plan.vocalB?.length && <><dt>Вокал B</dt><dd>{plan.vocalB!.map(([t, gain]) => `${t.toFixed(1)} с: ${Math.round(gain * 100)} %`).join(' → ')}</dd></>}
+        <dt>{tr('Карта темпа B', 'Tempo map B')}</dt>
+        <dd>{plan.tempoB.map(([t, r]) => `${t.toFixed(1)} ${sec}: ×${r.toFixed(4)}`).join(' → ')}</dd>
+        {plan.tempoA && <><dt>{tr('Карта темпа A', 'Tempo map A')}</dt><dd>{plan.tempoA.map(([t, r]) => `${t.toFixed(1)} ${sec}: ×${r.toFixed(4)}`).join(' → ')}</dd></>}
+        {plan.loopA && <><dt>{tr('Инструментальная петля A', 'Instrumental loop A')}</dt><dd>{fmtTime(plan.loopA.start)}–{fmtTime(plan.loopA.end)}, {tr(`до конца перехода. Стык ${Math.round(plan.loopA.crossfade * 1000)} мс; волна показывает повторяемый участок.`, `until transition end. Splice ${Math.round(plan.loopA.crossfade * 1000)} ms; waveform shows looped span.`)}</dd></>}
+        {!!(plan.vocalA?.length || plan.vocalB?.length) && <><dt>{tr('Вокальная партия', 'Vocal stem')}</dt><dd>{tr('Вокал передаётся отдельно от инструментала; используются подготовленные партии локальной модели.', 'Vocals mix separately from instrumentals using locally prepared stems.')}</dd></>}
+        {!!plan.vocalA?.length && <><dt>{tr('Вокал A', 'Vocal A')}</dt><dd>{plan.vocalA!.map(([t, gain]) => `${t.toFixed(1)} ${sec}: ${Math.round(gain * 100)} %`).join(' → ')}</dd></>}
+        {!!plan.vocalB?.length && <><dt>{tr('Вокал B', 'Vocal B')}</dt><dd>{plan.vocalB!.map(([t, gain]) => `${t.toFixed(1)} ${sec}: ${Math.round(gain * 100)} %`).join(' → ')}</dd></>}
       </dl>
       <ul className="notes" style={{ marginTop: 12 }}>
         {plan.reasons.map((r, i) => (
@@ -262,7 +272,7 @@ function PlanInfo({ plan }: { plan: TransitionPlan }) {
       </ul>
       {plan.fallbackReason && (
         <p className="small" style={{ color: 'var(--danger)', marginBottom: 0 }}>
-          Упрощено: {plan.fallbackReason}
+          {tr('Упрощено:', 'Fallback:')} {plan.fallbackReason}
         </p>
       )}
       <details style={{ marginTop: 12 }}>
@@ -276,6 +286,7 @@ function PlanInfo({ plan }: { plan: TransitionPlan }) {
 }
 
 function useAnalysis(trackId: string | undefined) {
+  const { tr } = useT();
   const [a, setA] = useState<TrackAnalysis | null>(null);
   const [status, setStatus] = useState('…');
   const revision = useApp((s) => trackId ? s.tracks.get(trackId)?.analysis : undefined);
@@ -288,7 +299,7 @@ function useAnalysis(trackId: string | undefined) {
       .then((r) => {
         if (!alive) return;
         setA(r.analysis);
-        setStatus(r.status === 'done' ? 'готов' : r.status === 'error' ? `ошибка: ${r.error}` : 'ещё не готов');
+        setStatus(r.status === 'done' ? tr('готов', 'ready') : r.status === 'error' ? tr(`ошибка: ${r.error}`, `error: ${r.error}`) : tr('ещё не готов', 'pending'));
       })
       .catch((e) => alive && setStatus((e as Error).message));
     return () => {
@@ -299,6 +310,7 @@ function useAnalysis(trackId: string | undefined) {
 }
 
 function TransitionView({ plan, outcome, active = false, rate }: { plan: TransitionPlan; outcome?: Record<string, unknown>; active?: boolean; rate?: RatingTarget }) {
+  const { tr } = useT();
   const A = useAnalysis(plan.fromTrackId);
   const B = useAnalysis(plan.toTrackId);
   const ta = trackOf(plan.fromTrackId);
@@ -312,9 +324,9 @@ function TransitionView({ plan, outcome, active = false, rate }: { plan: Transit
           {outcome && (
             <span className="dim">
               {' '}
-              · {outcome.forced ? 'завершён вручную' : 'выполнен'}
-              {outcome.late ? ', с опозданием буфера' : ''}
-              {typeof outcome.limiterDb === 'number' ? `, лимитер ${Number(outcome.limiterDb).toFixed(1)} дБ` : ''}
+              · {outcome.forced ? tr('завершён вручную', 'ended manually') : tr('выполнен', 'completed')}
+              {outcome.late ? tr(', с опозданием буфера', ', late buffer') : ''}
+              {typeof outcome.limiterDb === 'number' ? tr(`, лимитер ${Number(outcome.limiterDb).toFixed(1)} дБ`, `, limiter ${Number(outcome.limiterDb).toFixed(1)} dB`) : ''}
             </span>
           )}
         </div>
@@ -322,31 +334,31 @@ function TransitionView({ plan, outcome, active = false, rate }: { plan: Transit
         <div className="legend">
           <span>
             <i style={{ background: '#fff' }} />
-            громкость
+            {tr('громкость', 'volume')}
           </span>
           <span>
             <i style={{ background: '#4ade9a' }} />
-            бас (EQ)
+            {tr('бас (EQ)', 'bass (EQ)')}
           </span>
           <span>
             <i style={{ background: '#ffb86b' }} />
-            середина B
+            {tr('середина B', 'mids B')}
           </span>
           <span>
             <i style={{ background: '#c9a7ff' }} />
-            граница фразы
+            {tr('граница фразы', 'phrase boundary')}
           </span>
           <span>
             <i style={{ background: 'rgba(255,255,255,0.4)' }} />
-            сильная доля / доли
+            {tr('сильная доля / доли', 'downbeat / beats')}
           </span>
-          {!!(plan.vocalA?.length || plan.vocalB?.length) && <span><i className="legend-vocal-gain" /> громкость вокальной партии</span>}
-          {(A.a?.vocalActivity || B.a?.vocalActivity) && <span><i style={{ background: '#c9a7ff' }} /> измеренная доля вокала</span>}
+          {!!(plan.vocalA?.length || plan.vocalB?.length) && <span><i className="legend-vocal-gain" /> {tr('громкость вокальной партии', 'vocal stem gain')}</span>}
+          {(A.a?.vocalActivity || B.a?.vocalActivity) && <span><i style={{ background: '#c9a7ff' }} /> {tr('измеренная доля вокала', 'measured vocal activity')}</span>}
         </div>
         <p className="caption dim" style={{ margin: 0 }}>
-          Волновые формы и сетка битов взяты из анализа файлов (A: {A.status}, B: {B.status}). Ось времени: секунды выхода звука относительно начала перехода; обе волны учитывают карты темпа.
-          {plan.beatAlign?.regions && ' Доли показаны по локальным участкам, выбранным для этого перехода.'}
-          {(A.a?.vocalActivity || B.a?.vocalActivity) && ' Доля вокала измерена после разделения звука; пунктир показывает, как меняется громкость выделенной партии.'}
+          {tr(`Волновые формы и сетка битов взяты из анализа файлов (A: ${A.status}, B: ${B.status}). Ось времени: секунды выхода звука относительно начала перехода; обе волны учитывают карты темпа.`, `Waveforms and beat grids come from track analysis (A: ${A.status}, B: ${B.status}). Time axis shows output seconds relative to transition start; both curves reflect tempo maps.`)}
+          {plan.beatAlign?.regions && tr(' Доли показаны по локальным участкам, выбранным для этого перехода.', ' Beats reflect the local regions selected for this transition.')}
+          {(A.a?.vocalActivity || B.a?.vocalActivity) && tr(' Доля вокала измерена после разделения звука; пунктир показывает, как меняется громкость выделенной партии.', ' Vocal activity was measured via source separation; dashed line shows stem gain automation.')}
         </p>
       </div>
       <PlanInfo plan={plan} />
@@ -355,6 +367,7 @@ function TransitionView({ plan, outcome, active = false, rate }: { plan: Transit
 }
 
 function TrackAnalysisView({ trackId }: { trackId: string }) {
+  const { tr } = useT();
   const { a, status } = useAnalysis(trackId);
   const t = trackOf(trackId);
   const svg = useMemo(() => {
@@ -371,7 +384,7 @@ function TrackAnalysisView({ trackId }: { trackId: string }) {
     for (let i = n - 1; i >= 0; i -= stepN) d += `L${x(i / a.curves.rate).toFixed(1)},${(H / 2 + (a.peaks[i] * H) / 2).toFixed(1)}`;
     const activityLine = activity?.values.map((value, i) => `${i ? 'L' : 'M'}${x(i / activity.rate).toFixed(1)},${(H + 8 + (1 - Math.max(0, Math.min(1, value))) * 28).toFixed(1)}`).join('') ?? '';
     return (
-      <svg className="wave-svg" viewBox={`0 0 ${W} ${H + 24 + vocalHeight}`} role="img" aria-label={`Волновая форма трека с фразами и точками перехода${activity ? ', ниже измеренная доля вокала' : ''}`}>
+      <svg className="wave-svg" viewBox={`0 0 ${W} ${H + 24 + vocalHeight}`} role="img" aria-label={tr(`Волновая форма трека с фразами и точками перехода${activity ? ', ниже измеренная доля вокала' : ''}`, `Track waveform with phrases and cue points${activity ? ', vocal activity below' : ''}`)}>
         <rect x={x(a.intro.start)} width={Math.max(0, x(a.intro.end) - x(a.intro.start))} y={0} height={H} fill="rgba(74,222,154,0.10)" />
         <rect x={x(a.outro.start)} width={Math.max(0, x(a.outro.end) - x(a.outro.start))} y={0} height={H} fill="rgba(255,184,107,0.12)" />
         <path d={d + 'Z'} fill="rgba(253,252,254,0.6)" />
@@ -401,67 +414,67 @@ function TrackAnalysisView({ trackId }: { trackId: string }) {
         <div className="small">
           <strong>{t?.title}</strong> <span className="dim">· {t?.artist}</span>
         </div>
-        {svg ?? <p className="muted">Анализ: {status}</p>}
+        {svg ?? <p className="muted">{tr('Анализ:', 'Analysis:')} {status}</p>}
         <div className="legend">
           <span>
             <i style={{ background: '#c9a7ff' }} />
-            фразы
+            {tr('фразы', 'phrases')}
           </span>
           <span>
             <i style={{ background: '#4ade9a' }} />
-            вступление и точки входа
+            {tr('вступление и точки входа', 'intro & entry cues')}
           </span>
           <span>
             <i style={{ background: '#ffb86b' }} />
-            концовка и точки выхода
+            {tr('концовка и точки выхода', 'outro & exit cues')}
           </span>
-          {a?.vocalActivity && <span><i style={{ background: '#c9a7ff' }} /> доля вокала после разделения звука</span>}
+          {a?.vocalActivity && <span><i style={{ background: '#c9a7ff' }} /> {tr('доля вокала после разделения звука', 'measured vocal activity')}</span>}
         </div>
       </div>
       {a && (
         <div className="panel">
-          <h3>Анализ</h3>
+          <h3>{tr('Анализ', 'Analysis')}</h3>
           <dl className="kv">
-            <dt>Темп</dt>
-            <dd>{a.beat ? `${a.beat.bpm.toFixed(2)} BPM, уверенность ${Math.round(a.beat.confidence * 100)} %` : 'устойчивого ритма нет'}</dd>
+            <dt>{tr('Темп', 'Tempo')}</dt>
+            <dd>{a.beat ? tr(`${a.beat.bpm.toFixed(2)} BPM, уверенность ${Math.round(a.beat.confidence * 100)} %`, `${a.beat.bpm.toFixed(2)} BPM, confidence ${Math.round(a.beat.confidence * 100)}%`) : tr('устойчивого ритма нет', 'no steady beat')}</dd>
             {a.beat && (
               <>
-                <dt>Сетка</dt>
+                <dt>{tr('Сетка', 'Beat grid')}</dt>
                 <dd>
-                  {a.beat.stable ? 'постоянный темп' : 'плавающий темп'}, разброс {a.beat.jitterMs} мс, долей {a.beat.beats.length}
+                  {a.beat.stable ? tr('постоянный темп', 'steady tempo') : tr('плавающий темп', 'variable tempo')}, {tr(`разброс ${a.beat.jitterMs} мс, долей ${a.beat.beats.length}`, `jitter ${a.beat.jitterMs} ms, beats ${a.beat.beats.length}`)}
                 </dd>
-                <dt>Сильные доли</dt>
-                <dd>уверенность {Math.round(a.beat.downbeatConfidence * 100)} %</dd>
+                <dt>{tr('Сильные доли', 'Downbeats')}</dt>
+                <dd>{tr(`уверенность ${Math.round(a.beat.downbeatConfidence * 100)} %`, `confidence ${Math.round(a.beat.downbeatConfidence * 100)}%`)}</dd>
               </>
             )}
-            <dt>Фразы</dt>
+            <dt>{tr('Фразы', 'Phrases')}</dt>
             <dd>
-              {a.phrases.length} (уверенность {Math.round(a.phraseConfidence * 100)} %)
+              {a.phrases.length} ({tr(`уверенность ${Math.round(a.phraseConfidence * 100)} %`, `confidence ${Math.round(a.phraseConfidence * 100)}%`)})
             </dd>
-            <dt>Тональность</dt>
+            <dt>{tr('Тональность', 'Key')}</dt>
             <dd>
               {keyNameRu(a.key)}
-              {a.key.camelot ? ` (${a.key.camelot}), уверенность ${Math.round(a.key.confidence * 100)} %` : ''}
+              {a.key.camelot ? ` (${a.key.camelot}), ${tr(`уверенность ${Math.round(a.key.confidence * 100)} %`, `confidence ${Math.round(a.key.confidence * 100)}%`)}` : ''}
             </dd>
-            <dt>Громкость</dt>
+            <dt>{tr('Громкость', 'Loudness')}</dt>
             <dd>
-              {a.loudness.integratedLufs.toFixed(1)} LUFS, пик {a.loudness.truePeakDb.toFixed(1)} dBTP
+              {a.loudness.integratedLufs.toFixed(1)} LUFS, {tr('пик', 'peak')} {a.loudness.truePeakDb.toFixed(1)} dBTP
             </dd>
-            <dt>Звук</dt>
+            <dt>{tr('Звук', 'Audible')}</dt>
             <dd>
-              {fmtTime(a.audibleStart)}–{fmtTime(a.audibleEnd)} из {fmtTime(a.duration)}
+              {fmtTime(a.audibleStart)}–{fmtTime(a.audibleEnd)} {tr('из', 'of')} {fmtTime(a.duration)}
             </dd>
-            <dt>Энергия</dt>
+            <dt>{tr('Энергия', 'Energy')}</dt>
             <dd>{Math.round(a.features.energy * 100)} %</dd>
-            <dt>Плотность середины</dt>
-            <dd>{Math.round(a.features.midDensity * 100)} % (эвристика, не детектор голоса)</dd>
-            {a.beatRegions && <><dt>Локальный ритм</dt><dd>{a.beatRegions.length ? `${a.beatRegions.length} ${plural(a.beatRegions.length, 'устойчивый участок', 'устойчивых участка', 'устойчивых участков')}` : 'устойчивых участков не найдено'}</dd></>}
-            <dt>Вокальная партия</dt>
-            <dd>{a.vocalActivity ? `Подготовлена локально · Demucs (${a.vocalActivity.model})` : 'Ещё не подготовлена; плотность середины не заменяет разделение вокала'}</dd>
-            <dt>Анализ занял</dt>
-            <dd>{(a.elapsedMs / 1000).toFixed(1)} с · {a.version}</dd>
+            <dt>{tr('Плотность середины', 'Mid density')}</dt>
+            <dd>{Math.round(a.features.midDensity * 100)} % ({tr('эвристика, не детектор голоса', 'heuristic, not a vocal detector')})</dd>
+            {a.beatRegions && <><dt>{tr('Локальный ритм', 'Local tempo')}</dt><dd>{a.beatRegions.length ? tr(`${a.beatRegions.length} ${plural(a.beatRegions.length, 'устойчивый участок', 'устойчивых участка', 'устойчивых участков')}`, `${a.beatRegions.length} stable region(s)`) : tr('устойчивых участков не найдено', 'no stable regions found')}</dd></>}
+            <dt>{tr('Вокальная партия', 'Vocal stem')}</dt>
+            <dd>{a.vocalActivity ? tr(`Подготовлена локально · Demucs (${a.vocalActivity.model})`, `Prepared locally · Demucs (${a.vocalActivity.model})`) : tr('Ещё не подготовлена; плотность середины не заменяет разделение вокала', 'Not prepared yet; mid density does not replace stem separation')}</dd>
+            <dt>{tr('Анализ занял', 'Analysis time')}</dt>
+            <dd>{(a.elapsedMs / 1000).toFixed(1)} {tr('с', 's')} · {a.version}</dd>
           </dl>
-          {a.warnings.length > 0 && <p className="caption dim">Пометки: {a.warnings.join(', ')}</p>}
+          {a.warnings.length > 0 && <p className="caption dim">{tr('Пометки:', 'Notes:')} {a.warnings.join(', ')}</p>}
         </div>
       )}
     </div>
@@ -471,37 +484,38 @@ function TrackAnalysisView({ trackId }: { trackId: string }) {
 type Check = { level: 'ok' | 'info' | 'warn'; text: string };
 
 /** Plain-language checks for the top of the page; numbers stay in the details below. */
-function healthChecks(health: HealthStatus | null, offline: boolean, audio: { pcmUnderruns: number } | undefined, plan: TransitionPlan | undefined, automixOn: boolean): Check[] {
+function healthChecks(health: HealthStatus | null, offline: boolean, audio: { pcmUnderruns: number } | undefined, plan: TransitionPlan | undefined, automixOn: boolean, tr: (ru: string, en: string) => string): Check[] {
   const out: Check[] = [];
-  if (offline) out.push({ level: 'warn', text: 'Нет связи со встроенным сервером MORA. Перезапустите приложение, если это не пройдёт.' });
-  if (health && !health.ffmpeg) out.push({ level: 'warn', text: 'Декодер звука не найден — файлы не воспроизводятся.' });
-  if (!automixOn) out.push({ level: 'info', text: 'AutoMix выключен в настройках: между треками играет обычный кроссфейд.' });
+  if (offline) out.push({ level: 'warn', text: tr('Нет связи со встроенным сервером MORA. Перезапустите приложение, если это не пройдёт.', 'Lost connection to the built-in MORA server. Restart the app if this persists.') });
+  if (health && !health.ffmpeg) out.push({ level: 'warn', text: tr('Декодер звука не найден — файлы не воспроизводятся.', 'Audio decoder not found — files cannot play.') });
+  if (!automixOn) out.push({ level: 'info', text: tr('AutoMix выключен в настройках: между треками играет обычный кроссфейд.', 'AutoMix is disabled in settings: standard crossfade plays between tracks.') });
   if (audio) out.push(audio.pcmUnderruns > 0
-    ? { level: 'warn', text: `Звук прерывался: ${audio.pcmUnderruns} ${plural(audio.pcmUnderruns, 'раз', 'раза', 'раз')} с запуска. Обычно это нехватка памяти или медленный диск.` }
-    : { level: 'ok', text: 'Звук идёт без пропусков.' });
+    ? { level: 'warn', text: tr(`Звук прерывался: ${audio.pcmUnderruns} ${plural(audio.pcmUnderruns, 'раз', 'раза', 'раз')} с запуска. Обычно это нехватка памяти или медленный диск.`, `Audio stuttered ${audio.pcmUnderruns} time(s) since launch, usually due to memory pressure or slow disk I/O.`) }
+    : { level: 'ok', text: tr('Звук идёт без пропусков.', 'Playback is glitch-free.') });
   if (health) {
     const pending = health.analysis.running + health.analysis.queued;
     out.push(pending > 0
-      ? { level: 'info', text: `Анализируем треки: осталось ${pending}. Пока анализ не готов, переходы проще.` }
-      : { level: 'ok', text: 'Все треки проанализированы.' });
+      ? { level: 'info', text: tr(`Анализируем треки: осталось ${pending}. Пока анализ не готов, переходы проще.`, `Analyzing tracks: ${pending} remaining. Transitions are simpler until analysis finishes.`) }
+      : { level: 'ok', text: tr('Все треки проанализированы.', 'All tracks are analyzed.') });
   }
   if (plan) out.push(plan.fallbackReason
-    ? { level: 'info', text: `Переход упрощён: ${plan.fallbackReason}` }
-    : { level: 'ok', text: `Переход рассчитан, уверенность ${Math.round(plan.confidence * 100)} %.` });
+    ? { level: 'info', text: tr(`Переход упрощён: ${plan.fallbackReason}`, `Simplified transition: ${plan.fallbackReason}`) }
+    : { level: 'ok', text: tr(`Переход рассчитан, уверенность ${Math.round(plan.confidence * 100)} %.`, `Transition planned, confidence ${Math.round(plan.confidence * 100)}%.`) });
   return out;
 }
 
 function HealthSummary({ checks }: { checks: Check[] }) {
+  const { tr } = useT();
   const worst = checks.some((c) => c.level === 'warn') ? 'warn' : checks.some((c) => c.level === 'info') ? 'info' : 'ok';
   const Icon = { ok: CheckCircle, info: Info, warn: WarningCircle };
   const Big = Icon[worst];
   return (
-    <section className={`diag-summary ${worst}`} aria-label="Итог проверки">
+    <section className={`diag-summary ${worst}`} aria-label={tr('Итог проверки', 'Check summary')}>
       <div className="diag-summary-head">
         <Big size={30} weight="fill" aria-hidden="true" />
         <div>
-          <h2>{worst === 'warn' ? 'Есть что проверить' : worst === 'info' ? 'Всё работает' : 'Всё в порядке'}</h2>
-          <p>{checks.length ? 'Коротко о звуке и переходах прямо сейчас.' : 'Проверяем…'}</p>
+          <h2>{worst === 'warn' ? tr('Есть что проверить', 'Needs attention') : worst === 'info' ? tr('Всё работает', 'Running') : tr('Всё в порядке', 'All good')}</h2>
+          <p>{checks.length ? tr('Коротко о звуке и переходах прямо сейчас.', 'Audio and transitions snapshot right now.') : tr('Проверяем…', 'Checking…')}</p>
         </div>
       </div>
       {checks.length > 0 && <ul>
@@ -512,6 +526,7 @@ function HealthSummary({ checks }: { checks: Check[] }) {
 }
 
 export function DiagnosticsPage() {
+  const { tr } = useT();
   const { query } = useRoute();
   const trackId = query.get('track');
   const p = useApp(useShallow(({ player }) => ({
@@ -543,7 +558,7 @@ export function DiagnosticsPage() {
   if (trackId)
     return (
       <div className="main-inner">
-        <h1 className="page-title">Анализ трека</h1>
+        <h1 className="page-title">{tr('Анализ трека', 'Track analysis')}</h1>
         <TrackAnalysisView trackId={trackId} />
       </div>
     );
@@ -561,20 +576,20 @@ export function DiagnosticsPage() {
   })();
   return (
     <div className="main-inner prefs-page diag-page">
-      <h1 className="page-title">Диагностика AutoMix</h1>
+      <h1 className="page-title">{tr('Диагностика AutoMix', 'AutoMix diagnostics')}</h1>
       <PlaybackDiagnostics />
-      <HealthSummary checks={healthChecks(health, offline, p.audioHealth, chosen?.plan, automixOn)} />
-      <h2 className="pref-group-title">Переходы</h2>
-      <div className="tabs diag-picker" aria-label="Какой переход показать">
+      <HealthSummary checks={healthChecks(health, offline, p.audioHealth, chosen?.plan, automixOn, tr)} />
+      <h2 className="pref-group-title">{tr('Переходы', 'Transitions')}</h2>
+      <div className="tabs diag-picker" aria-label={tr('Какой переход показать', 'Select transition to inspect')}>
         <button className="chip" aria-pressed={sel === 'next'} onClick={() => setSel('next')}>
-          {p.active ? 'Идёт сейчас' : livePlan ? 'Запланирован' : 'Последний'}
+          {p.active ? tr('Идёт сейчас', 'Active now') : livePlan ? tr('Запланирован', 'Planned') : tr('Последний', 'Latest')}
         </button>
         {log.slice(0, showHistory ? 30 : 3).map((l) => (
           <button key={l.id} className="chip" aria-pressed={sel === String(l.id)} onClick={() => setSel(String(l.id))} title={fmtDate(l.executedAt)}>
             {trackOf(l.fromTrackId)?.title ?? '?'} → {trackOf(l.toTrackId)?.title ?? '?'}
           </button>
         ))}
-        {log.length>3 && <button className="chip" aria-expanded={showHistory} onClick={()=>setShowHistory(!showHistory)}>{showHistory?'Свернуть историю':`Ещё ${log.length-3}`}</button>}
+        {log.length>3 && <button className="chip" aria-expanded={showHistory} onClick={()=>setShowHistory(!showHistory)}>{showHistory?tr('Свернуть историю', 'Collapse history'):tr(`Ещё ${log.length-3}`, `More (${log.length-3})`)}</button>}
       </div>
       {chosen && <div className="transition-preview">
         <button className="btn btn-primary" disabled={previewing} aria-busy={previewing} onClick={async () => {
@@ -583,30 +598,30 @@ export function DiagnosticsPage() {
           try {
             await controller.previewPair(chosen.plan.fromTrackId, chosen.plan.toTrackId);
             setSel('next');
-          } catch (error) { useApp.getState().toast(`Не удалось включить переход: ${(error as Error).message}`, 'error'); }
+          } catch (error) { useApp.getState().toast(tr(`Не удалось включить переход: ${(error as Error).message}`, `Could not start preview: ${(error as Error).message}`), 'error'); }
           finally { setPreviewing(false); }
-        }}><Play size={17} weight="fill" aria-hidden="true" />{previewing ? 'Готовим прослушивание…' : 'Послушать переход'}</button>
-        <p>Рассчитывает пару по текущим настройкам и начинает музыку перед переходом. Очередь заменится этими двумя треками.</p>
+        }}><Play size={17} weight="fill" aria-hidden="true" />{previewing ? tr('Готовим прослушивание…', 'Preparing preview…') : tr('Послушать переход', 'Preview transition')}</button>
+        <p>{tr('Рассчитывает пару по текущим настройкам и начинает музыку перед переходом. Очередь заменится этими двумя треками.', 'Calculates the pair using current settings and starts right before the transition. Your queue will be replaced with these two tracks.')}</p>
       </div>}
-      {chosen ? <TransitionView plan={chosen.plan} outcome={chosen.outcome} active={sel === 'next' && p.active} rate={rate} /> : <div className="empty"><h2>Послушайте пару треков</h2><p>Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, реальные волны и причины перехода.</p><a href="#/library" className="btn btn-primary">Открыть медиатеку</a></div>}
+      {chosen ? <TransitionView plan={chosen.plan} outcome={chosen.outcome} active={sel === 'next' && p.active} rate={rate} /> : <div className="empty"><h2>{tr('Послушайте пару треков', 'Play a couple of tracks')}</h2><p>{tr('Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, реальные волны и причины перехода.', 'Play music from your library with AutoMix enabled. Entry/exit cue points, waveforms, and transition decisions will appear here.')}</p><a href="#/library" className="btn btn-primary">{tr('Открыть медиатеку', 'Open library')}</a></div>}
       <details className="pref-more">
         <summary>
-          <span className="pref-title">Технические подробности</span>
-          <span className="pref-desc">Счётчики звука и версии анализа</span>
+          <span className="pref-title">{tr('Технические подробности', 'Technical details')}</span>
+          <span className="pref-desc">{tr('Счётчики звука и версии анализа', 'Audio counters and analyzer versions')}</span>
         </summary>
         <div className="pref-card">
           {p.audioHealth ? <>
-            <div className="pref-row"><div className="pref-text"><div className="pref-title">Нехватка звука</div><div className="pref-desc">Сколько раз плееру не хватило готового звука</div></div><div className="pref-control tnum">{p.audioHealth.pcmUnderruns}</div></div>
-            <div className="pref-row"><div className="pref-text"><div className="pref-title">Долгие блоки</div><div className="pref-desc">Задержка вычисления, не обязательно слышимая</div></div><div className="pref-control tnum">{p.audioHealth.slowBlocks} · до {p.audioHealth.maxRenderMs.toFixed(1)} мс</div></div>
+            <div className="pref-row"><div className="pref-text"><div className="pref-title">{tr('Нехватка звука', 'Audio underruns')}</div><div className="pref-desc">{tr('Сколько раз плееру не хватило готового звука', 'How many times the output buffer ran empty')}</div></div><div className="pref-control tnum">{p.audioHealth.pcmUnderruns}</div></div>
+            <div className="pref-row"><div className="pref-text"><div className="pref-title">{tr('Долгие блоки', 'Slow render blocks')}</div><div className="pref-desc">{tr('Задержка вычисления, не обязательно слышимая', 'Render computation spike, not always audible')}</div></div><div className="pref-control tnum">{p.audioHealth.slowBlocks} · {tr('до', 'up to')} {p.audioHealth.maxRenderMs.toFixed(1)} {tr('мс', 'ms')}</div></div>
             {p.audioHealth.p99Ms !== undefined && <>
-              <div className="pref-row"><div className="pref-text"><div className="pref-title">Rust DSP · p95 / p99</div><div className="pref-desc">Время обработки блока за последнюю секунду</div></div><div className="pref-control tnum">{p.audioHealth.p95Ms?.toFixed(3)} / {p.audioHealth.p99Ms.toFixed(3)} мс</div></div>
-              <div className="pref-row"><div className="pref-text"><div className="pref-title">Пропуски вывода Windows</div></div><div className="pref-control tnum">{p.audioHealth.deviceUnderruns ?? 0}</div></div>
+              <div className="pref-row"><div className="pref-text"><div className="pref-title">Rust DSP · p95 / p99</div><div className="pref-desc">{tr('Время обработки блока за последнюю секунду', 'Block processing time over the last second')}</div></div><div className="pref-control tnum">{p.audioHealth.p95Ms?.toFixed(3)} / {p.audioHealth.p99Ms.toFixed(3)} {tr('мс', 'ms')}</div></div>
+              <div className="pref-row"><div className="pref-text"><div className="pref-title">{tr('Пропуски вывода Windows', 'Windows output glitches')}</div></div><div className="pref-control tnum">{p.audioHealth.deviceUnderruns ?? 0}</div></div>
             </>}
-            <div className="pref-row"><div className="pref-text"><div className="pref-title">{p.audioHealth.p99Ms !== undefined ? 'Запас выходного буфера' : 'Буфер устройства'}</div></div><div className="pref-control tnum">{p.audioHealth.latencyMs.toFixed(0)} мс</div></div>
-          </> : <div className="pref-row"><div className="pref-text"><div className="pref-desc">Счётчики появятся после начала воспроизведения.</div></div></div>}
-          {health && <div className="pref-row"><div className="pref-text"><div className="pref-title">Анализ</div><div className="pref-desc">Анализатор {health.analyzer}, планировщик {health.planner}</div></div><div className="pref-control tnum">потоков {health.analysis.workers}</div></div>}
+            <div className="pref-row"><div className="pref-text"><div className="pref-title">{p.audioHealth.p99Ms !== undefined ? tr('Запас выходного буфера', 'Output buffer headroom') : tr('Буфер устройства', 'Device buffer')}</div></div><div className="pref-control tnum">{p.audioHealth.latencyMs.toFixed(0)} {tr('мс', 'ms')}</div></div>
+          </> : <div className="pref-row"><div className="pref-text"><div className="pref-desc">{tr('Счётчики появятся после начала воспроизведения.', 'Counters will appear once playback starts.')}</div></div></div>}
+          {health && <div className="pref-row"><div className="pref-text"><div className="pref-title">{tr('Анализ', 'Analysis')}</div><div className="pref-desc">{tr(`Анализатор ${health.analyzer}, планировщик ${health.planner}`, `Analyzer ${health.analyzer}, planner ${health.planner}`)}</div></div><div className="pref-control tnum">{tr(`потоков ${health.analysis.workers}`, `workers ${health.analysis.workers}`)}</div></div>}
         </div>
-        <p className="pref-footer">Счётчики относятся к текущему запуску плеера.</p>
+        <p className="pref-footer">{tr('Счётчики относятся к текущему запуску плеера.', 'Counters apply to the current player session.')}</p>
       </details>
     </div>
   );

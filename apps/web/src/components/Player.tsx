@@ -47,8 +47,7 @@ import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
 import { usePlayerLayout } from '../lib/player-layout.ts';
-import { usePlayerCustom } from '../lib/player-custom.ts';
-import { openAppearanceEditor } from './PlayerCustomizerModal.tsx';
+import { openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
@@ -651,8 +650,10 @@ export function FullPlayer() {
     }
   };
 
+  const backdropMode = !custom.layout.showBackdrop ? 'none' : (custom.layout.backdropStyle ?? 'shader');
+  const backdropCover = blend.from ? blend.from.coverUrl : t.coverUrl;
   return (<>
-    <div className="full-player" data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label={tr('Сейчас играет', 'Now playing')} ref={dialogRef} tabIndex={-1}
+    <div className={`full-player${backdropMode === 'amoled' ? ' fp-backdrop-amoled' : ''}`} data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label={tr('Сейчас играет', 'Now playing')} ref={dialogRef} tabIndex={-1}
       onPointerDown={(event) => {
         if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
         dialogRef.current?.focus({ preventScroll: true });
@@ -663,7 +664,14 @@ export function FullPlayer() {
         if (event.button === 3) history.back();
         else history.forward();
       }}>
-      {custom.layout.showBackdrop && <PlayerBackdrop cover={blend.from ? blend.from.coverUrl : t.coverUrl} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
+      {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
+      {backdropMode === 'cover' && (
+        <div
+          className="fp-cover-backdrop"
+          style={backdropCover ? { backgroundImage: `url("${backdropCover.replace(/"/g, '\\"')}")` } : undefined}
+          aria-hidden="true"
+        />
+      )}
       <div className="fp-top" {...swipeTop}>
         {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label={tr('Свернуть', 'Collapse')} onClick={close}>

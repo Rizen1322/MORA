@@ -210,8 +210,8 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
 
   app.post<{ Body: { mode?: string } }>('/api/analysis/batch', async (req, reply) => {
     const mode = req.body?.mode ?? 'missing';
-    if (mode !== 'missing' && mode !== 'all') {
-      return reply.code(400).send({ error: 'Некорректный режим анализа (missing или all)' });
+    if (mode !== 'missing' && mode !== 'all' && mode !== 'errors') {
+      return reply.code(400).send({ error: 'Некорректный режим анализа (missing, errors или all)' });
     }
     let queued = 0;
     for (const t of lib.all()) {
@@ -219,6 +219,11 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
       if (mode === 'all') {
         analysis.reanalyze(t);
         queued++;
+      } else if (mode === 'errors') {
+        if (analysis.statusOf(t.content_hash).status === 'error') {
+          analysis.reanalyze(t);
+          queued++;
+        }
       } else {
         const st = analysis.statusOf(t.content_hash).status;
         if (st === 'none' || st === 'error') {

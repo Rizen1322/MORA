@@ -388,6 +388,7 @@
 }
 .settings-tabs a:hover { background: rgba(196, 240, 214, 0.11); color: var(--text); }
 .settings-tabs a[aria-current='page'] { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.settings-tabs-divider { width: 1px; height: 22px; background: var(--line-strong); margin: 0 4px; align-self: center; flex: none; }
 .settings-shell > .main-inner { padding-top: 20px; }
 .pref-row:has(.audio-quality-options) { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .pref-row:has(.audio-quality-options) .pref-control { min-width: 0; justify-content: stretch; }

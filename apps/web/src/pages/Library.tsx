@@ -16,7 +16,7 @@ import { useT } from '../i18n/index.ts';
 type Filter = 'liked' | 'nodislike' | 'analyzed' | 'beat' | 'issues';
 type EnergyBand = 'chill' | 'mid' | 'high' | '';
 
-function BatchAnalysisBanner() {
+function BatchAnalysisBanner({ onShowIssues }: { onShowIssues: () => void }) {
   const { tr } = useT();
   const analysisTick = useApp((s) => s.analysisTick);
   const toast = useApp((s) => s.toast);
@@ -42,7 +42,7 @@ function BatchAnalysisBanner() {
   const missing = Math.max(0, status.total - status.done);
   const pct = status.total > 0 ? Math.round((status.done / status.total) * 100) : 0;
 
-  const start = async (mode: 'missing' | 'all') => {
+  const start = async (mode: 'missing' | 'all' | 'errors') => {
     setBusy(true);
     try {
       const res = await api.startBatchAnalysis(mode);
@@ -68,13 +68,30 @@ function BatchAnalysisBanner() {
             : missing > 0
               ? tr(`Ожидают анализа: ${missing}`, `Pending analysis: ${missing}`)
               : tr('Вся медиатека готова к AutoMix', 'Entire library ready for AutoMix')}
-          {status.error > 0 ? ` · ${tr('ошибок', 'errors')}: ${status.error}` : ''}
+          {status.error > 0 && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="link"
+                style={{ fontSize: 'inherit', padding: 0 }}
+                onClick={onShowIssues}
+              >
+                {tr('ошибок', 'errors')}: {status.error}
+              </button>
+            </>
+          )}
         </div>
       </div>
       <div className="batch-banner-progress" aria-hidden="true">
         <i style={{ width: `${pct}%` }} />
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {status.error > 0 && (
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void start('errors')}>
+            {tr('Повторить ошибки', 'Retry failed')} ({status.error})
+          </button>
+        )}
         {missing > 0 && (
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void start('missing')}>
             {tr('Доанализировать', 'Analyze missing')} ({missing})
@@ -463,7 +480,7 @@ export function LibraryPage() {
               <Copy size={16} /> {tr('Дубликаты', 'Duplicates')}
             </button>
           </div>
-          <BatchAnalysisBanner />
+          <BatchAnalysisBanner onShowIssues={() => setFilters(new Set(['issues']))} />
           <details className="studio-filters">
             <summary>{tr('Уточнить подборку', 'Refine selection')} {activeFilterCount > 0 && <span>{activeFilterCount}</span>}</summary>
             <div className="tabs" aria-label={tr('Фильтры', 'Filters')}>

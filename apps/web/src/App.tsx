@@ -8,16 +8,20 @@ import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard }
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
-import { OPEN_APPEARANCE_EDITOR, PlayerCustomizerModal } from './components/PlayerCustomizerModal.tsx';
+import { OPEN_APPEARANCE_EDITOR } from './lib/player-custom.ts';
+import { OPEN_COMMAND_PALETTE } from './lib/command-palette.ts';
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { react } from './components/TrackList.tsx';
 import { HomePage } from './pages/Home.tsx';
 import { AlbumPage, ArtistPage, LibraryPage } from './pages/Library.tsx';
 import { SETTINGS_PATHS, SettingsTabs } from './components/SettingsTabs.tsx';
 import { CatalogPlaybackNotice } from './components/CatalogPlaybackNotice.tsx';
-import { VersionPanel } from './components/VersionPanel.tsx';
-import { SoundPanel } from './components/SoundPanel.tsx';
-import { LyricsPanel } from './components/LyricsPanel.tsx';
+
+const PlayerCustomizerModal = lazy(() => import('./components/PlayerCustomizerModal.tsx').then(m => ({ default: m.PlayerCustomizerModal })));
+const CommandPalette = lazy(() => import('./components/CommandPalette.tsx').then(m => ({ default: m.CommandPalette })));
+const VersionPanel = lazy(() => import('./components/VersionPanel.tsx').then(m => ({ default: m.VersionPanel })));
+const SoundPanel = lazy(() => import('./components/SoundPanel.tsx').then(m => ({ default: m.SoundPanel })));
+const LyricsPanel = lazy(() => import('./components/LyricsPanel.tsx').then(m => ({ default: m.LyricsPanel })));
 
 const WavePage = lazy(() => import('./pages/Wave.tsx').then(m => ({ default: m.WavePage })));
 const HistoryPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.HistoryPage })));
@@ -213,18 +217,25 @@ export function App() {
   const { t, tr } = useT();
   const { path, query } = useRoute();
   const [customizing, setCustomizing] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
   useEffect(() => {
     const open = () => setCustomizing(true);
+    const openCmd = () => setCommandOpen(true);
     const shortcut = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'Comma') {
         event.preventDefault();
         open();
+      } else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.code === 'KeyK') {
+        event.preventDefault();
+        setCommandOpen((v) => !v);
       }
     };
     window.addEventListener(OPEN_APPEARANCE_EDITOR, open);
+    window.addEventListener(OPEN_COMMAND_PALETTE, openCmd);
     window.addEventListener('keydown', shortcut, true);
     return () => {
       window.removeEventListener(OPEN_APPEARANCE_EDITOR, open);
+      window.removeEventListener(OPEN_COMMAND_PALETTE, openCmd);
       window.removeEventListener('keydown', shortcut, true);
     };
   }, []);
@@ -250,7 +261,7 @@ export function App() {
   }, []);
   if (path === '/year-in-review') {
     const from = query.get('from');
-    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}</div>;
+    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{customizing && <Suspense fallback={null}><PlayerCustomizerModal onClose={() => setCustomizing(false)} /></Suspense>}</div>;
   }
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -268,14 +279,15 @@ export function App() {
         <Page />
       </main>
       {queueOpen && <QueuePanel />}
-      {panel === 'sound' && <SoundPanel />}
-      {panel === 'lyrics' && <LyricsPanel />}
+      {panel === 'sound' && <Suspense fallback={null}><SoundPanel /></Suspense>}
+      {panel === 'lyrics' && <Suspense fallback={null}><LyricsPanel /></Suspense>}
       <PlayerBar />
       {showMini && <MiniPlayer />}
       <TabBar />
       {full && <FullPlayer />}
-      {customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} />}
-      <VersionPanel />
+      {customizing && <Suspense fallback={null}><PlayerCustomizerModal onClose={() => setCustomizing(false)} /></Suspense>}
+      {commandOpen && <Suspense fallback={null}><CommandPalette onClose={() => setCommandOpen(false)} /></Suspense>}
+      <Suspense fallback={null}><VersionPanel /></Suspense>
       <Toasts />
       <UploadCard />
       <DropTarget />

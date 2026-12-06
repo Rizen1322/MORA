@@ -5,6 +5,7 @@ import { controller, useApp } from '../store/app.ts';
 import { PromptModal, Switch } from './common.tsx';
 import { desktop } from '../lib/desktop.ts';
 import { useT } from '../i18n/index.ts';
+import { deleteDeviceEqProfile, getDeviceEqProfile, saveDeviceEqProfile } from '../lib/device-eq.ts';
 
 const bandLabel = (f: number) => (f >= 1000 ? `${f / 1000}k` : String(f));
 const fmtDb = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(1).replace('.', ',')}`;
@@ -105,8 +106,12 @@ export function SoundPanel() {
 /** Desktop device IDs belong to WASAPI; browser IDs belong to Web Audio. */
 function OutputDevice() {
   const { tr } = useT();
+  const settings = useApp((s) => s.settings);
+  const setTone = useApp((s) => s.setTone);
+  const toast = useApp((s) => s.toast);
   const [devices, setDevices] = useState<{ deviceId: string; label: string }[] | null>(null);
   const [current, setCurrent] = useState(controller.outputDevice);
+  const [savedRevision, setSavedRevision] = useState(0);
   const supported = !!desktop?.audioDevices || (typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype && !!navigator.mediaDevices?.enumerateDevices);
   useEffect(() => {
     if (!supported) return;
@@ -116,11 +121,57 @@ function OutputDevice() {
     return () => navigator.mediaDevices?.removeEventListener('devicechange', load);
   }, [supported]);
   const named = useMemo(() => (devices ?? []).filter((d) => d.deviceId && d.deviceId !== 'default' && d.label), [devices]);
-  if (!supported) return <div className="sound-row"><span>{tr('Устройство вывода', 'Output device')}</span><span className="small muted">{tr('как в Windows', 'System default')}</span></div>;
-  return <div className="sound-row"><span>{tr('Устройство вывода', 'Output device')}</span>
-    {named.length ? <select className="select" aria-label={tr('Устройство вывода', 'Output device')} value={current} onChange={async (e) => { await controller.setOutputDevice(e.target.value); setCurrent(controller.outputDevice); }}>
-      <option value="">{tr('Как в Windows', 'System default')}</option>
-      {named.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
-    </select> : <span className="small muted">{tr('как в Windows', 'System default')}</span>}
-  </div>;
+  const activeProfile = useMemo(() => getDeviceEqProfile(current), [current, savedRevision]);
+  const deviceName = named.find((d) => d.deviceId === current)?.label || tr('как в Windows', 'System default');
+
+  const changeDevice = async (deviceId: string) => {
+    await controller.setOutputDevice(deviceId);
+    const active = controller.outputDevice;
+    setCurrent(active);
+    const saved = getDeviceEqProfile(active);
+    if (saved) {
+      setTone(saved);
+      const label = named.find((d) => d.deviceId === active)?.label || tr('по умолчанию', 'System default');
+      toast(tr(`Применён EQ для «${label}»`, `Applied EQ for "${label}"`), 'info');
+    }
+  };
+
+  return (
+    <>
+      <div className="sound-row"><span>{tr('Устройство вывода', 'Output device')}</span>
+        {supported && named.length ? <select className="select" aria-label={tr('Устройство вывода', 'Output device')} value={current} onChange={(e) => void changeDevice(e.target.value)}>
+          <option value="">{tr('Как в Windows', 'System default')}</option>
+          {named.map((d) => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
+        </select> : <span className="small muted">{tr('как в Windows', 'System default')}</span>}
+      </div>
+      {settings && (
+        <div className="sound-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              saveDeviceEqProfile(current, settings.sound.tone);
+              setSavedRevision((r) => r + 1);
+              toast(tr(`Профиль EQ сохранён для «${deviceName}»`, `EQ profile saved for "${deviceName}"`), 'success');
+            }}
+          >
+            {activeProfile ? tr('Обновить EQ для устройства', 'Update EQ for output') : tr('Запомнить EQ для устройства', 'Save EQ for output')}
+          </button>
+          {activeProfile && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                deleteDeviceEqProfile(current);
+                setSavedRevision((r) => r + 1);
+                toast(tr('Привязка EQ к устройству удалена', 'Device EQ binding removed'), 'info');
+              }}
+            >
+              {tr('Отвязать EQ', 'Clear EQ binding')}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
 }

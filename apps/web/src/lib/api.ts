@@ -554,7 +554,7 @@ export const api = {
   catalogReact: (externalId: string, value: number) => req<ReactionResult>('POST', `/api/catalog/yandex/tracks/${encodeURIComponent(externalId)}/reaction`, { value }),
   analysis: (id: string) => req<{ status: string; analysis: TrackAnalysis | null; error: string | null }>('GET', `/api/tracks/${id}/analysis`),
   analysisStatus: () => req<AnalysisBatchStatus>('GET', '/api/analysis/status'),
-  startBatchAnalysis: (mode: 'missing' | 'all' = 'missing') => req<{ ok: boolean; mode: string; scheduled: number; queued: number; running: number; workers: number }>('POST', '/api/analysis/batch', { mode }),
+  startBatchAnalysis: (mode: 'missing' | 'all' | 'errors' = 'missing') => req<{ ok: boolean; mode: string; scheduled: number; queued: number; running: number; workers: number }>('POST', '/api/analysis/batch', { mode }),
   reanalyze: (id: string) => req('POST', `/api/tracks/${id}/analyze`),
   focus: (b: { current?: string | null; next?: string[]; candidates?: string[] }) => req('POST', '/api/analysis/focus', b),
   rebuildVocals: (id: string) => req<{ status: string; quality?: { status: string; progress?: number; error?: string } }>('POST', `/api/tracks/${encodeURIComponent(id)}/stems/rebuild`),

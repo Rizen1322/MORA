@@ -42,7 +42,7 @@ import { DiskManagement } from '../components/DiskManagement.tsx';
 import { DjGenreRules } from '../components/DjGenreRules.tsx';
 import { McpSettings } from '../components/McpSettings.tsx';
 import { ScrobbleSettings } from '../components/ScrobbleSettings.tsx';
-import { openAppearanceEditor } from '../components/PlayerCustomizerModal.tsx';
+import { openAppearanceEditor } from '../lib/player-custom.ts';
 import { LanguageSwitch } from '../components/LanguageSwitch.tsx';
 import { useT } from '../i18n/index.ts';
 import '../styles/prefs.css';

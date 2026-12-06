@@ -3419,3 +3419,162 @@ button:disabled { cursor: default; }
 .album-transitions-row > span { display: grid; gap: 3px; min-width: 0; }
 .album-transitions-row strong { font-size: 13px; font-weight: 600; }
 @media (max-width: 600px) { .album-transitions-row { align-items: flex-start; } }
+
+/* ---------------------------------------------------------- Command Palette */
+
+.cmd-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  margin: 0;
+  padding: 64px 16px 24px;
+  border: 0;
+  background: var(--modal-back-bg, rgba(6, 7, 9, 0.72));
+  backdrop-filter: blur(8px);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  z-index: 200;
+}
+.cmd-backdrop::backdrop { background: transparent; }
+
+.cmd-modal {
+  width: min(620px, 100%);
+  max-height: min(520px, calc(100vh - 96px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.cmd-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cmd-search-icon { color: var(--text-3); flex: none; }
+
+.cmd-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  outline: none;
+}
+
+.cmd-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.cmd-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+}
+
+.cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmd-item.active,
+.cmd-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.cmd-item.active svg { color: var(--accent-soft); }
+
+.cmd-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cmd-item-label { font-size: 14px; font-weight: 550; }
+.cmd-item-sub { font-size: 12px; color: var(--text-3); flex: none; max-width: 45%; }
+
+.cmd-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.cmd-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+}
+
+.sidebar-cmd-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms, color 140ms;
+}
+.sidebar-cmd-btn:hover { background: var(--tint-subtle); color: var(--text); }
+.sidebar-cmd-btn .cmd-kbd { margin-left: auto; }
+.sidebar-collapsed .sidebar-cmd-btn .cmd-kbd { display: none; }
+
+/* --------------------------------------- Fullscreen Player Backdrop Modes */
+
+.fp-cover-backdrop {
+  position: absolute;
+  inset: -40px;
+  background-position: center;
+  background-size: cover;
+  filter: blur(64px) saturate(1.25) brightness(0.45);
+  transform: scale(1.1);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.full-player.fp-backdrop-amoled {
+  background: #000000 !important;
+}
