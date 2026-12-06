@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Copy, Globe, LockKey, LockKeyOpen, Play, Plus, SignOut, UsersThree, WifiHigh } from '@phosphor-icons/react';
 import type { ListenRoom } from '../lib/api.ts';
 import {
+  DEFAULT_RELAY_URL,
   loadRoomPrefs,
   normalizeRelayUrl,
   resolveAndPlayRoomTrack,
@@ -123,11 +124,11 @@ export function ListenRoomGroup() {
   };
 
   const saveRelay = () => {
-    const clean = normalizeRelayUrl(relayDraft);
+    const clean = normalizeRelayUrl(relayDraft) || DEFAULT_RELAY_URL;
     setRelayUrl(clean);
     setRelayDraft(clean);
     saveRoomPrefs({ relayUrl: clean });
-    toast(clean ? tr('Адрес Relay сохранён', 'Relay URL saved') : tr('Адрес Relay очищен', 'Relay URL cleared'), 'success');
+    toast(tr('Адрес Relay сохранён', 'Relay URL saved'), 'success');
   };
 
   const createRoom = async () => {
@@ -291,13 +292,26 @@ export function ListenRoomGroup() {
               <input
                 className="input"
                 style={{ width: 250 }}
-                placeholder="https://mora-listen-relay.user.workers.dev"
+                placeholder={DEFAULT_RELAY_URL}
                 value={relayDraft}
                 onChange={(e) => setRelayDraft(e.target.value)}
               />
               <button type="button" className="btn btn-secondary btn-sm" onClick={saveRelay}>
                 {tr('Сохранить', 'Save')}
               </button>
+              {relayUrl !== DEFAULT_RELAY_URL && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setRelayUrl(DEFAULT_RELAY_URL);
+                    setRelayDraft(DEFAULT_RELAY_URL);
+                    saveRoomPrefs({ relayUrl: DEFAULT_RELAY_URL });
+                  }}
+                >
+                  {tr('По умолчанию', 'Reset')}
+                </button>
+              )}
             </div>
           </div>
         )}

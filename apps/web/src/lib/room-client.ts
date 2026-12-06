@@ -3,6 +3,7 @@ import { controller, trackOf, useApp } from '../store/app.ts';
 
 export type RoomMode = 'local' | 'relay';
 
+export const DEFAULT_RELAY_URL = 'https://mora-listen-relay.morarelay.workers.dev';
 const STORAGE_KEY = 'mora.listenRoom.v1';
 
 export interface StoredRoomPrefs {
@@ -19,16 +20,17 @@ export function normalizeRelayUrl(raw: string): string {
 }
 
 export function loadRoomPrefs(): StoredRoomPrefs {
-  if (typeof localStorage === 'undefined') return { mode: 'local', relayUrl: '', name: '' };
+  if (typeof localStorage === 'undefined') return { mode: 'relay', relayUrl: DEFAULT_RELAY_URL, name: '' };
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Partial<StoredRoomPrefs>;
+    const savedUrl = typeof parsed.relayUrl === 'string' ? normalizeRelayUrl(parsed.relayUrl) : '';
     return {
-      mode: parsed.mode === 'relay' ? 'relay' : 'local',
-      relayUrl: typeof parsed.relayUrl === 'string' ? normalizeRelayUrl(parsed.relayUrl) : '',
+      mode: parsed.mode === 'local' ? 'local' : 'relay',
+      relayUrl: savedUrl || DEFAULT_RELAY_URL,
       name: typeof parsed.name === 'string' ? parsed.name : '',
     };
   } catch {
-    return { mode: 'local', relayUrl: '', name: '' };
+    return { mode: 'relay', relayUrl: DEFAULT_RELAY_URL, name: '' };
   }
 }
 
