@@ -1,4 +1,4 @@
-import { ChartLine, ClockCounterClockwise, DownloadSimple, GearSix, Plugs, Waveform } from '@phosphor-icons/react';
+import { ChartLine, ClockCounterClockwise, DownloadSimple, GearSix, Plugs, ShareNetwork, Waveform } from '@phosphor-icons/react';
 import { useT } from '../i18n/index.ts';
 import type { MessageKey } from '../i18n/dictionary.ts';
 import '../styles/prefs.css';
@@ -6,6 +6,7 @@ import '../styles/prefs.css';
 const SETTINGS_TABS: { href: string; path: string; labelKey: MessageKey; Icon: typeof GearSix }[] = [
   { href: '#/settings', path: '/settings', labelKey: 'settings.tabs.general', Icon: GearSix },
   { href: '#/settings/automix', path: '/settings/automix', labelKey: 'settings.tabs.automix', Icon: Waveform },
+  { href: '#/settings/integrations', path: '/settings/integrations', labelKey: 'settings.tabs.integrations', Icon: ShareNetwork },
   { href: '#/downloads', path: '/downloads', labelKey: 'settings.tabs.downloads', Icon: DownloadSimple },
   { href: '#/sources', path: '/sources', labelKey: 'settings.tabs.sources', Icon: Plugs },
   { href: '#/history', path: '/history', labelKey: 'settings.tabs.history', Icon: ClockCounterClockwise },

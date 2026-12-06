@@ -3,15 +3,20 @@ import type { DesktopAudioQuality } from '@automix/core';
 import { useShallow } from 'zustand/react/shallow';
 import {
   ArrowsClockwise,
+  Books,
   Broadcast,
   ChartBar,
   ChartLine,
   ClockCounterClockwise,
   Copy,
+  Desktop,
   DownloadSimple,
   FolderPlus,
   GearSix,
+  Keyboard,
+  Palette,
   Plugs,
+  SpeakerHigh,
   Trash,
   Waveform,
 } from '@phosphor-icons/react';
@@ -164,7 +169,35 @@ function VocalPreparation({ stems, offline, loading, onChange }: { stems?: StemH
   </div>;
 }
 
-/** Windows app options: tray behaviour, library folder, integrations and import of an existing library. */
+/** Discord Rich Presence integration (uses MORA's built-in Application ID). */
+function DiscordSettingsGroup() {
+  const s = useApp((st) => st.settings);
+  const save = useApp((st) => st.saveSettings);
+  const [discordStatus, setDiscordStatus] = useState<Awaited<ReturnType<typeof api.discordStatus>> | null>(null);
+  const discordRpc = !!s?.desktop?.discordRpc;
+  useEffect(() => {
+    if (!discordRpc) return;
+    const poll = () => void api.discordStatus().then(setDiscordStatus).catch(() => {});
+    poll();
+    const timer = setInterval(poll, 3000);
+    return () => clearInterval(timer);
+  }, [discordRpc]);
+  return (
+    <Group title="Discord">
+      <Row title="Discord Rich Presence" desc={discordRpc
+        ? discordStatus?.error ?? (discordStatus?.state === 'connected' ? 'Discord подключён' : 'Подключение к Discord…')
+        : 'Показывать текущий трек и статус AutoMix в профиле Discord.'}>
+        <Switch
+          checked={discordRpc}
+          onChange={(v) => { setDiscordStatus(null); void save({ desktop: { ...(s?.desktop ?? {}), discordRpc: v } }); }}
+          label="Discord Rich Presence"
+        />
+      </Row>
+    </Group>
+  );
+}
+
+/** Windows app options: tray behaviour, global hotkeys, library folder, updates and yt-dlp resolver. */
 function DesktopSettings() {
   const toast = useApp((st) => st.toast);
   const s = useApp((st) => st.settings);
@@ -175,17 +208,6 @@ function DesktopSettings() {
   const [updating, setUpdating] = useState(false);
   const [resolverMessage, setResolverMessage] = useState('');
   const [resolverError, setResolverError] = useState('');
-  const [discordId, setDiscordId] = useState<string | null>(null);
-  const [discordMessage, setDiscordMessage] = useState('');
-  const [discordStatus, setDiscordStatus] = useState<Awaited<ReturnType<typeof api.discordStatus>> | null>(null);
-  const discordRpc = !!s?.desktop?.discordRpc;
-  useEffect(() => {
-    if (!discordRpc) return;
-    const poll = () => void api.discordStatus().then(setDiscordStatus).catch(() => {});
-    poll();
-    const timer = setInterval(poll, 3000);
-    return () => clearInterval(timer);
-  }, [discordRpc]);
   const resolverAction = async (action: 'check' | 'install' | 'rollback') => {
     setUpdating(true); setResolverError(''); setResolverMessage('');
     try {
@@ -207,29 +229,6 @@ function DesktopSettings() {
       <Row title="Закрывать окно в трей" desc="Музыка играет и после закрытия окна. Выйти можно через значок в области уведомлений.">
         <Switch checked={info.closeToTray} onChange={(v) => void desktop!.setCloseToTray(v).then((r) => setInfo({ ...info, ...r }))} label="Закрывать окно в трей" />
       </Row>
-      <Row title="Discord Rich Presence" desc={discordRpc
-        ? discordStatus?.error ?? (discordStatus?.state === 'connected' ? 'Discord подключён' : 'Подключение к Discord…')
-        : 'Показывать текущий трек и статус AutoMix в профиле Discord.'}>
-        <Switch
-          checked={discordRpc}
-          onChange={(v) => { setDiscordStatus(null); void save({ desktop: { ...(s?.desktop ?? {}), discordRpc: v } }); }}
-          label="Discord Rich Presence"
-        />
-      </Row>
-      {discordRpc && (
-        <Row wide title="Application ID Discord" desc={discordMessage || 'ID приложения MORA из Discord Developer Portal.'}>
-          <form onSubmit={(event) => {
-            event.preventDefault();
-            const value = (discordId ?? s?.desktop?.discordClientId ?? '').trim();
-            if (!/^\d{17,20}$/.test(value)) { setDiscordMessage('Введите Application ID из 17–20 цифр'); return; }
-            void save({ desktop: { ...(s?.desktop ?? {}), discordClientId: value } }).then(() => setDiscordMessage('Application ID сохранён'));
-          }}>
-            <input aria-label="Application ID Discord" inputMode="numeric" maxLength={20} autoComplete="off"
-              value={discordId ?? s?.desktop?.discordClientId ?? ''} onChange={(event) => { setDiscordId(event.target.value); setDiscordMessage(''); }} />
-            <button type="submit" className="btn btn-secondary btn-sm">Сохранить</button>
-          </form>
-        </Row>
-      )}
       <Row title="Глобальные горячие клавиши" desc="Управление воспроизведением (Play/Pause, Next, Prev), когда окно MORA свёрнуто.">
         <Switch
           checked={globalHotkeys}
@@ -653,11 +652,15 @@ function AudioQuality() {
   </Row>;
 }
 
-export function SettingsPage({ mix = false }: { mix?: boolean }) {
+export type SettingsTab = 'general' | 'automix' | 'integrations';
+type GeneralSection = 'playback' | 'appearance' | 'library' | 'app' | 'system';
+
+export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   const { t, language } = useT();
   const s = useApp((st) => st.settings);
   const save = useApp((st) => st.saveSettings);
   const toast = useApp((st) => st.toast);
+  const [section, setSection] = useState<GeneralSection>('playback');
   const player = useApp(useShallow((st) => ({
     plan: st.player.transition?.plan ?? st.player.nextPlan,
     active: st.player.transition?.active,
@@ -671,6 +674,8 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
   // Vocal separation needs a configured local model; the iPhone and desktop apps ship none.
   const vocalModel = !mobileApp && !!health?.stems?.available;
   const [confirm, setConfirm] = useState(false);
+  const mix = tab === 'automix';
+  const integrations = tab === 'integrations';
   useEffect(() => {
     if (!mix) return;
     void api.djStyles()
@@ -709,22 +714,53 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
     set({ disabledDjStyles: [...next] });
   };
   const currentTheme: UiTheme = s.ui.theme ?? 'emerald';
+  const categories: { id: GeneralSection; label: string; Icon: typeof SpeakerHigh }[] = [
+    { id: 'playback', label: t('settings.cat.playback'), Icon: SpeakerHigh },
+    { id: 'appearance', label: t('settings.cat.appearance'), Icon: Palette },
+    { id: 'library', label: t('settings.cat.library'), Icon: Books },
+    ...(desktop ? [{ id: 'app' as const, label: t('settings.cat.app'), Icon: Desktop }] : []),
+    { id: 'system', label: t('settings.cat.system'), Icon: Keyboard },
+  ];
+  const title = mix ? 'AutoMix' : integrations ? t('settings.tabs.integrations') : t('nav.settings');
+  const intro = mix
+    ? 'Переходы между треками, DJ-приёмы и обычный кроссфейд.'
+    : integrations
+      ? 'Скробблинг, MCP-сервер для AI-ассистентов, Discord и передача очереди по локальной сети.'
+      : 'Воспроизведение, оформление, медиатека и параметры приложения.';
   return (
     <div className="main-inner prefs-page">
-      <h1 className="page-title">{mix ? 'AutoMix' : 'Настройки'}</h1>
-      <p className="page-intro">{mix ? 'Переходы между треками, DJ-приёмы и обычный кроссфейд.' : 'Воспроизведение, оформление и хранение музыки на устройстве.'}</p>
-      <nav className="prefs-jump" aria-label="Быстрый переход по настройкам">
-        <span className="prefs-jump-label">На этой странице</span>
-        {(mix ? [ ['mix-transitions', 'Переходы'], ['mix-styles', 'DJ-стили'], ['mix-genres', 'Жанры'], ['mix-techniques', 'DJ-приёмы'], ['mix-limits', 'Пределы'] ] : [ ['prefs-playback', 'Воспроизведение'], ['prefs-offline', 'Офлайн'], ['prefs-appearance', 'Оформление'], ['prefs-library', 'Медиатека'], ['prefs-advanced', 'Дополнительно'] ]).map(([id, label]) => (
-          <button key={id} type="button" onClick={() => {
-            const target = document.getElementById(id);
-            if (target instanceof HTMLDetailsElement) target.open = true;
-            target?.focus({ preventScroll: true });
-            target?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
-          }}>{label}</button>
-        ))}
-      </nav>
-      <div className={mix ? 'settings-layout' : undefined}>
+      <h1 className="page-title">{title}</h1>
+      <p className="page-intro">{intro}</p>
+      {mix && (
+        <nav className="prefs-jump" aria-label="Быстрый переход по настройкам">
+          <span className="prefs-jump-label">На этой странице</span>
+          {[['mix-transitions', 'Переходы'], ['mix-styles', 'DJ-стили'], ['mix-genres', 'Жанры'], ['mix-techniques', 'DJ-приёмы'], ['mix-limits', 'Пределы']].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => {
+              const target = document.getElementById(id);
+              if (target instanceof HTMLDetailsElement) target.open = true;
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+            }}>{label}</button>
+          ))}
+        </nav>
+      )}
+      <div className={mix ? 'settings-layout' : tab === 'general' ? 'prefs-split' : undefined}>
+      {tab === 'general' && (
+        <nav className="prefs-nav" aria-label={t('settings.tabs.label')}>
+          {categories.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="prefs-nav-item"
+              aria-current={section === id ? 'true' : undefined}
+              onClick={() => setSection(id)}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
       <div className="prefs">
         {mix && <Group title="Переходы" id="mix-transitions">
           <Row title="AutoMix" desc="Плавные музыкальные переходы между треками.">
@@ -808,55 +844,79 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
           <DjGenreRules styles={djStyles} rules={a.djGenreRules} disabledStyles={disabledSet} disabled={off} onChange={(rules) => set({ djGenreRules: rules })} />
         </Group>}
 
-        {!mix && <><Group title="Воспроизведение" id="prefs-playback">
-          {desktop?.audioQuality && <AudioQuality />}
-          <Row title="Продолжать радио после конца очереди" desc="Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.">
-            <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
-          </Row>
-          <Row wide title="Выравнивание громкости" desc="Треки звучат одинаково громко, без перегрузки.">
-            <select
-              className="select"
-              aria-label="Выравнивание громкости"
-              value={a.loudnessTarget === null ? 'off' : String(a.loudnessTarget)}
-              onChange={(e) => set({ loudnessTarget: e.target.value === 'off' ? null : Number(e.target.value) })}
-            >
-              <option value="off">Выключено</option>
-              <option value="-14">Громче (−14 LUFS)</option>
-              <option value="-16">Обычно (−16 LUFS) · рекомендуется</option>
-              <option value="-18">Тише, больше запаса (−18 LUFS)</option>
-            </select>
-          </Row>
-        </Group>
+        {tab === 'general' && section === 'playback' && (
+          <Group title="Воспроизведение" id="prefs-playback">
+            {desktop?.audioQuality && <AudioQuality />}
+            <Row title="Продолжать радио после конца очереди" desc="Когда альбом или плейлист доиграл, дальше без паузы звучит похожая музыка по мотивам последних дослушанных треков. Без сети — «Моя волна» из медиатеки. Не включается при повторе.">
+              <Switch checked={s.wave.continueRadio !== false} onChange={(v) => void save({ wave: { ...s.wave, continueRadio: v } })} label="Продолжать радио после конца очереди" />
+            </Row>
+            <Row wide title="Выравнивание громкости" desc="Треки звучат одинаково громко, без перегрузки.">
+              <select
+                className="select"
+                aria-label="Выравнивание громкости"
+                value={a.loudnessTarget === null ? 'off' : String(a.loudnessTarget)}
+                onChange={(e) => set({ loudnessTarget: e.target.value === 'off' ? null : Number(e.target.value) })}
+              >
+                <option value="off">Выключено</option>
+                <option value="-14">Громче (−14 LUFS)</option>
+                <option value="-16">Обычно (−16 LUFS) · рекомендуется</option>
+                <option value="-18">Тише, больше запаса (−18 LUFS)</option>
+              </select>
+            </Row>
+          </Group>
+        )}
 
-        <Group title="Офлайн" id="prefs-offline" footer={<>Загрузка идёт через любое подключение, в том числе мобильное: встроенный браузер iPhone не сообщает приложению тип сети. Скачанное — в разделе <a href="#/downloads">Загрузки</a>.</>}>
-          <Row title="Скачивать лайкнутые треки" desc="Треки из YouTube, SoundCloud и Яндекс Музыки с отметкой «Нравится» сохраняются на устройство. Снятие отметки скачанное не удаляет.">
-            <Switch checked={!!s.downloads?.autoLiked} onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), autoLiked: v } })} label="Скачивать лайкнутые треки" />
-          </Row>
-          <Row wide title="Сохранять последних лайков" desc="Сколько свежих понравившихся треков держать офлайн.">
-            <Slider
-              label="Сохранять последних лайков"
-              value={s.downloads?.keepLikes ?? 50}
-              min={0}
-              max={200}
-              step={5}
-              onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), keepLikes: v } })}
-              format={(v) => `${v} треков`}
-            />
-          </Row>
-          <Row wide title="Размер офлайн-кэша" desc="Предел места под сохранённые треки.">
-            <Slider
-              label="Размер офлайн-кэша"
-              value={s.downloads?.maxCacheGb ?? 4}
-              min={0.5}
-              max={32}
-              step={0.5}
-              onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), maxCacheGb: v } })}
-              format={(v) => `${v.toFixed(1).replace('.', ',')} ГБ`}
-            />
-          </Row>
-        </Group>
+        {tab === 'general' && section === 'library' && (
+          <>
+            <Group title="Офлайн" id="prefs-offline" footer={<>Загрузка идёт через любое подключение, в том числе мобильное: встроенный браузер iPhone не сообщает приложению тип сети. Скачанное — в разделе <a href="#/downloads">Загрузки</a>.</>}>
+              <Row title="Скачивать лайкнутые треки" desc="Треки из YouTube, SoundCloud и Яндекс Музыки с отметкой «Нравится» сохраняются на устройство. Снятие отметки скачанное не удаляет.">
+                <Switch checked={!!s.downloads?.autoLiked} onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), autoLiked: v } })} label="Скачивать лайкнутые треки" />
+              </Row>
+              <Row wide title="Сохранять последних лайков" desc="Сколько свежих понравившихся треков держать офлайн.">
+                <Slider
+                  label="Сохранять последних лайков"
+                  value={s.downloads?.keepLikes ?? 50}
+                  min={0}
+                  max={200}
+                  step={5}
+                  onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), keepLikes: v } })}
+                  format={(v) => `${v} треков`}
+                />
+              </Row>
+              <Row wide title="Размер офлайн-кэша" desc="Предел места под сохранённые треки.">
+                <Slider
+                  label="Размер офлайн-кэша"
+                  value={s.downloads?.maxCacheGb ?? 4}
+                  min={0.5}
+                  max={32}
+                  step={0.5}
+                  onChange={(v) => void save({ downloads: { ...(s.downloads ?? { autoLiked: false }), maxCacheGb: v } })}
+                  format={(v) => `${v.toFixed(1).replace('.', ',')} ГБ`}
+                />
+              </Row>
+            </Group>
 
-        {desktop && <DiskManagement />}</>}
+            {desktop && <DiskManagement />}
+            <WatchFoldersGroup />
+
+            <Group title="Медиатека" id="prefs-library">
+              <Row title="Проверить файлы" desc="Найти треки, файлы которых перемещены или удалены.">
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={async () => {
+                    const r = await api.verify();
+                    await useApp.getState().loadLibrary();
+                    toast(r.missing ? `Не найдено файлов: ${r.missing}` : 'Все файлы на месте', r.missing ? 'error' : 'success');
+                  }}
+                >
+                  Проверить
+                </button>
+              </Row>
+            </Group>
+            <PlaylistBackup />
+          </>
+        )}
+
         {mix && <Group title="DJ-приёмы" id="mix-techniques" footer={off ? 'Включите AutoMix, чтобы использовать DJ-приёмы.' : undefined}>
           <Row title="Обмен басом" desc="Бас двух треков не звучит одновременно, середина приглушается при конфликте мелодий.">
             <Switch checked={a.eqHandoff} disabled={off} onChange={(v) => set({ eqHandoff: v })} label="Обмен басом и EQ" />
@@ -876,71 +936,79 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
           {vocalModel && (a.stemMixing ?? true) && <VocalPreparation stems={health?.stems} offline={healthOffline} loading={!health} onChange={() => void api.health().then(setHealth, () => {})} />}
         </Group>}
 
-        {!mix && <><Group title="Оформление" id="prefs-appearance">
-          <Row title={t('language.label')} desc={language === 'en' ? 'Interface language (Russian / English).' : 'Язык интерфейса (Русский / English).'}>
-            <LanguageSwitch />
-          </Row>
-          <div className="theme-swatches" role="group" aria-label="Тема оформления">
-            {THEME_OPTIONS.map((th) => (
-              <button
-                key={th.id}
-                type="button"
-                className="theme-swatch-card"
-                aria-pressed={currentTheme === th.id}
-                onClick={() => void save({ ui: { ...s.ui, theme: th.id } })}
-              >
-                <div className="theme-swatch-preview" style={{ background: th.bg }}>
-                  <i style={{ background: th.card }} />
-                  <i style={{ background: th.accent }} />
-                </div>
-                <strong className="small">{th.label}</strong>
-                <span className="caption dim">{th.desc}</span>
-              </button>
-            ))}
-          </div>
-          <Row title="Своё оформление" desc="Шрифты, скругления, порядок блоков на главной и в плеере, свой CSS или JSON.">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={openAppearanceEditor}>Настроить</button>
-          </Row>
-          <Row wide title="Анимации" desc="«Минимум движения» заменяет визуализации статичным оформлением.">
-            <select className="select" aria-label="Анимации" value={s.ui.motion ?? 'system'} onChange={(e) => void save({ ui: { ...s.ui, motion: e.target.value as 'system' | 'full' | 'reduced' } })}>
-              <option value="system">Как в системе</option><option value="full">Полные анимации</option><option value="reduced">Минимум движения</option>
-            </select>
-          </Row>
-          {desktop && <SplashRow />}
-          <Row wide title="Графика волны" desc="Совместимый режим помогает на старых видеокартах.">
-            <select className="select" aria-label="Графика волны" value={s.ui.graphics ?? 'auto'} onChange={(e) => void save({ ui: { ...s.ui, graphics: e.target.value as 'auto' | 'canvas' } })}>
-              <option value="auto">Автоматически</option><option value="canvas">Совместимый режим</option>
-            </select>
-          </Row>
-        </Group>
+        {tab === 'general' && section === 'appearance' && (
+          <Group title="Оформление" id="prefs-appearance">
+            <Row title={t('language.label')} desc={language === 'en' ? 'Interface language (Russian / English).' : 'Язык интерфейса (Русский / English).'}>
+              <LanguageSwitch />
+            </Row>
+            <div className="theme-swatches" role="group" aria-label="Тема оформления">
+              {THEME_OPTIONS.map((th) => (
+                <button
+                  key={th.id}
+                  type="button"
+                  className="theme-swatch-card"
+                  aria-pressed={currentTheme === th.id}
+                  onClick={() => void save({ ui: { ...s.ui, theme: th.id } })}
+                >
+                  <div className="theme-swatch-preview" style={{ background: th.bg }}>
+                    <i style={{ background: th.card }} />
+                    <i style={{ background: th.accent }} />
+                  </div>
+                  <strong className="small">{th.label}</strong>
+                  <span className="caption dim">{th.desc}</span>
+                </button>
+              ))}
+            </div>
+            <Row title="Своё оформление" desc="Шрифты, скругления, порядок блоков на главной и в плеере, свой CSS или JSON.">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={openAppearanceEditor}>Настроить</button>
+            </Row>
+            <Row wide title="Анимации" desc="«Минимум движения» заменяет визуализации статичным оформлением.">
+              <select className="select" aria-label="Анимации" value={s.ui.motion ?? 'system'} onChange={(e) => void save({ ui: { ...s.ui, motion: e.target.value as 'system' | 'full' | 'reduced' } })}>
+                <option value="system">Как в системе</option><option value="full">Полные анимации</option><option value="reduced">Минимум движения</option>
+              </select>
+            </Row>
+            {desktop && <SplashRow />}
+            <Row wide title="Графика волны" desc="Совместимый режим помогает на старых видеокартах.">
+              <select className="select" aria-label="Графика волны" value={s.ui.graphics ?? 'auto'} onChange={(e) => void save({ ui: { ...s.ui, graphics: e.target.value as 'auto' | 'canvas' } })}>
+                <option value="auto">Автоматически</option><option value="canvas">Совместимый режим</option>
+              </select>
+            </Row>
+          </Group>
+        )}
 
-        <WatchFoldersGroup />
-        <LanSyncGroup />
+        {tab === 'general' && section === 'app' && desktop && <DesktopSettings />}
 
-        <Group title="Медиатека" id="prefs-library">
-          <Row title="Проверить файлы" desc="Найти треки, файлы которых перемещены или удалены.">
-            <button
-              className="btn btn-ghost btn-sm"
-              onClick={async () => {
-                const r = await api.verify();
-                await useApp.getState().loadLibrary();
-                toast(r.missing ? `Не найдено файлов: ${r.missing}` : 'Все файлы на месте', r.missing ? 'error' : 'success');
-              }}
-            >
-              Проверить
-            </button>
-          </Row>
-        </Group>
-        <PlaylistBackup />
+        {tab === 'general' && section === 'system' && (
+          <>
+            {!mobileApp && <Hotkeys />}
+            {health && <Group title="Служебные сведения" id="prefs-advanced">
+              <Row title="Декодер" desc={health.decoder ? `${health.decoder} (Rust). Для AAC и M4A — ${health.ffmpeg ?? 'ffmpeg не найден'}` : health.ffmpeg ?? 'ffmpeg не найден: установите его или укажите FFMPEG_PATH в .env'}>
+                <span className={`tag ${health.ffmpeg ? 'ok' : 'warn'}`}>{health.ffmpeg ? 'Готов' : 'Нет'}</span>
+              </Row>
+              <Row title="Анализ звука" desc={`Анализатор ${health.analyzer}, планировщик ${health.planner}, потоков ${health.analysis.workers}.`}>
+                <span className="small tnum muted">в работе {health.analysis.running} · в очереди {health.analysis.queued}</span>
+              </Row>
+              <Row title="Кэш звука" desc={`${mb(health.pcmCacheBytes)} из ${mb(health.pcmCacheLimit)}${health.pcmCacheProtectedBytes ? `, сейчас используется ${mb(health.pcmCacheProtectedBytes)}` : ''}. Старое удаляется само; текущий и следующий трек сохраняются.`}>
+                <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(true)}>Очистить</button>
+              </Row>
+            </Group>}
+          </>
+        )}
 
-        <Group title="Интеграции" id="prefs-integrations" footer="Скробблинг и MCP работают локально. Секреты Last.fm и ListenBrainz хранятся зашифрованными и не возвращаются в интерфейс.">
-          <ScrobbleSettings />
-          <McpSettings />
-        </Group>
+        {integrations && (
+          <>
+            <Group title="Скробблинг" id="prefs-scrobble" footer="Секреты Last.fm и ListenBrainz хранятся зашифрованными и не возвращаются в интерфейс.">
+              <ScrobbleSettings />
+            </Group>
+            <Group title="MCP-сервер" id="prefs-mcp">
+              <McpSettings />
+            </Group>
+            {desktop && <DiscordSettingsGroup />}
+            <LanSyncGroup />
+          </>
+        )}
 
-        {desktop && <DesktopSettings />}</>}
-
-        {mix ? <details className="pref-more" id="mix-limits" tabIndex={-1}>
+        {mix && <details className="pref-more" id="mix-limits" tabIndex={-1}>
           <summary>
             <span className="pref-title">Пределы переходов</span>
           </summary>
@@ -955,20 +1023,6 @@ export function SettingsPage({ mix = false }: { mix?: boolean }) {
               <Slider label="Максимальная длина перехода" value={a.maxBlendSeconds} min={8} max={48} step={1} disabled={off} onChange={(v) => set({ maxBlendSeconds: v })} format={(v) => `${v} с`} />
             </Row>
           </Group>
-        </details> : <details className="pref-more" id="prefs-advanced" tabIndex={-1}>
-          <summary><span className="pref-title">Дополнительно</span><span className="pref-desc">Служебные сведения, кэш и клавиши.</span></summary>
-          {health && <Group title="Служебные сведения">
-            <Row title="Декодер" desc={health.decoder ? `${health.decoder} (Rust). Для AAC и M4A — ${health.ffmpeg ?? 'ffmpeg не найден'}` : health.ffmpeg ?? 'ffmpeg не найден: установите его или укажите FFMPEG_PATH в .env'}>
-              <span className={`tag ${health.ffmpeg ? 'ok' : 'warn'}`}>{health.ffmpeg ? 'Готов' : 'Нет'}</span>
-            </Row>
-            <Row title="Анализ звука" desc={`Анализатор ${health.analyzer}, планировщик ${health.planner}, потоков ${health.analysis.workers}.`}>
-              <span className="small tnum muted">в работе {health.analysis.running} · в очереди {health.analysis.queued}</span>
-            </Row>
-            <Row title="Кэш звука" desc={`${mb(health.pcmCacheBytes)} из ${mb(health.pcmCacheLimit)}${health.pcmCacheProtectedBytes ? `, сейчас используется ${mb(health.pcmCacheProtectedBytes)}` : ''}. Старое удаляется само; текущий и следующий трек сохраняются.`}>
-              <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(true)}>Очистить</button>
-            </Row>
-          </Group>}
-          {!mobileApp && <Hotkeys />}
         </details>}
       </div>
       {mix && <aside className="settings-context">

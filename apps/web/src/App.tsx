@@ -100,7 +100,7 @@ function PageContent() {
     case 'sources':
       return <SourcesPage />;
     case 'settings':
-      return <SettingsPage mix={parts[1] === 'automix'} />;
+      return <SettingsPage tab={parts[1] === 'automix' ? 'automix' : parts[1] === 'integrations' ? 'integrations' : 'general'} />;
     case 'stats':
     case 'statistics':
       return <StatsPage />;

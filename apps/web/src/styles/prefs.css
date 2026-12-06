@@ -461,3 +461,81 @@
   .prefs-jump-label { flex-basis: 100%; margin-bottom: 2px; }
   .prefs-jump button { min-height: 40px; }
 }
+
+/* ----------------------------------------------------- categorized General settings rail */
+
+.prefs-split {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+  margin-top: 22px;
+}
+
+.prefs-nav {
+  position: sticky;
+  top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 20px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.prefs-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms, color 150ms;
+}
+
+.prefs-nav-item:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.prefs-nav-item[aria-current='true'] {
+  background: var(--accent-wash);
+  color: var(--accent-soft);
+  font-weight: 650;
+}
+
+.prefs-nav-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 860px) {
+  .prefs-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    margin-top: 18px;
+  }
+  .prefs-nav {
+    position: static;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-radius: 16px;
+    padding: 6px;
+  }
+  .prefs-nav-item {
+    flex: none;
+    width: auto;
+    white-space: nowrap;
+  }
+}
