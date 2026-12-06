@@ -1040,6 +1040,20 @@
   color: var(--text-3);
 }
 
+.listen-room-live-upcoming-head {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent-soft);
+  margin-bottom: 6px;
+  padding-inline: 8px;
+}
+
+.listen-room-track.is-live-preview {
+  opacity: 0.88;
+}
+
 .listen-room-empty p {
   margin: 0;
   font-size: 13px;

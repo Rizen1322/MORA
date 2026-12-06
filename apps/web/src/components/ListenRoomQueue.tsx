@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUp, MagnifyingGlass, MusicNote, Play, Playlist, Plus, Shuffle, Trash } from '@phosphor-icons/react';
 import { useT } from '../i18n/index.ts';
-import { api, type ListenRoomQueueItem, type PublicSource } from '../lib/api.ts';
+import { api, type ListenRoomNextTrack, type ListenRoomQueueItem, type PublicSource } from '../lib/api.ts';
 import { normalizeRoomSearch, roomTrackFromLibrary, roomTrackFromPublic, roomTrackLink, type RoomTrack, type RoomTrackLink } from '../lib/room-client.ts';
 import { useApp } from '../store/app.ts';
 import { Cover } from './common.tsx';
@@ -14,6 +14,7 @@ const publicSources = { ytmusic: 'YouTube Music', youtube: 'YouTube', soundcloud
 
 export function ListenRoomQueue({
   queue,
+  upcoming = [],
   busy,
   canPlay,
   isHost = false,
@@ -30,6 +31,7 @@ export function ListenRoomQueue({
   canControlQueue = false,
 }: {
   queue: ListenRoomQueueItem[];
+  upcoming?: ListenRoomNextTrack[];
   busy: boolean;
   canPlay: boolean;
   isHost?: boolean;
@@ -245,6 +247,22 @@ export function ListenRoomQueue({
                 );
               })}
             </ol>
+          ) : upcoming.length ? (
+            <div className="listen-room-live-upcoming">
+              <div className="listen-room-live-upcoming-head">{tr('Далее в эфире (волна хоста)', 'Up next on air (host wave)')}</div>
+              <ol className="listen-room-tracks" aria-label={tr('Следующие треки волны', 'Upcoming wave tracks')}>
+                {upcoming.map((track, idx) => (
+                  <li key={`${track.title}-${track.artist}-${idx}`} className="listen-room-track is-live-preview">
+                    <Cover url={track.coverUrl ?? null} seed={`${track.title}-${track.artist}`} size={40} />
+                    <div className="listen-room-track-text">
+                      <strong title={track.title}>{track.title}</strong>
+                      <span>{[track.artist, track.source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music')
+                        : track.source === 'youtube' || track.source === 'soundcloud' ? publicSources[track.source] : ''].filter(Boolean).join(' · ')}</span>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </div>
           ) : (
             <div className="listen-room-empty">
               <MusicNote size={24} weight="duotone" />

@@ -6,10 +6,12 @@ import {
   applyWsPongSample,
   consumeClaimedHostToken,
   DEFAULT_RELAY_URL,
+  fetchLocalWaveBatch,
   getRoomTelemetry,
   loadRoomPrefs,
   nextTrackFromLibrary,
   normalizeRelayUrl,
+  normalizeRoomSearch,
   prewarmRoomTrack,
   resolveRoomTrack,
   roomAddQueue,
@@ -100,6 +102,9 @@ export interface ListenRoomContextValue {
   enqueueToRoom: (track: RoomTrack, opts?: { playNext?: boolean; silentToast?: boolean }) => Promise<boolean>;
   promoteQueueItem: (itemId: string) => Promise<void>;
   shuffleQueue: () => Promise<void>;
+  sharedWave: boolean;
+  setSharedWave: (enabled: boolean) => void;
+  toggleSharedWave: () => Promise<void>;
 }
 
 const RoomContext = createContext<ListenRoomContextValue | null>(null);
@@ -143,6 +148,11 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
   const [realtime, setRealtime] = useState(false);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [sharedWaveEnabled, setSharedWaveEnabled] = useState(false);
+  const sharedWaveRef = useRef(false);
+  sharedWaveRef.current = sharedWaveEnabled;
+  const lastSharedContributionAt = useRef(0);
+  const contributingSharedWave = useRef(false);
   const autoEnqueueGuests = useRoomStore((s) => s.autoEnqueueGuests);
 
   const revision = useRef(0);
@@ -210,6 +220,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     setConnectionState('idle');
     setPingMs(null);
     setClockOffsetMs(0);
+    setSharedWaveEnabled(false);
+    lastSharedContributionAt.current = 0;
   }, []);
 
   const attach = useCallback((next: ListenRoom, session: Omit<Membership, 'code' | 'syncEnabled'>) => {
@@ -486,7 +498,15 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       }
       const snap = controller.state;
       const tid = syncEnabled ? snap.queue[snap.index]?.trackId ?? null : null;
-      const pushKey = `${tid ?? ''}|${snap.status}|${snap.context?.type ?? ''}|${snap.queue[snap.index + 1]?.trackId ?? ''}`;
+      const upcomingTracks = syncEnabled
+        ? snap.queue
+          .slice(snap.index + 1, snap.index + 7)
+          .map((entry) => trackOf(entry.trackId))
+          .filter((t): t is NonNullable<typeof t> => !!t)
+        : [];
+      const upcomingPayload = upcomingTracks.map(nextTrackFromLibrary);
+      const upcomingSig = upcomingPayload.map((u) => u.title).join(',');
+      const pushKey = `${tid ?? ''}|${snap.status}|${snap.context?.type ?? ''}|${upcomingSig}|${sharedWaveRef.current ? 1 : 0}`;
       const isPlaying = !!tid && snap.status === 'playing';
       const posNow = tid ? snap.position : 0;
 
@@ -500,18 +520,19 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       sending = true;
       try {
         const track = tid ? trackOf(tid) : undefined;
-        const nextId = syncEnabled ? snap.queue[snap.index + 1]?.trackId ?? null : null;
-        const nextObj = nextId ? trackOf(nextId) : undefined;
+        const nextObj = upcomingTracks[0];
         const base = track ? roomTrackFromLibrary(track) : { trackId: tid };
         const updated = await roomSync(mode, relayUrl, hostToken ?? '', {
           ...base,
           code,
           album: track?.album || undefined,
           duration: track?.duration || null,
-          contextLabel: syncEnabled ? contextLabelFor(snap.context) : null,
+          contextLabel: syncEnabled ? (sharedWaveRef.current ? tr('Общая волна', 'Shared Wave') : contextLabelFor(snap.context)) : null,
           playing: isPlaying,
           positionSec: posNow,
           nextTrack: nextObj ? nextTrackFromLibrary(nextObj) : null,
+          upcoming: upcomingPayload,
+          sharedWave: sharedWaveRef.current,
         });
         lastPushed = { key: pushKey, pos: posNow, playing: isPlaying, at: Date.now() };
         if (updated) {
@@ -535,7 +556,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       if (!syncEnabled) return;
       const p = state.player;
       const tid = p.queue[p.index]?.trackId ?? '';
-      const key = `${tid}|${p.status}|${p.context?.type ?? ''}|${p.queue[p.index + 1]?.trackId ?? ''}`;
+      const upSig = p.queue.slice(p.index + 1, p.index + 7).map((entry) => entry.trackId).join(',');
+      const key = `${tid}|${p.status}|${p.context?.type ?? ''}|${upSig}|${sharedWaveRef.current ? 1 : 0}`;
       const posJump = Math.abs(p.position - lastPos) > 1.4 && p.status === 'playing';
       const pausedSeek = p.status !== 'playing' && Math.abs(p.position - lastPos) > 0.5;
       lastPos = p.position;
@@ -583,39 +605,79 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     const fresh = (room.queue ?? []).filter((item) => {
       if (seenQueueIds.current.has(item.id)) return false;
       seenQueueIds.current.add(item.id);
-      return !item.addedById || item.addedById !== memberId;
+      return (!item.addedById || item.addedById !== memberId) || (sharedWaveEnabled && item.addedBy?.endsWith('· Волна'));
     });
     if (!fresh.length) return;
     for (const item of fresh) {
-      const who = item.addedBy || tr('Участник', 'Member');
-      useApp.getState().toast(tr(`${who} добавил(а) «${item.title}» в очередь комнаты`, `${who} added "${item.title}" to the room queue`));
-      if (isHost && autoEnqueueGuests) {
+      const isWaveContrib = !!item.addedBy?.endsWith('· Волна');
+      const isOwn = !!item.addedById && item.addedById === memberId;
+      if (!isWaveContrib && !isOwn) {
+        const who = item.addedBy || tr('Участник', 'Member');
+        useApp.getState().toast(tr(`${who} добавил(а) «${item.title}» в очередь комнаты`, `${who} added "${item.title}" to the room queue`));
+      }
+      if (isHost && (autoEnqueueGuests || (sharedWaveEnabled && isWaveContrib))) {
         const atTop = room.queue[0]?.id === item.id && room.queue.length > 1;
         void resolveRoomTrack(item).then((trackId) => {
-          if (trackId) controller.addToQueue([trackId], atTop);
+          if (trackId && !controller.state.queue.some((e) => e.trackId === trackId)) {
+            controller.addToQueue([trackId], atTop);
+          }
         }).catch(() => {});
       }
     }
-  }, [autoEnqueueGuests, isHost, memberId, room, tr]);
+  }, [autoEnqueueGuests, isHost, memberId, room, sharedWaveEnabled, tr]);
 
-  // Guest playback mirror & drift correction + nextTrack & queue pre-warming.
+  // Guest playback mirror & drift correction + nextTrack & host wave queue mirroring.
   useEffect(() => {
     if (!room || !memberId || isHost || !syncEnabled) return;
-    if (room.nextTrack?.title) {
-      prewarmRoomTrack(room.nextTrack);
-    }
-    for (const qItem of roomQueueAfter(room).slice(0, 2)) {
+
+    const mergedUpcoming = (() => {
+      const list: Array<{ trackId: string | null; title: string; artist: string; source?: string | null; externalId?: string | null; coverUrl?: string | null }> = [];
+      const seen = new Set<string>();
+      const pushUnique = (item: { trackId?: string | null; title: string; artist: string; source?: string | null; externalId?: string | null; coverUrl?: string | null }) => {
+        const k = `${normalizeRoomSearch(item.title)}|${normalizeRoomSearch(item.artist)}`;
+        if (!item.title || seen.has(k)) return;
+        seen.add(k);
+        list.push({
+          trackId: item.trackId ?? null,
+          title: item.title,
+          artist: item.artist,
+          source: item.source ?? null,
+          externalId: item.externalId ?? null,
+          coverUrl: item.coverUrl ?? null,
+        });
+      };
+      for (const qItem of roomQueueAfter(room)) pushUnique(qItem);
+      for (const up of room.upcoming ?? []) pushUnique(up);
+      if (room.nextTrack?.title) pushUnique(room.nextTrack);
+      return list.slice(0, 6);
+    })();
+
+    for (const up of mergedUpcoming.slice(0, 2)) {
       prewarmRoomTrack({
-        title: qItem.title,
-        artist: qItem.artist,
-        coverUrl: qItem.coverUrl,
-        source: qItem.source,
-        externalId: qItem.externalId,
+        title: up.title,
+        artist: up.artist,
+        coverUrl: up.coverUrl,
+        source: up.source,
+        externalId: up.externalId,
       });
     }
+
     const playback = room.playback;
     if (!playback.trackId && !playback.title) return;
     const key = playingKey(playback);
+
+    const syncGuestUpcomingQueue = async () => {
+      for (const item of mergedUpcoming) {
+        if (latest.current.membership?.memberId !== memberId) return;
+        if (latest.current.room && playingKey(latest.current.room.playback) !== key) return;
+        const queued = await resolveRoomTrack(item).catch(() => null);
+        if (!queued || latest.current.membership?.memberId !== memberId) return;
+        if (latest.current.room && playingKey(latest.current.room.playback) !== key) return;
+        if (controller.state.queue.some((entry) => entry.trackId === queued)) continue;
+        controller.addToQueue([queued]);
+      }
+    };
+
     const snap = controller.state;
     const activeId = snap.queue[snap.index]?.trackId;
     if (activeId && (activeId === playback.trackId || (mirror.current?.key === key && mirror.current.localId === activeId))
@@ -625,6 +687,9 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       if (Math.abs(snap.position - position) > 1.2) controller.seek(position);
       if (playback.playing && snap.status !== 'playing') void controller.resume().catch(() => {});
       else if (!playback.playing && snap.status === 'playing') controller.pause();
+      if (mergedUpcoming.length > 0 && !resolving.current) {
+        void syncGuestUpcomingQueue();
+      }
       return;
     }
     if (resolving.current || (mirror.current?.key === key && Date.now() < mirror.current.retryAt)) return;
@@ -638,17 +703,57 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
         undefined, { paused: !now.room.playback.playing, position: targetPosition(now.room.playback, clockOffsetMs) });
       mirror.current = { key, localId: id, retryAt: Date.now() + 8000 };
       resolving.current = false;
-      for (const item of roomQueueAfter(now.room)) {
-        if (mirror.current?.key !== key || latest.current.membership?.memberId !== memberId) return;
-        const queued = await resolveRoomTrack(item).catch(() => null);
-        if (!queued || mirror.current?.key !== key || latest.current.membership?.memberId !== memberId) return;
-        if (latest.current.room && playingKey(latest.current.room.playback) !== key) return;
-        if (controller.state.queue.some((entry) => entry.trackId === queued)) continue;
-        controller.addToQueue([queued]);
-      }
+      await syncGuestUpcomingQueue();
     }).catch(() => { /* Keep polling when this recording is temporarily unavailable. */ })
       .finally(() => { resolving.current = false; });
   }, [clockOffsetMs, isHost, memberId, room, syncEnabled, tr]);
+
+  // Shared Wave ("Общая волна"): every member contributes shuffled tracks from their own wave into round-robin queue.
+  useEffect(() => {
+    if (!room || !memberId || !membership) return;
+    const activeShared = isHost ? sharedWaveEnabled : !!room.sharedWave;
+    if (!activeShared) return;
+    if (room.queue.length >= 6) return;
+    if (contributingSharedWave.current) return;
+    const now = Date.now();
+    if (now - lastSharedContributionAt.current < 18_000) return;
+    const lastTwo = room.queue.slice(-2);
+    if (room.members.length > 1 && lastTwo.length === 2 && lastTwo.every((item) => item.addedById === memberId)) {
+      return;
+    }
+
+    contributingSharedWave.current = true;
+    lastSharedContributionAt.current = now;
+    const exclude = new Set<string>();
+    if (room.playback.title) {
+      exclude.add(`${normalizeRoomSearch(room.playback.title)}|${normalizeRoomSearch(room.playback.artist)}`);
+    }
+    for (const qItem of room.queue) {
+      exclude.add(`${normalizeRoomSearch(qItem.title)}|${normalizeRoomSearch(qItem.artist)}`);
+    }
+
+    void (async () => {
+      try {
+        const batch = await fetchLocalWaveBatch(2, exclude);
+        const senderName = room.members.find((x) => x.id === memberId)?.name ?? membership.name ?? room.hostName;
+        for (const track of batch) {
+          const curRoom = latest.current.room;
+          if (!curRoom || (isHost ? !sharedWaveRef.current : !curRoom.sharedWave)) break;
+          const next = await roomAddQueue(membership.mode, membership.relayUrl, {
+            ...track,
+            code: curRoom.code,
+            memberId,
+            addedBy: `${senderName} · Волна`,
+          });
+          for (const item of next.queue ?? []) seenQueueIds.current.add(item.id);
+          updateRoom(next);
+        }
+      } catch { /* retry next window */ }
+      finally {
+        contributingSharedWave.current = false;
+      }
+    })();
+  }, [isHost, memberId, membership, room, sharedWaveEnabled, updateRoom]);
 
   const resyncNow = useCallback(async () => {
     if (!code || !mode || relayUrl === undefined) return;
@@ -797,6 +902,44 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     }
   }, [updateRoom]);
 
+  const toggleSharedWave = useCallback(async () => {
+    const m = latest.current.membership;
+    const r = latest.current.room;
+    if (!m || !r || !m.hostToken) return;
+    const nextEnabled = !sharedWaveRef.current;
+    sharedWaveRef.current = nextEnabled;
+    setSharedWaveEnabled(nextEnabled);
+    lastSharedContributionAt.current = 0;
+
+    if (nextEnabled) {
+      if (r.djMode !== 'round-robin') {
+        try {
+          updateRoom(await roomSetDjMode(m.mode, m.relayUrl, r.code, m.hostToken, 'round-robin'));
+        } catch { /* ignore */ }
+      }
+      const snap = controller.state;
+      if (!snap.queue[snap.index]) {
+        const batch = await fetchLocalWaveBatch(3);
+        const ids: string[] = [];
+        for (const item of batch) {
+          const resolved = await resolveRoomTrack(item).catch(() => null);
+          if (resolved) ids.push(resolved);
+        }
+        if (ids.length > 0) {
+          await controller.unlockAudio().catch(() => {});
+          await controller.playTracks(ids, 0, { type: 'library', label: tr('Общая волна', 'Shared Wave') });
+        }
+      }
+      useApp.getState().toast(
+        tr('Общая волна включена — миксуются волны всех участников', 'Shared Wave on — blending everyone’s waves'),
+        'success',
+      );
+    } else {
+      useApp.getState().toast(tr('Общая волна выключена', 'Shared Wave paused'));
+    }
+    await hostPushRef.current();
+  }, [tr, updateRoom]);
+
   const transferHost = useCallback(async (targetMemberId: string) => {
     const m = latest.current.membership;
     const r = latest.current.room;
@@ -834,5 +977,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     enqueueToRoom,
     promoteQueueItem,
     shuffleQueue,
+    sharedWave: isHost ? sharedWaveEnabled : !!room?.sharedWave,
+    setSharedWave: setSharedWaveEnabled,
+    toggleSharedWave,
   }}>{children}</RoomContext.Provider>;
 }

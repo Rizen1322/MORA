@@ -53,6 +53,16 @@ function sanitizeNextTrack(raw) {
   };
 }
 
+function sanitizeUpcoming(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 8)) {
+    const clean = sanitizeNextTrack(item);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
 function trackKeyOf(pb) {
   return `${pb?.trackId || ''}|${pb?.title || ''}|${pb?.artist || ''}`;
 }
@@ -116,6 +126,8 @@ export class RoomDurableObject {
       if (!Array.isArray(this.room.reactions)) this.room.reactions = [];
       if (!Array.isArray(this.room.messages)) this.room.messages = [];
       if (!('nextTrack' in this.room)) this.room.nextTrack = null;
+      if (!Array.isArray(this.room.upcoming)) this.room.upcoming = [];
+      if (typeof this.room.sharedWave !== 'boolean') this.room.sharedWave = false;
       if (!DJ_MODES.has(this.room.djMode)) this.room.djMode = 'host';
       if (!this.room.skipVotes || typeof this.room.skipVotes !== 'object') {
         this.room.skipVotes = { trackKey: trackKeyOf(this.room.playback), voters: [] };
@@ -343,6 +355,12 @@ export class RoomDurableObject {
     if (body.nextTrack !== undefined) {
       this.room.nextTrack = sanitizeNextTrack(body.nextTrack);
     }
+    if (body.upcoming !== undefined) {
+      this.room.upcoming = sanitizeUpcoming(body.upcoming);
+    }
+    if (typeof body.sharedWave === 'boolean') {
+      this.room.sharedWave = body.sharedWave;
+    }
     return { ok: true };
   }
 
@@ -419,6 +437,8 @@ export class RoomDurableObject {
         skipVotes: { trackKey: '||', voters: [] },
         pendingCommand: null,
         nextTrack: null,
+        upcoming: [],
+        sharedWave: false,
         playback: {
           trackId: null,
           title: '',

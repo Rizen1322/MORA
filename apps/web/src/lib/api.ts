@@ -247,6 +247,8 @@ export interface ListenRoom {
   skipVotes?: ListenRoomSkipVotes;
   pendingCommand?: ListenRoomCommand | null;
   nextTrack?: ListenRoomNextTrack | null;
+  upcoming?: ListenRoomNextTrack[];
+  sharedWave?: boolean;
   playback: ListenRoomPlayback;
 }
 
@@ -780,6 +782,8 @@ export const api = {
     playing: boolean;
     positionSec: number;
     nextTrack?: ListenRoomNextTrack | null;
+    upcoming?: ListenRoomNextTrack[];
+    sharedWave?: boolean;
   }) => req<{ ok: boolean; room: ListenRoom; serverNow?: number }>('POST', '/api/room/sync', payload),
   roomLeave: (code: string, memberId: string, transfer = false) =>
     req<{ room: ListenRoom | null; serverNow?: number }>('POST', '/api/room/leave', { code, memberId, ...(transfer ? { transfer: true } : {}) }),
