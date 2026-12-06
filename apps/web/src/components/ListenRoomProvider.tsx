@@ -3,6 +3,7 @@ import { useT } from '../i18n/index.ts';
 import type { ListenRoom, ListenRoomDjMode } from '../lib/api.ts';
 import {
   applyServerClockSample,
+  applyWsPongSample,
   consumeClaimedHostToken,
   DEFAULT_RELAY_URL,
   getRoomTelemetry,
@@ -313,9 +314,11 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     let closed = false;
     let source: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let backoffMs = 800;
 
     const connect = () => {
-      if (closed) return;
+      if (closed || source) return;
+      clearTimeout(reconnectTimer);
       const params = new URLSearchParams({
         mode,
         code,
@@ -330,9 +333,19 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
           const msg = JSON.parse(ev.data) as {
             type?: string;
             room?: ListenRoom;
+            rttMs?: number;
             serverNow?: number;
             claimedHostToken?: string;
           };
+          backoffMs = 800;
+          if (msg.type === 'pong') {
+            applyWsPongSample(msg.rttMs, msg.serverNow);
+            const t = getRoomTelemetry();
+            setPingMs(t.rttMs);
+            setClockOffsetMs(t.clockOffsetMs);
+            setRealtime(true);
+            return;
+          }
           const now = Date.now();
           if (typeof msg.serverNow === 'number' && Number.isFinite(msg.serverNow)) {
             applyServerClockSample(msg.serverNow, now, now);
@@ -354,7 +367,9 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
         if (!closed) {
           setRealtime(false);
           clearTimeout(reconnectTimer);
-          reconnectTimer = setTimeout(connect, 15_000);
+          const delay = backoffMs;
+          backoffMs = Math.min(10_000, Math.round(backoffMs * 2));
+          reconnectTimer = setTimeout(connect, delay);
         }
       };
 
@@ -362,11 +377,28 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       source.onerror = dropToPoll;
     };
 
+    const reconnectNow = () => {
+      if (closed || source) return;
+      backoffMs = 800;
+      connect();
+    };
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        reconnectNow();
+      }
+    };
+
     connect();
+    window.addEventListener('online', reconnectNow);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
     return () => {
       closed = true;
       clearTimeout(reconnectTimer);
+      window.removeEventListener('online', reconnectNow);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       source?.close();
+      source = null;
       setRealtime(false);
     };
   }, [code, handleHostClaim, memberId, mode, relayUrl]);
@@ -437,20 +469,36 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     };
   }, [applyTelemetry, clear, code, hostToken, memberId, memberName, mode, relayUrl]);
 
-  // Event-driven host sync + heartbeat.
+  // Event-driven host sync (0ms on track/play/pause change, 100ms debounce on seek, drift-aware heartbeat).
   useEffect(() => {
     if (!code || !mode || relayUrl === undefined || !isHost || (!syncEnabled && mode !== 'relay')) return;
     let sending = false;
+    let queuedPush = false;
     let debounceTimer: ReturnType<typeof setTimeout> | undefined;
     let lastPos = -1;
     let lastKey = '';
+    let lastPushed: { key: string; pos: number; playing: boolean; at: number } | null = null;
 
-    const push = async () => {
-      if (sending) return;
+    const push = async (force = false) => {
+      if (sending) {
+        queuedPush = true;
+        return;
+      }
+      const snap = controller.state;
+      const tid = syncEnabled ? snap.queue[snap.index]?.trackId ?? null : null;
+      const pushKey = `${tid ?? ''}|${snap.status}|${snap.context?.type ?? ''}|${snap.queue[snap.index + 1]?.trackId ?? ''}`;
+      const isPlaying = !!tid && snap.status === 'playing';
+      const posNow = tid ? snap.position : 0;
+
+      if (!force && lastPushed && lastPushed.key === pushKey && lastPushed.playing === isPlaying) {
+        const expected = lastPushed.pos + (isPlaying ? (Date.now() - lastPushed.at) / 1000 : 0);
+        if (Math.abs(posNow - expected) < 0.45 && Date.now() - lastPushed.at < 12_000) {
+          return;
+        }
+      }
+
       sending = true;
       try {
-        const snap = controller.state;
-        const tid = syncEnabled ? snap.queue[snap.index]?.trackId ?? null : null;
         const track = tid ? trackOf(tid) : undefined;
         const nextId = syncEnabled ? snap.queue[snap.index + 1]?.trackId ?? null : null;
         const nextObj = nextId ? trackOf(nextId) : undefined;
@@ -461,37 +509,47 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
           album: track?.album || undefined,
           duration: track?.duration || null,
           contextLabel: syncEnabled ? contextLabelFor(snap.context) : null,
-          playing: !!tid && snap.status === 'playing',
-          positionSec: tid ? snap.position : 0,
+          playing: isPlaying,
+          positionSec: posNow,
           nextTrack: nextObj ? nextTrackFromLibrary(nextObj) : null,
         });
+        lastPushed = { key: pushKey, pos: posNow, playing: isPlaying, at: Date.now() };
         if (updated) {
           setRoom(updated);
           applyTelemetry();
         }
       } catch { /* Next tick retries. */ }
-      finally { sending = false; }
+      finally {
+        sending = false;
+        if (queuedPush) {
+          queuedPush = false;
+          void push(true);
+        }
+      }
     };
 
-    hostPushRef.current = push;
-    void push();
+    hostPushRef.current = () => push(true);
+    void push(true);
 
     const unsub = useApp.subscribe((state) => {
       if (!syncEnabled) return;
       const p = state.player;
       const tid = p.queue[p.index]?.trackId ?? '';
       const key = `${tid}|${p.status}|${p.context?.type ?? ''}|${p.queue[p.index + 1]?.trackId ?? ''}`;
-      const posJump = Math.abs(p.position - lastPos) > 1.8 && p.status === 'playing';
-      const pausedSeek = p.status !== 'playing' && Math.abs(p.position - lastPos) > 0.6;
+      const posJump = Math.abs(p.position - lastPos) > 1.4 && p.status === 'playing';
+      const pausedSeek = p.status !== 'playing' && Math.abs(p.position - lastPos) > 0.5;
       lastPos = p.position;
-      if (key !== lastKey || posJump || pausedSeek) {
+      if (key !== lastKey) {
         lastKey = key;
         clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => { void push(); }, 220);
+        void push(true);
+      } else if (posJump || pausedSeek) {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => { void push(true); }, 100);
       }
     });
 
-    const interval = setInterval(() => void push(), syncEnabled ? 2500 : 60_000);
+    const interval = setInterval(() => void push(false), syncEnabled ? 4000 : 60_000);
     return () => {
       clearTimeout(debounceTimer);
       clearInterval(interval);
@@ -540,11 +598,20 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     }
   }, [autoEnqueueGuests, isHost, memberId, room, tr]);
 
-  // Guest playback mirror & drift correction + nextTrack pre-warming.
+  // Guest playback mirror & drift correction + nextTrack & queue pre-warming.
   useEffect(() => {
     if (!room || !memberId || isHost || !syncEnabled) return;
     if (room.nextTrack?.title) {
       prewarmRoomTrack(room.nextTrack);
+    }
+    for (const qItem of roomQueueAfter(room).slice(0, 2)) {
+      prewarmRoomTrack({
+        title: qItem.title,
+        artist: qItem.artist,
+        coverUrl: qItem.coverUrl,
+        source: qItem.source,
+        externalId: qItem.externalId,
+      });
     }
     const playback = room.playback;
     if (!playback.trackId && !playback.title) return;
@@ -555,7 +622,7 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       && !snap.error) {
       if (snap.status === 'loading' || snap.status === 'buffering') return;
       const position = targetPosition(playback, clockOffsetMs);
-      if (Math.abs(snap.position - position) > 2.2) controller.seek(position);
+      if (Math.abs(snap.position - position) > 1.2) controller.seek(position);
       if (playback.playing && snap.status !== 'playing') void controller.resume().catch(() => {});
       else if (!playback.playing && snap.status === 'playing') controller.pause();
       return;
@@ -605,7 +672,8 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     const senderName = r.members.find((x) => x.id === m.memberId)?.name ?? r.hostName;
     emitLocalReactionBurst(emoji, senderName);
     try {
-      updateRoom(await roomReact(m.mode, m.relayUrl, r.code, emoji, { memberId: m.memberId, from: senderName }));
+      const updated = await roomReact(m.mode, m.relayUrl, r.code, emoji, { memberId: m.memberId, from: senderName });
+      if (updated) updateRoom(updated);
     } catch { /* non-fatal */ }
   }, [updateRoom]);
 
@@ -673,9 +741,19 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     const clean = text.trim();
     if (!m || !r || !clean) return;
     const senderName = r.members.find((x) => x.id === m.memberId)?.name ?? r.hostName;
+    const optId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setRoom((prev) => {
+      if (!prev || prev.code !== r.code) return prev;
+      return {
+        ...prev,
+        messages: [...(prev.messages ?? []).slice(-39), { id: optId, from: senderName, memberId: m.memberId, text: clean, at: Date.now() }],
+      };
+    });
     try {
-      updateRoom(await roomChat(m.mode, m.relayUrl, r.code, clean, { memberId: m.memberId, from: senderName }));
+      const updated = await roomChat(m.mode, m.relayUrl, r.code, clean, { memberId: m.memberId, from: senderName });
+      if (updated) updateRoom(updated);
     } catch (e) {
+      setRoom((prev) => prev ? { ...prev, messages: (prev.messages ?? []).filter((msg) => msg.id !== optId) } : prev);
       useApp.getState().toast((e as Error).message, 'error');
     }
   }, [updateRoom]);
@@ -696,12 +774,13 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     const r = latest.current.room;
     if (!m || !r) return;
     try {
-      updateRoom(await roomCommand(m.mode, m.relayUrl, r.code, {
+      const updated = await roomCommand(m.mode, m.relayUrl, r.code, {
         memberId: m.memberId,
         hostToken: m.hostToken || undefined,
         type,
         index,
-      }));
+      });
+      if (updated) updateRoom(updated);
     } catch (e) {
       useApp.getState().toast((e as Error).message, 'error');
     }

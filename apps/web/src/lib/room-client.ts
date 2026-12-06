@@ -45,6 +45,19 @@ export function applyServerClockSample(serverNow: number, t0: number, t1: number
     : Math.round(telemetry.clockOffsetMs * 0.6 + sample * 0.4);
 }
 
+export function applyWsPongSample(rttMs?: number, serverNow?: number): void {
+  if (typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs >= 0) {
+    telemetry.rttMs = Math.round(rttMs);
+  }
+  if (typeof serverNow === 'number' && Number.isFinite(serverNow)) {
+    const half = typeof rttMs === 'number' && Number.isFinite(rttMs) ? rttMs / 2 : 0;
+    const sample = serverNow - Math.round(Date.now() - half);
+    telemetry.clockOffsetMs = telemetry.clockOffsetMs === 0
+      ? sample
+      : Math.round(telemetry.clockOffsetMs * 0.6 + sample * 0.4);
+  }
+}
+
 async function measured<T extends { serverNow?: number; claimedHostToken?: string }>(fn: () => Promise<T>): Promise<T> {
   const t0 = Date.now();
   const res = await fn();
@@ -93,6 +106,11 @@ export function saveRoomPrefs(patch: Partial<StoredRoomPrefs>): StoredRoomPrefs 
 function requireRoom(res: { room?: ListenRoom | null } | null | undefined): ListenRoom {
   if (res?.room && typeof res.room.code === 'string' && res.room.code) return res.room;
   throw Error('Relay-сервер вернул неполный ответ. Обновите Cloudflare Worker (npx wrangler deploy) или переподключитесь.');
+}
+
+function optionalRoom(res: { room?: ListenRoom | null; fastPath?: boolean } | null | undefined): ListenRoom | null {
+  if (res?.fastPath) return null;
+  return requireRoom(res);
 }
 
 async function relayReq<T extends { serverNow?: number }>(
@@ -155,9 +173,9 @@ export async function roomCommand(
   relayUrl: string,
   code: string,
   payload: { memberId?: string; hostToken?: string; type: 'next' | 'toggle' | 'play-index'; index?: number },
-): Promise<ListenRoom> {
+): Promise<ListenRoom | null> {
   if (mode === 'local') return requireRoom(await measured(() => api.roomCommand(code, payload)));
-  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/command`, 'POST', payload));
+  return optionalRoom(await relayReq<{ room?: ListenRoom; fastPath?: boolean; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/command`, 'POST', payload));
 }
 
 export async function roomVoteSkip(mode: RoomMode, relayUrl: string, code: string, memberId: string): Promise<ListenRoom> {
@@ -171,9 +189,9 @@ export async function roomChat(
   code: string,
   text: string,
   opts: { memberId?: string; from?: string },
-): Promise<ListenRoom> {
+): Promise<ListenRoom | null> {
   if (mode === 'local') return requireRoom(await measured(() => api.roomChat(code, text, opts)));
-  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/chat`, 'POST', { text, ...opts }));
+  return optionalRoom(await relayReq<{ room?: ListenRoom; fastPath?: boolean; serverNow?: number }>(relayUrl, `/room/${encodeURIComponent(code)}/chat`, 'POST', { text, ...opts }));
 }
 
 export async function roomTransferHost(mode: RoomMode, relayUrl: string, code: string, hostToken: string, targetMemberId: string): Promise<ListenRoom> {
@@ -264,9 +282,9 @@ export async function roomReact(
   code: string,
   emoji: string,
   opts: { memberId?: string; from?: string },
-): Promise<ListenRoom> {
+): Promise<ListenRoom | null> {
   if (mode === 'local') return requireRoom(await measured(() => api.roomReact(code, emoji, opts)));
-  return requireRoom(await relayReq<{ room: ListenRoom; serverNow?: number }>(
+  return optionalRoom(await relayReq<{ room?: ListenRoom; fastPath?: boolean; serverNow?: number }>(
     relayUrl,
     `/room/${encodeURIComponent(code)}/react`,
     'POST',
@@ -326,6 +344,7 @@ type TrackIdentity = Omit<RoomTrack, 'trackId'> & { trackId: string | null };
 export const normalizeRoomSearch = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 const resolvedCache = new Map<string, { trackId: string; expiresAt: number }>();
+const inFlightResolutions = new Map<string, Promise<string | null>>();
 const RESOLUTION_TTL_MS = 15 * 60 * 1000;
 const prewarmedKeys = new Set<string>();
 
@@ -465,47 +484,61 @@ export async function resolveRoomTrack(track: TrackIdentity): Promise<string | n
     return id;
   };
 
-  const query = `${track.artist} ${track.title}`.trim();
-  const { catalogPlayer, publicPlayer } = await import('../store/catalog.ts');
-  if (track.source === 'yandex' && state.providers.some((p) => p.id === 'yandex' && p.status === 'connected')) {
-    try {
-      if (track.externalId) {
-        return remember((await prepareRoomYandexTrack(track.externalId)).id);
-      }
-      const { tracks } = await api.catalogSearch(query, 'track');
-      const found = tracks.find((item) => item.playable && matchesRecording(track, item));
-      if (found) return remember(await catalogPlayer.ensure(found));
-    } catch { /* Try a copy available to this listener. */ }
-  }
+  // Fast 0ms local library match before issuing any remote API calls.
   const local = [...state.tracks.values()].find((item) => item.status === 'ok' && matchesRecording(track, item));
   if (local) return remember(local.id);
 
-  if ((track.source === 'youtube' || track.source === 'soundcloud') && track.externalId) {
-    try {
-      const { trackId } = await api.publicPrepare(track.source, track.externalId);
-      state.upsertTrack(await api.track(trackId));
-      return remember(trackId);
-    } catch { /* Continue with a catalog search. */ }
-  }
-  if (!query) return null;
+  const existingFlight = inFlightResolutions.get(cKey);
+  if (existingFlight) return existingFlight;
 
-  const sources: ('ytmusic' | 'soundcloud')[] = track.source === 'soundcloud'
-    ? ['soundcloud', 'ytmusic']
-    : ['ytmusic', 'soundcloud'];
+  const flight = (async (): Promise<string | null> => {
+    const query = `${track.artist} ${track.title}`.trim();
+    const { catalogPlayer, publicPlayer } = await import('../store/catalog.ts');
+    if (track.source === 'yandex' && state.providers.some((p) => p.id === 'yandex' && p.status === 'connected')) {
+      try {
+        if (track.externalId) {
+          return remember((await prepareRoomYandexTrack(track.externalId)).id);
+        }
+        const { tracks } = await api.catalogSearch(query, 'track');
+        const found = tracks.find((item) => item.playable && matchesRecording(track, item));
+        if (found) return remember(await catalogPlayer.ensure(found));
+      } catch { /* Try a copy available to this listener. */ }
+    }
 
-  for (const searchSource of sources) {
-    try {
-      const items = (await api.publicSearch(searchSource, query)).items;
-      const found = items.find((item) => item.playable && item.externalId === track.externalId)
-        ?? items.find((item) => item.playable && matchesRecording(track, item))
-        ?? (searchSource === 'ytmusic' ? items.find((item) => item.playable) : undefined);
-      if (found) {
-        const { asCatalog } = await import('./public-tracks.ts');
-        return remember(await publicPlayer.ensure(asCatalog(found)));
-      }
-    } catch { /* Try fallback public source */ }
+    if ((track.source === 'youtube' || track.source === 'soundcloud') && track.externalId) {
+      try {
+        const { trackId } = await api.publicPrepare(track.source, track.externalId);
+        state.upsertTrack(await api.track(trackId));
+        return remember(trackId);
+      } catch { /* Continue with a catalog search. */ }
+    }
+    if (!query) return null;
+
+    const sources: ('ytmusic' | 'soundcloud')[] = track.source === 'soundcloud'
+      ? ['soundcloud', 'ytmusic']
+      : ['ytmusic', 'soundcloud'];
+
+    for (const searchSource of sources) {
+      try {
+        const items = (await api.publicSearch(searchSource, query)).items;
+        const found = items.find((item) => item.playable && item.externalId === track.externalId)
+          ?? items.find((item) => item.playable && matchesRecording(track, item))
+          ?? (searchSource === 'ytmusic' ? items.find((item) => item.playable) : undefined);
+        if (found) {
+          const { asCatalog } = await import('./public-tracks.ts');
+          return remember(await publicPlayer.ensure(asCatalog(found)));
+        }
+      } catch { /* Try fallback public source */ }
+    }
+    return null;
+  })();
+
+  inFlightResolutions.set(cKey, flight);
+  try {
+    return await flight;
+  } finally {
+    if (inFlightResolutions.get(cKey) === flight) inFlightResolutions.delete(cKey);
   }
-  return null;
 }
 
 /** Silently pre-resolves the host's upcoming track so track transitions in the room feel instant. */

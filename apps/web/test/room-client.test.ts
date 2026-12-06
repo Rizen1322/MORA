@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api, type ListenRoom } from '../src/lib/api.ts';
 import {
+  applyWsPongSample,
+  getRoomTelemetry,
+  resolveRoomTrack,
   roomAddQueue,
   roomChat,
+  roomCommand,
   roomCreate,
   roomPromoteQueueItem,
+  roomReact,
   roomRemoveQueueItem,
   roomShuffleQueue,
   roomTrackFromCatalog,
@@ -120,5 +125,34 @@ describe('room-client requireRoom guard', () => {
       source: 'yandex',
       externalId: '555',
     });
+  });
+
+  it('returns null cleanly on WS fastPath responses and records WS pong telemetry', async () => {
+    vi.spyOn(api, 'roomRelay').mockResolvedValue({ ok: true, fastPath: true, serverNow: Date.now() });
+
+    await expect(roomReact('relay', 'https://mora-listen-relay.morarelay.workers.dev', 'FAST01', '🔥', { memberId: 'm1' })).resolves.toBeNull();
+    await expect(roomChat('relay', 'https://mora-listen-relay.morarelay.workers.dev', 'FAST01', 'hi', { memberId: 'm1' })).resolves.toBeNull();
+    await expect(roomCommand('relay', 'https://mora-listen-relay.morarelay.workers.dev', 'FAST01', { hostToken: 'ht', type: 'next' })).resolves.toBeNull();
+
+    applyWsPongSample(18, Date.now() + 25);
+    expect(getRoomTelemetry().rttMs).toBe(18);
+  });
+
+  it('deduplicates concurrent resolveRoomTrack flights for the same track', async () => {
+    const searchSpy = vi.spyOn(api, 'publicSearch').mockResolvedValue({ items: [] });
+
+    const track = {
+      trackId: null,
+      title: 'Unique Concurrent Song',
+      artist: 'Unique Artist',
+      source: 'ytmusic',
+      externalId: null,
+    };
+
+    const [a, b] = await Promise.all([resolveRoomTrack(track), resolveRoomTrack(track)]);
+    expect(a).toBeNull();
+    expect(b).toBeNull();
+    // 2 calls total inside 1 deduplicated flight (ytmusic + soundcloud), NOT 4 duplicate calls.
+    expect(searchSpy).toHaveBeenCalledTimes(2);
   });
 });
