@@ -96,13 +96,18 @@ export function buildActivity(trackState) {
   const title = clampText(trackState.title, 128, 'MORA');
   const artist = clampText(trackState.artist, 128, 'Неизвестный исполнитель');
   const playing = trackState.playing === true;
+  if (!playing && trackState.showPaused === false) {
+    return null;
+  }
+  const showStyle = trackState.showStyle !== false;
+  const showTimestamps = trackState.showTimestamps !== false;
   const blending = trackState.transition?.active === true;
   const rawStyle = trackState.transition?.styleName
     || trackState.transition?.styleId
     || trackState.activeDjStyle
     || trackState.transition?.method
     || '';
-  const styleText = blending ? djStyleLabel(rawStyle) : '';
+  const styleText = showStyle && blending ? djStyleLabel(rawStyle) : '';
 
   const coverUrl = typeof trackState.coverUrl === 'string' ? trackState.coverUrl.trim() : '';
   const largeImage = /^https:\/\//i.test(coverUrl) && coverUrl.length <= 256 ? coverUrl : 'mora_logo';
@@ -133,7 +138,7 @@ export function buildActivity(trackState) {
 
   const duration = Number(trackState.duration);
   const position = Number(trackState.position);
-  if (playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
+  if (showTimestamps && playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
     const rate = Number.isFinite(trackState.speed) && trackState.speed > 0 ? trackState.speed : 1;
     const nowMs = Number.isFinite(trackState.now) ? trackState.now : Date.now();
     const clockOffsetMs = Number.isFinite(trackState.clockOffsetMs) ? trackState.clockOffsetMs : 0;

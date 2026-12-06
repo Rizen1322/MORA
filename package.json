@@ -25,7 +25,8 @@
     "eval:transitions": "tsx tools/eval-transitions.ts",
     "lab:transitions": "node tools/transition-lab.mjs",
     "mobile:build": "npm run build -w @automix/mobile",
-    "mobile:dev": "npm run dev -w @automix/mobile"
+    "mobile:dev": "npm run dev -w @automix/mobile",
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",

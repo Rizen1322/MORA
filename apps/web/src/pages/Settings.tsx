@@ -184,6 +184,9 @@ function DiscordSettingsGroup() {
   const save = useApp((st) => st.saveSettings);
   const [discordStatus, setDiscordStatus] = useState<Awaited<ReturnType<typeof api.discordStatus>> | null>(null);
   const discordRpc = !!s?.desktop?.discordRpc;
+  const showStyle = s?.desktop?.discordShowStyle !== false;
+  const showPaused = s?.desktop?.discordShowPaused !== false;
+  const showTimestamps = s?.desktop?.discordShowTimestamps !== false;
   useEffect(() => {
     if (!discordRpc) return;
     const poll = () => void api.discordStatus().then(setDiscordStatus).catch(() => {});
@@ -200,6 +203,30 @@ function DiscordSettingsGroup() {
           checked={discordRpc}
           onChange={(v) => { setDiscordStatus(null); void save({ desktop: { ...(s?.desktop ?? {}), discordRpc: v } }); }}
           label="Discord Rich Presence"
+        />
+      </Row>
+      <Row title={tr('Показывать стиль AutoMix', 'Show AutoMix style')} desc={tr('Отображать активный стиль DJ-сведения при переходе между треками.', 'Display the active DJ mix style during track transitions.')}>
+        <Switch
+          checked={showStyle}
+          disabled={!discordRpc}
+          onChange={(v) => void save({ desktop: { ...(s?.desktop ?? {}), discordShowStyle: v } })}
+          label={tr('Показывать стиль AutoMix', 'Show AutoMix style')}
+        />
+      </Row>
+      <Row title={tr('Показывать статус на паузе', 'Show status when paused')} desc={tr('Если выключено, статус в Discord скрывается при постановке на паузу.', 'When disabled, Discord Rich Presence hides while playback is paused.')}>
+        <Switch
+          checked={showPaused}
+          disabled={!discordRpc}
+          onChange={(v) => void save({ desktop: { ...(s?.desktop ?? {}), discordShowPaused: v } })}
+          label={tr('Показывать статус на паузе', 'Show status when paused')}
+        />
+      </Row>
+      <Row title={tr('Показывать таймкод трека', 'Show track timestamps')} desc={tr('Отображать полосу прогресса и оставшееся время трека в профиле.', 'Display the progress bar and remaining track time on your profile.')}>
+        <Switch
+          checked={showTimestamps}
+          disabled={!discordRpc}
+          onChange={(v) => void save({ desktop: { ...(s?.desktop ?? {}), discordShowTimestamps: v } })}
+          label={tr('Показывать таймкод трека', 'Show track timestamps')}
         />
       </Row>
     </Group>

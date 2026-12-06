@@ -54,6 +54,9 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
         return {
           discordRpc: current.desktop?.discordRpc === true,
           discordClientId: current.desktop?.discordClientId,
+          discordShowStyle: current.desktop?.discordShowStyle !== false,
+          discordShowPaused: current.desktop?.discordShowPaused !== false,
+          discordShowTimestamps: current.desktop?.discordShowTimestamps !== false,
           globalHotkeys: current.desktop?.globalHotkeys !== false,
         };
       } catch { /* fallback to desktop.json */ }
@@ -61,6 +64,9 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     return {
       discordRpc: settings.discordRpc === true,
       discordClientId: typeof settings.discordClientId === 'string' ? settings.discordClientId as string : undefined,
+      discordShowStyle: settings.discordShowStyle !== false,
+      discordShowPaused: settings.discordShowPaused !== false,
+      discordShowTimestamps: settings.discordShowTimestamps !== false,
       globalHotkeys: settings.globalHotkeys !== false,
     };
   };
@@ -100,6 +106,12 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     });
   };
   const artworkFiles = new Set<string>();
+  // Sweep stale smtc-<pid>-*.jpg/png files left over by terminated MORA sessions.
+  void fs.promises.readdir(profile).then((entries) => Promise.all(entries.map((entry) => {
+    const match = /^smtc-(\d+)-.+\.(?:jpg|png)$/i.exec(entry);
+    if (!match || Number(match[1]) === process.pid) return;
+    return fs.promises.unlink(path.join(profile, entry)).catch(() => {});
+  }))).catch(() => {});
   let artworkAbort: AbortController | undefined;
   const artwork = async (coverUrl: string) => {
     artworkAbort?.abort();
@@ -229,6 +241,9 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       position: display.position,
       speed: snap.speed,
       playing,
+      showStyle: lastDesktopSettings.discordShowStyle,
+      showPaused: lastDesktopSettings.discordShowPaused,
+      showTimestamps: lastDesktopSettings.discordShowTimestamps,
       now: Date.now(),
     };
   };
@@ -251,15 +266,23 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     if (event.type === 'library' && !reactionTimer) reactionTimer = setTimeout(() => { reactionTimer = undefined; void syncDislikes().catch(console.error); }, 100);
     if (event.type === 'settings') {
       const nextDesktop = readDesktopSettings();
+      const formatChanged =
+        nextDesktop.discordShowStyle !== lastDesktopSettings.discordShowStyle ||
+        nextDesktop.discordShowPaused !== lastDesktopSettings.discordShowPaused ||
+        nextDesktop.discordShowTimestamps !== lastDesktopSettings.discordShowTimestamps;
+      const rpcEnabledChanged = nextDesktop.discordRpc !== lastDesktopSettings.discordRpc;
+      const hotkeysChanged = nextDesktop.globalHotkeys !== lastDesktopSettings.globalHotkeys;
       if (nextDesktop.discordClientId !== lastDesktopSettings.discordClientId) discord.setClientId(nextDesktop.discordClientId);
-      if (nextDesktop.discordRpc !== lastDesktopSettings.discordRpc) {
+      if (rpcEnabledChanged) {
         discord.setEnabled(nextDesktop.discordRpc);
-        if (nextDesktop.discordRpc) discord.update(buildEnrichedSnapshot());
-      }
-      if (nextDesktop.globalHotkeys !== lastDesktopSettings.globalHotkeys) {
-        emit({ type: 'desktop-settings', globalHotkeys: nextDesktop.globalHotkeys, discordRpc: nextDesktop.discordRpc });
       }
       lastDesktopSettings = nextDesktop;
+      if (nextDesktop.discordRpc && (formatChanged || rpcEnabledChanged)) {
+        discord.update(buildEnrichedSnapshot());
+      }
+      if (hotkeysChanged) {
+        emit({ type: 'desktop-settings', globalHotkeys: nextDesktop.globalHotkeys, discordRpc: nextDesktop.discordRpc });
+      }
     }
   });
   await syncDislikes();

@@ -8,7 +8,7 @@ type UpdateAction = 'check' | 'update' | 'cancel';
 const releasesUrl = 'https://github.com/Rizen1322/MORA/releases';
 let activeUpdate: AbortController | null = null;
 
-function ReleaseNotes() {
+function ReleaseNotes({ error }: { error?: boolean }) {
   const { tr } = useT();
   const [failed, setFailed] = useState(false);
   return <>
@@ -17,7 +17,7 @@ function ReleaseNotes() {
       event.preventDefault();
       setFailed(false);
       void desktop.openReleaseNotes().catch(() => setFailed(true));
-    }}>{tr('Что нового', "What's new")}</a>
+    }}>{error ? tr('Скачать вручную с GitHub', 'Download manually from GitHub') : tr('Что нового', "What's new")}</a>
     {failed && <span className="caption muted" role="status">{tr('Не удалось открыть браузер.', 'Could not open browser.')}</span>}
   </>;
 }
@@ -133,7 +133,7 @@ export function AppUpdates() {
       <div style={{ fontWeight: 600 }}>{tr('Обновление MORA', 'MORA updates')}</div>
       <div className="desc" role="status" aria-live="polite">{status?.error || error || message}</div>
       {phase === 'downloading' && <progress max={100} value={status?.percent} aria-label={tr('Загрузка обновления MORA', 'Downloading MORA update')} />}
-      <ReleaseNotes />
+      <ReleaseNotes error={phase === 'error'} />
     </div>
     <div className="setting-control">
       {phase === 'available' || phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>{tr('Обновить', 'Update')}</button>

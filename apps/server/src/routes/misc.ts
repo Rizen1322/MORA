@@ -150,6 +150,9 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         discordRpc: typeof b.desktop?.discordRpc === 'boolean' ? b.desktop.discordRpc : cur.desktop?.discordRpc ?? false,
         discordClientId: typeof b.desktop?.discordClientId === 'string' && /^(?:\d{17,20})?$/.test(b.desktop.discordClientId)
           ? b.desktop.discordClientId : cur.desktop?.discordClientId,
+        discordShowStyle: typeof b.desktop?.discordShowStyle === 'boolean' ? b.desktop.discordShowStyle : cur.desktop?.discordShowStyle ?? true,
+        discordShowPaused: typeof b.desktop?.discordShowPaused === 'boolean' ? b.desktop.discordShowPaused : cur.desktop?.discordShowPaused ?? true,
+        discordShowTimestamps: typeof b.desktop?.discordShowTimestamps === 'boolean' ? b.desktop.discordShowTimestamps : cur.desktop?.discordShowTimestamps ?? true,
         globalHotkeys: typeof b.desktop?.globalHotkeys === 'boolean' ? b.desktop.globalHotkeys : cur.desktop?.globalHotkeys ?? true,
         autoUpdateOnLaunch: typeof b.desktop?.autoUpdateOnLaunch === 'boolean' ? b.desktop.autoUpdateOnLaunch : cur.desktop?.autoUpdateOnLaunch ?? false,
       },

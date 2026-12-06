@@ -428,4 +428,30 @@ describe('Discord IPC framing & buildActivity', () => {
       await rpc.close();
     }
   });
+
+  it('respects showStyle, showPaused, and showTimestamps display flags', () => {
+    expect(buildActivity({
+      trackId: 't-paused',
+      title: 'Paused',
+      artist: 'Artist',
+      playing: false,
+      showPaused: false,
+    })).toBeNull();
+
+    const hiddenStyleAndTime = buildActivity({
+      trackId: 't-style',
+      title: 'Track',
+      artist: 'Artist',
+      album: 'Album',
+      duration: 200,
+      position: 20,
+      playing: true,
+      showStyle: false,
+      showTimestamps: false,
+      transition: { active: true, styleId: 'club-echo-drop' },
+    });
+    expect(hiddenStyleAndTime?.assets.large_text).toBe('Album');
+    expect(hiddenStyleAndTime?.assets.small_text).toBe('Слушает в MORA');
+    expect(hiddenStyleAndTime?.timestamps).toBeUndefined();
+  });
 });

@@ -33,10 +33,18 @@ export class AppUpdates {
   status() { return { ...this.state }; }
   set(patch) { Object.assign(this.state, patch); this.onChange(this.status()); }
   fail(error) {
-    const integrity = /checksum|sha512|signature|integrity/i.test(String(error?.code ?? '') + String(error?.message ?? ''));
-    this.set({ phase: 'error', error: integrity
+    const raw = String(error?.code ?? '') + ' ' + String(error?.message ?? '');
+    const integrity = /checksum|sha512|signature|integrity/i.test(raw);
+    const httpMatch = /ответил (\d{3})|\b(4\d{2}|5\d{2})\b/.exec(raw);
+    const timeout = /abort|timeout|ETIMEDOUT|ECONNRESET/i.test(raw);
+    const message = integrity
       ? 'Проверка файла обновления не прошла. Установка отменена; скачайте обновление заново.'
-      : 'Не удалось обновить MORA. Проверьте подключение и повторите проверку; текущая версия продолжит работать.' });
+      : httpMatch
+        ? `Сервер обновлений вернул HTTP ${httpMatch[1] ?? httpMatch[2]} (манифест latest.yml недоступен). Повторите позже или скачайте релиз вручную с GitHub.`
+        : timeout
+          ? 'Превышено время ожидания ответа от GitHub. Проверьте подключение и повторите попытку.'
+          : 'Не удалось обновить MORA. Проверьте подключение и повторите проверку; текущая версия продолжит работать.';
+    this.set({ phase: 'error', error: message });
   }
 
   check() {
