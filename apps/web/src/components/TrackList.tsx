@@ -8,6 +8,7 @@ import { trackAlbumHref } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Cover, Equalizer } from './common.tsx';
 import { TrackMenu } from './TrackMenu.tsx';
+import { getLanguage, useT } from '../i18n/index.ts';
 
 export type SortKey = 'title' | 'artist' | 'album' | 'added' | 'updated' | 'duration' | 'bpm' | 'plays' | 'skipRate';
 
@@ -52,7 +53,9 @@ function useScrollParent(ref: React.RefObject<HTMLElement | null>, mounted: bool
   return tick;
 }
 
-export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText = 'Здесь пока пусто', rowKey, playlistId, playlistEntryIds, selection }: TrackListProps) {
+export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, sort, onSort, extraMenu, emptyText, rowKey, playlistId, playlistEntryIds, selection }: TrackListProps) {
+  const { tr, language } = useT();
+  const resolvedEmpty = emptyText ?? tr('Здесь пока пусто', 'Nothing here yet');
   const ref = useRef<HTMLDivElement>(null);
   const player = useApp(useShallow((s) => ({ queue: s.player.queue, index: s.player.index, status: s.player.status })));
   const curId = player.queue[player.index]?.trackId;
@@ -79,11 +82,11 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
     setMenu({ t, i, x: e.type === 'contextmenu' ? e.clientX : r.right - 220, y: e.type === 'contextmenu' ? e.clientY : r.bottom + 4 });
   }, []);
 
-  if (!tracks.length) return <p className="muted" style={{ padding: '24px 12px' }}>{emptyText}</p>;
+  if (!tracks.length) return <p className="muted" style={{ padding: '24px 12px' }}>{resolvedEmpty}</p>;
 
   const head = (k: SortKey, label: string, cls = '') =>
     onSort ? (
-      <button className={cls} onClick={() => onSort(k)} aria-label={`Сортировать: ${label}`}>
+      <button className={cls} onClick={() => onSort(k)} aria-label={`${tr('Сортировать', 'Sort')}: ${label}`}>
         {label}
         {sort?.key === k ? (sort.dir === 1 ? ' ↑' : ' ↓') : ''}
       </button>
@@ -93,14 +96,14 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
 
   const [a, b] = range;
   return (
-    <div className="tracklist" ref={ref} role="table" aria-label="Список треков" aria-rowcount={tracks.length}>
+    <div className="tracklist" ref={ref} role="table" aria-label={tr('Список треков', 'Track list')} aria-rowcount={tracks.length}>
       <div className="tracklist-head" role="row">
-        <span className="t-num">{selection ? <input type="checkbox" aria-label="Выбрать все видимые треки" checked={tracks.every(track => selection.ids.has(track.id))} onChange={selection.toggleAll} /> : '#'}</span>
-        {head('title', 'Название')}
-        {showAlbum ? head('album', 'Альбом', 'col-album') : head('artist', 'Исполнитель', 'col-album')}
-        {head('bpm', 'BPM · тон', 'col-bpm col-key')}
-        {head('added', 'Добавлен', 'col-key')}
-        {head('duration', 'Время', 'col-dur')}
+        <span className="t-num">{selection ? <input type="checkbox" aria-label={tr('Выбрать все видимые треки', 'Select all visible tracks')} checked={tracks.every(track => selection.ids.has(track.id))} onChange={selection.toggleAll} /> : '#'}</span>
+        {head('title', tr('Название', 'Title'))}
+        {showAlbum ? head('album', tr('Альбом', 'Album'), 'col-album') : head('artist', tr('Исполнитель', 'Artist'), 'col-album')}
+        {head('bpm', tr('BPM · тон', 'BPM · Key'), 'col-bpm col-key')}
+        {head('added', tr('Добавлен', 'Added'), 'col-key')}
+        {head('duration', tr('Время', 'Time'), 'col-dur')}
         <span />
       </div>
       <div style={{ height: a * ROW_H }} />
@@ -121,7 +124,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
             onContextMenu={(e) => openMenu(e, t, i)}
           >
             <span className="t-num muted">
-              {selection ? <input type="checkbox" aria-label={`Выбрать ${t.title}`} checked={selection.ids.has(t.id)}
+              {selection ? <input type="checkbox" aria-label={`${tr('Выбрать', 'Select')} ${t.title}`} checked={selection.ids.has(t.id)}
                 onClick={event => selection.toggle(t.id, event.shiftKey)} readOnly /> : isCur ? (
                 <span className="n">
                   <Equalizer playing={playing} />
@@ -131,14 +134,14 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
               )}
             </span>
             <span className="t-main" role="cell">
-              <button className="track-art-play" aria-label={isCur && playing ? `Пауза: ${t.title}` : `Играть: ${t.title}`} disabled={unavailable} onClick={() => isCur ? controller.toggle() : onPlay(i)}>
+              <button className="track-art-play" aria-label={isCur && playing ? `${tr('Пауза', 'Pause')}: ${t.title}` : `${tr('Играть', 'Play')}: ${t.title}`} disabled={unavailable} onClick={() => isCur ? controller.toggle() : onPlay(i)}>
                 <Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={40} />
                 <span aria-hidden="true">{isCur && playing ? <Pause size={17} weight="fill" /> : <Play size={17} weight="fill" />}</span>
               </button>
               <span style={{ minWidth: 0 }}>
                 <div className="t-title ellipsis">{t.title}</div>
                 <div className="t-artist ellipsis">
-                  {unavailable && <Warning size={13} weight="fill" color="var(--danger)" style={{ verticalAlign: '-2px', marginRight: 4 }} aria-label="недоступен" />}
+                  {unavailable && <Warning size={13} weight="fill" color="var(--danger)" style={{ verticalAlign: '-2px', marginRight: 4 }} aria-label={tr('недоступен', 'unavailable')} />}
                   <TrackArtists track={t} />
                 </div>
               </span>
@@ -150,7 +153,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
               <AnalysisCell t={t} />
             </span>
             <span className="col-key small dim" role="cell">
-              {new Date(t.addedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}
+              {new Date(t.addedAt).toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short' })}
             </span>
             <span className="col-dur small tnum" role="cell">
               {fmtTime(t.duration)}
@@ -159,12 +162,12 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
               <button
                 className={`icon-btn ${t.reaction > 0 ? 'liked' : 'hover-only'}`}
                 aria-pressed={t.reaction > 0}
-                aria-label={t.reaction > 0 ? 'Убрать из любимого' : 'Нравится'}
+                aria-label={t.reaction > 0 ? tr('Убрать из любимого', 'Remove from liked') : tr('Нравится', 'Like')}
                 onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}
               >
                 <Heart size={18} weight={t.reaction > 0 ? 'fill' : 'regular'} />
               </button>
-              <button className="icon-btn hover-only" aria-label={`Действия: ${t.title}`} aria-haspopup="menu" onClick={(e) => openMenu(e, t, i)}>
+              <button className="icon-btn hover-only" aria-label={`${tr('Действия', 'Actions')}: ${t.title}`} aria-haspopup="menu" onClick={(e) => openMenu(e, t, i)}>
                 <DotsThree size={20} weight="bold" />
               </button>
             </span>
@@ -178,29 +181,31 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
 }
 
 function AnalysisCell({ t }: { t: Track }) {
+  const { tr } = useT();
   const a = t.analysis;
   if (a.status === 'done') {
     return (
-      <span title={a.keyName ? `Тональность: ${a.keyName}` : undefined}>
-        {a.bpm ? Math.round(a.bpm) : <span className="dim">без бита</span>}
+      <span title={a.keyName ? `${tr('Тональность', 'Key')}: ${a.keyName}` : undefined}>
+        {a.bpm ? Math.round(a.bpm) : <span className="dim">{tr('без бита', 'no beat')}</span>}
         {a.camelot ? <span className="dim"> · {a.camelot}</span> : null}
       </span>
     );
   }
   if (a.status === 'running' || a.status === 'pending') {
     return (
-      <span className="dim" style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }} title="Анализ звука">
-        <CircleNotch size={12} className="spin" /> {a.status === 'running' && a.progress ? `${Math.round(a.progress * 100)} %` : 'в очереди'}
+      <span className="dim" style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }} title={tr('Анализ звука', 'Audio analysis')}>
+        <CircleNotch size={12} className="spin" /> {a.status === 'running' && a.progress ? `${Math.round(a.progress * 100)} %` : tr('в очереди', 'queued')}
       </span>
     );
   }
-  if (a.status === 'error') return <span className="tag warn" title={a.error}>ошибка</span>;
-  if (!t.mixingAllowed) return <span className="dim" title="Источник не разрешает анализ">—</span>;
+  if (a.status === 'error') return <span className="tag warn" title={a.error}>{tr('ошибка', 'error')}</span>;
+  if (!t.mixingAllowed) return <span className="dim" title={tr('Источник не разрешает анализ', 'Source forbids analysis')}>—</span>;
   return <span className="dim">—</span>;
 }
 
 const reactionRequests = new Map<string, number>();
 export async function react(t: Track, value: number): Promise<void> {
+  const isEn = getLanguage() === 'en';
   const st = useApp.getState();
   const revision = (reactionRequests.get(t.id) ?? 0) + 1;
   reactionRequests.set(t.id, revision);
@@ -209,9 +214,9 @@ export async function react(t: Track, value: number): Promise<void> {
     const result = await api.react(t.id, value);
     if (revision !== reactionRequests.get(t.id)) return;
     st.patchTrack(t.id, { reaction: result.value, reactionSync: result.sync });
-    if (result.sync?.status === 'error') st.toast(`Реакция сохранена здесь. ${result.sync.error ?? 'Яндекс пока не принял её; отправка повторится автоматически.'}`, 'error');
-    else if (result.sync?.status === 'pending') st.toast('Реакция сохранена. Отправка в Яндекс продолжится автоматически.', 'info');
-    else if (value <= 0 && t.reaction > 0 && t.pinned && st.settings?.downloads?.autoLiked) st.toast('Скачанный трек остался на устройстве. Удалить его можно в «Загрузках».', 'info');
+    if (result.sync?.status === 'error') st.toast(isEn ? `Saved locally. ${result.sync.error ?? 'Yandex sync failed; will retry automatically.'}` : `Реакция сохранена здесь. ${result.sync.error ?? 'Яндекс пока не принял её; отправка повторится автоматически.'}`, 'error');
+    else if (result.sync?.status === 'pending') st.toast(isEn ? 'Saved locally. Syncing to Yandex automatically.' : 'Реакция сохранена. Отправка в Яндекс продолжится автоматически.', 'info');
+    else if (value <= 0 && t.reaction > 0 && t.pinned && st.settings?.downloads?.autoLiked) st.toast(isEn ? 'Downloaded track stayed on device. Remove it in Downloads.' : 'Скачанный трек остался на устройстве. Удалить его можно в «Загрузках».', 'info');
     if (value < 0) void controller.applyDislike(t.id);
   } catch (e) {
     if (revision !== reactionRequests.get(t.id)) return;

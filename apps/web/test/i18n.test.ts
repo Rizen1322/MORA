@@ -160,4 +160,13 @@ describe('LanguageSwitch', () => {
     const enMarkup = renderToStaticMarkup(React.createElement(LanguageSwitch));
     expect(enMarkup).toMatch(/aria-label="English"[^>]*aria-pressed="true"/);
   });
+
+  it('switches inline strings with tr()', async () => {
+    const { setLanguage, tr } = await i18n();
+    setLanguage('ru');
+    expect(tr('Привет', 'Hello')).toBe('Привет');
+    setLanguage('en');
+    expect(tr('Привет', 'Hello')).toBe('Hello');
+    setLanguage('ru');
+  });
 });

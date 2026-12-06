@@ -11,11 +11,13 @@ import { Cover, Modal, PromptModal, Switch } from '../components/common.tsx';
 import { SleeveScene } from '../components/SleeveScene.tsx';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { TrackList, type SortKey } from '../components/TrackList.tsx';
+import { useT } from '../i18n/index.ts';
 
 type Filter = 'liked' | 'nodislike' | 'analyzed' | 'beat' | 'issues';
 type EnergyBand = 'chill' | 'mid' | 'high' | '';
 
 function BatchAnalysisBanner() {
+  const { tr } = useT();
   const analysisTick = useApp((s) => s.analysisTick);
   const toast = useApp((s) => s.toast);
   const [status, setStatus] = useState<AnalysisBatchStatus | null>(null);
@@ -44,7 +46,7 @@ function BatchAnalysisBanner() {
     setBusy(true);
     try {
       const res = await api.startBatchAnalysis(mode);
-      toast(res.scheduled > 0 ? `Запущен анализ: ${res.scheduled} треков` : 'Все треки уже проанализированы', 'info');
+      toast(res.scheduled > 0 ? tr(`Запущен анализ: ${res.scheduled} треков`, `Analysis started: ${res.scheduled} tracks`) : tr('Все треки уже проанализированы', 'All tracks are already analyzed'), 'info');
       refresh();
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -54,19 +56,19 @@ function BatchAnalysisBanner() {
   };
 
   return (
-    <div className="batch-banner" role="region" aria-label="Статус анализа медиатеки">
+    <div className="batch-banner" role="region" aria-label={tr('Статус анализа медиатеки', 'Library analysis status')}>
       <Waveform size={18} style={{ color: 'var(--accent-soft)' }} aria-hidden="true" />
       <div style={{ minWidth: 160 }}>
         <div className="small" style={{ fontWeight: 600 }}>
-          Проанализировано {status.done} / {status.total}
+          {tr('Проанализировано', 'Analyzed')} {status.done} / {status.total}
         </div>
         <div className="caption dim">
           {active
-            ? `В работе: ${status.running} · в очереди: ${status.queued}`
+            ? tr(`В работе: ${status.running} · в очереди: ${status.queued}`, `Running: ${status.running} · queued: ${status.queued}`)
             : missing > 0
-              ? `Ожидают анализа: ${missing}`
-              : 'Вся медиатека готова к AutoMix'}
-          {status.error > 0 ? ` · ошибок: ${status.error}` : ''}
+              ? tr(`Ожидают анализа: ${missing}`, `Pending analysis: ${missing}`)
+              : tr('Вся медиатека готова к AutoMix', 'Entire library ready for AutoMix')}
+          {status.error > 0 ? ` · ${tr('ошибок', 'errors')}: ${status.error}` : ''}
         </div>
       </div>
       <div className="batch-banner-progress" aria-hidden="true">
@@ -75,11 +77,11 @@ function BatchAnalysisBanner() {
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {missing > 0 && (
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void start('missing')}>
-            Доанализировать ({missing})
+            {tr('Доанализировать', 'Analyze missing')} ({missing})
           </button>
         )}
         <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void start('all')}>
-          Проанализировать всё
+          {tr('Проанализировать всё', 'Reanalyze all')}
         </button>
       </div>
     </div>
@@ -87,6 +89,7 @@ function BatchAnalysisBanner() {
 }
 
 function DuplicatesModal({ onClose }: { onClose: () => void }) {
+  const { tr } = useT();
   const toast = useApp((s) => s.toast);
   const [exact, setExact] = useState<{ hash: string; count: number; tracks: Track[] }[]>([]);
   const [fuzzy, setFuzzy] = useState<FuzzyDuplicateGroup[]>([]);
@@ -121,7 +124,7 @@ function DuplicatesModal({ onClose }: { onClose: () => void }) {
       const res = await api.mergeDuplicates({ hash });
       controller.remapTracks(res.mapping);
       await useApp.getState().loadLibrary();
-      toast('Точные дубликаты объединены', 'success');
+      toast(tr('Точные дубликаты объединены', 'Exact duplicates merged'), 'success');
       load();
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -139,7 +142,7 @@ function DuplicatesModal({ onClose }: { onClose: () => void }) {
       const res = await api.mergeDuplicates({ keepId, removeIds });
       controller.remapTracks(res.mapping);
       await useApp.getState().loadLibrary();
-      toast('Похожие дубликаты объединены', 'success');
+      toast(tr('Похожие дубликаты объединены', 'Similar duplicates merged'), 'success');
       load();
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -157,28 +160,28 @@ function DuplicatesModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal title="Поиск дубликатов" onClose={onClose} actions={<button className="btn btn-ghost" onClick={onClose}>Закрыть</button>}>
+    <Modal title={tr('Поиск дубликатов', 'Find duplicates')} onClose={onClose} actions={<button className="btn btn-ghost" onClick={onClose}>{tr('Закрыть', 'Close')}</button>}>
       {loading ? (
-        <p className="muted" role="status">Ищем одинаковые и похожие треки…</p>
+        <p className="muted" role="status">{tr('Ищем одинаковые и похожие треки…', 'Scanning for exact and similar tracks…')}</p>
       ) : error ? (
         <p role="alert" style={{ color: 'var(--danger)' }}>{error}</p>
       ) : exact.length === 0 && fuzzy.length === 0 ? (
         <p className="muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <CheckCircle size={18} style={{ color: 'var(--ok)' }} /> Дубликатов не найдено.
+          <CheckCircle size={18} style={{ color: 'var(--ok)' }} /> {tr('Дубликатов не найдено.', 'No duplicates found.')}
         </p>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {exact.map((g) => (
             <div key={g.hash} className="dup-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <strong className="small">Совпадение по файлу ({g.count})</strong>
+                <strong className="small">{tr('Совпадение по файлу', 'Exact file match')} ({g.count})</strong>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   disabled={busyKey === g.hash}
                   onClick={() => void mergeExact(g.hash)}
                 >
-                  {busyKey === g.hash ? 'Объединяем…' : 'Объединить'}
+                  {busyKey === g.hash ? tr('Объединяем…', 'Merging…') : tr('Объединить', 'Merge')}
                 </button>
               </div>
               {g.tracks.map((t) => (
@@ -196,14 +199,14 @@ function DuplicatesModal({ onClose }: { onClose: () => void }) {
             return (
               <div key={g.key} className="dup-group">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <strong className="small">Похожие версии ({g.tracks.length})</strong>
+                  <strong className="small">{tr('Похожие версии', 'Similar versions')} ({g.tracks.length})</strong>
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
                     disabled={busyKey === g.key}
                     onClick={() => void mergeFuzzy(g)}
                   >
-                    {busyKey === g.key ? 'Объединяем…' : 'Оставить выбранный'}
+                    {busyKey === g.key ? tr('Объединяем…', 'Merging…') : tr('Оставить выбранный', 'Keep selected')}
                   </button>
                 </div>
                 {g.tracks.map((t) => {
@@ -222,7 +225,7 @@ function DuplicatesModal({ onClose }: { onClose: () => void }) {
                           <div className="caption muted ellipsis">{t.artist} · {formatQuality(t)}</div>
                         </div>
                       </div>
-                      {recommended && <span className="tag ok">Рекомендуем оставить</span>}
+                      {recommended && <span className="tag ok">{tr('Рекомендуем оставить', 'Recommended')}</span>}
                     </label>
                   );
                 })}
@@ -278,6 +281,8 @@ export function sortTracks(list: Track[], key: SortKey, dir: 1 | -1): Track[] {
 }
 
 export function LibraryPage() {
+  const { tr, language } = useT();
+  const isEn = language === 'en';
   const { parts, query } = useRoute();
   const tab = parts[1] ?? 'tracks';
   const group = query.get('group') ?? '';
@@ -384,7 +389,7 @@ export function LibraryPage() {
   return (
     <div className="main-inner library-studio collection-studio">
       <header className="library-masthead">
-        <div className="library-masthead-copy"><h1 className="page-title">Ваша<br /><span>медиатека.</span></h1><p className="studio-lead">Всё, что звучит по-вашему.</p><div className="stat-row">
+        <div className="library-masthead-copy"><h1 className="page-title">{isEn ? <>Your<br /><span>library.</span></> : <>Ваша<br /><span>медиатека.</span></>}</h1><p className="studio-lead">{tr('Всё, что звучит по-вашему.', 'Everything that sounds like you.')}</p><div className="stat-row">
         <span>{tracksWord(all.length)}</span>
         <span>{fmtTotal(all.reduce((a, t) => a + t.duration, 0))}</span>
         </div></div>
@@ -392,13 +397,13 @@ export function LibraryPage() {
       </header>
       <div className="tabs" style={{ marginTop: 16 }} role="tablist">
         {[
-          ['tracks', 'Треки'],
-          ['albums', 'Альбомы'],
-          ['artists', 'Исполнители'],
-          ['genres', 'Жанры'],
-          ['folders', 'Папки'],
-          ['playlists', 'Плейлисты'],
-          ['blacklist', 'Скрытые'],
+          ['tracks', tr('Треки', 'Tracks')],
+          ['albums', tr('Альбомы', 'Albums')],
+          ['artists', tr('Исполнители', 'Artists')],
+          ['genres', tr('Жанры', 'Genres')],
+          ['folders', tr('Папки', 'Folders')],
+          ['playlists', tr('Плейлисты', 'Playlists')],
+          ['blacklist', tr('Скрытые', 'Hidden')],
         ].map(([id, label]) => (
           <a key={id} role="tab" aria-selected={tab === id || (id === 'tracks' && tab === 'search')} className={`chip ${tab === id || (id === 'tracks' && tab === 'search') ? 'on' : ''}`} href={`#/library/${id}`}>
             {label}
@@ -407,8 +412,8 @@ export function LibraryPage() {
       </div>
       {tab === 'playlists' ? <PlaylistShelf /> : loaded && all.length === 0 ? (
         <div className="empty" style={{ marginTop: 24 }}>
-          <h2>Медиатека пуста</h2>
-          <p>Перетащите сюда файлы или папку, либо выберите их кнопками ниже.</p>
+          <h2>{tr('Медиатека пуста', 'Library is empty')}</h2>
+          <p>{tr('Перетащите сюда файлы или папку, либо выберите их кнопками ниже.', 'Drop audio files or a folder here, or pick them below.')}</p>
           <ImportActions />
         </div>
       ) : tab === 'albums' ? (
@@ -419,56 +424,56 @@ export function LibraryPage() {
         <LibraryGroups all={all.filter(t => !blocked.has(t.id))} facet={facet} />
       ) : (
         <>
-          {facet && group && <a className="context-link" href={`#/library/${tab}`}>← {facet === 'genre' ? 'Все жанры' : 'Все папки'} · {group}</a>}
+          {facet && group && <a className="context-link" href={`#/library/${tab}`}>← {facet === 'genre' ? tr('Все жанры', 'All genres') : tr('Все папки', 'All folders')} · {group}</a>}
           <div className="toolbar">
             <label className="search">
               <MagnifyingGlass size={18} />
-              <span className="sr-only">Поиск в медиатеке</span>
-              <input ref={searchRef} type="search" placeholder="Название, исполнитель, альбом, жанр" value={q} onChange={(e) => setQ(e.target.value)} />
+              <span className="sr-only">{tr('Поиск в медиатеке', 'Search library')}</span>
+              <input ref={searchRef} type="search" placeholder={tr('Название, исполнитель, альбом, жанр', 'Title, artist, album, genre')} value={q} onChange={(e) => setQ(e.target.value)} />
             </label>
-            <select className="select" aria-label="Сортировка" value={`${sort.key}:${sort.dir}`} onChange={(e) => {
+            <select className="select" aria-label={tr('Сортировка', 'Sort by')} value={`${sort.key}:${sort.dir}`} onChange={(e) => {
               const [k, d] = e.target.value.split(':');
               setSort({ key: k as SortKey, dir: Number(d) as 1 | -1 });
             }}>
-              <option value="added:-1">Сначала новые</option>
-              <option value="added:1">Сначала старые</option>
-              <option value="updated:-1">Недавно изменённые</option>
-              <option value="title:1">По названию</option>
-              <option value="artist:1">По исполнителю</option>
-              <option value="album:1">По альбому</option>
-              <option value="bpm:1">По темпу</option>
-              <option value="duration:1">По длительности</option>
-              <option value="plays:-1">Чаще слушаю</option>
-              <option value="skipRate:-1">Чаще пропускаю</option>
+              <option value="added:-1">{tr('Сначала новые', 'Newest first')}</option>
+              <option value="added:1">{tr('Сначала старые', 'Oldest first')}</option>
+              <option value="updated:-1">{tr('Недавно изменённые', 'Recently updated')}</option>
+              <option value="title:1">{tr('По названию', 'By title')}</option>
+              <option value="artist:1">{tr('По исполнителю', 'By artist')}</option>
+              <option value="album:1">{tr('По альбому', 'By album')}</option>
+              <option value="bpm:1">{tr('По темпу', 'By tempo (BPM)')}</option>
+              <option value="duration:1">{tr('По длительности', 'By duration')}</option>
+              <option value="plays:-1">{tr('Чаще слушаю', 'Most played')}</option>
+              <option value="skipRate:-1">{tr('Чаще пропускаю', 'Most skipped')}</option>
             </select>
-            <button className="btn btn-primary btn-sm" disabled={!playable.length} onClick={() => void controller.playTracks(playable.map((t) => t.id), 0, { type: 'library', label: q ? `Поиск «${q}»` : 'Медиатека' })}>
-              <Play size={16} weight="fill" /> Слушать
+            <button className="btn btn-primary btn-sm" disabled={!playable.length} onClick={() => void controller.playTracks(playable.map((t) => t.id), 0, { type: 'library', label: q ? `${tr('Поиск', 'Search')} «${q}»` : tr('Медиатека', 'Library') })}>
+              <Play size={16} weight="fill" /> {tr('Слушать', 'Play')}
             </button>
             <button
               className="btn btn-secondary btn-sm"
               disabled={!playable.length}
               onClick={() => {
                 if (!controller.state.shuffle) controller.toggleShuffle();
-                void controller.playTracks(playable.map((t) => t.id), Math.floor(Math.random() * playable.length), { type: 'library', label: 'Медиатека' });
+                void controller.playTracks(playable.map((t) => t.id), Math.floor(Math.random() * playable.length), { type: 'library', label: tr('Медиатека', 'Library') });
               }}
             >
-              <Shuffle size={16} /> Вперемешку
+              <Shuffle size={16} /> {tr('Вперемешку', 'Shuffle')}
             </button>
             <button className="btn btn-ghost btn-sm" onClick={() => setDupsOpen(true)}>
-              <Copy size={16} /> Дубликаты
+              <Copy size={16} /> {tr('Дубликаты', 'Duplicates')}
             </button>
           </div>
           <BatchAnalysisBanner />
           <details className="studio-filters">
-            <summary>Уточнить подборку {activeFilterCount > 0 && <span>{activeFilterCount}</span>}</summary>
-            <div className="tabs" aria-label="Фильтры">
+            <summary>{tr('Уточнить подборку', 'Refine selection')} {activeFilterCount > 0 && <span>{activeFilterCount}</span>}</summary>
+            <div className="tabs" aria-label={tr('Фильтры', 'Filters')}>
               {(
                 [
-                  ['liked', 'Любимое'],
-                  ['nodislike', 'Без «не нравится»'],
-                  ['analyzed', 'Анализ готов'],
-                  ['beat', 'С ритмом'],
-                  ['issues', 'Проблемы'],
+                  ['liked', tr('Любимое', 'Liked')],
+                  ['nodislike', tr('Без «не нравится»', 'Hide disliked')],
+                  ['analyzed', tr('Анализ готов', 'Analyzed')],
+                  ['beat', tr('С ритмом', 'Has beat grid')],
+                  ['issues', tr('Проблемы', 'Issues')],
                 ] as [Filter, string][]
               ).map(([f, l]) => (
                 <button key={f} className="chip" aria-pressed={filters.has(f)} onClick={() => toggle(f)} style={{ height: 28, fontSize: 12 }}>
@@ -482,29 +487,29 @@ export function LibraryPage() {
                 <input
                   type="number"
                   className="input"
-                  placeholder="от"
+                  placeholder={tr('от', 'min')}
                   value={bpmMin}
                   onChange={(e) => setBpmMin(e.target.value)}
                   style={{ width: 72, height: 30, padding: '0 8px', fontSize: 12 }}
-                  aria-label="Минимальный BPM"
+                  aria-label={tr('Минимальный BPM', 'Min BPM')}
                 />
                 <span>–</span>
                 <input
                   type="number"
                   className="input"
-                  placeholder="до"
+                  placeholder={tr('до', 'max')}
                   value={bpmMax}
                   onChange={(e) => setBpmMax(e.target.value)}
                   style={{ width: 72, height: 30, padding: '0 8px', fontSize: 12 }}
-                  aria-label="Максимальный BPM"
+                  aria-label={tr('Максимальный BPM', 'Max BPM')}
                 />
               </label>
-              <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }} role="group" aria-label="Энергия">
+              <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }} role="group" aria-label={tr('Энергия', 'Energy')}>
                 {(
                   [
-                    ['chill', 'Спокойные'],
-                    ['mid', 'Средние'],
-                    ['high', 'Энергичные'],
+                    ['chill', tr('Спокойные', 'Chill')],
+                    ['mid', tr('Средние', 'Mid')],
+                    ['high', tr('Энергичные', 'Energetic')],
                   ] as const
                 ).map(([band, label]) => (
                   <button
@@ -522,12 +527,12 @@ export function LibraryPage() {
               {camelotOptions.length > 0 && (
                 <select
                   className="select"
-                  aria-label="Тональность Camelot"
+                  aria-label={tr('Тональность Camelot', 'Camelot key')}
                   value={camelotFilter}
                   onChange={(e) => setCamelotFilter(e.target.value)}
                   style={{ height: 30, fontSize: 12 }}
                 >
-                  <option value="">Все тональности</option>
+                  <option value="">{tr('Все тональности', 'All keys')}</option>
                   {camelotOptions.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
@@ -545,7 +550,7 @@ export function LibraryPage() {
                     setCamelotFilter('');
                   }}
                 >
-                  Сбросить фильтры
+                  {tr('Сбросить фильтры', 'Reset filters')}
                 </button>
               )}
             </div>
@@ -554,17 +559,17 @@ export function LibraryPage() {
           <div className="library-selection toolbar">
             <button type="button" className="btn btn-ghost btn-sm" aria-pressed={selecting} onClick={() => {
               setSelecting(!selecting); setSelected(new Set()); setAnchor(undefined);
-            }}>{selecting ? 'Готово' : 'Выбрать треки'}</button>
-            {selecting && <><span className="caption muted">Выбрано {visibleSelected.length}</span>
-              {!blacklist && <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length} onClick={() => controller.addToQueue(visibleSelected)}>В очередь</button>}
+            }}>{selecting ? tr('Готово', 'Done') : tr('Выбрать треки', 'Select tracks')}</button>
+            {selecting && <><span className="caption muted">{tr('Выбрано', 'Selected')} {visibleSelected.length}</span>
+              {!blacklist && <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length} onClick={() => controller.addToQueue(visibleSelected)}>{tr('В очередь', 'Queue')}</button>}
               <button className="btn btn-secondary btn-sm" disabled={!visibleSelected.length || savingHidden} onClick={() => void setBlockedTracks(visibleSelected)}>
-                {blacklist ? 'Вернуть в медиатеку' : 'Скрыть из медиатеки'}
+                {blacklist ? tr('Вернуть в медиатеку', 'Restore to library') : tr('Скрыть из медиатеки', 'Hide from library')}
               </button>
-              {!blacklist && playlists.length > 0 && <><select className="select" aria-label="Плейлист для выбранных треков" value={playlist} onChange={event => setPlaylist(event.target.value)}>
-                <option value="">Выбрать плейлист</option>{playlists.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+              {!blacklist && playlists.length > 0 && <><select className="select" aria-label={tr('Плейлист для выбранных треков', 'Playlist for selected tracks')} value={playlist} onChange={event => setPlaylist(event.target.value)}>
+                <option value="">{tr('Выбрать плейлист', 'Choose playlist')}</option>{playlists.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select><button className="btn btn-secondary btn-sm" disabled={!playlist || !visibleSelected.length} onClick={() => void api.addToPlaylist(playlist, visibleSelected)
-                .then(() => useApp.getState().toast('Треки добавлены в плейлист', 'success'))
-                .catch(error => useApp.getState().toast((error as Error).message, 'error'))}>Добавить</button></>}
+                .then(() => useApp.getState().toast(tr('Треки добавлены в плейлист', 'Tracks added to playlist'), 'success'))
+                .catch(error => useApp.getState().toast((error as Error).message, 'error'))}>{tr('Добавить', 'Add')}</button></>}
             </>}
           </div>
           <p className="caption dim" style={{ margin: '10px 0 0' }}>
@@ -576,8 +581,8 @@ export function LibraryPage() {
             sort={sort}
             onSort={onSort}
             numbered={false}
-            emptyText={q ? `По запросу «${q}» ничего не нашлось` : 'Нет треков с такими фильтрами'}
-            onPlay={(i) => void controller.playTracks(filtered.map((t) => t.id), i, { type: 'library', label: q ? `Поиск «${q}»` : 'Медиатека' })}
+            emptyText={q ? tr(`По запросу «${q}» ничего не нашлось`, `No matches for "${q}"`) : tr('Нет треков с такими фильтрами', 'No tracks match these filters')}
+            onPlay={(i) => void controller.playTracks(filtered.map((t) => t.id), i, { type: 'library', label: q ? `${tr('Поиск', 'Search')} «${q}»` : tr('Медиатека', 'Library') })}
           />
         </>
       )}
@@ -592,6 +597,7 @@ function libraryFacet(track: Track, facet: 'genre' | 'folder'): string[] {
 }
 
 function LibraryGroups({ all, facet }: { all: Track[]; facet: 'genre' | 'folder' }) {
+  const { tr } = useT();
   const groups = new Map<string, Track[]>();
   for (const track of all) for (const value of libraryFacet(track, facet)) {
     const items = groups.get(value) ?? [];
@@ -602,11 +608,12 @@ function LibraryGroups({ all, facet }: { all: Track[]; facet: 'genre' | 'folder'
       <button key={name} title={name} onClick={() => go(`/library/${facet === 'genre' ? 'genres' : 'folders'}?${new URLSearchParams({group: name})}`)}>
         <Cover url={tracks.find(t => t.coverUrl)?.coverUrl} seed={name} size={48} />
         <span><strong>{facet === 'folder' ? name.split(/[\\/]/).at(-1) || name : name}</strong><small>{tracksWord(tracks.length)}</small></span>
-      </button>) : <p className="muted">Здесь появятся папки с локальными треками.</p>}
+      </button>) : <p className="muted">{tr('Здесь появятся папки с локальными треками.', 'Folders with local tracks will appear here.')}</p>}
   </section>;
 }
 
 function PotentialDuplicateNames({ tracks, kind }: { tracks: Track[]; kind: 'artist' | 'album' }) {
+  const { tr } = useT();
   const names = new Map<string, Set<string>>();
   const normalized = (name: string) => name.normalize('NFKD').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, '');
   for (const track of tracks) for (const name of kind === 'artist' ? trackArtists(track).map(item => item.name) : [track.album]) {
@@ -618,13 +625,14 @@ function PotentialDuplicateNames({ tracks, kind }: { tracks: Track[]; kind: 'art
   }
   const duplicates = [...names.values()].filter(group => group.size > 1);
   return duplicates.length ? <details className="studio-filters">
-    <summary>Похожие названия · {duplicates.length}</summary>
+    <summary>{tr('Похожие названия', 'Similar names')} · {duplicates.length}</summary>
     <ul>{duplicates.slice(0, 30).map((group, i) => <li key={i}>{[...group].map((name, k) =>
       <span key={name}>{k > 0 ? ' / ' : ''}<a href={`#/search?${new URLSearchParams({q: name, src: 'local'})}`}>{name}</a></span>)}</li>)}</ul>
   </details> : null;
 }
 
 function Albums({ all }: { all: Track[] }) {
+  const { tr } = useT();
   const albums = useMemo(() => {
     const m = new Map<string, Track[]>();
     for (const t of all) {
@@ -634,7 +642,7 @@ function Albums({ all }: { all: Track[] }) {
     }
     return [...m.entries()].sort((a, b) => a[1][0].album.localeCompare(b[1][0].album, 'ru'));
   }, [all]);
-  if (!albums.length) return <p className="muted" style={{ marginTop: 24 }}>У треков нет сведений об альбомах.</p>;
+  if (!albums.length) return <p className="muted" style={{ marginTop: 24 }}>{tr('У треков нет сведений об альбомах.', 'No album metadata in tracks.')}</p>;
   return (
     <div className="grid" style={{ marginTop: 20 }}>
       {albums.map(([k, list]) => {
@@ -657,17 +665,18 @@ function Albums({ all }: { all: Track[] }) {
 }
 
 function Artists({ all }: { all: Track[] }) {
+  const { tr } = useT();
   const artists = useMemo(() => {
     const m = new Map<string, Track[]>();
     for (const t of all) {
       const names = trackArtists(t).map(a => a.name);
-      for (const name of names.length ? names : ['Неизвестный исполнитель']) {
+      for (const name of names.length ? names : [tr('Неизвестный исполнитель', 'Unknown artist')]) {
         const list = m.get(name);
         if (list) list.push(t); else m.set(name, [t]);
       }
     }
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], 'ru'));
-  }, [all]);
+  }, [all, tr]);
   return (
     <div className="grid" style={{ marginTop: 20 }}>
       {artists.map(([name, list]) => {
@@ -687,6 +696,7 @@ function Artists({ all }: { all: Track[] }) {
 }
 
 export function CollectionHeader({ kind, title, sub, cover, seed, round, onPlay, onShuffle, children, disabled = false }: { kind: string; title: string; sub: string; cover: string | null; seed: string; round?: boolean; onPlay: () => void; onShuffle: () => void; children?: React.ReactNode; disabled?: boolean }) {
+  const { tr } = useT();
   const liked = seed === 'liked-collection';
   return (
     <header className={`collection-masthead ${liked ? 'collection-loved' : ''}`}>
@@ -697,15 +707,15 @@ export function CollectionHeader({ kind, title, sub, cover, seed, round, onPlay,
             {kind}
           </div>
           <h1 className="page-title">{title}</h1>
-          <p className="collection-tagline">{liked ? 'То, что хочется слушать снова.' : kind === 'Плейлист' ? 'Собрано вами. Звучит по-особенному.' : 'Включите и останьтесь в моменте.'}</p>
+          <p className="collection-tagline">{liked ? tr('То, что хочется слушать снова.', 'Tracks you want to replay.') : kind === 'Плейлист' || kind === 'Playlist' ? tr('Собрано вами. Звучит по-особенному.', 'Curated by you. Sounds unique.') : tr('Включите и останьтесь в моменте.', 'Press play and stay in the moment.')}</p>
           <div className="small muted">{sub}</div>
         </div>
       </div>
       <div className="toolbar">
-        <button className="play-circle lg" aria-label={`Слушать: ${title}`} onClick={onPlay} disabled={disabled}>
+        <button className="play-circle lg" aria-label={`${tr('Слушать', 'Play')}: ${title}`} onClick={onPlay} disabled={disabled}>
           <Play size={28} weight="fill" />
         </button>
-        <button className="icon-btn" style={{ width: 48, height: 48 }} aria-label="Слушать вперемешку" onClick={onShuffle} disabled={disabled}>
+        <button className="icon-btn" style={{ width: 48, height: 48 }} aria-label={tr('Слушать вперемешку', 'Shuffle')} onClick={onShuffle} disabled={disabled}>
           <Shuffle size={26} />
         </button>
         {children}
@@ -715,6 +725,7 @@ export function CollectionHeader({ kind, title, sub, cover, seed, round, onPlay,
 }
 
 function PlaylistShelf() {
+  const { tr } = useT();
   const playlists = useApp((s) => s.playlists);
   const toast = useApp((s) => s.toast);
   const [creating, setCreating] = useState(false);
@@ -740,7 +751,7 @@ function PlaylistShelf() {
       if (detail.tracks.length) {
         await controller.playTracks(detail.tracks, 0, { type: 'playlist', label: preset.name });
       } else {
-        toast(`Умный плейлист «${preset.name}» сохранён (подходящих треков пока нет)`, 'info');
+        toast(tr(`Умный плейлист «${preset.name}» сохранён (подходящих треков пока нет)`, `Smart playlist "${preset.name}" saved (no matching tracks yet)`), 'info');
       }
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -754,7 +765,7 @@ function PlaylistShelf() {
     try {
       const detail = await api.smartPlaylist(id);
       if (!detail.tracks.length) {
-        toast(`В «${name}» пока нет подходящих треков`, 'info');
+        toast(tr(`В «${name}» пока нет подходящих треков`, `No matching tracks in "${name}" yet`), 'info');
         return;
       }
       await controller.playTracks(detail.tracks, 0, { type: 'playlist', label: name });
@@ -766,14 +777,14 @@ function PlaylistShelf() {
   };
 
   return (
-    <section className="playlist-shelf" aria-label="Мои плейлисты">
+    <section className="playlist-shelf" aria-label={tr('Мои плейлисты', 'My playlists')}>
       <div className="section-head">
         <div>
-          <h2 className="section-title">Собрано вами</h2>
-          <p className="small muted">Свои истории из любимых треков.</p>
+          <h2 className="section-title">{tr('Собрано вами', 'Curated by you')}</h2>
+          <p className="small muted">{tr('Свои истории из любимых треков.', 'Custom stories built from favorite tracks.')}</p>
         </div>
         <button className="btn btn-primary" onClick={() => setCreating(true)}>
-          <Plus size={18} /> Создать
+          <Plus size={18} /> {tr('Создать', 'Create')}
         </button>
       </div>
       <div className="studio-playlists">
@@ -790,20 +801,20 @@ function PlaylistShelf() {
         ))}
         <button className="playlist-create-card" onClick={() => setCreating(true)}>
           <span><Plus size={28} weight="light" /></span>
-          <strong>Новая история</strong>
-          <span>Создать плейлист</span>
+          <strong>{tr('Новая история', 'New collection')}</strong>
+          <span>{tr('Создать плейлист', 'Create playlist')}</span>
         </button>
       </div>
-      {!playlists.length && <p className="studio-note"><Stack size={17} /> Добавляйте музыку в плейлист через меню трека.</p>}
+      {!playlists.length && <p className="studio-note"><Stack size={17} /> {tr('Добавляйте музыку в плейлист через меню трека.', 'Add tracks to playlists via any track menu.')}</p>}
 
       {(presets.length > 0 || smartList.length > 0) && (
         <div style={{ marginTop: 32 }}>
           <h2 className="section-title" style={{ fontSize: 19, marginBottom: 6 }}>
             <Sparkle size={18} style={{ verticalAlign: 'middle', marginRight: 6, color: 'var(--accent-soft)' }} />
-            Умные плейлисты
+            {tr('Умные плейлисты', 'Smart playlists')}
           </h2>
           <p className="small muted" style={{ marginBottom: 12 }}>
-            Автоматические подборки по темпу (BPM), энергии и тональности Camelot.
+            {tr('Автоматические подборки по темпу (BPM), энергии и тональности Camelot.', 'Auto-generated mixes by tempo (BPM), energy, and Camelot key.')}
           </p>
           {presets.length > 0 && (
             <div className="smart-presets-row">
@@ -836,7 +847,7 @@ function PlaylistShelf() {
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label={`Удалить умный плейлист ${sp.name}`}
+                    aria-label={`${tr('Удалить умный плейлист', 'Delete smart playlist')} ${sp.name}`}
                     onClick={async () => {
                       await api.deleteSmartPlaylist(sp.id);
                       loadSmart();
@@ -853,9 +864,9 @@ function PlaylistShelf() {
 
       {creating && (
         <PromptModal
-          title="Новый плейлист"
-          label="Название"
-          confirm="Создать"
+          title={tr('Новый плейлист', 'New playlist')}
+          label={tr('Название', 'Name')}
+          confirm={tr('Создать', 'Create')}
           onClose={() => setCreating(false)}
           onSubmit={async (name) => {
             const pl = await api.createPlaylist(name);
@@ -869,6 +880,7 @@ function PlaylistShelf() {
 }
 
 export function AlbumPage() {
+  const { tr } = useT();
   const { parts } = useRoute();
   const [artist, album] = [parts[1], parts[2]];
   const order = useApp((s) => s.order);
@@ -889,14 +901,14 @@ export function AlbumPage() {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
     void controller.playTracks(list.map((t) => t.id), i, { type: 'album', id: album, label: album });
   };
-  if (!list.length) return <div className="main-inner"><p className="muted">Альбом не найден.</p></div>;
+  if (!list.length) return <div className="main-inner"><p className="muted">{tr('Альбом не найден.', 'Album not found.')}</p></div>;
   const t = list.find((x) => x.coverUrl) ?? list[0];
   return (
     <div className="main-inner">
-      <CollectionHeader kind="Альбом" title={album} sub={`${artist} · ${t.year ?? ''} ${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, x) => a + x.duration, 0))}`} cover={t.coverUrl} seed={album} onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}><LikeAllTracks tracks={list} /></CollectionHeader>
+      <CollectionHeader kind={tr('Альбом', 'Album')} title={album} sub={`${artist} · ${t.year ?? ''} ${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, x) => a + x.duration, 0))}`} cover={t.coverUrl} seed={album} onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}><LikeAllTracks tracks={list} /></CollectionHeader>
       <div className="album-transitions-row">
-        <span><strong>Переходы между треками</strong><span className="caption muted">Выключите, чтобы альбом звучал подряд, без наложения.</span></span>
-        <Switch checked={automix?.respectAlbums !== true} label="Переходы между треками"
+        <span><strong>{tr('Переходы между треками', 'Track transitions')}</strong><span className="caption muted">{tr('Выключите, чтобы альбом звучал подряд, без наложения.', 'Turn off to play the album straight through without overlap.')}</span></span>
+        <Switch checked={automix?.respectAlbums !== true} label={tr('Переходы между треками', 'Track transitions')}
           onChange={(on) => { if (automix) void saveSettings({ automix: { ...automix, respectAlbums: !on } }); }} />
       </div>
       <TrackList tracks={list} showAlbum={false} onPlay={(i) => play(i)} />
@@ -905,6 +917,7 @@ export function AlbumPage() {
 }
 
 export function ArtistPage() {
+  const { tr } = useT();
   const { parts } = useRoute();
   const artist = parts[1];
   const order = useApp((s) => s.order);
@@ -916,14 +929,14 @@ export function ArtistPage() {
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
     void controller.playTracks(list.map((t) => t.id), i, { type: 'artist', id: artist, label: artist });
   };
-  if (!list.length) return <div className="main-inner"><p className="muted">Исполнитель не найден.</p></div>;
+  if (!list.length) return <div className="main-inner"><p className="muted">{tr('Исполнитель не найден.', 'Artist not found.')}</p></div>;
   const t = list.find((x) => x.coverUrl) ?? list[0];
   return (
     <div className="main-inner">
-      <CollectionHeader kind="Исполнитель" title={artist} sub={tracksWord(list.length)} cover={t.coverUrl} seed={artist} round onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}>
-        <button className="btn btn-ghost" onClick={() => void startArtistRadio(artist)}><Radio size={18} /> Радио по исполнителю</button>
+      <CollectionHeader kind={tr('Исполнитель', 'Artist')} title={artist} sub={tracksWord(list.length)} cover={t.coverUrl} seed={artist} round onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}>
+        <button className="btn btn-ghost" onClick={() => void startArtistRadio(artist)}><Radio size={18} /> {tr('Радио по исполнителю', 'Artist radio')}</button>
         <LikeAllTracks tracks={list} />
-        <a className="btn btn-ghost" href={searchHref(artist, 'artist')}>Найти в каталоге Яндекса</a>
+        <a className="btn btn-ghost" href={searchHref(artist, 'artist')}>{tr('Найти в каталоге Яндекса', 'Find on Yandex Music')}</a>
       </CollectionHeader>
       <TrackList tracks={list} onPlay={(i) => play(i)} />
     </div>

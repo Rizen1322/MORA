@@ -134,10 +134,14 @@ export function buildActivity(trackState) {
   const duration = Number(trackState.duration);
   const position = Number(trackState.position);
   if (playing && Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
+    const rate = Number.isFinite(trackState.speed) && trackState.speed > 0 ? trackState.speed : 1;
     const nowMs = Number.isFinite(trackState.now) ? trackState.now : Date.now();
-    const clampedPos = Math.max(0, Math.min(duration, position));
-    const start = Math.round(nowMs / 1000 - clampedPos);
-    const end = start + Math.max(1, Math.round(duration));
+    const capturedAt = Number.isFinite(trackState.capturedAt) ? trackState.capturedAt : null;
+    const elapsedSinceCapture = capturedAt !== null && nowMs > capturedAt ? (nowMs - capturedAt) / 1000 : 0;
+    const effectivePos = position + elapsedSinceCapture * rate;
+    const clampedPos = Math.max(0, Math.min(duration, effectivePos));
+    const start = Math.floor(nowMs / 1000 - clampedPos / rate);
+    const end = start + Math.max(1, Math.round(duration / rate));
     activity.timestamps = { start, end };
   }
 
@@ -168,6 +172,7 @@ export class DiscordRpc {
     this.reconnectMinMs = options.reconnectMinMs ?? 5000;
     this.reconnectMaxMs = options.reconnectMaxMs ?? 60000;
     this.minUpdateIntervalMs = options.minUpdateIntervalMs ?? 4000;
+    this.contentCoalesceMs = options.contentCoalesceMs ?? 200;
     this.nowFn = typeof options.now === 'function' ? options.now : Date.now;
 
     this.socket = null;
@@ -180,6 +185,8 @@ export class DiscordRpc {
     this.connectGeneration = 0;
     this.lastTrackState = null;
     this.lastSentSig = null;
+    this.pendingSig = null;
+    this.contentChangedAt = 0;
     this.lastSentStart = null;
     this.lastSentEnd = null;
     this.lastWriteAt = 0;
@@ -243,7 +250,12 @@ export class DiscordRpc {
   }
 
   update(trackState) {
-    this.lastTrackState = trackState ?? null;
+    if (trackState) {
+      const capturedAt = Number.isFinite(trackState.now) ? trackState.now : this.nowFn();
+      this.lastTrackState = { ...trackState, capturedAt };
+    } else {
+      this.lastTrackState = null;
+    }
     this.errorRetries = 0;
     if (!this.enabled || this.closed) return;
     if (!this.ready) {
@@ -253,27 +265,51 @@ export class DiscordRpc {
     this.flushActivity(false);
   }
 
-  flushActivity(force = false) {
+  flushActivity(force = false, fromTimer = false) {
     if (!this.enabled || !this.ready || !this.socket || this.socket.destroyed) return;
-    const activity = buildActivity(this.lastTrackState);
+    const nowMs = this.nowFn();
+    const stateForBuild = this.lastTrackState ? { ...this.lastTrackState, now: nowMs } : null;
+    const activity = buildActivity(stateForBuild);
     const sig = activitySignature(activity);
     const start = activity?.timestamps?.start ?? null;
     const end = activity?.timestamps?.end ?? null;
     const startDrift = timestampDrift(start, this.lastSentStart);
     const endDrift = timestampDrift(end, this.lastSentEnd);
-    if (!force && sig === this.lastSentSig && startDrift <= 2 && endDrift <= 2) {
+    const contentChanged = sig !== this.lastSentSig;
+    if (!force && !contentChanged && startDrift <= 2 && endDrift <= 2) {
+      this.pendingSig = sig;
+      this.contentChangedAt = 0;
       this.clearFlushTimer();
       return;
     }
-    const elapsed = this.lastWriteAt > 0 ? this.nowFn() - this.lastWriteAt : Infinity;
+    if (contentChanged && sig !== this.pendingSig) {
+      this.pendingSig = sig;
+      this.contentChangedAt = nowMs;
+    }
+    const elapsed = this.lastWriteAt > 0 ? nowMs - this.lastWriteAt : Infinity;
     if (!force && this.minUpdateIntervalMs > 0 && elapsed < this.minUpdateIntervalMs) {
-      this.scheduleFlush(this.minUpdateIntervalMs - elapsed);
-      return;
+      if (contentChanged) {
+        const sinceChange = this.contentChangedAt > 0 ? nowMs - this.contentChangedAt : 0;
+        const wait = Math.min(this.minUpdateIntervalMs - elapsed, Math.max(0, this.contentCoalesceMs - sinceChange));
+        if (!fromTimer && wait === 0) {
+          this.scheduleFlush(Math.min(this.contentCoalesceMs, this.minUpdateIntervalMs - elapsed));
+          return;
+        }
+        if (wait > 0) {
+          this.scheduleFlush(wait);
+          return;
+        }
+      } else {
+        this.scheduleFlush(this.minUpdateIntervalMs - elapsed);
+        return;
+      }
     }
     this.clearFlushTimer();
     this.sendActivityPayload(activity, false);
-    this.lastWriteAt = this.nowFn();
+    this.lastWriteAt = nowMs;
     this.lastSentSig = sig;
+    this.pendingSig = sig;
+    this.contentChangedAt = 0;
     this.lastSentStart = start;
     this.lastSentEnd = end;
   }
@@ -283,7 +319,7 @@ export class DiscordRpc {
     const wait = Math.max(10, Math.ceil(delayMs));
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      this.flushActivity(false);
+      this.flushActivity(false, true);
     }, wait);
     this.flushTimer.unref?.();
   }

@@ -293,4 +293,83 @@ describe('Discord IPC framing & buildActivity', () => {
       await rpc.close();
     }
   });
+
+  it('scales timestamps by playback speed and extrapolates deferred flushes using capturedAt', () => {
+    const scaled = buildActivity({
+      trackId: 't-speed',
+      title: 'Fast Track',
+      artist: 'Artist',
+      duration: 180,
+      position: 30,
+      speed: 1.5,
+      playing: true,
+      now: 1_700_000_000_000,
+    });
+    // Remaining/total wall-clock span is scaled by 1/1.5: pos=30 -> 20s elapsed, dur=180 -> 120s total.
+    expect(scaled!.timestamps).toEqual({
+      start: 1_700_000_000 - 20,
+      end: 1_700_000_000 - 20 + 120,
+    });
+
+    const deferred = buildActivity({
+      trackId: 't-defer',
+      title: 'Deferred Track',
+      artist: 'Artist',
+      duration: 200,
+      position: 10,
+      speed: 1,
+      playing: true,
+      capturedAt: 1_700_000_000_000,
+      now: 1_700_000_015_000, // flushed 15s after capture -> effective position 25s -> same original start!
+    });
+    expect(deferred!.timestamps).toEqual({
+      start: 1_700_000_000 - 10,
+      end: 1_700_000_000 - 10 + 200,
+    });
+  });
+
+  it('flushes track changes after short contentCoalesceMs instead of waiting minUpdateIntervalMs', async () => {
+    vi.useFakeTimers();
+    let socket: FakePipeSocket | null = null;
+    let fakeNow = 1_700_000_000_000;
+    const rpc = new DiscordRpc({
+      clientId: '123456789012345678',
+      platform: 'win32',
+      enabled: true,
+      minUpdateIntervalMs: 4000,
+      contentCoalesceMs: 200,
+      now: () => fakeNow,
+      connect: () => {
+        socket = new FakePipeSocket();
+        queueMicrotask(() => socket!.emit('connect'));
+        return socket as any;
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(socket?.writes.length).toBe(1));
+      rpc.update({ trackId: 't1', title: 'Track 1', artist: 'Artist 1', duration: 180, position: 0, playing: true, now: fakeNow });
+      socket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+      expect(socket!.writes).toHaveLength(2);
+
+      // Track 2 starts 500ms later (well inside 4000ms minUpdateIntervalMs)
+      fakeNow += 500;
+      rpc.update({ trackId: 't2', title: 'Track 2', artist: 'Artist 2', duration: 240, position: 0, playing: true, now: fakeNow });
+      expect(socket!.writes).toHaveLength(2);
+
+      // Advances only 250ms (far less than 4000ms) -> flushed promptly with accurate timestamps
+      fakeNow += 250;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(socket!.writes).toHaveLength(3);
+      const frame = decodeIpcFrames(socket!.writes[2]).frames[0].payload as any;
+      expect(frame.args.activity.details).toBe('Track 2');
+      // 0.25s elapsed since t2 started at fakeNow-250 -> start stays aligned cleanly
+      expect(frame.args.activity.timestamps).toEqual({
+        start: Math.floor((1_700_000_000_750 - 250) / 1000),
+        end: Math.floor((1_700_000_000_750 - 250) / 1000) + 240,
+      });
+    } finally {
+      vi.useRealTimers();
+      await rpc.close();
+    }
+  });
 });

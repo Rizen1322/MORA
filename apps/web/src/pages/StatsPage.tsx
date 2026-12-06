@@ -4,12 +4,15 @@ import { api, type LibraryStatistics } from '../lib/api.ts';
 import { DJ_LAB_STYLE_LABEL, METHOD_LABEL, fmtTotal, plural } from '../lib/format.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Cover } from '../components/common.tsx';
+import { useT } from '../i18n/index.ts';
 
 function formatStyleName(style: string): string {
   return DJ_LAB_STYLE_LABEL[style] ?? METHOD_LABEL[style] ?? style;
 }
 
 export function StatsPage() {
+  const { tr, language } = useT();
+  const isEn = language === 'en';
   const tracks = useApp((s) => s.tracks);
   const [data, setData] = useState<LibraryStatistics | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,8 +36,8 @@ export function StatsPage() {
   if (loading && !data) {
     return (
       <div className="main-inner stats-page">
-        <h1 className="page-title">Статистика</h1>
-        <p className="muted" role="status">Собираем показатели прослушиваний и миксов…</p>
+        <h1 className="page-title">{tr('Статистика', 'Statistics')}</h1>
+        <p className="muted" role="status">{tr('Собираем показатели прослушиваний и миксов…', 'Collecting listening and mix metrics…')}</p>
       </div>
     );
   }
@@ -42,9 +45,9 @@ export function StatsPage() {
   if (error && !data) {
     return (
       <div className="main-inner stats-page">
-        <h1 className="page-title">Статистика</h1>
+        <h1 className="page-title">{tr('Статистика', 'Statistics')}</h1>
         <p role="alert" className="muted">{error}</p>
-        <button className="btn btn-secondary btn-sm" onClick={load}>Повторить</button>
+        <button className="btn btn-secondary btn-sm" onClick={load}>{tr('Повторить', 'Retry')}</button>
       </div>
     );
   }
@@ -62,58 +65,58 @@ export function StatsPage() {
     <div className="main-inner stats-page">
       <div className="section-head" style={{ marginBottom: 8 }}>
         <div>
-          <h1 className="page-title">Статистика</h1>
+          <h1 className="page-title">{tr('Статистика', 'Statistics')}</h1>
           <p className="page-intro" style={{ marginTop: 8, marginBottom: 0 }}>
-            Активность за 30 дней, распределение темпа и тональностей вашей медиатеки и рейтинг DJ-переходов.
+            {tr('Активность за 30 дней, распределение темпа и тональностей вашей медиатеки и рейтинг DJ-переходов.', '30-day activity, tempo and key distribution across your library, and DJ transition ratings.')}
           </p>
         </div>
         <a className="btn btn-ghost btn-sm" href="#/year-in-review?from=statistics">
-          <VinylRecord size={16} /> Итоги года <ArrowUpRight size={14} />
+          <VinylRecord size={16} /> {tr('Итоги года', 'Year in Review')} <ArrowUpRight size={14} />
         </a>
       </div>
 
-      <section className="stats-kpis" aria-label="Ключевые показатели">
+      <section className="stats-kpis" aria-label={tr('Ключевые показатели', 'Key metrics')}>
         <div className="stats-kpi-card">
-          <div className="caption dim">Прослушиваний</div>
-          <div className="stats-kpi-val tnum">{data.plays.toLocaleString('ru-RU')}</div>
+          <div className="caption dim">{tr('Прослушиваний', 'Plays')}</div>
+          <div className="stats-kpi-val tnum">{data.plays.toLocaleString(isEn ? 'en-US' : 'ru-RU')}</div>
         </div>
         <div className="stats-kpi-card">
-          <div className="caption dim">Время с музыкой</div>
+          <div className="caption dim">{tr('Время с музыкой', 'Listening time')}</div>
           <div className="stats-kpi-val tnum">{fmtTotal(Math.round(data.playedMs / 1000))}</div>
         </div>
         <div className="stats-kpi-card">
-          <div className="caption dim">Серия дней</div>
+          <div className="caption dim">{tr('Серия дней', 'Day streak')}</div>
           <div className="stats-kpi-val tnum">
             <Flame size={22} weight="fill" style={{ verticalAlign: 'middle', marginRight: 4, color: 'var(--glow)' }} />
-            {data.longestStreak} {plural(data.longestStreak, 'день', 'дня', 'дней')}
+            {data.longestStreak} {isEn ? (Math.abs(data.longestStreak) === 1 ? 'day' : 'days') : plural(data.longestStreak, 'день', 'дня', 'дней')}
           </div>
         </div>
         <div className="stats-kpi-card">
-          <div className="caption dim">Оценка переходов</div>
+          <div className="caption dim">{tr('Оценка переходов', 'Transition rating')}</div>
           <div className="stats-kpi-val tnum">
             {approvalPct !== null ? `${approvalPct}%` : `${data.transitionStats?.total ?? 0}`}
           </div>
           <div className="caption muted" style={{ marginTop: 4 }}>
             {approvalPct !== null
               ? `👍 ${data.transitionStats.ratedGood} · 👎 ${data.transitionStats.ratedBad}`
-              : 'Всего переходов'}
+              : tr('Всего переходов', 'Total transitions')}
           </div>
         </div>
       </section>
 
       <div className="stats-grid">
-        <section className="stats-card" aria-label="Активность по дням">
+        <section className="stats-card" aria-label={tr('Активность по дням', 'Daily activity')}>
           <div className="section-head" style={{ marginBottom: 0 }}>
             <h2 className="section-title" style={{ fontSize: 18 }}>
               <ChartBar size={18} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-              Активность за 30 дней
+              {tr('Активность за 30 дней', '30-day activity')}
             </h2>
-            <span className="caption dim">{daily.length} дн.</span>
+            <span className="caption dim">{daily.length} {tr('дн.', 'd')}</span>
           </div>
           {daily.length === 0 ? (
-            <p className="small muted">Пока недостаточно данных о прослушиваниях.</p>
+            <p className="small muted">{tr('Пока недостаточно данных о прослушиваниях.', 'Not enough playback history yet.')}</p>
           ) : (
-            <div className="stats-daily-strip" role="img" aria-label="График активности за 30 дней">
+            <div className="stats-daily-strip" role="img" aria-label={tr('График активности за 30 дней', '30-day activity chart')}>
               {daily.map((d) => {
                 const v = d.playedMs || d.plays;
                 const h = Math.max(6, Math.round((v / maxDailyMs) * 100));
@@ -122,7 +125,7 @@ export function StatsPage() {
                     key={d.date}
                     className="stats-daily-cell"
                     style={{ height: `${h}%`, opacity: v > 0 ? 0.45 + 0.55 * (v / maxDailyMs) : 0.16 }}
-                    title={`${d.date}: ${d.plays} просл., ${fmtTotal(Math.round(d.playedMs / 1000))}`}
+                    title={`${d.date}: ${d.plays} ${tr('просл.', 'plays')}, ${fmtTotal(Math.round(d.playedMs / 1000))}`}
                   />
                 );
               })}
@@ -130,15 +133,15 @@ export function StatsPage() {
           )}
         </section>
 
-        <section className="stats-card" aria-label="Гистограмма темпа">
+        <section className="stats-card" aria-label={tr('Гистограмма темпа', 'Tempo histogram')}>
           <div className="section-head" style={{ marginBottom: 0 }}>
             <h2 className="section-title" style={{ fontSize: 18 }}>
               <Waveform size={18} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-              Распределение BPM
+              {tr('Распределение BPM', 'BPM distribution')}
             </h2>
           </div>
           {!data.bpmHistogram?.length ? (
-            <p className="small muted">Запустите анализ треков, чтобы увидеть распределение темпа.</p>
+            <p className="small muted">{tr('Запустите анализ треков, чтобы увидеть распределение темпа.', 'Run track analysis to view tempo distribution.')}</p>
           ) : (
             <div className="stats-bars">
               {data.bpmHistogram.map((bucket) => (
@@ -155,19 +158,19 @@ export function StatsPage() {
           )}
         </section>
 
-        <section className="stats-card" aria-label="Топ треков">
-          <h2 className="section-title" style={{ fontSize: 18 }}>Топ треков</h2>
+        <section className="stats-card" aria-label={tr('Топ треков', 'Top tracks')}>
+          <h2 className="section-title" style={{ fontSize: 18 }}>{tr('Топ треков', 'Top tracks')}</h2>
           {!data.topTracks?.length ? (
-            <p className="small muted">Включите любимую музыку — здесь появятся лидеры прослушиваний.</p>
+            <p className="small muted">{tr('Включите любимую музыку — здесь появятся лидеры прослушиваний.', 'Play your favorite music to see your top tracks here.')}</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {data.topTracks.slice(0, 8).map((item, idx) => {
-                const tr = tracks.get(item.id);
+                const trk = tracks.get(item.id);
                 return (
                   <div key={item.id} className="dup-track-row">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                       <span className="caption dim tnum" style={{ width: 18 }}>{idx + 1}</span>
-                      <Cover url={item.coverUrl ?? tr?.coverUrl ?? null} seed={item.id} size={36} />
+                      <Cover url={item.coverUrl ?? trk?.coverUrl ?? null} seed={item.id} size={36} />
                       <div style={{ minWidth: 0 }}>
                         <div className="t-title ellipsis" style={{ fontSize: 13 }}>{item.title}</div>
                         <div className="caption muted ellipsis">{item.artist}</div>
@@ -175,13 +178,13 @@ export function StatsPage() {
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="caption tnum muted">{item.plays}</span>
-                      {tr && (
+                      {trk && (
                         <button
                           type="button"
                           className="icon-btn"
                           style={{ width: 30, height: 30 }}
-                          aria-label={`Слушать ${item.title}`}
-                          onClick={() => void controller.playTracks([item.id], 0, { type: 'library', label: 'Топ треков' })}
+                          aria-label={`${tr('Слушать', 'Play')} ${item.title}`}
+                          onClick={() => void controller.playTracks([item.id], 0, { type: 'library', label: tr('Топ треков', 'Top tracks') })}
                         >
                           <Play size={14} weight="fill" />
                         </button>
@@ -194,10 +197,10 @@ export function StatsPage() {
           )}
         </section>
 
-        <section className="stats-card" aria-label="Топ исполнителей">
-          <h2 className="section-title" style={{ fontSize: 18 }}>Топ исполнителей</h2>
+        <section className="stats-card" aria-label={tr('Топ исполнителей', 'Top artists')}>
+          <h2 className="section-title" style={{ fontSize: 18 }}>{tr('Топ исполнителей', 'Top artists')}</h2>
           {!data.topArtists?.length ? (
-            <p className="small muted">Пока нет данных по исполнителям.</p>
+            <p className="small muted">{tr('Пока нет данных по исполнителям.', 'No artist data yet.')}</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {data.topArtists.slice(0, 8).map((a, idx) => (
@@ -208,19 +211,19 @@ export function StatsPage() {
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
                     <span className="caption dim tnum" style={{ width: 18 }}>{idx + 1}</span>
-                    <strong className="ellipsis" style={{ fontSize: 13 }}>{a.artist || 'Неизвестный исполнитель'}</strong>
+                    <strong className="ellipsis" style={{ fontSize: 13 }}>{a.artist || tr('Неизвестный исполнитель', 'Unknown artist')}</strong>
                   </div>
-                  <span className="caption tnum muted">{a.plays} просл.</span>
+                  <span className="caption tnum muted">{a.plays} {tr('просл.', 'plays')}</span>
                 </a>
               ))}
             </div>
           )}
         </section>
 
-        <section className="stats-card" aria-label="Тональности Camelot">
-          <h2 className="section-title" style={{ fontSize: 18 }}>Тональности Camelot</h2>
+        <section className="stats-card" aria-label={tr('Тональности Camelot', 'Camelot keys')}>
+          <h2 className="section-title" style={{ fontSize: 18 }}>{tr('Тональности Camelot', 'Camelot keys')}</h2>
           {!sortedKeys.length ? (
-            <p className="small muted">Тональности появятся после анализа медиатеки.</p>
+            <p className="small muted">{tr('Тональности появятся после анализа медиатеки.', 'Keys will appear once library analysis finishes.')}</p>
           ) : (
             <div className="camelot-badges">
               {sortedKeys.map((k) => (
@@ -233,17 +236,17 @@ export function StatsPage() {
           )}
         </section>
 
-        <section className="stats-card" aria-label="Рейтинг DJ-стилей">
-          <h2 className="section-title" style={{ fontSize: 18 }}>Лидеры DJ-переходов</h2>
+        <section className="stats-card" aria-label={tr('Рейтинг DJ-стилей', 'DJ style rankings')}>
+          <h2 className="section-title" style={{ fontSize: 18 }}>{tr('Лидеры DJ-переходов', 'Top DJ transitions')}</h2>
           {!data.transitionStats?.topStyles?.length ? (
-            <p className="small muted">Оценивайте переходы 👍 / 👎 — здесь появится статистика стилей.</p>
+            <p className="small muted">{tr('Оценивайте переходы 👍 / 👎 — здесь появится статистика стилей.', 'Rate transitions 👍 / 👎 to see style stats here.')}</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {data.transitionStats.topStyles.map((st) => (
                 <div key={st.style} className="dup-track-row">
                   <div style={{ minWidth: 0 }}>
                     <div className="t-title ellipsis" style={{ fontSize: 13 }}>{formatStyleName(st.style)}</div>
-                    <div className="caption dim tnum">Переходов: {st.count}</div>
+                    <div className="caption dim tnum">{tr('Переходов', 'Transitions')}: {st.count}</div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }} className="caption tnum">
                     <span style={{ color: 'var(--ok)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>

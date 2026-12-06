@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
+import { useT } from './i18n/index.ts';
 import { connectEvents, controller, trackOf, useApp } from './store/app.ts';
 import { systemVolume } from './audio/controller.ts';
 import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard } from './components/Layout.tsx';
@@ -36,7 +37,11 @@ const DownloadsPage = lazy(() => import('./pages/Downloads.tsx').then(m => ({ de
 const ImportPage = lazy(() => import('./pages/Import.tsx').then(m => ({ default: m.ImportPage })));
 const YearInReviewPage = lazy(() => import('./pages/YearInReview.tsx').then(m => ({ default: m.YearInReviewPage })));
 const StatsPage = lazy(() => import('./pages/StatsPage.tsx').then(m => ({ default: m.StatsPage })));
-const loadingPage = <div className="main-inner caption muted" role="status">Загрузка…</div>;
+function LoadingPage() {
+  const { tr } = useT();
+  return <div className="main-inner caption muted" role="status">{tr('Загрузка…', 'Loading…')}</div>;
+}
+const loadingPage = <LoadingPage />;
 
 function useShowMiniPlayer(): boolean {
   const [show, setShow] = useState(() => {
@@ -109,15 +114,20 @@ function PageContent() {
     case 'more':
       return <MorePage />;
     default:
-      return (
-        <div className="main-inner">
-          <h1 className="page-title">Страница не найдена</h1>
-          <a className="btn btn-primary" href="#/">
-            На главную
-          </a>
-        </div>
-      );
+      return <NotFoundPage />;
   }
+}
+
+function NotFoundPage() {
+  const { tr } = useT();
+  return (
+    <div className="main-inner">
+      <h1 className="page-title">{tr('Страница не найдена', 'Page not found')}</h1>
+      <a className="btn btn-primary" href="#/">
+        {tr('На главную', 'Go Home')}
+      </a>
+    </div>
+  );
 }
 
 function useShortcuts() {
@@ -179,12 +189,13 @@ function useShortcuts() {
 
 /** Connection banner. The desktop shell restarts its service itself; offer a manual retry only after that fails. */
 function OfflineNotice() {
+  const { tr } = useT();
   const [backend, setBackend] = useState<string>('ready');
   useEffect(() => desktop?.onBackend(setBackend), []);
   if (!desktop) {
     return (
       <div className="toast error" role="alert" style={{ margin: '16px 32px 0' }}>
-        <WifiSlash size={18} /> Нет связи с локальным сервером MORA. Запустите его командой «npm start» и обновите страницу.
+        <WifiSlash size={18} /> {tr('Нет связи с локальным сервером MORA. Запустите его командой «npm start» и обновите страницу.', 'Lost connection to the local MORA server. Start it with "npm start" and reload the page.')}
       </div>
     );
   }
@@ -192,13 +203,14 @@ function OfflineNotice() {
   return (
     <div className="toast error" role="alert" style={{ margin: '16px 32px 0' }}>
       <WifiSlash size={18} />
-      <span style={{ flex: 1 }}>{backend === 'importing' ? 'Импортируем медиатеку…' : failed ? 'Медиатека недоступна.' : 'Нет подключения к медиатеке. Восстанавливаем…'}</span>
-      {failed && <button className="btn btn-secondary btn-sm" onClick={() => void desktop!.restartBackend()}>Продолжить</button>}
+      <span style={{ flex: 1 }}>{backend === 'importing' ? tr('Импортируем медиатеку…', 'Importing library…') : failed ? tr('Медиатека недоступна.', 'Library is unavailable.') : tr('Нет подключения к медиатеке. Восстанавливаем…', 'Disconnected from library. Reconnecting…')}</span>
+      {failed && <button className="btn btn-secondary btn-sm" onClick={() => void desktop!.restartBackend()}>{tr('Продолжить', 'Retry')}</button>}
     </div>
   );
 }
 
 export function App() {
+  const { t, tr } = useT();
   const { path, query } = useRoute();
   const [customizing, setCustomizing] = useState(false);
   useEffect(() => {
@@ -242,11 +254,11 @@ export function App() {
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       <TitleBar />
-      <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Перейти к музыке</a>
+      <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>{tr('Перейти к музыке', 'Skip to music')}</a>
       <Sidebar />
       <main className="main" id="main" tabIndex={-1}>
         {!desktop && sidebarCollapsed && (
-          <button type="button" className="icon-btn sidebar-reveal-btn" aria-label="Показать боковую панель" title="Показать боковую панель" onClick={() => setSidebarCollapsed(false)}>
+          <button type="button" className="icon-btn sidebar-reveal-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarCollapsed(false)}>
             <SidebarSimple size={18} />
           </button>
         )}

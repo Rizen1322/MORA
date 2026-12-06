@@ -33,6 +33,7 @@ export interface DesktopPlaybackSnapshot {
   coverUrl: string;
   duration: number;
   position: number;
+  speed: number;
   playing: boolean;
   active: boolean;
   paused?: boolean;
@@ -1071,6 +1072,7 @@ export class DesktopPlayback {
       coverUrl: cur?.coverUrl ?? '',
       duration: stableDuration(cur),
       position,
+      speed: Number.isFinite(this.values.playback?.speed) && this.values.playback!.speed > 0 ? this.values.playback!.speed : 1,
       playing: !!cur && !paused && !this.ended && !this.waiting && !this.failed && !starved,
       active: !!cur && !this.failed,
       paused,

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { desktop, type AppUpdateStatus } from '../lib/desktop.ts';
 import { splashing } from '../lib/splash.ts';
 import { useApp } from '../store/app.ts';
+import { useT } from '../i18n/index.ts';
 
 type UpdateAction = 'check' | 'update' | 'cancel';
 const releasesUrl = 'https://github.com/Rizen1322/MORA/releases';
 let activeUpdate: AbortController | null = null;
 
 function ReleaseNotes() {
+  const { tr } = useT();
   const [failed, setFailed] = useState(false);
   return <>
     <a className="context-link" href={releasesUrl} target="_blank" rel="noreferrer" onClick={event => {
@@ -15,8 +17,8 @@ function ReleaseNotes() {
       event.preventDefault();
       setFailed(false);
       void desktop.openReleaseNotes().catch(() => setFailed(true));
-    }}>Что нового</a>
-    {failed && <span className="caption muted" role="status">Не удалось открыть браузер.</span>}
+    }}>{tr('Что нового', "What's new")}</a>
+    {failed && <span className="caption muted" role="status">{tr('Не удалось открыть браузер.', 'Could not open browser.')}</span>}
   </>;
 }
 
@@ -61,6 +63,7 @@ function useAppUpdates() {
 }
 
 export function StartupUpdateBanner() {
+  const { tr } = useT();
   const { status, error, action, act } = useAppUpdates();
   const autoUpdateOnLaunch = useApp((st) => !!st.settings?.desktop?.autoUpdateOnLaunch);
   const autoTriggered = useRef<string | null>(null);
@@ -88,24 +91,24 @@ export function StartupUpdateBanner() {
   const downloading = phase === 'downloading' || (phase === 'available' && action === 'update');
   const installing = phase === 'installing' || (phase === 'downloaded' && action === 'update');
   const checking = phase === 'checking' || action === 'check';
-  const message = error || status?.error || (installing ? 'Устанавливаем обновление и перезапускаем MORA…'
-    : checking ? 'Проверяем обновления…'
-    : downloading ? `Скачиваем обновление · ${status?.percent ?? 0}%`
-    : 'MORA обновится в фоне и перезапустится после загрузки.');
+  const message = error || status?.error || (installing ? tr('Устанавливаем обновление и перезапускаем MORA…', 'Installing update and restarting MORA…')
+    : checking ? tr('Проверяем обновления…', 'Checking for updates…')
+    : downloading ? tr(`Скачиваем обновление · ${status?.percent ?? 0}%`, `Downloading update · ${status?.percent ?? 0}%`)
+    : tr('MORA обновится в фоне и перезапустится после загрузки.', 'MORA will update in the background and restart when ready.'));
   return (
     <aside className="update-banner" aria-labelledby="update-title">
       <div role="status">
-        <h2 id="update-title">Обновление MORA {version}</h2>
+        <h2 id="update-title">{tr('Обновление MORA', 'MORA update')} {version}</h2>
         <p>{message}</p>
       </div>
-      {downloading && <progress max={100} value={status?.percent ?? 0} aria-label="Загрузка обновления" />}
+      {downloading && <progress max={100} value={status?.percent ?? 0} aria-label={tr('Загрузка обновления', 'Downloading update')} />}
       {!installing && <div className="update-banner-actions">
-        {downloading ? <button type="button" className="btn btn-ghost btn-sm" disabled={phase !== 'downloading' || action === 'cancel'} onClick={() => void act('cancel')}>Отменить</button>
+        {downloading ? <button type="button" className="btn btn-ghost btn-sm" disabled={phase !== 'downloading' || action === 'cancel'} onClick={() => void act('cancel')}>{tr('Отменить', 'Cancel')}</button>
           : <>
             <ReleaseNotes />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDismissed(version)}>Позже</button>
-            {(phase === 'available' || phase === 'downloaded') && <button type="button" className="btn btn-primary btn-sm" disabled={action !== null} onClick={() => void act('update')}>Обновить</button>}
-            {phase === 'error' && !checking && <button type="button" className="btn btn-primary btn-sm" onClick={() => void act('check')}>Проверить ещё раз</button>}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDismissed(version)}>{tr('Позже', 'Later')}</button>
+            {(phase === 'available' || phase === 'downloaded') && <button type="button" className="btn btn-primary btn-sm" disabled={action !== null} onClick={() => void act('update')}>{tr('Обновить', 'Update')}</button>}
+            {phase === 'error' && !checking && <button type="button" className="btn btn-primary btn-sm" onClick={() => void act('check')}>{tr('Проверить ещё раз', 'Check again')}</button>}
           </>}
       </div>}
     </aside>
@@ -113,28 +116,29 @@ export function StartupUpdateBanner() {
 }
 
 export function AppUpdates() {
+  const { tr } = useT();
   const { status, error, action, act } = useAppUpdates();
   if (!desktop?.appUpdateCheck) return null;
   const phase = status?.phase;
-  const message = phase === 'disabled' ? 'Обновляйте приложение установщиком новой версии.'
-    : phase === 'checking' ? 'Проверяем новую версию…'
-    : phase === 'current' ? 'Установлена актуальная версия.'
-    : phase === 'available' ? `Доступна MORA ${status?.version}${status?.size ? ` · ${Math.ceil(status.size / 1048576)} МБ` : ''}.`
-    : phase === 'downloading' ? `Загружаем MORA ${status?.version} · ${status?.percent} %`
-    : phase === 'downloaded' ? `MORA ${status?.version} скачана и готова к установке.`
-    : phase === 'installing' ? 'Устанавливаем обновление…'
-    : 'По кнопке «Обновить» MORA скачает пакет и перезапустится после установки.';
+  const message = phase === 'disabled' ? tr('Обновляйте приложение установщиком новой версии.', 'Update the app using a new version installer.')
+    : phase === 'checking' ? tr('Проверяем новую версию…', 'Checking for a new version…')
+    : phase === 'current' ? tr('Установлена актуальная версия.', 'You are on the latest version.')
+    : phase === 'available' ? `${tr('Доступна MORA', 'Available: MORA')} ${status?.version}${status?.size ? ` · ${Math.ceil(status.size / 1048576)} ${tr('МБ', 'MB')}` : ''}.`
+    : phase === 'downloading' ? `${tr('Загружаем MORA', 'Downloading MORA')} ${status?.version} · ${status?.percent} %`
+    : phase === 'downloaded' ? `MORA ${status?.version} ${tr('скачана и готова к установке.', 'downloaded and ready to install.')}`
+    : phase === 'installing' ? tr('Устанавливаем обновление…', 'Installing update…')
+    : tr('По кнопке «Обновить» MORA скачает пакет и перезапустится после установки.', 'Click "Update" to download the package and restart once installed.');
   return <div className="setting">
     <div>
-      <div style={{ fontWeight: 600 }}>Обновление MORA</div>
+      <div style={{ fontWeight: 600 }}>{tr('Обновление MORA', 'MORA updates')}</div>
       <div className="desc" role="status" aria-live="polite">{status?.error || error || message}</div>
-      {phase === 'downloading' && <progress max={100} value={status?.percent} aria-label="Загрузка обновления MORA" />}
+      {phase === 'downloading' && <progress max={100} value={status?.percent} aria-label={tr('Загрузка обновления MORA', 'Downloading MORA update')} />}
       <ReleaseNotes />
     </div>
     <div className="setting-control">
-      {phase === 'available' || phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>Обновить</button>
-        : phase === 'downloading' ? <button className="btn btn-ghost btn-sm" disabled={action === 'cancel'} onClick={() => void act('cancel')}>Отменить загрузку</button>
-        : <button className="btn btn-ghost btn-sm" disabled={action !== null || !status || phase === 'disabled' || phase === 'checking' || phase === 'installing'} onClick={() => void act('check')}>Проверить обновления</button>}
+      {phase === 'available' || phase === 'downloaded' ? <button className="btn btn-secondary btn-sm" disabled={action !== null} onClick={() => void act('update')}>{tr('Обновить', 'Update')}</button>
+        : phase === 'downloading' ? <button className="btn btn-ghost btn-sm" disabled={action === 'cancel'} onClick={() => void act('cancel')}>{tr('Отменить загрузку', 'Cancel download')}</button>
+        : <button className="btn btn-ghost btn-sm" disabled={action !== null || !status || phase === 'disabled' || phase === 'checking' || phase === 'installing'} onClick={() => void act('check')}>{tr('Проверить обновления', 'Check for updates')}</button>}
     </div>
   </div>;
 }

@@ -90,8 +90,13 @@ export function plural(n: number, one: string, few: string, many: string): strin
   return many;
 }
 
-/** Subscribe a component to language changes; `t` always reads the current language. */
-export function useT(): { t: Translate; language: Language; setLanguage: (next: Language) => void } {
+/** Inline bilingual selector: returns `enText` when EN is active, `ruText` otherwise. */
+export function tr(ruText: string, enText: string): string {
+  return language === 'en' ? enText : ruText;
+}
+
+/** Subscribe a component to language changes; `t` and `tr` always read the current language. */
+export function useT(): { t: Translate; tr: (ruText: string, enText: string) => string; language: Language; setLanguage: (next: Language) => void } {
   const current = useSyncExternalStore(subscribe, getLanguage, getLanguage);
-  return { t, language: current, setLanguage };
+  return { t, tr, language: current, setLanguage };
 }

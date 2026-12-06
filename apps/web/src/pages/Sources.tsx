@@ -8,29 +8,31 @@ import { Cover } from '../components/common.tsx';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { YandexLikesImport } from '../components/YandexLikesImport.tsx';
 import { YandexIntegrationSettings } from '../components/YandexIntegrationSettings.tsx';
+import { useT } from '../i18n/index.ts';
 import '../styles/prefs.css';
 
-const STATUS: Record<ProviderInfo['status'], { label: string; cls: string }> = {
-  connected: { label: 'Подключено', cls: 'ok' },
-  needs_credentials: { label: 'Требуется подключение', cls: '' },
-  unavailable: { label: 'Недоступно', cls: 'warn' },
-  not_supported: { label: 'Не поддерживается', cls: 'warn' },
-  error: { label: 'Ошибка', cls: 'warn' },
-  disabled: { label: 'Выключено', cls: '' },
+const STATUS: Record<ProviderInfo['status'], { label: string; enLabel: string; cls: string }> = {
+  connected: { label: 'Подключено', enLabel: 'Connected', cls: 'ok' },
+  needs_credentials: { label: 'Требуется подключение', enLabel: 'Sign in required', cls: '' },
+  unavailable: { label: 'Недоступно', enLabel: 'Unavailable', cls: 'warn' },
+  not_supported: { label: 'Не поддерживается', enLabel: 'Unsupported', cls: 'warn' },
+  error: { label: 'Ошибка', enLabel: 'Error', cls: 'warn' },
+  disabled: { label: 'Выключено', enLabel: 'Disabled', cls: '' },
 };
 
-const CAP_LABEL: [keyof ProviderInfo['capabilities'], string][] = [
-  ['search', 'поиск'],
-  ['library', 'медиатека'],
-  ['recommendations', 'рекомендации'],
-  ['playback', 'воспроизведение'],
-  ['seek', 'перемотка'],
-  ['pcm', 'PCM'],
-  ['analysis', 'анализ'],
-  ['mixing', 'AutoMix'],
+const CAP_LABEL: [keyof ProviderInfo['capabilities'], string, string][] = [
+  ['search', 'поиск', 'search'],
+  ['library', 'медиатека', 'library'],
+  ['recommendations', 'рекомендации', 'recommendations'],
+  ['playback', 'воспроизведение', 'playback'],
+  ['seek', 'перемотка', 'seek'],
+  ['pcm', 'PCM', 'PCM'],
+  ['analysis', 'анализ', 'analysis'],
+  ['mixing', 'AutoMix', 'AutoMix'],
 ];
 
 export function SourcesPage() {
+  const { tr } = useT();
   const providers = useApp((s) => s.providers);
   const load = useApp((s) => s.loadProviders);
   const [busy, setBusy] = useState(false);
@@ -43,21 +45,21 @@ export function SourcesPage() {
   const yandex = providers.find((p) => p.id === 'yandex');
   return (
     <div className="main-inner prefs-page">
-      <h1 className="page-title">Источники</h1>
-      <p className="page-intro">Яндекс Музыка, свои файлы, YouTube Music и SoundCloud. Треки из подключённых источников заранее готовятся к сведению.</p>
+      <h1 className="page-title">{tr('Источники', 'Sources')}</h1>
+      <p className="page-intro">{tr('Яндекс Музыка, свои файлы, YouTube Music и SoundCloud. Треки из подключённых источников заранее готовятся к сведению.', 'Yandex Music, local files, YouTube Music, and SoundCloud. Tracks from connected sources are prepared in advance for mixing.')}</p>
       {yandex && yandex.status !== 'connected' && (
         <div className="src-token-callout">
           <div>
-            <strong>Подключение Яндекс Музыки</strong>
-            <span>Нужен OAuth-токен. Откройте страницу токена, войдите в аккаунт и скопируйте <code>access_token</code>.</span>
+            <strong>{tr('Подключение Яндекс Музыки', 'Connect Yandex Music')}</strong>
+            <span>{tr('Нужен OAuth-токен. Откройте страницу токена, войдите в аккаунт и скопируйте ', 'An OAuth token is required. Open the token page, sign in, and copy ')}<code>access_token</code>.</span>
           </div>
           <a className="btn btn-secondary btn-sm" href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
-            Получить токен <ArrowSquareOut size={14} aria-hidden="true" />
+            {tr('Получить токен', 'Get token')} <ArrowSquareOut size={14} aria-hidden="true" />
           </a>
         </div>
       )}
       <div className="src-toolbar">
-        <span className="small muted tnum" role="status">{available.length ? `Подключено ${connected} из ${available.length}` : 'Проверяем источники…'}</span>
+        <span className="small muted tnum" role="status">{available.length ? tr(`Подключено ${connected} из ${available.length}`, `Connected ${connected} of ${available.length}`) : tr('Проверяем источники…', 'Checking sources…')}</span>
         <button
           className="btn btn-ghost btn-sm"
           disabled={busy}
@@ -67,7 +69,7 @@ export function SourcesPage() {
             setBusy(false);
           }}
         >
-          <ArrowClockwise size={16} aria-hidden="true" /> {busy ? 'Проверяю…' : 'Проверить подключения'}
+          <ArrowClockwise size={16} aria-hidden="true" /> {busy ? tr('Проверяю…', 'Checking…') : tr('Проверить подключения', 'Check connections')}
         </button>
       </div>
       <div className="src-grid">
@@ -80,6 +82,7 @@ export function SourcesPage() {
 }
 
 function SourceCard({ p }: { p: ProviderInfo }) {
+  const { tr } = useT();
   const toast = useApp((s) => s.toast);
   const load = useApp((s) => s.loadProviders);
   const importLikes = useApp((s) => s.settings?.yandex.importLikes !== false);
@@ -99,7 +102,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
     for (const f of p.configFields) (f.secret ? secret : config)[f.key] = form[f.key] ?? '';
     try {
       await api.connectProvider(p.id, config, secret);
-      toast(`${p.name}: подключено`, 'success');
+      toast(`${p.name}: ${tr('подключено', 'connected')}`, 'success');
       setOpen(false);
       await load(true);
     } catch (e) {
@@ -119,18 +122,18 @@ function SourceCard({ p }: { p: ProviderInfo }) {
         <div className="src-title">
           <h2 id={`src-${p.id}`}>{p.name}</h2>
           <div className="src-meta">
-            {p.account ?? (p.id === 'local' ? 'На этом устройстве' : p.official ? 'Официальный API' : 'Неофициальный API')}
+            {p.account ?? (p.id === 'local' ? tr('На этом устройстве', 'On this device') : p.official ? tr('Официальный API', 'Official API') : tr('Неофициальный API', 'Unofficial API'))}
           </div>
         </div>
-        <span className={`src-status ${st.cls}`}><i aria-hidden="true" />{st.label}</span>
+        <span className={`src-status ${st.cls}`}><i aria-hidden="true" />{tr(st.label, st.enLabel)}</span>
       </header>
       {p.statusText && <p className="src-text">{p.statusText}</p>}
 
       {/* One main action per source; everything else lives under «Подробнее». */}
       {p.id === 'local' ? <ImportActions compact />
-        : connectable && !isConnected ? <div className="src-actions"><button className="btn btn-primary" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Скрыть' : 'Подключить'}</button></div>
-        : p.id === 'yandex' && isConnected ? <div className="src-actions"><a className="btn btn-primary" href="#/yandex">Открыть каталог Яндекса</a></div>
-        : searchable ? <div className="src-actions"><button className="btn btn-secondary" onClick={() => setBrowse(!browse)} aria-expanded={browse}><MagnifyingGlass size={17} aria-hidden="true" /> {browse ? 'Скрыть поиск' : 'Найти треки'}</button></div>
+        : connectable && !isConnected ? <div className="src-actions"><button className="btn btn-primary" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? tr('Скрыть', 'Hide') : tr('Подключить', 'Connect')}</button></div>
+        : p.id === 'yandex' && isConnected ? <div className="src-actions"><a className="btn btn-primary" href="#/yandex">{tr('Открыть каталог Яндекса', 'Open Yandex catalog')}</a></div>
+        : searchable ? <div className="src-actions"><button className="btn btn-secondary" onClick={() => setBrowse(!browse)} aria-expanded={browse}><MagnifyingGlass size={17} aria-hidden="true" /> {browse ? tr('Скрыть поиск', 'Hide search') : tr('Найти треки', 'Find tracks')}</button></div>
         : null}
 
       {open && !isConnected && (
@@ -149,7 +152,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
                 id={`${p.id}-${f.key}`}
                 className="input"
                 type={f.type === 'password' ? 'password' : f.type === 'url' ? 'url' : 'text'}
-                placeholder={f.placeholder ?? (f.secret && p.hasSecret ? 'сохранён (оставьте пустым)' : '')}
+                placeholder={f.placeholder ?? (f.secret && p.hasSecret ? tr('сохранён (оставьте пустым)', 'saved (leave blank)') : '')}
                 value={form[f.key] ?? ''}
                 autoComplete="off"
                 onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}
@@ -157,7 +160,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
               {f.help && <span className="caption dim">{f.help}</span>}
               {p.id === 'yandex' && f.key === 'token' && (
                 <a className="src-token-link" href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
-                  Получить токен Яндекс Музыки <ArrowSquareOut size={12} aria-hidden="true" />
+                  {tr('Получить токен Яндекс Музыки', 'Get Yandex Music token')} <ArrowSquareOut size={12} aria-hidden="true" />
                 </a>
               )}
             </div>
@@ -165,7 +168,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
           {err && <div className="small error-text" role="alert">{err}</div>}
           <div>
             <button className="btn btn-primary" disabled={busy}>
-              {busy ? 'Проверяю…' : 'Проверить и сохранить'}
+              {busy ? tr('Проверяю…', 'Verifying…') : tr('Проверить и сохранить', 'Verify and save')}
             </button>
           </div>
         </form>
@@ -175,15 +178,15 @@ function SourceCard({ p }: { p: ProviderInfo }) {
       {searchable && (p.id === 'yandex' || browse) && <ProviderBrowser p={p} />}
 
       <details className="src-more">
-        <summary>Подробнее</summary>
-        <div className="caps" aria-label="Возможности">
-          {CAP_LABEL.map(([k, l]) => (
+        <summary>{tr('Подробнее', 'Details')}</summary>
+        <div className="caps" aria-label={tr('Возможности', 'Capabilities')}>
+          {CAP_LABEL.map(([k, l, enL]) => (
             <span key={k} className={`cap ${p.capabilities[k] ? 'yes' : ''}`}>
               {p.capabilities[k] ? '✓ ' : '× '}
-              {l}
+              {tr(l, enL)}
             </span>
           ))}
-          <span className="cap yes">кэш: {p.capabilities.caching === 'persistent' ? 'постоянный' : p.capabilities.caching === 'session' ? 'до перезапуска' : 'нет'}</span>
+          <span className="cap yes">{tr('кэш:', 'cache:')} {p.capabilities.caching === 'persistent' ? tr('постоянный', 'persistent') : p.capabilities.caching === 'session' ? tr('до перезапуска', 'session') : tr('нет', 'none')}</span>
         </div>
         {p.notes.length > 0 && <ul className="notes">
           {p.notes.map((n, i) => (
@@ -200,7 +203,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
             ))}
             {p.id === 'yandex' && (
               <a href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
-                Получить токен
+                {tr('Получить токен', 'Get token')}
                 <ArrowSquareOut size={12} aria-hidden="true" />
               </a>
             )}
@@ -212,10 +215,10 @@ function SourceCard({ p }: { p: ProviderInfo }) {
             onClick={async () => {
               await api.disconnectProvider(p.id);
               await load(true);
-              toast(`${p.name}: отключено`);
+              toast(`${p.name}: ${tr('отключено', 'disconnected')}`);
             }}
           >
-            Отключить
+            {tr('Отключить', 'Disconnect')}
           </button>
         )}
       </details>
@@ -223,6 +226,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
   );
 }
 function ProviderBrowser({ p }: { p: ProviderInfo }) {
+  const { tr } = useT();
   const searchRevision = useRef(0);
   const [q, setQ] = useState('');
   const [items, setItems] = useState<ExternalTrack[] | null>(null);
@@ -263,13 +267,13 @@ function ProviderBrowser({ p }: { p: ProviderInfo }) {
     let orderError = '';
     if (like && r.added.length) {
       try { await api.orderFavorites([...new Set(r.added)]); }
-      catch (error) { orderError = ` Не удалось сохранить порядок: ${(error as Error).message}`; }
+      catch (error) { orderError = tr(` Не удалось сохранить порядок: ${(error as Error).message}`, ` Failed to save order: ${(error as Error).message}`); }
     }
     setBatch(null);
     setSelected(new Set());
     await useApp.getState().loadLibrary();
-    const what = like ? `в Любимое: ${r.added.length}` : `в медиатеку: ${r.added.length}`;
-    toast(`Добавлено ${what}${r.failed ? `, не удалось: ${r.failed}${r.error ? ` (${r.error})` : ''}` : ''}${cancel.current ? ' (остановлено)' : ''}${orderError}`, r.failed || orderError ? 'error' : 'success');
+    const what = like ? tr(`в Любимое: ${r.added.length}`, `to Favorites: ${r.added.length}`) : tr(`в медиатеку: ${r.added.length}`, `to library: ${r.added.length}`);
+    toast(tr(`Добавлено ${what}${r.failed ? `, не удалось: ${r.failed}${r.error ? ` (${r.error})` : ''}` : ''}${cancel.current ? ' (остановлено)' : ''}${orderError}`, `Added ${what}${r.failed ? `, failed: ${r.failed}${r.error ? ` (${r.error})` : ''}` : ''}${cancel.current ? ' (stopped)' : ''}${orderError}`), r.failed || orderError ? 'error' : 'success');
   };
   const search = async (query: string) => {
     const revision = ++searchRevision.current;
@@ -294,43 +298,43 @@ function ProviderBrowser({ p }: { p: ProviderInfo }) {
         }}
       >
         <MagnifyingGlass size={18} />
-        <input type="search" placeholder={p.id === 'yandex' ? 'Название, исполнитель или ссылка на трек' : `Поиск в ${p.name}`} value={q} onChange={(e) => setQ(e.target.value)} aria-label={`Поиск в ${p.name}`} />
+        <input type="search" placeholder={p.id === 'yandex' ? tr('Название, исполнитель или ссылка на трек', 'Track title, artist, or link') : tr(`Поиск в ${p.name}`, `Search in ${p.name}`)} value={q} onChange={(e) => setQ(e.target.value)} aria-label={tr(`Поиск в ${p.name}`, `Search in ${p.name}`)} />
       </form>
       <div>
         <button className="btn btn-ghost btn-sm" onClick={() => void search('')} disabled={busy}>
-          {busy ? 'Загружаю…' : p.id === 'yandex' ? 'Мои любимые треки' : 'Показать подборку'}
+          {busy ? tr('Загружаю…', 'Loading…') : p.id === 'yandex' ? tr('Мои любимые треки', 'My liked tracks') : tr('Показать подборку', 'Show picks')}
         </button>
       </div>
       {err && <div className="small" style={{ color: 'var(--danger)' }}>{err}</div>}
-      {items && items.length === 0 && <div className="small muted">Ничего не найдено.</div>}
-      {p.id === 'yandex' && <p className="caption dim" style={{ margin: 0 }}>Добавление подготавливает полный трек. Анализ и вокальная партия обрабатываются в фоне; после этого доступно DJ-сведение.</p>}
+      {items && items.length === 0 && <div className="small muted">{tr('Ничего не найдено.', 'Nothing found.')}</div>}
+      {p.id === 'yandex' && <p className="caption dim" style={{ margin: 0 }}>{tr('Добавление подготавливает полный трек. Анализ и вокальная партия обрабатываются в фоне; после этого доступно DJ-сведение.', 'Adding prepares the full track. Analysis and vocal stems run in the background; DJ mixing becomes available once ready.')}</p>}
       {selectable.length > 0 && (
         <div className="source-batch">
           <label className="source-check">
             <input type="checkbox" checked={allSelected} disabled={!!batch} onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((t) => t.externalId)))} />
-            Выбрать все
+            {tr('Выбрать все', 'Select all')}
           </label>
           {batch ? (
             <>
-              <span className="small muted tnum" role="status">Добавляю {batch.done} из {batch.total}{batch.failed ? ` · ошибок ${batch.failed}` : ''}</span>
-              <button className="btn btn-ghost btn-sm" onClick={() => { cancel.current = true; }}>Остановить</button>
+              <span className="small muted tnum" role="status">{tr(`Добавляю ${batch.done} из ${batch.total}${batch.failed ? ` · ошибок ${batch.failed}` : ''}`, `Adding ${batch.done} of ${batch.total}${batch.failed ? ` · errors ${batch.failed}` : ''}`)}</span>
+              <button className="btn btn-ghost btn-sm" onClick={() => { cancel.current = true; }}>{tr('Остановить', 'Stop')}</button>
             </>
           ) : (
             <>
-              <button className="btn btn-secondary btn-sm" disabled={!selected.size} onClick={() => void runBatch(false)}><Plus size={16} /> В медиатеку{selected.size ? ` · ${selected.size}` : ''}</button>
-              <button className="btn btn-ghost btn-sm" disabled={!selected.size} onClick={() => void runBatch(true)} title="Уже отмеченные в источнике треки не отмечаются там повторно"><Heart size={16} /> В Любимое</button>
+              <button className="btn btn-secondary btn-sm" disabled={!selected.size} onClick={() => void runBatch(false)}><Plus size={16} /> {tr('В медиатеку', 'Add to library')}{selected.size ? ` · ${selected.size}` : ''}</button>
+              <button className="btn btn-ghost btn-sm" disabled={!selected.size} onClick={() => void runBatch(true)} title={tr('Уже отмеченные в источнике треки не отмечаются там повторно', 'Tracks already liked in the source are not liked there again')}><Heart size={16} /> {tr('В Любимое', 'Add to Favorites')}</button>
             </>
           )}
         </div>
       )}
-      <div className="source-results" role="list" aria-label={`Треки: ${p.name}`}>
+      <div className="source-results" role="list" aria-label={tr(`Треки: ${p.name}`, `Tracks: ${p.name}`)}>
       {items?.map((t) => {
         const readyId = t.libraryTrackId ?? added.get(t.externalId);
         const inLib = !!readyId;
         const pending = preparing.has(t.externalId);
         return (
           <div key={t.externalId} role="listitem" className="q-item" style={{ gridTemplateColumns: readyId ? '20px 40px minmax(0,1fr) auto auto' : '20px 40px minmax(0,1fr) auto' }}>
-            <input type="checkbox" className="source-row-check" aria-label={`Выбрать: ${t.title}`} checked={selected.has(t.externalId)} disabled={!t.playable || !!batch} onChange={() => toggle(t.externalId)} />
+            <input type="checkbox" className="source-row-check" aria-label={tr(`Выбрать: ${t.title}`, `Select: ${t.title}`)} checked={selected.has(t.externalId)} disabled={!t.playable || !!batch} onChange={() => toggle(t.externalId)} />
             <Cover url={t.coverUrl} seed={t.externalId} size={40} />
             <div style={{ minWidth: 0 }}>
               <div className="t-title ellipsis" style={{ fontSize: 14 }}>
@@ -342,7 +346,7 @@ function ProviderBrowser({ p }: { p: ProviderInfo }) {
                   <>
                     {' · '}
                     <a href={t.license} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'underline' }}>
-                      лицензия
+                      {tr('лицензия', 'license')}
                     </a>
                   </>
                 ) : null}
@@ -351,15 +355,15 @@ function ProviderBrowser({ p }: { p: ProviderInfo }) {
             <button
               className="icon-btn"
               disabled={pending || inLib || !t.playable}
-              title={pending ? 'Загружаю и проверяю полный трек…' : inLib ? 'Трек уже в медиатеке' : 'Подготовить для AutoMix'}
-              aria-label={pending ? `Подготовка: ${t.title}` : inLib ? 'Уже в медиатеке' : `Добавить в медиатеку: ${t.title}`}
+              title={pending ? tr('Загружаю и проверяю полный трек…', 'Downloading and verifying full track…') : inLib ? tr('Трек уже в медиатеке', 'Already in library') : tr('Подготовить для AutoMix', 'Prepare for AutoMix')}
+              aria-label={pending ? tr(`Подготовка: ${t.title}`, `Preparing: ${t.title}`) : inLib ? tr('Уже в медиатеке', 'Already in library') : tr(`Добавить в медиатеку: ${t.title}`, `Add to library: ${t.title}`)}
               onClick={async () => {
                 setPreparing((s) => new Set(s).add(t.externalId));
                 try {
                   const result = await api.providerImport(p.id, t);
                   setAdded((s) => new Map(s).set(t.externalId, result.trackId));
                   await useApp.getState().loadLibrary();
-                  toast(`«${t.title}» в медиатеке`, 'success');
+                  toast(tr(`«${t.title}» в медиатеке`, `"${t.title}" added to library`), 'success');
                 } catch (e) {
                   toast((e as Error).message, 'error');
                 } finally {
@@ -369,7 +373,7 @@ function ProviderBrowser({ p }: { p: ProviderInfo }) {
             >
               {pending ? <SpinnerGap size={18} /> : inLib ? <Check size={18} /> : <Plus size={18} />}
             </button>
-            {readyId && <button className="icon-btn" aria-label={`Слушать: ${t.title}`} onClick={() => {
+            {readyId && <button className="icon-btn" aria-label={tr(`Слушать: ${t.title}`, `Play: ${t.title}`)} onClick={() => {
               const ids = items.map((i) => i.libraryTrackId ?? added.get(i.externalId)).filter((id): id is string => !!id);
               void controller.playTracks(ids, ids.indexOf(readyId), { type: 'search', label: p.name });
             }}><Play size={18} weight="fill" /></button>}

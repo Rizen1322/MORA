@@ -17,7 +17,8 @@ vi.mock('../src/components/DiskManagement.tsx', () => ({ DiskManagement: () => n
 vi.mock('../src/i18n/index.ts', async () => {
   const { dictionaries } = await import('../src/i18n/dictionary.ts');
   const t = (key: keyof typeof dictionaries.ru) => dictionaries.ru[key] ?? key;
-  return { t, useT: () => ({ t, language: 'ru', setLanguage: vi.fn() }) };
+  const tr = (ru: string) => ru;
+  return { t, tr, useT: () => ({ t, tr, language: 'ru', setLanguage: vi.fn() }) };
 });
 import { MorePage } from '../src/pages/Settings.tsx';
 

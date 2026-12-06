@@ -227,7 +227,9 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       coverUrl: /^https:\/\//i.test(display.coverUrl) ? display.coverUrl : (meta.httpsCoverUrl || display.coverUrl),
       duration: display.duration,
       position: display.position,
+      speed: snap.speed,
       playing,
+      now: Date.now(),
     };
   };
   const syncPlaybackPresence = (forceRemote = false) => {

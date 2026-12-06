@@ -1,3 +1,5 @@
+import { getLanguage } from '../i18n/index.ts';
+
 export function fmtTime(s: number): string {
   if (!Number.isFinite(s) || s < 0) s = 0;
   const m = Math.floor(s / 60);
@@ -9,6 +11,7 @@ export function fmtTime(s: number): string {
 export function fmtTotal(s: number): string {
   const h = Math.floor(s / 3600);
   const m = Math.round((s % 3600) / 60);
+  if (getLanguage() === 'en') return h ? `${h}h ${m}m` : `${m}m`;
   if (h) return `${h} ч ${m} мин`;
   return `${m} мин`;
 }
@@ -23,6 +26,7 @@ export function plural(n: number, one: string, few: string, many: string): strin
 }
 
 export function tracksWord(n: number): string {
+  if (getLanguage() === 'en') return `${n} ${Math.abs(n) === 1 ? 'track' : 'tracks'}`;
   return `${n} ${plural(n, 'трек', 'трека', 'треков')}`;
 }
 
@@ -32,6 +36,12 @@ export function fmtDate(ts: number): string {
   const sameDay = d.toDateString() === now.toDateString();
   const y = new Date(now);
   y.setDate(now.getDate() - 1);
+  if (getLanguage() === 'en') {
+    const time = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    if (sameDay) return `today, ${time}`;
+    if (d.toDateString() === y.toDateString()) return `yesterday, ${time}`;
+    return d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' }) + `, ${time}`;
+  }
   const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   if (sameDay) return `сегодня, ${time}`;
   if (d.toDateString() === y.toDateString()) return `вчера, ${time}`;

@@ -8,19 +8,22 @@ import { togglePreview, usePreview } from '../lib/transition-preview.ts';
 import { desktop } from '../lib/desktop.ts';
 import { actionFor, comboLabel, comboOf, hotkeys } from '../lib/hotkeys.ts';
 import { api, type ListeningReadiness } from '../lib/api.ts';
+import { useT } from '../i18n/index.ts';
 
 /** Plays the rendered blend from the current track into `to`; again stops it. */
 function PreviewButton({ from, to, title }: { from: string; to: string; title: string }) {
+  const { tr } = useT();
   const preview = usePreview(), key = `${from}>${to}`;
   const on = preview.playing === key, wait = preview.loading === key;
   return (
-    <button className="icon-btn" aria-pressed={on} aria-label={on ? 'Остановить прослушивание перехода' : `Послушать переход в «${title}»`} title="Послушать переход" onClick={() => void togglePreview(from, to)}>
+    <button className="icon-btn" aria-pressed={on} aria-label={on ? tr('Остановить прослушивание перехода', 'Stop transition preview') : tr(`Послушать переход в «${title}»`, `Preview transition to "${title}"`)} title={tr('Послушать переход', 'Preview transition')} onClick={() => void togglePreview(from, to)}>
       {wait ? <CircleNotch size={16} className="spin" /> : on ? <Stop size={16} weight="fill" /> : <Headphones size={16} />}
     </button>
   );
 }
 
 export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; className?: string } = {}) {
+  const { tr } = useT();
   // Only what the panel shows: position ticks must not re-render the whole queue.
   const p = useApp(useShallow((s) => ({
     queue: s.player.queue, index: s.player.index, status: s.player.status, context: s.player.context,
@@ -76,17 +79,17 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
   const [a, b, rowH] = range;
 
   return (
-    <aside className={`queue-panel ${className}`} aria-label="Очередь">
+    <aside className={`queue-panel ${className}`} aria-label={tr('Очередь', 'Queue')}>
       <div className="queue-head">
-        <div><h2 className="section-title">Очередь</h2><p className="caption dim queue-subtitle">{upcoming.length ? `${tracksWord(upcoming.length)} впереди` : 'Всё, что звучит дальше'}</p></div>
+        <div><h2 className="section-title">{tr('Очередь', 'Queue')}</h2><p className="caption dim queue-subtitle">{upcoming.length ? tr(`${tracksWord(upcoming.length)} впереди`, `${tracksWord(upcoming.length)} up next`) : tr('Всё, что звучит дальше', 'Everything playing next')}</p></div>
         <div style={{ display: 'flex', gap: 4 }}>
-          {desktop && p.canUndoQueue && <button className="btn btn-ghost btn-sm" onClick={() => controller.undoQueue()} title="Вернуть последнее изменение очереди; история прослушиваний не меняется">Отменить</button>}
+          {desktop && p.canUndoQueue && <button className="btn btn-ghost btn-sm" onClick={() => controller.undoQueue()} title={tr('Вернуть последнее изменение очереди; история прослушиваний не меняется', 'Undo last queue edit; playback history stays unchanged')}>{tr('Отменить', 'Undo')}</button>}
           {upcoming.length > 0 && (
-            <button className="btn btn-ghost btn-sm" onClick={() => controller.clearUpcoming()} aria-label="Очистить очередь">
-              <Trash size={16} /> Очистить
+            <button className="btn btn-ghost btn-sm" onClick={() => controller.clearUpcoming()} aria-label={tr('Очистить очередь', 'Clear queue')}>
+              <Trash size={16} /> {tr('Очистить', 'Clear')}
             </button>
           )}
-          <button className="icon-btn" aria-label="Закрыть очередь" onClick={() => (onClose ? onClose() : setOpen(false))}>
+          <button className="icon-btn" aria-label={tr('Закрыть очередь', 'Close queue')} onClick={() => (onClose ? onClose() : setOpen(false))}>
             <X size={20} />
           </button>
         </div>
@@ -94,7 +97,7 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
       <div className="queue-scroll" ref={scrollRef} onScroll={onScroll}>
         {curT ? (
           <>
-            <div className="queue-label">Сейчас играет</div>
+            <div className="queue-label">{tr('Сейчас играет', 'Now playing')}</div>
             <div className="q-item current" aria-current="true">
               <span>
                 <Equalizer playing={playing} />
@@ -109,15 +112,15 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
             </div>
             {p.nextPlan && (
               <div className="mix-link" title={p.nextPlan.reasons.join('\n')}>
-                <Sparkle size={12} weight="fill" /> {p.transitionActive ? 'Сейчас: ' : ''}
-                <span><strong>{methodShort(p.nextPlan)}</strong><span className="mix-link-cue">Вход следующего с {fmtTime(p.nextPlan.bEntry)} · {p.nextPlan.vocalA || p.nextPlan.vocalB || p.nextPlan.voiceEcho ? 'отдельный вокал' : 'исходный звук'}</span></span>
+                <Sparkle size={12} weight="fill" /> {p.transitionActive ? tr('Сейчас: ', 'Now: ') : ''}
+                <span><strong>{methodShort(p.nextPlan)}</strong><span className="mix-link-cue">{tr(`Вход следующего с ${fmtTime(p.nextPlan.bEntry)} · ${p.nextPlan.vocalA || p.nextPlan.vocalB || p.nextPlan.voiceEcho ? 'отдельный вокал' : 'исходный звук'}`, `Next entry at ${fmtTime(p.nextPlan.bEntry)} · ${p.nextPlan.vocalA || p.nextPlan.vocalB || p.nextPlan.voiceEcho ? 'isolated vocals' : 'full mix'}`)}</span></span>
               </div>
             )}
           </>
         ) : (
-          <div className="queue-empty"><Sparkle size={28} aria-hidden="true" /><h3>Здесь будет продолжение</h3><p>Включите альбом или добавьте треки из поиска.</p><a className="btn btn-secondary btn-sm" href="#/search" onClick={() => (onClose ? onClose() : setOpen(false))}>Найти музыку</a></div>
+          <div className="queue-empty"><Sparkle size={28} aria-hidden="true" /><h3>{tr('Здесь будет продолжение', 'Your queue starts here')}</h3><p>{tr('Включите альбом или добавьте треки из поиска.', 'Play an album or add tracks from search.')}</p><a className="btn btn-secondary btn-sm" href="#/search" onClick={() => (onClose ? onClose() : setOpen(false))}>{tr('Найти музыку', 'Find music')}</a></div>
         )}
-        {upcoming.length > 0 && <div className="queue-label">{wave ? 'Дальше в «Моей волне»' : `Далее · ${p.context?.label ?? 'очередь'}`}</div>}
+        {upcoming.length > 0 && <div className="queue-label">{wave ? tr('Дальше в «Моей волне»', 'Up next in My Wave') : `${tr('Далее', 'Up next')} · ${p.context?.label ?? tr('очередь', 'queue')}`}</div>}
         <div ref={listRef}>
         <div style={{ height: a * rowH }} />
         {upcoming.slice(a, b).map(({ e, i }) => {
@@ -165,20 +168,20 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
                 <DotsSixVertical size={16} weight="bold" />
               </span>
               <Cover url={t.coverUrl} seed={t.album || t.id} size={40} />
-              <button style={{ minWidth: 0, textAlign: 'left' }} onClick={() => controller.jumpTo(i)} aria-label={`Играть: ${t.title}. ${comboLabel(hotkeys().queueUp)} и ${comboLabel(hotkeys().queueDown)} меняют порядок`}>
+              <button style={{ minWidth: 0, textAlign: 'left' }} onClick={() => controller.jumpTo(i)} aria-label={`${tr('Играть', 'Play')}: ${t.title}. ${comboLabel(hotkeys().queueUp)} & ${comboLabel(hotkeys().queueDown)} ${tr('меняют порядок', 'reorder')}`}>
                 <div className="t-title ellipsis" style={{ fontSize: 14 }}>
                   {t.title}
                 </div>
                 <div className="caption muted ellipsis">
                   {t.artist}
                 </div>
-                {desktop && ready && <div className={`caption queue-readiness ${ready.state}`} title={ready.message}>{ready.state === 'ready' ? 'Готов' : ready.state === 'unavailable' ? 'Недоступен' : ready.message}</div>}
+                {desktop && ready && <div className={`caption queue-readiness ${ready.state}`} title={ready.message}>{ready.state === 'ready' ? tr('Готов', 'Ready') : ready.state === 'unavailable' ? tr('Недоступен', 'Unavailable') : ready.message}</div>}
               </button>
               <span className="q-actions">
-                {desktop && ready?.state === 'loading' && ['Нужно загрузить', 'Загрузка приостановлена', 'Ожидает подключения'].includes(ready.message) && <button className="btn btn-ghost btn-sm" onClick={() => void (ready.jobId ? api.downloadAction(ready.jobId, 'resume') : api.download({ trackId: t.id })).catch(e => useApp.getState().toast((e as Error).message, 'error'))}>{ready.jobId ? 'Продолжить' : 'Скачать'}</button>}
-                {desktop && ready?.state === 'unavailable' && ready.jobId && <button className="btn btn-ghost btn-sm" onClick={() => void api.downloadAction(ready.jobId!, 'retry').catch(e => useApp.getState().toast((e as Error).message, 'error'))}>Повторить</button>}
+                {desktop && ready?.state === 'loading' && ['Нужно загрузить', 'Загрузка приостановлена', 'Ожидает подключения'].includes(ready.message) && <button className="btn btn-ghost btn-sm" onClick={() => void (ready.jobId ? api.downloadAction(ready.jobId, 'resume') : api.download({ trackId: t.id })).catch(e => useApp.getState().toast((e as Error).message, 'error'))}>{ready.jobId ? tr('Продолжить', 'Resume') : tr('Скачать', 'Download')}</button>}
+                {desktop && ready?.state === 'unavailable' && ready.jobId && <button className="btn btn-ghost btn-sm" onClick={() => void api.downloadAction(ready.jobId!, 'retry').catch(e => useApp.getState().toast((e as Error).message, 'error'))}>{tr('Повторить', 'Retry')}</button>}
                 {curT && t.mixingAllowed !== false && curT.mixingAllowed !== false && <PreviewButton from={curT.id} to={t.id} title={t.title} />}
-                <button className="icon-btn" aria-label={`Убрать из очереди: ${t.title}`} onClick={() => controller.removeAt(i)}>
+                <button className="icon-btn" aria-label={`${tr('Убрать из очереди', 'Remove from queue')}: ${t.title}`} onClick={() => controller.removeAt(i)}>
                   <X size={16} />
                 </button>
               </span>
@@ -187,8 +190,8 @@ export function QueuePanel({ onClose, className = '' }: { onClose?: () => void; 
         })}
         <div style={{ height: Math.max(0, upcoming.length - b) * rowH }} />
         </div>
-        {wave && p.waveLoading && <p className="caption dim" style={{ padding: 8 }}>Подбираю следующие треки…</p>}
-        {p.continuation && <><div className="queue-label">Далее · {p.continuation}</div><p className="caption dim" style={{ padding: 8 }}>Очередь заканчивается — подбираю похожую музыку, она начнётся без паузы.</p></>}
+        {wave && p.waveLoading && <p className="caption dim" style={{ padding: 8 }}>{tr('Подбираю следующие треки…', 'Picking next tracks…')}</p>}
+        {p.continuation && <><div className="queue-label">{tr('Далее', 'Up next')} · {p.continuation}</div><p className="caption dim" style={{ padding: 8 }}>{tr('Очередь заканчивается — подбираю похожую музыку, она начнётся без паузы.', 'Queue is ending — picking similar music to continue seamlessly.')}</p></>}
       </div>
     </aside>
   );

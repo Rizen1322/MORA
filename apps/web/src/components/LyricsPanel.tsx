@@ -6,6 +6,7 @@ import { controller, trackOf, useApp } from '../store/app.ts';
 import { useReducedMotion } from './common.tsx';
 import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
 import { LyricsEditor } from './LyricsEditor.tsx';
+import { useT } from '../i18n/index.ts';
 
 /**
  * Synced lyrics: the current line is highlighted and followed; a click seeks.
@@ -13,6 +14,8 @@ import { LyricsEditor } from './LyricsEditor.tsx';
  * saved for this recording. Display only: AutoMix never uses these timings.
  */
 export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean; onClose?: () => void } = {}) {
+  const { tr, language } = useT();
+  const isEn = language === 'en';
   const setPanel = useApp((s) => s.setPanel);
   const { trackId, position } = useApp(useShallow((s) => ({
     trackId: s.player.queue[s.player.index]?.trackId,
@@ -76,41 +79,41 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
   };
 
   return (
-    <aside className={embedded ? 'lyrics-panel lyrics-stage' : 'queue-panel lyrics-panel'} aria-label="Текст песни">
+    <aside className={embedded ? 'lyrics-panel lyrics-stage' : 'queue-panel lyrics-panel'} aria-label={tr('Текст песни', 'Lyrics')}>
       <div className="queue-head">
-        <div><h2 className="section-title">Текст</h2>{!embedded && <p className="caption dim queue-subtitle ellipsis">{t ? `${t.artist} — ${t.title}` : 'Ничего не играет'}</p>}</div>
+        <div><h2 className="section-title">{tr('Текст', 'Lyrics')}</h2>{!embedded && <p className="caption dim queue-subtitle ellipsis">{t ? `${t.artist} — ${t.title}` : tr('Ничего не играет', 'Nothing playing')}</p>}</div>
         <div className="playlist-refresh-actions">
-          {t && <button className="btn btn-ghost btn-sm" aria-label="Редактировать текст" disabled={!current?.data && !current?.error}
-            onClick={() => setEditing(recording)}><PencilSimple size={17} />Редактировать</button>}
-          <button className="icon-btn" aria-label={embedded ? 'Вернуться к обложке' : 'Закрыть'} onClick={() => onClose ? onClose() : setPanel(null)}><X size={20} /></button>
+          {t && <button className="btn btn-ghost btn-sm" aria-label={tr('Редактировать текст', 'Edit lyrics')} disabled={!current?.data && !current?.error}
+            onClick={() => setEditing(recording)}><PencilSimple size={17} />{tr('Редактировать', 'Edit')}</button>}
+          <button className="icon-btn" aria-label={embedded ? tr('Вернуться к обложке', 'Back to cover') : tr('Закрыть', 'Close')} onClick={() => onClose ? onClose() : setPanel(null)}><X size={20} /></button>
         </div>
       </div>
-      {(data?.translation || data?.romanized) && <select className="select" aria-label="Версия текста" value={variant} onChange={event => setVariant(event.target.value as typeof variant)}>
-        <option value="original">Оригинал</option>{data.translation && <option value="translation">Перевод</option>}{data.romanized && <option value="romanized">Романизация</option>}
+      {(data?.translation || data?.romanized) && <select className="select" aria-label={tr('Версия текста', 'Lyrics version')} value={variant} onChange={event => setVariant(event.target.value as typeof variant)}>
+        <option value="original">{tr('Оригинал', 'Original')}</option>{data.translation && <option value="translation">{tr('Перевод', 'Translation')}</option>}{data.romanized && <option value="romanized">{tr('Романизация', 'Romanized')}</option>}
       </select>}
       {current?.data?.status === 'synced' && <div className="lyrics-tools">
-        <button className="icon-btn" aria-label="Текст раньше на 0,25 с" onClick={() => shift(0.25)}><Minus size={16} /></button>
-        <span className="small tnum" title="Сдвиг сохраняется для этой записи">сдвиг {offset > 0 ? '+' : ''}{offset.toFixed(2).replace('.', ',')} с</span>
-        <button className="icon-btn" aria-label="Текст позже на 0,25 с" onClick={() => shift(-0.25)}><Plus size={16} /></button>
+        <button className="icon-btn" aria-label={tr('Текст раньше на 0,25 с', 'Lyrics 0.25s earlier')} onClick={() => shift(0.25)}><Minus size={16} /></button>
+        <span className="small tnum" title={tr('Сдвиг сохраняется для этой записи', 'Offset is saved for this track')}>{tr('сдвиг', 'offset')} {offset > 0 ? '+' : ''}{isEn ? offset.toFixed(2) : offset.toFixed(2).replace('.', ',')} {tr('с', 's')}</span>
+        <button className="icon-btn" aria-label={tr('Текст позже на 0,25 с', 'Lyrics 0.25s later')} onClick={() => shift(-0.25)}><Plus size={16} /></button>
       </div>}
-      {!follow && lines.length > 0 && <button className="btn btn-ghost btn-sm lyrics-follow" onClick={() => setFollow(true)}><Crosshair size={15} /> К текущей строке</button>}
+      {!follow && lines.length > 0 && <button className="btn btn-ghost btn-sm lyrics-follow" onClick={() => setFollow(true)}><Crosshair size={15} /> {tr('К текущей строке', 'Jump to current')}</button>}
       <div className="queue-scroll lyrics-scroll" ref={box}
         onWheel={() => setFollow(false)} onTouchMove={() => setFollow(false)}
         onKeyDown={(e) => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(e.key)) setFollow(false); }}
         onScroll={() => { if (!programmatic.current && document.activeElement === box.current) setFollow(false); }} tabIndex={0}>
         {variant !== 'original' && data?.[variant] ? <div className="lyrics-plain">{data[variant]!.replace(/^\[[^\]]+\]/gm, '')}</div>
-          : !t ? <p className="muted">Включите трек, чтобы увидеть текст.</p>
-          : !current?.data && !current?.error ? <div className="lyrics-empty lyrics-loading" role="status"><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><p>Ищем текст…</p></div>
-          : current.error ? <div className="lyrics-empty"><p>{current.error}</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id)}><ArrowClockwise size={15} /> Повторить</button></div>
-          : current.data!.status === 'none' && !current.data!.wordLines ? <div className="lyrics-empty"><p>Текст для этой песни не найден.</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id, true)}><ArrowClockwise size={15} /> Поискать снова</button></div>
-          : current.data!.status === 'plain' ? <><p className="caption muted">Текст без синхронизации</p><div className="lyrics-plain">{current.data!.plain}</div></>
+          : !t ? <p className="muted">{tr('Включите трек, чтобы увидеть текст.', 'Play a track to see lyrics.')}</p>
+          : !current?.data && !current?.error ? <div className="lyrics-empty lyrics-loading" role="status"><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><span className="lyrics-loading-line" /><p>{tr('Ищем текст…', 'Searching lyrics…')}</p></div>
+          : current.error ? <div className="lyrics-empty"><p>{current.error}</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id)}><ArrowClockwise size={15} /> {tr('Повторить', 'Retry')}</button></div>
+          : current.data!.status === 'none' && !current.data!.wordLines ? <div className="lyrics-empty"><p>{tr('Текст для этой песни не найден.', 'No lyrics found for this track.')}</p><button className="btn btn-ghost btn-sm" onClick={() => load(t.id, true)}><ArrowClockwise size={15} /> {tr('Поискать снова', 'Search again')}</button></div>
+          : current.data!.status === 'plain' ? <><p className="caption muted">{tr('Текст без синхронизации', 'Unsynced lyrics')}</p><div className="lyrics-plain">{current.data!.plain}</div></>
           : lines.map((line,index)=><WordLyricLine key={index} line={line} index={index}
               active={index===active} past={index<active} now={index===active?now:index<active?Infinity:-Infinity} onSeek={seekLine}/>)}
         {data && (data.status !== 'none' || data.wordLines?.length) && <p className="caption muted lyrics-source">
-          {data.wordLines?.length ? 'Текст распознан локально (Whisper)' : ({ file: 'Файл рядом с треком', tag: 'Теги аудиофайла', edit: 'Ваша редакция', lrclib: 'LRCLIB', 'lyrics.ovh': 'Lyrics.ovh', yandex: 'Яндекс Музыка', netease: 'NetEase Cloud Music' }[data.source ?? 'lrclib'])}
+          {data.wordLines?.length ? tr('Текст распознан локально (Whisper)', 'Transcribed locally (Whisper)') : ({ file: tr('Файл рядом с треком', 'Local file sidecar'), tag: tr('Теги аудиофайла', 'Audio file tags'), edit: tr('Ваша редакция', 'Your edit'), lrclib: 'LRCLIB', 'lyrics.ovh': 'Lyrics.ovh', yandex: tr('Яндекс Музыка', 'Yandex Music'), netease: 'NetEase Cloud Music' }[data.source ?? 'lrclib'])}
           {data.matched && !data.wordLines?.length ? ` · ${data.matched.artist} — ${data.matched.title}` : ''}
           {data.status === 'synced' && !data.wordLines?.length && data.lines.some(line => line.text && !line.words?.length)
-            ? ' · Приблизительная подсветка слов' : ''}
+            ? ` · ${tr('Приблизительная подсветка слов', 'Estimated word timing')}` : ''}
         </p>}
       </div>
       {t && editing === recording && <LyricsEditor track={t} data={data} onClose={() => setEditing(undefined)} onSave={saved => {

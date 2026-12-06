@@ -14,8 +14,10 @@ import { LikeAllTracks } from '../components/LikeAll.tsx';
 import { desktop } from '../lib/desktop.ts';
 import { PlaylistPreparation } from '../components/PlaylistPreparation.tsx';
 import { YandexPlaylistRefresh } from '../components/YandexPlaylistRefresh.tsx';
+import { useT } from '../i18n/index.ts';
 
 export function PlaylistPage() {
+  const { tr } = useT();
   const { parts } = useRoute();
   const id = parts[1];
   const map = useApp((s) => s.tracks);
@@ -55,8 +57,8 @@ export function PlaylistPage() {
   const rows = useMemo(() => (pl?.entries ?? []).map((e) => ({ e, t: map.get(e.trackId) })).filter((r): r is { e: PlaylistDetail['entries'][number]; t: Track } => !!r.t), [pl, map]);
   const visibleRows = rows.filter(({t}) => `${t.title} ${t.artist}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim()));
   const mixRows = useMemo(() => rows.map(({ e, t }) => ({ entryId: e.entryId, track: t })), [rows]);
-  if (err) return <div className="main-inner"><p role="alert" className="muted">{err}</p><button className="btn btn-secondary" onClick={() => void load()}>Повторить</button></div>;
-  if (!pl || pl.id !== id) return <div className="main-inner collection-skeleton" role="status" aria-label="Загружаем плейлист"><i /><i /></div>;
+  if (err) return <div className="main-inner"><p role="alert" className="muted">{err}</p><button className="btn btn-secondary" onClick={() => void load()}>{tr('Повторить', 'Retry')}</button></div>;
+  if (!pl || pl.id !== id) return <div className="main-inner collection-skeleton" role="status" aria-label={tr('Загружаем плейлист', 'Loading playlist')}><i /><i /></div>;
   const tracks = rows.map((r) => r.t);
   const play = (i: number, shuffle = false) => {
     const selectedRows = reorder ? rows : visibleRows;
@@ -77,7 +79,7 @@ export function PlaylistPage() {
   const saveOrder = async (entryIds: number[]) => {
     setPl({ ...pl, entries: entryIds.map((eid) => pl.entries.find((x) => x.entryId === eid)!) });
     try { await api.reorderPlaylist(pl.id, entryIds); }
-    catch (error) { toast(`Не удалось сохранить порядок: ${(error as Error).message}`, 'error'); await load(); }
+    catch (error) { toast(tr(`Не удалось сохранить порядок: ${(error as Error).message}`, `Could not save order: ${(error as Error).message}`), 'error'); await load(); }
   };
   const move = (from: number, to: number) => {
     if (to < 0 || to >= rows.length) return;
@@ -90,28 +92,28 @@ export function PlaylistPage() {
 
   return (
     <div className="main-inner collection-studio playlist-studio">
-      <a className="studio-back" href="#/library/playlists">Все плейлисты <ArrowUpRight size={15} /></a>
-      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind="Плейлист" title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
-        <button className="btn btn-secondary btn-sm" disabled={tracks.length < 2} onClick={() => setMix(true)}>Собрать микс</button>
-        <button className="btn btn-ghost btn-sm" disabled={tracks.length < 2} onClick={() => setExportOpen(true)}><Export size={16} /> Экспорт DJ-микса</button>
-        {reorder && <button className="btn btn-ghost btn-sm" onClick={() => setReorder(false)}><Check size={16} /> Готово</button>}
-        <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label="Действия с плейлистом" aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> Ещё</button>
+      <a className="studio-back" href="#/library/playlists">{tr('Все плейлисты', 'All playlists')} <ArrowUpRight size={15} /></a>
+      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind={tr('Плейлист', 'Playlist')} title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
+        <button className="btn btn-secondary btn-sm" disabled={tracks.length < 2} onClick={() => setMix(true)}>{tr('Собрать микс', 'Build mix')}</button>
+        <button className="btn btn-ghost btn-sm" disabled={tracks.length < 2} onClick={() => setExportOpen(true)}><Export size={16} /> {tr('Экспорт DJ-микса', 'Export DJ mix')}</button>
+        {reorder && <button className="btn btn-ghost btn-sm" onClick={() => setReorder(false)}><Check size={16} /> {tr('Готово', 'Done')}</button>}
+        <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label={tr('Действия с плейлистом', 'Playlist actions')} aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> {tr('Ещё', 'More')}</button>
       </CollectionHeader>
       {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
-        <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? 'Проверить обновления из Яндекса' : 'Связать с плейлистом Яндекса'}</button>
-        <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> Переименовать</button>
-        <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> Изменить порядок</button>
-        <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> Экспорт DJ-микса</button>
+        <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? tr('Проверить обновления из Яндекса', 'Check Yandex updates') : tr('Связать с плейлистом Яндекса', 'Link with Yandex playlist')}</button>
+        <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> {tr('Переименовать', 'Rename')}</button>
+        <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> {tr('Изменить порядок', 'Reorder')}</button>
+        <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> {tr('Экспорт DJ-микса', 'Export DJ mix')}</button>
         {tracks.length > 0 && <LikeAllTracks tracks={tracks} menu />}
-        <a role="menuitem" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json" onClick={e => exportPlaylistBackup(e, id)}>Экспортировать JSON</a>
+        <a role="menuitem" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json" onClick={e => exportPlaylistBackup(e, id)}>{tr('Экспортировать JSON', 'Export JSON')}</a>
         <hr />
-        <button role="menuitem" onClick={() => setModal('delete')}><Trash size={18} /> Удалить плейлист</button>
+        <button role="menuitem" onClick={() => setModal('delete')}><Trash size={18} /> {tr('Удалить плейлист', 'Delete playlist')}</button>
       </Menu>}
       {yandexRefresh && <YandexPlaylistRefresh key={`yandex-refresh:${pl.id}`} playlistId={pl.id} linked={!!pl.yandexLinked}
         onClose={() => setYandexRefresh(false)} onDone={() => {
           setYandexRefresh(false);
           void load();
-          toast('Плейлист Яндекс Музыки обновлён');
+          toast(tr('Плейлист Яндекс Музыки обновлён', 'Yandex Music playlist updated'));
         }} />}
       {desktop && tracks.length > 0 && <PlaylistPreparation key={pl.id} id={pl.id} />}
       {mix && (
@@ -128,10 +130,10 @@ export function PlaylistPage() {
       )}
       {exportOpen && <MixExportModal playlistId={pl.id} name={pl.name} onClose={() => setExportOpen(false)} />}
       {transitionEntry !== null && (() => { const at = rows.findIndex(r => r.e.entryId === transitionEntry); const a = rows[at], b = rows[at + 1]; return a && b ? <TransitionEditor key={`${id}:${a.e.entryId}:${b.e.entryId}`} from={a.t} to={b.t} edge={{ playlistId: id, fromItemId: a.e.entryId, toItemId: b.e.entryId }} onClose={() => setTransitionEntry(null)} /> : null; })()}
-      {!tracks.length && <div className="studio-empty"><h2>У каждой истории есть первый трек</h2><p>Добавьте музыку через меню «⋯» у трека.</p><a className="btn btn-secondary" href="#/library">Выбрать из медиатеки <ArrowUpRight size={16} /></a></div>}
-      {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">Поиск в плейлисте</span><input type="search" placeholder="Найти в плейлисте" value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
+      {!tracks.length && <div className="studio-empty"><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></div>}
+      {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в плейлисте', 'Search playlist')}</span><input type="search" placeholder={tr('Найти в плейлисте', 'Find in playlist')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
       {reorder ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 8 }} aria-label="Изменение порядка">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 8 }} aria-label={tr('Изменение порядка', 'Reorder tracks')}>
           {rows.map(({ e, t }, i) => (
             <div
               key={e.entryId}
@@ -156,10 +158,10 @@ export function PlaylistPage() {
                 <div className="caption muted">{t.artist}</div>
               </div>
               <span style={{ display: 'flex' }}>
-                <button className="icon-btn" aria-label={`Выше: ${t.title}`} disabled={i === 0} onClick={() => move(i, i - 1)}>
+                <button className="icon-btn" aria-label={`${tr('Выше', 'Move up')}: ${t.title}`} disabled={i === 0} onClick={() => move(i, i - 1)}>
                   <ArrowUp size={16} />
                 </button>
-                <button className="icon-btn" aria-label={`Ниже: ${t.title}`} disabled={i === rows.length - 1} onClick={() => move(i, i + 1)}>
+                <button className="icon-btn" aria-label={`${tr('Ниже', 'Move down')}: ${t.title}`} disabled={i === rows.length - 1} onClick={() => move(i, i + 1)}>
                   <ArrowDown size={16} />
                 </button>
               </span>
@@ -175,17 +177,17 @@ export function PlaylistPage() {
           onPlay={(i) => play(i)}
           extraMenu={(_t, i) => (
             <>
-            {import.meta.env.VITE_TRANSITION_EDITOR !== '0' && rows.findIndex(r => r.e.entryId === visibleRows[i].e.entryId) < rows.length - 1 && <button role="menuitem" onClick={() => setTransitionEntry(visibleRows[i].e.entryId)}><PencilSimple size={18} /> Редактировать переход к следующему</button>}
+            {import.meta.env.VITE_TRANSITION_EDITOR !== '0' && rows.findIndex(r => r.e.entryId === visibleRows[i].e.entryId) < rows.length - 1 && <button role="menuitem" onClick={() => setTransitionEntry(visibleRows[i].e.entryId)}><PencilSimple size={18} /> {tr('Редактировать переход к следующему', 'Edit transition to next')}</button>}
             <button
               role="menuitem"
               onClick={async () => {
                 await api.removeFromPlaylist(pl.id, visibleRows[i].e.entryId);
                 await load();
                 await useApp.getState().loadPlaylists();
-                toast('Убрано из плейлиста');
+                toast(tr('Убрано из плейлиста', 'Removed from playlist'));
               }}
             >
-              <X size={18} /> Убрать из плейлиста
+              <X size={18} /> {tr('Убрать из плейлиста', 'Remove from playlist')}
             </button>
             </>
           )}
@@ -193,10 +195,10 @@ export function PlaylistPage() {
       )}
       {modal === 'rename' && (
         <PromptModal
-          title="Переименовать плейлист"
-          label="Название"
+          title={tr('Переименовать плейлист', 'Rename playlist')}
+          label={tr('Название', 'Name')}
           initial={pl.name}
-          confirm="Сохранить"
+          confirm={tr('Сохранить', 'Save')}
           onSubmit={async (name) => {
             await api.renamePlaylist(pl.id, name);
             await useApp.getState().loadPlaylists();
@@ -207,9 +209,9 @@ export function PlaylistPage() {
       )}
       {modal === 'delete' && (
         <ConfirmModal
-          title="Удалить плейлист?"
-          text={`Плейлист «${pl.name}» будет удалён. Треки останутся в медиатеке.`}
-          confirm="Удалить"
+          title={tr('Удалить плейлист?', 'Delete playlist?')}
+          text={tr(`Плейлист «${pl.name}» будет удалён. Треки останутся в медиатеке.`, `Playlist "${pl.name}" will be deleted. Tracks will remain in your library.`)}
+          confirm={tr('Удалить', 'Delete')}
           danger
           onConfirm={async () => {
             await api.deletePlaylist(pl.id);
@@ -224,6 +226,7 @@ export function PlaylistPage() {
 }
 
 function MixExportModal({ playlistId, name, onClose }: { playlistId: string; name: string; onClose: () => void }) {
+  const { tr } = useT();
   const [format, setFormat] = useState<'wav' | 'm4a' | 'mp3'>('m4a');
   const [jobId, setJobId] = useState<string | null>(null);
   const [polled, setPolled] = useState<MixExportStatus | null>(null);
@@ -279,31 +282,31 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
 
   return (
     <Modal
-      title="Экспорт DJ-микса"
+      title={tr('Экспорт DJ-микса', 'Export DJ mix')}
       onClose={() => void cancelOrClose()}
       actions={
         <>
           <button className="btn btn-ghost" onClick={() => void cancelOrClose()}>
-            {status?.status === 'running' ? 'Отменить' : 'Закрыть'}
+            {status?.status === 'running' ? tr('Отменить', 'Cancel') : tr('Закрыть', 'Close')}
           </button>
           {(!jobId || status?.status === 'error') && (
             <button className="btn btn-primary" disabled={busy} onClick={() => void start()}>
-              {busy ? 'Запускаем…' : 'Собрать файл'}
+              {busy ? tr('Запускаем…', 'Starting…') : tr('Собрать файл', 'Render file')}
             </button>
           )}
         </>
       }
     >
       <p className="small muted">
-        Сводим весь плейлист «{name}» в единый непрерывный микс со всеми DJ-переходами и оглавлением треков.
+        {tr(`Сводим весь плейлист «${name}» в единый непрерывный микс со всеми DJ-переходами и оглавлением треков.`, `Rendering "${name}" into one continuous mix with all AutoMix DJ transitions and cue sheet.`)}
       </p>
       {!jobId && (
-        <div className="tabs" role="group" aria-label="Формат экспорта">
+        <div className="tabs" role="group" aria-label={tr('Формат экспорта', 'Export format')}>
           {(
             [
               ['m4a', 'M4A (AAC)'],
               ['mp3', 'MP3'],
-              ['wav', 'WAV (без сжатия)'],
+              ['wav', tr('WAV (без сжатия)', 'WAV (uncompressed)')],
             ] as const
           ).map(([fmt, label]) => (
             <button key={fmt} className="chip" aria-pressed={format === fmt} onClick={() => setFormat(fmt)}>
@@ -318,10 +321,10 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }} className="small">
             <span>
               {status.status === 'done'
-                ? 'Микс готов к скачиванию'
+                ? tr('Микс готов к скачиванию', 'Mix is ready to download')
                 : status.status === 'error'
-                  ? `Ошибка: ${status.error ?? 'не удалось свести микс'}`
-                  : `Сводим трек ${status.trackIndex} из ${status.totalTracks}…`}
+                  ? `${tr('Ошибка', 'Error')}: ${status.error ?? tr('не удалось свести микс', 'failed to render mix')}`
+                  : tr(`Сводим трек ${status.trackIndex} из ${status.totalTracks}…`, `Mixing track ${status.trackIndex} of ${status.totalTracks}…`)}
             </span>
             <strong className="tnum">{pct}%</strong>
           </div>
@@ -331,13 +334,13 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
           {status.status === 'done' && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
               <a className="btn btn-primary btn-sm" href={api.mixExportDownloadUrl(status.jobId)} download>
-                <DownloadSimple size={16} /> Скачать аудио (.{status.format})
+                <DownloadSimple size={16} /> {tr('Скачать аудио', 'Download audio')} (.{status.format})
               </a>
               <a className="btn btn-secondary btn-sm" href={api.mixExportTracklistUrl(status.jobId, 'cue')} download>
-                <FileText size={16} /> Скачать .CUE
+                <FileText size={16} /> {tr('Скачать .CUE', 'Download .CUE')}
               </a>
               <a className="btn btn-ghost btn-sm" href={api.mixExportTracklistUrl(status.jobId, 'txt')} download>
-                <FileText size={16} /> Треклист .TXT
+                <FileText size={16} /> {tr('Треклист .TXT', 'Tracklist .TXT')}
               </a>
             </div>
           )}
@@ -348,6 +351,7 @@ function MixExportModal({ playlistId, name, onClose }: { playlistId: string; nam
 }
 
 export function LikedPage() {
+  const { tr } = useT();
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
   const retained = useRef<Map<string, number>>(new Map());
@@ -373,33 +377,29 @@ export function LikedPage() {
   const play = (i: number, shuffle = false) => {
     if (!filtered.length) return;
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
-    void controller.playTracks(filtered.map((t) => t.id), i, { type: 'liked', label: 'Любимое' });
+    void controller.playTracks(filtered.map((t) => t.id), i, { type: 'liked', label: tr('Любимое', 'Liked') });
   };
   return (
     <div className="main-inner collection-studio liked-studio">
-      <CollectionHeader disabled={!filtered.length} kind="Коллекция" title="Любимое" sub={`${tracksWord(activeLiked.length)} · ${fmtTotal(activeLiked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => filtered.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
-      {liked.length > 0 && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">Поиск в любимом</span><input type="search" placeholder="Найти то самое" value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(filtered.length)}</span></div>}
-      <TrackList tracks={filtered} onPlay={(i) => play(i)} emptyText={query ? 'Ничего не нашлось. Попробуйте другое название.' : 'Отмечайте треки сердцем — здесь будет ваша личная коллекция.'} />
+      <CollectionHeader disabled={!filtered.length} kind={tr('Коллекция', 'Collection')} title={tr('Любимое', 'Liked')} sub={`${tracksWord(activeLiked.length)} · ${fmtTotal(activeLiked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => filtered.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
+      {liked.length > 0 && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в любимом', 'Search liked')}</span><input type="search" placeholder={tr('Найти то самое', 'Find a favorite')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(filtered.length)}</span></div>}
+      <TrackList tracks={filtered} onPlay={(i) => play(i)} emptyText={query ? tr('Ничего не нашлось. Попробуйте другое название.', 'Nothing found. Try another query.') : tr('Отмечайте треки сердцем — здесь будет ваша личная коллекция.', 'Like tracks with the heart icon — your personal collection will appear here.')} />
       {disliked.length > 0 && (
         <details className="studio-disliked" open={showDisliked} onToggle={event => setShowDisliked(event.currentTarget.open)}>
-          <summary>Не нравится <span>{tracksWord(disliked.length)}</span></summary>
-          <p className="caption dim">Эти треки не звучат в «Моей волне». Снимите отметку в меню трека.</p>
-          {showDisliked && <TrackList tracks={disliked} onPlay={(i) => void controller.playTracks(disliked.map((t) => t.id), i, { type: 'liked', label: 'Не нравится' })} />}
+          <summary>{tr('Не нравится', 'Disliked')} <span>{tracksWord(disliked.length)}</span></summary>
+          <p className="caption dim">{tr('Эти треки не звучат в «Моей волне». Снимите отметку в меню трека.', 'These tracks are skipped in My Wave. Remove the dislike in the track menu.')}</p>
+          {showDisliked && <TrackList tracks={disliked} onPlay={(i) => void controller.playTracks(disliked.map((t) => t.id), i, { type: 'liked', label: tr('Не нравится', 'Disliked') })} />}
         </details>
       )}
     </div>
   );
 }
 
-const END_LABEL: Record<string, string> = {
-  finished: 'дослушан',
-  transition: 'AutoMix-переход',
-  skip: 'пропущен',
-  stop: 'остановлен',
-  error: 'ошибка',
-};
-
 export function HistoryPage() {
+  const { tr, language } = useT();
+  const END_LABEL: Record<string, string> = language === 'en'
+    ? { finished: 'finished', transition: 'AutoMix transition', skip: 'skipped', stop: 'stopped', error: 'error' }
+    : { finished: 'дослушан', transition: 'AutoMix-переход', skip: 'пропущен', stop: 'остановлен', error: 'ошибка' };
   const map = useApp((s) => s.tracks);
   const [items, setItems] = useState<HistoryItem[] | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -409,14 +409,14 @@ export function HistoryPage() {
   }, [current]);
   return (
     <div className="main-inner">
-      <h1 className="page-title">История</h1>
+      <h1 className="page-title">{tr('История', 'History')}</h1>
       {items && items.length > 0 && (
         <button className="btn btn-ghost btn-sm" onClick={() => setConfirm(true)} style={{ margin: '8px 0 16px' }}>
-          Очистить историю
+          {tr('Очистить историю', 'Clear history')}
         </button>
       )}
       {items === null ? null : items.length === 0 ? (
-        <p className="muted">История пуста.</p>
+        <p className="muted">{tr('История пуста.', 'History is empty.')}</p>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {items.map((h) => {
@@ -424,8 +424,8 @@ export function HistoryPage() {
             if (!t) return null;
             return (
               <div key={h.id} className="track-row history-row">
-                <button type="button" className="t-main" aria-label={`Слушать: ${t.title}`}
-                  onClick={() => void controller.playTracks([t.id], 0, { type: 'library', label: 'История' })}>
+                <button type="button" className="t-main" aria-label={`${tr('Слушать', 'Play')}: ${t.title}`}
+                  onClick={() => void controller.playTracks([t.id], 0, { type: 'library', label: tr('История', 'History') })}>
                   <Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={40} />
                   <span style={{ minWidth: 0 }}>
                     <div className="t-title ellipsis">{t.title}</div>
@@ -434,7 +434,7 @@ export function HistoryPage() {
                 </button>
                 <span className="small col-album">{fmtDate(h.startedAt)}</span>
                 <span className="small col-bpm">
-                  <span className={`tag ${h.endReason === 'skip' ? 'warn' : h.endReason === 'transition' ? 'accent' : ''}`}>{END_LABEL[h.endReason ?? ''] ?? 'играл'}</span>
+                  <span className={`tag ${h.endReason === 'skip' ? 'warn' : h.endReason === 'transition' ? 'accent' : ''}`}>{END_LABEL[h.endReason ?? ''] ?? tr('играл', 'played')}</span>
                 </span>
                 <span className="small tnum col-dur">{fmtTime(h.playedMs / 1000)}</span>
               </div>
@@ -444,9 +444,9 @@ export function HistoryPage() {
       )}
       {confirm && (
         <ConfirmModal
-          title="Очистить историю?"
-          text="Записи о прослушиваниях будут удалены. «Моя волна» начнёт учиться заново, лайки сохранятся."
-          confirm="Очистить"
+          title={tr('Очистить историю?', 'Clear history?')}
+          text={tr('Записи о прослушиваниях будут удалены. «Моя волна» начнёт учиться заново, лайки сохранятся.', 'Listening history will be erased. My Wave will relearn your taste; likes will stay intact.')}
+          confirm={tr('Очистить', 'Clear')}
           danger
           onConfirm={async () => {
             await api.clearHistory();
