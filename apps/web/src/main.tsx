@@ -9,6 +9,7 @@ import './styles/home-focus.css';
 import './styles/desktop.css';
 import './styles/search.css';
 import './styles/listening.css';
+import './styles/listen-room.css';
 import './styles/player-custom.css';
 import { applyPlayerCustomCss, getPlayerCustom, restoreDesktopAppearance } from './lib/player-custom.ts';
 

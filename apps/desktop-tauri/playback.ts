@@ -307,13 +307,20 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   const timer = setInterval(() => { void checkpoint(); syncPlaybackPresence(false); }, 2000);
   timer.unref();
 
+  let pendingRoomJoin: { code: string; relayUrl: string } | null = null;
   app.get<{ Querystring: { stream?: string } }>('/api/desktop/audio-events', async (request, reply) => {
     const stream = request.query.stream;
+    const kind = stream === 'control' || stream === 'waveform' ? stream : 'all';
     reply.hijack();
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     reply.raw.write(': connected\n\n');
-    clients.set(reply.raw, stream === 'control' || stream === 'waveform' ? stream : 'all');
+    clients.set(reply.raw, kind);
     reply.raw.on('close', () => clients.delete(reply.raw));
+    if (pendingRoomJoin && (kind === 'control' || kind === 'all')) {
+      const invite = pendingRoomJoin;
+      pendingRoomJoin = null;
+      reply.raw.write(`data: ${JSON.stringify({ type: 'discord-room-join', code: invite.code, relayUrl: invite.relayUrl })}\n\n`);
+    }
   });
   app.get('/api/desktop/audio-devices', async () => audio.devices());
   app.post<{ Body: { device?: unknown } }>('/api/desktop/audio-start', async request => {
@@ -587,6 +594,16 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     suspend: () => {
       if (playback.state().active) void playback.command('pause').catch(console.error);
       else if (audio.process) void audio.command({ cmd: 'pause', paused: true }).catch(console.error);
+    },
+    joinRoom: (code: string, relayUrl = '') => {
+      const clean = code.trim().toUpperCase();
+      if (!clean) return;
+      const hasControlClient = [...clients.values()].some((kind) => kind === 'control' || kind === 'all');
+      if (hasControlClient) {
+        emit({ type: 'discord-room-join', code: clean, relayUrl });
+      } else {
+        pendingRoomJoin = { code: clean, relayUrl };
+      }
     },
     close: async (preserve = false) => {
       closing = true;

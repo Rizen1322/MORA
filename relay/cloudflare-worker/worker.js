@@ -816,12 +816,20 @@ export default {
     <h1>${esc(code)}</h1>
     ${nowTitle ? `<div class="track"><strong>${esc(nowTitle)}</strong><span>${esc(nowArtist)}</span></div>` : hostName ? `<p class="note">Хост комнаты: ${esc(hostName)}</p>` : ''}
     <div class="actions">
-      <a class="btn primary" href="${esc(deepLink)}">Открыть в MORA</a>
+      <a class="btn primary" id="openBtn" href="${esc(deepLink)}">Открыть в MORA</a>
       <button class="btn secondary" type="button" onclick="navigator.clipboard?.writeText('${esc(code)}');this.textContent='Код скопирован ✓'">Скопировать код ${esc(code)}</button>
+      <a class="btn secondary" href="https://github.com/Rizen1322/MORA/releases/latest" target="_blank" rel="noreferrer">Скачать MORA Desktop</a>
     </div>
-    <p class="note">Если приложение MORA уже установлено на ПК, оно откроется автоматически.</p>
+    <p class="note" id="hint">Если приложение MORA уже установлено на ПК, оно откроется автоматически.</p>
   </div>
-  <script>location.href=${JSON.stringify(deepLink)};</script>
+  <script>
+    const link=${JSON.stringify(deepLink)};
+    const hint=document.getElementById('hint');
+    document.getElementById('openBtn')?.addEventListener('click',()=>{
+      if(hint) hint.textContent='Запускаем MORA… Если ничего не открылось, обновите MORA до последней версии или введите код ${esc(code)} вручную.';
+    });
+    location.href=link;
+  </script>
 </body>
 </html>`;
       return new Response(html, {
