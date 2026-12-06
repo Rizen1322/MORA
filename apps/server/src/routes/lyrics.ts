@@ -8,6 +8,7 @@ import type { Services } from '../app.ts';
 import { kvGet, kvSet } from '../db.ts';
 import { findLyrics, lyricsFromText, sanitizeLyrics, sidecarLyrics, type Lyrics, type TimedLyricLine } from '../lyrics.ts';
 import { YandexProvider } from '../providers/yandex.ts';
+import { networkFetch } from '../rust-network.ts';
 
 const lyricKey = (hash: string) => hash.replace(/[^a-zA-Z0-9]/g, '_');
 
@@ -187,7 +188,7 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
 
       const gtxTranslate = async (q: string): Promise<{ text: string; detectedSource?: string }> => {
         const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(source)}&tl=${encodeURIComponent(target)}&dt=t&q=${encodeURIComponent(q)}`;
-        const res = await fetch(url, {
+        const res = await networkFetch(url, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
           signal: AbortSignal.timeout(15_000),
         });

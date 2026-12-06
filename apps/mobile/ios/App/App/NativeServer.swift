@@ -66,6 +66,7 @@ final class NativeServer {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 25
         config.timeoutIntervalForResource = 120
+        config.waitsForConnectivity = true
         return URLSession(configuration: config)
     }()
 

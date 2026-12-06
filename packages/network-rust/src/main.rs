@@ -197,76 +197,80 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Respon
         .map(|body| STANDARD.decode(body))
         .transpose()
         .map_err(|_| "invalid request body")?;
-    let mut final_response = None;
-    for redirects in 0..=5 {
-        let proxies = match &job.proxy {
-            Some(proxy) => vec![Some(proxy.clone())],
-            None => system_proxy(&app, &current)
-                .await?
-                .map(|proxies| proxies.into_iter().map(Some).collect())
-                .unwrap_or_else(|| vec![None]),
-        };
-        let response = send_with_proxies(
-            &app,
-            &current,
-            &method,
-            &request_headers,
-            &body,
-            job.timeout_ms,
-            &proxies,
-        )
-        .await?;
-        let status = response.status().as_u16();
-        if ![301, 302, 303, 307, 308].contains(&status) || job.redirect == "manual" {
-            final_response = Some(response);
-            break;
-        }
-        if job.redirect == "error" || redirects == 5 {
-            return Err("redirect rejected");
-        }
-        let Some(location) = response.headers().get("location") else {
-            final_response = Some(response);
-            break;
-        };
-        let next = current
-            .join(location.to_str().map_err(|_| "invalid redirect")?)
-            .map_err(|_| "invalid redirect")?;
-        if !allowed(
-            &next,
-            job.allowed_domains.as_ref(),
-            job.allowed_origin.as_deref(),
-        ) {
-            return Err("redirect target rejected");
-        }
-        if current.origin() != next.origin() {
-            for header in [
-                "authorization",
-                "cookie",
-                "cookie2",
-                "proxy-authorization",
-                "www-authenticate",
-                "host",
-            ] {
-                request_headers.remove(header);
+    let response = tokio::time::timeout(Duration::from_millis(job.timeout_ms), async {
+        let mut final_response = None;
+        for redirects in 0..=5 {
+            let proxies = match &job.proxy {
+                Some(proxy) => vec![Some(proxy.clone())],
+                None => system_proxy(&app, &current)
+                    .await?
+                    .map(|proxies| proxies.into_iter().map(Some).collect())
+                    .unwrap_or_else(|| vec![None]),
+            };
+            let response = send_with_proxies(
+                &app,
+                &current,
+                &method,
+                &request_headers,
+                &body,
+                job.timeout_ms,
+                &proxies,
+            )
+            .await?;
+            let status = response.status().as_u16();
+            if ![301, 302, 303, 307, 308].contains(&status) || job.redirect == "manual" {
+                final_response = Some(response);
+                break;
             }
-        }
-        if (status == 303 && method != reqwest::Method::HEAD)
-            || ([301, 302].contains(&status) && method == reqwest::Method::POST)
-        {
-            method = reqwest::Method::GET;
-            body = None;
-            for header in [
-                "content-length",
-                "content-type",
-                "content-encoding",
-                "transfer-encoding",
-            ] {
-                request_headers.remove(header);
+            if job.redirect == "error" || redirects == 5 {
+                return Err("redirect rejected");
             }
+            let Some(location) = response.headers().get("location") else {
+                final_response = Some(response);
+                break;
+            };
+            let next = current
+                .join(location.to_str().map_err(|_| "invalid redirect")?)
+                .map_err(|_| "invalid redirect")?;
+            if !allowed(
+                &next,
+                job.allowed_domains.as_ref(),
+                job.allowed_origin.as_deref(),
+            ) {
+                return Err("redirect target rejected");
+            }
+            if current.origin() != next.origin() {
+                for header in [
+                    "authorization",
+                    "cookie",
+                    "cookie2",
+                    "proxy-authorization",
+                    "www-authenticate",
+                    "host",
+                ] {
+                    request_headers.remove(header);
+                }
+            }
+            if (status == 303 && method != reqwest::Method::HEAD)
+                || ([301, 302].contains(&status) && method == reqwest::Method::POST)
+            {
+                method = reqwest::Method::GET;
+                body = None;
+                for header in [
+                    "content-length",
+                    "content-type",
+                    "content-encoding",
+                    "transfer-encoding",
+                ] {
+                    request_headers.remove(header);
+                }
+            }
+            current = next;
         }
-        current = next;
-    }
-    let response = final_response.ok_or("redirect rejected")?;
+        final_response.ok_or("redirect rejected")
+    })
+    .await
+    .map_err(|_| "HTTP request timed out")??;
     let status = response.status();
     let null_body =
         job.method.eq_ignore_ascii_case("HEAD") || [204, 205, 304].contains(&status.as_u16());
@@ -307,10 +311,14 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Respon
             path: file.clone(),
             complete: false,
         };
+        let stall = Duration::from_millis(job.timeout_ms.min(45_000));
         let mut bytes = 0u64;
         let mut stream = response.bytes_stream();
         let result = async {
-            while let Some(chunk) = stream.next().await {
+            while let Some(chunk) = tokio::time::timeout(stall, stream.next())
+                .await
+                .map_err(|_| "HTTP request timed out")?
+            {
                 let chunk = chunk.map_err(|_| "HTTP body interrupted")?;
                 bytes += chunk.len() as u64;
                 if bytes > job.max_bytes {
@@ -396,10 +404,19 @@ async fn run(State(app): State<App>, headers: HeaderMap, Json(job): Json<Job>) -
     let cancel = CancellationToken::new();
     let id = job.id.clone();
     app.jobs.lock().unwrap().insert(id.clone(), cancel.clone());
+    let is_file = job.file.is_some();
     let timeout_ms = job.timeout_ms;
     let result = tokio::select! {
         _ = cancel.cancelled() => Err("request cancelled"),
-        result = tokio::time::timeout(Duration::from_millis(timeout_ms), execute(app.clone(), job, cancel.clone())) => result.unwrap_or(Err("HTTP request timed out")),
+        result = async {
+            if is_file {
+                execute(app.clone(), job, cancel.clone()).await
+            } else {
+                tokio::time::timeout(Duration::from_millis(timeout_ms), execute(app.clone(), job, cancel.clone()))
+                    .await
+                    .unwrap_or(Err("HTTP request timed out"))
+            }
+        } => result,
     };
     match result {
         Ok(response) => {

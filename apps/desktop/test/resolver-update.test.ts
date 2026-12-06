@@ -77,4 +77,94 @@ describe('desktop resolver updates', () => {
     expect(() => f.updater.rollback()).toThrow('Дождитесь');
     await pending;
   });
+
+  it('resumes a mid-stream dropped executable download using Range (206 Partial Content)', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-update-range-')); dirs.push(directory);
+    const payload = Buffer.alloc(64 * 1024, 0x41);
+    payload[0] = 0x4d; payload[1] = 0x5a;
+    const sha = crypto.createHash('sha256').update(payload).digest('hex');
+    const rangeHeaders: (string | null)[] = [];
+    let assetAttempt = 0;
+
+    const updater = new ResolverUpdater({
+      directory,
+      bundled: 'bundled.exe',
+      retryDelayMs: 5,
+      maxRetries: 3,
+      probe: async () => '2026.11.01',
+      fetcher: async (url: string, options: RequestInit) => {
+        const root = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.01/';
+        if (url.endsWith('/latest')) {
+          return new Response(JSON.stringify({
+            tag_name: '2026.11.01',
+            assets: [
+              { name: 'yt-dlp.exe', browser_download_url: `${root}yt-dlp.exe` },
+              { name: 'SHA2-256SUMS', browser_download_url: `${root}SHA2-256SUMS` },
+            ],
+          }));
+        }
+        if (url.endsWith('SHA2-256SUMS')) return new Response(`${sha}  yt-dlp.exe\n`);
+        assetAttempt++;
+        const hdrs = (options.headers ?? {}) as Record<string, string>;
+        rangeHeaders.push(hdrs.Range ?? null);
+        if (assetAttempt === 1) {
+          const split = 16384;
+          const stream = new ReadableStream<Uint8Array>({
+            async start(ctl) {
+              ctl.enqueue(payload.subarray(0, split));
+              await new Promise((r) => setTimeout(r, 15));
+              ctl.error(new Error('network drop'));
+            },
+          });
+          return new Response(stream, { status: 200, headers: { 'content-length': String(payload.length) } });
+        }
+        const match = /^bytes=(\d+)-$/.exec(hdrs.Range ?? '');
+        const start = match ? Number(match[1]) : 0;
+        return new Response(payload.subarray(start), {
+          status: 206,
+          headers: { 'content-length': String(payload.length - start) },
+        });
+      },
+    });
+
+    await updater.install();
+    expect(assetAttempt).toBe(2);
+    expect(rangeHeaders).toEqual([null, 'bytes=16384-']);
+    expect(fs.readFileSync(updater.executable())).toEqual(payload);
+  });
+
+  it('falls back to fallbackFetcher when primary fetcher fails', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-update-fb-')); dirs.push(directory);
+    const payload = Buffer.from('MZfallback-exe');
+    const sha = crypto.createHash('sha256').update(payload).digest('hex');
+    const root = 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.02/';
+    let fallbackUsed = 0;
+
+    const updater = new ResolverUpdater({
+      directory,
+      bundled: 'bundled.exe',
+      retryDelayMs: 5,
+      maxRetries: 2,
+      probe: async () => '2026.11.02',
+      fetcher: async () => { throw new Error('primary proxy broken'); },
+      fallbackFetcher: async (url: string) => {
+        fallbackUsed++;
+        if (url.endsWith('/latest')) {
+          return new Response(JSON.stringify({
+            tag_name: '2026.11.02',
+            assets: [
+              { name: 'yt-dlp.exe', browser_download_url: `${root}yt-dlp.exe` },
+              { name: 'SHA2-256SUMS', browser_download_url: `${root}SHA2-256SUMS` },
+            ],
+          }));
+        }
+        if (url.endsWith('SHA2-256SUMS')) return new Response(`${sha}  yt-dlp.exe\n`);
+        return new Response(payload);
+      },
+    });
+
+    await updater.install();
+    expect(fallbackUsed).toBeGreaterThanOrEqual(3);
+    expect(fs.readFileSync(updater.executable())).toEqual(payload);
+  });
 });

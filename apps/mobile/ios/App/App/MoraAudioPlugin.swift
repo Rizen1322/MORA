@@ -530,8 +530,17 @@ public class MoraAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
     @objc func nativeDownloadAction(_ call: CAPPluginCall) {
+        let id = call.getString("id") ?? ""
+        let action = call.getString("action") ?? ""
         DispatchQueue.main.async {
-            do { try NativeDownloadManager.shared.action(call.getString("id") ?? "", call.getString("action") ?? ""); call.resolve() }
+            if (action == "retry" || action == "resume") && !NativeDownloadManager.shared.hasTask(id) {
+                Task { @MainActor in
+                    do { try await NativeDownloadManager.shared.retryOrRefresh(id); call.resolve() }
+                    catch { call.reject(error.localizedDescription) }
+                }
+                return
+            }
+            do { try NativeDownloadManager.shared.action(id, action); call.resolve() }
             catch { call.reject(error.localizedDescription) }
         }
     }

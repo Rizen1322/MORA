@@ -184,6 +184,18 @@ import Network
         jobs[i].apply(action)
         try save(); publish(force: true)
     }
+    /// Retries a live background download task, or re-resolves a fresh signed URL if the task expired across restarts.
+    func retryOrRefresh(_ id: String) async throws {
+        if tasks[id] != nil {
+            try action(id, "retry")
+            return
+        }
+        guard let job = jobs.first(where: { $0.id == id }) else { throw failure("Загрузка не найдена") }
+        try await enqueue(trackId: job.trackId, album: job.album)
+        if jobs.contains(where: { $0.id == id && $0.state != .cancelled }) {
+            try? action(id, "cancel")
+        }
+    }
     func setWiFiOnly(_ enabled: Bool) {
         guard enabled != wifiOnly else { return }
         UserDefaults.standard.set(enabled, forKey: "mora.downloads.wifiOnly")

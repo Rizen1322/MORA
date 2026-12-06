@@ -68,7 +68,12 @@ try {
   await backupBeforeUpgrade(profile, process.env.AUTOMIX_DATA_DIR || path.join(profile, 'data'), process.env.AUTOMIX_VERSION || 'unknown',
     () => send({ type: 'backup' }));
   send({ type: 'starting' });
-  const resolver = new ResolverUpdater({ directory: path.join(profile, 'resolver-updates'), bundled: path.join(resources, 'yt-dlp/yt-dlp.exe'), fetcher: network.fetch });
+  const resolver = new ResolverUpdater({
+    directory: path.join(profile, 'resolver-updates'),
+    bundled: path.join(resources, 'yt-dlp/yt-dlp.exe'),
+    fetcher: network.fetch,
+    fallbackFetcher: globalThis.fetch,
+  });
   process.env.YTDLP_PATH = resolver.executable();
   const created = await createApp({ host: '127.0.0.1', port: wanted, accessToken: token, desktopPlaybackToken }, { deferVerifySources: true });
   registerLanAudioRoutes(created.app, created.services);

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../app.ts';
+import { networkFetch } from '../rust-network.ts';
 
 export type ListenRoomDjMode = 'host' | 'collaborative' | 'round-robin';
 
@@ -734,7 +735,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         return reply.code(400).send({ error: 'Некорректный путь Relay API' });
       }
       try {
-        const upstream = await fetch(`${parsed.origin}${relPath}`, {
+        const upstream = await networkFetch(`${parsed.origin}${relPath}`, {
           method,
           headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
           body: method === 'POST' && request.body?.body !== undefined ? JSON.stringify(request.body.body) : undefined,

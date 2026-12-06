@@ -7,15 +7,36 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const versionPattern = /^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$/;
 const releaseRoot = 'https://github.com/yt-dlp/yt-dlp/releases/download/';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Only official stable Windows executables; updates never overwrite bundled files. */
 export class ResolverUpdater {
-  constructor({ directory, bundled, fetcher = fetch, probe = async (file) => {
+  /**
+   * @param {{
+   *   directory: string;
+   *   bundled: string;
+   *   fetcher?: any;
+   *   fallbackFetcher?: any;
+   *   probe?: (file: string) => Promise<string>;
+   *   stallTimeoutMs?: number;
+   *   maxRetries?: number;
+   *   retryDelayMs?: number;
+   * }} options
+   */
+  constructor({ directory, bundled, fetcher = fetch, fallbackFetcher = null, probe = async (file) => {
     const { stdout } = await exec(file, ['--version'], { timeout: 15000, windowsHide: true, maxBuffer: 4096 });
     return stdout.trim();
-  } }) {
-    this.directory = directory; this.bundled = bundled; this.fetcher = fetcher; this.probe = probe;
-    this.busy = false; this.latest = null;
+  }, stallTimeoutMs = 45_000, maxRetries = 4, retryDelayMs = 1000 }) {
+    this.directory = directory;
+    this.bundled = bundled;
+    this.fetcher = fetcher;
+    this.fallbackFetcher = fallbackFetcher;
+    this.probe = probe;
+    this.stallTimeoutMs = stallTimeoutMs;
+    this.maxRetries = maxRetries;
+    this.retryDelayMs = retryDelayMs;
+    this.busy = false;
+    this.latest = null;
     try { const v = fs.readFileSync(path.join(path.dirname(bundled), 'VERSION.txt'), 'utf8').trim(); this.bundledVersion = versionPattern.test(v) ? v : 'bundled'; }
     catch { this.bundledVersion = 'bundled'; }
   }
@@ -42,19 +63,122 @@ export class ResolverUpdater {
   }
 
   async bytes(url, limit, signal) {
-    const response = await this.fetcher(url, { signal, headers: { 'User-Agent': 'MORA-resolver-updater', Accept: url.startsWith('https://api.github.com/') ? 'application/vnd.github+json' : 'application/octet-stream' } }, limit);
-    if (!response.ok || !response.body) throw new Error(`Сервер обновлений ответил ${response.status}`);
-    if (Number(response.headers.get('content-length')) > limit) throw new Error('Обновление слишком большое');
-    const reader = response.body.getReader(); const chunks = []; let size = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read(); if (done) break;
-        size += value.byteLength;
-        if (size > limit) throw new Error('Обновление слишком большое');
-        chunks.push(Buffer.from(value));
+    const init = {
+      signal,
+      headers: {
+        'User-Agent': 'MORA-resolver-updater',
+        Accept: url.startsWith('https://api.github.com/') ? 'application/vnd.github+json' : 'application/octet-stream',
+      },
+    };
+    const readWith = async (fn) => {
+      const response = await fn(url, init, limit);
+      if (!response.ok || !response.body) {
+        const err = new Error(`Сервер обновлений ответил ${response.status}`);
+        /** @type {any} */ (err).httpStatus = response.status;
+        throw err;
       }
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-    return Buffer.concat(chunks);
+      if (Number(response.headers.get('content-length')) > limit) throw new Error('Обновление слишком большое');
+      const reader = response.body.getReader(); const chunks = []; let size = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read(); if (done) break;
+          size += value.byteLength;
+          if (size > limit) throw new Error('Обновление слишком большое');
+          chunks.push(Buffer.from(value));
+        }
+      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+      return Buffer.concat(chunks);
+    };
+    try {
+      return await readWith(this.fetcher);
+    } catch (err) {
+      const status = /** @type {any} */ (err)?.httpStatus;
+      const nonRetriable = err?.message === 'Обновление слишком большое' || (status >= 400 && status < 500 && status !== 429);
+      if (!nonRetriable && !signal?.aborted && this.fallbackFetcher) {
+        return await readWith(this.fallbackFetcher);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Streams the resolver executable directly to disk with Range (206) resume,
+   * per-chunk stall watchdog, and optional fallbackFetcher on the final attempt.
+   */
+  async downloadFile(url, destPath, limit) {
+    let lastError;
+    for (let attempt = 1; attempt <= this.maxRetries; attempt++) {
+      let offset = 0;
+      try { offset = fs.statSync(destPath).size; } catch { offset = 0; }
+      const useFallback = attempt === this.maxRetries && !!this.fallbackFetcher;
+      const fn = useFallback ? this.fallbackFetcher : this.fetcher;
+      const headers = { 'User-Agent': 'MORA-resolver-updater', Accept: 'application/octet-stream' };
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+
+      const ctl = new AbortController();
+      let stallTimer = setTimeout(() => ctl.abort(new Error('Таймаут ожидания данных')), this.stallTimeoutMs);
+      const resetStall = () => {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => ctl.abort(new Error('Таймаут ожидания данных')), this.stallTimeoutMs);
+      };
+
+      let reader = null;
+      let writer = null;
+      try {
+        const response = await fn(url, { headers, signal: ctl.signal }, limit);
+        if (response.status === 416) {
+          try { fs.rmSync(destPath, { force: true }); } catch { /* ignore */ }
+          throw new Error('Range mismatch');
+        }
+        if (!response.ok || !response.body) {
+          throw new Error(`Сервер обновлений ответил ${response.status}`);
+        }
+        const resuming = offset > 0 && response.status === 206;
+        if (!resuming) offset = 0;
+        const cl = Number(response.headers.get('content-length'));
+        if (Number.isFinite(cl) && cl > 0 && offset + cl > limit) {
+          throw new Error('Обновление слишком большое');
+        }
+
+        writer = fs.createWriteStream(destPath, { flags: resuming ? 'a' : 'w' });
+        reader = response.body.getReader();
+        let written = offset;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetStall();
+          if (value?.byteLength) {
+            written += value.byteLength;
+            if (written > limit) throw new Error('Обновление слишком большое');
+            if (!writer.write(Buffer.from(value))) {
+              await new Promise((resolve, reject) => {
+                writer.once('drain', resolve);
+                writer.once('error', reject);
+              });
+            }
+          }
+        }
+        return;
+      } catch (err) {
+        lastError = err;
+        if (err?.message === 'Обновление слишком большое') throw err;
+        if (attempt < this.maxRetries) {
+          await sleep(this.retryDelayMs * 2 ** (attempt - 1));
+        }
+      } finally {
+        clearTimeout(stallTimer);
+        await reader?.cancel().catch(() => {});
+        try { reader?.releaseLock(); } catch { /* ignore */ }
+        if (writer) {
+          await new Promise((resolve) => {
+            writer.once('close', resolve);
+            writer.once('error', resolve);
+            writer.end();
+          });
+        }
+      }
+    }
+    throw lastError ?? new Error('Не удалось скачать обновление');
   }
 
   async checkRelease() {
@@ -95,11 +219,24 @@ export class ResolverUpdater {
       await this.checkRelease(); const release = this.latest;
       const old = this.readState();
       if (old.active?.version === release.version && this.verified(old.active)) return { ...this.status(), busy: false };
-      const bytes = await this.bytes(release.url, 100 << 20, AbortSignal.timeout(120000));
-      if (bytes.length < 2 || bytes[0] !== 0x4d || bytes[1] !== 0x5a || crypto.createHash('sha256').update(bytes).digest('hex') !== release.sha256) throw new Error('Проверка файла обновления не пройдена');
       fs.mkdirSync(this.directory, { recursive: true });
       staging = fs.mkdtempSync(path.join(this.directory, '.staging-'));
-      const file = path.join(staging, 'yt-dlp.exe'); fs.writeFileSync(file, bytes);
+      const file = path.join(staging, 'yt-dlp.exe');
+      await this.downloadFile(release.url, file, 100 << 20);
+      const head = Buffer.alloc(2);
+      const fd = fs.openSync(file, 'r');
+      let readLen = 0;
+      try { readLen = fs.readSync(fd, head, 0, 2, 0); } finally { fs.closeSync(fd); }
+      const hash = crypto.createHash('sha256');
+      await new Promise((resolve, reject) => {
+        const rs = fs.createReadStream(file);
+        rs.on('data', (chunk) => hash.update(chunk));
+        rs.on('end', resolve);
+        rs.on('error', reject);
+      });
+      if (readLen < 2 || head[0] !== 0x4d || head[1] !== 0x5a || hash.digest('hex') !== release.sha256) {
+        throw new Error('Проверка файла обновления не пройдена');
+      }
       if (await this.probe(file) !== release.version) throw new Error('Новая версия не запускается; сохранена прежняя');
       const target = path.join(this.directory, release.version);
       // Version directories are immutable; a conflicting folder is not replaced.
