@@ -13,6 +13,8 @@ export interface ListenRoomQueueItem {
   trackId: string;
   title: string;
   artist: string;
+  source?: string | null;
+  externalId?: string | null;
   addedBy: string;
   addedAt: number;
 }
@@ -21,6 +23,8 @@ export interface ListenRoomPlayback {
   trackId: string | null;
   title: string;
   artist: string;
+  source?: string | null;
+  externalId?: string | null;
   playing: boolean;
   positionSec: number;
   updatedAt: number;
@@ -29,6 +33,7 @@ export interface ListenRoomPlayback {
 export interface ListenRoom {
   code: string;
   hostName: string;
+  open: boolean;
   createdAt: number;
   members: ListenRoomMember[];
   queue: ListenRoomQueueItem[];
@@ -61,10 +66,11 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     room = {
       code: makeRoomCode(),
       hostName,
+      open: true,
       createdAt: now,
       members: [{ id: hostId, name: hostName, joinedAt: now }],
       queue: [],
-      playback: { trackId: null, title: '', artist: '', playing: false, positionSec: 0, updatedAt: now },
+      playback: { trackId: null, title: '', artist: '', source: null, externalId: null, playing: false, positionSec: 0, updatedAt: now },
     };
     events.emit({ type: 'room', code: room.code });
     return { room, memberId: hostId };
@@ -75,6 +81,9 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     if (!room || !code || room.code !== code) {
       return reply.code(404).send({ error: 'Комната не найдена' });
     }
+    if (!room.open) {
+      return reply.code(403).send({ error: 'Комната закрыта для новых участников' });
+    }
     const name = cleanName(request.body?.name, `Гость ${room.members.length + 1}`);
     const memberId = randomUUID();
     room.members.push({ id: memberId, name, joinedAt: Date.now() });
@@ -82,7 +91,14 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     return { room, memberId };
   });
 
-  app.post<{ Body: { code?: string; trackId?: string; title?: string; artist?: string; addedBy?: string } }>(
+  app.post<{ Body: { open?: boolean } }>('/api/room/status', async (request, reply) => {
+    if (!room) return reply.code(404).send({ error: 'Комната не найдена' });
+    room.open = request.body?.open === true;
+    events.emit({ type: 'room', code: room.code });
+    return { room };
+  });
+
+  app.post<{ Body: { code?: string; trackId?: string; title?: string; artist?: string; source?: string; externalId?: string; addedBy?: string } }>(
     '/api/room/queue',
     async (request, reply) => {
       const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
@@ -98,6 +114,8 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         trackId,
         title: cleanName(request.body?.title, trackId),
         artist: cleanName(request.body?.artist, 'Неизвестный исполнитель'),
+        source: typeof request.body?.source === 'string' ? request.body.source : null,
+        externalId: typeof request.body?.externalId === 'string' ? request.body.externalId : null,
         addedBy: cleanName(request.body?.addedBy, room.hostName),
         addedAt: Date.now(),
       };
@@ -107,7 +125,7 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
     },
   );
 
-  app.post<{ Body: { code?: string; trackId?: string | null; title?: string; artist?: string; playing?: boolean; positionSec?: number } }>(
+  app.post<{ Body: { code?: string; trackId?: string | null; title?: string; artist?: string; source?: string; externalId?: string; playing?: boolean; positionSec?: number } }>(
     '/api/room/sync',
     async (request, reply) => {
       const code = typeof request.body?.code === 'string' ? request.body.code.trim().toUpperCase() : '';
@@ -118,6 +136,8 @@ export function registerListenRoomRoutes(app: FastifyInstance, { events }: Servi
         trackId: typeof request.body?.trackId === 'string' && request.body.trackId ? request.body.trackId : null,
         title: typeof request.body?.title === 'string' ? request.body.title.slice(0, 160) : '',
         artist: typeof request.body?.artist === 'string' ? request.body.artist.slice(0, 160) : '',
+        source: typeof request.body?.source === 'string' ? request.body.source : null,
+        externalId: typeof request.body?.externalId === 'string' ? request.body.externalId : null,
         playing: request.body?.playing === true,
         positionSec: Number.isFinite(request.body?.positionSec) ? Math.max(0, Number(request.body?.positionSec)) : 0,
         updatedAt: Date.now(),

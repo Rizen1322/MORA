@@ -168,6 +168,8 @@ export interface ListenRoomQueueItem {
   trackId: string;
   title: string;
   artist: string;
+  source?: string | null;
+  externalId?: string | null;
   addedBy: string;
   addedAt: number;
 }
@@ -175,6 +177,7 @@ export interface ListenRoomQueueItem {
 export interface ListenRoom {
   code: string;
   hostName: string;
+  open?: boolean;
   createdAt: number;
   members: ListenRoomMember[];
   queue: ListenRoomQueueItem[];
@@ -182,6 +185,8 @@ export interface ListenRoom {
     trackId: string | null;
     title: string;
     artist: string;
+    source?: string | null;
+    externalId?: string | null;
     playing: boolean;
     positionSec: number;
     updatedAt: number;
@@ -662,8 +667,9 @@ export const api = {
   roomStatus: () => req<{ room: ListenRoom | null }>('GET', '/api/room'),
   roomCreate: (hostName?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/create', { hostName }),
   roomJoin: (code: string, name?: string) => req<{ room: ListenRoom; memberId: string }>('POST', '/api/room/join', { code, name }),
-  roomAddQueue: (payload: { code: string; trackId: string; title?: string; artist?: string; addedBy?: string }) => req<{ room: ListenRoom }>('POST', '/api/room/queue', payload),
-  roomSync: (payload: { code: string; trackId: string | null; title?: string; artist?: string; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
+  roomSetOpen: (open: boolean) => req<{ room: ListenRoom }>('POST', '/api/room/status', { open }),
+  roomAddQueue: (payload: { code: string; trackId: string; title?: string; artist?: string; source?: string | null; externalId?: string | null; addedBy?: string }) => req<{ room: ListenRoom }>('POST', '/api/room/queue', payload),
+  roomSync: (payload: { code: string; trackId: string | null; title?: string; artist?: string; source?: string | null; externalId?: string | null; playing: boolean; positionSec: number }) => req<{ ok: boolean; room: ListenRoom }>('POST', '/api/room/sync', payload),
   roomLeave: (memberId?: string) => req<{ room: ListenRoom | null }>('POST', '/api/room/leave', { memberId }),
   roomClose: () => req<{ ok: boolean }>('POST', '/api/room/close', {}),
   settings: () => req<AppSettings>('GET', '/api/settings'),
