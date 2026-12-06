@@ -23,7 +23,8 @@ const wanted = Number(process.env.AUTOMIX_PORT || 0);
 let close: ((preserve?: boolean) => Promise<void>) | undefined;
 let network: RustNetwork | undefined;
 let analysis: { setPower(p: { idle: boolean; onBattery: boolean }): void } | undefined;
-let playback: { transport(command: string, value?: unknown): void; suspend(): void; hasRecovery(): boolean; resolveRecovery(restore: boolean): Promise<void>; close(preserve?: boolean): Promise<void> } | undefined;
+let playback: { transport(command: string, value?: unknown): void; suspend(): void; joinRoom(code: string, relayUrl?: string): void; hasRecovery(): boolean; resolveRecovery(restore: boolean): Promise<void>; close(preserve?: boolean): Promise<void> } | undefined;
+let pendingRoomJoin: { code: string; relayUrl: string } | null = null;
 let closing: Promise<void> | undefined;
 const send = (value: object) => process.stdout.write(`MORA_BACKEND ${JSON.stringify(value)}\n`);
 const shutdown = (code = 0, preserve = false) => {
@@ -48,6 +49,11 @@ input.on('line', line => {
     else if (message.type === 'power') analysis?.setPower({ idle: message.idle === true, onBattery: message.onBattery === true });
     else if (message.type === 'transport' && typeof message.command === 'string') playback?.transport(message.command, message.value);
     else if (message.type === 'suspend') playback?.suspend();
+    else if (message.type === 'room-join' && typeof message.code === 'string') {
+      const relayUrl = typeof message.relayUrl === 'string' ? message.relayUrl : '';
+      if (playback) playback.joinRoom(message.code, relayUrl);
+      else pendingRoomJoin = { code: message.code, relayUrl };
+    }
     else if (message.type === 'recovery' && typeof message.restore === 'boolean') void playback?.resolveRecovery(message.restore).catch(e => console.error('recovery', e));
   } catch { /* malformed shell messages are ignored */ }
 });
@@ -149,6 +155,11 @@ try {
   playback = await createPlaybackHost(created.app, profile, resources, () => ({
     origin: `http://127.0.0.1:${port}`, accessToken: token, pcmToken: desktopPlaybackToken,
   }), created.services);
+  if (pendingRoomJoin) {
+    const queuedRoomJoin = pendingRoomJoin as { code: string; relayUrl: string };
+    playback.joinRoom(queuedRoomJoin.code, queuedRoomJoin.relayUrl);
+    pendingRoomJoin = null;
+  }
   const closeBackend = close;
   close = async (preserve = false) => {
     try { await playback?.close(preserve); } finally { await closeBackend(); }

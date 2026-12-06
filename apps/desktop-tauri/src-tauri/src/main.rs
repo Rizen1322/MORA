@@ -153,23 +153,53 @@ fn refresh_tray(app: &tauri::AppHandle) {
     }
 }
 
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = &input[i + 1..i + 3];
+            if let Ok(val) = u8::from_str_radix(hex, 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn parse_mora_join_arg(args: &[String]) -> Option<(String, Option<String>)> {
     for raw in args {
-        let trimmed = raw.trim();
+        let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
         let Some(rest) = trimmed.strip_prefix("mora://").or_else(|| trimmed.strip_prefix("MORA://")) else {
             continue;
         };
         let rest = rest.trim_matches('/');
         let (path_part, query_part) = rest.split_once('?').unwrap_or((rest, ""));
         let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
-        if segments.len() >= 2 && segments[0].eq_ignore_ascii_case("join") {
-            let code = segments[1].trim().to_uppercase();
+        let candidate = if segments.len() >= 2 && segments[0].eq_ignore_ascii_case("join") {
+            Some(segments[1])
+        } else if segments.len() == 1 {
+            Some(segments[0])
+        } else {
+            None
+        };
+        if let Some(raw_code) = candidate {
+            let code = raw_code.trim().to_uppercase();
             if (4..=10).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric()) {
                 let mut relay = None;
                 for pair in query_part.split('&') {
                     if let Some((k, v)) = pair.split_once('=') {
                         if k == "relay" && !v.is_empty() {
-                            relay = Some(v.to_string());
+                            relay = Some(percent_decode(v));
                         }
                     }
                 }
@@ -189,10 +219,24 @@ fn register_mora_protocol() {
     let _ = Command::new("reg.exe").args(["add", r"HKCU\Software\Classes\mora\shell\open\command", "/ve", "/d", &command, "/f"]).creation_flags(0x08000000).output();
 }
 
-fn dispatch_room_join(window: &tauri::WebviewWindow, code: &str, relay: Option<&str>) {
-    show_window(window);
+fn dispatch_room_join(app: &tauri::AppHandle, window: &tauri::WebviewWindow, code: &str, relay: Option<&str>) {
+    if let Some(state) = app.try_state::<Session>() {
+        if let Ok(mut child) = state.child.lock() {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = writeln!(stdin, "{}", json!({
+                    "type": "room-join",
+                    "code": code,
+                    "relayUrl": relay.unwrap_or(""),
+                }));
+            }
+        }
+    }
+    let w = window.clone();
     let payload = json!({ "code": code, "relayUrl": relay });
-    let _ = window.eval(format!("window.__moraDispatchRoomJoin?.({payload});"));
+    let _ = app.run_on_main_thread(move || {
+        show_window(&w);
+        let _ = w.eval(format!("window.__moraDispatchRoomJoin?.({payload});"));
+    });
 }
 struct Maintenance<'a>(&'a AtomicBool);
 impl Drop for Maintenance<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
@@ -859,11 +903,7 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
         tray.build(app)?;
         let launch_args: Vec<String> = env::args().collect();
         if let Some((code, relay)) = parse_mora_join_arg(&launch_args) {
-            let win_clone = window.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(1200));
-                dispatch_room_join(&win_clone, &code, relay.as_deref());
-            });
+            dispatch_room_join(app, &window, &code, relay.as_deref());
         }
     }
     let w = window.clone();
@@ -975,7 +1015,7 @@ fn main() {
             if env::var_os("AUTOMIX_TEST").is_none() {
                 if let Some(w) = app.get_webview_window("main") {
                     if let Some((code, relay)) = parse_mora_join_arg(&args) {
-                        dispatch_room_join(&w, &code, relay.as_deref());
+                        dispatch_room_join(app, &w, &code, relay.as_deref());
                     } else {
                         show_window(&w);
                     }
