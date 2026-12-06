@@ -2,6 +2,25 @@ import AVFoundation
 import Foundation
 import CryptoKit
 
+/// Failures that only the app's server can persist. The preparation and mix-host tests compile
+/// this file without NativeServerApp, so the app installs the real sender and the tests leave it unset.
+enum NativeServerReporting {
+    private final class Sink: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handler: ((String, [String: String]) -> Void)?
+        func install(_ handler: @escaping (String, [String: String]) -> Void) {
+            lock.lock(); self.handler = handler; lock.unlock()
+        }
+        func report(_ path: String, _ body: [String: String]) {
+            lock.lock(); let handler = self.handler; lock.unlock()
+            handler?(path, body)
+        }
+    }
+    private static let sink = Sink()
+    static func install(_ handler: @escaping (String, [String: String]) -> Void) { sink.install(handler) }
+    static func report(_ path: String, body: [String: String]) { sink.report(path, body) }
+}
+
 /// One sleeping producer, released by native audible-track changes, not by page timers.
 final class NativePreparationGate: @unchecked Sendable {
     private let lock = NSLock()
@@ -233,7 +252,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     if let entry = item["entryId"] as? String, hadRestored, !restoredFallback.contains(entry) {
                         restoredFallback.insert(entry)
                         if let bad = (source["substitutes"] as? [String])?.first {
-                            Task { _ = try? await NativeServerApp.request("POST", "/api/mobile/yandex-substitute-failed", body: ["url": bad]) }
+                            NativeServerReporting.report("/api/mobile/yandex-substitute-failed", body: ["url": bad])
                         }
                         retries = 0
                         cursor -= 1

@@ -481,7 +481,7 @@ final class NativeMixHost {
                             // retry once with the normal account stream.
                             if !((attemptSource["substitutes"] as? [String])?.isEmpty ?? true), !ticket.cancelled {
                                 if let bad = (attemptSource["substitutes"] as? [String])?.first {
-                                    Task { _ = try? await NativeServerApp.request("POST", "/api/mobile/yandex-substitute-failed", body: ["url": bad]) }
+                                    NativeServerReporting.report("/api/mobile/yandex-substitute-failed", body: ["url": bad])
                                 }
                                 attemptSource.removeValue(forKey: "substitutes")
                                 try? FileManager.default.removeItem(at: downloaded)

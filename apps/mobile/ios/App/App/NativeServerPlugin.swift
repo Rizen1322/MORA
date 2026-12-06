@@ -23,6 +23,9 @@ enum NativeServerApp {
     }
 
     static func start(onMessage: @escaping ([String: Any]) -> Void) throws {
+        NativeServerReporting.install { path, body in
+            Task { _ = try? await NativeServerApp.request("POST", path, body: body) }
+        }
         let handler: ([String: Any]) -> Void = { message in
             if message["t"] as? String == "ready", !booted { FileManager.default.createFile(atPath: bootedMarker.path, contents: nil) }
             onMessage(message)
