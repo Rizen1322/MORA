@@ -1275,6 +1275,8 @@ final class NativeMixHost {
                 "mixingAllowed": allowed,
                 "genre": pcm["genre"] ?? item["genre"] ?? NSNull(),
                 "analysis": item["analysis"] ?? NSNull(),
+                "album": item["album"] ?? "", "albumArtist": item["albumArtist"] ?? "",
+                "trackNo": item["trackNo"] ?? NSNull(), "discNo": item["discNo"] ?? NSNull(),
             ]
         }
 

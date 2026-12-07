@@ -254,6 +254,18 @@ final class NativeYandexCatalog {
         }
     }
 
+    func artistTracks(_ id: String, page: Int) async throws -> (tracks: [[String: Any]], more: Bool) {
+        guard let id = Self.numericId(id), (0...100).contains(page) else {
+            throw Failure(statusCode: 400, message: "Некорректная страница каталога")
+        }
+        let result = try await cached("artist-tracks:\(id):\(page)") { apiBase in
+            let response = Self.object(try await self.call(method: "GET", path: "/artists/\(id)/tracks?page=\(page)&page-size=50"))
+            let tracks = Self.list(response["tracks"]).compactMap { Self.track($0, apiBase: apiBase) }
+            return ["tracks": tracks, "more": page < 100 && Self.more(response, page: page)]
+        }
+        return (result["tracks"] as? [[String: Any]] ?? [], result["more"] as? Bool == true)
+    }
+
     func artistPage(_ id: String, page: Int = 0) async throws -> [String: Any] {
         guard let cleanId = Self.numericId(id) else {
             throw Failure(statusCode: 400, message: "Некорректный ID каталога")
@@ -262,8 +274,13 @@ final class NativeYandexCatalog {
             throw Failure(statusCode: 400, message: "Некорректная страница каталога")
         }
         return try await cached("artist:\(cleanId):\(page)") { apiBase in
+            let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "year")])
+            if page > 0 {
+                let direct = Self.object(try await self.call(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)"))
+                let albums = Self.list(direct["albums"]).compactMap { Self.album($0, apiBase: apiBase) }
+                return ["albums": albums, "hasMoreAlbums": Self.more(direct, page: page)]
+            }
             async let briefLoad: Any = self.call(method: "GET", path: "/artists/\(cleanId)/brief-info")
-            let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "rating")])
             async let directLoad = self.callResult(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)")
 
             let brief = Self.object(try await briefLoad)
@@ -276,9 +293,7 @@ final class NativeYandexCatalog {
             let direct: [String: Any]?
             switch directResult {
             case .success(let value): direct = Self.object(value)
-            case .failure(let err):
-                if page > 0 { throw err }
-                direct = nil
+            case .failure: direct = nil
             }
             let albums = Self.list(direct?["albums"] ?? brief["albums"]).compactMap { Self.album($0, apiBase: apiBase) }
             let popRaw = brief["popularTracks"] ?? Self.object(rawArtist)["popularTracks"]

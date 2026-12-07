@@ -194,3 +194,11 @@ it('serves yandex credentials only when x-mora-native matches moraHost.internalT
     g.moraHost = prevHost;
   }
 });
+
+it('shares in-flight URL resolution between overlapping native queue updates', async () => {
+  const resolve = vi.fn(async () => ({ kind: 'direct', url: 'https://audio.test/stream.mp3' }));
+  const s = svc(resolve);
+  const [a, b] = await Promise.all([nativeSources(s, list(1), 't0'), nativeSources(s, list(1), 't0')]);
+  expect(a.items[0].source).toEqual(b.items[0].source);
+  expect(resolve).toHaveBeenCalledTimes(1);
+});

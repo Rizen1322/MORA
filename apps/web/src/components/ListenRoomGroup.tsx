@@ -712,7 +712,7 @@ export function ListenRoomGroup() {
                     type="button"
                     className="room-transport-btn"
                     title={tr('Следующий трек', 'Next track')}
-                    onClick={() => (isHost ? void controller.nextTrack() : void sendCommand('next'))}
+                    onClick={() => (isHost ? void controller.nextTrack('skip', true) : void sendCommand('next'))}
                   >
                     <SkipForward size={16} weight="fill" />
                     <span>{tr('Скип', 'Skip')}</span>

@@ -708,12 +708,16 @@ describe('Yandex full MP3 import through local API/download fixtures', () => {
         playable: true,
         artists: [{ id: '42', name: 'Fast Artist' }],
         albumId: '10',
+        position: 3,
+        disc: 2,
       });
       expect(id).toBeTruthy();
       expect(seen.length).toBe(requests);
       const row = a.services.lib.get(id!)!;
       expect(row.title).toBe('Fast Track');
       expect(row.duration).toBe(195);
+      expect(row.track_no).toBe(3);
+      expect(row.disc_no).toBe(2);
     } finally {
       a.services.providers.yandex.metadataOnlyImport = prev;
     }

@@ -102,9 +102,9 @@ struct NativePageView: View {
     private var isProfile: Bool {
         let parts = activePath.split(separator: "/")
         guard waveSource == nil, let first = parts.first else { return false }
-        if first == "artist" || first == "album" { return true }
+        if first == "artist" || first == "album" || first == "playlist" { return true }
         return ["catalog", "public", "soundcloud"].contains(first) && parts.count > 1
-            && (parts[1] == "artist" || parts[1] == "album")
+            && (parts[1] == "artist" || parts[1] == "album" || parts[1] == "playlist")
     }
 
     @ViewBuilder private func profileBackdrop(_ current: NativePage?) -> some View {
@@ -112,7 +112,7 @@ struct NativePageView: View {
             let preview = store.catalogPreview?.path == activePath ? store.catalogPreview : nil
             let art: (String, String?) = {
                 if case .hero(_, let title, _, _, let cover, _, _) = current?.sections.first?.rows.first {
-                    return (title, cover)
+                    return (title, cover ?? currentPlaylistId.flatMap { store.playlistCovers(for: $0).first })
                 }
                 return (preview?.title ?? "", preview?.cover)
             }()
@@ -561,7 +561,7 @@ struct NativePageView: View {
 
         case .button(let title, let symbol, let act, let style, let disabled, let confirmRow, let promptRow):
             let primary = style == "primary", destructive = style == "destructive"
-            let catalogMore = catalog && !primary && !destructive && act.name == "catalogMore"
+            let catalogMore = catalog && !primary && !destructive && NativeCatalogState.supports(act.name)
             let btn = Button(role: destructive ? .destructive : nil) {
                 if let confirmRow { confirm = (confirmRow, act) }
                 else if let promptRow { promptText = promptRow.initial; prompt = (promptRow, act) }
@@ -773,7 +773,7 @@ struct NativePageView: View {
                 }
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
-                .listRowBackground(Color.moraBackground)
+                .listRowBackground(isProfile ? Color.clear : Color.moraBackground)
             }
 
         case .shelf(let items):
@@ -1006,6 +1006,7 @@ struct NativePageView: View {
         Task { @MainActor in
             do {
                 _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": ["respectAlbums": !on]])
+                NativeQueueController.shared.refreshUpcomingTransitions()
             } catch {
                 albumTransitions = !on
                 store.show("Не удалось сохранить переходы: \(error.localizedDescription)")

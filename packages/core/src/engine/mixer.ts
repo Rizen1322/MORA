@@ -1573,7 +1573,7 @@ export class MixerCore {
       );
     }
     if (tr.echoDelayPointsFrames) this.echo.setDelayMap(tr.echoDelayPointsFrames, this.clock);
-    if (tr.echoClearFrame !== undefined) this.echo.limitTailAt(this.clock + tr.echoClearFrame, Math.round(this.sampleRate * 0.05));
+    if (tr.echoClearFrame !== undefined) this.echo.limitTailAt(this.clock + tr.echoClearFrame, Math.round(this.sampleRate * 0.12));
     if (tr.reverb) {
       this.transitionReverb.configure({
         decay: tr.reverb.decay,

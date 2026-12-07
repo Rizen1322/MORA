@@ -1551,7 +1551,7 @@ export class PlayerController {
   }
 
   /** User pressed "next". */
-  async nextTrack(reason: 'skip' | 'dislike' = 'skip'): Promise<void> {
+  async nextTrack(reason: 'skip' | 'dislike' = 'skip', immediate = false): Promise<void> {
     this.traceAction('nexttrack');
     const intent = ++this.previewRevision;
     if (this.native) {
@@ -1566,7 +1566,7 @@ export class PlayerController {
         if (revision !== this.nativeRevision) return;
         this.nativeSkip = true;
         try {
-          const state = await this.nativeMix.command('nexttrack');
+          const state = await this.nativeMix.command('nexttrack', immediate ? 'immediate' : undefined);
           if (revision === this.nativeRevision && intent === this.previewRevision) this.onNativeState(state);
         } catch { this.nativeSkip = false; }
         return;
@@ -1621,7 +1621,7 @@ export class PlayerController {
     // A manual Next advances the queue even though automatic playback repeats.
     if (this.next && this.next.entry.entryId !== this.state.queue[n]?.entryId) this.invalidateNext();
     const request = { current: cur, generation: this.generation, revision: this.preparationRevision,
-      quick: this.instantNext || reason === 'dislike' || this.next?.plan.debug.requested === true || this.next?.plan.method === 'skip_fade' };
+      quick: immediate || this.instantNext || reason === 'dislike' || this.next?.plan.debug.requested === true || this.next?.plan.method === 'skip_fade' };
     this.nextRequest = request;
     this.skipStreak = 0;
     const isRelevant = () => this.nextRequest === request && this.current === cur && request.generation === this.generation &&

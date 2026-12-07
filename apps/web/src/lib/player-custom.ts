@@ -87,6 +87,7 @@ export interface PlayerCustomConfig {
 }
 
 const STORAGE_KEY = 'mora.playerCustom.v1';
+const PENDING_KEY = STORAGE_KEY + '.pending';
 const STYLE_EL_ID = 'mora-custom-player-css';
 const ALL_BLOCKS = Object.keys(PLAYER_BLOCKS) as PlayerBlockId[];
 const ALL_HOME_BLOCKS = Object.keys(HOME_BLOCKS) as HomeBlockId[];
@@ -408,17 +409,28 @@ let appearanceRevision = 0;
 let pendingAppearance: PlayerCustomConfig | undefined;
 let savingAppearance = false;
 
+let desktopAppearanceWrite: Promise<void> = Promise.resolve();
+
+export function flushDesktopAppearance(): Promise<void> {
+  return desktopAppearanceWrite;
+}
+
 function saveDesktopAppearance(cfg: PlayerCustomConfig): void {
   const save = desktop?.saveAppearance;
   if (!save) return;
+  const serialized = JSON.stringify(cfg);
+  try { localStorage.setItem(PENDING_KEY, serialized); } catch { /* use the in-memory write */ }
   pendingAppearance = cfg;
   if (savingAppearance) return;
   savingAppearance = true;
-  void (async () => {
+  desktopAppearanceWrite = (async () => {
     while (pendingAppearance) {
       const next = pendingAppearance;
       pendingAppearance = undefined;
-      try { await save(next); } catch { /* localStorage already holds the latest edit */ }
+      try {
+        await save(next);
+        if (localStorage.getItem(PENDING_KEY) === JSON.stringify(next)) localStorage.removeItem(PENDING_KEY);
+      } catch { /* Retry the locally saved edit on next launch. */ }
     }
     savingAppearance = false;
   })();
@@ -428,6 +440,14 @@ export async function restoreDesktopAppearance(): Promise<void> {
   if (!desktop?.getAppearance) return;
   const revision = appearanceRevision;
   try {
+    let pending: string | null = null;
+    try { pending = localStorage.getItem(PENDING_KEY); } catch { /* storage disabled */ }
+    if (pending) {
+      const config = sanitizePlayerCustom(JSON.parse(pending));
+      setPlayerCustom(config);
+      saveDesktopAppearance(config);
+      return;
+    }
     const saved = await desktop.getAppearance();
     if (revision !== appearanceRevision) return;
     if (saved) setPlayerCustom(sanitizePlayerCustom(saved));

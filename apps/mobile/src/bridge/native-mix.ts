@@ -241,7 +241,7 @@ export function createNativeMix(port: NativeMixPort, hooks: { prepare(): Promise
       if (typeof seekTime === 'object' && seekTime !== null) {
         return port.nativeMixCommand({ action, style: seekTime.style });
       }
-      return port.nativeMixCommand({ action, seekTime });
+      return port.nativeMixCommand({ action, seekTime: typeof seekTime === 'number' ? seekTime : undefined });
     },
   };
 }

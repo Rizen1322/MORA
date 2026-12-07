@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 export const OP_HANDSHAKE = 0;
 export const OP_FRAME = 1;
 export const OP_CLOSE = 2;
+export const OP_PING = 3;
+export const OP_PONG = 4;
 
 const validClientId = value => typeof value === 'string' && /^\d{17,20}$/.test(value);
 const MORA_CLIENT_ID = '1577751786113081463';
@@ -501,6 +503,7 @@ export class DiscordRpc {
       this.socket.write(frame);
     } catch {
       this.teardownSocket(false);
+      this.scheduleReconnect();
     }
   }
 
@@ -515,6 +518,7 @@ export class DiscordRpc {
       this.socket.write(frame);
     } catch {
       this.teardownSocket(false);
+      this.scheduleReconnect();
     }
   }
 
@@ -600,10 +604,16 @@ export class DiscordRpc {
     this.handshakeTimer.unref?.();
 
     socket.on('data', chunk => {
+      if (this.socket !== socket) return;
       this.rxBuffer = Buffer.concat([this.rxBuffer, Buffer.from(chunk)]);
       const { frames, rest } = decodeIpcFrames(this.rxBuffer);
       this.rxBuffer = rest;
       for (const frame of frames) {
+        if (frame.opcode === OP_PING) {
+          try { socket.write(encodeIpcFrame(OP_PONG, frame.payload)); }
+          catch { this.teardownSocket(false); this.scheduleReconnect(); return; }
+          continue;
+        }
         if (frame.opcode === OP_CLOSE) {
           this.invalidClient = frame.payload?.code === 4000 && /client id/i.test(frame.payload?.message ?? '');
           this.lastError = this.invalidClient ? 'Discord отклонил Application ID' : 'Discord закрыл соединение';
@@ -616,6 +626,7 @@ export class DiscordRpc {
             clearTimeout(this.handshakeTimer);
             this.handshakeTimer = null;
             this.ready = true;
+            this.lastError = null;
             this.backoffMs = this.reconnectMinMs;
             this.lastSentSig = null;
             this.lastSentStart = null;

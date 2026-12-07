@@ -588,9 +588,10 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
 
     if (cmd.type === 'next') {
       useApp.getState().toast(tr(`${cmd.by}: следующий трек`, `${cmd.by}: skipped track`));
-      void controller.nextTrack();
+      void controller.nextTrack('skip', true);
     } else if (cmd.type === 'toggle') {
-      controller.toggle();
+      if (room.playback.playing) controller.pause();
+      else void controller.resume().catch(() => {});
     }
   }, [isHost, room, tr]);
 
@@ -666,18 +667,6 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
     if (!playback.trackId && !playback.title) return;
     const key = playingKey(playback);
 
-    const syncGuestUpcomingQueue = async () => {
-      for (const item of mergedUpcoming) {
-        if (latest.current.membership?.memberId !== memberId) return;
-        if (latest.current.room && playingKey(latest.current.room.playback) !== key) return;
-        const queued = await resolveRoomTrack(item).catch(() => null);
-        if (!queued || latest.current.membership?.memberId !== memberId) return;
-        if (latest.current.room && playingKey(latest.current.room.playback) !== key) return;
-        if (controller.state.queue.some((entry) => entry.trackId === queued)) continue;
-        controller.addToQueue([queued]);
-      }
-    };
-
     const snap = controller.state;
     const activeId = snap.queue[snap.index]?.trackId;
     if (activeId && (activeId === playback.trackId || (mirror.current?.key === key && mirror.current.localId === activeId))
@@ -687,9 +676,6 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
       if (Math.abs(snap.position - position) > 1.2) controller.seek(position);
       if (playback.playing && snap.status !== 'playing') void controller.resume().catch(() => {});
       else if (!playback.playing && snap.status === 'playing') controller.pause();
-      if (mergedUpcoming.length > 0 && !resolving.current) {
-        void syncGuestUpcomingQueue();
-      }
       return;
     }
     if (resolving.current || (mirror.current?.key === key && Date.now() < mirror.current.retryAt)) return;
@@ -701,9 +687,14 @@ export function ListenRoomProvider({ children }: { children: ReactNode }) {
         || playingKey(now.room.playback) !== key) return;
       await controller.playTracks([id], 0, { type: 'library', label: `${tr('Комната', 'Room')} ${room.code}`, room: true },
         undefined, { paused: !now.room.playback.playing, position: targetPosition(now.room.playback, clockOffsetMs) });
+      const current = latest.current;
+      if (current.membership?.memberId !== memberId || !current.membership.syncEnabled || !current.room
+        || playingKey(current.room.playback) !== key) return;
       mirror.current = { key, localId: id, retryAt: Date.now() + 8000 };
-      resolving.current = false;
-      await syncGuestUpcomingQueue();
+      if (current.room.playback.playing !== now.room.playback.playing) {
+        if (current.room.playback.playing) await controller.resume();
+        else controller.pause();
+      }
     }).catch(() => { /* Keep polling when this recording is temporarily unavailable. */ })
       .finally(() => { resolving.current = false; });
   }, [clockOffsetMs, isHost, memberId, room, syncEnabled, tr]);

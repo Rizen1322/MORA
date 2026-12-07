@@ -382,7 +382,9 @@ final class NativeMixAnalysis: @unchecked Sendable {
             // Never retain source URLs or credentials in the analysis queue/cache.
             self.value = ["id": value["trackId"] ?? "", "entryId": pcm["entryId"] ?? "", "duration": Double(frames) / 48000,
                           "genre": value["genre"] as? String ?? "", "mixingAllowed": value["mixingAllowed"] ?? false,
-                          "analysis": value["analysis"] ?? NSNull()]
+                          "analysis": value["analysis"] ?? NSNull(),
+                          "album": value["album"] ?? "", "albumArtist": value["albumArtist"] ?? "",
+                          "trackNo": value["trackNo"] ?? NSNull(), "discNo": value["discNo"] ?? NSNull()]
             url = folder.appendingPathComponent("\(UUID().uuidString).mir-pcm")
             // A private hard link pins the PCM independently of playback pruning.
             try FileManager.default.linkItem(at: folder.appendingPathComponent("\(file).f32le"), to: url)

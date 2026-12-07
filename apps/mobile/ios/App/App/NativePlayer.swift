@@ -2437,26 +2437,41 @@ private struct NativeQueueModes: View {
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: model.modes)
     }
     private func mode(_ mode: String, symbol: String, label: String, on: Bool, disabled: Bool = false) -> some View {
-        Button { model.playbackMode(mode) } label: {
-            Group {
-                if mode == "automix" {
-                    HStack(spacing: -7) {
-                        Circle().stroke(lineWidth: 2.2)
-                        Circle().fill().overlay(Circle().fill(on ? Color.moraMint : Color.moraBackground).frame(width: 3.5, height: 3.5))
-                    }.frame(width: 26, height: 17)
-                } else { Image(systemName: symbol).font(.callout.weight(.semibold)).contentTransition(.symbolEffect(.replace)) }
-            }
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .foregroundStyle(on ? Color.moraMint : Color.moraTextPrimary.opacity(0.72))
-            .background(on ? Color.moraMint.opacity(0.20) : Color.white.opacity(0.08), in: Capsule())
-            .overlay(Capsule().stroke(on ? Color.moraMint.opacity(0.40) : Color.white.opacity(0.10), lineWidth: 0.5))
-            .opacity(disabled ? 0.35 : 1)
+        Button {
+            model.playbackMode(mode)
+        } label: {
+            modeLabel(mode: mode, symbol: symbol, on: on, disabled: disabled)
         }
         .buttonStyle(MoraPressStyle(scale: 0.94)).disabled(disabled)
         .accessibilityLabel(label).accessibilityValue(on ? "Включено" : "Выключено")
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityHint(disabled ? "В волне порядок подбирается автоматически" : "Изменить режим воспроизведения")
         .accessibilityIdentifier("queue." + mode)
+    }
+
+    @ViewBuilder
+    private func modeLabel(mode: String, symbol: String, on: Bool, disabled: Bool) -> some View {
+        let tint: Color = on ? .moraMint : Color.moraTextPrimary.opacity(0.72)
+        let fill: Color = on ? Color.moraMint.opacity(0.20) : Color.white.opacity(0.08)
+        let border: Color = on ? Color.moraMint.opacity(0.40) : Color.white.opacity(0.10)
+        Group {
+            if mode == "automix" {
+                HStack(spacing: -7) {
+                    Circle().stroke(lineWidth: 2.2)
+                    Circle().fill().overlay(Circle().fill(on ? Color.moraMint : Color.moraBackground).frame(width: 3.5, height: 3.5))
+                }
+                .frame(width: 26, height: 17)
+            } else {
+                Image(systemName: symbol)
+                    .font(.callout.weight(.semibold))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .foregroundStyle(tint)
+        .background { Capsule().fill(fill) }
+        .overlay { Capsule().stroke(border, lineWidth: 0.5) }
+        .opacity(disabled ? 0.35 : 1)
     }
 }
 
@@ -2571,7 +2586,6 @@ private struct NativeScrubberTrack: View {
             guard let end = mixEndFrac else { return nil }
             return max(2, width * CGFloat(max(0, end - start)))
         }
-        let bEntryX: CGFloat? = state.mixBEntry.map { width * CGFloat(min(1, max(0, $0 / duration))) }
         let inMixZone: Bool = state.blending || (state.mixStart.map { shown >= $0 } ?? false)
 
         ZStack(alignment: .leading) {
@@ -2598,8 +2612,7 @@ private struct NativeScrubberTrack: View {
                     inMixZone: inMixZone,
                     primaryInk: primaryInk,
                     mixX: mixX,
-                    mixW: mixW,
-                    bEntryX: bEntryX
+                    mixW: mixW
                 )
             }
         }
@@ -2672,7 +2685,6 @@ private struct NativeScrubberBar: View {
     let primaryInk: Color
     let mixX: CGFloat?
     let mixW: CGFloat?
-    let bEntryX: CGFloat?
 
     private var fill: LinearGradient {
         if inMixZone {
@@ -2717,12 +2729,6 @@ private struct NativeScrubberBar: View {
                 .frame(width: 2.5, height: isDragging ? 13 : 9)
                 .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
                 .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
-        }
-        if let bEntryX, abs(bEntryX - (mixX ?? -999)) > 4 {
-            Capsule()
-                .fill(Color.moraGold)
-                .frame(width: 2.5, height: isDragging ? 13 : 9)
-                .offset(x: min(max(0, bEntryX - 1.25), max(0, width - 2.5)))
         }
         if isDragging {
             Circle()

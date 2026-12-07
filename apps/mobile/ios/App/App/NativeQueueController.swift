@@ -189,7 +189,7 @@ import Foundation
 
     func enqueue(trackIds: [String], next: Bool) async throws {
         guard !trackIds.isEmpty else { return }
-        if entries.isEmpty || !NativeMixHost.shared.active {
+        if entries.isEmpty {
             try await play(trackIds: trackIds, at: 0, context: Context(type: "queue", id: nil, label: "Очередь"))
             return
         }
@@ -205,7 +205,7 @@ import Foundation
         }
         saveCurrentPosition()
         onStateChange?()
-        scheduleSync()
+        scheduleSync(preservePendingSkip: !next)
     }
 
     func editQueue(action: String, entryId: String, after: String? = nil) async throws {
@@ -1007,6 +1007,10 @@ import Foundation
         if isWave { Task { @MainActor in await topUpWaveIfNeeded() } }
         Task { @MainActor in await prefetchUpcomingIfNeeded() }
         return true
+    }
+
+    func refreshUpcomingTransitions() {
+        if NativeMixHost.shared.active { scheduleSync(preservePendingSkip: true) }
     }
 
     private func scheduleSync(offset: Int = 0, preservePendingSkip: Bool = false) {

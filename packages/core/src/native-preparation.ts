@@ -16,6 +16,10 @@ export interface NativePreparationItem {
   artist: string;
   duration: number;
   genre?: string;
+  album?: string;
+  albumArtist?: string;
+  trackNo?: number | null;
+  discNo?: number | null;
   mixingAllowed: boolean;
   source: NativeMediaSource;
   analysis?: TrackAnalysis | null;

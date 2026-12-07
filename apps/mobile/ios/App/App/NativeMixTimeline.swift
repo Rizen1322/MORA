@@ -53,10 +53,20 @@ enum NativeMixTimeline {
         return requestedFrom <= currentIndex ? nil : 0
     }
 
+    static func respectsAlbum(_ a: [String: Any], _ b: [String: Any], settings: [String: Any]) -> Bool {
+        guard settings["respectAlbums"] as? Bool != false,
+              let album = a["album"] as? String, !album.isEmpty, album == b["album"] as? String,
+              a["albumArtist"] as? String == b["albumArtist"] as? String,
+              let first = a["trackNo"] as? Int, let second = b["trackNo"] as? Int else { return false }
+        let discA = a["discNo"] as? Int ?? 1, discB = b["discNo"] as? Int ?? 1
+        return discA == discB ? second - 1 == first : discB - 1 == discA && second == 1
+    }
+
     /// Duration-only equal-power reserve; never waits for JavaScriptCore/MIR.
     static func reserve(before: [String: Any], next: [String: Any], frames: Int, settings: [String: Any]) -> [String: Any]? {
         guard before["mixingAllowed"] as? Bool == true, next["mixingAllowed"] as? Bool == true,
               let a = before["duration"] as? Double, a.isFinite, a > 0, frames > 0 else { return nil }
+        guard !respectsAlbum(before, next, settings: settings) else { return nil }
         let plain = settings["enabled"] as? Bool == false
         if plain && settings["crossfadeEnabled"] as? Bool == false { return nil }
         let method = plain ? "crossfade" : "fallback_crossfade"

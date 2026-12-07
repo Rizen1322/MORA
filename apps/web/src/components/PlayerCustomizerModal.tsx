@@ -9,6 +9,7 @@ import {
   HOME_BLOCKS,
   importPlayerCustomJson,
   inspectPlayerCss,
+  flushDesktopAppearance,
   OPEN_APPEARANCE_EDITOR,
   openAppearanceEditor,
   PLAYER_BLOCKS,
@@ -283,6 +284,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     setUnsafeBusy(true);
     setPluginUnsafeScripts(next);
     try {
+      await flushDesktopAppearance();
       const res = await fetch('/api/desktop/plugin-unsafe-mode', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -19,6 +19,7 @@ struct NativeTrack: Equatable, Identifiable {
     /// Plays without the internet (downloaded, or a file of the library).
     let offline: Bool
     let provider: String, sourceKind: String
+    let catalogArtists: [NativeCatalogLink]
     let pinned: Bool
     /// Lowercased, ё → е: what search-as-you-type matches against.
     let key: String
@@ -44,6 +45,20 @@ struct NativeTrack: Equatable, Identifiable {
         offline = value["offline"] as? Bool == true
         provider = value["provider"] as? String ?? "local"
         sourceKind = value["sourceKind"] as? String ?? value["source_kind"] as? String ?? ""
+        let refs = value["catalogArtists"] as? [[String: Any]] ?? []
+        let prefix: String
+        let pattern: String
+        switch provider {
+        case "yandex": prefix = "/catalog/artist/"; pattern = "^[0-9]{1,20}$"
+        case "youtube": prefix = "/public/artist/"; pattern = "^UC[\\w-]{22}$"
+        case "soundcloud": prefix = "/soundcloud/artist/"; pattern = "^[0-9]{1,20}$"
+        default: prefix = ""; pattern = "^$"
+        }
+        catalogArtists = refs.compactMap { ref in
+            guard !prefix.isEmpty, let id = ref["id"] as? String, id.range(of: pattern, options: .regularExpression) != nil,
+                  let name = ref["name"] as? String, !name.isEmpty else { return nil }
+            return NativeCatalogLink(["id": id, "title": name, "path": prefix + id])
+        }
         pinned = (value["pinned"] as? NSNumber)?.boolValue == true
         key = NativeSearchText.normalize("\(title) \(artist) \(album)")
     }
@@ -92,11 +107,13 @@ struct NativeArtistStation: Identifiable {
 
 struct NativePlaylist: Equatable, Identifiable {
     let id: String, name: String, count: Int, cover: String?
+    let createdAt: Double
     init?(_ value: [String: Any]) {
         guard let id = value["id"] as? String else { return nil }
         self.id = id
         name = value["name"] as? String ?? ""
         count = value["count"] as? Int ?? 0
+        createdAt = (value["created_at"] as? NSNumber)?.doubleValue ?? 0
         cover = value["cover"] as? String
     }
 }
@@ -462,7 +479,7 @@ enum NativePreviewResume {
             && current["epoch"] as? Int == paused["epoch"] as? Int
     }
 }
-struct NativeCatalogLink: Identifiable {
+struct NativeCatalogLink: Identifiable, Equatable {
     let id: String, title: String, detail: String, path: String
     let cover: String?
     init?(_ value: [String: Any]) {

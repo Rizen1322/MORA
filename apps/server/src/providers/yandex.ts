@@ -729,7 +729,7 @@ export class YandexProvider implements Provider {
 
   /** Fast metadata-only import for trusted mobile catalog/search hits that already carry verified metadata. */
   fastImportMetadata(
-    t: ExternalTrack & { artists?: { id?: string | number; name?: string }[]; albumId?: string | number | null },
+    t: ExternalTrack & { artists?: { id?: string | number; name?: string }[]; albumId?: string | number | null; position?: number; disc?: number },
   ): string | null {
     if (!this.metadataOnlyImport || !t || t.playable === false) return null;
     const rawId = typeof t.externalId === 'string' || typeof t.externalId === 'number' ? String(t.externalId) : '';
@@ -765,8 +765,8 @@ export class YandexProvider implements Provider {
       duration,
       year: null,
       genre: '',
-      trackNo: null,
-      discNo: null,
+      trackNo: Number.isSafeInteger(t.position) && t.position! > 0 ? t.position! : null,
+      discNo: Number.isSafeInteger(t.disc) && t.disc! > 0 ? t.disc! : null,
       coverId: null,
       meta: {
         pageUrl: `https://music.yandex.ru/track/${baseId}`,

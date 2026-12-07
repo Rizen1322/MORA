@@ -855,7 +855,7 @@ impl Musical {
             self.echo.set_delay_map(tr.echo_delay_points_frames.clone(), self.clock);
         }
         if let Some(end) = tr.echo_clear_frame {
-            self.echo.limit_tail_at(self.clock + end, round(self.sr * 0.05));
+            self.echo.limit_tail_at(self.clock + end, round(self.sr * 0.12));
         }
         if let Some(rev) = &tr.reverb {
             self.transition_reverb.configure(

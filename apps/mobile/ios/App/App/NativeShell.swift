@@ -1259,6 +1259,10 @@ final class NativeShellStore: ObservableObject {
         if let cover = (raw["coverUrl"] as? String) ?? (raw["cover"] as? String), !cover.isEmpty {
             dict["cover"] = cover
         }
+        dict["catalogArtists"] = raw["artists"]
+        if provider != "yandex", let artistId = (raw["artistId"] ?? raw["artist_id"]) as? String {
+            dict["catalogArtists"] = [["id": artistId, "name": raw["artist"] as? String ?? ""]]
+        }
         if let track = NativeTrack(dict) {
             byId[id] = track
         }
@@ -1315,11 +1319,11 @@ final class NativeShellStore: ObservableObject {
             } else {
                 list.shuffle()
             }
-            ordered = Array(list.prefix(25))
+            ordered = list
         } else {
             let clamped = max(0, min(rawTracks.count - 1, startIndex))
             let tail = rawTracks[clamped...].filter { $0["playable"] as? Bool != false }
-            ordered = Array((tail.isEmpty ? playable : tail).prefix(25))
+            ordered = tail.isEmpty ? playable : Array(tail)
         }
 
         let first = ordered.removeFirst()
@@ -1327,6 +1331,8 @@ final class NativeShellStore: ObservableObject {
         let firstId = try await ensureCatalogTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
         guard gen == catalogPlayGeneration else { return }
         try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
+        guard gen == catalogPlayGeneration, let firstEntryId = NativeQueueController.shared.currentEntry?.entryId,
+              NativeQueueController.shared.currentEntry?.trackId == firstId else { return }
         if shuffle != NativeQueueController.shared.shuffle {
             try? await NativeQueueController.shared.setMode("shuffle")
         }
@@ -1342,7 +1348,7 @@ final class NativeShellStore: ObservableObject {
                 remaining.removeFirst(chunk.count)
                 guard gen == self.catalogPlayGeneration,
                       NativeQueueController.shared.context == context,
-                      NativeQueueController.shared.entries.contains(where: { $0.trackId == firstId }) else { return }
+                      NativeQueueController.shared.entries.contains(where: { $0.entryId == firstEntryId }) else { return }
                 var ids: [String] = []
                 for item in chunk {
                     guard gen == self.catalogPlayGeneration else { return }
@@ -1353,7 +1359,8 @@ final class NativeShellStore: ObservableObject {
                 }
                 if !ids.isEmpty,
                    gen == self.catalogPlayGeneration,
-                   NativeQueueController.shared.context == context {
+                   NativeQueueController.shared.context == context,
+                   NativeQueueController.shared.entries.contains(where: { $0.entryId == firstEntryId }) {
                     try? await NativeQueueController.shared.enqueue(trackIds: ids, next: false)
                 }
             }
@@ -1384,6 +1391,12 @@ final class NativeShellStore: ObservableObject {
             let currentReaction = (track["reaction"] as? NSNumber)?.intValue ?? 0
             let wanted = kind == "like" ? 1 : -1
             let next = currentReaction == wanted ? 0 : wanted
+            if next == 1, NativeDownloadManager.shared.autoLiked {
+                let id = try await ensureCatalogTrack(track, provider: provider)
+                react(id: id, value: 1)
+                catalog.setExternalReaction(provider: provider, externalId: externalId, value: 1)
+                return true
+            }
             let escaped = Self.catalogPathComponent(externalId)
             let res = try await NativeServerApp.request("POST", "/api/catalog/yandex/tracks/\(escaped)/reaction", body: ["value": next])
             let finalValue = (res["value"] as? NSNumber)?.intValue ?? next
@@ -1475,6 +1488,13 @@ final class NativeShellStore: ObservableObject {
             let current = (item["reaction"] as? NSNumber)?.intValue ?? 0
             let wanted = kind == "like" ? 1 : -1
             let next = current == wanted ? 0 : wanted
+            if next == 1, NativeDownloadManager.shared.autoLiked {
+                let id = try await ensureCatalogTrack(item, provider: "yandex")
+                react(id: id, value: 1)
+                let updated = catalog.updateSearchSessionTrack(sessionId: sessionId, externalId: externalId, reaction: 1,
+                    libraryTrackId: id, saved: true, lookup: { self.localCatalogTrack(provider: $0, externalId: $1) })
+                return (nil, nil, updated.flatMap(NativeSearchResults.init))
+            }
             let res = try await NativeServerApp.request("POST", "/api/catalog/yandex/tracks/\(Self.catalogPathComponent(externalId))/reaction", body: ["value": next])
             let finalValue = (res["value"] as? NSNumber)?.intValue ?? next
             if let sync = res["sync"] as? [String: Any], let st = sync["status"] as? String, st == "error" || st == "pending" {
@@ -1552,7 +1572,7 @@ final class NativeShellStore: ObservableObject {
         } else {
             album = nil
         }
-        return (album, artists)
+        return (album, track.catalogArtists.isEmpty ? artists : track.catalogArtists)
     }
 
     func receive(_ value: [String: Any]) -> Bool {

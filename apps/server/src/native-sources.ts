@@ -12,7 +12,7 @@ import { readRecipe, recipeContext, type RecipeContext } from './phrase-recipes.
 const RESOLVE_TIMEOUT_MS = 20000;
 // A growing Wave reserve is handed off several times; stream addresses outlive 30 min, so do not re-run yt-dlp each time.
 const RESOLVED_TTL_MS = 30 * 60 * 1000;
-const resolvedBy = new WeakMap<Services, Map<string, { source: NativeMediaSource; at: number }>>();
+const resolvedBy = new WeakMap<Services, Map<string, { source?: NativeMediaSource; pending?: Promise<NativeMediaSource>; at: number }>>();
 /** The restored-audio switch changes the source shape, so cached handoffs must be recomputed. */
 export function resetNativeSourceCache(s: Services): void { resolvedBy.delete(s); }
 interface Entry { trackId: string; entryId: string; file: number; transitionContext?: RecipeContext; fromEntryId?: string }
@@ -53,23 +53,36 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
           return { kind: 'upload', trackId: track.id, ...(local.startsWith('/data/') ? { serverPath: local } : {}) };
         if (offlineOnly) return { kind: 'unavailable' };
         const cached = resolved.get(track.id);
-        if (cached && Date.now() - cached.at < RESOLVED_TTL_MS) return cached.source;
-        let found: NativeMediaSource;
-        if (remote && ['youtube', 'soundcloud'].includes(remote.provider)) {
-          const resolver = s.publicMusic.ytdlp as unknown as { nativeSource(url: string): Promise<NativeMediaSource> };
-          if (typeof resolver.nativeSource !== 'function') throw Error('Нужен нативный мобильный загрузчик');
-          const meta = JSON.parse(remote.meta || '{}') as { pageUrl?: string; canonicalUrl?: string };
-          found = await resolver.nativeSource(meta.pageUrl ?? meta.canonicalUrl ?? (remote.provider === 'youtube'
-            ? `https://www.youtube.com/watch?v=${encodeURIComponent(remote.external_id ?? '')}`
-            : `https://soundcloud.com/${encodeURIComponent(remote.external_id ?? '')}`));
-        } else if (remote) {
-          const provider = s.providers.get(remote.provider);
-          if (!provider?.nativeSource) throw Error('Источник пока не поддерживает нативную подготовку');
-          found = await provider.nativeSource(remote);
-        } else throw Error('Не найден источник аудио');
-        resolved.set(track.id, { source: found, at: Date.now() });
-        if (resolved.size > 500) resolved.delete(resolved.keys().next().value!);
-        return found;
+        if (cached?.pending && Date.now() - cached.at < RESOLVE_TIMEOUT_MS) return cached.pending;
+        if (cached?.source && Date.now() - cached.at < RESOLVED_TTL_MS) return cached.source;
+        const pending = (async () => {
+          let found: NativeMediaSource;
+          if (remote && ['youtube', 'soundcloud'].includes(remote.provider)) {
+            const resolver = s.publicMusic.ytdlp as unknown as { nativeSource(url: string): Promise<NativeMediaSource> };
+            if (typeof resolver.nativeSource !== 'function') throw Error('Нужен нативный мобильный загрузчик');
+            const meta = JSON.parse(remote.meta || '{}') as { pageUrl?: string; canonicalUrl?: string };
+            found = await resolver.nativeSource(meta.pageUrl ?? meta.canonicalUrl ?? (remote.provider === 'youtube'
+              ? `https://www.youtube.com/watch?v=${encodeURIComponent(remote.external_id ?? '')}`
+              : `https://soundcloud.com/${encodeURIComponent(remote.external_id ?? '')}`));
+          } else if (remote) {
+            const provider = s.providers.get(remote.provider);
+            if (!provider?.nativeSource) throw Error('Источник пока не поддерживает нативную подготовку');
+            found = await provider.nativeSource(remote);
+          } else throw Error('Не найден источник аудио');
+          return found;
+        })();
+        const loading = { pending, at: Date.now() };
+        resolved.set(track.id, loading);
+        try {
+          const source = await pending;
+          if (resolved.get(track.id) === loading) {
+            resolved.set(track.id, { source, at: Date.now() });
+            if (resolved.size > 500) resolved.delete(resolved.keys().next().value!);
+          }
+          return source;
+        } finally {
+          if (resolved.get(track.id) === loading) resolved.delete(track.id);
+        }
       })();
       resolving.catch(() => {});
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,7 +115,8 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
         } catch { /* Reordered or stale edges use the normal planner. */ }
       }
       items[index] = { ...entry, title: identity.title, artist: identity.artist, duration: track.duration,
-        genre: track.genre || undefined,
+        genre: track.genre || undefined, album: identity.album, albumArtist: identity.album_artist || identity.artist,
+        trackNo: identity.track_no, discNo: identity.disc_no,
         mixingAllowed: s.lib.mixingPolicy.get(track.provider) === true, source,
         ...(phraseTransition ? { phraseTransition } : {}),
         analysis: includeAnalysis ? analysis : null, ...(artwork ? { artwork } : {}),
@@ -113,8 +127,10 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
   if (!previous) throw Error('Текущий трек не найден');
   // Dead entries are not handed to native; the page removes them by entryId.
   const settings = getSettings(s.db);
+  const previousIdentity = s.lib.get(previousId) ?? previous;
   return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: { trackId: previousId, duration: previous.duration,
-    genre: previous.genre || undefined,
+    genre: previous.genre || undefined, album: previousIdentity.album,
+    albumArtist: previousIdentity.album_artist || previousIdentity.artist, trackNo: previousIdentity.track_no, discNo: previousIdentity.disc_no,
     mixingAllowed: s.lib.mixingPolicy.get(previous.provider) === true, analysis: s.analysis.get(previous.content_hash) },
     settings: settings.automix, sound: settings.sound, feedback: s.automix.ratingStats() };
 }
