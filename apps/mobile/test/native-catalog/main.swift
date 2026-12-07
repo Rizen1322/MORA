@@ -264,7 +264,8 @@ let lookup: NativeCatalogState.LocalTrackLookup = { provider, extId in
 let nativeArtist = try await nativeState.page("/catalog/artist/42", request: failRequest, localLookup: lookup)
 check(nativeArtist["title"] as? String == "Native YA Artist", "native yandex artist title")
 let popRows = rows(sections(nativeArtist)[1])
-check(popRows.count == 2, "native yandex artist popular tracks")
+check(actRows(popRows, "catalogPlay").count == 2, "native yandex artist popular tracks")
+check(actRows(popRows, "catalogMoreTracks").first?["title"] as? String == "Все треки", "native artist offers the full track list")
 let savedActs = (popRows[0]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
 let unsavedActs = (popRows[1]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
 check(!savedActs.contains("Сохранить в медиатеку") && savedActs.contains("Убрать лайк"), "saved track uses local lookup state")
