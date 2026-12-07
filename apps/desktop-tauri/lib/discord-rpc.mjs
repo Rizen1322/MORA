@@ -9,6 +9,7 @@ export const OP_PONG = 4;
 
 const validClientId = value => typeof value === 'string' && /^\d{17,20}$/.test(value);
 const MORA_CLIENT_ID = '1577751786113081463';
+const MORA_GITHUB_URL = 'https://github.com/Rizen1322/MORA';
 const DEFAULT_RELAY_URL = 'https://mora-listen-relay.morarelay.workers.dev';
 const ROOM_CODE_RE = /^[A-Z0-9]{4,10}$/;
 
@@ -245,6 +246,13 @@ export function buildActivity(trackState) {
       {
         label: 'Слушать вместе',
         url: `${relayBase}/join/${encodeURIComponent(room.code)}${customParam}`,
+      },
+    ];
+  } else if (!room && trackState?.showGithub !== false && trackState?.allowSecrets !== false) {
+    activity.buttons = [
+      {
+        label: 'MORA на GitHub',
+        url: MORA_GITHUB_URL,
       },
     ];
   }
@@ -645,7 +653,8 @@ export class DiscordRpc {
             }
           } else if (frame.payload.cmd === 'SET_ACTIVITY') {
             if (frame.payload.evt === 'ERROR') {
-              if (this.lastSentHasSecrets && !this.secretsRejected) {
+              const errMsg = String(frame.payload.data?.message ?? '');
+              if (this.lastSentHasSecrets && !this.secretsRejected && /button|secret|party|payload/i.test(errMsg)) {
                 this.secretsRejected = true;
                 this.lastSentHasSecrets = false;
                 this.lastSentSig = null;

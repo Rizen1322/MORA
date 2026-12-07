@@ -101,6 +101,7 @@ describe('Wave 1 server features', () => {
     expect(saved.desktop).toEqual({
       discordRpc: true, globalHotkeys: false, autoUpdateOnLaunch: false,
       discordShowPaused: false, discordShowStyle: true, discordShowTimestamps: true,
+      discordShowGithub: true,
     });
 
     // Legacy 'emerald' theme normalizes to 'dark'; reset automix settings back to defaults

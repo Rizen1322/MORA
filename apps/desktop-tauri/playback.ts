@@ -57,6 +57,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
           discordShowStyle: current.desktop?.discordShowStyle !== false,
           discordShowPaused: current.desktop?.discordShowPaused !== false,
           discordShowTimestamps: current.desktop?.discordShowTimestamps !== false,
+          discordShowGithub: current.desktop?.discordShowGithub !== false,
           globalHotkeys: current.desktop?.globalHotkeys !== false,
         };
       } catch { /* fallback to desktop.json */ }
@@ -67,6 +68,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       discordShowStyle: settings.discordShowStyle !== false,
       discordShowPaused: settings.discordShowPaused !== false,
       discordShowTimestamps: settings.discordShowTimestamps !== false,
+      discordShowGithub: settings.discordShowGithub !== false,
       globalHotkeys: settings.globalHotkeys !== false,
     };
   };
@@ -258,6 +260,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       showStyle: lastDesktopSettings.discordShowStyle,
       showPaused: lastDesktopSettings.discordShowPaused,
       showTimestamps: lastDesktopSettings.discordShowTimestamps,
+      showGithub: lastDesktopSettings.discordShowGithub,
       room: activeRoom,
       now: Date.now(),
     };
@@ -284,7 +287,8 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       const formatChanged =
         nextDesktop.discordShowStyle !== lastDesktopSettings.discordShowStyle ||
         nextDesktop.discordShowPaused !== lastDesktopSettings.discordShowPaused ||
-        nextDesktop.discordShowTimestamps !== lastDesktopSettings.discordShowTimestamps;
+        nextDesktop.discordShowTimestamps !== lastDesktopSettings.discordShowTimestamps ||
+        nextDesktop.discordShowGithub !== lastDesktopSettings.discordShowGithub;
       const rpcEnabledChanged = nextDesktop.discordRpc !== lastDesktopSettings.discordRpc;
       const hotkeysChanged = nextDesktop.globalHotkeys !== lastDesktopSettings.globalHotkeys;
       if (nextDesktop.discordClientId !== lastDesktopSettings.discordClientId) discord.setClientId(nextDesktop.discordClientId);

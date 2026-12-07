@@ -189,6 +189,7 @@ function DiscordSettingsGroup() {
   const showStyle = s?.desktop?.discordShowStyle !== false;
   const showPaused = s?.desktop?.discordShowPaused !== false;
   const showTimestamps = s?.desktop?.discordShowTimestamps !== false;
+  const showGithub = s?.desktop?.discordShowGithub !== false;
   useEffect(() => {
     if (!discordRpc) return;
     const poll = () => void api.discordStatus().then(setDiscordStatus).catch(() => {});
@@ -229,6 +230,14 @@ function DiscordSettingsGroup() {
           disabled={!discordRpc}
           onChange={(v) => void save({ desktop: { ...(s?.desktop ?? {}), discordShowTimestamps: v } })}
           label={tr('Показывать таймкод трека', 'Show track timestamps')}
+        />
+      </Row>
+      <Row title={tr('Кнопка GitHub в статусе', 'GitHub button in status')} desc={tr('Показывать кнопку со ссылкой на MORA на GitHub, когда не активен совместный режим.', 'Show a link button to MORA on GitHub when Listen Together is not active.')}>
+        <Switch
+          checked={showGithub}
+          disabled={!discordRpc}
+          onChange={(v) => void save({ desktop: { ...(s?.desktop ?? {}), discordShowGithub: v } })}
+          label={tr('Кнопка GitHub в статусе', 'GitHub button in status')}
         />
       </Row>
     </Group>

@@ -567,4 +567,25 @@ describe('Discord IPC framing & buildActivity', () => {
       await rpc.close();
     }
   });
+
+  it('adds MORA GitHub promo button only when Listen Together is inactive and showGithub is enabled', () => {
+    const soloDefault = buildActivity({
+      trackId: 't1',
+      title: 'Track',
+      artist: 'Artist',
+      playing: true,
+    });
+    expect((soloDefault as any).buttons).toEqual([
+      { label: 'MORA на GitHub', url: 'https://github.com/Rizen1322/MORA' },
+    ]);
+
+    const soloDisabled = buildActivity({
+      trackId: 't1',
+      title: 'Track',
+      artist: 'Artist',
+      playing: true,
+      showGithub: false,
+    });
+    expect((soloDisabled as any).buttons).toBeUndefined();
+  });
 });

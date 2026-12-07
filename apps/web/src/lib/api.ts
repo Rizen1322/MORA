@@ -310,6 +310,7 @@ export interface AppSettings {
     discordShowStyle?: boolean;
     discordShowPaused?: boolean;
     discordShowTimestamps?: boolean;
+    discordShowGithub?: boolean;
     globalHotkeys?: boolean;
     autoUpdateOnLaunch?: boolean;
   };
