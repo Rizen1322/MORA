@@ -119,3 +119,35 @@ it('uses fallbackCover when Yandex returns no coverUri or ogImage at all', async
   expect(fb).toHaveBeenCalledWith('Lil Peep, Lil Tracy', 'Awful Things', "Come Over When You're Sober, Pt. 1");
   expect(saveCover).toHaveBeenCalledWith(fallbackImg.data, 'image/jpeg');
 });
+
+it('falls through to Deezer cover fallback when iTunes returns null', async () => {
+  const row = {
+    id: 'deezer-fallback',
+    provider: 'yandex',
+    cover_id: null as string | null,
+    title: 'Awful Things',
+    artist: 'Lil Peep, Lil Tracy',
+    album: "Come Over When You're Sober, Pt. 1",
+  };
+  let saved = false;
+  const saveCover = vi.fn(async () => { saved = true; return 'deezer.jpg'; });
+  const library = { get: () => row, coverPath: () => saved ? '/cached/deezer.jpg' : null,
+    sources: () => [{ kind: 'remote', provider: 'yandex', external_id: '48299833:6581004', meta: '{}' }],
+    saveCover,
+    setCover: vi.fn((_id: string, coverId: string) => { row.cover_id = coverId; }) } as unknown as Library;
+  const provider = new YandexProvider({ load: () => ({ secret: { token: 'fixture-token' } }) } as unknown as ProviderStore,
+    library, { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig);
+  const internals = provider as unknown as {
+    call: (...args: any[]) => Promise<unknown>;
+    fallbackCoverItunes: (a: string, t: string, al: string) => Promise<{ data: Buffer; type: string } | null>;
+    fallbackCoverDeezer: (a: string, t: string, al: string) => Promise<{ data: Buffer; type: string } | null>;
+  };
+  vi.spyOn(internals, 'call').mockResolvedValue([{ id: '48299833', title: 'Awful Things', durationMs: 214000, available: true, albums: [] }]);
+  const itunes = vi.spyOn(internals, 'fallbackCoverItunes').mockResolvedValue(null);
+  const deezerImg = { data: Buffer.from('deezer cover'), type: 'image/jpeg' };
+  const deezer = vi.spyOn(internals, 'fallbackCoverDeezer').mockResolvedValue(deezerImg);
+  expect(await provider.ensureCover(row.id)).toBe('/cached/deezer.jpg');
+  expect(itunes).toHaveBeenCalledWith('lil peep', 'awful things', 'come over when you re sober pt 1');
+  expect(deezer).toHaveBeenCalledWith('lil peep', 'awful things', 'come over when you re sober pt 1');
+  expect(saveCover).toHaveBeenCalledWith(deezerImg.data, 'image/jpeg');
+});

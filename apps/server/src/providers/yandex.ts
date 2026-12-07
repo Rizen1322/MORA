@@ -959,34 +959,10 @@ export class YandexProvider implements Provider {
     return work;
   }
 
-  private async fallbackCover(artist: string, title: string, album: string): Promise<{ data: Buffer; type: string } | null> {
-    const normalize = (s: string) => s.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-    const primaryArtist = normalize(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
-    const cleanTitle = normalize(title);
-    if (!primaryArtist || !cleanTitle) return null;
+  private async downloadFallbackImage(rawUrl: string, allowedHostSuffix: string): Promise<{ data: Buffer; type: string } | null> {
     try {
-      const term = `${primaryArtist} ${cleanTitle}`.slice(0, 120);
-      const searchUrl = `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'song', limit: '5' })}`;
-      const res = await networkFetch(searchUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 512 * 1024, 3);
-      if (!res.ok) return null;
-      const json = await res.json() as { results?: Array<{ artistName?: string; trackName?: string; collectionName?: string; artworkUrl100?: string }> };
-      const cleanAlbum = normalize(album);
-      const candidates = (json.results ?? []).filter((item) => {
-        const itemArtist = normalize(item.artistName ?? '');
-        const itemTitle = normalize(item.trackName ?? '');
-        const artistMatch = itemArtist.includes(primaryArtist) || primaryArtist.includes(itemArtist);
-        const titleMatch = itemTitle.includes(cleanTitle) || cleanTitle.includes(itemTitle);
-        return artistMatch && titleMatch && typeof item.artworkUrl100 === 'string';
-      });
-      if (!candidates.length) return null;
-      const best = (cleanAlbum
-        ? candidates.find((c) => {
-            const ca = normalize(c.collectionName ?? '');
-            return ca && (ca.includes(cleanAlbum) || cleanAlbum.includes(ca));
-          })
-        : undefined) ?? candidates[0];
-      const artUrl = new URL(best.artworkUrl100!.replace(/\/100x100bb(\.[a-z]+)$/i, '/600x600bb$1'));
-      if (artUrl.protocol !== 'https:' || !artUrl.hostname.endsWith('.mzstatic.com')) return null;
+      const artUrl = new URL(rawUrl);
+      if (artUrl.protocol !== 'https:' || !artUrl.hostname.endsWith(allowedHostSuffix)) return null;
       const img = await networkFetch(artUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 4 * 1024 * 1024, 3);
       if (!img.ok || !img.body) return null;
       const rawType = (img.headers.get('content-type')?.split(';')[0] ?? '').trim().toLowerCase();
@@ -998,6 +974,71 @@ export class YandexProvider implements Provider {
     } catch {
       return null;
     }
+  }
+
+  private normalizeCoverSearch(s: string): string {
+    return s.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+
+  private pickCoverMatch<T>(items: T[], primaryArtist: string, cleanTitle: string, cleanAlbum: string,
+    fields: (item: T) => { artist?: string; title?: string; album?: string; url?: string }): string | null {
+    const candidates = items.filter((item) => {
+      const f = fields(item);
+      const itemArtist = this.normalizeCoverSearch(f.artist ?? '');
+      const itemTitle = this.normalizeCoverSearch(f.title ?? '');
+      const artistMatch = itemArtist.includes(primaryArtist) || primaryArtist.includes(itemArtist);
+      const titleMatch = itemTitle.includes(cleanTitle) || cleanTitle.includes(itemTitle);
+      return artistMatch && titleMatch && typeof f.url === 'string' && f.url.length > 0;
+    });
+    if (!candidates.length) return null;
+    const best = (cleanAlbum
+      ? candidates.find((c) => {
+          const ca = this.normalizeCoverSearch(fields(c).album ?? '');
+          return ca && (ca.includes(cleanAlbum) || cleanAlbum.includes(ca));
+        })
+      : undefined) ?? candidates[0];
+    return fields(best).url ?? null;
+  }
+
+  private async fallbackCoverItunes(primaryArtist: string, cleanTitle: string, cleanAlbum: string): Promise<{ data: Buffer; type: string } | null> {
+    try {
+      const term = `${primaryArtist} ${cleanTitle}`.slice(0, 120);
+      const searchUrl = `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'song', limit: '5' })}`;
+      const res = await networkFetch(searchUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 512 * 1024, 3);
+      if (!res.ok) return null;
+      const json = await res.json() as { results?: Array<{ artistName?: string; trackName?: string; collectionName?: string; artworkUrl100?: string }> };
+      const picked = this.pickCoverMatch(json.results ?? [], primaryArtist, cleanTitle, cleanAlbum,
+        (item) => ({ artist: item.artistName, title: item.trackName, album: item.collectionName, url: item.artworkUrl100 }));
+      if (!picked) return null;
+      return this.downloadFallbackImage(picked.replace(/\/100x100bb(\.[a-z]+)$/i, '/600x600bb$1'), '.mzstatic.com');
+    } catch {
+      return null;
+    }
+  }
+
+  private async fallbackCoverDeezer(primaryArtist: string, cleanTitle: string, cleanAlbum: string): Promise<{ data: Buffer; type: string } | null> {
+    try {
+      const q = `${primaryArtist} ${cleanTitle}`.slice(0, 120);
+      const searchUrl = `https://api.deezer.com/search?${new URLSearchParams({ q, limit: '5' })}`;
+      const res = await networkFetch(searchUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 512 * 1024, 3);
+      if (!res.ok) return null;
+      const json = await res.json() as { data?: Array<{ title?: string; artist?: { name?: string }; album?: { title?: string; cover_big?: string; cover_medium?: string } }> };
+      const picked = this.pickCoverMatch(json.data ?? [], primaryArtist, cleanTitle, cleanAlbum,
+        (item) => ({ artist: item.artist?.name, title: item.title, album: item.album?.title, url: item.album?.cover_big || item.album?.cover_medium }));
+      if (!picked) return null;
+      return this.downloadFallbackImage(picked, '.dzcdn.net');
+    } catch {
+      return null;
+    }
+  }
+
+  private async fallbackCover(artist: string, title: string, album: string): Promise<{ data: Buffer; type: string } | null> {
+    const primaryArtist = this.normalizeCoverSearch(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
+    const cleanTitle = this.normalizeCoverSearch(title);
+    if (!primaryArtist || !cleanTitle) return null;
+    const cleanAlbum = this.normalizeCoverSearch(album);
+    return (await this.fallbackCoverItunes(primaryArtist, cleanTitle, cleanAlbum))
+      ?? (await this.fallbackCoverDeezer(primaryArtist, cleanTitle, cleanAlbum));
   }
 
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {
