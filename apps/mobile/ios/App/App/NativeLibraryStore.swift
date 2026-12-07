@@ -174,14 +174,16 @@ extension NativeLibraryStore.Snapshot {
             let groups = Dictionary(grouping: tracks.filter { !$0.album.isEmpty }) { track in
                 AlbumKey(artist: track.albumArtist.isEmpty ? track.artist : track.albumArtist, album: track.album)
             }
-            return groups.map { key, list in
-                (key: key, tracks: list, plays: list.reduce(0) { $0 + $1.playCount }, likes: list.filter(\.liked).count)
-            }.sorted { lhs, rhs in
+            let albums: [(key: AlbumKey, tracks: [NativeTrack], plays: Int, likes: Int, year: Int)] = groups.map { key, list in
+                let plays = list.reduce(0) { $0 + $1.playCount }
+                let likes = list.filter { $0.liked }.count
+                let year = list.compactMap { $0.year }.max() ?? 0
+                return (key, list, plays, likes, year)
+            }
+            return albums.sorted { lhs, rhs in
                 if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
                 if lhs.likes != rhs.likes { return lhs.likes > rhs.likes }
-                let leftYear = lhs.value.compactMap(\.year).max() ?? 0
-                let rightYear = rhs.value.compactMap(\.year).max() ?? 0
-                if leftYear != rightYear { return leftYear > rightYear }
+                if lhs.year != rhs.year { return lhs.year > rhs.year }
                 let titleOrder = lhs.key.album.localizedStandardCompare(rhs.key.album)
                 if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
                 return lhs.key.artist.localizedStandardCompare(rhs.key.artist) == .orderedAscending
