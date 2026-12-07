@@ -93,12 +93,21 @@ final class NativeMediaLoader {
               (base.scheme == "https" && base.host == "api.music.yandex.net")
                 || (allowLoopback && ["127.0.0.1", "localhost"].contains(base.host ?? "")) else { throw Failure.source }
         let endpoint = base.appendingPathComponent("tracks").appendingPathComponent(id).appendingPathComponent("download-info")
-        let data = try await http.data(endpoint, headers: ["Authorization": "OAuth \(token)", "Accept": "application/json"], ticket: ticket, timeout: 12)
+        let data = try await http.data(endpoint, headers: [
+            "Authorization": "OAuth \(token)",
+            "Accept": "application/json",
+            "X-Yandex-Music-Client": "YandexMusicAndroid/24023621",
+        ], ticket: ticket, timeout: 12)
+        let economy = (source["quality"] as? String) == "economy"
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let variants = object["result"] as? [[String: Any]],
               let chosen = variants.filter({ ($0["codec"] as? String) == "mp3" && ($0["preview"] as? Bool) == false
                   && (($0["transport"] as? String) == nil || ($0["transport"] as? String) == "raw") })
-                .sorted(by: { ($0["bitrateInKbps"] as? Int ?? 0) > ($1["bitrateInKbps"] as? Int ?? 0) }).first,
+                .sorted(by: {
+                    let a = $0["bitrateInKbps"] as? Int ?? 0
+                    let b = $1["bitrateInKbps"] as? Int ?? 0
+                    return economy ? a < b : a > b
+                }).first,
               let value = chosen["downloadInfoUrl"] as? String, let info = URL(string: value), mediaURL(info, base: base) else { throw Failure.source }
         if chosen["direct"] as? Bool == true { return info }
         let xml = try await http.data(info, limit: 65536, ticket: ticket, timeout: 12)

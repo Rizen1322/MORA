@@ -254,6 +254,18 @@ final class NativeYandexCatalog {
         }
     }
 
+    func artistTracks(_ id: String, page: Int) async throws -> (tracks: [[String: Any]], more: Bool) {
+        guard let id = Self.numericId(id), (0...100).contains(page) else {
+            throw Failure(statusCode: 400, message: "Некорректная страница каталога")
+        }
+        let result = try await cached("artist-tracks:\(id):\(page)") { apiBase in
+            let response = Self.object(try await self.call(method: "GET", path: "/artists/\(id)/tracks?page=\(page)&page-size=50"))
+            let tracks = Self.list(response["tracks"]).compactMap { Self.track($0, apiBase: apiBase) }
+            return ["tracks": tracks, "more": page < 100 && Self.more(response, page: page)]
+        }
+        return (result["tracks"] as? [[String: Any]] ?? [], result["more"] as? Bool == true)
+    }
+
     func artistPage(_ id: String, page: Int = 0) async throws -> [String: Any] {
         guard let cleanId = Self.numericId(id) else {
             throw Failure(statusCode: 400, message: "Некорректный ID каталога")
@@ -262,8 +274,13 @@ final class NativeYandexCatalog {
             throw Failure(statusCode: 400, message: "Некорректная страница каталога")
         }
         return try await cached("artist:\(cleanId):\(page)") { apiBase in
+            let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "year")])
+            if page > 0 {
+                let direct = Self.object(try await self.call(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)"))
+                let albums = Self.list(direct["albums"]).compactMap { Self.album($0, apiBase: apiBase) }
+                return ["albums": albums, "hasMoreAlbums": Self.more(direct, page: page)]
+            }
             async let briefLoad: Any = self.call(method: "GET", path: "/artists/\(cleanId)/brief-info")
-            let qs = Self.formEncode([("page", String(page)), ("page-size", "20"), ("sort-by", "rating")])
             async let directLoad = self.callResult(method: "GET", path: "/artists/\(cleanId)/direct-albums?\(qs)")
 
             let brief = Self.object(try await briefLoad)
@@ -276,9 +293,7 @@ final class NativeYandexCatalog {
             let direct: [String: Any]?
             switch directResult {
             case .success(let value): direct = Self.object(value)
-            case .failure(let err):
-                if page > 0 { throw err }
-                direct = nil
+            case .failure: direct = nil
             }
             let albums = Self.list(direct?["albums"] ?? brief["albums"]).compactMap { Self.album($0, apiBase: apiBase) }
             let popRaw = brief["popularTracks"] ?? Self.object(rawArtist)["popularTracks"]
@@ -342,7 +357,7 @@ final class NativeYandexCatalog {
             guard var playlist = Self.playlist(raw, apiBase: apiBase) else {
                 throw Failure(statusCode: 404, message: "Плейлист не найден")
             }
-            let rawEntries = Self.list(raw["tracks"], limit: 150).map(Self.object)
+            let rawEntries = Self.list(raw["tracks"], limit: 300).map(Self.object)
             var tracksById: [String: [String: Any]] = [:]
             var orderedIds: [String] = []
             var missingIds: [String] = []
@@ -360,9 +375,10 @@ final class NativeYandexCatalog {
                     }
                 }
             }
-            if !missingIds.isEmpty {
+            for start in stride(from: 0, to: missingIds.count, by: 100) {
+                let chunk = Array(missingIds[start..<min(start + 100, missingIds.count)])
                 let batch = Self.list(
-                    try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", missingIds.prefix(100).joined(separator: ","))]),
+                    try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", chunk.joined(separator: ","))]),
                     limit: 100
                 )
                 for rawTrack in batch {
@@ -516,6 +532,7 @@ final class NativeYandexCatalog {
         request.httpMethod = method
         request.setValue("OAuth \(cred.token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("YandexMusicAndroid/24023621", forHTTPHeaderField: "X-Yandex-Music-Client")
         if let formBody {
             request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             request.httpBody = Data(Self.formEncode(formBody).utf8)
@@ -800,7 +817,7 @@ final class NativeYandexCatalog {
             "artists": artists,
             "explicit": explicit,
         ]
-        if let cover = image(raw["coverUri"] ?? selected["coverUri"], size: "600x600", apiBase: apiBase) { out["coverUrl"] = cover }
+        if let cover = image(raw["coverUri"] ?? selected["coverUri"] ?? raw["ogImage"] ?? selected["ogImage"], size: "600x600", apiBase: apiBase) { out["coverUrl"] = cover }
         if let albumId { out["albumId"] = albumId }
 
         let trackPos = object(raw["trackPosition"] ?? sourceAlbum?["trackPosition"] ?? selected["trackPosition"])

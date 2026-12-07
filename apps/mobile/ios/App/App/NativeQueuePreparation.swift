@@ -85,8 +85,17 @@ final class NativeQueuePreparation: @unchecked Sendable {
     /// Downloads and decodes one song. A progressive source offers itself through early() once
     /// 4 s are decoded; when the host takes it (owned) it receives grow() up to the final length.
     static func produce(_ source: [String: Any], loader: NativeMediaLoader, folder: URL, downloaded: URL, pcm: URL,
-                        ticket: NativePreparationTicket, early: @escaping (Int) async -> Bool,
+                        ticket: NativePreparationTicket, networkStartTimeout: TimeInterval? = nil,
+                        early: @escaping (Int) async -> Bool,
                         grow: @escaping (Int, Bool) -> Void) async throws -> (frames: Int, owned: Bool) {
+        let deadline = networkStartTimeout.flatMap { timeout -> Task<Void, Never>? in
+            guard !["local", "station"].contains(source["kind"] as? String ?? "") else { return nil }
+            return Task {
+                do { try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)) } catch { return }
+                ticket.cancel()
+            }
+        }
+        defer { deadline?.cancel() }
         let stream = NativeMixTimeline.progressive(source) ? NativeStreamDecoder(destination: pcm, cancelled: { ticket.cancelled }) : nil
         let load = Task { () async throws -> URL in
             defer { stream?.endInput() }
@@ -97,16 +106,25 @@ final class NativeQueuePreparation: @unchecked Sendable {
             do { try await Task.sleep(nanoseconds: 40_000_000) } catch { ticket.cancel(); break }
             guard let frames = stream.growingFrames, !ticket.cancelled else { break }
             if owned { if frames - reported >= 12000 { grow(frames, false); reported = frames } }
-            else if frames >= NativeMixTimeline.progressiveStartFrames, await early(frames) { owned = true; reported = frames }
+            else if frames >= NativeMixTimeline.progressiveStartFrames, await early(frames) {
+                deadline?.cancel()
+                owned = true; reported = frames
+            }
         }
         do {
             let media = try await load.value
+            guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
             if let stream, !stream.refused, let frames = try? stream.finish() { if owned { grow(frames, true) }; return (frames, owned) }
             guard !owned else { throw NativePCMDecoder.Failure.invalid }
             try? FileManager.default.removeItem(at: pcm) // a stream that failed after its first output
             return (try NativePCMDecoder.decode(media, to: pcm, sampleRate: 48000, cancelled: { ticket.cancelled }), false)
         } catch {
-            guard owned, let stream else { throw error }
+            guard owned, let stream else {
+                if deadline != nil, ticket.cancelled {
+                    throw NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue)
+                }
+                throw error
+            }
             // The host already plays this file: the song ends where decoding stopped.
             let frames = stream.frames; grow(frames, true); return (frames, true)
         }
@@ -138,6 +156,8 @@ final class NativeQueuePreparation: @unchecked Sendable {
         var batch = raw, cursor = 0
         var restoredFallback = Set<String>()
         let loop = manifest["loopItems"] as? [[String: Any]] ?? []
+        let networkStartTimeout = (manifest["networkStartTimeout"] as? NSNumber).map(\.doubleValue)
+            .flatMap { (1...30).contains($0) ? $0 : nil }
         configure(remaining: raw.count, loopCount: loop.count)
         var before = previous, previousPCM = seed
         if before["entryId"] == nil, let eid = seed["entryId"] { before["entryId"] = eid }
@@ -192,7 +212,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         return track
                     }
                     let (frames, owned) = try await Self.produce(source, loader: loader, folder: folder, downloaded: downloaded, pcm: pcm,
-                        ticket: itemTicket, early: { frames in
+                        ticket: itemTicket, networkStartTimeout: networkStartTimeout, early: { frames in
                             var track = describe(frames); track["growing"] = true
                             track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
                             return await early(index, track)
@@ -228,6 +248,11 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     state("ready", ready: produced, remaining: batch.count - cursor); event("ready", "none")
                 } catch {
                     if ticket.cancelled { break }
+                    if networkStartTimeout != nil, NativeMediaHTTP.Failure.isConnectionLoss(error) {
+                        state("failed", ready: produced, remaining: 0, reason: "connection")
+                        event("failed", "connection")
+                        return
+                    }
                     // A restored recording that failed to transfer, decode or match its
                     // duration is replaced once by the normal account stream.
                     if let entry = item["entryId"] as? String, hadRestored, !restoredFallback.contains(entry) {
@@ -338,7 +363,9 @@ final class NativeMixAnalysis: @unchecked Sendable {
             // Never retain source URLs or credentials in the analysis queue/cache.
             self.value = ["id": value["trackId"] ?? "", "entryId": pcm["entryId"] ?? "", "duration": Double(frames) / 48000,
                           "genre": value["genre"] as? String ?? "", "mixingAllowed": value["mixingAllowed"] ?? false,
-                          "analysis": value["analysis"] ?? NSNull()]
+                          "analysis": value["analysis"] ?? NSNull(),
+                          "album": value["album"] ?? "", "albumArtist": value["albumArtist"] ?? "",
+                          "trackNo": value["trackNo"] ?? NSNull(), "discNo": value["discNo"] ?? NSNull()]
             url = folder.appendingPathComponent("\(UUID().uuidString).mir-pcm")
             // A private hard link pins the PCM independently of playback pruning.
             try FileManager.default.linkItem(at: folder.appendingPathComponent("\(file).f32le"), to: url)

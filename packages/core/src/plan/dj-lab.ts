@@ -332,16 +332,16 @@ function buildTempoGlide(bars: number, beatA: number, rel: TempoRelation): Tempo
   const rA = (t: number) => (glide ? 1 + (target - 1) * smoothstep(clamp(t / D)) : 1);
   const tOfA = (x: number): number => {
     if (!glide) return clamp(x, 0, D);
-    let acc = 0;
-    const steps = 400;
-    const dt = D / steps;
-    for (let i = 0; i < steps; i++) {
-      const t = i * dt;
-      const v = rA(t + dt * 0.5) * dt;
-      if (acc + v >= x) return t + ((x - acc) / v) * dt;
-      acc += v;
+    if (x >= bars * barA) return D;
+    // Integral of smoothstep(u) is u³ − u⁴/2. Invert it without scanning
+    // hundreds of samples for each beat and each candidate style.
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 20; i++) {
+      const u = (lo + hi) / 2;
+      if (D * (u + (target - 1) * u ** 3 * (1 - 0.5 * u)) < x) lo = u;
+      else hi = u;
     }
-    return D;
+    return D * (lo + hi) / 2;
   };
   const swapAt = r3(tOfA((bars / 2) * barA));
   const beatAtSwap = beatA / rA(swapAt);
@@ -375,10 +375,11 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
-  const revision = styleId === 'club-echo-drop' ? 'djlab-v9'
+  const revision = styleId === 'club-echo-drop' ? 'djlab-v10'
+    : ['club-beatmatch-blend', 'double-drop', 'club-slowing-echo', 'last-beat-dub'].includes(styleId) ? 'djlab-v-next'
     : styleId === 'slam-on-the-one' ? 'djlab-v6'
     : ['space-reverb-wash', 'beat-gate-cut'].includes(styleId) ? 'djlab-v5'
-    : ['last-beat-dub', 'club-slowing-echo', 'filter-stutter-drop', 'beat-gate-vocal-first', 'beat-gate-beat-first'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
+    : ['filter-stutter-drop', 'beat-gate-vocal-first', 'beat-gate-beat-first'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
   return {
     id: `djlab_${fnv1a(`${revision}|${keyStr}`)}`,
     version: PLANNER_VERSION,
@@ -824,7 +825,11 @@ function planBeatmatchStyle(
         };
         lb.set('B', 'gain', [[0, 0], ...smoothCurve(0, bRampEnd, sinUp), [D, 1]]);
         lb.set('A', 'gain', [[0, 1], [swap, 1], ...smoothCurve(swap, aFadeEnd, cosDown), [D, 0]]);
-        snapBassSwap(lb, swap, beat, D, 0, 0.03);
+        // This long blend keeps the bass moving through the handoff rather
+        // than silencing both decks on the shared kick.
+        const bassRamp = Math.min(0.055, beat * 0.12);
+        lb.set('A', 'low', [[0, 1], [swap - bassRamp, 1], [swap, 0.42], [swap + bassRamp, 0], [D, 0]]);
+        lb.set('B', 'low', [[0, 0], [swap - bassRamp, 0], [swap, 0.58], [swap + bassRamp, 1], [D, 1]]);
         lb.set('B', 'high', [[0, 0.58], ...smoothCurve(0, Math.min(D, swap + 0.5 * beat), (u) => 0.58 + 0.42 * smoothstep(u)), [D, 1]]);
         lb.set('A', 'high', [[0, 1], [swap, 1], ...smoothCurve(swap, aFadeEnd, (u) => 1 - 0.50 * smoothstep(u)), [D, 0.50]]);
         lb.set('B', 'mid', [[0, 0.78], ...smoothCurve(0, Math.min(D, swap + beat), (u) => 0.78 + 0.22 * smoothstep(u)), [D, 1]]);
@@ -1026,12 +1031,12 @@ function planClubEchoDrop(
     const plan = makeBasePlan(a, b, A, B, settings, style, 'echo_out', aExit, bInfo.entry, D, effectivePre, bDelay);
     plan.echo = {
       delay,
-      feedback: dub ? 0.54 : 0.65,
+      feedback: dub ? 0.48 : 0.60,
       width: dub ? 0.72 : 0.56,
-      lowpassHz: dub ? 3900 : 4000,
+      lowpassHz: dub ? 3500 : 3750,
       interp: 'hermite',
       saturation: 0.12,
-      sidechainDuck: dub ? 0.18 : 0.22,
+      sidechainDuck: dub ? 0.25 : 0.32,
       clearAt: D,
     };
     plan.djDsp = {
@@ -1123,9 +1128,9 @@ function planClubSlowingEcho(
     slowDelayPts.push([D, r3(clamp(d1, 0.04, 2.35))]);
     plan.echo = {
       delay: d0,
-      feedback: 0.68,
-      width: 0.82,
-      lowpassHz: 3800,
+      feedback: 0.60,
+      width: 0.76,
+      lowpassHz: 3600,
       interp: 'hermite',
       saturation: 0.16,
       sidechainDuck: 0.22,
@@ -1149,8 +1154,8 @@ function planClubSlowingEcho(
       confidence: r3(gb.downbeatConfidence),
     };
 
-    const echoStart = r3(Math.max(0, pre - beatA - 0.045));
-    const echoFullAt = r3(Math.max(echoStart + 0.02, pre - beatA));
+    const echoStart = r3(Math.max(0, pre - d0));
+    const echoFullAt = r3(echoStart + 0.025);
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', [[0, 1], [Math.max(0, pre - 0.025), 1], [pre, 0], [D, 0]]);
     lb.set('A', 'low', [[0, 1], [Math.max(0, pre - beatA), 1], [pre, 0.35], [D, 0]]);
@@ -1848,19 +1853,19 @@ function planDoubleDrop(
     };
 
     const lb = new LaneBuilder(D, 0);
-    // 2-bar Bass Call-and-Response after double drop with crisp 30 ms swaps:
+    // Two-bar bass call-and-response with short, beat-scaled swaps:
     // [swap..b2]: B bass; [b2..b3]: A bass; [b3..D]: B bass as A fades cleanly out
-    const snap = clamp(0.03, 0.015, 0.04);
-    const breath = 0.03;
+    const snap = clamp(0.09 * beat, 0.022, 0.05);
+    const breath = snap;
     if (preBars > 0) {
       lb.set('B', 'gain', [[0, 0], ...smoothCurve(0, swap, sinUp), [D, 1]]);
       lb.set('B', 'filter', [...smoothCurve(0, swap, (u) => -0.25 * (1 - smoothstep(u))), [D, 0]]);
-      lb.set('A', 'low', [[0, 1], [Math.max(0, swap - snap), 1], [swap, 0], [b2 - breath, 0], [b2, 1], [b3 - breath, 1], [b3, 0], [D, 0]]);
-      lb.set('B', 'low', [[0, 0], [swap, 0], [swap + snap, 1], [b2 - breath, 1], [b2, 0], [b3 - breath, 0], [b3 + snap, 1], [D, 1]]);
+      lb.set('A', 'low', [[0, 1], [Math.max(0, swap - snap), 1], [swap, 0], [b2 - breath, 0], [b2, 0.5], [b2 + snap, 1], [b3 - breath, 1], [b3, 0.42], [b3 + snap, 0], [D, 0]]);
+      lb.set('B', 'low', [[0, 0], [swap, 0], [swap + snap, 1], [b2 - breath, 1], [b2, 0.5], [b2 + snap, 0], [b3 - breath, 0], [b3, 0.58], [b3 + snap, 1], [D, 1]]);
     } else {
       lb.set('B', 'gain', [[0, 0], [0.02, 1], [D, 1]]);
-      lb.set('A', 'low', [[0, 0], [b2 - breath, 0], [b2, 1], [b3 - breath, 1], [b3, 0], [D, 0]]);
-      lb.set('B', 'low', [[0, 1], [b2 - breath, 1], [b2, 0], [b3 - breath, 0], [b3 + snap, 1], [D, 1]]);
+      lb.set('A', 'low', [[0, 0], [b2 - breath, 0], [b2, 0.5], [b2 + snap, 1], [b3 - breath, 1], [b3, 0.42], [b3 + snap, 0], [D, 0]]);
+      lb.set('B', 'low', [[0, 1], [b2 - breath, 1], [b2, 0.5], [b2 + snap, 0], [b3 - breath, 0], [b3, 0.58], [b3 + snap, 1], [D, 1]]);
     }
     lb.set('A', 'mid', [[0, 1], [swap, 1], ...smoothCurve(swap, b3, (u) => 1 - 0.55 * smoothstep(u)), [D, 0.45]]);
     lb.set('A', 'filter', [[0, 0], [b2, 0], ...smoothCurve(b2, D, (u) => 0.42 * smoothstep(u))]);

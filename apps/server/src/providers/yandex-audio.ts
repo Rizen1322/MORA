@@ -79,7 +79,7 @@ export class YandexAudio {
   private growing = new WeakMap<AbortSignal, GrowingAudio>();
 
   constructor(private cfg: AppConfig, private ff: FfmpegTools, private apiBase: string,
-    private variants: (id: string) => Promise<YandexDownloadVariant[]>,
+    private variants: (id: string, signal?: AbortSignal) => Promise<YandexDownloadVariant[]>,
     private substitutes?: YandexAudioSubstitutes,
     /** Production always uses validateUncensoredMediaUrl; tests may point at a local fixture. */
     private acceptSubstitute: (value: string, expectedId?: string) => URL = validateUncensoredMediaUrl) {}
@@ -144,14 +144,15 @@ export class YandexAudio {
 
   async cover(url: string): Promise<{ data: Buffer; type: string } | null> {
     try {
-      const r = await this.response(url, 4000);
-      const type = r.headers.get('content-type')?.split(';')[0] ?? '';
+      const r = await this.response(url, 8000);
+      const rawType = (r.headers.get('content-type')?.split(';')[0] ?? '').trim().toLowerCase();
+      const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) { await r.body?.cancel(); return null; }
       const reader = r.body!.getReader(); const parts: Uint8Array[] = []; let bytes = 0;
       try {
         for (;;) {
           const { done, value } = await reader.read(); if (done) break;
-          bytes += value.length; if (bytes > 2 * 1024 * 1024) return null;
+          bytes += value.length; if (bytes > 4 * 1024 * 1024) return null;
           parts.push(value);
         }
       } finally { await reader.cancel().catch(() => {}); }
@@ -179,7 +180,7 @@ export class YandexAudio {
     // means the track already has a recording and analysis; never swap it mid-queue.
     const restored = expectedHash ? null : await this.prepareSubstitute(id, duration, signal, priority);
     if (restored) return restored;
-    const all = await this.variants(id);
+    const all = await this.variants(id, signal);
     signal?.throwIfAborted();
     const choices = all.filter((v) => v.codec === 'mp3' && v.preview === false && (!v.transport || v.transport === 'raw') && !!v.downloadInfoUrl)
       .sort((a, b) => {

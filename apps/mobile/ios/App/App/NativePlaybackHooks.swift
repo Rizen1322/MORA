@@ -17,7 +17,10 @@ import WidgetKit
             }
             host.reactionState = { id in NativeShellStore.shared?.reaction(id) ?? NativeReactionOutbox().pending[id] ?? 0 }
         }
-        host.onNowPlaying = { state, ended in NativeShellStore.shared?.nativePlaybackChanged(state, ended: ended) }
+        host.onNowPlaying = { state, ended in
+            if let store = NativeShellStore.shared { store.nativePlaybackChanged(state, ended: ended) }
+            else { NativeQueueController.shared.syncFromHost(state) }
+        }
         if host.onTransitionCompleted == nil {
             host.onTransitionCompleted = { [weak host] plan, entryId in
                 guard NativeServerApp.booted else { return }

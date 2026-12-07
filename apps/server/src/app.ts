@@ -213,10 +213,17 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   registerListenRoomRoutes(app, services);
 
   if (fs.existsSync(path.join(cfg.webDist, 'index.html'))) {
-    await app.register(fastifyStatic, { root: cfg.webDist, prefix: '/', index: ['index.html'] });
+    await app.register(fastifyStatic, {
+      root: cfg.webDist, prefix: '/', index: ['index.html'],
+      setHeaders(res, filename) {
+        if (path.basename(filename) === 'index.html') res.header('Cache-Control', 'no-store');
+      },
+    });
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'не найдено' });
-      return reply.type('text/html').sendFile('index.html');
+      const pathname = req.url.split('?', 1)[0];
+      if (pathname.startsWith('/api/')) return reply.code(404).send({ error: 'не найдено' });
+      if (pathname.startsWith('/assets/') || path.posix.extname(pathname)) return reply.code(404).send();
+      return reply.header('Cache-Control', 'no-store').type('text/html').sendFile('index.html');
     });
   }
 

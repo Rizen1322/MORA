@@ -434,6 +434,7 @@ struct NativeSettingsView: View {
                 let raw = try await NativeServerApp.request("PUT", "/api/settings", body: NativeSettingsState.patch(group, key, value))
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
+                if group == "automix", key == "respectAlbums" { NativeQueueController.shared.refreshUpcomingTransitions() }
                 MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { settings = confirmed; failure = "Настройки не сохранены: \(error.localizedDescription)" }

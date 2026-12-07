@@ -5,6 +5,8 @@ import {
   OP_CLOSE,
   OP_FRAME,
   OP_HANDSHAKE,
+  OP_PING,
+  OP_PONG,
   buildActivity,
   decodeIpcFrames,
   decodeRoomJoinSecret,
@@ -147,6 +149,9 @@ describe('Discord IPC framing & buildActivity', () => {
 
     // Server replies READY -> client sends SUBSCRIBE ACTIVITY_JOIN + SET_ACTIVITY
     activeSocket!.emit('data', encodeIpcFrame(OP_FRAME, { evt: 'READY' }));
+    const ping = { nonce: 'keepalive' };
+    activeSocket!.emit('data', encodeIpcFrame(OP_PING, ping));
+    expect(decodeIpcFrames(Buffer.concat(activeSocket!.writes)).frames).toContainEqual({ opcode: OP_PONG, payload: ping });
     await vi.waitFor(() => expect(activityPayloads(activeSocket!).length).toBe(1));
     expect(decodedPayloads(activeSocket!).some(p => p.cmd === 'SUBSCRIBE' && p.evt === 'ACTIVITY_JOIN')).toBe(true);
     expect(activityPayloads(activeSocket!)[0].args.activity.details).toBe('Track');

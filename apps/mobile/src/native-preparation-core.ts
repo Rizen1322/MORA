@@ -1,5 +1,5 @@
 import { AnalysisAccumulator } from '../../../packages/core/src/mir/analyzePcm.ts';
-import { planRequestedTransition, planTransition } from '../../../packages/core/src/plan/planner.ts';
+import { isConsecutiveAlbum, planRequestedTransition, planTransition } from '../../../packages/core/src/plan/planner.ts';
 import { creativeFinalists } from '../../../packages/core/src/plan/creative-selection.ts';
 import { DJ_LAB_STYLES, chooseDjLabTransition, planDjLabTransition, type DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
 import { fallbackWithoutVocalStems } from '../../../packages/core/src/plan/first-words.ts';
@@ -91,6 +91,9 @@ export function planJSON(input: string): string {
   const request = JSON.parse(input) as { a: PlannerTrack; b: PlannerTrack; settings?: AutoMixSettings; preferredStyle?: string; sampleRate: number };
   const settings = { ...DEFAULT_AUTOMIX_SETTINGS, ...request.settings };
   const preferredStyle = parsePreferredStyle(request.preferredStyle);
+  if (settings.respectAlbums && isConsecutiveAlbum(request.a, request.b)) {
+    return packPlan(planTransition(request.a, request.b, settings), request.sampleRate);
+  }
   const key = pairCacheKey(request.a, request.b, settings);
   if (!preferredStyle) {
     const cached = pairPlanCache.get(key);
@@ -129,6 +132,9 @@ export function mixNowJSON(input: string): string {
   const preferredStyle = parsePreferredStyle(request.preferredStyle);
   const position = Number.isFinite(request.position) && request.position >= 0 ? request.position : 0;
 
+  if (settings.respectAlbums && isConsecutiveAlbum(request.a, request.b)) {
+    return packPlan(planRequestedTransition(request.a, request.b, position, settings), request.sampleRate);
+  }
   let chosen: TransitionPlan | null = null;
   if (settings.enabled && settings.mixOnNext !== false && request.a.mixingAllowed && request.b.mixingAllowed && request.a.analysis && request.b.analysis) {
     const tryDj = (targetHandoff: number) => (preferredStyle

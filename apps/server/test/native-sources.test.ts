@@ -52,6 +52,15 @@ it('uses completed native downloads without contacting the remote provider', asy
   expect(resolve).not.toHaveBeenCalled();
   expect(manifest.items[0].source).toEqual({ kind: 'upload', trackId: 't0' });
 });
+it('omits remote tracks from an offline native handoff, even with cached stream URLs', async () => {
+  const resolve = vi.fn(async () => ({ kind: 'direct', url: 'https://audio.test/stream.mp3' }));
+  const services = svc(resolve);
+  await nativeSources(services, list(2), 't0');
+  resolve.mockClear();
+  const manifest = await nativeSources(services, list(3), 't0', ['t0'], true);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(manifest.items.map(item => item.trackId)).toEqual(['t0']);
+});
 it('drops failed and hung entries, keeping queue order', async () => {
   vi.useFakeTimers();
   const services = svc(async ({ external_id }) => {
@@ -184,4 +193,12 @@ it('serves yandex credentials only when x-mora-native matches moraHost.internalT
     await app.close();
     g.moraHost = prevHost;
   }
+});
+
+it('shares in-flight URL resolution between overlapping native queue updates', async () => {
+  const resolve = vi.fn(async () => ({ kind: 'direct', url: 'https://audio.test/stream.mp3' }));
+  const s = svc(resolve);
+  const [a, b] = await Promise.all([nativeSources(s, list(1), 't0'), nativeSources(s, list(1), 't0')]);
+  expect(a.items[0].source).toEqual(b.items[0].source);
+  expect(resolve).toHaveBeenCalledTimes(1);
 });

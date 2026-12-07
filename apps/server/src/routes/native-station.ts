@@ -8,7 +8,7 @@ import { radioIdentity, rankRadio, tasteSeeds } from '../../../web/src/lib/radio
 import type { PublicTrack } from '../public/provider.ts';
 import { hasNativeInternalAuth } from '../native-sources.ts';
 
-type Body = { kind: 'own' | 'yandex' | 'online'; offline?: boolean; session?: string[]; seed?: { title: string; artist: string }; anchor?: 'seed'; currentId?: string; exclude: string[]; count?: number; yandexSessionId?: string };
+type Body = { kind: 'own' | 'yandex' | 'online'; offline?: boolean; session?: string[]; seed?: { title: string; artist: string }; anchor?: 'seed'; currentId?: string; exclude: string[]; count?: number; yandexSessionId?: string; yandexBatchId?: string | null };
 
 export function registerNativeStationRoutes(app: FastifyInstance, s: Services): void {
   const advance = async (req: FastifyRequest<{ Body: Body }>, reply: FastifyReply, mobile: boolean) => {
@@ -18,6 +18,7 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       (b.offline !== undefined && (mobile || typeof b.offline !== 'boolean')) ||
       (b.session !== undefined && (mobile || !Array.isArray(b.session) || b.session.length > 200 || b.session.some(id => !validId(id)))) ||
       (b.currentId !== undefined && !validId(b.currentId)) || (b.yandexSessionId !== undefined && !validId(b.yandexSessionId)) ||
+      (b.yandexBatchId !== undefined && b.yandexBatchId !== null && !validId(b.yandexBatchId)) ||
       (b.anchor !== undefined && (b.anchor !== 'seed' || !b.seed)) ||
       (b.count !== undefined && (!Number.isInteger(b.count) || b.count < 1 || b.count > 6)) ||
       (b.seed !== undefined && (!b.seed || typeof b.seed.title !== 'string' || typeof b.seed.artist !== 'string' || !(b.seed.title.trim() || b.seed.artist.trim()) || b.seed.title.length + b.seed.artist.length > 199)))
@@ -38,12 +39,12 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       if (b.kind === 'yandex') {
         const queue = [...excluded].flatMap(id => s.lib.sources(id).filter(src => src.provider === 'yandex' && src.kind === 'remote' && isYandexTrackId(src.external_id ?? '')).map(src => src.external_id!)).slice(-200);
         // Two full imports run in parallel; a third would add a second serial round before anything plays.
-        const result = await s.providers.yandex.wave(b.yandexSessionId, queue, { count: Math.min(count, 2), exclude: queue, seeds: settings.yandexSeeds, signal: abort.signal });
+        const result = await s.providers.yandex.wave(b.yandexSessionId, queue, { count: Math.min(count, 2), exclude: queue, seeds: settings.yandexSeeds, batchId: b.yandexBatchId ?? null, signal: abort.signal });
         abort.signal.throwIfAborted();
         const disliked = new Set(s.lib.listDTO().filter(t => t.reaction < 0).map(t => t.id));
         const entries = result.items.filter(item => item.trackId && !excluded.has(item.trackId) && !disliked.has(item.trackId)).slice(0, count).map(item => ({ trackId: item.trackId!, entryId: randomUUID(), origin: 'yandex', yandexId: item.yandexId, yandexSessionId: result.sessionId, yandexBatchId: result.batchId }));
         if (!entries.length) throw new Error('Пока нет рекомендаций Яндекса');
-        return { entries, context: { type: 'yandex-wave', label: 'Моя волна Яндекса' }, yandexSessionId: result.sessionId };
+        return { entries, context: { type: 'yandex-wave', label: 'Моя волна Яндекса' }, yandexSessionId: result.sessionId, yandexBatchId: result.batchId };
       }
       const library = s.lib.listDTO();
       const history = q(s.db, 'SELECT track_id, started_at FROM plays ORDER BY id DESC LIMIT 200').all() as { track_id: string; started_at: number }[];

@@ -1,0 +1,197 @@
+import { describe, expect, it, vi } from 'vitest';
+import { YandexProvider } from '../src/providers/yandex.ts';
+import { YandexCatalog } from '../src/providers/yandex-catalog.ts';
+import type { ProviderStore } from '../src/providers/base.ts';
+import type { Library } from '../src/library.ts';
+import type { AppConfig } from '../src/config.ts';
+
+function makeTrack(id: number, title = `Track ${id}`) {
+  return {
+    id: String(id),
+    title,
+    durationMs: 180_000,
+    available: true,
+    artists: [{ id: 1, name: 'Artist' }],
+    albums: [{ id: 100 + id, title: 'Album', coverUri: 'avatars.yandex.net/get-music-content/1/%%' }],
+  };
+}
+
+function makeProvider(libOverrides: Partial<Library> = {}) {
+  const library = {
+    all: () => [],
+    sources: () => [],
+    tracksBySource: () => [],
+    get: () => null,
+    addRemote: vi.fn(() => ({ id: 'local-1' })),
+    ...libOverrides,
+  } as unknown as Library;
+  const provider = new YandexProvider(
+    { load: () => ({ secret: { token: 'fixture-token' } }) } as unknown as ProviderStore,
+    library,
+    { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig,
+  );
+  provider.metadataOnlyImport = true;
+  return { provider, library };
+}
+
+describe('Yandex wave, feedback, and catalog improvements', () => {
+  it('merges primarySeed with user yandexSeeds and invalidates session on resetWaveSession', async () => {
+    const { provider } = makeProvider();
+    const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    vi.spyOn(internals, 'call').mockImplementation(async (method, path, body) => {
+      calls.push({ method: String(method), path: String(path), body });
+      if (path === '/rotor/session/new') {
+        return {
+          radioSessionId: calls.length === 1 ? 'sid-1' : 'sid-2',
+          batchId: 'batch-1',
+          sequence: [{ track: makeTrack(1) }, { track: makeTrack(2) }],
+        };
+      }
+      return { sequence: [{ track: makeTrack(3) }], batchId: 'batch-2' };
+    });
+
+    const first = await provider.wave(null, [], {
+      primarySeed: 'artist:42',
+      seeds: ['settingMood:calm', 'settingLanguage:russian'],
+      count: 1,
+    });
+    expect(first.sessionId).toBe('sid-1');
+    expect(calls[0].body).toMatchObject({
+      seeds: ['artist:42', 'settingMood:calm', 'settingLanguage:russian'],
+    });
+
+    provider.resetWaveSession();
+
+    const second = await provider.wave('sid-1', [], { count: 1, seeds: ['settingMood:happy'] });
+    expect(second.sessionId).toBe('sid-2');
+    expect(calls.filter((c) => c.path === '/rotor/session/new')).toHaveLength(2);
+    expect(calls.some((c) => c.path.includes('/rotor/session/sid-1/tracks'))).toBe(false);
+  });
+
+  it('buffers unused wave sequence tail to avoid redundant /rotor/session/.../tracks calls', async () => {
+    const { provider } = makeProvider();
+    const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    let tracksRequests = 0;
+    vi.spyOn(internals, 'call').mockImplementation(async (_method, path) => {
+      if (path === '/rotor/session/new') {
+        return {
+          radioSessionId: 'sid-buf',
+          batchId: 'b-1',
+          sequence: [makeTrack(1), makeTrack(2), makeTrack(3), makeTrack(4), makeTrack(5)].map((track) => ({ track })),
+        };
+      }
+      tracksRequests++;
+      return { sequence: [], batchId: 'b-2' };
+    });
+
+    const first = await provider.wave(null, [], { count: 2 });
+    expect(first.items.slice(0, 2).map((i) => i.yandexId)).toEqual(['1:101', '2:102']);
+
+    const second = await provider.wave('sid-buf', ['1:101', '2:102'], { count: 2, exclude: ['1:101', '2:102'] });
+    expect(second.items.map((i) => i.yandexId)).toEqual(['3:103', '4:104', '5:105']);
+    expect(tracksRequests).toBe(0);
+  });
+
+  it('reuses play-id from trackStarted in scrobblePlayAudio and resolves duration via baseId fallback', async () => {
+    const { provider } = makeProvider({
+      tracksBySource: vi.fn((_p: string, extId: string) => (extId === '777' ? [{ id: 't-777', duration: 215 }] : [])) as unknown as Library['tracksBySource'],
+    });
+    const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    const payloads: Array<{ path: string; body: Record<string, string> }> = [];
+    vi.spyOn(internals, 'call').mockImplementation(async (_m, path, body) => {
+      payloads.push({ path: String(path), body: (body ?? {}) as Record<string, string> });
+      return {};
+    });
+
+    await provider.feedback('sid-x', 'b-x', { type: 'trackStarted', trackId: '777:999', from: 'desktop-radio-user-onyourwave' });
+    await provider.feedback('sid-x', 'b-x', { type: 'trackFinished', trackId: '777:999', totalPlayedSeconds: 215, from: 'desktop-radio-user-onyourwave' });
+    await vi.waitFor(() => expect(payloads.some((p) => p.path === '/play-audio')).toBe(true));
+
+    const playAudio = payloads.find((p) => p.path === '/play-audio')!;
+    expect(playAudio.body.from).toBe('desktop-radio-user-onyourwave');
+    expect(playAudio.body['track-length-seconds']).toBe('215');
+    expect(playAudio.body['play-id']).toMatch(/^[a-f0-9-]{36}$/i);
+  });
+
+  it('batches likes() /tracks requests in chunks of 100', async () => {
+    const { provider } = makeProvider();
+    const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    const trackBatches: number[] = [];
+    vi.spyOn(internals, 'call').mockImplementation(async (_m, path, body) => {
+      if (path === '/account/status') return { account: { uid: 1 } };
+      if (String(path).includes('/likes/tracks')) {
+        return { library: { tracks: Array.from({ length: 250 }, (_, i) => ({ id: String(i + 1) })) } };
+      }
+      if (path === '/tracks') {
+        const ids = String((body as Record<string, string>)['track-ids']).split(',');
+        trackBatches.push(ids.length);
+        return ids.map((id) => makeTrack(Number(id)));
+      }
+      return {};
+    });
+
+    const items = await provider.likes();
+    expect(items).toHaveLength(250);
+    expect(trackBatches).toEqual([100, 100, 50]);
+  });
+
+  it('skips /tracks/{id}/lyrics HTTP call when meta.lyricsInfo reports no lyrics available', async () => {
+    const { provider } = makeProvider({
+      tracksBySource: vi.fn(() => [{ id: 't-1' }]) as unknown as Library['tracksBySource'],
+      sources: vi.fn(() => [{
+        kind: 'remote',
+        provider: 'yandex',
+        meta: JSON.stringify({ lyricsInfo: { hasAvailableSyncLyrics: false, hasAvailableTextLyrics: false } }),
+      }]) as unknown as Library['sources'],
+    });
+    const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    const spy = vi.spyOn(internals, 'call');
+    const res = await provider.lyrics('12345:678', new AbortController().signal);
+    expect(res).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('batches >100 missing playlist tracks and exposes similarTracks + stations in YandexCatalog', async () => {
+    const lib = { all: () => [], sources: () => [] } as unknown as Library;
+    const batches: number[] = [];
+    const api = vi.fn(async (_m: 'GET' | 'POST', path: string, body?: unknown) => {
+      if (path === '/users/1/playlists/3') {
+        return {
+          uid: 1,
+          kind: 3,
+          title: 'Big Playlist',
+          tracks: Array.from({ length: 220 }, (_, i) => ({ id: String(i + 1) })),
+        };
+      }
+      if (path === '/tracks') {
+        const ids = String((body as Record<string, string>)['track-ids']).split(',');
+        batches.push(ids.length);
+        return ids.map((id) => makeTrack(Number(id)));
+      }
+      if (path === '/tracks/55/similar') {
+        return { similarTracks: [makeTrack(56, 'Similar Song')] };
+      }
+      if (path === '/rotor/stations/dashboard') {
+        return { stations: [{ station: { id: { type: 'mood', tag: 'happy' }, name: 'Радостное', icon: { imageUrl: 'avatars.yandex.net/1/%%' } } }] };
+      }
+      return {};
+    });
+
+    const catalog = new YandexCatalog(api as unknown as ConstructorParameters<typeof YandexCatalog>[0], () => true, lib, 'https://api.music.yandex.net');
+    const pl = await catalog.playlistPage('1', '3');
+    expect(pl.tracks).toHaveLength(220);
+    expect(batches).toEqual([100, 100, 20]);
+
+    const sim = await catalog.similarTracks('55');
+    expect(sim.tracks.map((t) => t.title)).toEqual(['Similar Song']);
+
+    const st = await catalog.stations();
+    expect(st.stations).toEqual([{
+      id: 'mood:happy',
+      tag: 'happy',
+      name: 'Радостное',
+      imageUrl: 'https://avatars.yandex.net/1/400x400',
+    }]);
+  });
+});
