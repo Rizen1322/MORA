@@ -2317,6 +2317,12 @@ private struct NativeLyricsView: View {
         let keyId = track?.binding ?? id
         let cacheDir = NativeServerApp.root.appendingPathComponent("data/cache/lyrics", isDirectory: true)
         let isYandex = track?.provider == "yandex"
+        let yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = isYandex ? {
+            let encoded = keyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyId
+            guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(encoded)/lyrics", timeout: 6) else { return nil }
+            let parsed = NativeLyricsResult(dictionary: res)
+            return parsed.status == "none" ? nil : parsed
+        } : nil
         do {
             let loaded = try await NativeLyricsService.shared.load(
                 trackId: keyId,
@@ -2326,12 +2332,7 @@ private struct NativeLyricsView: View {
                 duration: duration,
                 refresh: refresh,
                 cacheDir: cacheDir,
-                yandexFallback: isYandex ? {
-                    let encoded = keyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyId
-                    guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(encoded)/lyrics", timeout: 6) else { return nil }
-                    let parsed = NativeLyricsResult(dictionary: res)
-                    return parsed.status == "none" ? nil : parsed
-                } : nil
+                yandexFallback: yandexFallback
             )
             guard !Task.isCancelled else { return }
             offsetMs = loaded.offsetMs
