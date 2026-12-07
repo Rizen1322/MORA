@@ -260,7 +260,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
 
   app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
     const body = req.body;
-    const validSeed = body?.seed === undefined || (typeof body.seed === 'string' && /^artist:\d{1,24}$/.test(body.seed));
+    const validSeed = body?.seed === undefined || (typeof body.seed === 'string' && /^(?:(?:artist|track|album):\d{1,24}|playlist:\d{1,24}:\d{1,24}|genre:[a-z0-9_-]{1,40})$/.test(body.seed));
     const validBatch = body?.batchId === undefined || body?.batchId === null || (typeof body.batchId === 'string' && body.batchId.length > 0 && body.batchId.length <= 256);
     if (!body || (body.session != null && (typeof body.session !== 'string' || !body.session.length || body.session.length > 256)) ||
       (body.queue !== undefined && (!Array.isArray(body.queue) || body.queue.length > 200 || body.queue.some((id) => typeof id !== 'string' || !isYandexTrackId(id)))) ||

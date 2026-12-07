@@ -52,12 +52,15 @@ interface YTrack {
   id: string | number;
   title: string;
   artists?: { id?: string | number; name: string }[];
-  albums?: { id: number; title?: string; version?: string; year?: number; genre?: string; coverUri?: string; trackPosition?: { index?: number; volume?: number } }[];
+  albums?: { id: number; title?: string; version?: string; year?: number; genre?: string; coverUri?: string; ogImage?: string; trackPosition?: { index?: number; volume?: number } }[];
   durationMs?: number;
   coverUri?: string;
+  ogImage?: string;
   available?: boolean;
   availableForPremiumUsers?: boolean;
   version?: string;
+  lyricsInfo?: { hasAvailableSyncLyrics?: boolean; hasAvailableTextLyrics?: boolean };
+  r128?: { i?: number; tp?: number };
 }
 
 export interface YandexWaveItem {
@@ -96,7 +99,7 @@ export class YandexProvider implements Provider {
   ) {
     this.progressivePlayback = Boolean(cfg.desktopPlaybackToken);
     this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: options.uncensoredEnabled ?? (() => false) });
-    this.audio = new YandexAudio(cfg, ff, this.base, (id) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`), {
+    this.audio = new YandexAudio(cfg, ff, this.base, (id, signal) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`, undefined, undefined, false, signal), {
       candidates: (id, signal) => this.uncensored.candidates(id, signal),
       failed: (url) => this.uncensored.failedUrl(url),
       succeeded: (url) => this.uncensored.succeeded(url),
@@ -136,11 +139,25 @@ export class YandexProvider implements Provider {
     const token = this.token();
     const id = externalId.split(':')[0];
     if (!token || !/^\d+$/.test(id) || !globalThis.crypto?.subtle) return null;
+    let formats: ('LRC' | 'TEXT')[] = ['LRC', 'TEXT'];
+    const sources = [...this.lib.tracksBySource(this.id, externalId), ...(externalId !== id ? this.lib.tracksBySource(this.id, id) : [])];
+    for (const trackRow of sources) {
+      const src = this.lib.sources(trackRow.id).find((s) => s.kind === 'remote' && s.provider === this.id);
+      if (!src?.meta) continue;
+      try {
+        const meta = JSON.parse(src.meta) as { lyricsInfo?: { hasAvailableSyncLyrics?: boolean; hasAvailableTextLyrics?: boolean } };
+        if (meta.lyricsInfo) {
+          if (meta.lyricsInfo.hasAvailableSyncLyrics === false && meta.lyricsInfo.hasAvailableTextLyrics === false) return null;
+          if (meta.lyricsInfo.hasAvailableSyncLyrics === false && meta.lyricsInfo.hasAvailableTextLyrics === true) formats = ['TEXT'];
+          break;
+        }
+      } catch { /* ignore malformed meta */ }
+    }
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
     const encoder = new TextEncoder();
     const key = await crypto.subtle.importKey('raw', encoder.encode('p93jhgh689SBReK6ghtw62'),
       { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    for (const format of ['LRC', 'TEXT']) {
+    for (const format of formats) {
       deadline.throwIfAborted();
       const timeStamp = String(Math.floor(Date.now() / 1000));
       // Protocol used by tracks_lyrics in MarshalX/yandex-music-api.
@@ -421,7 +438,22 @@ export class YandexProvider implements Provider {
     return items;
   }
 
-  resetWaveSession(): void {}
+  private waveInvalidatedSessions = new Set<string>();
+  private waveActiveSessions = new Set<string>();
+  private waveBuffer = new Map<string, { at: number; batchId: string | null; sequence: { track: YTrack }[] }>();
+  private playIds = new Map<string, string>();
+
+  resetWaveSession(): void {
+    this.waveBuffer.clear();
+    for (const sid of this.waveActiveSessions) {
+      this.waveInvalidatedSessions.add(sid);
+      if (this.waveInvalidatedSessions.size > 100) {
+        const first = this.waveInvalidatedSessions.values().next().value;
+        if (first !== undefined) this.waveInvalidatedSessions.delete(first);
+      }
+    }
+    this.waveActiveSessions.clear();
+  }
 
   /** «Моя волна» Яндекса, сопоставленная с вашей медиатекой. */
   async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
@@ -430,7 +462,7 @@ export class YandexProvider implements Provider {
     const m = this.matcher();
     const count = Math.max(1, Math.min(4, Math.trunc(options?.count ?? 2)));
     const excluded = new Set((options?.exclude ?? []).map((id) => id.split(':')[0]));
-    const seeds = options?.primarySeed ? [options.primarySeed] : ['user:onyourwave', ...(options?.seeds ?? [])];
+    const seeds = [...new Set([options?.primarySeed ?? 'user:onyourwave', ...(options?.seeds ?? [])])];
     const filterSequence = (sequence: { track: YTrack }[]) => {
       const seen = new Set<string>();
       return sequence.slice(0, 100).map((s) => this.item(s.track, m)).filter((item) => {
@@ -440,9 +472,31 @@ export class YandexProvider implements Provider {
         return true;
       });
     };
-    const prepare = (sequence: { track: YTrack }[]) => {
+    const saveTail = (sid: string, batchId: string | null, sequence: { track: YTrack }[], consumedItems: YandexWaveItem[]) => {
+      if (!sid) return;
+      this.waveActiveSessions.add(sid);
+      const consumedBaseIds = new Set(consumedItems.filter((i) => i.trackId).map((i) => i.yandexId.split(':')[0]));
+      let lastConsumedIdx = -1;
+      for (let i = 0; i < sequence.length; i++) {
+        const baseId = String(sequence[i].track.id).split(':')[0];
+        if (consumedBaseIds.has(baseId)) lastConsumedIdx = i;
+      }
+      const tail = lastConsumedIdx >= 0 ? sequence.slice(lastConsumedIdx + 1) : [];
+      if (tail.length) {
+        this.waveBuffer.set(sid, { at: Date.now(), batchId, sequence: tail });
+        if (this.waveBuffer.size > 20) {
+          const first = this.waveBuffer.keys().next().value;
+          if (first !== undefined) this.waveBuffer.delete(first);
+        }
+      } else {
+        this.waveBuffer.delete(sid);
+      }
+    };
+    const prepare = async (sid: string, batchId: string | null, sequence: { track: YTrack }[]) => {
       const items = filterSequence(sequence);
-      return this.prepareWave(items, count, sequence.map(s => s.track), signal);
+      const prepared = await this.prepareWave(items, count, sequence.map(s => s.track), signal);
+      saveTail(sid, batchId, sequence, prepared);
+      return prepared;
     };
     const extractIds = (sequence: { track: YTrack }[]) => sequence.map((s) => {
       const id = String(s.track.id);
@@ -474,10 +528,18 @@ export class YandexProvider implements Provider {
       return { sequence, batchId };
     };
 
-    const activeSessionId = !options?.fresh && sessionId ? sessionId : null;
+    if (options?.fresh && sessionId) this.waveBuffer.delete(sessionId);
+    const activeSessionId = !options?.fresh && sessionId && !this.waveInvalidatedSessions.has(sessionId) ? sessionId : null;
     const activeBatchId = options?.batchId ?? null;
 
     if (activeSessionId) {
+      const cachedEntry = options?.exclude !== undefined ? this.waveBuffer.get(activeSessionId) : undefined;
+      const buffered = cachedEntry && Date.now() - cachedEntry.at < 600_000 ? cachedEntry : null;
+      if (!buffered && options?.exclude !== undefined) this.waveBuffer.delete(activeSessionId);
+      if (buffered && filterSequence(buffered.sequence).length >= count) {
+        const usedBatchId = buffered.batchId ?? activeBatchId;
+        return { sessionId: activeSessionId, batchId: usedBatchId, items: await prepare(activeSessionId, usedBatchId, buffered.sequence) };
+      }
       const r = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>(
         'POST',
         `/rotor/session/${encodeURIComponent(activeSessionId)}/tracks`,
@@ -487,9 +549,11 @@ export class YandexProvider implements Provider {
         signal,
       );
       if (!r.unknownSession) {
-        const resolved = await fetchMoreTracks(activeSessionId, r.sequence ?? [], r.batchId ?? activeBatchId, queue, 2);
-        return { sessionId: activeSessionId, batchId: resolved.batchId, items: await prepare(resolved.sequence) };
+        const combined = [...(buffered?.sequence ?? []), ...(r.sequence ?? [])];
+        const resolved = await fetchMoreTracks(activeSessionId, combined, r.batchId ?? buffered?.batchId ?? activeBatchId, queue, 2);
+        return { sessionId: activeSessionId, batchId: resolved.batchId, items: await prepare(activeSessionId, resolved.batchId, resolved.sequence) };
       }
+      this.waveBuffer.delete(activeSessionId);
       // Sessions expire server-side; preserve exclusions when opening a replacement.
     }
     const r = await this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[] }>('POST', '/rotor/session/new', {
@@ -498,10 +562,11 @@ export class YandexProvider implements Provider {
       interactive: true,
       ...(queue.length ? { queue } : {}),
     }, undefined, false, signal);
+    if (r.radioSessionId) this.waveInvalidatedSessions.delete(r.radioSessionId);
     const resolved = r.radioSessionId
       ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)
       : { sequence: r.sequence ?? [], batchId: r.batchId ?? null };
-    return { sessionId: r.radioSessionId, batchId: resolved.batchId, items: await prepare(resolved.sequence) };
+    return { sessionId: r.radioSessionId, batchId: resolved.batchId, items: await prepare(r.radioSessionId, resolved.batchId, resolved.sequence) };
   }
 
   private waveSettingsCache?: { at: number; groups: YandexWaveSetting[] };
@@ -523,16 +588,36 @@ export class YandexProvider implements Provider {
 
   async feedback(sessionId: string, batchId: string | null, event: { type: 'radioStarted' | 'trackStarted' | 'trackFinished' | 'skip' | 'like' | 'dislike'; trackId?: string; totalPlayedSeconds?: number; from?: string }): Promise<void> {
     const from = event.from || 'mobile-radio-user-onyourwave';
+    if (event.type === 'trackStarted' && event.trackId) {
+      const key = `${sessionId}:${event.trackId.split(':')[0]}`;
+      this.playIds.set(key, randomUUID());
+      if (this.playIds.size > 200) {
+        const first = this.playIds.keys().next().value;
+        if (first !== undefined) this.playIds.delete(first);
+      }
+    }
     await this.call('POST', `/rotor/session/${encodeURIComponent(sessionId)}/feedback`, {
       event: { ...event, from, timestamp: new Date().toISOString() },
       ...(event.type === 'radioStarted' ? {} : { batchId: batchId ?? undefined }),
     });
     if ((event.type === 'trackFinished' || (event.type === 'skip' && (event.totalPlayedSeconds ?? 0) >= 3)) && event.trackId) {
-      void this.scrobblePlayAudio(event.trackId, event.totalPlayedSeconds ?? 0, from);
+      const key = `${sessionId}:${event.trackId.split(':')[0]}`;
+      const playId = this.playIds.get(key);
+      this.playIds.delete(key);
+      void this.scrobblePlayAudio(event.trackId, event.totalPlayedSeconds ?? 0, from, playId);
     }
   }
 
-  private async scrobblePlayAudio(rawTrackId: string, playedSeconds: number, from: string): Promise<void> {
+  scrobbleTrackPlay(trackId: string, playedSeconds: number, from = 'desktop-library'): void {
+    if (!this.token()) return;
+    const track = this.lib.get(trackId);
+    if (!track || track.provider !== this.id) return;
+    const src = this.lib.sources(trackId).find((s) => s.kind === 'remote' && s.provider === this.id);
+    if (!src?.external_id) return;
+    void this.scrobblePlayAudio(String(src.external_id), playedSeconds, from);
+  }
+
+  private async scrobblePlayAudio(rawTrackId: string, playedSeconds: number, from: string, playId?: string): Promise<void> {
     try {
       const [trackId, albumId] = rawTrackId.split(':');
       if (!trackId) return;
@@ -540,14 +625,15 @@ export class YandexProvider implements Provider {
       const payload: Record<string, string> = {
         'track-id': trackId,
         from,
-        'play-id': randomUUID(),
+        'play-id': playId || randomUUID(),
         'from-cache': 'false',
         timestamp: new Date().toISOString(),
         'total-played-seconds': String(played),
         'end-position-seconds': String(played),
       };
       if (albumId) payload['album-id'] = albumId;
-      const knownDuration = this.lib.tracksBySource(this.id, rawTrackId)[0]?.duration;
+      const knownDuration = this.lib.tracksBySource(this.id, rawTrackId)[0]?.duration
+        ?? (trackId !== rawTrackId ? this.lib.tracksBySource(this.id, trackId)[0]?.duration : undefined);
       if (knownDuration && Number.isFinite(knownDuration) && knownDuration > 0) {
         payload['track-length-seconds'] = String(Math.round(knownDuration));
       }
@@ -562,7 +648,11 @@ export class YandexProvider implements Provider {
     const lib = await this.call<{ library: { tracks: { id: string; albumId?: string }[] } }>('GET', `/users/${st.account.uid}/likes/tracks`);
     const ids = lib.library.tracks.slice(0, 300).map((t) => (t.albumId ? `${t.id}:${t.albumId}` : t.id));
     if (!ids.length) return [];
-    const details = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': ids.join(',') }, this.token(), true);
+    const details: YTrack[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': ids.slice(i, i + 100).join(',') }, this.token(), true);
+      if (Array.isArray(chunk)) details.push(...chunk);
+    }
     const m = this.matcher();
     const byId = new Map(details.map((t) => [String(t.id), t]));
     return ids.flatMap((id) => { const t = byId.get(id.split(':')[0]); return t ? [this.item(t, m)] : []; });
@@ -667,16 +757,35 @@ export class YandexProvider implements Provider {
     }
   }
 
+  private normalizeCoverUri(rawUri?: string | null): string | null {
+    if (!rawUri) return null;
+    const cleaned = rawUri.trim().replace(/^(?:https?:)?\/\//i, '').replaceAll('%%', '400x400');
+    if (!cleaned) return null;
+    try { return validateYandexMediaUrl(`https://${cleaned}`, this.base).href; } catch { return null; }
+  }
+
+  private coverUrlFromTrack(t: YTrack, requestedAlbumId?: string): string | null {
+    const requestedAlbum = requestedAlbumId ? t.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : t.albums?.[0];
+    const candidates: Array<string | undefined> = [
+      requestedAlbum?.coverUri,
+      requestedAlbum?.ogImage,
+      t.coverUri,
+      t.ogImage,
+      ...(t.albums ?? []).flatMap((a) => [a.coverUri, a.ogImage]),
+    ];
+    for (const candidate of candidates) {
+      const url = this.normalizeCoverUri(candidate);
+      if (url) return url;
+    }
+    return null;
+  }
+
   private external(t: YTrack, requestedAlbumId?: string): ExternalTrack {
     const album = requestedAlbumId ? t.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : t.albums?.[0];
     if (requestedAlbumId && !album) throw new Error('Яндекс не подтвердил выбранное издание альбома');
     const baseId = String(t.id).split(':')[0];
     const externalId = album?.id ? `${baseId}:${album.id}` : String(t.id);
-    let coverUrl: string | null = null;
-    const coverUri = album?.coverUri || t.coverUri;
-    if (coverUri) {
-      try { coverUrl = validateYandexMediaUrl(`https://${coverUri.replace(/^https?:\/\//, '').replace('%%', '400x400')}`, this.base).href; } catch { /* optional cover */ }
-    }
+    const coverUrl = this.coverUrlFromTrack(t, requestedAlbumId);
     return { externalId, title: `${t.title}${t.version ? ` (${t.version})` : ''}`, artist: t.artists?.map((a) => a.name).join(', ') ?? '',
       album: `${album?.title ?? ''}${album?.version ? ` (${album.version})` : ''}`, duration: (t.durationMs ?? 0) / 1000, coverUrl,
       pageUrl: `https://music.yandex.ru/track/${String(t.id).split(':')[0]}`, license: null,
@@ -803,6 +912,8 @@ export class YandexProvider implements Provider {
       coverId: null, saved,
       meta: { pageUrl: ext.pageUrl, coverUrl: ext.coverUrl, suffix: 'mp3', ...(media ? { audioHash: media.hash, bitrate: media.bitrate } : {}),
         ...(media?.origin ? { audioOrigin: media.origin } : {}),
+        ...(track.lyricsInfo ? { lyricsInfo: track.lyricsInfo } : {}),
+        ...(track.r128 && (Number.isFinite(track.r128.i) || Number.isFinite(track.r128.tp)) ? { r128: track.r128 } : {}),
         catalogArtists: (track.artists ?? []).filter((artist) => artist.id !== undefined && /^\d+$/.test(String(artist.id))).map((artist) => ({ id: String(artist.id), name: artist.name })),
         catalogAlbumId: album?.id ? String(album.id) : null },
       ...(media ? { content: { hash: media.hash, size: media.size, probe: media.probe } } : {}) });
@@ -824,14 +935,21 @@ export class YandexProvider implements Provider {
       const source = this.lib.sources(trackId).find(s => s.kind === 'remote' && s.provider === this.id);
       if (!source?.external_id) return null;
       const id = this.checkedId(String(source.external_id));
-      let url: string | null = null;
-      try { const meta = JSON.parse(source.meta || '{}'); if (typeof meta.coverUrl === 'string') url = meta.coverUrl; } catch { /* old metadata */ }
-      if (!url) {
+      let cachedUrl: string | null = null;
+      try { const meta = JSON.parse(source.meta || '{}'); if (typeof meta.coverUrl === 'string' && meta.coverUrl) cachedUrl = meta.coverUrl; } catch { /* old metadata */ }
+      let cover = cachedUrl ? await this.audio.cover(cachedUrl) : null;
+      if (!cover) {
         const [remote] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
-        if (!remote) return null;
-        url = this.external(remote, id.split(':')[1]).coverUrl;
+        if (remote) {
+          const freshUrl = this.coverUrlFromTrack(remote, id.split(':')[1]);
+          if (freshUrl && freshUrl !== cachedUrl) {
+            cover = await this.audio.cover(freshUrl);
+          }
+        }
       }
-      const cover = url ? await this.audio.cover(url) : null;
+      if (!cover) {
+        cover = await this.fallbackCover(track.artist, track.title, track.album);
+      }
       if (!cover) return null;
       const coverId = await this.lib.saveCover(cover.data, cover.type);
       this.lib.setCover(trackId, coverId);
@@ -839,6 +957,47 @@ export class YandexProvider implements Provider {
     })().catch(() => null).finally(() => this.covers.delete(trackId));
     this.covers.set(trackId, work);
     return work;
+  }
+
+  private async fallbackCover(artist: string, title: string, album: string): Promise<{ data: Buffer; type: string } | null> {
+    const normalize = (s: string) => s.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const primaryArtist = normalize(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
+    const cleanTitle = normalize(title);
+    if (!primaryArtist || !cleanTitle) return null;
+    try {
+      const term = `${primaryArtist} ${cleanTitle}`.slice(0, 120);
+      const searchUrl = `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'song', limit: '5' })}`;
+      const res = await networkFetch(searchUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 512 * 1024, 3);
+      if (!res.ok) return null;
+      const json = await res.json() as { results?: Array<{ artistName?: string; trackName?: string; collectionName?: string; artworkUrl100?: string }> };
+      const cleanAlbum = normalize(album);
+      const candidates = (json.results ?? []).filter((item) => {
+        const itemArtist = normalize(item.artistName ?? '');
+        const itemTitle = normalize(item.trackName ?? '');
+        const artistMatch = itemArtist.includes(primaryArtist) || primaryArtist.includes(itemArtist);
+        const titleMatch = itemTitle.includes(cleanTitle) || cleanTitle.includes(itemTitle);
+        return artistMatch && titleMatch && typeof item.artworkUrl100 === 'string';
+      });
+      if (!candidates.length) return null;
+      const best = (cleanAlbum
+        ? candidates.find((c) => {
+            const ca = normalize(c.collectionName ?? '');
+            return ca && (ca.includes(cleanAlbum) || cleanAlbum.includes(ca));
+          })
+        : undefined) ?? candidates[0];
+      const artUrl = new URL(best.artworkUrl100!.replace(/\/100x100bb(\.[a-z]+)$/i, '/600x600bb$1'));
+      if (artUrl.protocol !== 'https:' || !artUrl.hostname.endsWith('.mzstatic.com')) return null;
+      const img = await networkFetch(artUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 4 * 1024 * 1024, 3);
+      if (!img.ok || !img.body) return null;
+      const rawType = (img.headers.get('content-type')?.split(';')[0] ?? '').trim().toLowerCase();
+      const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) { await img.body.cancel().catch(() => {}); return null; }
+      const buf = Buffer.from(await img.arrayBuffer());
+      if (!buf.length || buf.length > 4 * 1024 * 1024) return null;
+      return { data: buf, type };
+    } catch {
+      return null;
+    }
   }
 
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {

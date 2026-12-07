@@ -1380,7 +1380,7 @@ describe('continuous wave reservoir', () => {
     vi.mocked(api.yandexWave).mockResolvedValueOnce(batch(['d','e','f','g']));
     await w.topUpWave();
     expect(api.yandexWave).toHaveBeenCalledTimes(1);
-    expect(api.yandexWave).toHaveBeenCalledWith('session-old', { queue: ['100:10','101:10','102:10'], count: 4 });
+    expect(api.yandexWave).toHaveBeenCalledWith('session-old', expect.objectContaining({ queue: ['100:10','101:10','102:10'], count: 4 }));
     expect(controller.state.queue.slice(3).map(e => e.trackId)).toEqual(['d','e','f','g']);
     expect(controller.state.queue[3].yandexBatchId).toBe('new');
     expect(api.focus).toHaveBeenCalled();
@@ -1518,7 +1518,7 @@ describe('continuous wave reservoir', () => {
     w.finishPlay('skip');
     w.finishPlay('skip');
     expect(api.yandexFeedback).toHaveBeenCalledTimes(2);
-    expect(api.yandexFeedback).toHaveBeenLastCalledWith('session-old','batch-old', {type:'skip',trackId:'100:10',totalPlayedSeconds:12});
+    expect(api.yandexFeedback).toHaveBeenLastCalledWith('session-old','batch-old', expect.objectContaining({type:'skip',trackId:'100:10',totalPlayedSeconds:12}));
   });
 
   it('does not attach delayed history to a replay of the same queue entry', async () => {

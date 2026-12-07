@@ -217,6 +217,7 @@ export async function react(t: Track, value: number): Promise<void> {
     if (result.sync?.status === 'error') st.toast(isEn ? `Saved locally. ${result.sync.error ?? 'Yandex sync failed; will retry automatically.'}` : `Реакция сохранена здесь. ${result.sync.error ?? 'Яндекс пока не принял её; отправка повторится автоматически.'}`, 'error');
     else if (result.sync?.status === 'pending') st.toast(isEn ? 'Saved locally. Syncing to Yandex automatically.' : 'Реакция сохранена. Отправка в Яндекс продолжится автоматически.', 'info');
     else if (value <= 0 && t.reaction > 0 && t.pinned && st.settings?.downloads?.autoLiked) st.toast(isEn ? 'Downloaded track stayed on device. Remove it in Downloads.' : 'Скачанный трек остался на устройстве. Удалить его можно в «Загрузках».', 'info');
+    controller.sendYandexReactionFeedback(t.id, result.value);
     if (value < 0) void controller.applyDislike(t.id);
   } catch (e) {
     if (revision !== reactionRequests.get(t.id)) return;

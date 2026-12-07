@@ -357,7 +357,7 @@ final class NativeYandexCatalog {
             guard var playlist = Self.playlist(raw, apiBase: apiBase) else {
                 throw Failure(statusCode: 404, message: "Плейлист не найден")
             }
-            let rawEntries = Self.list(raw["tracks"], limit: 150).map(Self.object)
+            let rawEntries = Self.list(raw["tracks"], limit: 300).map(Self.object)
             var tracksById: [String: [String: Any]] = [:]
             var orderedIds: [String] = []
             var missingIds: [String] = []
@@ -375,9 +375,10 @@ final class NativeYandexCatalog {
                     }
                 }
             }
-            if !missingIds.isEmpty {
+            for start in stride(from: 0, to: missingIds.count, by: 100) {
+                let chunk = Array(missingIds[start..<min(start + 100, missingIds.count)])
                 let batch = Self.list(
-                    try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", missingIds.prefix(100).joined(separator: ","))]),
+                    try await self.call(method: "POST", path: "/tracks", formBody: [("track-ids", chunk.joined(separator: ","))]),
                     limit: 100
                 )
                 for rawTrack in batch {
@@ -531,6 +532,7 @@ final class NativeYandexCatalog {
         request.httpMethod = method
         request.setValue("OAuth \(cred.token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("YandexMusicAndroid/24023621", forHTTPHeaderField: "X-Yandex-Music-Client")
         if let formBody {
             request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             request.httpBody = Data(Self.formEncode(formBody).utf8)
@@ -815,7 +817,7 @@ final class NativeYandexCatalog {
             "artists": artists,
             "explicit": explicit,
         ]
-        if let cover = image(raw["coverUri"] ?? selected["coverUri"], size: "600x600", apiBase: apiBase) { out["coverUrl"] = cover }
+        if let cover = image(raw["coverUri"] ?? selected["coverUri"] ?? raw["ogImage"] ?? selected["ogImage"], size: "600x600", apiBase: apiBase) { out["coverUrl"] = cover }
         if let albumId { out["albumId"] = albumId }
 
         let trackPos = object(raw["trackPosition"] ?? sourceAlbum?["trackPosition"] ?? selected["trackPosition"])

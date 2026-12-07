@@ -800,14 +800,14 @@ export const api = {
   providerSearch: (id: string, q: string) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`),
   providerImport: (id: string, track: ExternalTrack, playback?: boolean) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track, playback }),
   yandexWaveSettings: () => req<{ groups: { id: string; name: string; values: { name: string; seed: string }[] }[] }>('GET', '/api/providers/yandex/wave/settings'),
-  yandexWave: (session?: string | null, options: { queue?: string[]; count?: number } = {}) =>
+  yandexWave: (session?: string | null, options: { queue?: string[]; count?: number; batchId?: string | null; fresh?: boolean; seed?: string } = {}) =>
     req<{ sessionId: string; batchId: string | null; items: { yandexId: string; title: string; artist: string; trackId: string | null }[] }>(
       'POST',
       '/api/providers/yandex/wave',
       { session: session ?? null, ...options },
       AbortSignal.timeout(180000),
     ),
-  yandexFeedback: (sessionId: string, batchId: string | null, event: { type: string; trackId: string; totalPlayedSeconds?: number }) =>
+  yandexFeedback: (sessionId: string, batchId: string | null, event: { type: string; trackId?: string; totalPlayedSeconds?: number; from?: string }) =>
     req('POST', '/api/providers/yandex/feedback', { sessionId, batchId, event }),
   importFolder: (path: string) => req<{ jobId: string; total: number }>('POST', '/api/import/folder', { path }),
   verify: () => req<{ ok: number; missing: number }>('POST', '/api/library/verify'),

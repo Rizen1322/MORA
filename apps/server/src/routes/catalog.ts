@@ -73,6 +73,10 @@ export function registerCatalogRoutes(app: FastifyInstance, services: Services):
     const pageSize = Number.isInteger(rawSize) && rawSize >= 1 && rawSize <= 100 ? rawSize : 50;
     return readCatalog(reply, signal => catalog.artistTracks(idOf(req.params.id), pageOf(req.query.page), pageSize, signal));
   });
+  app.get<{ Params: { id: string } }>('/api/catalog/yandex/tracks/:id/similar', async (req, reply) =>
+    readCatalog(reply, signal => catalog.similarTracks(idOf(req.params.id), signal)));
+  app.get('/api/catalog/yandex/stations', async (_req, reply) =>
+    readCatalog(reply, signal => catalog.stations(signal)));
   app.get<{ Params: { id: string } }>('/api/catalog/yandex/albums/:id', async (req, reply) => readCatalog(reply, signal => catalog.albumPage(idOf(req.params.id), signal)));
   app.get<{ Params: { uid: string; kind: string } }>('/api/catalog/yandex/playlists/:uid/:kind', async (req, reply) => readCatalog(reply, signal => catalog.playlistPage(idOf(req.params.uid), idOf(req.params.kind), signal)));
 }

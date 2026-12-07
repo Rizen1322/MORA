@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Single karaoke word span with exact start/end timestamps (seconds).
 struct NativeLyricWord: Equatable {
@@ -412,9 +413,10 @@ final class NativeLyricsService {
         defaults.set(clamped, forKey: key)
     }
 
-    /// Loads cached/sidecar/LRCLIB lyrics, deduplicating simultaneous requests for the same recording.
+    /// Loads cached/sidecar/Yandex/LRCLIB lyrics, deduplicating simultaneous requests for the same recording.
     func load(trackId: String, title: String, artist: String, album: String = "", duration: Double,
-              refresh: Bool = false, audioFile: URL? = nil, cacheDir: URL? = nil) async throws -> NativeLyricsResult {
+              refresh: Bool = false, audioFile: URL? = nil, cacheDir: URL? = nil,
+              yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil) async throws -> NativeLyricsResult {
         if let hit = fixture(for: trackId) {
             var copy = hit
             copy.offsetMs = savedOffsetMs(for: trackId)
@@ -442,6 +444,8 @@ final class NativeLyricsService {
                 let found: NativeLyricsResult
                 if let audioFile, let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioFile) {
                     found = sidecar
+                } else if let yandex = await yandexFallback?(), yandex.status != "none" {
+                    found = yandex
                 } else {
                     found = try await self.findLyrics(title: title, artist: artist, album: album, duration: duration)
                 }
@@ -587,6 +591,54 @@ final class NativeLyricsService {
             duration: (row["duration"] as? NSNumber)?.doubleValue
         )
         return NativeLyricsResult(status: status, lines: lines, plain: plain, source: "lrclib", matched: matched)
+    }
+
+    /// Fetches synced (LRC) or plain (TEXT) lyrics directly from Yandex Music API using HMAC-SHA256 signing.
+    func fetchYandexLyrics(externalId: String, token: String, apiBase: String = "https://api.music.yandex.net") async throws -> NativeLyricsResult? {
+        let baseId = String(externalId.split(separator: ":").first ?? Substring(externalId))
+        guard !token.isEmpty, baseId.range(of: #"^\d+$"#, options: .regularExpression) != nil,
+              let base = URL(string: apiBase) else { return nil }
+        let key = SymmetricKey(data: Data("p93jhgh689SBReK6ghtw62".utf8))
+        for format in ["LRC", "TEXT"] {
+            try Task.checkCancellation()
+            let ts = String(Int(Date().timeIntervalSince1970))
+            let mac = HMAC<SHA256>.authenticationCode(for: Data((baseId + ts).utf8), using: key)
+            let sign = Data(mac).base64EncodedString()
+            var components = URLComponents(url: base.appendingPathComponent("tracks").appendingPathComponent(baseId).appendingPathComponent("lyrics"), resolvingAgainstBaseURL: false)
+            components?.queryItems = [
+                URLQueryItem(name: "format", value: format),
+                URLQueryItem(name: "timeStamp", value: ts),
+                URLQueryItem(name: "sign", value: sign),
+            ]
+            guard let url = components?.url else { continue }
+            var req = URLRequest(url: url, timeoutInterval: 5)
+            req.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("YandexMusicAndroid/24023621", forHTTPHeaderField: "X-Yandex-Music-Client")
+            let (status, data) = try await fetch(req)
+            if status == 404 { continue }
+            guard (200..<300).contains(status),
+                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let result = raw["result"] as? [String: Any],
+                  let downloadStr = result["downloadUrl"] as? String,
+                  let downloadUrl = URL(string: downloadStr),
+                  downloadUrl.scheme == "https" || (base.scheme == "http" && downloadUrl.host == base.host) else { continue }
+            var dlReq = URLRequest(url: downloadUrl, timeoutInterval: 5)
+            dlReq.setValue("YandexMusicAndroid/24023621", forHTTPHeaderField: "X-Yandex-Music-Client")
+            let (dlStatus, dlData) = try await fetch(dlReq)
+            guard (200..<300).contains(dlStatus), dlData.count <= 200_000,
+                  let body = String(data: dlData, encoding: .utf8),
+                  !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if format == "LRC" {
+                let lines = NativeLyricsParser.parseLrc(body)
+                if !lines.isEmpty {
+                    let plain = lines.map(\.text).joined(separator: "\n")
+                    return NativeLyricsResult(status: "synced", lines: lines, plain: plain, source: "yandex")
+                }
+            }
+            return NativeLyricsResult(status: "plain", lines: [], plain: body, source: "yandex")
+        }
+        return nil
     }
 
     private func lrclib(_ pathname: String, params: [(String, String)], deadline: Date) async throws -> Any? {

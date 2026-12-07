@@ -1288,7 +1288,7 @@ import Foundation
                     let newEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: excluded)
                     guard isCurrent() else { return }
                     if let s = (res["sessionId"] as? String) ?? (res["session"] as? String) {
-                        if !newEntries.isEmpty && waveFallbackActive && s != yandexSessionId {
+                        if !newEntries.isEmpty && s != yandexSessionId {
                             sendYandexFeedback(sessionId: s, batchId: nil, event: ["type": "radioStarted", "from": yandexFeedbackFrom])
                         }
                         yandexSessionId = s

@@ -1344,6 +1344,7 @@ export class PlayerController {
         }).slice(0, 4).map((i) => ({ entryId: uid(), trackId: i.trackId!, origin: 'yandex' as const, yandexId: i.yandexId,
           yandexSessionId: w.sessionId, yandexBatchId: w.batchId, reasons: ['из «Моей волны» Яндекса'] }));
         if (!entries.length) throw new Error('Яндекс пока не подготовил доступные полные треки. Попробуйте запустить волну ещё раз.');
+        void api.yandexFeedback?.(w.sessionId, null, { type: 'radioStarted', from: 'desktop-radio-user-onyourwave' })?.catch?.(() => {});
       }
       if (kind === 'own') {
         this.yandexSession = null;
@@ -2084,11 +2085,15 @@ export class PlayerController {
         if (this.state.context?.type === 'yandex-wave') {
           const attribution = this.yandexSession ?? this.state.queue.slice().reverse().find((e) => e.yandexSessionId);
           const session = this.yandexSessionReset ? null : attribution && ('sessionId' in attribution ? attribution.sessionId : attribution.yandexSessionId);
+          const batchId = this.yandexSessionReset ? null : attribution && ('batchId' in attribution ? attribution.batchId : attribution.yandexBatchId ?? null);
           const excluded = [...new Set(this.state.queue.flatMap((e) => e.yandexId ? [e.yandexId] : []))].slice(-200);
-          const w = await api.yandexWave(session ?? null, { queue: excluded, count });
+          const w = await api.yandexWave(session ?? null, { queue: excluded, count, ...(batchId ? { batchId } : {}) });
           if (!relevant()) return;
           await this.refreshLibrary(w.items.flatMap(item => item.trackId ? [item.trackId] : []));
           if (!relevant()) return;
+          if (w.sessionId && w.sessionId !== session) {
+            void api.yandexFeedback?.(w.sessionId, null, { type: 'radioStarted', from: 'desktop-radio-user-onyourwave' })?.catch?.(() => {});
+          }
           this.yandexSession = { sessionId: w.sessionId, batchId: w.batchId };
           this.yandexSessionReset = false;
           added = w.items.flatMap((item): QueueEntry[] => item.trackId ? [{ entryId: uid(), trackId: item.trackId,
@@ -2827,12 +2832,27 @@ export class PlayerController {
     if (entry.origin === 'yandex' && entry.yandexId && sessionId && !this.track(entry.trackId)?.binding) {
       const batchId = entry.yandexBatchId ?? null;
       this.radioPlay = { entryId: entry.entryId, trackId: entry.yandexId, sessionId, batchId, seconds: 0, tick: performance.now() };
-      void api.yandexFeedback(sessionId, batchId, { type: 'trackStarted', trackId: entry.yandexId }).catch(() => {});
+      void api.yandexFeedback(sessionId, batchId, { type: 'trackStarted', trackId: entry.yandexId, from: 'desktop-radio-user-onyourwave' }).catch(() => {});
     } else {
       this.radioPlay = null;
     }
     void this.topUpWave();
     this.updateMediaSession();
+  }
+
+  sendYandexReactionFeedback(trackId: string, value: number): void {
+    if (value !== 1 && value !== -1) return;
+    if (this.state.context?.type !== 'yandex-wave') return;
+    const entry = this.currentEntry?.trackId === trackId ? this.currentEntry
+      : this.state.queue.find((e) => e.trackId === trackId && e.origin === 'yandex');
+    if (!entry || entry.origin !== 'yandex' || !entry.yandexId) return;
+    const sid = entry.yandexSessionId ?? this.yandexSession?.sessionId;
+    if (!sid) return;
+    void api.yandexFeedback(sid, entry.yandexBatchId ?? null, {
+      type: value === 1 ? 'like' : 'dislike',
+      trackId: entry.yandexId,
+      from: 'desktop-radio-user-onyourwave',
+    }).catch(() => {});
   }
 
   private finishPlay(reason: string, transitionId?: string): void {
@@ -2849,7 +2869,7 @@ export class PlayerController {
     }
     const radio = this.radioPlay;
     if (radio) void api.yandexFeedback(radio.sessionId, radio.batchId,
-      { type: reason === 'finished' || reason === 'transition' ? 'trackFinished' : 'skip', trackId: radio.trackId, totalPlayedSeconds: radio.seconds }).catch(() => {});
+      { type: reason === 'finished' || reason === 'transition' ? 'trackFinished' : 'skip', trackId: radio.trackId, totalPlayedSeconds: radio.seconds, from: 'desktop-radio-user-onyourwave' }).catch(() => {});
     this.radioPlay = null;
     this.playId = null;
   }

@@ -400,7 +400,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
 
   app.patch<{ Params: { id: string }; Body: { playedMs: number; endReason?: string; transitionId?: string } }>('/api/plays/:id', async (req, reply) => {
     const id = Number(req.params.id);
-    const row = q(db, 'SELECT * FROM plays WHERE id = ?').get(id) as { track_id: string; ended_at: number | null } | undefined;
+    const row = q(db, 'SELECT track_id, context, ended_at FROM plays WHERE id = ?').get(id) as { track_id: string; context: string; ended_at: number | null } | undefined;
     if (!row) return reply.code(404).send({ error: 'нет такой записи' });
     const playedMs = Math.max(0, Math.round(Number(req.body?.playedMs) || 0));
     const reason = ['finished', 'skip', 'transition', 'stop', 'error'].includes(String(req.body?.endReason)) ? String(req.body.endReason) : null;
@@ -414,6 +414,9 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     if (reason && !row.ended_at) {
       if (reason === 'skip') q(db, 'UPDATE tracks SET skip_count = skip_count + 1, last_played_at = ? WHERE id = ?').run(Date.now(), row.track_id);
       else if (playedMs > 30000 || reason === 'finished' || reason === 'transition') q(db, 'UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE id = ?').run(Date.now(), row.track_id);
+      if (row.context !== 'yandex-wave' && getSettings(db).yandex.waveFeedback && (reason === 'finished' || reason === 'transition' || (reason === 'skip' && playedMs >= 3000))) {
+        s.providers.yandex.scrobbleTrackPlay(row.track_id, playedMs / 1000, row.context ? `mora-${row.context}` : 'mora-library');
+      }
     }
     return { ok: true };
   });

@@ -416,7 +416,10 @@ function handleRemoteEvent(e: Record<string, unknown>): void {
     case 'repeat': controller.cycleRepeat(); break;
     case 'like': {
       const t = trackOf(p.queue[p.index]?.trackId);
-      if (t) void api.react(t.id, t.reaction > 0 ? 0 : 1).then((r) => useApp.getState().patchTrack(t.id, { reaction: r.value })).catch(() => {});
+      if (t) void api.react(t.id, t.reaction > 0 ? 0 : 1).then((r) => {
+        useApp.getState().patchTrack(t.id, { reaction: r.value });
+        controller.sendYandexReactionFeedback(t.id, r.value);
+      }).catch(() => {});
       break;
     }
   }

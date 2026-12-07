@@ -60,3 +60,62 @@ it('returns an imported Yandex track before its cover arrives and saves the cove
   release({ data: Buffer.from('image'), type: 'image/jpeg' });
   await vi.waitFor(() => expect(row.cover_id).toBe('cover.jpg'));
 });
+
+it('falls back to /tracks and ogImage when cached meta.coverUrl fails or album edition is missing', async () => {
+  const row = { id: 'stale-cover', provider: 'yandex', cover_id: null as string | null };
+  let saved = false;
+  const saveCover = vi.fn(async () => { saved = true; return 'recovered.jpg'; });
+  const library = { get: () => row, coverPath: () => saved ? '/cached/recovered.jpg' : null,
+    sources: () => [{ kind: 'remote', provider: 'yandex', external_id: '123:999',
+      meta: JSON.stringify({ coverUrl: 'https://avatars.yandex.net/stale/400x400' }) }],
+    saveCover,
+    setCover: vi.fn((_id: string, coverId: string) => { row.cover_id = coverId; }) } as unknown as Library;
+  const provider = new YandexProvider({ load: () => ({ secret: { token: 'fixture-token' } }) } as unknown as ProviderStore,
+    library, { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig);
+  const internals = provider as unknown as { call: (...args: any[]) => Promise<unknown>;
+    audio: { cover(url: string): Promise<{ data: Buffer; type: string } | null> } };
+  vi.spyOn(internals, 'call').mockResolvedValue([{ id: '123', title: 'Awful Things', durationMs: 214000,
+    available: true, artists: [{ name: 'Lil Peep' }], ogImage: '//avatars.yandex.net/get-music-content/fresh/%%',
+    albums: [{ id: 10, coverUri: '' }] }]);
+  const image = { data: Buffer.from('fresh image'), type: 'image/jpeg' };
+  const cover = vi.spyOn(internals.audio, 'cover').mockImplementation(async (url) =>
+    url === 'https://avatars.yandex.net/get-music-content/fresh/400x400' ? image : null);
+  expect(await provider.ensureCover(row.id)).toBe('/cached/recovered.jpg');
+  expect(cover).toHaveBeenCalledTimes(2);
+  expect(cover).toHaveBeenNthCalledWith(1, 'https://avatars.yandex.net/stale/400x400');
+  expect(cover).toHaveBeenNthCalledWith(2, 'https://avatars.yandex.net/get-music-content/fresh/400x400');
+  expect(saveCover).toHaveBeenCalledWith(image.data, image.type);
+});
+
+it('uses fallbackCover when Yandex returns no coverUri or ogImage at all', async () => {
+  const row = {
+    id: 'no-yandex-art',
+    provider: 'yandex',
+    cover_id: null as string | null,
+    title: 'Awful Things',
+    artist: 'Lil Peep, Lil Tracy',
+    album: "Come Over When You're Sober, Pt. 1",
+  };
+  let saved = false;
+  const saveCover = vi.fn(async () => { saved = true; return 'fallback.jpg'; });
+  const library = { get: () => row, coverPath: () => saved ? '/cached/fallback.jpg' : null,
+    sources: () => [{ kind: 'remote', provider: 'yandex', external_id: '48299833:6581004', meta: '{}' }],
+    saveCover,
+    setCover: vi.fn((_id: string, coverId: string) => { row.cover_id = coverId; }) } as unknown as Library;
+  const provider = new YandexProvider({ load: () => ({ secret: { token: 'fixture-token' } }) } as unknown as ProviderStore,
+    library, { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig);
+  const internals = provider as unknown as {
+    call: (...args: any[]) => Promise<unknown>;
+    fallbackCover: (artist: string, title: string, album: string) => Promise<{ data: Buffer; type: string } | null>;
+  };
+  vi.spyOn(internals, 'call').mockResolvedValue([{
+    id: '48299833', title: 'Awful Things', durationMs: 214000, available: true,
+    artists: [{ name: 'Lil Peep' }, { name: 'Lil Tracy' }],
+    albums: [{ id: 6581004, title: "Come Over When You're Sober, Pt. 1", ogImage: '' }],
+  }]);
+  const fallbackImg = { data: Buffer.from('itunes cover'), type: 'image/jpeg' };
+  const fb = vi.spyOn(internals, 'fallbackCover').mockResolvedValue(fallbackImg);
+  expect(await provider.ensureCover(row.id)).toBe('/cached/fallback.jpg');
+  expect(fb).toHaveBeenCalledWith('Lil Peep, Lil Tracy', 'Awful Things', "Come Over When You're Sober, Pt. 1");
+  expect(saveCover).toHaveBeenCalledWith(fallbackImg.data, 'image/jpeg');
+});
