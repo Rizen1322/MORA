@@ -24,7 +24,7 @@ write("""
     CREATE TABLE reactions(track_id TEXT PRIMARY KEY,value INTEGER,updated_at INTEGER);
     CREATE TABLE track_sources(id INTEGER PRIMARY KEY,track_id TEXT,kind TEXT,provider TEXT,meta TEXT);
     CREATE TABLE track_bindings(track_id TEXT PRIMARY KEY,asset_id TEXT);
-    CREATE TABLE playlists(id TEXT PRIMARY KEY,name TEXT,updated_at INTEGER);
+    CREATE TABLE playlists(id TEXT PRIMARY KEY,name TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
     CREATE TABLE playlist_tracks(id INTEGER PRIMARY KEY,playlist_id TEXT,track_id TEXT,position INTEGER);
     CREATE TABLE plays(id INTEGER PRIMARY KEY,track_id TEXT,started_at INTEGER,played_ms INTEGER,end_reason TEXT);
     INSERT INTO tracks VALUES('one','Песня ё','Артист','Альбом',180,'ok',10,1,0,'cover','local');
@@ -34,8 +34,8 @@ write("""
     INSERT INTO track_sources VALUES(1,'one','managed','local','{}'),(2,'asset','remote','youtube','{}'),
       (3,'two','remote','yandex','{"coverUrl":"https://avatars.mds.yandex.net/get-music/x"}');
     INSERT INTO track_bindings VALUES('one','asset');
-    INSERT INTO playlists VALUES('p','Любимые',20);
-    INSERT INTO playlist_tracks VALUES(12,'p','one',1),(11,'p','one',0),(13,'p','asset',2);
+    INSERT INTO playlists VALUES('p','Любимые',10,20),('new','Новый',15,15);
+    INSERT INTO playlist_tracks VALUES(12,'p','one',1),(11,'p','one',0),(13,'p','asset',2),(14,'new','one',0);
     INSERT INTO plays VALUES(1,'one',1000,5000,'skip'),(2,'asset',2000,10000,'transition');
     ALTER TABLE tracks ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
     ALTER TABLE tracks ADD COLUMN track_no INTEGER;
@@ -83,7 +83,11 @@ if let first = albumPage.sections.first?.rows.first, case .hero(let style, let t
 require(!albumPage.menu.isEmpty, "Album page exposes actions in the toolbar menu")
 let artistPage = NativePage(try first.page("/artist/\(encoded("Артист"))"))!
 require(artistPage.title == "Артист" && artistPage.style == "catalog" && artistPage.sections.last?.rows.count == 1, "Artist page lists the artist's saved tracks")
-require(artistPage.sections.count == 4 && artistPage.sections[2].title == "Альбомы", "Artist page has a hero, controls, albums and tracks")
+require(artistPage.sections.count == 5 && artistPage.sections[2].title == "Альбомы", "Artist page has a hero, controls, albums, playlists and tracks")
+let playlistSection = artistPage.sections[3]
+if case .shelf(let items)? = playlistSection.rows.first {
+    require(playlistSection.title == "Плейлисты с исполнителем" && items.map(\.id) == ["new", "p"], "Artist playlists are ordered by creation, not last edit")
+} else { fatalError("Artist playlist shelf missing") }
 if let first = artistPage.sections.first?.rows.first, case .hero(let style, let title, let subtitle, _, _, let play, let shuffle) = first {
     require(style == "artist" && title == "Артист", "Artist hero carries the name")
     require((subtitle ?? "").contains("1 трек"), "Artist hero shows the track count")
