@@ -367,10 +367,16 @@ export class BeatGater {
   private gateRamp = 1;
   private panRampL = 1;
   private panRampR = 1;
+  private lpL1 = 0;
+  private lpL2 = 0;
+  private lpR1 = 0;
+  private lpR2 = 0;
   private readonly rampStep: number;
+  private readonly lpAlpha: number;
 
   constructor(private readonly sampleRate: number) {
-    this.rampStep = 1 / Math.max(1, Math.round(sampleRate * 0.004));
+    this.rampStep = 1 / Math.max(1, Math.round(sampleRate * 0.006));
+    this.lpAlpha = 1 - Math.exp((-2 * Math.PI * 120) / sampleRate);
   }
 
   configure(rateHz: number, duty = 0.5, autoPan = 0): void {
@@ -386,6 +392,10 @@ export class BeatGater {
     this.gateRamp = 1;
     this.panRampL = 1;
     this.panRampR = 1;
+    this.lpL1 = 0;
+    this.lpL2 = 0;
+    this.lpR1 = 0;
+    this.lpR2 = 0;
   }
 
   processBlock(L: Float32Array, R: Float32Array, n: number, fromWet: number, toWet: number): void {
@@ -395,6 +405,7 @@ export class BeatGater {
     const inc = this.rateHz / this.sampleRate;
     const step = (t - f) / n;
     const rStep = this.rampStep;
+    const lpAlpha = this.lpAlpha;
     const duty = this.duty;
     const pan = this.autoPan;
     let wet = f;
@@ -403,6 +414,10 @@ export class BeatGater {
     let gRamp = this.gateRamp;
     let pRampL = this.panRampL;
     let pRampR = this.panRampR;
+    let lpL1 = this.lpL1;
+    let lpL2 = this.lpL2;
+    let lpR1 = this.lpR1;
+    let lpR2 = this.lpR2;
 
     for (let i = 0; i < n; i++) {
       const targetOpen = phase < duty ? 1 : 0;
@@ -418,12 +433,18 @@ export class BeatGater {
         pRampR = pRampR < targetR ? Math.min(targetR, pRampR + rStep) : Math.max(targetR, pRampR - rStep);
       }
 
+      const xL = L[i];
+      const xR = R[i];
+      lpL1 += lpAlpha * (xL - lpL1);
+      lpL2 += lpAlpha * (lpL1 - lpL2);
+      lpR1 += lpAlpha * (xR - lpR1);
+      lpR2 += lpAlpha * (lpR1 - lpR2);
       if (wet > 0) {
         const open = 0.5 - 0.5 * Math.cos(Math.PI * gRamp);
         const gainL = 1 - wet * (1 - open * pRampL);
         const gainR = 1 - wet * (1 - open * pRampR);
-        L[i] *= gainL;
-        R[i] *= gainR;
+        L[i] = lpL2 + (xL - lpL2) * gainL;
+        R[i] = lpR2 + (xR - lpR2) * gainR;
       }
 
       phase += inc;
@@ -439,6 +460,10 @@ export class BeatGater {
     this.gateRamp = gRamp;
     this.panRampL = pRampL;
     this.panRampR = pRampR;
+    this.lpL1 = lpL1;
+    this.lpL2 = lpL2;
+    this.lpR1 = lpR1;
+    this.lpR2 = lpR2;
   }
 }
 

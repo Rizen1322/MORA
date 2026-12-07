@@ -632,11 +632,12 @@ export function findBDrop(tB: DjLabTrack, B: TrackAnalysis, gb: BeatGrid, maxSki
     if (t < minDrop || t > limit || t + 4 * gb.period > B.audibleEnd) continue;
     const preRms = measured(B, 'rmsDb', Math.max(B.audibleStart, t - 2 * gb.period), t);
     const postRms = measured(B, 'rmsDb', t, t + 2 * gb.period);
+    const postRms2 = measured(B, 'rmsDb', t + 2 * gb.period, Math.min(B.audibleEnd, t + 5 * gb.period));
     const postLow = measured(B, 'lowDb', t, t + 2 * gb.period);
     const preLow = measured(B, 'lowDb', Math.max(B.audibleStart, t - 2 * gb.period), t);
     const impactDb = postRms - preRms;
     const subRiseDb = postLow - preLow;
-    if (impactDb >= 3.0 && postLow >= bodyLow - 5 && postRms >= B.bodyRmsDb - 4.0) {
+    if (impactDb >= 3.0 && postLow >= bodyLow - 5 && postRms >= B.bodyRmsDb - 4.0 && (!Number.isFinite(postRms2) || postRms2 >= B.bodyRmsDb - 6.0)) {
       const conf = clamp((impactDb + Math.max(0, subRiseDb)) / 18);
       const score = conf * earlyFactor(t) + strongBonus(t);
       if (!best || score > bestScore) {
@@ -1273,18 +1274,17 @@ function planFakeoutDropSwap(
       plan.tempoB = cueTempo(rel.ratio, 0, tail);
     }
     const fxClear = r3(Math.min(D, T + 2.5 * gb.period));
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * ga.period),
-      feedback: 0.44,
-      width: 0.80,
-      lowpassHz: 4600,
-      interp: 'hermite',
-      sidechainDuck: 0.45,
+    plan.reverb = {
+      decay: 0.78,
+      highpassHz: 280,
+      damp: 0.34,
+      freezeAt: cutAt,
+      sidechainDuck: 0.32,
       clearAt: fxClear,
     };
     plan.djDsp = {
-      filterQ: { A: 1.45 },
-      riser: { fromHz: 400, toHz: 7000, q: 1.8 },
+      filterQ: { A: 1.5 },
+      riser: { fromHz: 400, toHz: 7500, q: 1.8 },
       softClipMaster: true,
     };
     plan.entrySelection = {
@@ -1296,13 +1296,13 @@ function planFakeoutDropSwap(
 
     const sweepStart = rollPlan ? Math.max(0, rollPlan.loopA.start - aExit) : 0;
     const lowStart = Math.max(sweepStart, cutAt - 1.5 * ga.period);
-    const echoStart = Math.max(sweepStart, cutAt - 0.5 * ga.period);
+    const revStart = Math.max(sweepStart, cutAt - 2 * ga.period);
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gain', [[0, 1], [Math.max(0, cutAt - 0.015), 1], [cutAt, 0], [D, 0]]);
     lb.set('A', 'low', [[0, 1], [lowStart, 1], ...smoothCurve(lowStart, cutAt, (u) => 1 - smoothstep(u), 4), [D, 0]]);
     lb.set('A', 'filter', [[0, 0], [sweepStart, 0], ...smoothCurve(sweepStart, cutAt, (u) => 0.45 * smoothstep(u)), [D, 0.45]]);
-    lb.set('A', 'riser', [[0, 0], [sweepStart, 0], ...smoothCurve(sweepStart, Math.max(sweepStart + 0.05, cutAt - 0.02), (u) => 0.30 * smoothstep(u)), [cutAt, 0], [D, 0]]);
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, cutAt - 0.015), 0.42], [cutAt, 0], [D, 0]]);
+    lb.set('A', 'riser', [[0, 0], [sweepStart, 0], ...smoothCurve(sweepStart, Math.max(sweepStart + 0.05, cutAt - 0.02), (u) => 0.32 * smoothstep(u)), [cutAt, 0], [D, 0]]);
+    lb.set('A', 'reverb', [[0, 0], [revStart, 0], [Math.max(revStart + 0.02, cutAt - 0.015), 0.52], [cutAt, 0], [D, 0]]);
     applyWarmBEntry(lb, D, bDelay, gb.period, { pickup: 0 }, -0.52, 1.25, 0.25);
     plan.automation = lb.build();
     plan.confidence = r3(clamp(0.79 + 0.06 * drop.confidence, 0.81, 0.85));
@@ -1565,25 +1565,18 @@ function planBeatGateCut(
 
     const fxClear = r3(Math.min(D, pre + 2.5 * gb.period));
     const plan = makeBasePlan(a, b, A, B, settings, 'beat-gate-cut', 'drop_mix', aExit, bInfo.entry, D, pre, bDelay);
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * ga.period),
-      feedback: 0.54,
-      width: 0.78,
-      lowpassHz: 4600,
-      interp: 'hermite',
-      sidechainDuck: 0.25,
-      clearAt: fxClear,
-    };
     plan.reverb = {
-      decay: 0.65,
-      highpassHz: 380,
+      decay: 0.78,
+      highpassHz: 280,
       damp: 0.34,
-      sidechainDuck: 0.35,
+      freezeAt: pre,
+      sidechainDuck: 0.30,
       clearAt: fxClear,
     };
     plan.djDsp = {
-      gaterA: { rateHz, duty: 0.44, autoPan: 0.48 },
-      filterQ: { A: 1.8 },
+      gaterA: { rateHz, duty: 0.44, autoPan: 0.34 },
+      filterQ: { A: 1.45 },
+      riser: { fromHz: 320, toHz: 7500, q: 1.8 },
       softClipMaster: true,
     };
     plan.entrySelection = {
@@ -1594,15 +1587,14 @@ function planBeatGateCut(
     };
 
     const gateStart = Math.max(0, pre - barA);
-    const echoStart = Math.max(0, pre - 2 * ga.period);
-    const revStart = Math.max(0, pre - ga.period);
+    const revStart = Math.max(0, pre - 2 * ga.period);
     const lb = new LaneBuilder(D, bDelay);
     lb.set('A', 'gate', [[0, 0], [gateStart, 0], [gateStart + 0.015, 0.92], [Math.max(gateStart + 0.02, pre - 2 * ga.period), 0.96], [pre, 1], [D, 1]]);
-    lb.set('A', 'low', [[0, 1], [gateStart, 1], ...smoothCurve(gateStart, pre, (u) => 1 - 0.85 * smoothstep(u)), [D, 0.15]]);
-    lb.set('A', 'filter', [[0, 0], [gateStart, 0], ...smoothCurve(gateStart, pre, (u) => 0.56 * smoothstep(u)), [D, 0.56]]);
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, pre - 0.02), 0.58], [pre, 0], [D, 0]]);
-    lb.set('A', 'reverb', [[0, 0], [revStart, 0], [Math.max(revStart + 0.02, pre - 0.02), 0.14], [pre, 0], [D, 0]]);
-    lb.set('A', 'gain', [[0, 1], [Math.max(0, pre - 0.018), 1], [pre, 0], [D, 0]]);
+    lb.set('A', 'low', [[0, 1], [gateStart, 1], ...smoothCurve(gateStart, pre, (u) => 1 - 0.9 * smoothstep(u)), [D, 0.1]]);
+    lb.set('A', 'filter', [[0, 0], [gateStart, 0], ...smoothCurve(gateStart, pre, (u) => 0.52 * smoothstep(u)), [D, 0.52]]);
+    lb.set('A', 'riser', [[0, 0], [revStart, 0], [Math.max(revStart + 0.02, pre - 0.02), 0.36], [pre, 0], [D, 0]]);
+    lb.set('A', 'reverb', [[0, 0], [revStart, 0], [Math.max(revStart + 0.02, pre - 0.02), 0.46], [pre, 0], [D, 0]]);
+    lb.set('A', 'gain', [[0, 1], [Math.max(0, pre - 0.03), 1], [Math.min(D, pre + 0.04), 0], [D, 0]]);
     applyPunchBEntry(lb, D, bDelay, bInfo, true);
     plan.automation = lb.build();
     plan.confidence = 0.83;
@@ -2857,10 +2849,10 @@ export function chooseDjLabTransition(
         if (spec.id === 'club-beatmatch-blend') { score += 0.31; why.push('гармоничное сведение'); }
         if (spec.id === 'eq-ghost-blend') { score += 0.30; why.push('призрачная ротация EQ в тональности'); }
         if (spec.id === 'phrase-bass-relay') { score += 0.30; why.push('совместимый темп, чистый вход B и смена баса на сильной доле'); }
-        if (spec.id === 'cross-filter-x-swap') { score += 0.28; why.push('встречные фильтры в тональности'); }
+        if (spec.id === 'cross-filter-x-swap') { score += 0.30; why.push('встречные фильтры в тональности'); }
         if (spec.id === 'sidechain-pump-blend') { score += 0.26; why.push('ритмический сайдчейн-грув'); }
-        if (spec.id === 'submerge-emerge') { score += 0.25; why.push('подводный фильтр-туннель'); }
-        if (spec.id === 'club-echo-drop') { score += 0.22; why.push('чистый echo-out на фразе'); }
+        if (spec.id === 'submerge-emerge') { score += 0.26; why.push('подводный фильтр-туннель'); }
+        if (spec.id === 'club-echo-drop') { score += 0.14; why.push('чистый echo-out на фразе'); }
         if (spec.id === 'slam-on-the-one') { score += 0.21; why.push('чистый слэм в сильную долю'); }
         if (spec.id === 'double-drop') { score += hasDropB ? 0.23 : 0.14; why.push('совместимые BPM и тональность + дроп'); }
         if (spec.id === 'teaser-stabs') { score += hasDropB ? 0.22 : 0.12; why.push('тизеры перед дропом'); }
@@ -2903,13 +2895,13 @@ export function chooseDjLabTransition(
       }
       if (gb.bpm > ga.bpm) {
         if (spec.id === 'slam-on-the-one') { score += 0.30; why.push('разгон темпа вверх → чистый слэм'); }
-        if (spec.id === 'club-echo-drop') { score += 0.29; why.push('разгон темпа вверх → echo-out'); }
-        if (spec.id === 'riser-tension-hijack') { score += 0.27; why.push('разгон темпа вверх → райзер-дроп'); }
-        if (spec.id === 'submerge-emerge') score += 0.25;
-        if (spec.id === 'space-reverb-wash') score += 0.24;
-        if (spec.id === 'filter-stutter-drop') score += 0.19;
-        if (spec.id === 'beat-gate-cut') score += 0.18;
-        if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.19 : 0.14;
+        if (spec.id === 'club-echo-drop') { score += 0.18; why.push('разгон темпа вверх → echo-out'); }
+        if (spec.id === 'riser-tension-hijack') { score += 0.29; why.push('разгон темпа вверх → райзер-дроп'); }
+        if (spec.id === 'submerge-emerge') score += 0.27;
+        if (spec.id === 'space-reverb-wash') score += 0.27;
+        if (spec.id === 'filter-stutter-drop') score += 0.20;
+        if (spec.id === 'beat-gate-cut') score += 0.22;
+        if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.23 : 0.16;
         if (spec.id === 'club-loop-roll') score += 0.14;
       }
       if (spec.id === 'slam-on-the-one' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.26;
