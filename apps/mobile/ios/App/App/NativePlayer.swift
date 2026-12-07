@@ -2317,12 +2317,15 @@ private struct NativeLyricsView: View {
         let keyId = track?.binding ?? id
         let cacheDir = NativeServerApp.root.appendingPathComponent("data/cache/lyrics", isDirectory: true)
         let isYandex = track?.provider == "yandex"
-        let yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = isYandex ? {
-            let encoded = keyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyId
-            guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(encoded)/lyrics", timeout: 6) else { return nil }
-            let parsed = NativeLyricsResult(dictionary: res)
-            return parsed.status == "none" ? nil : parsed
-        } : nil
+        var yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil
+        if isYandex {
+            yandexFallback = { () async -> NativeLyricsResult? in
+                let encoded = keyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyId
+                guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(encoded)/lyrics", timeout: 6) else { return nil }
+                let parsed = NativeLyricsResult(dictionary: res)
+                return parsed.status == "none" ? nil : parsed
+            }
+        }
         do {
             let loaded = try await NativeLyricsService.shared.load(
                 trackId: keyId,

@@ -91,7 +91,7 @@ final class NativeLibraryStore {
                     else if row["provider"] as? String == "yandex", let meta = row["source_meta"] as? String,
                             let data = meta.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                             let cover = object["coverUrl"] as? String, let url = URL(string: cover), url.scheme == "https",
-                            ["avatars.mds.yandex.net", "avatars.yandex.net"].contains(url.host ?? "") { value["cover"] = cover }
+                            ["avatars.mds.yandex.net", "avatars.yandex.net", "music-avatars.music.yandex.net"].contains(url.host ?? "") { value["cover"] = cover }
                 }
                 if let raw = (row["source_meta"] as? String)?.data(using: .utf8),
                    let metadata = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {

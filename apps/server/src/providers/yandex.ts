@@ -940,11 +940,15 @@ export class YandexProvider implements Provider {
       let cover = cachedUrl ? await this.audio.cover(cachedUrl) : null;
       if (!cover) {
         const [remote] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
-        if (!remote) return null;
-        const freshUrl = this.coverUrlFromTrack(remote, id.split(':')[1]);
-        if (freshUrl && freshUrl !== cachedUrl) {
-          cover = await this.audio.cover(freshUrl);
+        if (remote) {
+          const freshUrl = this.coverUrlFromTrack(remote, id.split(':')[1]);
+          if (freshUrl && freshUrl !== cachedUrl) {
+            cover = await this.audio.cover(freshUrl);
+          }
         }
+      }
+      if (!cover) {
+        cover = await this.fallbackCover(track.artist, track.title, track.album);
       }
       if (!cover) return null;
       const coverId = await this.lib.saveCover(cover.data, cover.type);
@@ -953,6 +957,47 @@ export class YandexProvider implements Provider {
     })().catch(() => null).finally(() => this.covers.delete(trackId));
     this.covers.set(trackId, work);
     return work;
+  }
+
+  private async fallbackCover(artist: string, title: string, album: string): Promise<{ data: Buffer; type: string } | null> {
+    const normalize = (s: string) => s.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const primaryArtist = normalize(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
+    const cleanTitle = normalize(title);
+    if (!primaryArtist || !cleanTitle) return null;
+    try {
+      const term = `${primaryArtist} ${cleanTitle}`.slice(0, 120);
+      const searchUrl = `https://itunes.apple.com/search?${new URLSearchParams({ term, entity: 'song', limit: '5' })}`;
+      const res = await networkFetch(searchUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 512 * 1024, 3);
+      if (!res.ok) return null;
+      const json = await res.json() as { results?: Array<{ artistName?: string; trackName?: string; collectionName?: string; artworkUrl100?: string }> };
+      const cleanAlbum = normalize(album);
+      const candidates = (json.results ?? []).filter((item) => {
+        const itemArtist = normalize(item.artistName ?? '');
+        const itemTitle = normalize(item.trackName ?? '');
+        const artistMatch = itemArtist.includes(primaryArtist) || primaryArtist.includes(itemArtist);
+        const titleMatch = itemTitle.includes(cleanTitle) || cleanTitle.includes(itemTitle);
+        return artistMatch && titleMatch && typeof item.artworkUrl100 === 'string';
+      });
+      if (!candidates.length) return null;
+      const best = (cleanAlbum
+        ? candidates.find((c) => {
+            const ca = normalize(c.collectionName ?? '');
+            return ca && (ca.includes(cleanAlbum) || cleanAlbum.includes(ca));
+          })
+        : undefined) ?? candidates[0];
+      const artUrl = new URL(best.artworkUrl100!.replace(/\/100x100bb(\.[a-z]+)$/i, '/600x600bb$1'));
+      if (artUrl.protocol !== 'https:' || !artUrl.hostname.endsWith('.mzstatic.com')) return null;
+      const img = await networkFetch(artUrl, { redirect: 'follow', signal: AbortSignal.timeout(6000) }, 4 * 1024 * 1024, 3);
+      if (!img.ok || !img.body) return null;
+      const rawType = (img.headers.get('content-type')?.split(';')[0] ?? '').trim().toLowerCase();
+      const type = rawType === 'image/jpg' ? 'image/jpeg' : rawType;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) { await img.body.cancel().catch(() => {}); return null; }
+      const buf = Buffer.from(await img.arrayBuffer());
+      if (!buf.length || buf.length > 4 * 1024 * 1024) return null;
+      return { data: buf, type };
+    } catch {
+      return null;
+    }
   }
 
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {
