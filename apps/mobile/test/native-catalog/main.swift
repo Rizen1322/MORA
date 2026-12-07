@@ -19,15 +19,15 @@ var requests: [(String, String)] = []
 let track: [String: Any] = ["id": "tr1", "title": "Song", "artist": "Artist", "duration": 185.0, "coverUrl": "https://img/1"]
 let request: NativeCatalogState.Request = { method, path, _ in
     requests.append((method, path))
-    if path == "/api/catalog/yandex/artists/42?page=0&sort=rating" {
+    if path == "/api/catalog/yandex/artists/42?page=0&sort=year" {
         return ["artist": ["name": "Artist", "imageUrl": "https://img/a", "genres": ["rock", "pop"], "description": "About"],
                 "popularTracks": [track, ["id": "tr2", "title": "Two", "artist": "Artist", "duration": 200.0]],
-                "albums": [["id": "al1", "title": "First", "year": 2020, "imageUrl": "https://img/al1"]],
+                "albums": [["id": "al1", "title": "First", "year": 2022, "imageUrl": "https://img/al1"]],
                 "similarArtists": [["id": "77", "name": "Similar", "imageUrl": "https://img/s"]],
                 "hasMoreAlbums": true]
     }
-    if path == "/api/catalog/yandex/artists/42?page=1&sort=rating" {
-        return ["albums": [["id": "al1", "title": "First"], ["id": "al2", "title": "Second", "year": 2022]], "hasMoreAlbums": false]
+    if path == "/api/catalog/yandex/artists/42?page=1&sort=year" {
+        return ["albums": [["id": "al1", "title": "First"], ["id": "al2", "title": "Second", "year": 2020]], "hasMoreAlbums": false]
     }
     if path == "/api/catalog/yandex/albums/43" {
         return ["album": ["title": "Album", "imageUrl": "https://img/al", "year": 2021, "artists": [["id": "42", "name": "Artist"]]],
@@ -86,7 +86,7 @@ let albumsAfter = rows(sections(paginated)[2])
 check(albumsAfter.count == 1, "the more button disappears once albums end")
 let shelf = albumsAfter[0]["items"] as? [[String: Any]] ?? []
 check(shelf.count == 2 && shelf[1]["title"] as? String == "Second", "albums are merged without duplicates")
-check(requests.contains { $0.1 == "/api/catalog/yandex/artists/42?page=1&sort=rating" }, "the next page is requested")
+check(requests.contains { $0.1 == "/api/catalog/yandex/artists/42?page=1&sort=year" }, "the next page is requested")
 
 // MARK: yandex album
 
