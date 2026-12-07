@@ -239,7 +239,7 @@ jobs:
           # WebKit bug 293831: simulator-only target override avoids its missing Swift overlay.
           xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Debug \
             -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/mora-ui" \
-            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { echo '=== xcodebuild errors ==='; grep -nE 'error:|fatal error|Segmentation|signal|Killed|Assertion' "$RUNNER_TEMP/mora-ui-build.log" | tail -80 || true; echo '=== last 300 lines ==='; tail -300 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
           codesign --force --deep --sign - "$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
           xcrun simctl install "$DEVICE" "$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
           LAUNCH_PID=""
@@ -333,7 +333,14 @@ jobs:
           xcrun simctl bootstatus "$DEVICE" -b
           xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Debug \
             -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/mora-ui" \
-            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { echo '=== xcodebuild errors ==='; grep -nE 'error:|fatal error|Segmentation|signal|Killed|Assertion' "$RUNNER_TEMP/mora-ui-build.log" | tail -80 || true; echo '=== last 300 lines ==='; tail -300 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
+      - name: Upload simulator build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mora-ui-build-log
+          path: ${{ runner.temp }}/mora-ui-build.log
+          if-no-files-found: ignore
       - name: Check native search, wave sheet and player controls
         run: |
           APP="$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
