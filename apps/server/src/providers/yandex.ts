@@ -533,9 +533,9 @@ export class YandexProvider implements Provider {
     const activeBatchId = options?.batchId ?? null;
 
     if (activeSessionId) {
-      const cachedEntry = this.waveBuffer.get(activeSessionId);
+      const cachedEntry = options?.exclude !== undefined ? this.waveBuffer.get(activeSessionId) : undefined;
       const buffered = cachedEntry && Date.now() - cachedEntry.at < 600_000 ? cachedEntry : null;
-      if (!buffered) this.waveBuffer.delete(activeSessionId);
+      if (!buffered && options?.exclude !== undefined) this.waveBuffer.delete(activeSessionId);
       if (buffered && filterSequence(buffered.sequence).length >= count) {
         const usedBatchId = buffered.batchId ?? activeBatchId;
         return { sessionId: activeSessionId, batchId: usedBatchId, items: await prepare(activeSessionId, usedBatchId, buffered.sequence) };
