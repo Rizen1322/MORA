@@ -562,6 +562,7 @@ export class YandexProvider implements Provider {
       interactive: true,
       ...(queue.length ? { queue } : {}),
     }, undefined, false, signal);
+    if (r.radioSessionId) this.waveInvalidatedSessions.delete(r.radioSessionId);
     const resolved = r.radioSessionId
       ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)
       : { sequence: r.sequence ?? [], batchId: r.batchId ?? null };
