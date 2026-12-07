@@ -1032,13 +1032,25 @@ export class YandexProvider implements Provider {
     }
   }
 
-  private async fallbackCover(artist: string, title: string, album: string): Promise<{ data: Buffer; type: string } | null> {
+  private readonly fallbackCoverCache = new Map<string, { data: Buffer; type: string } | null>();
+
+  async fallbackCover(artist: string, title: string, album = ''): Promise<{ data: Buffer; type: string } | null> {
     const primaryArtist = this.normalizeCoverSearch(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
     const cleanTitle = this.normalizeCoverSearch(title);
     if (!primaryArtist || !cleanTitle) return null;
     const cleanAlbum = this.normalizeCoverSearch(album);
-    return (await this.fallbackCoverItunes(primaryArtist, cleanTitle, cleanAlbum))
+    const cacheKey = `${primaryArtist}|${cleanTitle}|${cleanAlbum}`;
+    if (this.fallbackCoverCache.has(cacheKey)) {
+      return this.fallbackCoverCache.get(cacheKey) ?? null;
+    }
+    const found = (await this.fallbackCoverItunes(primaryArtist, cleanTitle, cleanAlbum))
       ?? (await this.fallbackCoverDeezer(primaryArtist, cleanTitle, cleanAlbum));
+    if (this.fallbackCoverCache.size >= 200) {
+      const first = this.fallbackCoverCache.keys().next().value;
+      if (first !== undefined) this.fallbackCoverCache.delete(first);
+    }
+    this.fallbackCoverCache.set(cacheKey, found);
+    return found;
   }
 
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {

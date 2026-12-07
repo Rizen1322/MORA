@@ -144,6 +144,15 @@ function AlbumCard({ album, onVisit }: { album: CatalogAlbum; onVisit?: () => vo
     <p className="catalog-card-artists">{album.artists.map((a) => a.name).join(', ')}</p></a>;
 }
 
+function catalogCoverUrl(track: CatalogTrack, localCover?: string | null): string | null {
+  if (track.coverUrl) return track.coverUrl;
+  if (localCover) return localCover;
+  if (!track.artist || !track.title) return null;
+  const params = new URLSearchParams({ artist: track.artist, title: track.title });
+  if (track.album) params.set('album', track.album);
+  return `/api/catalog/yandex/cover-fallback?${params}`;
+}
+
 function CatalogTracks({ tracks, label, artwork = true, albums = true, queueTracks = tracks, context = { type: 'search', label }, onPlay }: { tracks: CatalogTrack[]; label: string; artwork?: boolean; albums?: boolean; queueTracks?: CatalogTrack[]; context?: PlayContext; onPlay?: () => void }) {
   const { tr } = useT();
   const roomCtx = useOptionalListenRoom();
@@ -177,7 +186,7 @@ function CatalogTracks({ tracks, label, artwork = true, albums = true, queueTrac
         <button className="catalog-track-play" aria-label={tr(`Слушать: ${track.title}`, `Play: ${track.title}`)} disabled={!available || preparation.phase === 'starting' && preparation.externalId === track.externalId}
           onClick={() => play(track)}>
           <span className="catalog-track-number">{i + 1}</span><Play size={18} weight="fill" /></button>
-        {artwork && <Cover url={track.coverUrl} seed={track.externalId} size={42} />}
+        {artwork && <Cover url={catalogCoverUrl(track, local?.coverUrl)} seed={track.externalId} size={42} />}
         <div className="catalog-track-name"><button disabled={!available} onClick={() => play(track)}>{track.title}</button>
           <div className="catalog-track-meta">{track.explicit && <abbr title={tr('Ненормативная лексика', 'Explicit')} className="catalog-explicit">E</abbr>}<span><ArtistLinks artists={track.artists} fallback={track.artist} /></span><span className="catalog-mobile-time"> · {fmtTime(track.duration)}</span></div>
           {busy ? <span className="catalog-track-state">{tr('Подготавливается…', 'Preparing…')}</span> : !available ? <span className="catalog-track-state">{tr('Недоступно', 'Unavailable')}</span> : sync?.status === 'pending' ? <span className="catalog-track-state">{tr('Отправляю реакцию в Яндекс…', 'Sending reaction to Yandex…')}</span>
@@ -293,7 +302,7 @@ export function YandexSearchPage() {
         {shownQuery && scope === 'all' && (bestArtist || bestAlbum || bestTrack) && <Section title={tr('Лучшее совпадение', 'Top result')}>
           {bestArtist ? <a className="catalog-best" href={catalogArtistHref(bestArtist.id)} onClick={remember}><Cover url={bestArtist.imageUrl} seed={bestArtist.id} round size={104} /><div><span>{tr('Исполнитель', 'Artist')}</span><h3>{bestArtist.name}</h3><span>{tr('Открыть страницу →', 'Open page →')}</span></div></a>
             : bestAlbum ? <a className="catalog-best" href={catalogAlbumHref(bestAlbum.id)} onClick={remember}><Cover url={bestAlbum.imageUrl} seed={bestAlbum.id} size={104} /><div><span>{albumKind(bestAlbum.type)}</span><h3>{bestAlbum.title}</h3><span>{bestAlbum.artists.map((a) => a.name).join(', ')}</span></div></a>
-            : bestTrack && <div className="catalog-best"><Cover url={bestTrack.coverUrl} seed={bestTrack.externalId} size={104} /><div><span>{tr('Трек', 'Track')}</span><h3>{bestTrack.title}</h3><span>{bestTrack.artist}</span><button className="btn btn-primary btn-sm" onClick={() => { remember(); void catalogPlayer.play(result.tracks, result.tracks.indexOf(bestTrack), { type: 'search', label: shownQuery }); }}><Play size={15} weight="fill" />{tr('Слушать', 'Play')}</button></div></div>}
+            : bestTrack && <div className="catalog-best"><Cover url={catalogCoverUrl(bestTrack, (() => { const id = catalogPlayer.known(bestTrack); return id ? useApp.getState().tracks.get(id)?.coverUrl : null; })())} seed={bestTrack.externalId} size={104} /><div><span>{tr('Трек', 'Track')}</span><h3>{bestTrack.title}</h3><span>{bestTrack.artist}</span><button className="btn btn-primary btn-sm" onClick={() => { remember(); void catalogPlayer.play(result.tracks, result.tracks.indexOf(bestTrack), { type: 'search', label: shownQuery }); }}><Play size={15} weight="fill" />{tr('Слушать', 'Play')}</button></div></div>}
         </Section>}
         {!query && saved.length > 0 && <Section title={tr('Сохранённые исполнители', 'Saved artists')}><div className="catalog-card-grid">{saved.map((a) => <ArtistCard key={a.id} artist={a} />)}</div></Section>}
         {(scope === 'track' || !shownQuery || scope === 'all') && result.tracks.length > 0 && <Section title={shownQuery ? tr('Треки', 'Tracks') : tr('Ваши любимые треки', 'Your favorite tracks')} action={scope === 'all' && shownQuery && result.hasMore.tracks ? <button onClick={() => changeScope('track')}>{tr('Больше треков', 'More tracks')}</button> : undefined}><CatalogTracks tracks={result.tracks} label={shownQuery ? tr(`Поиск «${shownQuery}»`, `Search "${shownQuery}"`) : tr('Любимые треки Яндекса', 'Yandex favorite tracks')} onPlay={remember} /></Section>}

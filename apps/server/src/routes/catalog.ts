@@ -79,4 +79,13 @@ export function registerCatalogRoutes(app: FastifyInstance, services: Services):
     readCatalog(reply, signal => catalog.stations(signal)));
   app.get<{ Params: { id: string } }>('/api/catalog/yandex/albums/:id', async (req, reply) => readCatalog(reply, signal => catalog.albumPage(idOf(req.params.id), signal)));
   app.get<{ Params: { uid: string; kind: string } }>('/api/catalog/yandex/playlists/:uid/:kind', async (req, reply) => readCatalog(reply, signal => catalog.playlistPage(idOf(req.params.uid), idOf(req.params.kind), signal)));
+  app.get<{ Querystring: { artist?: unknown; title?: unknown; album?: unknown } }>('/api/catalog/yandex/cover-fallback', async (req, reply) => {
+    const artist = typeof req.query.artist === 'string' ? req.query.artist.trim().slice(0, 160) : '';
+    const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 160) : '';
+    const album = typeof req.query.album === 'string' ? req.query.album.trim().slice(0, 160) : '';
+    if (!artist || !title) return reply.code(400).send({ error: 'artist and title required' });
+    const cover = await services.providers.yandex.fallbackCover(artist, title, album);
+    if (!cover) return reply.code(404).send({ error: 'Обложка не найдена' });
+    return reply.header('Cache-Control', 'public, max-age=86400').type(cover.type).send(cover.data);
+  });
 }
