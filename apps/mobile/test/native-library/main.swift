@@ -86,7 +86,7 @@ require(artistPage.title == "Артист" && artistPage.style == "catalog" && a
 require(artistPage.sections.count == 5 && artistPage.sections[2].title == "Альбомы", "Artist page has a hero, controls, albums, playlists and tracks")
 let playlistSection = artistPage.sections[3]
 if case .shelf(let items)? = playlistSection.rows.first {
-    require(playlistSection.title == "Плейлисты с исполнителем" && items.map(\.id) == ["new", "p"], "Artist playlists are ordered by creation, not last edit")
+    require(playlistSection.title == "Плейлисты с исполнителем" && items.map(\.path) == ["/playlist/new", "/playlist/p"], "Artist playlists are ordered by creation, not last edit")
 } else { fatalError("Artist playlist shelf missing") }
 if let first = artistPage.sections.first?.rows.first, case .hero(let style, let title, let subtitle, _, _, let play, let shuffle) = first {
     require(style == "artist" && title == "Артист", "Artist hero carries the name")
