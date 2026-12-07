@@ -2424,7 +2424,7 @@ final class MixerCore {
             )
         }
         if let map = tr.echoDelayPointsFrames { echo.setDelayMap(map, clock) }
-        if let end = tr.echoClearFrame { echo.limitTailAt(clock + end, jsRound(sampleRate * 0.05)) }
+        if let end = tr.echoClearFrame { echo.limitTailAt(clock + end, jsRound(sampleRate * 0.12)) }
         if let rev = tr.reverb {
             transitionReverb.configure(
                 rev.decay,

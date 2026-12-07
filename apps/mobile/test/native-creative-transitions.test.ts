@@ -97,3 +97,17 @@ it.each([
   expect(transition.entryFrame).toBe(Math.round(audibleStart * sampleRate));
   expect(transition.swapFrame - transition.bDelayFrames).toBe(Math.round(pickup * sampleRate));
 });
+
+it('keeps consecutive album tracks gapless even when a DJ style is preferred', () => {
+  const c = creativePair('echo-adaptive');
+  const input = JSON.stringify({
+    a: { ...c.from, album: 'Album', albumArtist: 'Artist', trackNo: 1 },
+    b: { ...c.to, album: 'Album', albumArtist: 'Artist', trackNo: 2 },
+    settings: { ...c.settings, respectAlbums: true },
+    preferredStyle: 'club-echo-drop',
+    position: 32,
+    sampleRate: 48000,
+  });
+  expect(JSON.parse(planJSON(input)).plan.method).toBe('gapless');
+  expect(JSON.parse(mixNowJSON(input)).plan.debug.djLab).toBeUndefined();
+});

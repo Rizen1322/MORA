@@ -93,10 +93,17 @@ final class NativeLibraryStore {
                             let cover = object["coverUrl"] as? String, let url = URL(string: cover), url.scheme == "https",
                             ["avatars.mds.yandex.net", "avatars.yandex.net"].contains(url.host ?? "") { value["cover"] = cover }
                 }
+                if let raw = (row["source_meta"] as? String)?.data(using: .utf8),
+                   let metadata = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+                    value["catalogArtists"] = metadata["catalogArtists"]
+                    if let id = metadata["artistId"] as? String, let name = row["artist"] as? String {
+                        value["catalogArtists"] = [["id": id, "name": name]]
+                    }
+                }
                 if let track = NativeTrack(value) { all.append(track); if row["saved"] as? Int != 0 { saved.append(track) } }
             }
             let playlists = try rows("""
-                SELECT p.id,p.name,COUNT(pt.id) AS count,
+                SELECT p.id,p.name,p.created_at,COUNT(pt.id) AS count,
                     (SELECT t.cover_id FROM playlist_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.playlist_id=p.id AND t.cover_id IS NOT NULL ORDER BY x.position,x.id LIMIT 1) AS cover_id,
                     (SELECT t.id FROM playlist_tracks x JOIN tracks t ON t.id=x.track_id WHERE x.playlist_id=p.id AND t.provider IN ('youtube','soundcloud') ORDER BY x.position,x.id LIMIT 1) AS cover_track
                 FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id=p.id GROUP BY p.id ORDER BY p.updated_at DESC,p.id
@@ -172,6 +179,9 @@ extension NativeLibraryStore.Snapshot {
             }.sorted { lhs, rhs in
                 if lhs.plays != rhs.plays { return lhs.plays > rhs.plays }
                 if lhs.likes != rhs.likes { return lhs.likes > rhs.likes }
+                let leftYear = lhs.value.compactMap(\.year).max() ?? 0
+                let rightYear = rhs.value.compactMap(\.year).max() ?? 0
+                if leftYear != rightYear { return leftYear > rightYear }
                 let titleOrder = lhs.key.album.localizedStandardCompare(rhs.key.album)
                 if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
                 return lhs.key.artist.localizedStandardCompare(rhs.key.artist) == .orderedAscending
@@ -287,6 +297,19 @@ extension NativeLibraryStore.Snapshot {
                 ["rows": controls]
             ]
             if !releases.isEmpty { sections.append(["title": "Альбомы", "rows": [["kind": "shelf", "items": releases]]]) }
+            let artistIds = Set(ids)
+            let related = playlists.filter { playlist in
+                entries[playlist.id]?.contains { artistIds.contains($0.trackId) } == true
+            }.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
+            if !related.isEmpty {
+                let cards: [Row] = related.map { playlist in
+                    var card: Row = ["id": playlist.id, "title": playlist.name, "path": "/playlist/\(encode(playlist.id))",
+                                     "detail": NativeText.tracks(playlist.count)]
+                    if let cover = playlist.cover { card["cover"] = cover }
+                    return card
+                }
+                sections.append(["title": "Плейлисты с исполнителем", "rows": [["kind": "shelf", "items": cards]]])
+            }
             sections.append(["play": ctx, "rows": list.map { track -> Row in ["kind": "track", "id": track.id] }])
             return ["title": name, "style": "catalog", "search": "Найти у исполнителя", "sections": sections]
         }

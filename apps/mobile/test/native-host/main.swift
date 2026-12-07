@@ -165,6 +165,24 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         }
         last = try await call { host.state($0) }
         try require((last["currentTrack"] as? [String: Any])?["entryId"] as? String == "first", "Stalled replacement changed the current track")
+        var stalledNext = item("stalled-next")
+        stalledNext["file"] = 0
+        _ = try await call { host.prepareQueue(id: id, manifest: [
+            "from": 3, "queueEntryId": "first", "items": [stalledNext], "replaceFuture": true,
+            "previous": ["trackId": "second", "duration": 2.0, "mixingAllowed": false],
+            "settings": ["enabled": false], "networkStartTimeout": 1.0,
+        ], completion: $0) }
+        var exhausted = false
+        for _ in 0..<100 {
+            last = try await call { host.state($0) }
+            if let preparation = last["preparation"] as? [String: Any], preparation["running"] as? Bool == false {
+                exhausted = preparation["reason"] as? String == "connection"
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try require(exhausted && last["entryId"] as? String == "first",
+                    "A stalled future download must yield to the offline Wave without changing the current track")
         let cancelled = Task { try await call { host.prepareStart(id: id, item: item("obsolete"),
             config: ["sampleRate": 48000.0, "position": 0.0], completion: $0) } }
         try await pending()

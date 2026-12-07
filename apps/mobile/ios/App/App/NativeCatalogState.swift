@@ -126,21 +126,33 @@ final class NativeCatalogState {
     }
 
     static func supports(_ name: String) -> Bool {
-        name == "catalogMore"
+        name == "catalogMore" || name == "catalogMoreTracks"
     }
 
     func execute(_ name: String, _ args: [String: Any], request: Request) async throws {
-        guard name == "catalogMore", let id = args["id"] as? String, !id.isEmpty else { return }
+        guard Self.supports(name), let id = args["id"] as? String, !id.isEmpty else { return }
         let key = "yandex/artist/\(id)"
         let pageGen = pageGeneration
         var data = cached(key) ?? [:]
+        if name == "catalogMoreTracks", let yandex {
+            let page = ((data["trackPage"] as? Int) ?? -1) + 1
+            let result = try await yandex.artistTracks(id, page: page)
+            guard pageGen == pageGeneration else { throw CancellationError() }
+            var latest = cached(key) ?? data
+            let tracks = (latest["allTracks"] as? [[String: Any]] ?? []) + result.tracks
+            latest["allTracks"] = Self.unique(tracks) { ($0["externalId"] ?? $0["id"]) as? String ?? "" }
+            latest["trackPage"] = page
+            latest["hasMoreTracks"] = result.more
+            store(key, data: latest)
+            return
+        }
         let nextPage = (data["page"] as? NSNumber)?.intValue ?? 0
         let account = yandexGeneration
         let more: [String: Any]
         if let yandex {
             more = try await yandex.artistPage(id, page: nextPage + 1)
         } else {
-            more = try await request("GET", "/api/catalog/yandex/artists/\(Self.enc(id))?page=\(nextPage + 1)&sort=rating", nil)
+            more = try await request("GET", "/api/catalog/yandex/artists/\(Self.enc(id))?page=\(nextPage + 1)&sort=year", nil)
         }
         guard yandexGeneration == account else { throw CancellationError() }
         let existing = data["albums"] as? [[String: Any]] ?? []
@@ -233,7 +245,7 @@ final class NativeCatalogState {
             else {
                 var loaded: [String: Any]
                 if let yandex { loaded = try await yandex.artistPage(id, page: 0) }
-                else { loaded = try await request("GET", "/api/catalog/yandex/artists/\(enc)?page=0&sort=rating", nil) }
+                else { loaded = try await request("GET", "/api/catalog/yandex/artists/\(enc)?page=0&sort=year", nil) }
                 guard yandexGeneration == account else { throw CancellationError() }
                 loaded["page"] = 0
                 if pageGen == pageGeneration { store(key, data: loaded) }
@@ -250,9 +262,17 @@ final class NativeCatalogState {
             if hasMore {
                 albumRows.append(["kind": "button", "title": "Показать все альбомы", "symbol": "square.stack", "act": ["name": "catalogMore", "args": ["id": id]]])
             }
+            let allTracks = data["allTracks"] as? [[String: Any]]
+            let tracks = allTracks.map { Self.enrichTracks($0, defaultProvider: "yandex", lookup: localLookup, pendingReactions: externalReactions) } ?? popular
+            let context: [String: Any] = ["type": "artist", "id": id, "label": name]
+            var trackRows = Self.trackRows(tracks, numbered: false, source: "yandex", context: context)
+            if yandex != nil, data["hasMoreTracks"] as? Bool != false {
+                trackRows.append(["kind": "button", "title": allTracks == nil ? "Все треки" : "Загрузить ещё треки",
+                                  "symbol": "music.note.list", "act": ["name": "catalogMoreTracks", "args": ["id": id]]])
+            }
             var sections: [[String: Any]] = [
-                ["rows": [Self.hero(style: "artist", title: name, cover: artist["imageUrl"] as? String, subtitle: genres, detail: nil, playable: !popular.isEmpty, items: popular, context: ["type": "artist", "id": id, "label": name])]],
-                ["title": "Популярные треки", "rows": Self.trackRows(Array(popular.prefix(10)), numbered: false, source: "yandex", context: ["type": "artist", "id": id, "label": name])],
+                ["rows": [Self.hero(style: "artist", title: name, cover: artist["imageUrl"] as? String, subtitle: genres, detail: nil, playable: !tracks.isEmpty, items: tracks, context: context)]],
+                ["title": allTracks == nil ? "Популярные треки" : "Треки", "rows": trackRows],
                 ["title": "Альбомы", "rows": albumRows],
                 ["title": "Похожие исполнители", "rows": Self.shelf(similar.map { Self.artistLink($0, pathPrefix: "/catalog/artist/") }, round: true)],
             ]
@@ -306,13 +326,16 @@ final class NativeCatalogState {
         let defaultProvider = source == "soundcloud" ? "soundcloud" : "youtube"
         let tracks = Self.enrichTracks(data["tracks"] as? [[String: Any]] ?? [], defaultProvider: defaultProvider, lookup: localLookup, pendingReactions: externalReactions)
         let src = data["source"] as? String ?? source
-        let albums = data["albums"] as? [[String: Any]] ?? []
+        let albums = (data["albums"] as? [[String: Any]] ?? []).enumerated().sorted {
+            let left = $0.element["year"] as? Int ?? 0, right = $1.element["year"] as? Int ?? 0
+            return left == right ? $0.offset < $1.offset : left > right
+        }.map(\.element)
         let isArtist = kind == "artist"
         let heroSub = isArtist ? (data["description"] as? String) : (tracks.first?["artist"] as? String)
         let heroDetail = isArtist ? nil : Self.tracksWord(tracks.count)
         let context: [String: Any] = ["type": kind, "id": id, "label": title]
         var trackSection: [String: Any] = ["rows": Self.trackRows(tracks, numbered: !isArtist, source: src, context: context)]
-        if isArtist { trackSection["title"] = "Популярные треки" }
+        if isArtist { trackSection["title"] = "Треки" }
         if data["limited"] as? Bool == true { trackSection["footer"] = "Показаны записи, доступные в этом источнике." }
         var sections: [[String: Any]] = [
             ["rows": [Self.hero(style: isArtist ? "artist" : "album", title: title, cover: data["coverUrl"] as? String, subtitle: heroSub, detail: heroDetail, playable: !tracks.isEmpty, items: tracks, context: context)]],

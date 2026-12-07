@@ -894,6 +894,10 @@ export class DesktopPlayback {
         if (cur) await this.prepareStationAdvance(cur);
         const item = this.incoming;
         if (!item || !cur || this.current !== cur) return this.state();
+        if (arg === 'immediate') {
+          await this.advance(true);
+          return this.state();
+        }
         const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
         if (this.current !== cur || this.incoming !== item) return this.state();
         if (this.paused || item.manualRequested || !settings.automix.enabled || settings.automix.mixOnNext === false) await this.advance(true);

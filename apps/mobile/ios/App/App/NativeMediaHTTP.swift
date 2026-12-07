@@ -121,7 +121,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                     throw error
                 }
                 let backoffNs: UInt64 = attempt == 0 ? 800_000_000 : 1_800_000_000
-                try? await Task.sleep(nanoseconds: backoffNs)
+                try await Task.sleep(nanoseconds: backoffNs)
                 if ticket.cancelled { throw Failure.cancelled }
             }
         }
@@ -165,7 +165,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             } catch {
                 lastError = error
                 guard attempt == 0, !ticket.cancelled, Failure.isConnectionLoss(error) else { throw error }
-                try? await Task.sleep(nanoseconds: 600_000_000)
+                try await Task.sleep(nanoseconds: 250_000_000)
                 if ticket.cancelled { throw Failure.cancelled }
             }
         }
@@ -182,6 +182,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                     if let timeout { request.timeoutInterval = max(1, timeout) }
                     request.allHTTPHeaderFields = headers
                     let task = self.session.dataTask(with: request)
+                    task.priority = URLSessionTask.highPriority
                     self.memoryTransfers[task.taskIdentifier] = MemoryTransfer(limit: limit, ticket: ticket, completion: { continuation.resume(with: $0) })
                     ticket.add(task); task.resume()
                 }

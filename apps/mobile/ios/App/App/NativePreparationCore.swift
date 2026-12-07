@@ -126,7 +126,9 @@ final class NativePreparationCore {
     }
     private static func sanitizedTrack(_ value: [String: Any]) -> [String: Any] {
         ["id": value["id"] ?? "", "duration": value["duration"] ?? 0,
-         "mixingAllowed": value["mixingAllowed"] ?? false, "analysis": value["analysis"] ?? NSNull()]
+         "mixingAllowed": value["mixingAllowed"] ?? false, "analysis": value["analysis"] ?? NSNull(),
+         "genre": value["genre"] ?? "", "album": value["album"] ?? "", "albumArtist": value["albumArtist"] ?? "",
+         "trackNo": value["trackNo"] ?? NSNull(), "discNo": value["discNo"] ?? NSNull()]
     }
     func plan(a: [String: Any], b: [String: Any], settings: [String: Any], sampleRate: Double, preferredStyle: String? = nil) throws -> [String: Any] {
         var args: [String: Any] = ["a": Self.sanitizedTrack(a), "b": Self.sanitizedTrack(b), "settings": settings, "sampleRate": sampleRate]

@@ -16,6 +16,7 @@ import Network
     private var lastSave = Date.distantPast
     private var limitBytes: Int64 = 512 * 1024 * 1024
     private(set) var keepWave: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepWave")
+    private(set) var autoLiked = UserDefaults.standard.bool(forKey: "mora.downloads.autoLiked")
     private(set) var keepLikes: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepLikes")
     private var completion: (() -> Void)?
     #if DEBUG
@@ -210,6 +211,10 @@ import Network
         publish(force: true)
     }
     func applySettings(_ downloads: [String: Any]) {
+        if let enabled = downloads["autoLiked"] as? Bool {
+            autoLiked = enabled
+            UserDefaults.standard.set(enabled, forKey: "mora.downloads.autoLiked")
+        }
         if let wifi = downloads["wifiOnly"] as? Bool { setWiFiOnly(wifi) }
         if let kw = (downloads["keepWave"] as? NSNumber)?.intValue {
             keepWave = max(0, min(50, kw))

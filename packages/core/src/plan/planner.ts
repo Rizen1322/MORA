@@ -112,7 +112,7 @@ function lane(deck: 'A' | 'B', l: AutomationLane['lane'], ...parts: [number, num
   return { deck, lane: l, points: pts };
 }
 
-function isConsecutiveAlbum(a: PlannerTrack, b: PlannerTrack): boolean {
+export function isConsecutiveAlbum(a: PlannerTrack, b: PlannerTrack): boolean {
   if (!a.album || !b.album || a.album !== b.album) return false;
   if ((a.albumArtist ?? '') !== (b.albumArtist ?? '')) return false;
   if (a.trackNo == null || b.trackNo == null) return false;
