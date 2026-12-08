@@ -640,6 +640,20 @@ final class NativeCatalogState {
         return row
     }
 
+    static func albumPath(for track: [String: Any], provider: String) -> String? {
+        guard let id = track["albumId"] as? String else { return nil }
+        switch provider {
+        case "yandex":
+            guard id.range(of: #"^[0-9]{1,20}$"#, options: .regularExpression) != nil else { return nil }
+            return "/catalog/album/\(id)"
+        case "youtube", "ytmusic":
+            guard NativePublicCatalog.validCatalogId(type: "album", id: id) else { return nil }
+            return "/public/album/\(id)"
+        default:
+            return nil
+        }
+    }
+
     private static func trackRows(_ items: [[String: Any]], numbered: Bool, source: String, context: [String: Any]) -> [[String: Any]] {
         let provider = source == "ytmusic" ? "youtube" : source
         return items.enumerated().map { index, track in
@@ -664,8 +678,10 @@ final class NativeCatalogState {
                 actions.append(["title": "Сохранить в медиатеку", "symbol": "plus", "act": ["name": "catalogTrack", "args": ["kind": "save", "track": canonicalTrack]]])
             }
             actions.append(["title": "Скачать", "symbol": "arrow.down.circle", "act": ["name": "catalogTrack", "args": ["kind": "download", "track": canonicalTrack]]])
-            if provider == "yandex" {
-                actions.append(["title": "Заменить аудио", "symbol": "arrow.triangle.swap", "act": ["name": "catalogTrack", "args": ["kind": "versions", "track": canonicalTrack]]])
+            actions.append(["title": "Версии трека", "symbol": "arrow.triangle.swap", "act": ["name": "catalogTrack", "args": ["kind": "versions", "track": canonicalTrack]]])
+            let trackProvider = (canonicalTrack["audioProvider"] as? String) ?? (canonicalTrack["provider"] as? String) ?? provider
+            if albumPath(for: canonicalTrack, provider: trackProvider) != nil {
+                actions.append(["title": "Перейти к альбому", "symbol": "square.stack", "act": ["name": "catalogTrack", "args": ["kind": "album", "track": canonicalTrack]]])
             }
             var row: [String: Any] = [
                 "kind": "item",

@@ -1360,9 +1360,8 @@ struct NativeTrackActions: View {
         }
         Divider()
         if let url = URL(string: "mora://track/" + track.id) { ShareLink(item: url) { Label("Поделиться треком", systemImage: "square.and.arrow.up") } }
-        // The page's version picker takes over the screen (lib/native-ui.ts `versions`); the shell steps aside.
-        Button { NativeShellStore.shared?.run("versions", ["id": track.id]) } label: { Label("Заменить трек", systemImage: "arrow.triangle.swap") }
         Button { NativeShellStore.shared?.go("/track-edit/\(track.id)") } label: { Label("Сведения о треке", systemImage: "pencil") }
+        Button { NativeShellStore.shared?.presentVersions(id: track.id) } label: { Label("Версии трека", systemImage: "arrow.triangle.swap") }
         if !track.album.isEmpty {
             Button { NativeShellStore.shared?.run("open", ["id": track.id, "to": "album"]) } label: { Label("Перейти к альбому", systemImage: "square.stack") }
         }
@@ -2020,9 +2019,9 @@ struct NativeSearchView: View {
             }
         }
         actionButton("Скачать", "arrow.down.circle", "download", track, source, session)
-        actionButton("Другая версия", "arrow.triangle.swap", "versions", track, source, session)
+        actionButton("Версии трека", "arrow.triangle.swap", "versions", track, source, session)
         actionButton("Исполнитель", "music.mic", "artist", track, source, session)
-        if !track.album.isEmpty { actionButton("Альбом", "square.stack", "album", track, source, session) }
+        if !track.album.isEmpty { actionButton("Перейти к альбому", "square.stack", "album", track, source, session) }
         actionButton("Радио по треку", "dot.radiowaves.left.and.right", "radio", track, source, session)
     }
     private func hitRow(_ hit: NativeSearchHit, source: String, session: String) -> some View {

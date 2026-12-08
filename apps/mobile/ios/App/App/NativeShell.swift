@@ -1386,6 +1386,11 @@ final class NativeShellStore: ObservableObject {
         let provider = (track["audioProvider"] as? String) ?? (track["provider"] as? String) ?? "yandex"
         let externalId = (track["externalId"] as? String) ?? (track["id"] as? String) ?? ""
 
+        if kind == "album", let path = NativeCatalogState.albumPath(for: track, provider: provider) {
+            go(path)
+            return true
+        }
+
         if (kind == "like" || kind == "dislike"), provider == "yandex",
            localCatalogTrack(provider: "yandex", externalId: externalId) == nil,
            !externalId.isEmpty {
@@ -1743,6 +1748,11 @@ final class NativeShellStore: ObservableObject {
             let action = args["action"] as? String ?? ""
             let entry = args["entry"] as? String ?? ""
             try await qc.editQueue(action: action, entryId: entry, after: args["after"] as? String)
+            return true
+        case "open":
+            guard args["to"] as? String == "album", let id = args["id"] as? String,
+                  let album = localTrackLinks(id: id)?.album else { return false }
+            go(album)
             return true
         case "playbackMode":
             let mode = args["mode"] as? String ?? ""

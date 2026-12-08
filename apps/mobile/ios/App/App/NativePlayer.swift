@@ -804,8 +804,17 @@ final class NativePlayerModel: ObservableObject {
         }
     }
 
-    func versions() {
-        NativeShellStore.shared?.presentVersions(id: state.trackId, from: controller)
+    func versions(trackId: String? = nil) {
+        let id = trackId ?? state.trackId
+        guard !id.isEmpty else { return }
+        NativeShellStore.shared?.presentVersions(id: id, from: controller)
+    }
+
+    func openQueuedAlbum(_ trackId: String) {
+        Task { @MainActor in
+            guard let album = NativeShellStore.shared?.localTrackLinks(id: trackId)?.album else { return }
+            navigate(album)
+        }
     }
 
     func addToPlaylist() {
@@ -1594,7 +1603,7 @@ struct NativePlayerView: View {
 
     @ViewBuilder private func trackMenuItems(_ s: NativePlayerState) -> some View {
         Button("Добавить в плейлист", systemImage: "text.badge.plus") { model.addToPlaylist() }.disabled(s.trackId.isEmpty)
-        Button("Другая версия", systemImage: "arrow.triangle.swap") { model.versions() }
+        Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions() }.disabled(s.trackId.isEmpty)
         if showLyrics {
             Button("Обновить текст", systemImage: "arrow.clockwise") { lyricsRefreshToken &+= 1 }
         }
@@ -2397,6 +2406,17 @@ private struct NativeQueueContent: View {
                 .accessibilityHint("Играть сейчас")
                 .accessibilityAction(named: "Играть следующим") { model.editQueue("next", row.id) }
                 .accessibilityAction(named: "Убрать из очереди") { model.editQueue("remove", row.id) }
+                .contextMenu {
+                    Button("Играть сейчас", systemImage: "play") { model.editQueue("jump", row.id) }
+                    Button("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward") { model.editQueue("next", row.id) }
+                    if !row.trackId.isEmpty {
+                        Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions(trackId: row.trackId) }
+                        if NativeShellStore.shared?.byId[row.trackId]?.album.isEmpty == false {
+                            Button("Перейти к альбому", systemImage: "square.stack") { model.openQueuedAlbum(row.trackId) }
+                        }
+                    }
+                    Button("Убрать из очереди", systemImage: "minus.circle", role: .destructive) { model.editQueue("remove", row.id) }
+                }
                 .swipeActions(edge: .leading) {
                     Button { model.editQueue("next", row.id) } label: { Label("Следующим", systemImage: "text.line.first.and.arrowtriangle.forward") }
                         .tint(.moraMint)
