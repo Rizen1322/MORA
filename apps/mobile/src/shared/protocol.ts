@@ -26,7 +26,14 @@ export type FromWorker =
   | { t: 'rpc'; id: number; op: 'decode'; args: DecodeArgs }
   | { t: 'rpc-abort'; id: number };
 
-export interface FetchArgs { url: string; method: string; headers: Record<string, string>; body: string | ArrayBuffer | null }
+export interface FetchArgs {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | ArrayBuffer | null;
+  redirect?: RequestRedirect;
+  maxBytes?: number;
+}
 export interface FetchResult { status: number; url: string; headers: Record<string, string>; body: ArrayBuffer }
 
 /** Decodes a whole encoded file to interleaved PCM at `sampleRate`. */

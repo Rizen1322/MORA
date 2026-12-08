@@ -15,12 +15,22 @@ async function proxy(req, res, target) {
   for await (const c of req) chunks.push(c);
   const headers = Object.fromEntries(Object.entries(JSON.parse(req.headers['x-fwd-headers'] ?? '{}')).filter(([k]) => !DROP.has(k.toLowerCase())));
   try {
-    const r = await fetch(target, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined, redirect: 'follow' });
-    const body = Buffer.from(await r.arrayBuffer());
+    const redirect = req.headers['x-fwd-redirect'];
+    const r = await fetch(target, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined,
+      redirect: redirect === 'manual' || redirect === 'error' ? redirect : 'follow' });
+    const limit = Number(req.headers['x-fwd-max-bytes'] ?? 128 * 1024 * 1024);
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Invalid HTTP response size limit');
+    let bytes = 0;
+    const received = [];
+    for await (const chunk of r.body ?? []) {
+      bytes += chunk.byteLength;
+      if (bytes > limit) throw new Error('HTTP response size limit exceeded');
+      received.push(chunk);
+    }
     const h = {};
     r.headers.forEach((v, k) => { if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(k)) h[k] = v; });
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'x-fwd-status': String(r.status), 'x-fwd-url': encodeURI(r.url), 'x-fwd-headers': encodeURI(JSON.stringify(h)).replace(/%20/g, ' ') });
-    res.end(body);
+    res.end(Buffer.concat(received, bytes));
   } catch (e) {
     res.writeHead(599, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(String(e?.cause?.message ?? e?.message ?? e));

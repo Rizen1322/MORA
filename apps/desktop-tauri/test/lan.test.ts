@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
+import { get } from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ it('serves paired phones while keeping Desktop endpoints and credentials private
   app.post('/api/handoff', async request => ({ snapshot: request.body }));
   app.get('/api/settings', async () => ({ ok: true }));
   await app.ready();
-  const lan = await startLanListener(app, desktopToken);
+  let lan = await startLanListener(app, desktopToken);
   try {
     const { port, token } = lan.info();
     const base = `http://127.0.0.1:${port}`;
@@ -38,6 +39,16 @@ it('serves paired phones while keeping Desktop endpoints and credentials private
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ snapshot });
+    await lan.close();
+    lan = await startLanListener(app, desktopToken, { port, token });
+    expect(lan.info()).toMatchObject({ port, token });
+    const restartedStatus = await new Promise<number | undefined>((resolve, reject) => {
+      get(base + '/api/lan/info', { headers, agent: false }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on('error', reject);
+    });
+    expect(restartedStatus).toBe(200);
   } finally {
     await lan.close();
     await app.close();

@@ -355,8 +355,8 @@ export class SidechainKickDuck {
 }
 
 /**
- * Tempo-synced rhythmic beat gater with 4 ms raised-cosine edges and optional
- * odd/even cycle auto-panning.
+ * Tempo-synced beat gater with 6 ms raised-cosine edges, bass preservation,
+ * and optional odd/even cycle auto-panning.
  */
 export class BeatGater {
   private rateHz = 4;

@@ -241,6 +241,11 @@ const MIGRATIONS: Migration[] = [
         if (!hasColumn(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     },
   },
+  {
+    version: 3,
+    name: 'LAN playlist deletions',
+    up: (db) => db.exec('CREATE TABLE IF NOT EXISTS playlist_deletions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)'),
+  },
 ];
 
 /** Applies every pending migration; each migration, its version bump and meta.schema commit atomically. */

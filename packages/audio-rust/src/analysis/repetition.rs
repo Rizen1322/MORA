@@ -144,11 +144,12 @@ fn features(sp: &Spectral, rms: &[f64], start: f64, end: f64, body: f64, hop: f6
     normalize(&mut f.timbre, 12, &f.voiced);
     f
 }
-fn similarity(f: &Features, band: Option<usize>) -> Vec<f32> {
+fn similarity(f: &Features, band: Option<usize>, cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
     let n = f.n;
     let stride = band.map_or(n, |w| 2 * w + 1);
     let mut s = vec![0.; n * stride];
     for i in 0..n {
+        if i % 16 == 0 { super::check_cancelled(cancelled)?; }
         let from = band.map_or(0, |w| i.saturating_sub(w));
         for j in from..=i {
             let (mut c, mut t) = (0., 0.);
@@ -166,7 +167,7 @@ fn similarity(f: &Features, band: Option<usize>) -> Vec<f32> {
             }
         }
     }
-    s
+    Ok(s)
 }
 fn blurred(f: &Features, radius: usize) -> Features {
     let avg = |x: &[f32]| {
@@ -189,7 +190,7 @@ fn blurred(f: &Features, radius: usize) -> Features {
         voiced: f.voiced.clone(),
     }
 }
-fn checkerboard(s: &[f32], n: usize, k: &Scale) -> Vec<f32> {
+fn checkerboard(s: &[f32], n: usize, k: &Scale, cancelled: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
     let mut out = vec![0.; n];
     let w = 2 * k.kernel - 1;
     let stride = 2 * w + 1;
@@ -205,9 +206,10 @@ fn checkerboard(s: &[f32], n: usize, k: &Scale) -> Vec<f32> {
         }
     }
     if n < k.kernel * 2 {
-        return out;
+        return Ok(out);
     }
     for i in k.kernel..=n - k.kernel {
+        if i % 32 == 0 { super::check_cancelled(cancelled)?; }
         let mut v = 0.;
         for a in 0..2 * k.kernel {
             let row = (i - k.kernel + a) * stride + w - a;
@@ -223,7 +225,7 @@ fn checkerboard(s: &[f32], n: usize, k: &Scale) -> Vec<f32> {
         }
         out[i] = (v / sum).max(0.) as f32;
     }
-    out
+    Ok(out)
 }
 #[derive(Clone)]
 struct Repeat {
@@ -259,10 +261,11 @@ fn fill(
         }
     }
 }
-fn paths(s: &[f32], n: usize, k: &Scale) -> Vec<Repeat> {
+fn paths(s: &[f32], n: usize, k: &Scale, cancelled: &dyn Fn() -> bool) -> Result<Vec<Repeat>, String> {
     let mut pool = vec![];
     let mut scratch = vec![0f32; n];
     for l in 0..n {
+        if l % 16 == 0 { super::check_cancelled(cancelled)?; }
         fill(s, n, k, l, &mut scratch, &mut pool, true);
     }
     pool.sort_by(f32::total_cmp);
@@ -284,6 +287,7 @@ fn paths(s: &[f32], n: usize, k: &Scale) -> Vec<Repeat> {
     };
     let mut candidates = vec![];
     for l in k.min_lag..n.saturating_sub(k.smooth) {
+        if l % 16 == 0 { super::check_cancelled(cancelled)?; }
         for m in l as i64 - 2..=l as i64 + 2 {
             if m < 0 || m >= n as i64 {
                 continue;
@@ -366,7 +370,7 @@ fn paths(s: &[f32], n: usize, k: &Scale) -> Vec<Repeat> {
         }
         result.push(c);
     }
-    result
+    Ok(result)
 }
 #[derive(Clone)]
 struct Bound {
@@ -452,20 +456,23 @@ pub fn analyze(
     body: f64,
     beat: Option<&Beat>,
     boundaries: &[f64],
-) -> Option<Value> {
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Value>, String> {
+    super::check_cancelled(cancelled)?;
     let k = Scale::new(0.5f64.max((end - start) / 2400.));
     let f = features(sp, rms, start, end, body, k.hop);
     let n = f.n;
     if n < k.min_lag + k.min_repeat {
-        return None;
+        return Ok(None);
     }
-    let s = similarity(&f, None);
-    let paths = paths(&s, n, &k);
+    let s = similarity(&f, None, cancelled)?;
+    let paths = paths(&s, n, &k, cancelled)?;
     let nov = checkerboard(
-        &similarity(&blurred(&f, k.fr(4.)), Some(2 * k.kernel - 1)),
+        &similarity(&blurred(&f, k.fr(4.)), Some(2 * k.kernel - 1), cancelled)?,
         n,
         &k,
-    );
+        cancelled,
+    )?;
     let mut sorted = nov.clone();
     sorted.sort_by(f32::total_cmp);
     let norm = (sorted[(sorted.len() as f64 * 0.98).floor() as usize] as f64).max(1e-6);
@@ -739,7 +746,7 @@ pub fn analyze(
             result["gridCheck"] = check;
         }
     }
-    Some(result)
+    Ok(Some(result))
 }
 fn grid_check(sp: &Spectral, paths: &[Repeat], hop: f64, start: f64, beat: &Beat) -> Option<Value> {
     let fps = sp.chroma_fps;

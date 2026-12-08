@@ -10,6 +10,14 @@ on:
       - 'packages/**'
       - 'package*.json'
       - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'apps/mobile/**'
+      - 'apps/web/**'
+      - 'apps/server/**'
+      - 'packages/**'
+      - 'package*.json'
+      - '.github/workflows/ios.yml'
   workflow_dispatch:
     inputs:
       icloud:

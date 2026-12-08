@@ -62,13 +62,83 @@ final class NativeServer {
     private var analyses: [Int: CancelFlag] = [:]
     private var nextAnalysis = 1
     private let work = DispatchQueue(label: "ru.mora.server.work", qos: .utility, attributes: .concurrent)
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 25
-        config.timeoutIntervalForResource = 120
-        config.waitsForConnectivity = true
-        return URLSession(configuration: config)
-    }()
+    private let outboundHTTP = OutboundHTTP()
+
+    private final class OutboundHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        typealias Reply = (Data?, HTTPURLResponse?, Error?) -> Void
+
+        private struct Transfer {
+            let limit: Int
+            let redirect: String
+            let reply: Reply
+            var data = Data()
+        }
+
+        private let queue = DispatchQueue(label: "ru.mora.server.http")
+        private var transfers: [Int: Transfer] = [:]
+        private lazy var session: URLSession = {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 25
+            config.timeoutIntervalForResource = 120
+            config.waitsForConnectivity = true
+            let delegates = OperationQueue()
+            delegates.maxConcurrentOperationCount = 1
+            delegates.underlyingQueue = queue
+            return URLSession(configuration: config, delegate: self, delegateQueue: delegates)
+        }()
+
+        func task(for request: URLRequest, limit: Int, redirect: String, reply: @escaping Reply) -> URLSessionTask {
+            queue.sync {
+                let task = session.dataTask(with: request)
+                transfers[task.taskIdentifier] = Transfer(limit: limit, redirect: redirect, reply: reply)
+                return task
+            }
+        }
+
+        func invalidate() { queue.async { self.session.invalidateAndCancel() } }
+
+        private func finish(_ task: URLSessionTask, error: Error?) {
+            guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
+            transfer.reply(error == nil ? transfer.data : nil, task.response as? HTTPURLResponse, error)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let transfer = transfers[dataTask.taskIdentifier] else { completionHandler(.cancel); return }
+            let noBody = dataTask.currentRequest?.httpMethod == "HEAD" ||
+                [204, 205, 304].contains((response as? HTTPURLResponse)?.statusCode ?? 0)
+            if !noBody, response.expectedContentLength > Int64(transfer.limit) {
+                finish(dataTask, error: URLError(.dataLengthExceedsMaximum))
+                completionHandler(.cancel)
+            } else { completionHandler(.allow) }
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let id = dataTask.taskIdentifier
+            guard let remaining = transfers[id].map({ $0.limit - $0.data.count }) else { return }
+            guard data.count <= remaining else {
+                finish(dataTask, error: URLError(.dataLengthExceedsMaximum)); dataTask.cancel(); return
+            }
+            transfers[id]?.data.append(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            switch transfers[task.taskIdentifier]?.redirect {
+            case "follow": completionHandler(request)
+            case "manual": completionHandler(nil)
+            default:
+                finish(task, error: URLError(.httpTooManyRedirects))
+                completionHandler(nil); task.cancel()
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            finish(task, error: error)
+        }
+    }
+
+    deinit { outboundHTTP.invalidate() }
 
     init(root: URL, script: String, services: Services) {
         self.root = root.standardizedFileURL
@@ -703,13 +773,19 @@ final class NativeServer {
         else if let body = args["body"] as? Data { request.httpBody = body }
         let key = Int(id as? Double ?? 0)
         let fetchStart = ProcessInfo.processInfo.systemUptime, label = "\(url.host ?? "") \(url.path.prefix(60))"
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
+        let redirect = args["redirect"] as? String ?? "follow"
+        let maximum = 128 * 1024 * 1024
+        let requestedLimit = (args["maxBytes"] as? NSNumber)?.doubleValue ?? Double(maximum)
+        guard requestedLimit.isFinite, requestedLimit >= 1, requestedLimit.rounded(.down) == requestedLimit else {
+            reply(id, .failure(URLError(.dataLengthExceedsMaximum))); return
+        }
+        let task = outboundHTTP.task(for: request, limit: Int(min(Double(maximum), requestedLimit)), redirect: redirect) { [weak self] data, response, error in
             guard let self else { return }
             self.queue.async { self.requests.removeValue(forKey: key) }
             let ms = (ProcessInfo.processInfo.systemUptime - fetchStart) * 1000
-            self.note(String(format: "net %@ %@ %.0f ms %d KB", (response as? HTTPURLResponse).map { String($0.statusCode) } ?? "ERR", label, ms, (data?.count ?? 0) / 1024))
+            self.note(String(format: "net %@ %@ %.0f ms %d KB", response.map { String($0.statusCode) } ?? "ERR", label, ms, (data?.count ?? 0) / 1024))
             if let error { self.reply(id, .failure(error)); return }
-            guard let http = response as? HTTPURLResponse else { self.reply(id, .failure(URLError(.badServerResponse))); return }
+            guard let http = response else { self.reply(id, .failure(URLError(.badServerResponse))); return }
             var headers: [String: Any] = [:]
             for (k, v) in http.allHeaderFields { headers["\(k)".lowercased()] = "\(v)" }
             self.reply(id, .success(["status": Double(http.statusCode), "url": http.url?.absoluteString ?? address, "headers": headers, "body": data ?? Data()] as [String: Any]))

@@ -3,6 +3,7 @@ import { backupBeforeUpgrade } from './profile-backup.mjs';
 import { createInterface } from 'node:readline';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server/src/app.ts';
+import { kvGet, kvSet } from '../server/src/db.ts';
 import { createRustNetwork, configureRustNetwork, type RustNetwork } from '../server/src/rust-network.ts';
 import { setSoundCloudTransport } from '../server/src/public/soundcloud.ts';
 import { setYtmTransport } from '../server/src/public/ytmusic.ts';
@@ -97,8 +98,13 @@ try {
     const enabled = request.body?.enabled;
     if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'Укажите состояние локальной сети' });
     const change = lanChange.then(async () => {
-      if (enabled) lan ??= await startLanListener(created.app, token);
-      else if (lan) {
+      if (enabled && !lan) {
+        const previous = kvGet<{ token: string; port: number } | undefined>(created.services.db, 'desktop.lanPairing', undefined);
+        lan = await startLanListener(created.app, token, previous);
+        const { token: pairingToken, port } = lan.info();
+        kvSet(created.services.db, 'desktop.lanPairing', { token: pairingToken, port });
+      }
+      else if (!enabled && lan) {
         await lan.close();
         lan = undefined;
       }

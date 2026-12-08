@@ -351,7 +351,11 @@ async function outbound(a: FetchArgs, signal: AbortSignal): Promise<FetchResult>
   if (isNative()) return nativeRequest(a, signal);
   const res = await pageFetch(`/__proxy?url=${encodeURIComponent(a.url)}`, {
     method: a.method,
-    headers: { 'x-fwd-headers': JSON.stringify(a.headers) },
+    headers: {
+      'x-fwd-headers': JSON.stringify(a.headers),
+      'x-fwd-redirect': a.redirect ?? 'follow',
+      ...(a.maxBytes !== undefined ? { 'x-fwd-max-bytes': String(a.maxBytes) } : {}),
+    },
     body: a.body ?? undefined,
     signal,
   });

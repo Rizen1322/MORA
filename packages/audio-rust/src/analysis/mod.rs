@@ -571,7 +571,11 @@ fn cues(
     entry.sort_by(|a, b| b.0.total_cmp(&a.0));
     json!({"entry":entry.into_iter().take(24).map(|(_,v)|v).collect::<Vec<_>>(),"exit":exit.into_iter().take(24).map(|(_,v)|v).collect::<Vec<_>>()})
 }
-pub fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&Side>) -> Value {
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancelled() { Err("cancelled".into()) } else { Ok(()) }
+}
+
+fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&Side>, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
     let started = Instant::now();
     let duration = if duration == 0. {
         mono.len() as f64 / SR
@@ -579,7 +583,7 @@ pub fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&
         duration
     };
     let mut warnings: Vec<String> = vec![];
-    let sp = compute(mono);
+    let sp = compute(mono, cancelled)?;
     let n = sp.rms_db.len();
     let rms: Vec<_> = sp
         .rms_db
@@ -652,8 +656,10 @@ pub fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&
     let mut beat_regions = vec![];
     let mut rhythm_strength = 0.;
     if !silent && fb.saturating_sub(fa) as f64 > onset.fps * 6. {
+        check_cancelled(cancelled)?;
         let hi = hi_res(mono, SR, 220.);
         beat = build_beat(&onset, &hi, fa, fb, start, end, &sp, &mut warnings);
+        check_cancelled(cancelled)?;
         rhythm_strength = beat.as_ref().map_or(0., |b| b.confidence);
         if beat.as_ref().is_some_and(|b| b.confidence < 0.22) {
             warnings.push("weak-pulse".into());
@@ -683,6 +689,7 @@ pub fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&
     let local = if silent {
         None
     } else {
+        check_cancelled(cancelled)?;
         Some(local_features(&sp, &onset, duration))
     };
     let c = Curves {
@@ -705,8 +712,9 @@ pub fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&
     let song = if silent {
         None
     } else {
-        repetition::analyze(&sp, &c.rms, start, end, body, beat.as_ref(), &boundaries)
+        repetition::analyze(&sp, &c.rms, start, end, body, beat.as_ref(), &boundaries, cancelled)?
     };
+    check_cancelled(cancelled)?;
     let bars = beat.as_ref().map(|b| b.downbeats.as_slice()).unwrap_or(&[]);
     let snap = |t: f64| {
         bars.iter()
@@ -779,5 +787,5 @@ pub fn analyze_mono(mono: &[f32], loudness: Value, duration: f64, side: Option<&
     if let Some(song) = song {
         result["structure"] = song;
     }
-    result
+    Ok(result)
 }

@@ -75,11 +75,15 @@ const plainHeaders = (h: HeadersInit | undefined): Record<string, string> => {
  * fetch() for the server code: goes out through the page (CapacitorHttp on iOS,
  * the dev proxy in a browser), so third-party sites need no CORS.
  */
-export async function outboundFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+export async function outboundFetch(input: RequestInfo | URL, init: RequestInit & { maxBytes?: number } = {}): Promise<Response> {
   let url: string, method = init.method ?? 'GET', headers = plainHeaders(init.headers), body: string | ArrayBuffer | null = null;
+  let redirect = init.redirect;
+  let signal = init.signal ?? undefined;
   if (input instanceof Request) {
     url = input.url;
     method = init.method ?? input.method;
+    redirect ??= input.redirect;
+    signal ??= input.signal;
     // A Request drops "forbidden" headers like User-Agent; youtubei.js passes the real ones in init.
     headers = { ...plainHeaders(input.headers), ...plainHeaders(init.headers) };
     if (init.body === undefined && !['GET', 'HEAD'].includes(input.method)) body = await input.clone().arrayBuffer();
@@ -93,8 +97,8 @@ export async function outboundFetch(input: RequestInfo | URL, init: RequestInit 
     else if (b instanceof Blob) body = await b.arrayBuffer();
     else body = String(b);
   }
-  const r = await nativeFetchRaw({ url, method, headers, body }, init.signal ?? undefined);
-  const noBody = r.status === 204 || r.status === 304 || method === 'HEAD';
+  const r = await nativeFetchRaw({ url, method, headers, body, redirect, maxBytes: init.maxBytes }, signal);
+  const noBody = [204, 205, 304].includes(r.status) || method.toUpperCase() === 'HEAD';
   const res = new Response(noBody ? null : r.body, { status: r.status, headers: r.headers });
   Object.defineProperty(res, 'url', { value: r.url || url });
   return res;

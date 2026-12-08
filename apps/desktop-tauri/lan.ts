@@ -11,8 +11,11 @@ const publicRoutes = new Set([
   'GET /api/remote/state', 'POST /api/remote/command',
 ]);
 
-export async function startLanListener(app: FastifyInstance, desktopToken: string) {
-  const token = randomBytes(24).toString('hex');
+export async function startLanListener(app: FastifyInstance, desktopToken: string, previous?: { token: string; port: number }) {
+  const token = previous && /^[a-f0-9]{48}$/.test(previous.token) && previous.token !== desktopToken
+    ? previous.token : randomBytes(24).toString('hex');
+  const preferredPort = previous && Number.isInteger(previous.port) && previous.port > 0 && previous.port <= 65535
+    ? previous.port : 0;
   const key = Buffer.from(token);
   const info = () => {
     const port = (server.address() as AddressInfo).port;
@@ -44,13 +47,18 @@ export async function startLanListener(app: FastifyInstance, desktopToken: strin
       response.writeHead(404).end();
     }
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '0.0.0.0', () => {
-      server.off('error', reject);
-      resolve();
-    });
+  const listen = (port: number) => new Promise<void>((resolve, reject) => {
+    const failed = (error: Error) => { server.off('listening', ready); reject(error); };
+    const ready = () => { server.off('error', failed); resolve(); };
+    server.once('error', failed);
+    server.once('listening', ready);
+    server.listen(port, '0.0.0.0');
   });
+  try { await listen(preferredPort); }
+  catch (error) {
+    if (!preferredPort || !['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    await listen(0);
+  }
   return {
     info,
     close: () => new Promise<void>((resolve, reject) => {

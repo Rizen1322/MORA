@@ -179,6 +179,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
             .flatMap { (1...30).contains($0) ? $0 : nil }
         configure(remaining: raw.count, loopCount: loop.count)
         var before = previous, previousPCM = seed
+        var reusePreviousPCM = false
         if before["entryId"] == nil, let eid = seed["entryId"] { before["entryId"] = eid }
         if before["id"] == nil, let tid = before["trackId"] ?? seed["trackId"] { before["id"] = tid }
         if let frames = seed["totalFrames"] as? Int {
@@ -230,12 +231,23 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         }
                         return track
                     }
-                    let (frames, owned) = try await Self.produce(source, loader: loader, folder: folder, downloaded: downloaded, pcm: pcm,
-                        ticket: itemTicket, networkStartTimeout: networkStartTimeout, early: { frames in
-                            var track = describe(frames); track["growing"] = true
-                            track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
-                            return await early(index, track)
-                        }, grow: { frames, final in grow(fileKey, frames, final) })
+                    let decoded: (frames: Int, owned: Bool)
+                    if wrapped >= 0, loop.count == 1, reusePreviousPCM,
+                       let entryId = item["entryId"] as? String, before["entryId"] as? String == entryId,
+                       before["trackId"] as? String == item["trackId"] as? String,
+                       let previousKey = previousPCM["file"] as? Int, let previousFrames = previousPCM["totalFrames"] as? Int,
+                       (try? FileManager.default.linkItem(at: folder.appendingPathComponent("\(previousKey).f32le"), to: pcm)) != nil {
+                        // Each occurrence keeps its own key and lease for the renderer.
+                        decoded = (previousFrames, false)
+                    } else {
+                        decoded = try await Self.produce(source, loader: loader, folder: folder, downloaded: downloaded, pcm: pcm,
+                            ticket: itemTicket, networkStartTimeout: networkStartTimeout, early: { frames in
+                                var track = describe(frames); track["growing"] = true
+                                track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
+                                return await early(index, track)
+                            }, grow: { frames, final in grow(fileKey, frames, final) })
+                    }
+                    let (frames, owned) = decoded
                     let expectedDuration = (item["duration"] as? NSNumber)?.doubleValue ?? 0
                     if !owned, hadRestored, expectedDuration > 0,
                        abs(Double(frames) / 48000 - expectedDuration) > max(1, expectedDuration * 0.02) {
@@ -264,6 +276,8 @@ final class NativeQueuePreparation: @unchecked Sendable {
                                          upgrade: upgrade, event: event)
                     }
                     before = next; previousPCM = track; at += 1; produced += 1; retries = 0
+                    // A progressive stream already owned by the host can end with only a partial decode.
+                    reusePreviousPCM = !owned
                     state("ready", ready: produced, remaining: batch.count - cursor); event("ready", "none")
                 } catch {
                     if ticket.cancelled { break }
@@ -340,7 +354,8 @@ final class NativeMixAnalysis: @unchecked Sendable {
     private static let bundledScriptKey: String? = Bundle.main.url(forResource: "native-preparation", withExtension: "js", subdirectory: "public")
         .flatMap { try? Data(contentsOf: $0) }.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
     /// Set once at launch by the app (NativeRustAnalysis); test hosts without the static library keep the script analyzer.
-    static var compiled: (version: String, analyze: (Int, ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]?)?
+    static var compiled: (version: String,
+        analyze: (Int, @escaping () -> Bool, ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]?)?
 
     private struct PcmIdentity: Hashable {
         let device: UInt64, inode: UInt64, bytes: UInt64
@@ -550,12 +565,13 @@ final class NativeMixAnalysis: @unchecked Sendable {
         let result: [String: Any]
         if let compiled = Self.compiled, compiled.version == core.analyzerVersion {
             let expectedFrames = max(1, Int(Double(source.frames) * 44100 / 48000))
-            let value = try compiled.analyze(expectedFrames) { consume in
+            let value = try compiled.analyze(expectedFrames, { request.ticket.cancelled }) { consume in
                 _ = try NativePCMDecoder.resample(source.url, from: 48000, sampleRate: 44100,
                     cancelled: { request.ticket.cancelled }, consume: consume)
                 if request.ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
                 stage("compiledAnalysis", request, role: role)
             }
+            if request.ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
             guard let value else { throw NativePreparationCore.Failure.analysis }
             result = value
         } else {
@@ -628,15 +644,8 @@ final class NativeMixAnalysis: @unchecked Sendable {
 /// Session-owned: replacing a preparation manifest keeps artwork requests for
 /// retained PCM alive. The host checks the entry/file identity before applying it.
 final class NativeQueueArtwork: @unchecked Sendable {
-    private static let artworkSession: URLSession = {
-        let cfg = URLSessionConfiguration.default
-        cfg.urlCache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 60 * 1024 * 1024, diskPath: "mora-artwork")
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
-        cfg.timeoutIntervalForRequest = 10
-        cfg.timeoutIntervalForResource = 15
-        cfg.httpMaximumConnectionsPerHost = 4
-        return URLSession(configuration: cfg)
-    }()
+    private static let artworkHTTP = NativeMediaHTTP(timeout: 15,
+        cache: URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 60 * 1024 * 1024, diskPath: "mora-artwork"))
     private let ticket = NativePreparationTicket()
     private let lock = NSLock()
     private var pendingArtwork = 0
@@ -670,18 +679,9 @@ final class NativeQueueArtwork: @unchecked Sendable {
         Task.detached(priority: .utility) {
             defer { self.artworkFinished() }
             guard !self.ticket.cancelled else { return }
-            if request.url.scheme == "https", request.hosts.isEmpty {
-                var urlRequest = URLRequest(url: request.url)
-                urlRequest.cachePolicy = .returnCacheDataElseLoad
-                guard let (data, response) = try? await Self.artworkSession.data(for: urlRequest),
-                      !self.ticket.cancelled,
-                      let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                      !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return }
-                request.accept(request.index, request.file, data)
-                return
-            }
-            let http = NativeMediaHTTP(allowedHTTPHosts: request.hosts, timeout: 8)
-            defer { http.invalidate() }
+            let ownedHTTP = request.hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: request.hosts, timeout: 8)
+            let http = ownedHTTP ?? Self.artworkHTTP
+            defer { ownedHTTP?.invalidate() }
             if let data = try? await http.data(request.url, limit: 2 * 1024 * 1024, ticket: self.ticket), !self.ticket.cancelled {
                 request.accept(request.index, request.file, data)
             }

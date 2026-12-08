@@ -2163,7 +2163,10 @@ struct NativeLanSyncView: View {
             let mr = mergeRemote["merged"] as? [String: Any] ?? [:]
             let pCount = ((ml["playlists"] as? NSNumber)?.intValue ?? 0) + ((mr["playlists"] as? NSNumber)?.intValue ?? 0)
             let rCount = ((ml["reactions"] as? NSNumber)?.intValue ?? 0) + ((mr["reactions"] as? NSNumber)?.intValue ?? 0)
-            statusMessage = "Треков получено: \(received), отправлено: \(sent). Плейлисты: \(pCount), реакции: \(rCount)"
+            let deferred = ((ml["deferredPlaylists"] as? NSNumber)?.intValue ?? 0) + ((mr["deferredPlaylists"] as? NSNumber)?.intValue ?? 0)
+            var status = "Треков получено: \(received), отправлено: \(sent). Плейлисты: \(pCount), реакции: \(rCount)"
+            if deferred > 0 { status += ". Плейлисты с недоступными треками: \(deferred)" }
+            statusMessage = status
             connected = true
         } catch {
             errorMessage = "Ошибка синхронизации: \(error.localizedDescription)"

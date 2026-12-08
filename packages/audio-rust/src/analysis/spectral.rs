@@ -23,7 +23,8 @@ pub struct Spectral {
 pub fn power_db(p: f64) -> f64 {
     10. * (p + 1e-12).log10()
 }
-pub fn compute(x: &[f32]) -> Spectral {
+pub fn compute(x: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Spectral, String> {
+    super::check_cancelled(cancelled)?;
     let fft = Fft::new(FRAME);
     let win = hann(FRAME);
     let bins = FRAME / 2 + 1;
@@ -97,6 +98,7 @@ pub fn compute(x: &[f32]) -> Spectral {
     }
     let mut cmag = vec![0.; cf / 2 + 1];
     for f in 0..frames {
+        if f % 32 == 0 { super::check_cancelled(cancelled)?; }
         let off = f * HOP;
         for i in 0..FRAME {
             re[i] = x.get(off + i).copied().unwrap_or(0.) as f64 * win[i];
@@ -216,7 +218,7 @@ pub fn compute(x: &[f32]) -> Spectral {
         sp.rms_db[c] = power_db(s / (b - a).max(1) as f64) as f32;
         sp.peaks[c] = pk as f32;
     }
-    sp
+    Ok(sp)
 }
 pub fn to_curve(a: &[f32], fps: f64, n: usize) -> Vec<f64> {
     let centre = FRAME as f64 / 2. / SR;

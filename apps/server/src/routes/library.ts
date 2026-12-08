@@ -196,8 +196,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     if (typeof raw !== 'number' || ![-1, 0, 1].includes(raw)) return reply.code(400).send({ error: 'Оценка должна быть -1, 0 или 1' });
     const v = raw as ReactionValue;
     const queued = tx(db, () => {
-      if (v === 0) q(db, 'DELETE FROM reactions WHERE track_id = ?').run(t.id);
-      else q(db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(t.id, v, Date.now());
+      q(db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET value = excluded.value, updated_at = MAX(excluded.updated_at, reactions.updated_at + 1)').run(t.id, v, Date.now());
       return s.yandexReactions.enqueue(t.id, v);
     });
     // Liking a played search result keeps it: it joins the collection.
@@ -265,7 +264,11 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   });
 
   app.delete<{ Params: { id: string } }>('/api/playlists/:id', async (req) => {
-    q(db, 'DELETE FROM playlists WHERE id = ?').run(req.params.id);
+    tx(db, () => {
+      q(db, 'INSERT INTO playlist_deletions(id, updated_at) SELECT id, MAX(updated_at + 1, ?) FROM playlists WHERE id = ? ON CONFLICT(id) DO UPDATE SET updated_at = MAX(excluded.updated_at, playlist_deletions.updated_at)')
+        .run(Date.now(), req.params.id);
+      q(db, 'DELETE FROM playlists WHERE id = ?').run(req.params.id);
+    });
     events.emit({ type: 'playlists' });
     return { ok: true };
   });

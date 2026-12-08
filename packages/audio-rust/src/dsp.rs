@@ -1375,7 +1375,10 @@ pub struct BeatGater {
     gate_ramp: f64,
     pan_l: f64,
     pan_r: f64,
+    low_l: [f64; 2],
+    low_r: [f64; 2],
     ramp_step: f64,
+    low_alpha: f64,
 }
 impl BeatGater {
     pub fn new(sr: f64) -> Self {
@@ -1389,7 +1392,10 @@ impl BeatGater {
             gate_ramp: 1.,
             pan_l: 1.,
             pan_r: 1.,
-            ramp_step: 1. / round(sr * 0.004).max(1.),
+            low_l: [0.; 2],
+            low_r: [0.; 2],
+            ramp_step: 1. / round(sr * 0.006).max(1.),
+            low_alpha: 1. - (-2. * PI * 120. / sr).exp(),
         }
     }
     pub fn reset(&mut self) {
@@ -1398,6 +1404,8 @@ impl BeatGater {
         self.gate_ramp = 1.;
         self.pan_l = 1.;
         self.pan_r = 1.;
+        self.low_l = [0.; 2];
+        self.low_r = [0.; 2];
     }
     pub fn configure(&mut self, rate_hz: f64, duty: f64, auto_pan: f64) {
         self.reset();
@@ -1409,8 +1417,9 @@ impl BeatGater {
         if l.is_empty() {
             return;
         }
-        let mut wet = from.clamp(0., 1.);
-        let step = (to.clamp(0., 1.) - wet) / l.len() as f64;
+        let mut wet = if from.is_finite() { from.clamp(0., 1.) } else { 0. };
+        let end = if to.is_finite() { to.clamp(0., 1.) } else { 0. };
+        let step = (end - wet) / l.len() as f64;
         let inc = self.rate_hz / self.sr;
         for i in 0..l.len() {
             let t_open = if self.phase < self.duty { 1. } else { 0. };
@@ -1419,10 +1428,18 @@ impl BeatGater {
             let tr = if self.parity == 0 { 1. - self.auto_pan } else { 1. };
             self.pan_l += (tl - self.pan_l).clamp(-self.ramp_step, self.ramp_step);
             self.pan_r += (tr - self.pan_r).clamp(-self.ramp_step, self.ramp_step);
+            let x_l = l[i] as f64;
+            let x_r = r[i] as f64;
+            self.low_l[0] += self.low_alpha * (x_l - self.low_l[0]);
+            self.low_l[1] += self.low_alpha * (self.low_l[0] - self.low_l[1]);
+            self.low_r[0] += self.low_alpha * (x_r - self.low_r[0]);
+            self.low_r[1] += self.low_alpha * (self.low_r[0] - self.low_r[1]);
             if wet > 0. {
                 let open = 0.5 - 0.5 * (PI * self.gate_ramp).cos();
-                l[i] = (l[i] as f64 * (1. - wet * (1. - open * self.pan_l))) as f32;
-                r[i] = (r[i] as f64 * (1. - wet * (1. - open * self.pan_r))) as f32;
+                let gain_l = 1. - wet * (1. - open * self.pan_l);
+                let gain_r = 1. - wet * (1. - open * self.pan_r);
+                l[i] = (self.low_l[1] + (x_l - self.low_l[1]) * gain_l) as f32;
+                r[i] = (self.low_r[1] + (x_r - self.low_r[1]) * gain_r) as f32;
             }
             self.phase += inc;
             if self.phase >= 1. {

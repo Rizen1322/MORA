@@ -87,6 +87,18 @@ Task.detached {
         let expected = Data((0..<1024).map { UInt8($0 % 256) })
         let actual = try Data(contentsOf: first)
         precondition(actual == expected)
+        let rangeFile = root.appendingPathComponent("range.bin")
+        try await client.download(base.appendingPathComponent("range"), to: rangeFile,
+            headers: ["Range": "bytes=8-15"], limit: 8, ticket: NativePreparationTicket())
+        let range = try Data(contentsOf: rangeFile)
+        precondition(range == expected.subdata(in: 8..<16))
+        try FileManager.default.removeItem(at: rangeFile)
+        let resumeFile = root.appendingPathComponent("resumed.bin")
+        try await client.download(base.appendingPathComponent("resume"), to: resumeFile,
+            limit: expected.count, ticket: NativePreparationTicket())
+        let resumed = try Data(contentsOf: resumeFile)
+        precondition(resumed == expected)
+        try FileManager.default.removeItem(at: resumeFile)
         let redirect = try await client.data(base.appendingPathComponent("redirect"), headers: ["Authorization": "Bearer fixture"], ticket: NativePreparationTicket())
         precondition(redirect == expected)
         do { _ = try await client.data(base.appendingPathComponent("missing"), ticket: NativePreparationTicket()); fatalError("HTTP status ignored") }

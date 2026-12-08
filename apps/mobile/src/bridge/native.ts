@@ -55,7 +55,7 @@ export async function nativeRequest(a: FetchArgs, signal: AbortSignal): Promise<
   if (a.body instanceof ArrayBuffer) throw new Error('двоичное тело запроса не поддерживается');
   const r = await CapacitorHttp.request({
     url: a.url, method: a.method, headers: a.headers, data: a.body ?? undefined,
-    responseType: 'arraybuffer', connectTimeout: 20000, readTimeout: 60000, disableRedirects: false,
+    responseType: 'arraybuffer', connectTimeout: 20000, readTimeout: 60000, disableRedirects: a.redirect === 'manual' || a.redirect === 'error',
   });
   signal.throwIfAborted();
   const data = r.data as unknown;
@@ -65,6 +65,8 @@ export async function nativeRequest(a: FetchArgs, signal: AbortSignal): Promise<
   const json = /application\/json/i.test(headers['content-type'] ?? '');
   const body = typeof data === 'string' && !json ? await (await fetch(`data:application/octet-stream;base64,${data}`)).arrayBuffer()
     : data instanceof ArrayBuffer ? data : new TextEncoder().encode(JSON.stringify(data ?? '')).buffer as ArrayBuffer;
+  if (a.redirect === 'error' && [301, 302, 303, 307, 308].includes(r.status) && headers.location) throw new Error('HTTP redirect refused');
+  if (a.maxBytes !== undefined && body.byteLength > a.maxBytes) throw new Error('HTTP response size limit exceeded');
   return { status: r.status, url: r.url ?? a.url, headers, body };
 }
 

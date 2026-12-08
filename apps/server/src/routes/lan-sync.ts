@@ -34,6 +34,7 @@ export interface LanSyncBundle {
     updatedAt: number;
     tracks: { trackId: string; contentHash?: string; position: number; addedAt: number }[];
   }[];
+  playlistDeletions?: { id: string; updatedAt: number }[];
   reactions?: { trackId: string; contentHash?: string; value: number; updatedAt: number }[];
   transitionRatings?: {
     planId: string;
@@ -153,6 +154,7 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
       generatedAt: Date.now(),
       settings: getSettings(db),
       playlists,
+      playlistDeletions: q(db, 'SELECT id, updated_at AS updatedAt FROM playlist_deletions').all(),
       reactions,
       transitionRatings,
       analysis,
@@ -173,7 +175,7 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
       return null;
     };
 
-    const counts = { analysis: 0, reactions: 0, playlists: 0, transitionRatings: 0, settings: false };
+    const counts = { analysis: 0, reactions: 0, playlists: 0, deferredPlaylists: 0, transitionRatings: 0, settings: false };
 
     tx(db, () => {
       if (Array.isArray(bundle.analysis)) {
@@ -216,16 +218,20 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
           const localId = resolveTrackId(r.trackId, r.contentHash);
           if (!localId) continue;
           const updatedAt = Number(r.updatedAt) || Date.now();
-          if (r.value === 0) {
-            const cur = q(db, 'SELECT updated_at FROM reactions WHERE track_id = ?').get(localId) as { updated_at: number } | undefined;
-            if (cur && updatedAt > cur.updated_at) {
-              q(db, 'DELETE FROM reactions WHERE track_id = ?').run(localId);
-              counts.reactions++;
-            }
-          } else {
-            const res = upsertReaction.run(localId, r.value, updatedAt);
-            if (res.changes > 0) counts.reactions++;
-          }
+          const res = upsertReaction.run(localId, r.value, updatedAt);
+          if (res.changes > 0) counts.reactions++;
+        }
+      }
+
+      if (Array.isArray(bundle.playlistDeletions)) {
+        for (const deletion of bundle.playlistDeletions) {
+          if (typeof deletion?.id !== 'string' || !deletion.id.trim() ||
+              !Number.isSafeInteger(deletion.updatedAt) || deletion.updatedAt <= 0) continue;
+          q(db, `INSERT INTO playlist_deletions(id, updated_at) VALUES (?, ?)
+            ON CONFLICT(id) DO UPDATE SET updated_at = MAX(excluded.updated_at, playlist_deletions.updated_at)`)
+            .run(deletion.id, deletion.updatedAt);
+          counts.playlists += Number(q(db, 'DELETE FROM playlists WHERE id = ? AND updated_at <= ?')
+            .run(deletion.id, deletion.updatedAt).changes);
         }
       }
 
@@ -233,24 +239,30 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
         for (const p of bundle.playlists) {
           if (!p || typeof p.id !== 'string' || !p.id.trim() || typeof p.name !== 'string' || !p.name.trim()) continue;
           const existing = q(db, 'SELECT updated_at FROM playlists WHERE id = ?').get(p.id) as { updated_at: number } | undefined;
+          const deleted = q(db, 'SELECT updated_at FROM playlist_deletions WHERE id = ?').get(p.id) as { updated_at: number } | undefined;
           const updatedAt = Number(p.updatedAt) || Date.now();
+          if (updatedAt <= Math.max(existing?.updated_at ?? 0, deleted?.updated_at ?? 0)) continue;
+          const tracks = Array.isArray(p.tracks) ? p.tracks.map(entry => ({
+            localId: resolveTrackId(entry?.trackId, entry?.contentHash), addedAt: Number(entry?.addedAt) || updatedAt,
+          })) : undefined;
+          if (tracks?.some(track => !track.localId)) {
+            // Preserve the local revision so this payload can be retried after track transfer.
+            counts.deferredPlaylists++;
+            continue;
+          }
           if (!existing) {
             q(db, 'INSERT INTO playlists(id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
               .run(p.id, p.name.trim().slice(0, 120), String(p.description ?? '').slice(0, 500), Number(p.createdAt) || updatedAt, updatedAt);
-          } else if (updatedAt > existing.updated_at) {
+          } else {
             q(db, 'UPDATE playlists SET name = ?, description = ?, updated_at = ? WHERE id = ?')
               .run(p.name.trim().slice(0, 120), String(p.description ?? '').slice(0, 500), updatedAt, p.id);
-          } else {
-            continue;
           }
-          if (Array.isArray(p.tracks)) {
+          if (tracks) {
             q(db, 'DELETE FROM playlist_tracks WHERE playlist_id = ?').run(p.id);
             let pos = 0;
-            for (const entry of p.tracks) {
-              const localId = resolveTrackId(entry?.trackId, entry?.contentHash);
-              if (!localId) continue;
+            for (const track of tracks) {
               q(db, 'INSERT INTO playlist_tracks(playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)')
-                .run(p.id, localId, pos++, Number(entry.addedAt) || updatedAt);
+                .run(p.id, track.localId, pos++, track.addedAt);
             }
           }
           counts.playlists++;

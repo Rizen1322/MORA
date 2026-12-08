@@ -284,7 +284,12 @@ impl AnalysisAccumulator {
         self.l.clear();
         self.r.clear();
     }
-    pub fn finish(mut self) -> Result<Value, String> {
+    pub fn finish(self) -> Result<Value, String> {
+        self.finish_cancellable(&|| false)
+    }
+
+    pub(crate) fn finish_cancellable(mut self, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+        super::check_cancelled(cancelled)?;
         self.flush();
         if self.frames == 0 {
             return Err("PCM contains no frames".into());
@@ -307,7 +312,8 @@ impl AnalysisAccumulator {
             self.meter.result(),
             self.frames as f64 / 44100.,
             Some(&side),
-        );
+            cancelled,
+        )?;
         if self.guard {
             result["warnings"]
                 .as_array_mut()

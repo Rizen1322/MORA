@@ -20,7 +20,7 @@ final class NativePreparationTicket: @unchecked Sendable {
 /// fetch, JS wake-up, page timer or finite beginBackgroundTask is involved.
 final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     enum Failure: LocalizedError {
-        case invalidURL, http(Int), transport(Int), network, cancelled, tooLarge
+        case invalidURL, http(Int), transport(Int), network, invalidRange, cancelled, tooLarge
 
         static func isConnectionLoss(_ error: Error) -> Bool {
             let code: Int
@@ -39,22 +39,30 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         var errorDescription: String? {
             if Self.isConnectionLoss(self) { return "Не удалось загрузить трек. Проверьте подключение к интернету." }
             switch self {
-            case .invalidURL, .http, .transport, .network: return "Не удалось загрузить трек из этого источника."
+            case .invalidURL, .http, .transport, .network, .invalidRange: return "Не удалось загрузить трек из этого источника."
             case .cancelled: return "Загрузка отменена."
             case .tooLarge: return "Аудиофайл слишком большой для воспроизведения."
             }
         }
     }
+    private final class Representation: @unchecked Sendable {
+        var etag: String?
+        var url: URL?
+    }
     private final class Transfer {
         let partial: URL, file: FileHandle, limit: Int, resumeOffset: Int, ticket: NativePreparationTicket
         let completion: (Result<Void, Error>) -> Void
         let sink: ((Data) -> Void)?
+        let representation: Representation
+        let requestedRange: ClosedRange<Int>?
         var bytes: Int
-        var skipBytes = 0
+        var endOffset: Int?
         init(partial: URL, file: FileHandle, limit: Int, resumeOffset: Int, ticket: NativePreparationTicket,
-             sink: ((Data) -> Void)?, completion: @escaping (Result<Void, Error>) -> Void) {
+             representation: Representation, requestedRange: ClosedRange<Int>?, sink: ((Data) -> Void)?,
+             completion: @escaping (Result<Void, Error>) -> Void) {
             self.partial = partial; self.file = file; self.limit = limit; self.resumeOffset = resumeOffset
             self.bytes = resumeOffset
+            self.representation = representation; self.requestedRange = requestedRange
             self.ticket = ticket; self.sink = sink; self.completion = completion
         }
     }
@@ -73,17 +81,19 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     private let allowLoopback: Bool
     private let allowedHTTPHosts: Set<String>
     private let timeout: TimeInterval
+    private let cache: URLCache?
     private var transfers: [Int: Transfer] = [:] // delegateQueue only
     private var memoryTransfers: [Int: MemoryTransfer] = [:] // delegateQueue only
     private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
+        let config = cache == nil ? URLSessionConfiguration.ephemeral : URLSessionConfiguration.default
         config.timeoutIntervalForRequest = min(20, timeout); config.timeoutIntervalForResource = timeout
         config.waitsForConnectivity = true
-        config.httpCookieStorage = nil; config.urlCache = nil; config.httpMaximumConnectionsPerHost = 6
+        config.httpCookieStorage = nil; config.urlCache = cache; config.httpMaximumConnectionsPerHost = 6
         return URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
     }()
-    init(allowLoopback: Bool = false, allowedHTTPHosts: Set<String> = [], timeout: TimeInterval = 300) {
-        self.allowLoopback = allowLoopback; self.allowedHTTPHosts = allowedHTTPHosts; self.timeout = timeout; super.init()
+    init(allowLoopback: Bool = false, allowedHTTPHosts: Set<String> = [], timeout: TimeInterval = 300, cache: URLCache? = nil) {
+        self.allowLoopback = allowLoopback; self.allowedHTTPHosts = allowedHTTPHosts; self.timeout = timeout; self.cache = cache
+        super.init()
     }
     func invalidate() { delegateQueue.addOperation { self.session.invalidateAndCancel() } }
     private func valid(_ url: URL) -> Bool {
@@ -104,12 +114,26 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         }
         defer { try? FileManager.default.removeItem(at: partial) }
 
+        let representation = Representation()
+        var requestedRange: ClosedRange<Int>?
+        if let header = headers.first(where: { $0.key.caseInsensitiveCompare("Range") == .orderedSame })?.value {
+            guard header.hasPrefix("bytes="), let range = Self.byteRange(header.dropFirst(6)), sink == nil else { throw Failure.invalidRange }
+            requestedRange = range
+        }
         var lastError: Error?
         for attempt in 0..<3 {
-            let resumeOffset = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int) ?? 0
+            var resumeOffset = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int) ?? 0
+            if resumeOffset > 0, requestedRange != nil || representation.etag == nil {
+                guard sink == nil else { throw lastError ?? Failure.invalidRange }
+                let file = try FileHandle(forWritingTo: partial)
+                defer { try? file.close() }
+                try file.truncate(atOffset: 0)
+                resumeOffset = 0
+            }
             do {
                 try await downloadAttempt(url, partial: partial, resumeOffset: resumeOffset, headers: headers,
-                                          limit: limit, ticket: ticket, sink: sink)
+                                          limit: limit, ticket: ticket, representation: representation,
+                                          requestedRange: requestedRange, sink: sink)
                 guard !ticket.cancelled else { throw Failure.cancelled }
                 let size = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int) ?? 0
                 guard size > 0 else { throw Failure.network }
@@ -129,7 +153,8 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     }
 
     private func downloadAttempt(_ url: URL, partial: URL, resumeOffset: Int, headers: [String: String], limit: Int,
-                                 ticket: NativePreparationTicket, sink: ((Data) -> Void)?) async throws {
+                                 ticket: NativePreparationTicket, representation: Representation, requestedRange: ClosedRange<Int>?,
+                                 sink: ((Data) -> Void)?) async throws {
         try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 delegateQueue.addOperation {
@@ -139,12 +164,15 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                         if resumeOffset > 0 { try file.seekToEnd() }
                         var request = URLRequest(url: url); request.cachePolicy = .reloadIgnoringLocalCacheData
                         request.allHTTPHeaderFields = headers
-                        if resumeOffset > 0 && request.value(forHTTPHeaderField: "Range") == nil {
+                        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                        if resumeOffset > 0 {
                             request.setValue("bytes=\(resumeOffset)-", forHTTPHeaderField: "Range")
+                            request.setValue(representation.etag, forHTTPHeaderField: "If-Range")
                         }
                         let task = self.session.dataTask(with: request)
                         self.transfers[task.taskIdentifier] = Transfer(partial: partial, file: file, limit: limit,
-                            resumeOffset: resumeOffset, ticket: ticket, sink: sink, completion: { continuation.resume(with: $0) })
+                            resumeOffset: resumeOffset, ticket: ticket, representation: representation, requestedRange: requestedRange,
+                            sink: sink, completion: { continuation.resume(with: $0) })
                         ticket.add(task); task.resume()
                     } catch { continuation.resume(throwing: error) }
                 }
@@ -178,7 +206,8 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
                 delegateQueue.addOperation {
                     guard !ticket.cancelled else { continuation.resume(throwing: Failure.cancelled); return }
-                    var request = URLRequest(url: url); request.cachePolicy = .reloadIgnoringLocalCacheData
+                    var request = URLRequest(url: url)
+                    request.cachePolicy = self.cache == nil ? .reloadIgnoringLocalCacheData : .returnCacheDataElseLoad
                     if let timeout { request.timeoutInterval = max(1, timeout) }
                     request.allHTTPHeaderFields = headers
                     let task = self.session.dataTask(with: request)
@@ -209,6 +238,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             if case .success = outcome {
                 guard !transfer.ticket.cancelled else { throw Failure.cancelled }
                 guard transfer.bytes > 0 else { throw Failure.network }
+                if let end = transfer.endOffset, transfer.bytes != end { throw Failure.invalidRange }
             }
         } catch { outcome = .failure(error) }
         transfer.completion(outcome)
@@ -230,22 +260,48 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             finish(dataTask, .failure(Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0)))
             completionHandler(.cancel); return
         }
-        let resumed = response.statusCode == 206 && transfer.resumeOffset > 0
-        if transfer.resumeOffset > 0 && !resumed {
-            if transfer.sink == nil {
-                try? transfer.file.seek(toOffset: 0)
-                try? transfer.file.truncate(atOffset: 0)
-                transfer.bytes = 0
-                transfer.skipBytes = 0
+        do {
+            let etag = response.value(forHTTPHeaderField: "ETag").flatMap { $0.hasPrefix("\"") && $0.hasSuffix("\"") ? $0 : nil }
+            if let range = transfer.requestedRange {
+                guard Self.contentRange(response)?.range == range else { throw Failure.invalidRange }
+                transfer.endOffset = range.upperBound - range.lowerBound + 1
+            } else if response.statusCode == 206 {
+                guard transfer.resumeOffset > 0, let partial = Self.contentRange(response),
+                      partial.range.lowerBound == transfer.resumeOffset, partial.range.upperBound == partial.total - 1,
+                      etag != nil, etag == transfer.representation.etag,
+                      response.url == transfer.representation.url else { throw Failure.invalidRange }
+                transfer.endOffset = partial.total
             } else {
-                transfer.skipBytes = transfer.resumeOffset
+                if transfer.resumeOffset > 0 {
+                    guard transfer.sink == nil else { throw Failure.invalidRange }
+                    try transfer.file.truncate(atOffset: 0)
+                    try transfer.file.seek(toOffset: 0)
+                    transfer.bytes = 0
+                }
+                transfer.representation.etag = etag
+                transfer.representation.url = response.url
             }
+            guard (transfer.endOffset ?? 0) <= transfer.limit,
+                  response.expectedContentLength <= Int64(transfer.limit - transfer.bytes) else { throw Failure.tooLarge }
+            completionHandler(.allow)
+        } catch {
+            finish(dataTask, .failure(error)); completionHandler(.cancel)
         }
-        let maxRemaining = resumed ? Int64(transfer.limit - transfer.resumeOffset) : Int64(transfer.limit)
-        guard response.expectedContentLength <= maxRemaining else {
-            finish(dataTask, .failure(Failure.tooLarge)); completionHandler(.cancel); return
-        }
-        completionHandler(.allow)
+    }
+
+    private static func byteRange(_ value: Substring) -> ClosedRange<Int>? {
+        let ends = value.split(separator: "-", omittingEmptySubsequences: false)
+        guard ends.count == 2, let first = Int(ends[0]), let last = Int(ends[1]),
+              first >= 0, last >= first, last < Int.max else { return nil }
+        return first...last
+    }
+
+    private static func contentRange(_ response: HTTPURLResponse) -> (range: ClosedRange<Int>, total: Int)? {
+        guard response.statusCode == 206, let header = response.value(forHTTPHeaderField: "Content-Range"),
+              header.lowercased().hasPrefix("bytes ") else { return nil }
+        let parts = header.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let range = byteRange(parts[0]), let total = Int(parts[1]), total > range.upperBound else { return nil }
+        return (range, total)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         if let transfer = memoryTransfers[dataTask.taskIdentifier] {
@@ -257,18 +313,10 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         guard let transfer = transfers[dataTask.taskIdentifier] else { return }
         do {
             guard !transfer.ticket.cancelled else { throw Failure.cancelled }
-            var chunk = data
-            if transfer.skipBytes > 0 {
-                if chunk.count <= transfer.skipBytes {
-                    transfer.skipBytes -= chunk.count
-                    return
-                }
-                chunk = chunk.dropFirst(transfer.skipBytes)
-                transfer.skipBytes = 0
-            }
-            guard transfer.bytes + chunk.count <= transfer.limit else { throw Failure.tooLarge }
-            try transfer.file.write(contentsOf: chunk); transfer.bytes += chunk.count
-            transfer.sink?(chunk)
+            guard data.count <= transfer.limit - transfer.bytes else { throw Failure.tooLarge }
+            if let end = transfer.endOffset, data.count > end - transfer.bytes { throw Failure.invalidRange }
+            try transfer.file.write(contentsOf: data); transfer.bytes += data.count
+            transfer.sink?(data)
         } catch { finish(dataTask, .failure(error)); dataTask.cancel() }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

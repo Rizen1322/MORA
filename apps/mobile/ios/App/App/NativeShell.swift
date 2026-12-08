@@ -1197,9 +1197,10 @@ final class NativeShellStore: ObservableObject {
     /// The wave sheet closed: a tuning change means the next wave must be built from scratch.
     @MainActor func waveSettingsDismissed() {
         guard wave.consumeChange() else { return }
-        NativeQueueController.shared.resetForNewSettings()
-        queue = []
-        ui.now = nil
+        if NativeQueueController.shared.resetForNewSettings() {
+            queue = []
+            ui.now = nil
+        }
         ui.wave.active = nil
         ui.wave.playing = false
         ui.wave.loading = false
@@ -2115,6 +2116,7 @@ final class NativeShellStore: ObservableObject {
 
     func togglePlayback() {
         if nativePlaying, let host {
+            if host.snapshot["failed"] as? Bool == true { run("toggle"); return }
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             let action = player.playing ? "pause" : "play"
             if action == "pause" { Task { @MainActor in NativeQueueController.shared.saveCurrentPosition() } }

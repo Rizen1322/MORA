@@ -183,6 +183,36 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         }
         try require(exhausted && last["entryId"] as? String == "first",
                     "A stalled future download must yield to the offline Wave without changing the current track")
+        _ = try await call { host.command("play", source: "fixture", completion: $0) }
+        for _ in 0..<100 {
+            last = try await call { host.state($0) }
+            if last["ended"] as? Bool == true { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try require(last["ended"] as? Bool == true && last["waitingForPreparation"] as? Bool == false,
+                    "The offline entry did not finish before Wave recovery")
+        let recoverySource = try await call { host.sourceFromDownload(id: id, file: wrappedFile, completion: $0) }
+        let recoveryKey = recoverySource["key"] as! Int
+        let recovery: [String: Any] = ["entryId": "recovered", "trackId": "recovered", "title": "Recovered Wave",
+            "file": recoveryKey, "duration": 2.0, "mixingAllowed": false, "source": ["kind": "local", "file": recoveryKey]]
+        let recoveryManifest: [String: Any] = [
+            "from": 3, "queueEntryId": "first", "items": [recovery], "replaceFuture": true, "continueEndedWave": true,
+            "previous": ["trackId": "second", "duration": 2.0, "mixingAllowed": false], "settings": ["enabled": false],
+        ]
+        let staleQueue = NativePreparationTicket()
+        staleQueue.cancel()
+        let staleRecovery = try? await call { host.prepareQueue(id: id, manifest: recoveryManifest, validity: staleQueue, completion: $0) }
+        try require(staleRecovery == nil, "A superseded Wave recovery must leave the current queue alone")
+        last = try await call { host.prepareQueue(id: id, manifest: recoveryManifest, completion: $0) }
+        try require(last["entryId"] as? String == "first" && last["waitingForPreparation"] as? Bool == true,
+                    "Wave recovery must queue the successor while retaining the current entry")
+        for _ in 0..<100 {
+            last = try await call { host.state($0) }
+            if last["entryId"] as? String == "recovered" { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try require(last["entryId"] as? String == "recovered" && last["playing"] as? Bool == true,
+                    "The recovered Wave did not continue after the offline entry finished")
         let cancelled = Task { try await call { host.prepareStart(id: id, item: item("obsolete"),
             config: ["sampleRate": 48000.0, "position": 0.0], completion: $0) } }
         try await pending()

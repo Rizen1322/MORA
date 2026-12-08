@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { openDb } from '../src/db.ts';
 
-const LATEST_VERSION = 2;
+const LATEST_VERSION = 3;
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -90,7 +90,7 @@ describe('versioned SQLite migrations', () => {
     try {
       expect(userVersion(db)).toBe(LATEST_VERSION);
       expect(tables(db)).toEqual([
-        'analysis', 'kv', 'meta', 'playlist_tracks', 'playlists', 'plays', 'providers', 'reactions',
+        'analysis', 'kv', 'meta', 'playlist_deletions', 'playlist_tracks', 'playlists', 'plays', 'providers', 'reactions',
         'smart_playlists', 'track_bindings', 'track_sources', 'tracks', 'transition_cache',
         'transition_log', 'transition_recipes', 'watch_folders', 'yandex_playlist_sources', 'yandex_reaction_sync',
       ]);

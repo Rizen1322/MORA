@@ -15,8 +15,10 @@ private func moraPlan(_ bytes: UnsafePointer<UInt8>?, _ length: Int) -> UnsafeMu
 private func moraAnalysisNew(_ expectedFrames: Int) -> UnsafeMutableRawPointer?
 @_silgen_name("mora_analysis_push")
 private func moraAnalysisPush(_ handle: UnsafeMutableRawPointer, _ pcm: UnsafePointer<Float>, _ frames: Int) -> Bool
-@_silgen_name("mora_analysis_finish")
-private func moraAnalysisFinish(_ handle: UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("mora_analysis_finish_cancellable")
+private func moraAnalysisFinish(_ handle: UnsafeMutableRawPointer,
+                                _ cancelled: (@convention(c) (UnsafeMutableRawPointer?) -> Bool)?,
+                                _ context: UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("mora_analysis_free")
 private func moraAnalysisFree(_ handle: UnsafeMutableRawPointer)
 
@@ -41,13 +43,21 @@ enum NativeRustAnalysis {
         return Self.object(raw)
     }
 
-    static func analyzePCM(expectedFrames: Int, produce: ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]? {
-        guard expectedFrames > 0, let handle = moraAnalysisNew(expectedFrames) else { return nil }
+    static func analyzePCM(expectedFrames: Int, cancelled: @escaping () -> Bool = { false },
+                           produce: ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]? {
+        guard !cancelled(), expectedFrames > 0, let handle = moraAnalysisNew(expectedFrames) else { return nil }
         defer { moraAnalysisFree(handle) }
         try produce { buffer, count in
             guard moraAnalysisPush(handle, buffer.assumingMemoryBound(to: Float.self), count) else { throw Failure.invalidPCM }
         }
-        return object(moraAnalysisFinish(handle))
+        let cancel = Cancel(cancelled)
+        let raw = withExtendedLifetime(cancel) {
+            moraAnalysisFinish(handle, { context in
+                guard let context else { return true }
+                return Unmanaged<Cancel>.fromOpaque(context).takeUnretainedValue().check()
+            }, Unmanaged.passUnretained(cancel).toOpaque())
+        }
+        return object(raw)
     }
 
     static func plan(_ input: String) -> String? {

@@ -21,7 +21,7 @@ final class NativeMixHost {
     private var bytes: [Int: Int] = [:]
     private var config: [String: Any] = [:]
     private var tracks: [[String: Any]] = []
-    private var artworks: [MPMediaItemArtwork?] = []
+    private var artworks: [Int: MPMediaItemArtwork] = [:]
     private var renderer: NativeQueueRenderer?
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
@@ -86,6 +86,7 @@ final class NativeMixHost {
     var reactionState: ((String) -> Int)?
     var onTransitionCompleted: (@MainActor ([String: Any], String) -> Void)?
     @MainActor var onRemoteNext: (@MainActor () async -> Bool)?
+    @MainActor var onRemoteRetry: (@MainActor () async -> Void)?
     private var pendingMixNowStyle: String?
     private var pendingMixNow = false
     private var loggedTransitionEntries: Set<String> = []
@@ -163,9 +164,10 @@ final class NativeMixHost {
             "renderedFrames": rendered, "queuedFrames": queued, "presentedFrames": presented,
             "epoch": epoch, "ownership": ownershipRevision, "underruns": underruns, "maxRenderMs": maxRenderMs, "failed": failed,
             "outputBufferCount": outputBufferCount, "outputLatency": outputLatency,
-            "artworkReady": artworks.indices.contains(index) && artworks[index] != nil, "count": tracks.count, "ended": ended,
+            "artworkReady": artworks[index] != nil, "count": tracks.count, "ended": ended,
             "waitingForPreparation": continueWhenPrepared && ended, "pendingSkips": pendingSkips,
-            "canContinueWave": !failed && (wantsPlaying || (ended && !waveContinuationPaused)),
+            "canContinueWave": !failed && !interrupted && !mediaResetPending &&
+                (wantsPlaying || (ended && !waveContinuationPaused)),
             "entryId": tracks.indices.contains(index) ? tracks[index]["entryId"] as? String ?? "" : ""]
         var result = state
         result["stateSavedAt"] = Date().timeIntervalSince1970
@@ -270,7 +272,7 @@ final class NativeMixHost {
             // Decode on the loader's utility task, not on the render queue.
             let artwork = Self.artwork(NativeArtworkImage.decode(data))
             self?.work.async { [weak self] in
-                guard let self, self.artworkLoader === loader, self.tracks.indices.contains(at),
+                guard let self, self.artworkLoader === loader, at >= self.index - 1, self.tracks.indices.contains(at),
                       Self.key(self.tracks[at], at) == file, self.tracks[at]["entryId"] as? String == entry else { return }
                 self.artworks[at] = artwork
                 if at == self.index { self.publish("artwork") }
@@ -281,9 +283,12 @@ final class NativeMixHost {
     /// A file uploaded after every queued one may still be on its way into the queue and is kept.
     private func prune() {
         prunedIndex = index
-        let keys = tracks.enumerated().map { Self.key($0.element, $0.offset) }
-        newestKey = max(newestKey, keys.max() ?? -1)
-        let used = Set(keys.enumerated().filter { $0.offset >= index - 1 }.map { $0.element })
+        let first = max(0, index - 1)
+        artworks = artworks.filter { $0.key >= first }
+        let files = Dictionary(uniqueKeysWithValues: tracks.indices.dropFirst(first).map { ($0, Self.key(tracks[$0], $0)) })
+        analysisWorker.retain(files)
+        newestKey = max(newestKey, files.values.max() ?? -1)
+        let used = Set(files.values)
         for key in bytes.keys where !used.contains(key) && !pendingUploads.contains(key) {
             if let url = file(key) { try? FileManager.default.removeItem(at: url) }
             bytes.removeValue(forKey: key); growing.removeValue(forKey: key)?.cancel()
@@ -362,7 +367,8 @@ final class NativeMixHost {
                     for key in self.sourceBytes.keys { try? FileManager.default.removeItem(at: folder.appendingPathComponent("source-\(key).media")) }
                     self.sourceBytes.removeAll(); self.sourceLinks.removeAll()
                 }
-                self.artworks = raw.map { self.artwork($0) }
+                self.artworks.removeAll()
+                for i in raw.indices.dropFirst(max(0, start - 1)) { self.artworks[i] = self.artwork(raw[i]) }
                 self.config = config; self.config["tracks"] = metadata; self.tracks = metadata
                 for (i, track) in metadata.enumerated() { self.pendingUploads.remove(Self.key(track, i)) }
                 self.mediaResetPending = false
@@ -452,7 +458,7 @@ final class NativeMixHost {
                     if let artwork = item["artwork"] { track["artwork"] = artwork }
                     let previous = self.tracks.indices.contains(self.index) && self.available(self.index)
                         && self.tracks[self.index]["entryId"] as? String != entryId ? self.tracks[self.index] : nil
-                    let oldArtwork = self.artworks.indices.contains(self.index) ? self.artworks[self.index] : nil
+                    let oldArtwork = self.artworks[self.index]
                     self.bytes[key] = frames * 8; self.pendingUploads.insert(key)
                     next["tracks"] = (previous.map { [$0] } ?? []) + [track]; next["index"] = previous == nil ? 0 : 1
                     self.initialTicket = nil; self.initialConfig = [:]
@@ -592,12 +598,12 @@ final class NativeMixHost {
         }
     }
     /// Replaces the known future queue, then native playback callbacks release preparation permits.
-    func prepareQueue(id: String, manifest incoming: [String: Any], completion: @escaping Reply) {
+    func prepareQueue(id: String, manifest incoming: [String: Any], validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
         work.async {
             do {
                 let manifest = NativeMixTimeline.preservingTail(incoming, after: self.knownManifest,
                     currentEntryId: self.tracks.indices.contains(self.index) ? self.tracks[self.index]["entryId"] as? String : nil)
-                guard id == self.id, let folder = self.folder, !self.tracks.isEmpty, !self.preparing, !self.failed,
+                guard validity?.cancelled != true, id == self.id, let folder = self.folder, !self.tracks.isEmpty, !self.preparing, !self.failed,
                       let requestedFrom = manifest["from"] as? Int, requestedFrom > 0,
                       let items = manifest["items"] as? [[String: Any]], items.count <= 10000,
                       manifest["previous"] is [String: Any], manifest["settings"] is [String: Any],
@@ -623,6 +629,7 @@ final class NativeMixHost {
                     previous = future.removeFirst(); from += 1
                 }
                 configuration["from"] = from; configuration["items"] = future; configuration["previous"] = previous
+                guard validity?.cancelled != true else { throw Failure.invalid }
                 if !self.done, let renderer = self.renderer, !(try renderer.update(from: from, tracks: [])) { throw Failure.invalid }
                 self.knownManifest = manifest
                 self.preparation?.cancel(keepAnalysis: true)
@@ -636,7 +643,7 @@ final class NativeMixHost {
                 if initial["trackId"] as? String == self.tracks[self.index]["trackId"] as? String,
                    let entry = self.tracks[self.index]["entryId"] as? String { policies[entry] = initial["mixingAllowed"] as? Bool == true }
                 let policyChanged = policies.contains { self.analysisPolicies[$0.key] != nil && self.analysisPolicies[$0.key] != $0.value }
-                self.analysisPolicies.merge(policies) { _, new in new }
+                self.analysisPolicies = policies
                 if settingsChanged || policyChanged {
                     self.analysisWorker.cancel(); self.analysisWorker = NativeMixAnalysis(); self.analysisSettings = settings
                 }
@@ -655,7 +662,7 @@ final class NativeMixHost {
                     try? FileManager.default.removeItem(at: folder.appendingPathComponent("source-\(key).media")); self.sourceBytes.removeValue(forKey: key)
                 }
                 self.sourceLinks = self.sourceLinks.filter { referenced.contains($0.value) }
-                self.tracks = Array(self.tracks.prefix(from)); self.artworks = Array(self.artworks.prefix(from)); self.config["tracks"] = self.tracks
+                self.tracks = Array(self.tracks.prefix(from)); self.artworks = self.artworks.filter { $0.key < from }; self.config["tracks"] = self.tracks
                 analysis.retain(Dictionary(uniqueKeysWithValues: self.tracks.enumerated().map { ($0.offset, Self.key($0.element, $0.offset)) }))
                 analysis.advance(self.index)
                 if settingsChanged || policyChanged {
@@ -678,6 +685,10 @@ final class NativeMixHost {
                 }
                 let job = NativeQueuePreparation(index: self.index, remaining: future.count,
                     loopCount: (manifest["loopItems"] as? [[String: Any]] ?? []).count, analysis: self.analysisWorker); self.preparation = job
+                if manifest["continueEndedWave"] as? Bool == true, !future.isEmpty, self.ended,
+                   !self.waveContinuationPaused, !self.interrupted, !self.mediaResetPending {
+                    self.continueWhenPrepared = true
+                }
                 let seed = self.tracks[from - 1]
                 self.prune(); self.publish("handoff")
                 MoraPlaybackJournal.record("native.preparation.handoff", ["from": from, "count": items.count])
@@ -747,7 +758,8 @@ final class NativeMixHost {
             bytes[key] = frames * 8
             let added = try validated([track], from: at)
             if !done, let renderer, !(try renderer.update(from: at, tracks: added)) { throw Failure.invalid }
-            tracks += added; config["tracks"] = tracks; artworks.append(artwork(track))
+            tracks += added; config["tracks"] = tracks; artworks[at] = artwork(track)
+            prune()
             requestArtwork(track, at: at)
             appended = true
             // First handoff after a growing start often plans before both analyses exist; record why.
@@ -756,7 +768,10 @@ final class NativeMixHost {
                     "fallback": plan["fallbackReason"] as? String ?? "", "early": early])
             }
             if early { growing[key] = job.detach() }
-            if wanted { try select(index: at, position: 0, playing: wantsPlaying || continueWhenPrepared) }
+            if wanted {
+                try select(index: at, position: 0,
+                           playing: (wantsPlaying || continueWhenPrepared) && !interrupted && !mediaResetPending)
+            }
             else {
                 publish("prepared")
                 if pendingMixNow && at == index + 1 {
@@ -768,7 +783,7 @@ final class NativeMixHost {
             if !early && at == index + 1 && tracks.indices.contains(index) && tracks[index]["growing"] as? Bool != true {
                 replanAfterGrowth(reason: "committedAfterGrowth")
             }
-            prune(); return true
+            return true
         } catch {
             if appended {
                 fail() // Metadata already owns the file; do not delete it underneath a renderer.
@@ -832,7 +847,7 @@ final class NativeMixHost {
             var value = self.viewState()
             value["upcoming"] = Array(self.tracks.dropFirst(self.index + 1))
             value["manifestItems"] = self.knownManifest?["items"] as? [[String: Any]] ?? []
-            if self.artworks.indices.contains(self.index), let artwork = self.artworks[self.index] { value["artwork"] = artwork }
+            if let artwork = self.artworks[self.index] { value["artwork"] = artwork }
             self.reply(completion, .success(value))
         }
     }
@@ -859,10 +874,12 @@ final class NativeMixHost {
                 }
                 self.tracks = next; self.config["tracks"] = next
                 for (i, track) in added.enumerated() { self.pendingUploads.remove(Self.key(track, from + i)) }
-                self.artworks = Array(self.artworks.prefix(from)) + raw.map { self.artwork($0) }
+                self.artworks = self.artworks.filter { $0.key < from }
+                for (offset, track) in raw.enumerated() { self.artworks[from + offset] = self.artwork(track) }
                 self.prune()
                 MoraPlaybackJournal.record("native.mix.update", ["from": from, "count": next.count])
-                if self.done && self.ended && self.tracks.indices.contains(self.index + 1) {
+                if self.done && self.ended && !self.waveContinuationPaused && !self.interrupted && !self.mediaResetPending &&
+                    self.tracks.indices.contains(self.index + 1) {
                     try self.select(index: self.index + 1, position: 0, playing: true)
                 } else { self.publish("update") }
                 self.reply(completion, .success(self.snapshot))
@@ -1002,7 +1019,6 @@ final class NativeMixHost {
     }
     private func publish(_ reason: String) {
         updatePosition()
-        analysisWorker.retain(Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($0.offset, Self.key($0.element, $0.offset)) }))
         analysisWorker.advance(index); save()
         preparation?.gate.advance(index)
         if index != prunedIndex { prune() }
@@ -1014,7 +1030,7 @@ final class NativeMixHost {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position, MPNowPlayingInfoPropertyPlaybackRate: playbackRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0, MPNowPlayingInfoPropertyIsLiveStream: false,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index, MPNowPlayingInfoPropertyPlaybackQueueCount: tracks.count]
-        if artworks.indices.contains(index), let artwork = artworks[index] { info[MPMediaItemPropertyArtwork] = artwork }
+        if let artwork = artworks[index] { info[MPMediaItemPropertyArtwork] = artwork }
         let publishedInfo = info
         let publishedEntryId = tracks.indices.contains(index) ? tracks[index]["entryId"] as? String ?? "" : ""
         let publishedTrackId = tracks.indices.contains(index) ? tracks[index]["trackId"] as? String ?? "" : ""
@@ -1059,7 +1075,7 @@ final class NativeMixHost {
         MoraPlaybackJournal.record("native.mix.state", ["reason": reason, "seq": index, "position": position, "duration": state["duration"] ?? 0,
             "playing": wantsPlaying, "renderedFrames": rendered, "queuedFrames": queued, "presentedFrames": presented,
             "epoch": epoch, "maxRenderMs": maxRenderMs, "underruns": underruns,
-            "artworkReady": artworks.indices.contains(index) && artworks[index] != nil,
+            "artworkReady": artworks[index] != nil,
             "preparation": prep["state"] ?? "none", "ready": prep["ready"] ?? 0, "remaining": prep["remaining"] ?? 0,
             "gateUpper": prep["gateUpper"] ?? -1, "gateWaiting": prep["gateWaiting"] ?? -1, "stageSeconds": prep["stageSeconds"] ?? 0])
     }
@@ -1354,7 +1370,12 @@ final class NativeMixHost {
                     let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
                     let id = UUID().uuidString
                     MoraPlaybackJournal.record("native.mix.callback", ["id": id, "action": action, "seekTime": time ?? -1])
-                    if action == "nexttrack" {
+                    if (action == "play" || action == "toggle"), self.snapshot["failed"] as? Bool == true {
+                        Task { @MainActor in
+                            guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
+                            await self.onRemoteRetry?()
+                        }
+                    } else if action == "nexttrack" {
                         Task { @MainActor in
                             guard self.active, self.snapshot["ownership"] as? Int == owner else { return }
                             if await self.onRemoteNext?() != true {

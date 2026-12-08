@@ -15,6 +15,8 @@ import Network
     private let io = DispatchQueue(label: "ru.mora.download-io", qos: .utility)
     private var lastSave = Date.distantPast
     private var limitBytes: Int64 = 512 * 1024 * 1024
+    private var serverAvailableBytes: Int64?
+    private var cacheBudget: Int64 { min(limitBytes, serverAvailableBytes ?? limitBytes) }
     private(set) var keepWave: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepWave")
     private(set) var autoLiked = UserDefaults.standard.bool(forKey: "mora.downloads.autoLiked")
     private(set) var keepLikes: Int = UserDefaults.standard.integer(forKey: "mora.downloads.keepLikes")
@@ -50,6 +52,7 @@ import Network
     private override init() {
         super.init()
         if let saved = UserDefaults.standard.object(forKey: "mora.downloads.limitBytes") as? Int64 { limitBytes = saved }
+        serverAvailableBytes = UserDefaults.standard.object(forKey: "mora.downloads.serverAvailableBytes") as? Int64
         if let root = Self.root {
             do {
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -148,17 +151,17 @@ import Network
         guard let root = Self.root, !trackId.isEmpty, trackId.utf8.count <= 512, duration.isFinite, duration > 0, duration <= 86400,
               request.url?.scheme == "https", request.url?.user == nil, request.url?.password == nil else { throw failure("Источник фоновой загрузки недоступен") }
         if let existing = jobs.first(where: { $0.trackId == trackId && (tasks[$0.id] != nil || ($0.state == .done && localFile(trackId) != nil)) }) { return existing }
-        if limit > 0 {
-            limitBytes = max(limitBytes, limit)
-            UserDefaults.standard.set(limitBytes, forKey: "mora.downloads.limitBytes")
-        }
+        let available = max(0, limit)
+        serverAvailableBytes = available
+        UserDefaults.standard.set(available, forKey: "mora.downloads.serverAvailableBytes")
         let estimate = Int64(min(duration, 86400) * 40000)
+        guard estimate <= cacheBudget else { throw failure("Недостаточно места или превышен лимит кэша") }
         var protected = currentPinnedSet()
         protected.insert(trackId)
         evictOldestIfNeeded(protecting: protected, reserveBytes: estimate)
-        let occupied = jobs.filter { $0.state != .cancelled && $0.state != .failed }.reduce(Int64(0)) { $0 + $1.reservedBytes }
+        let occupied = occupiedBytes()
         let free = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0
-        guard occupied + estimate <= limitBytes, estimate + 64 * 1024 * 1024 < free else { throw failure("Недостаточно места или превышен лимит кэша") }
+        guard occupied + estimate <= cacheBudget, estimate + 64 * 1024 * 1024 < free else { throw failure("Недостаточно места или превышен лимит кэша") }
         var job = NativeDownloadJob(trackId: trackId, title: title, artist: artist, album: album, duration: duration, expectedBytes: estimate)
         var request = request
         request.allowsCellularAccess = !wifiOnly
@@ -247,13 +250,20 @@ import Network
         }
         return pinned
     }
-    func evictOldestIfNeeded(protecting pinned: Set<String>, reserveBytes: Int64 = 0) {
+    private func occupiedBytes(excluding id: String? = nil) -> Int64 {
+        jobs.reduce(Int64(0)) { sum, job in
+            guard job.id != id, job.state != .cancelled, job.state != .failed else { return sum }
+            return sum + job.reservedBytes
+        }
+    }
+
+    func evictOldestIfNeeded(protecting pinned: Set<String>, reserveBytes: Int64 = 0, replacing id: String? = nil) {
         guard let root = Self.root else { return }
-        var occupied = jobs.filter { $0.state != .cancelled && $0.state != .failed }.reduce(Int64(0)) { $0 + $1.reservedBytes }
-        guard occupied + reserveBytes > limitBytes else { return }
+        var occupied = occupiedBytes(excluding: id)
+        guard occupied + reserveBytes > cacheBudget else { return }
         var evicted = false
-        while occupied + reserveBytes > limitBytes {
-            guard let victimIdx = jobs.firstIndex(where: { $0.state == .done && !pinned.contains($0.trackId) }) else { break }
+        while occupied + reserveBytes > cacheBudget {
+            guard let victimIdx = jobs.firstIndex(where: { $0.id != id && $0.state == .done && !pinned.contains($0.trackId) }) else { break }
             let victim = jobs.remove(at: victimIdx)
             occupied -= victim.reservedBytes
             readyFiles.removeValue(forKey: victim.trackId)
@@ -314,7 +324,9 @@ import Network
         let payload = try encodedQueueData()
         guard let root = Self.root else { throw failure("Общая папка MORA недоступна") }
         let file = root.appendingPathComponent("queue.json")
-        try payload.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try io.sync {
+            try payload.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
     private func snapshotJobsForDisk() -> [NativeDownloadJob] {
         var savedJobs = jobs
@@ -356,7 +368,7 @@ import Network
             let expected = max(1, self.jobs[i].expectedBytes)
             let deltaFraction = Double(totalBytesWritten - prevBytes) / Double(expected)
             guard totalBytesWritten == expected || deltaFraction >= 0.02 || Date().timeIntervalSince(self.lastSave) >= 0.5 else { return }
-            if self.jobs.filter({ $0.state != .cancelled && $0.state != .failed }).reduce(Int64(0), { $0 + $1.reservedBytes }) > self.limitBytes {
+            if self.occupiedBytes() > self.cacheBudget {
                 self.jobs[i].state = .failed; self.jobs[i].error = "Превышен лимит кэша"; self.tasks.removeValue(forKey: id)?.cancel()
             }
             self.publish()
@@ -372,18 +384,20 @@ import Network
         DispatchQueue.main.async {
             let temporaryFile = try? staged.get()
             defer { if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) } }
-            guard let id = downloadTask.taskDescription, self.tasks[id] === downloadTask, let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
+            guard let id = downloadTask.taskDescription, self.tasks[id] === downloadTask,
+                  let job = self.jobs.first(where: { $0.id == id }) else { return }
             do {
                 let file = try staged.get()
                 guard let response = downloadTask.response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
                     throw self.failure("Сервис отклонил загрузку — обновите адрес в MORA")
                 }
                 let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard bytes > 0, Int64(bytes) <= self.cacheBudget else { throw self.failure("Пустой файл или превышен лимит кэша") }
                 var protected = self.currentPinnedSet()
-                protected.insert(self.jobs[i].trackId)
-                self.evictOldestIfNeeded(protecting: protected, reserveBytes: Int64(bytes))
-                let other = self.jobs.filter { $0.id != id && ![.cancelled, .failed].contains($0.state) }.reduce(Int64(0)) { $0 + $1.reservedBytes }
-                guard bytes > 0, Int64(bytes) + other <= self.limitBytes else { throw self.failure("Пустой файл или превышен лимит кэша") }
+                protected.insert(job.trackId)
+                self.evictOldestIfNeeded(protecting: protected, reserveBytes: Int64(bytes), replacing: id)
+                guard Int64(bytes) + self.occupiedBytes(excluding: id) <= self.cacheBudget else { throw self.failure("Превышен лимит кэша") }
+                guard let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
                 let destination = file.deletingLastPathComponent().appendingPathComponent(id + ".media")
                 try FileManager.default.setAttributes(NativePreparationFiles.attributes, ofItemAtPath: file.path)
                 try FileManager.default.moveItem(at: file, to: destination)
@@ -398,6 +412,7 @@ import Network
                 self.lastSave = .now
                 NotificationCenter.default.post(name: Self.changed, object: nil)
             } catch {
+                guard let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
                 self.jobs[i].finish(.failure(error))
                 self.publish(force: true)
             }
@@ -449,6 +464,9 @@ import Network
         }
     }
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { let handler = self.completion; self.completion = nil; handler?() }
+        DispatchQueue.main.async {
+            self.io.sync {} // Wait for snapshots enqueued by the preceding delegate callbacks.
+            let handler = self.completion; self.completion = nil; handler?()
+        }
     }
 }

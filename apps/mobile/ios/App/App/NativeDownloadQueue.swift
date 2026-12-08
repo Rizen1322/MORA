@@ -20,7 +20,7 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
     var error: String?
     var attempts = 0
     var createdAt = Date()
-    var reservedBytes: Int64 { max(receivedBytes, expectedBytes) }
+    var reservedBytes: Int64 { state == .done && receivedBytes > 0 ? receivedBytes : max(receivedBytes, expectedBytes) }
     var progress: Double { expectedBytes > 0 ? min(1, max(0, Double(receivedBytes) / Double(expectedBytes))) : 0 }
     func eta(elapsed: Double) -> Double? {
         guard receivedBytes > 0, expectedBytes >= receivedBytes, elapsed > 0 else { return nil }
@@ -40,7 +40,7 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
         case .success(let bytes):
             let total = max(Int64(0), bytes)
             receivedBytes = total
-            expectedBytes = max(expectedBytes, total)
+            expectedBytes = total
             state = .done
             error = nil
         case .failure(let err):

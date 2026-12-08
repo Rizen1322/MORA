@@ -39,6 +39,22 @@ const server = createServer((req, res) => {
   } else if (req.url === '/body') {
     assert.equal(req.headers.authorization, undefined);
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': payload.length }); res.end(payload);
+  } else if (req.url === '/range') {
+    assert.equal(req.headers.range, 'bytes=8-15');
+    res.writeHead(206, { 'Content-Range': 'bytes 8-15/1024', 'Content-Length': 8 });
+    res.end(payload.subarray(8, 16));
+  } else if (req.url === '/resume') {
+    const etag = '"audio-v1"';
+    const received = 512;
+    if (req.headers.range === `bytes=${received}-`) {
+      assert.equal(req.headers['if-range'], etag);
+      res.writeHead(206, { 'Content-Range': `bytes ${received}-1023/1024`, 'Content-Length': received, ETag: etag });
+      res.end(payload.subarray(received));
+    } else {
+      res.writeHead(200, { 'Content-Length': payload.length, ETag: etag });
+      res.write(payload.subarray(0, received));
+      setTimeout(() => res.destroy(), 100);
+    }
   } else if (req.url === '/list.m3u8') { assert.equal(req.headers['x-mora-test'], 'required'); res.end('#EXTM3U\n#EXTINF:1,\nfirst.aac\n#EXTINF:1,\nsecond.aac\n#EXT-X-ENDLIST\n'); }
   else if (req.url === '/list-window.m3u8') {
     res.end('#EXTM3U\n' + Array.from({ length: 12 }, (_, i) => `#EXTINF:1,\nwindow-${i}.aac\n`).join('') + '#EXT-X-ENDLIST\n');

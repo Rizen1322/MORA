@@ -13,7 +13,7 @@ it('routes window controls and drags only empty title-bar areas', async () => {
       return this.interactive;
     }
   }
-  const window: any = { __TAURI_INTERNALS__: { invoke } };
+  const window: any = { __TAURI_INTERNALS__: { invoke }, addEventListener() {} };
   const document = { cookie: '', addEventListener: (type: string, callback: (e: any) => void) => listeners.set(type, callback) };
   const script = readFileSync(new URL('../bridge.js', import.meta.url), 'utf8');
   vm.runInNewContext(script, { window, document, location: { origin: 'http://127.0.0.1:__MORA_PORT__' }, Element, EventSource: class {}, setTimeout: () => 0, clearTimeout: () => {} });
@@ -35,7 +35,7 @@ it('exports playlist JSON through the save dialog and propagates backend failure
   const invoke = vi.fn().mockResolvedValue(true);
   const backup = { format: 'mora-playlists', tracks: [], playlists: [{ name: 'Test', tracks: [] }] };
   const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify(backup)));
-  const window: any = { __TAURI_INTERNALS__: { invoke } };
+  const window: any = { __TAURI_INTERNALS__: { invoke }, addEventListener() {} };
   vm.runInNewContext(readFileSync(new URL('../bridge.js', import.meta.url), 'utf8'), {
     window, document: { cookie: '', addEventListener() {} }, location: { origin: 'http://127.0.0.1:__MORA_PORT__' },
     fetch: fetcher, EventSource: class {}, setTimeout: () => 0, clearTimeout() {},
@@ -55,10 +55,10 @@ it('keeps control events connected while the hidden window drops waveform traffi
     close = vi.fn();
     constructor(readonly url: string) { streams.push(this); }
   }
-  const window: any = {};
-  let visibilityChange: () => void;
+  const window: any = { addEventListener() {} };
+  const visibilityListeners: (() => void)[] = [];
   const document = { hidden: true, addEventListener: (type: string, callback: () => void) => {
-    if (type === 'visibilitychange') visibilityChange = callback;
+    if (type === 'visibilitychange') visibilityListeners.push(callback);
   } };
   vm.runInNewContext(readFileSync(new URL('../bridge.js', import.meta.url), 'utf8'), {
     window, document, location: { origin: 'http://127.0.0.1:__MORA_PORT__' },
@@ -68,14 +68,14 @@ it('keeps control events connected while the hidden window drops waveform traffi
   const unsubscribe = window.automixDesktop.onAudio(listen);
   expect(streams.map(stream => stream.url)).toEqual(['/api/desktop/audio-events?stream=control']);
   document.hidden = false;
-  visibilityChange!();
+  visibilityListeners.forEach(listener => listener());
   expect(streams).toHaveLength(1);
   window.automixDesktop.setWaveformEnabled(true);
   expect(streams[1].url).toBe('/api/desktop/audio-events?stream=waveform');
   streams[1].onmessage?.({ data: '{"type":"waveform","samples":[0]}' });
   expect(listen).toHaveBeenLastCalledWith({ type: 'waveform', samples: [0] });
   document.hidden = true;
-  visibilityChange!();
+  visibilityListeners.forEach(listener => listener());
   expect(streams[1].close).toHaveBeenCalledOnce();
   expect(streams[0].close).not.toHaveBeenCalled();
   streams[0].onmessage?.({ data: '{"type":"ended"}' });

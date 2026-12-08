@@ -41,7 +41,7 @@ pub fn analyze_interleaved(
     if carry != 0 || read != frames {
         return Err("short_pcm".into());
     }
-    accumulator.finish()
+    accumulator.finish_cancellable(&cancelled)
 }
 
 /// The analyzer version the output carries; callers compare it with the bundled script before use.
@@ -150,6 +150,17 @@ pub unsafe extern "C" fn mora_analysis_push(handle: *mut c_void, pcm: *const f32
 /// `handle` is live and exclusively borrowed for this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mora_analysis_finish(handle: *mut c_void) -> *mut c_char {
+    unsafe { mora_analysis_finish_cancellable(handle, None, std::ptr::null_mut()) }
+}
+
+/// # Safety
+/// `handle` is live and exclusively borrowed. `context` is passed to the optional callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mora_analysis_finish_cancellable(
+    handle: *mut c_void,
+    cancelled: Option<Cancelled>,
+    context: *mut c_void,
+) -> *mut c_char {
     if handle.is_null() {
         return std::ptr::null_mut();
     }
@@ -159,7 +170,10 @@ pub unsafe extern "C" fn mora_analysis_finish(handle: *mut c_void) -> *mut c_cha
     }
     let Some(accumulator) = handle.accumulator.take() else { return std::ptr::null_mut() };
     // The accumulator is owned by this closure and discarded on error or panic.
-    json_response(move || accumulator.finish())
+    let context = context as usize;
+    json_response(move || accumulator.finish_cancellable(&|| {
+        cancelled.is_some_and(|check| check(context as *mut c_void))
+    }))
 }
 
 /// # Safety
@@ -257,6 +271,27 @@ mod tests {
             let actual = serde_json::from_slice(CStr::from_ptr(raw).to_bytes()).unwrap();
             mora_free_string(raw);
             assert_eq!(without_time(actual), without_time(expected));
+            assert!(mora_analysis_finish(analysis).is_null());
+            mora_analysis_free(analysis);
+        }
+    }
+
+    #[test]
+    fn pcm_finalization_can_be_cancelled_after_it_starts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn cancel(_: *mut c_void) -> bool {
+            CHECKS.fetch_add(1, Ordering::Relaxed) >= 4
+        }
+        let frames = 44_100 * 5;
+        let pcm = vec![0.1_f32; frames * 2];
+        let analysis = mora_analysis_new(frames);
+        assert!(!analysis.is_null());
+        unsafe {
+            for block in pcm.chunks(8192) {
+                assert!(mora_analysis_push(analysis, block.as_ptr(), block.len() / 2));
+            }
+            assert!(mora_analysis_finish_cancellable(analysis, Some(cancel), std::ptr::null_mut()).is_null());
             assert!(mora_analysis_finish(analysis).is_null());
             mora_analysis_free(analysis);
         }

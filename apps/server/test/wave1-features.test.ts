@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ANALYZER_VERSION, DEFAULT_AUTOMIX_SETTINGS, PLANNER_VERSION } from '@automix/core';
 import { createApp } from '../src/app.ts';
 import { q } from '../src/db.ts';
+import type { LanSyncBundle } from '../src/routes/lan-sync.ts';
 import { creativeTrack } from '../../../packages/core/test/creative-fixtures.ts';
 
 function writeStereoSineWav(filePath: string, durationSec = 1.2, freq = 440, sampleRate = 44100): void {
@@ -315,6 +316,35 @@ describe('Wave 1 server features', () => {
     });
     expect(lanBundle.statusCode).toBe(200);
     expect(lanBundle.json().playlists.length).toBeGreaterThanOrEqual(1);
+
+    const sync = (payload: LanSyncBundle) => app.app.inject({ method: 'POST', url: '/api/lan/sync-bundle', payload });
+    const readBundle = async () => (await app.app.inject('/api/lan/sync-bundle?analysis=0')).json();
+    const localPlaylist = lanBundle.json().playlists[0];
+    const update = {
+      ...localPlaylist, updatedAt: localPlaylist.updatedAt + 1,
+      tracks: [{ trackId: 'not-transferred-yet', position: 0, addedAt: localPlaylist.updatedAt }],
+    };
+    expect((await sync({ playlists: [update] })).json().merged.deferredPlaylists).toBe(1);
+    expect((await readBundle()).playlists.find((p: { id: string }) => p.id === update.id)).toEqual(localPlaylist);
+    update.tracks[0].trackId = trackIds[1];
+    expect((await sync({ playlists: [update] })).json().merged.playlists).toBe(1);
+    expect((await app.app.inject(`/api/playlists/${update.id}`)).json().entries.map((e: { trackId: string }) => e.trackId)).toEqual([trackIds[1]]);
+
+    await app.app.inject({ method: 'DELETE', url: `/api/playlists/${update.id}` });
+    expect((await readBundle()).playlistDeletions).toContainEqual({ id: update.id, updatedAt: expect.any(Number) });
+    await sync({ playlists: [update] });
+    expect((await app.app.inject(`/api/playlists/${update.id}`)).statusCode).toBe(404);
+    const deletedAt = update.updatedAt + 2;
+    await sync({ playlists: [{ ...update, updatedAt: deletedAt - 1 }, { ...update, id: 'peer-playlist', updatedAt: deletedAt - 1 }],
+      playlistDeletions: [{ id: 'peer-playlist', updatedAt: deletedAt }] });
+    expect((await app.app.inject('/api/playlists/peer-playlist')).statusCode).toBe(404);
+
+    const react = (value: number) => app.app.inject({ method: 'POST', url: `/api/tracks/${trackIds[0]}/reaction`, payload: { value } });
+    await react(1);
+    const lastLike = (await readBundle()).reactions.find((r: { trackId: string }) => r.trackId === trackIds[0]);
+    await react(0);
+    await sync({ reactions: [lastLike] });
+    expect((await readBundle()).reactions.find((r: { trackId: string }) => r.trackId === trackIds[0]).value).toBe(0);
 
     // Unauthenticated non-loopback caller is still blocked with 421
     const unauthLan = await app.app.inject({
