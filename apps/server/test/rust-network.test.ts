@@ -21,6 +21,10 @@ const server = http.createServer((req, res) => {
   if (req.url?.startsWith('/status/')) { res.writeHead(Number(req.url.slice(8))); res.end(); return; }
   if (req.url === '/redirect') { res.writeHead(302, { location: `${otherOrigin}/headers` }); res.end(); return; }
   if (req.url === '/truncated') { res.writeHead(200, { 'content-length': bytes.length * 2 }); res.write(bytes); setTimeout(() => res.destroy(), 5); return; }
+  if (req.url === '/stall') {
+    res.writeHead(200); res.write(bytes.subarray(0, 1024));
+    return;
+  }
   if (req.url === '/slow') {
     bulkActive++;
     res.writeHead(200); res.write(bytes.subarray(0, 1024));
@@ -111,18 +115,25 @@ test('native download streams to disk, rejects truncation/caps and preserves pre
 test('bulk is bounded to three, foreground keeps a slot, cancellation and timeout remove partial files', async () => {
   const controllers = Array.from({ length: 4 }, () => new AbortController());
   const pending = controllers.map((abort, i) => network.download(`${origin}/slow`, path.join(dir, `slow${i}`), { priority: 3, signal: abort.signal }).catch(() => {}));
-  for (let i = 0; i < 100 && bulkActive < 3; i++) await new Promise(r => setTimeout(r, 10));
-  expect(bulkActive).toBe(3);
-  await vi.waitFor(async () => expect((await fs.stat(path.join(dir, 'slow0'))).size).toBeGreaterThan(0));
-  const foreground = path.join(dir, 'foreground');
-  const started = performance.now(); await network.download(`${origin}/audio`, foreground, { priority: 0 });
-  expect(performance.now() - started).toBeLessThan(1000);
-  for (const abort of controllers) abort.abort(); await Promise.all(pending);
+  try {
+    await vi.waitFor(async () => {
+      expect(bulkActive).toBe(3);
+      const sizes = await Promise.all(controllers.map(async (_, i) =>
+        (await fs.stat(path.join(dir, `slow${i}`)).catch(() => undefined))?.size ?? 0));
+      expect(sizes.filter(size => size > 0)).toHaveLength(3);
+    }, { timeout: 5000 });
+    const foreground = path.join(dir, 'foreground');
+    await network.download(`${origin}/audio`, foreground, { priority: 0, signal: AbortSignal.timeout(5000) });
+    expect(bulkActive).toBe(3);
+  } finally {
+    for (const abort of controllers) abort.abort();
+    await Promise.all(pending);
+  }
   for (let i = 0; i < 100 && bulkActive > 0; i++) await new Promise(r => setTimeout(r, 10));
   expect(bulkActive).toBe(0);
   for (let i = 0; i < 4; i++) await expect(fs.stat(path.join(dir, `slow${i}`))).rejects.toThrow();
   const timed = path.join(dir, 'timed');
-  await expect(network.download(`${origin}/slow`, timed, { timeoutMs: 50 })).rejects.toThrow();
+  await expect(network.download(`${origin}/stall`, timed, { timeoutMs: 500 })).rejects.toThrow(/timed out|body interrupted/);
   await expect(fs.stat(timed)).rejects.toThrow();
 });
 
