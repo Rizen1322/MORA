@@ -82,6 +82,30 @@ Task.detached {
             to: hlsFile, folder: root, ticket: NativePreparationTicket())
         let hls = try Data(contentsOf: hlsFile)
         precondition(hls == Data([1, 2, 3, 4, 5, 6]))
+        let windowFile = root.appendingPathComponent("hls-window.aac")
+        _ = try await loader.load(["kind": "hls", "url": base.appendingPathComponent("list-window.m3u8").absoluteString],
+            to: windowFile, folder: root, ticket: NativePreparationTicket())
+        let windowBytes = try Data(contentsOf: windowFile)
+        precondition(windowBytes == Data((0..<12).map { UInt8($0) }), "HLS segments must keep playlist order")
+        try FileManager.default.removeItem(at: windowFile)
+        let cancelledHLS = root.appendingPathComponent("hls-cancelled.aac")
+        do {
+            _ = try await loader.load(["kind": "hls", "url": base.appendingPathComponent("list-cancel.m3u8").absoluteString],
+                to: cancelledHLS, folder: root, ticket: NativePreparationTicket())
+            fatalError("A failed HLS segment did not fail its playlist")
+        } catch NativeMediaHTTP.Failure.http(404) {}
+        let media = root.appendingPathComponent("progressive.wav")
+        let pcm = root.appendingPathComponent("progressive.f32le")
+        let progressive = try await NativeQueuePreparation.produce(
+            ["kind": "direct", "url": base.appendingPathComponent("wave-progressive").absoluteString],
+            loader: loader, folder: root, downloaded: media, pcm: pcm, ticket: NativePreparationTicket(),
+            early: { _ in
+                let release = try? await client.data(base.appendingPathComponent("progressive-release"), ticket: NativePreparationTicket())
+                return release == Data("early".utf8)
+            }, grow: { _, _ in })
+        precondition(progressive.owned && progressive.frames == 6 * 48000, "Progressive WAV must start before EOF and decode every frame")
+        try FileManager.default.removeItem(at: media)
+        try FileManager.default.removeItem(at: pcm)
         let first = root.appendingPathComponent("first.bin")
         try await client.download(base.appendingPathComponent("body"), to: first, ticket: NativePreparationTicket())
         let expected = Data((0..<1024).map { UInt8($0 % 256) })

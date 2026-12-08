@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -33,13 +34,10 @@ const server = createServer((req, res) => {
 });
 try {
   assert.equal(process.platform, 'darwin');
-  const devices = JSON.parse(run('xcrun', ['simctl', 'list', 'devices', 'available', '-j']));
-  const candidates = Object.entries(devices.devices).filter(([runtime]) => runtime.includes('iOS'))
-    .flatMap(([, list]) => list).filter(d => d.name.includes('iPhone'));
-  device = candidates.find(d => d.state === 'Booted') ?? candidates[0];
-  assert.ok(device, 'An available iPhone simulator is required');
-  if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
-  run('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], 600000);
+  const selectedSdk = process.env.DEVELOPER_DIR &&
+    join(process.env.DEVELOPER_DIR, 'Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk');
+  const sdk = selectedSdk && existsSync(selectedSdk)
+    ? selectedSdk : run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], 300000);
   const app = join(dir, 'HostCheck.app'); await mkdir(join(app, 'public'), { recursive: true });
   const bundle = 'ru.mora.native-host-check';
   await writeFile(join(app, 'Info.plist'), `<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
@@ -48,11 +46,19 @@ try {
   const files = ['NativeMixTimeline', 'NativeDSPRenderer', 'NativeMixHost', 'NativeArtworkImage', 'NativePCMDecoder',
     'NativeMediaHTTP', 'NativeMediaLoader', 'NativeStationFiles', 'NativeStationSnapshot', 'NativePreparationCore', 'NativeQueuePreparation', 'NativeProbeWave', 'NativeLevelMeter']
     .map(name => resolve(root, `apps/mobile/ios/App/App/${name}.swift`));
-  run('xcrun', ['swiftc', '-sdk', run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path']),
+  run('xcrun', ['swiftc', '-sdk', sdk,
     '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios17.4-simulator`,
     ...files, resolve(root, 'apps/mobile/test/native-host/main.swift'), '-o', join(app, 'HostCheck')], 600000);
   run('codesign', ['--force', '--sign', '-', app]);
-  run('xcrun', ['simctl', 'install', device.udid, app]);
+  // Compile before boot so a cold simulator does not compete with SDK discovery and swiftc.
+  const devices = JSON.parse(run('xcrun', ['simctl', 'list', 'devices', 'available', '-j']));
+  const candidates = Object.entries(devices.devices).filter(([runtime]) => runtime.includes('iOS'))
+    .flatMap(([, list]) => list).filter(d => d.name.includes('iPhone'));
+  device = candidates.find(d => d.state === 'Booted') ?? candidates[0];
+  assert.ok(device, 'An available iPhone simulator is required');
+  if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
+  run('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], 600000);
+  run('xcrun', ['simctl', 'install', device.udid, app], 300000);
   const container = run('xcrun', ['simctl', 'get_app_container', device.udid, bundle, 'data']);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   for (const mode of ['natural', 'skip', 'slow-analysis', 'slow-analysis-eof', 'retained-analysis', 'source-start']) {
