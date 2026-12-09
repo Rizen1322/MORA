@@ -364,6 +364,7 @@
 
 .pc-tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 8px;
   padding: 12px 22px 0;
   border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));

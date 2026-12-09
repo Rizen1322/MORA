@@ -106,6 +106,21 @@
   margin-top: 0;
 }
 
+.desktop .main:has(> :is(.home-page, .wave-studio)) {
+  background:
+    radial-gradient(115% 300px at 28% -85px, rgb(var(--art) / .32), transparent 80%),
+    var(--surface-1);
+}
+
+@media (min-width: 768px) and (not (prefers-reduced-transparency: reduce)) {
+  .desktop .app > .player-bar.studio-dock {
+    border-radius: 22px;
+    background:
+      radial-gradient(85% 115% at 20% 105%, rgb(var(--art) / .52), transparent 78%),
+      var(--dock-bg);
+  }
+}
+
 /* The full player replaces the title bar: only the native caption buttons stay,
    and its own top row becomes the drag area. */
 .desktop .app:has(> .full-player) .titlebar {
