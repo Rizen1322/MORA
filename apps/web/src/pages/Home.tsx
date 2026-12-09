@@ -2,6 +2,7 @@ import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
 import { useMemo, useState, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
+import { blockFrameStyle } from '../lib/responsive-layout.ts';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
 import { PluginWidgets } from '../components/PluginRuntime.tsx';
 import { HomeForYou } from '../components/HomeForYou.tsx';
@@ -265,11 +266,13 @@ export function HomePage() {
   return (
     <div className="main-inner home-page">
       {custom.home.hidden.includes('greeting') && <h1 className="sr-only">{t('nav.home')}</h1>}
-      {custom.home.order.filter((id) => !custom.home.hidden.includes(id)).map((id) => {
-        if (id in blocks) return blocks[id as HomeBlockId] ? <div key={id} className="home-custom-section" data-home-block={id}>{blocks[id as HomeBlockId]}</div> : null;
-        const block = custom.blocks.find((entry) => entry.id === id);
-        return block ? <CustomLayoutBlock key={id} block={block} /> : null;
-      })}
+      <div className="layout-responsive-grid" data-layout-area="home" data-custom-grid={!!custom.frames?.home || undefined}>
+        {custom.home.order.filter(id => !custom.home.hidden.includes(id)).map(id => {
+          const block = custom.blocks.find(entry => entry.id === id);
+          const content = block ? <CustomLayoutBlock block={block} /> : blocks[id as HomeBlockId];
+          return content ? <div key={id} className="home-custom-section" data-home-block={id} data-layout-item style={blockFrameStyle(custom.frames?.home?.[id])}>{content}</div> : null;
+        })}
+      </div>
       <PluginWidgets slot="home" />
     </div>
   );

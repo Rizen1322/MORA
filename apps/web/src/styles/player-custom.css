@@ -901,9 +901,57 @@
 .layout-edit-selection strong { flex: 1; }
 .pc-live-start { align-self: flex-start; }
 
-.layout-drag { display: grid; place-items: center; cursor: grab; color: var(--text-2); }
-.layout-drag:active { cursor: grabbing; }
 .layout-edit-inline { margin-block: 6px; }
 .layout-edit-inline summary { cursor: pointer; }
 .layout-edit-inline form { display: grid; gap: 6px; margin-block: 6px; }
 .layout-edit-inline .pc-textarea { min-height: 55px; }
+
+/* User geometry is an in-flow grid, not absolute positioning. When a column
+   gets narrow, it reflows to the original reading order without overlap. */
+.layout-responsive-grid[data-custom-grid] { container: appearance-grid / inline-size; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
+.layout-responsive-grid[data-custom-grid] > * { grid-column: var(--layout-column, auto) / span var(--layout-span, 12); min-width: 0; }
+[data-layout-item] { min-height: var(--layout-height, auto); }
+.layout-responsive-grid[data-custom-grid] .fp-controls { flex-wrap: wrap; }
+@container appearance-grid (max-width: 540px) {
+  .layout-responsive-grid[data-custom-grid] > * { grid-column: 1 / -1; min-height: auto; }
+}
+
+.layout-grips { position: fixed; inset: 0; z-index: 111; pointer-events: none; }
+.layout-grip {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #87cdb7;
+  border-radius: 7px;
+  background: #10251e;
+  color: #b8f5de;
+  touch-action: none;
+  pointer-events: auto;
+}
+.layout-grip-move { left: var(--grip-left); top: var(--grip-top); cursor: grab; }
+.layout-grip-move:active { cursor: grabbing; }
+.layout-grip-resize { left: var(--grip-right); top: var(--grip-bottom); cursor: nwse-resize; }
+.layout-gesture-preview {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 110;
+  pointer-events: none;
+  overflow: hidden;
+  padding: 8px;
+  border: 1px dashed #b8f5de;
+  border-radius: 8px;
+  background: #153f3499;
+  color: white;
+  font: 11px ui-monospace, monospace;
+}
+.layout-edit-toolbar { z-index: 112; }
+.layout-edit-dimensions { padding-block-start: 4px; }
+.layout-edit-dimensions label { display: inline-flex; gap: 5px; align-items: center; }
+.layout-edit-dimensions input { width: 58px; min-height: 34px; }
+
+.layout-edit-toolbar[data-bottom] { top: auto; bottom: max(16px, env(safe-area-inset-bottom)); }
+
+[data-adjusted-dock] .pb-right-controls { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+[data-adjusted-dock] .pb-right-controls .volume { min-width: 0; }

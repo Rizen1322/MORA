@@ -98,3 +98,17 @@ it('restores built-ins, deduplicates order and removes cross-area or deleted ref
   expect(removed.sidebar.order).not.toContain('custom-link');
   expect(removed.sidebar.hidden).toEqual([]);
 });
+
+it('bounds imported block sizes and removes geometry for missing or moved custom blocks', async () => {
+  const { importPlayerCustomJson, exportPlayerCustomJson, sanitizePlayerCustom } = await import('../src/lib/player-custom.ts');
+  const config = importPlayerCustomJson(JSON.stringify({ version: 2,
+    blocks: [{ id: 'custom-note', area: 'home', title: 'Note' }], frames: {
+      home: { 'custom-note': { span: 2, column: 20, height: 900 }, missing: { span: 8 } },
+      sidebar: { primary: { span: 8, column: 2, height: 120 } },
+      dock: { playback: { span: 17, column: 8, height: 120 } },
+    } }));
+  expect(config.frames).toEqual({ home: { 'custom-note': { span: 6, column: 7, height: 480 } },
+    sidebar: { primary: { height: 120 } }, dock: { playback: { span: 17 } } });
+  expect(importPlayerCustomJson(exportPlayerCustomJson(config))).toEqual(config);
+  expect(sanitizePlayerCustom({ ...config, blocks: [] }).frames?.home).toBeUndefined();
+});

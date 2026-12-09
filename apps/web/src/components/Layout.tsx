@@ -5,6 +5,7 @@ import { api } from '../lib/api.ts';
 import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
 import { desktop } from '../lib/desktop.ts';
+import { blockFrameStyle } from '../lib/responsive-layout.ts';
 import { usePlayerCustom } from '../lib/player-custom.ts';
 import { useT } from '../i18n/index.ts';
 import { CompactToggle } from './Player.tsx';
@@ -43,7 +44,7 @@ export function Sidebar() {
   const hidden = new Set(custom.sidebar.hiddenItems);
   const sections = {
     primary: (
-      <div className="nav nav-primary" data-sidebar-block="primary">
+      <div className="nav nav-primary" data-sidebar-block="primary" data-layout-item style={blockFrameStyle(custom.frames?.sidebar?.primary)}>
         <a href="#/" aria-current={active(path, '/', true)}>
           <House size={22} weight={path === '/' ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.home')}</span>
@@ -65,7 +66,7 @@ export function Sidebar() {
     ),
     library: (<>
       <div className="nav-group-label">{t('nav.yourMusic')}</div>
-      <div className="nav nav-library" data-sidebar-block="library">
+      <div className="nav nav-library" data-sidebar-block="library" data-layout-item style={blockFrameStyle(custom.frames?.sidebar?.library)}>
         <a href="#/library" aria-current={active(path, '/library')}>
           <Books size={22} weight={path.startsWith('/library') ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.library')}</span>
@@ -81,7 +82,7 @@ export function Sidebar() {
       </div>
     </>),
     playlists: (
-      <div className="side-section" data-sidebar-block="playlists">
+      <div className="side-section" data-sidebar-block="playlists" data-layout-item style={blockFrameStyle(custom.frames?.sidebar?.playlists)}>
         <div className="side-head">
           <span>{t('playlists.title')}</span>
           <span style={{ display: 'flex' }}>
@@ -109,7 +110,7 @@ export function Sidebar() {
     ),
   };
   return (
-    <nav className="sidebar" aria-label={t('nav.sections')}>
+    <nav className="sidebar" data-layout-area="sidebar" aria-label={t('nav.sections')}>
       <div className="sidebar-brand-row">
         <a className="brand" href="#/" aria-label={t('nav.brandHome')}>
           <img className="brand-logo" src="/logo-mark.png" alt="" aria-hidden="true" />
@@ -124,7 +125,7 @@ export function Sidebar() {
       {custom.sidebar.order.filter(id => !custom.sidebar.hidden.includes(id)).map(id => {
         if (id in sections) return <Fragment key={id}>{sections[id as keyof typeof sections]}</Fragment>;
         const block = custom.blocks.find(entry => entry.id === id);
-        return block ? <CustomLayoutBlock key={id} block={block} /> : null;
+        return block ? <CustomLayoutBlock key={id} block={block} style={blockFrameStyle(custom.frames?.sidebar?.[id])} /> : null;
       })}
       <div className="nav nav-utility" aria-label={t('nav.app')}>
         <a href="#/settings" aria-current={SETTINGS_PATHS.some((p) => active(path, p)) ? 'page' : undefined}><GearSix size={20} weight={SETTINGS_PATHS.some((p) => active(path, p)) ? 'fill' : 'regular'} /><span className="label-text">{t('nav.settings')}</span></a>

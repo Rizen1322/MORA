@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 import { desktop } from './desktop.ts';
 import { deriveDynamicAccent, relativeLuminance } from './color.ts';
 
+import { normaliseBlockFrame, type BlockFrames } from './responsive-layout.ts';
+
 export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'neon-studio' | 'warm-analog' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'right' | 'center' | 'ambient';
@@ -102,6 +104,7 @@ export interface PlayerCustomConfig {
     showRoomReactions?: boolean;
   };
   blocks: CustomBlock[];
+  frames?: BlockFrames;
   customCss: string;
   cssEnabled: boolean;
   customVars: Record<string, string>;
@@ -261,6 +264,7 @@ JSON V2: ИЗМЕНЯЙ ТОЛЬКО НУЖНОЕ
 • sidebar.order / sidebar.hidden: primary, library, playlists. Ссылка на настройки закреплена.
 • dock.order / dock.hidden: track, playback, tools. Встроенный блок скрывай через hidden, не удаляй из order.
 • layout: coverPosition = left/right/center/ambient; showCover, showVinyl, showBackdrop — boolean; backdropStyle = shader/cover/amoled/spectrum/gradient-ascii/neon-glyphs/pattern-waves/micro-slats; backdropReaction = 0–100.
+• frames — необязательные размеры по зонам и ID: {"home":{"featured":{"span":8,"column":3,"height":180}}}. span/column — доли 12-колоночной сетки главной и полного плеера; height — минимальная высота. Узкие окна складывают блоки в колонку.
 • blocks: {"id":"custom-note","area":"player","title":"Заголовок","text":"Текст","href":"#/library"}. area: player/home/sidebar; href необязателен. Добавь id в порядок той же зоны. Чтобы удалить свой блок, убери его из blocks и из порядка/скрытых. Оставь version: 2.
 
 МОИ ПОЖЕЛАНИЯ: [замени этот текст своим описанием]
@@ -321,7 +325,7 @@ export function isLocalCssValue(value: string): boolean {
 /** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
 const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?-(?:color|style)|border-(?:radius|(?:top|bottom)-(?:left|right)-radius|(?:start|end)-(?:start|end)-radius)|box-shadow|text-shadow|font-(?:family|weight|style)|text-decoration(?:-.+)?|accent-color|fill|stroke|outline-(?:color|style)|caret-color)$/i;
 /** Shell geometry and runtime signals are owned by the app. */
-const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|track-list-row-height|safe-|fp-panel-padding|dock-custom-|beat$|band$|backdrop-pulse$|crosshair-)/i;
+const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|track-list-row-height|safe-|layout-(?:span|column|height)|fp-panel-padding|dock-custom-|beat$|band$|backdrop-pulse$|crosshair-)/i;
 export const isSafeCssVar = (name: string) => !LAYOUT_VAR.test(name);
 const isSafeVar = isSafeCssVar;
 
@@ -358,6 +362,13 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
     order: [...new Set([...sanitizeIds(raw?.order, ids), ...ids])],
     hidden: sanitizeIds(raw?.hidden, ids),
   });
+  const frames: BlockFrames = {};
+  for (const area of Object.keys(AREA_BLOCKS) as LayoutArea[]) {
+    for (const id of [...Object.keys(AREA_BLOCKS[area]), ...blocks.filter(block => block.area === area).map(block => block.id)] as BlockId[]) {
+      const frame = normaliseBlockFrame(area, r.frames?.[area]?.[id]);
+      if (frame) (frames[area] ??= {})[id] = frame;
+    }
+  }
   const customVars: Record<string, string> = {};
   if (r.customVars && typeof r.customVars === 'object') {
     for (const [k, v] of Object.entries(r.customVars)) {
@@ -404,6 +415,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showRoomReactions: boolChoice(r.app?.showRoomReactions, true),
     },
     blocks,
+    ...(Object.keys(frames).length ? { frames } : {}),
     customCss,
     cssEnabled: boolChoice(r.cssEnabled, true),
     customVars,

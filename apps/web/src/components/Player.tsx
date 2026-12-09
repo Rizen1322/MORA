@@ -2,7 +2,7 @@ import { WindowControls } from './WindowControls.tsx';
 import { TrackArtists } from './TrackArtists.tsx';
 import { Radio } from '@phosphor-icons/react';
 import { startSimilar } from '../lib/radio.ts';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { cloneElement, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   CaretDown,
@@ -48,6 +48,7 @@ import { LayeredBackdrop, PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { PatternBackdrop } from './PatternBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
+import { blockFrameStyle } from '../lib/responsive-layout.ts';
 import { usePlayerLayout } from '../lib/player-layout.ts';
 import { isPatternBackdropStyle, openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
@@ -376,7 +377,7 @@ function SleepMenu() {
 
 export function PlayerBar() {
   const { tr } = useT();
-  const { dock } = usePlayerCustom();
+  const { dock, frames } = usePlayerCustom();
   const p = useApp(useShallow(({ player }) => ({
     queue: player.queue, index: player.index, status: player.status, repeat: player.repeat,
     shuffle: player.shuffle, context: player.context, transition: player.transition?.active ? player.transition : null,
@@ -487,7 +488,9 @@ export function PlayerBar() {
   };
   return (
     <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={tr('Плеер', 'Player')}
-      style={visible.join(',') === 'track,playback,tools' ? undefined : { '--dock-custom-columns': visible.map(id => id === 'playback' ? 'minmax(180px, 1.22fr)' : 'minmax(0, 1fr)').join(' ') } as CSSProperties}>
+      data-layout-area="dock" data-adjusted-dock={!!frames?.dock || undefined}
+      style={!frames?.dock && visible.join(',') === 'track,playback,tools' ? undefined : { '--dock-custom-columns': visible.map(id =>
+        `minmax(${id === 'playback' ? '195px' : '0'}, ${(frames?.dock?.[id]?.span ?? (id === 'playback' ? 14 : 12)) / 12}fr)`).join(' ') } as CSSProperties}>
       {visible.map(id => blocks[id])}
       {!visible.length && <button className="btn btn-ghost" onClick={openAppearanceEditor}>{tr('Настроить нижний плеер', 'Customize player bar')}</button>}
     </footer>
@@ -732,7 +735,7 @@ export function FullPlayer() {
         </section> : null;
       default: {
         const block = custom.blocks.find((entry) => entry.id === id);
-        return block ? <CustomLayoutBlock key={id} block={block} onNavigate={close} /> : null;
+        return block ? <CustomLayoutBlock key={id} block={block} onNavigate={close} style={blockFrameStyle(custom.frames?.player?.[id])} /> : null;
       }
     }
   };
@@ -784,8 +787,13 @@ export function FullPlayer() {
             </div>
           </div>
         </div>}
-        <div className="fp-info">
-          {custom.layout.controlsOrder.map(renderBlock)}
+        <div className="fp-info layout-responsive-grid" data-layout-area="player" data-custom-grid={!!custom.frames?.player || undefined}>
+          {custom.layout.controlsOrder.map(id => {
+            const element = renderBlock(id);
+            return element && !id.startsWith('custom-') ? cloneElement(element, {
+              'data-layout-item': '', style: blockFrameStyle(custom.frames?.player?.[id]),
+            } as { style?: CSSProperties }) : element;
+          })}
           <PluginWidgets slot="player" onNavigate={close} />
           {p.transition?.fallback && (desktop ? <div className="caption player-next-help">{tr('Звук продолжается с простым переходом.', 'Playback continues with a plain crossfade.')} <button className="link" onClick={() => setShowQueue(true)}>{tr('Проверить следующий трек', 'Check next track')}</button><details><summary>{tr('Подробнее', 'Details')}</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}
         </div>
