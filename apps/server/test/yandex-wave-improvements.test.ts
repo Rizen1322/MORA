@@ -35,6 +35,28 @@ function makeProvider(libOverrides: Partial<Library> = {}) {
 }
 
 describe('Yandex wave, feedback, and catalog improvements', () => {
+  it('previews recommendations without importing or modifying the active Wave buffer', async () => {
+    const { provider, library } = makeProvider();
+    const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
+    const call = vi.spyOn(internals, 'call').mockResolvedValue({
+      radioSessionId: 'sid-current', batchId: 'batch-1',
+      sequence: [makeTrack(1), makeTrack(2), makeTrack(3)].map((track) => ({ track })),
+    });
+    await provider.wave(null, [], { count: 1 });
+    vi.mocked(library.addRemote).mockClear();
+    call.mockResolvedValueOnce({
+      radioSessionId: 'sid-preview',
+      sequence: [makeTrack(6), makeTrack(6), { ...makeTrack(7), available: false }].map((track) => ({ track })),
+    });
+    const preview = await provider.wavePreview(['settingMood:calm']);
+    expect(preview).toEqual([expect.objectContaining({ externalId: '6:106', coverUrl: expect.stringContaining('avatars.yandex.net') })]);
+    expect(call.mock.calls[1][2]).toMatchObject({ seeds: ['user:onyourwave', 'settingMood:calm'] });
+    expect(library.addRemote).not.toHaveBeenCalled();
+    const next = await provider.wave('sid-current', ['1:101'], { count: 1, exclude: ['1:101'] });
+    expect(next.items[0].yandexId).toBe('2:102');
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it('merges primarySeed with user yandexSeeds and invalidates session on resetWaveSession', async () => {
     const { provider } = makeProvider();
     const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };

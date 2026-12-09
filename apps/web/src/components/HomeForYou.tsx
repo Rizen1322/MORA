@@ -1,0 +1,111 @@
+import { ArrowUpRight, Play } from '@phosphor-icons/react';
+import { useEffect, useState } from 'react';
+import { useT } from '../i18n/index.ts';
+import { fetchHomeRecommendations, type HomeRecommendations } from '../lib/home-recommendations.ts';
+import { asCatalog, SOURCE_LABEL } from '../lib/public-tracks.ts';
+import { useWaveSource, type WaveSource } from '../lib/wave-source.ts';
+import { controller, useApp } from '../store/app.ts';
+import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
+import { Cover } from './common.tsx';
+import './HomeForYou.css';
+
+type RecommendationState = { source: WaveSource; result: HomeRecommendations | null; failed: boolean };
+
+function itemKey(track: HomeRecommendations['tracks'][number]): string {
+  if ('audioProvider' in track) return `${track.audioProvider}:${track.externalId}`;
+  return 'externalId' in track ? track.externalId : track.id;
+}
+
+export function HomeForYou() {
+  const { tr } = useT();
+  const [source] = useWaveSource();
+  const loaded = useApp((s) => s.loaded);
+  const online = useApp((s) => s.serverOnline);
+  const savedTrackCount = useApp((s) => s.order.length);
+  const wave = useApp((s) => s.settings?.wave);
+  const yandex = useApp((s) => s.providers.some((provider) => provider.id === 'yandex' && (provider.status === 'connected' || provider.hasSecret)));
+  const [refresh, setRefresh] = useState(0);
+  const [state, setState] = useState<RecommendationState | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const available = source !== 'yandex' || yandex;
+
+  useEffect(() => {
+    setState(null);
+    if (!loaded || !online || !available) return;
+    const abort = new AbortController();
+    const tracks = useApp.getState().tracks;
+    void fetchHomeRecommendations(source, tracks, wave, abort.signal).then(result => {
+      if (!abort.signal.aborted) setState({ source, result, failed: false });
+    }).catch(() => {
+      if (!abort.signal.aborted) setState({ source, result: null, failed: true });
+    });
+    return () => abort.abort();
+  }, [source, loaded, online, available, wave, savedTrackCount, refresh]);
+
+  const label = tr('Для тебя', 'For you');
+  const sourceLabel = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music')
+    : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
+  const current = state?.source === source ? state : null;
+  const result = available ? current?.result : null;
+  const loading = available && online && !current;
+
+  const play = async (selection: HomeRecommendations, index: number, key: string) => {
+    setPending(key);
+    const context = { type: 'library' as const, label };
+    try {
+      if (selection.kind === 'own') {
+        await controller.playTracks(selection.tracks.map((track) => track.id), index, context);
+        return;
+      }
+      const player = selection.kind === 'online' ? publicPlayer : catalogPlayer;
+      const tracks = selection.kind === 'online' ? selection.tracks.map(asCatalog) : selection.tracks.map((track) => ({
+        ...track, libraryTrackId: track.libraryTrackId ?? null, artists: [], albumId: null, explicit: false,
+      }));
+      await player.play(tracks, index, context);
+      if (player.state.error) throw new Error(player.state.error);
+    } catch (error) {
+      useApp.getState().toast((error as Error).message, 'error');
+    } finally {
+      setPending(null);
+    }
+  };
+
+  return (
+    <section className="section home-for-you" aria-labelledby="home-for-you-title" data-source={source}>
+      <div className="section-head">
+        <h2 className="section-title" id="home-for-you-title">{label}</h2>
+        <a href="#/wave" aria-label={`${tr('Источник «Моей волны»', 'My Wave source')}: ${sourceLabel}`}>{sourceLabel} <ArrowUpRight size={14} aria-hidden="true" /></a>
+      </div>
+      {result?.tracks.length ? (
+        <div className="home-for-you-grid">
+          {result.tracks.map((track, index) => {
+            const key = itemKey(track);
+            const artist = [track.artist, 'audioProvider' in track ? SOURCE_LABEL[track.source] : ''].filter(Boolean).join(' · ');
+            return (
+              <button key={key} type="button" className={`home-for-you-track${index === 0 ? ' home-for-you-lead' : ''}`}
+                aria-label={`${tr('Слушать', 'Play')} ${track.title}${track.artist ? `, ${track.artist}` : ''}`}
+                aria-busy={pending === key} disabled={pending !== null} onClick={() => void play(result, index, key)}>
+                <Cover url={track.coverUrl} seed={track.album || key} />
+                <span className="home-for-you-copy">
+                  <strong className="ellipsis">{track.title}</strong>
+                  {artist && <span className="ellipsis">{artist}</span>}
+                </span>
+                <span className="home-for-you-play" aria-hidden="true"><Play size={16} weight="fill" /></span>
+              </button>
+            );
+          })}
+        </div>
+      ) : <div className="home-for-you-empty" role="status">
+        <span>{!available ? tr('Подключите Яндекс Музыку, чтобы увидеть рекомендации.', 'Connect Yandex Music to see your recommendations.')
+          : !online ? tr('Подборка появится, когда будет доступно подключение.', 'Your recommendations will be available when you reconnect.')
+          : loading ? tr('Подбираем музыку…', 'Finding music…')
+          : current?.failed ? tr('Не удалось загрузить рекомендации.', 'Could not load recommendations.')
+          : source === 'online' && !savedTrackCount ? tr('Послушайте несколько треков, чтобы появились рекомендации.', 'Play a few tracks to get recommendations.')
+          : source === 'own' && !savedTrackCount ? tr('Добавьте музыку в медиатеку, чтобы получить подборку.', 'Add music to your library to get recommendations.')
+          : tr('Пока нет подходящих треков.', 'No matching tracks yet.')}</span>
+        {!available ? <a href="#/sources">{tr('Подключить', 'Connect')}</a>
+          : online && !loading && current?.failed ? <button className="btn btn-ghost btn-sm" type="button" onClick={() => setRefresh((value) => value + 1)}>{tr('Повторить', 'Retry')}</button> : null}
+      </div>}
+    </section>
+  );
+}

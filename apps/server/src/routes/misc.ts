@@ -256,6 +256,17 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
+  app.get('/api/providers/yandex/wave/preview', async (_req, reply) => {
+    const abort = new AbortController();
+    reply.raw.once('close', () => { if (!reply.raw.writableEnded) abort.abort(); });
+    try {
+      const items = await providers.yandex.wavePreview(getSettings(db).wave.yandexSeeds, abort.signal);
+      return { items: markKnown(items, 'yandex') };
+    } catch (e) {
+      return reply.code(abort.signal.aborted ? 499 : 502).send({ error: (e as Error).message });
+    }
+  });
+
   app.get<{ Querystring: { session?: string } }>('/api/providers/yandex/wave', async (req, reply) => {
     try {
       return await providers.yandex.wave(req.query.session || null, [], { seeds: getSettings(db).wave.yandexSeeds });

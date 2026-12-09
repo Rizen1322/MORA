@@ -709,7 +709,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 <div className="pc-toggles">
                   {([
                     ['showMixControls', tr('Действия AutoMix', 'AutoMix actions')],
-                    ['showNextPreview', tr('Карточка следующего трека', 'Up next card')],
+                    ['showNextPreview', tr('«Дальше» справа над управлением', 'Up next above right controls')],
                     ['showVolume', tr('Регулятор громкости', 'Volume control')],
                   ] as const).map(([id, label]) => (
                     <label className="pc-toggle" key={id}>

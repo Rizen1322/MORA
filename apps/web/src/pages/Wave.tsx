@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Lightning } from '@phosphor-icons/react';
 import { controller, trackOf, useApp } from '../store/app.ts';
@@ -7,6 +7,7 @@ import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
 import { startRadio, useRadio } from '../lib/radio.ts';
+import { useWaveSource } from '../lib/wave-source.ts';
 import { react } from '../components/TrackList.tsx';
 import { fmtTime, methodShort, tracksWord } from '../lib/format.ts';
 import { useT } from '../i18n/index.ts';
@@ -46,12 +47,8 @@ export function WavePage() {
   const order = useApp((s) => s.order);
   const count = order.length;
   const tracks = useApp((s) => s.tracks);
-  const [source, setSource] = useState<'own' | 'yandex' | 'online'>(p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : 'own');
+  const [source, setSource] = useWaveSource();
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (p.context?.type === 'online-radio') setSource('online');
-    else if (p.context?.type === 'wave' || p.context?.type === 'yandex-wave') setSource(p.context.type === 'yandex-wave' ? 'yandex' : 'own');
-  }, [p.context?.type]);
   const yandexConnected = providers.some((x) => x.id === 'yandex' && (x.status === 'connected' || x.hasSecret && x.status === 'error'));
   const activeSource = p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : p.context?.type === 'wave' ? 'own' : null;
   const waveOn = activeSource !== null;

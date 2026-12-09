@@ -316,15 +316,16 @@ function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'statu
 }
 
 /** Desktop mini-player: the same window, shrunk (one audio engine), optionally above other windows. */
-export function CompactToggle() {
+export function CompactToggle({ labeled = false }: { labeled?: boolean } = {}) {
   const { tr } = useT();
   const [on, setOn] = useState(document.documentElement.classList.contains('compact'));
   const [onTop, setOnTop] = useState(true);
   useEffect(() => { void desktop!.getSettings().then((s) => { setOn(s.compact); setOnTop(s.compactOnTop); }); return desktop!.onCompact(setOn); }, []);
   return <>
     {on && <button className={`icon-btn compact-only ${onTop ? 'on' : ''}`} aria-pressed={onTop} aria-label={tr('Поверх других окон', 'Always on top')} title={tr('Поверх других окон', 'Always on top')} onClick={() => void desktop!.setCompact(true, !onTop).then((r) => setOnTop(r.onTop))}><PushPin size={18} weight={onTop ? 'fill' : 'regular'} /></button>}
-    <button className="icon-btn" aria-label={on ? tr('Развернуть окно', 'Expand window') : tr('Мини-плеер', 'Mini player')} title={on ? tr('Развернуть', 'Expand') : tr('Мини-плеер', 'Mini player')} onClick={() => void desktop!.setCompact(!on, onTop)}>
+    <button className={labeled ? 'pb-action' : 'icon-btn'} data-dismiss={labeled || undefined} aria-label={on ? tr('Развернуть окно', 'Expand window') : tr('Мини-плеер', 'Mini player')} title={on ? tr('Развернуть', 'Expand') : tr('Мини-плеер', 'Mini player')} onClick={() => void desktop!.setCompact(!on, onTop)}>
       {on ? <ArrowsOut size={18} /> : <PictureInPicture size={18} />}
+      {labeled && (on ? tr('Развернуть окно', 'Expand window') : tr('Мини-плеер', 'Mini player'))}
     </button>
   </>;
 }
@@ -350,14 +351,14 @@ function SleepMenu() {
   const left = sleepLeft(mode);
   const [custom, setCustom] = useState(false);
   const close = (e: React.MouseEvent) => (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
-  return <details className="sleep-menu" ref={details} onToggle={(e) => setOpen(e.currentTarget.open)}
+  return <details className="sleep-menu pb-sleep" ref={details} onToggle={(e) => setOpen(e.currentTarget.open)}
     onKeyDown={(e) => {
       if (e.key !== 'Escape' || !e.currentTarget.open) return;
       e.stopPropagation();
       e.currentTarget.open = false;
       e.currentTarget.querySelector('summary')?.focus();
     }}>
-    <summary className={`icon-btn ${mode ? 'on' : ''}`} aria-label={mode ? tr('Таймер сна включён', 'Sleep timer active') : tr('Таймер сна', 'Sleep timer')} title={mode ? (left !== null ? `${tr('Сон через', 'Sleep in')} ${fmtTime(left)}` : tr('Сон в конце очереди', 'Sleep at end of queue')) : tr('Таймер сна', 'Sleep timer')}><MoonStars size={19} weight={mode ? 'fill' : 'regular'} /></summary>
+    <summary className={`pb-action ${mode ? 'on' : ''}`} aria-label={mode ? tr('Таймер сна включён', 'Sleep timer active') : tr('Таймер сна', 'Sleep timer')}><MoonStars size={19} weight={mode ? 'fill' : 'regular'} /> {tr('Таймер сна', 'Sleep timer')}</summary>
     <div role="menu">
       <p className="caption muted">{mode ? (left !== null ? `${tr('Музыка затихнет через', 'Playback fades out in')} ${fmtTime(left)}` : tr('Затихнет в конце очереди', 'Stops at end of queue')) : tr('Плавно остановить музыку', 'Fade out playback')}</p>
       {[15, 30, 60].map((m) => <button key={m} role="menuitem" onClick={(e) => { sleepMinutes(m); close(e); }}>{tr(`Через ${m} мин`, `In ${m} min`)}</button>)}
@@ -386,13 +387,39 @@ export function PlayerBar() {
   const setPanel = useApp((s) => s.setPanel);
   const setFull = useApp((s) => s.setFullPlayer);
   const room = useRoomStore((s) => s.room);
-  const roomConnection = useRoomStore((s) => s.connectionState);
   const roomCtx = useOptionalListenRoom();
-  const [reactPopOpen, setReactPopOpen] = useState(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const t = trackOf(p.queue[p.index]?.trackId);
   const blend = useBlend(p);
   const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
+  const nextTitle = upcoming?.title ?? p.continuation;
   useArtColor(blend.from?.coverUrl ?? t?.coverUrl, blend.to?.coverUrl, blend.k);
+
+  const closeMore = () => {
+    if (!details.current) return;
+    details.current.open = false;
+    details.current.querySelector('summary')?.focus();
+  };
+  useEffect(() => {
+    if (!moreOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!details.current?.contains(event.target as Node) && details.current) details.current.open = false;
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMore();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [moreOpen]);
+
   return (
     <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={tr('Плеер', 'Player')}>
       <div className="pb-left">
@@ -402,101 +429,63 @@ export function PlayerBar() {
               <Swap k={t.id}><Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} /></Swap>
             </button>
             <div className="pb-track-info">
-              <div className="t-title ellipsis">
-                <Swap k={t.id}>{t.title}</Swap>
-              </div>
+              <div className="t-title ellipsis"><Swap k={t.id}>{t.title}</Swap></div>
               <div className="small muted ellipsis"><Swap k={t.id}><TrackArtists track={t} /></Swap></div>
             </div>
-            {dock.showMixControls && <MixActions p={p} compact />}
           </>
-        ) : (
-          <span className="small dim">{tr('Ничего не играет', 'Nothing playing')}</span>
-        )}
+        ) : <span className="small dim pb-track-info">{tr('Ничего не играет', 'Nothing playing')}</span>}
+        <div className="pb-tools">
+          <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label={tr('Нравится', 'Like')} title={tr('Нравится', 'Like')} disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
+            <Heart size={20} weight={t?.reaction && t.reaction > 0 ? 'fill' : 'regular'} />
+          </button>
+          <details className="pb-more" ref={details} onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
+            <summary className="icon-btn" aria-label={tr('Действия плеера', 'Player actions')} title={tr('Действия плеера', 'Player actions')}><DotsThree size={22} weight="bold" /></summary>
+            {moreOpen && <div className="pb-more-panel" role="group" aria-label={tr('Действия плеера', 'Player actions')} onClick={(event) => {
+              if ((event.target as Element).closest('[data-dismiss]')) closeMore();
+            }}>
+              <button className="pb-action" data-dismiss aria-pressed={panel === 'lyrics'} disabled={!t} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')}><MicrophoneStage size={18} /> {tr('Текст песни', 'Lyrics')}</button>
+              <button className="pb-action" data-dismiss aria-pressed={panel === 'sound'} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}><SlidersHorizontal size={18} /> {tr('Звук', 'Sound')}</button>
+              <button className="pb-action" data-dismiss onClick={() => go('/diagnostics')}><ChartLine size={18} /> {tr('Диагностика AutoMix', 'AutoMix diagnostics')}</button>
+              {dock.showMixControls && t && <MixActions p={p} compact />}
+              {!desktop && <SleepMenu />}
+              <a className="pb-action" data-dismiss href="#/room"><UsersThree size={18} /> {room ? tr(`Комната ${room.code} · ${room.members.length}`, `Room ${room.code} · ${room.members.length}`) : tr('Совместное прослушивание', 'Listen Together')}</a>
+              {room && roomCtx && (
+                <div className="pb-room-reactions" role="group" aria-label={tr('Быстрые реакции комнаты', 'Quick room reactions')}>
+                  {QUICK_ROOM_REACTIONS.map((emoji) => {
+                    const [ru, en] = REACTION_LABELS[emoji] ?? [emoji, emoji];
+                    return <button key={emoji} type="button" className="icon-btn" aria-label={tr(ru, en)} title={tr(ru, en)} onClick={() => void roomCtx.sendReaction(emoji)}><RoomReactionIcon emoji={emoji} size={19} /></button>;
+                  })}
+                </div>
+              )}
+              {desktop && <CompactToggle labeled />}
+              <PluginWidgets slot="player-bar" />
+            </div>}
+          </details>
+        </div>
       </div>
       <div className="pb-center">
         <Controls p={p} />
         <SeekSlot trackId={t?.id} />
       </div>
       <div className="pb-right">
-        <div className="pb-right-top">
-          <PluginWidgets slot="player-bar" />
-          {room && (
-            <div className="pb-room-wrap">
-              {reactPopOpen && roomCtx && (
-                <div className="pb-room-react-pop" role="group" aria-label={tr('Быстрые реакции комнаты', 'Quick room reactions')}>
-                  {QUICK_ROOM_REACTIONS.map((emoji) => {
-                    const [ru, en] = REACTION_LABELS[emoji] ?? [emoji, emoji];
-                    return (
-                      <button key={emoji} type="button" aria-label={tr(ru, en)} title={tr(ru, en)} onClick={() => void roomCtx.sendReaction(emoji)}>
-                        <RoomReactionIcon emoji={emoji} size={20} />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <button
-                type="button"
-                className="pb-room-react-btn"
-                aria-expanded={reactPopOpen}
-                aria-label={tr('Отправить реакцию в комнату', 'Send room reaction')}
-                title={tr('Быстрая реакция', 'Quick reaction')}
-                onClick={() => setReactPopOpen((v) => !v)}
-              >
-                <RoomReactionIcon emoji="🔥" size={16} />
-              </button>
-              <a
-                href="#/room"
-                className={`pb-room-pill ${roomConnection}`}
-                title={tr(`Комната ${room.code} · участников: ${room.members.length}`, `Room ${room.code} · members: ${room.members.length}`)}
-                aria-label={tr(`Комната ${room.code}`, `Room ${room.code}`)}
-              >
-                <span className="pb-room-dot" aria-hidden="true" />
-                <span>{room.code}</span>
-                <span className="pb-room-count">· {room.members.length}</span>
-              </a>
-            </div>
-          )}
-          {dock.showNextPreview ? <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={upcoming ? `${tr('Дальше', 'Up next')}: ${upcoming.title}. ${tr('Открыть очередь', 'Open queue')}` : tr('Очередь', 'Queue')}>
-            {upcoming ? <><Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={30} /><span><span>{tr('Дальше', 'Up next')}</span><strong>{upcoming.title}</strong></span><Queue size={16} /></>
-              : p.continuation ? <><span><span>{tr('Дальше', 'Up next')}</span><strong>{p.continuation}</strong></span><Queue size={16} /></> : <span>{tr('Ваша очередь', 'Your queue')} <Queue size={16} /></span>}
-          </button> : <button className="icon-btn" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={tr('Очередь', 'Queue')}>
-            <Queue size={19} />
-          </button>}
-        </div>
-        <div className="pb-tools">
-        <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label={tr('Нравится', 'Like')} title={tr('Нравится', 'Like')} disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
-          <Heart size={19} weight={t?.reaction && t.reaction > 0 ? 'fill' : 'regular'} />
-        </button>
-        <button className="icon-btn" aria-label={tr('Диагностика AutoMix', 'AutoMix diagnostics')} onClick={() => go('/diagnostics')}>
-          <ChartLine size={20} />
-        </button>
-        {!desktop && <SleepMenu />}
-        <button className="icon-btn" aria-pressed={panel === 'lyrics'} aria-label={tr('Текст песни', 'Lyrics')} title={tr('Текст', 'Lyrics')} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} disabled={!t}>
-          <MicrophoneStage size={20} />
-        </button>
-        <button className="icon-btn" aria-pressed={panel === 'sound'} aria-label={tr('Звук', 'Sound')} title={tr('Звук', 'Sound')} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}>
-          <SlidersHorizontal size={20} />
-        </button>
-        {!room && (
-          <button
-            className="icon-btn"
-            aria-label={tr('Совместное прослушивание', 'Listen Together')}
-            title={tr('Совместное прослушивание', 'Listen Together')}
-            onClick={() => go('/room')}
-          >
-            <UsersThree size={20} />
+        {dock.showNextPreview && nextTitle && (
+          <button className="pb-next-preview" aria-pressed={queueOpen}
+            aria-label={`${tr('Дальше', 'Up next')}: ${nextTitle}. ${tr('Открыть очередь', 'Open queue')}`}
+            title={nextTitle} onClick={() => setQueueOpen(!queueOpen)}>
+            {upcoming && <Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={25} />}
+            <span>{tr('Дальше', 'Up next')}</span><strong>{nextTitle}</strong><Queue size={15} aria-hidden="true" />
           </button>
         )}
-        {dock.showVolume && <Volume p={p} />}
-        <button className="icon-btn" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}>
-          <ArrowsOutSimple size={18} />
-        </button>
-        {desktop && <CompactToggle />}
+        <div className="pb-right-controls">
+          <button className="icon-btn" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={tr('Очередь', 'Queue')}><Queue size={20} /></button>
+          {dock.showVolume && <Volume p={p} />}
+          <button className="icon-btn pb-fullscreen" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} title={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}><ArrowsOutSimple size={19} /></button>
         </div>
       </div>
     </footer>
   );
 }
+
 
 function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string; compact?: boolean; mini?: boolean }) {
   const p = useApp(useShallow(({ player }) => ({

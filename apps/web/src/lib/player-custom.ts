@@ -34,8 +34,9 @@ export const PLAYER_BLOCKS = {
 export const HOME_BLOCKS = {
   greeting: 'Приветствие и поиск',
   featured: 'Волна и текущее прослушивание',
+  recent: 'Недавнее прослушивание',
+  forYou: 'Для тебя',
   shortcuts: 'Быстрые ссылки',
-  recent: 'Недавно добавленные',
   liked: 'Любимое',
   playlists: 'Плейлисты',
   albums: 'Альбомы',
@@ -105,6 +106,7 @@ const PENDING_KEY = STORAGE_KEY + '.pending';
 const STYLE_EL_ID = 'mora-custom-player-css';
 const ALL_BLOCKS = Object.keys(PLAYER_BLOCKS) as PlayerBlockId[];
 const ALL_HOME_BLOCKS = Object.keys(HOME_BLOCKS) as HomeBlockId[];
+const PREVIOUS_HOME_ORDER = ['greeting', 'featured', 'shortcuts', 'recent', 'liked', 'playlists', 'albums', 'forgotten', 'import'];
 
 export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
   label: string;
@@ -225,7 +227,7 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
   home: { order: ALL_HOME_BLOCKS, hidden: [] },
   sidebar: { order: [...SIDEBAR_GROUPS], hidden: [] },
-  dock: { showMixControls: true, showNextPreview: true, showVolume: true },
+  dock: { showMixControls: true, showNextPreview: false, showVolume: true },
   app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null, showRoomReactions: true },
   blocks: [],
   customCss: '',
@@ -270,7 +272,7 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
   "preset": "custom",
   "scrubberStyle": "bar",
   "layout": { "showControlPanel": true, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next"], "hiddenBlocks": [] },
-  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import"], "hidden": [] },
+  "home": { "order": ["greeting", "featured", "recent", "forYou", "shortcuts", "liked", "playlists", "albums", "forgotten", "import"], "hidden": [] },
   "blocks": [{ "id": "custom-note", "area": "player", "title": "Мой блок", "text": "Подпись", "href": "#/library" }],
   "customVars": { "--accent": "#ff6b8b" },
   "customCss": "[data-custom-block=custom-note] { border-radius: 0; }"
@@ -363,9 +365,12 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const blocks = sanitizeBlocks(r.blocks);
   const controlIds = [...base.layout.controlsOrder, ...blocks.filter((block) => block.area === 'player').map((block) => block.id)];
   const homeIds = [...ALL_HOME_BLOCKS, ...blocks.filter((block) => block.area === 'home').map((block) => block.id)];
-  const homeOrder = sanitizeIds(r.home?.order, homeIds);
+  let homeOrder = sanitizeIds(r.home?.order, homeIds);
   // The greeting used to sit outside the editor, always above the other sections.
   if (!homeOrder.includes('greeting')) homeOrder.unshift('greeting');
+  if (homeOrder.length === PREVIOUS_HOME_ORDER.length && PREVIOUS_HOME_ORDER.every((id, index) => id === homeOrder[index])) {
+    homeOrder = ALL_HOME_BLOCKS;
+  }
   const customVars: Record<string, string> = {};
   if (r.customVars && typeof r.customVars === 'object') {
     for (const [k, v] of Object.entries(r.customVars)) {
@@ -406,7 +411,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
     },
     dock: {
       showMixControls: boolChoice(r.dock?.showMixControls, true),
-      showNextPreview: boolChoice(r.dock?.showNextPreview, true),
+      showNextPreview: boolChoice(r.dock?.showNextPreview, DEFAULT_PLAYER_CUSTOM.dock.showNextPreview),
       showVolume: boolChoice(r.dock?.showVolume, true),
     },
     app: {
