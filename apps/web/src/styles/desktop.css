@@ -112,9 +112,15 @@
     var(--surface-1);
 }
 
+@media (min-width: 768px) {
+  :root.desktop .app > .player-bar.studio-dock {
+    /* Keep the bottom edge square even with a custom appearance radius. */
+    border-radius: var(--mora-radius, 22px) var(--mora-radius, 22px) 0 0 !important;
+  }
+}
+
 @media (min-width: 768px) and (not (prefers-reduced-transparency: reduce)) {
   .desktop .app > .player-bar.studio-dock {
-    border-radius: 22px;
     background:
       radial-gradient(85% 115% at 20% 105%, rgb(var(--art) / .52), transparent 78%),
       var(--dock-bg);

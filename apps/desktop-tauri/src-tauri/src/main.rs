@@ -634,20 +634,17 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             let top = value["onTop"].as_bool()
                 .unwrap_or_else(|| state.prefs.lock().unwrap()["compactOnTop"].as_bool().unwrap_or(true));
             if on {
-                let enter = {
-                    let mut previous = state.compact.lock().unwrap();
-                    if previous.is_none() {
-                        let maximized = window.is_maximized().map_err(|e| e.to_string())?;
-                        if maximized { window.unmaximize().map_err(|e| e.to_string())?; }
-                        *previous = Some(CompactRestore {
-                            position: window.outer_position().map_err(|e| e.to_string())?,
-                            size: window.inner_size().map_err(|e| e.to_string())?,
-                            maximized,
-                        });
-                        true
-                    } else { false }
-                };
+                let enter = state.compact.lock().unwrap().is_none();
                 if enter {
+                    // Unmaximizing can dispatch window events that also read compact state.
+                    let maximized = window.is_maximized().map_err(|e| e.to_string())?;
+                    if maximized { window.unmaximize().map_err(|e| e.to_string())?; }
+                    let previous = CompactRestore {
+                        position: window.outer_position().map_err(|e| e.to_string())?,
+                        size: window.inner_size().map_err(|e| e.to_string())?,
+                        maximized,
+                    };
+                    *state.compact.lock().unwrap() = Some(previous);
                     let size = tauri::LogicalSize::new(COMPACT_WIDTH, COMPACT_HEIGHT);
                     window.set_min_size(Some(size)).map_err(|e| e.to_string())?;
                     window.set_max_size(Some(size)).map_err(|e| e.to_string())?;
