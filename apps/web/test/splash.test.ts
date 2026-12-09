@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BEAT, markPath, setSplashEnabled, splashEnabled, T } from '../src/lib/splash.ts';
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it('skips background launches and releases the overlay when hidden, without replaying', async () => {
+it.each(['hidden', 'stalled'] as const)('clears a %s startup overlay without replaying it', async (reason) => {
+  vi.useFakeTimers();
   vi.resetModules();
   const splash = await import('../src/lib/splash.ts');
   const listeners = new Map<string, () => void>();
@@ -24,8 +25,12 @@ it('skips background launches and releases the overlay when hidden, without repl
   splash.playSplash(options);
   expect(doc.body.append).toHaveBeenCalledOnce();
   expect(splash.splashing).toBe(true);
-  doc.hidden = true;
-  listeners.get('visibilitychange')!();
+  if (reason === 'hidden') {
+    doc.hidden = true;
+    listeners.get('visibilitychange')!();
+  } else {
+    await vi.advanceTimersByTimeAsync(15_000);
+  }
   expect(splash.splashing).toBe(false);
   expect(root.remove).toHaveBeenCalledOnce();
   doc.hidden = false;
@@ -77,8 +82,9 @@ it.each([
   vi.useFakeTimers(); vi.resetModules();
   const frames: FrameRequestCallback[] = [];
   const visibility = new Set<() => void>();
-  const metrics = { width: 20, fontBoundingBoxAscent: 20, fontBoundingBoxDescent: 4, actualBoundingBoxRight: 20, actualBoundingBoxLeft: 0, actualBoundingBoxAscent: 20, actualBoundingBoxDescent: 4, addColorStop: vi.fn() };
-  const draw = new Proxy({}, { get: (_target, key) => key === 'measureText' ? () => metrics : vi.fn(() => metrics) });
+  const metrics = { width: 20, fontBoundingBoxAscent: 20, fontBoundingBoxDescent: 4, actualBoundingBoxRight: 20, actualBoundingBoxLeft: 0, actualBoundingBoxAscent: 20, actualBoundingBoxDescent: 4, addColorStop: () => {} };
+  const drawingOperation = () => metrics;
+  const draw = new Proxy({}, { get: () => drawingOperation });
   const root = { style: {}, setAttribute: vi.fn(), append: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), remove: vi.fn() };
   const doc = { hidden: true, createElement: (tag: string) => tag === 'canvas' ? { getContext: () => draw } : root,
     body: { append: vi.fn() }, documentElement: { dataset: { motion }, classList: { contains: () => cover, add: vi.fn(), remove: vi.fn() } },

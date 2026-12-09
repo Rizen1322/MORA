@@ -247,11 +247,10 @@ export function HomePage() {
       ),
     import: loaded && all.length === 0 ? (
       <section className="section">
-          <div className="empty">
+        <div className="empty home-library-empty">
             <h2>{tr('Добавьте свою музыку', 'Add your music')}</h2>
-            <p>{tr('Перетащите файлы или целую папку в это окно либо выберите их вручную. Приложение прочитает теги и обложки, проанализирует темп, тональность и структуру треков, чтобы сводить их между собой.', 'Drag and drop files or folders here, or select them manually. MORA will read tags and artwork and analyze tempo, key, and structure for seamless AutoMix.')}</p>
+          <p>{tr('Перетащите сюда аудиофайлы или добавьте папку, чтобы слушать свою коллекцию и сводить треки с AutoMix.', 'Drop audio files here or add a folder to listen to your collection and mix tracks with AutoMix.')}</p>
             <ImportActions />
-            <p className="caption dim">{tr('Не знаете, с чего начать? В папке проекта examples/library есть демонстрационные треки, синтезированные самим приложением.', 'Not sure where to start? The examples/library folder contains synthesized demo tracks ready to test.')}</p>
           </div>
       </section>
     ) : all.length > 0 && (

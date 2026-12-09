@@ -64,7 +64,8 @@ export function markPath(step = 4): [number, number][] {
 function paperTile() {
   const c = document.createElement('canvas');
   c.width = c.height = 160;
-  const g = c.getContext('2d')!;
+  const g = c.getContext('2d');
+  if (!g) return c;
   const r = rng(11);
   for (let i = 0; i < 1400; i++) { g.fillStyle = `rgba(70,50,20,${0.02 + r() * 0.05})`; g.fillRect(r() * 160, r() * 160, 1, 1); }
   g.lineWidth = 0.6;
@@ -120,12 +121,12 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
   root.append(cv);
   const g = cv.getContext('2d') as Ctx | null;
   if (!g) { release(); return; }
-  document.body.append(root);
-  splashing = true;
-
   const P = markPath();
   const fringe = Array.from({ length: 181 }, rng(5));
-  const tooth = g.createPattern(paperTile(), 'repeat');
+  let tooth: CanvasPattern | null = null;
+  try { tooth = g.createPattern(paperTile(), 'repeat'); } catch { /* The paper can render without grain. */ }
+  document.body.append(root);
+  splashing = true;
   let W = 0, H = 0, q = 1;
   let dotX = 0, dotY = 0, dotR = 0, aimed = false;
   // `?splash=2.6` holds the scene at that second, for design review
@@ -154,12 +155,14 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
   const skip = () => { if (fade < 0) { fade = st; fadeLen = 0.35; } };
   const stop = () => {
     done = true;
+    clearTimeout(deadline);
     root.removeEventListener('pointerdown', skip);
     removeEventListener('keydown', skip, true);
     document.removeEventListener('visibilitychange', hidden);
     root.remove();
     release();
   };
+  const deadline = freeze ? undefined : setTimeout(stop, (MAX_WAIT + T.end) * 1000);
   const hidden = () => { if (document.hidden) stop(); };
   document.addEventListener('visibilitychange', hidden);
   root.addEventListener('pointerdown', skip);
@@ -208,6 +211,7 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
 
   const frame = (now: number) => {
     if (done) return;
+    if (innerWidth <= 0 || innerHeight <= 0) { nextFrame(); return; }
     const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
     last = now;
     wall += dt;
@@ -370,9 +374,17 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
         if (k >= 1) { done = true; stop(); setTimeout(() => document.documentElement.classList.remove('splash-reveal'), 1200); return; }
       }
     }
-    requestAnimationFrame(frame);
+    nextFrame();
   };
-  requestAnimationFrame(frame);
+  const nextFrame = () => {
+    requestAnimationFrame((now) => {
+      try { frame(now); } catch (error) {
+        stop();
+        console.warn('MORA startup animation', error);
+      }
+    });
+  };
+  nextFrame();
 }
 
 const SPLASH_KEY = 'mora.splash';

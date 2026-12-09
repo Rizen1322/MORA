@@ -33,6 +33,8 @@
 
 .pref-card {
   min-width: 0;
+  container-name: prefs-card;
+  container-type: inline-size;
   border-radius: 18px;
   background: var(--surface-2);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -111,6 +113,19 @@
 }
 
 .pref-row.wide .pref-control { min-width: 240px; }
+.pref-row:has(.dj-profile-grid) { grid-template-columns: minmax(0, 1fr); }
+.pref-row:has(.dj-profile-grid) .pref-control { min-width: 0; justify-content: flex-start; }
+@container prefs-card (max-width: 560px) {
+  .pref-row.wide { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .pref-row.wide .pref-control { min-width: 0; justify-content: flex-start; }
+  .pref-row.wide .range { max-width: none; }
+}
+@container prefs-card (max-width: 350px) {
+  .pref-card .dj-profile-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container prefs-card (min-width: 700px) {
+  .pref-card .dj-profile-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .pref-control .range { width: 160px; flex: 1 1 120px; }
 .pref-control .select { max-width: 100%; }
 .pref-control .setting-value { min-width: 54px; text-align: right; }

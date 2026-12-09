@@ -510,9 +510,7 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
         }
         "window-close" => { window.close().map_err(|e| e.to_string())?; Ok(Value::Null) }
         "window-focus" => {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+            show_window(window);
             Ok(Value::Null)
         }
         "close-to-tray" => {
@@ -787,7 +785,8 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     let origin = format!("http://127.0.0.1:{port}");
     let script = include_str!("../../bridge.js").replace("__MORA_ACCESS_TOKEN__", &token).replace("__MORA_PORT__", &port.to_string()).replace("__MORA_VERSION__", env!("CARGO_PKG_VERSION"));
     let trusted = origin.clone();
-    let hidden = env::var_os("AUTOMIX_TEST").is_some();
+    let testing = env::var_os("AUTOMIX_TEST").is_some();
+    let hidden = testing && env::var_os("AUTOMIX_TEST_VISIBLE").is_none();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(format!("{origin}/").parse()?))
         .title("MORA").decorations(false).inner_size(1280.0, 820.0).min_inner_size(960.0, 680.0).visible(false)
         .background_color(tauri::window::Color(12, 13, 15, 255))
@@ -795,7 +794,7 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
         // Tauri's native file-drop handler swallows HTML5 drag-and-drop in WebView2 (queue, playlists).
         .disable_drag_drop_handler()
         .on_navigation(move |url| url.origin().ascii_serialization() == trusted);
-    if hidden {
+    if testing {
         if let Ok(args) = env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") { builder = builder.additional_browser_args(&args); }
     }
     let window = builder.build()?;
@@ -825,7 +824,7 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     // The window is built hidden and only then placed: building it visible made
     // Windows show it at the default spot first and jump to the saved bounds later.
     if !hidden { show_window(&window); }
-    if !hidden {
+    if !testing {
         register_mora_protocol();
         let initial_state = app.state::<Session>().tray_state.lock().unwrap().clone();
         let menu = build_tray_menu(app, &initial_state)?;
