@@ -131,8 +131,8 @@ function CatalogNav() {
   return <div className="catalog-nav"><button className="icon-btn" aria-label={tr('Назад', 'Back')} onClick={() => history.length > 1 ? history.back() : go('/yandex')}><ArrowLeft size={21} /></button>
     <a href="#/yandex"><MagnifyingGlass size={17} />{tr('Поиск', 'Search')}</a><span>{tr('Яндекс Музыка', 'Yandex Music')}</span></div>;
 }
-function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
-  return <section className="catalog-section"><div className="catalog-section-heading"><h2>{title}</h2>{action}</div>{children}</section>;
+function Section({ title, children, action, reveal = false }: { title: string; children: ReactNode; action?: ReactNode; reveal?: boolean }) {
+  return <section className={reveal ? 'catalog-section discovery-result-arrival' : 'catalog-section'}><div className="catalog-section-heading"><h2>{title}</h2>{action}</div>{children}</section>;
 }
 function ArtistCard({ artist, onVisit }: { artist: CatalogArtistRef; onVisit?: () => void }) {
   const { tr } = useT();
@@ -289,7 +289,7 @@ export function YandexSearchPage() {
       label={scope === 'local' ? tr('Поиск в медиатеке', 'Search library') : tr('Поиск в Яндекс Музыке', 'Search Yandex Music')}
       resultsId="catalog-search-results" maxLength={300}
       onQuery={updateQuery} onCommit={() => { rememberQuery(query); setSettled(query.trim()); }}
-      filterLabel={tr('Тип результатов', 'Result type')}
+      filterLabel={tr('Тип результатов', 'Result type')} selectedFilter={scope}
       filters={SCOPES.map(([id, label, enLabel]) => <button key={id} type="button" aria-pressed={scope === id}
         onClick={() => changeScope(id)}>{tr(label, enLabel)}</button>)}
       destination={{ href: `#/search?${new URLSearchParams({ q: query })}`, label: tr('Другие источники', 'Other sources') }} />
@@ -307,7 +307,7 @@ export function YandexSearchPage() {
       : !hasResults && !saved.length ? <SearchEmpty title={tr('Найдите музыку в каталоге', 'Find music in the catalog')}
         detail={tr('Введите название трека, имя исполнителя или название альбома.', 'Enter a track title, an artist name, or an album title.')} />
       : <>
-        {shownQuery && scope === 'all' && (bestArtist || bestAlbum || bestTrack) && <Section title={tr('Лучшее совпадение', 'Top result')}>
+        {shownQuery && scope === 'all' && (bestArtist || bestAlbum || bestTrack) && <Section key={result.best?.id} reveal title={tr('Лучшее совпадение', 'Top result')}>
           {bestArtist ? <a className="catalog-best" href={catalogArtistHref(bestArtist.id)} onClick={remember}><Cover url={bestArtist.imageUrl} seed={bestArtist.id} round size={104} /><div><span>{tr('Исполнитель', 'Artist')}</span><h3>{bestArtist.name}</h3><span>{tr('Открыть страницу →', 'Open page →')}</span></div></a>
             : bestAlbum ? <a className="catalog-best" href={catalogAlbumHref(bestAlbum.id)} onClick={remember}><Cover url={bestAlbum.imageUrl} seed={bestAlbum.id} size={104} /><div><span>{albumKind(bestAlbum.type)}</span><h3>{bestAlbum.title}</h3><span>{bestAlbum.artists.map((a) => a.name).join(', ')}</span></div></a>
             : bestTrack && <div className="catalog-best"><Cover url={catalogCoverUrl(bestTrack, (() => { const id = catalogPlayer.known(bestTrack); return id ? useApp.getState().tracks.get(id)?.coverUrl : null; })())} seed={bestTrack.externalId} size={104} /><div><span>{tr('Трек', 'Track')}</span><h3>{bestTrack.title}</h3><span>{bestTrack.artist}</span><button className="btn btn-primary btn-sm" onClick={() => { remember(); void catalogPlayer.play(result.tracks, result.tracks.indexOf(bestTrack), { type: 'search', label: shownQuery }); }}><Play size={15} weight="fill" />{tr('Слушать', 'Play')}</button></div></div>}

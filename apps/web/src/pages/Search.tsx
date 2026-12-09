@@ -139,7 +139,7 @@ export function SearchPage() {
     <h1 className="page-title">{t('nav.search')}</h1>
     <SearchControls query={query} input={input} placeholder={tr('Исполнитель, трек или ссылка', 'Artist, track, or link')}
       label={t('titlebar.search')} resultsId="search-results" maxLength={200} onQuery={updateQuery} onCommit={() => setSettled(query.trim())}
-      filterLabel={tr('Где искать', 'Where to search')}
+      filterLabel={tr('Где искать', 'Where to search')} selectedFilter={filter}
       filters={FILTERS.map(([f, ruLabel, enLabel]) => <button key={f} type="button" aria-pressed={filter === f}
         onClick={() => changeFilter(f)}>{isEn ? enLabel : ruLabel}</button>)}
       destination={yandex ? { href: `#/yandex?${new URLSearchParams({ q: query, type: 'all' })}`, label: tr('Яндекс Музыка', 'Yandex Music') } : undefined} />
@@ -169,7 +169,9 @@ export function SearchPage() {
         {slot.status === 'loading' && !items.length && <div className="search-skeleton" aria-hidden="true">{Array.from({ length: 3 }, (_, i) => <i key={i} />)}</div>}
         {slot.status === 'error' && <div className="search-error" role="alert"><span>{slot.error}</span><button className="btn btn-ghost btn-sm" onClick={() => run(src, settled)}><ArrowClockwise size={15} /> {tr('Повторить', 'Retry')}</button></div>}
         {slot.status === 'done' && !items.length && <p className="muted small">{tr('Ничего не нашлось.', 'Nothing found.')}</p>}
-        {items.map((t, i) => <PublicRow key={t.externalId} t={t} id={`${src}:${t.externalId}`} active={false} onPlay={() => playPublic(src, i)} />)}
+        {items.length > 0 && <div className="discovery-result-arrival" key={slot.displayedQuery}>
+          {items.map((t, i) => <PublicRow key={t.externalId} t={t} id={`${src}:${t.externalId}`} active={false} onPlay={() => playPublic(src, i)} />)}
+        </div>}
       </section>)}
     </div>
   </div>;
