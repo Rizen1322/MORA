@@ -147,6 +147,7 @@
     appUpdateStatus: () => invoke('/api/desktop/app-update'), appUpdateCheck: updateAction('check'), appUpdateDownload: updateAction('download'),
     appUpdateCancel: updateAction('cancel'), onAppUpdate: subscribe(updateListeners),
     openReleaseNotes: () => shell('open-release-notes'),
+    openYandexToken: () => shell('open-yandex-token'),
     appUpdateInstall: async () => {
       const status = await invoke('/api/desktop/app-update');
       if (status.phase !== 'downloaded') throw Error('Сначала скачайте обновление');

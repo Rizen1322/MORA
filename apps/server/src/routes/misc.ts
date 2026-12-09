@@ -4,7 +4,8 @@ import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeDjGenreRules,
 import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
 import { sanitizeNativeAppearance } from '../native-appearance.ts';
-import { kvSet, q } from '../db.ts';
+import { kvGet, kvSet, q } from '../db.ts';
+import { hasSecureProviderStorage } from '../providers/base.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
 import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
@@ -64,6 +65,15 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     reply.raw.write(': connected\n\n');
     events.add(reply);
     return reply;
+  });
+
+  app.get('/api/desktop/onboarding', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return { pending: kvGet(db, 'desktopOnboardingPending', false) };
+  });
+  app.post('/api/desktop/onboarding', async () => {
+    kvSet(db, 'desktopOnboardingPending', false);
+    return { ok: true };
   });
 
   app.get('/api/settings', async () => getSettings(db));
@@ -185,7 +195,10 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
 
   app.get<{ Querystring: { force?: string } }>('/api/providers', async (req) => ({ providers: await providers.infos(req.query.force === '1') }));
 
-  app.post<{ Params: { id: string }; Body: { config?: Record<string, string>; secret?: Record<string, string> } }>('/api/providers/:id/connect', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { config?: Record<string, string>; secret?: Record<string, string>; requireSecureStorage?: boolean } }>('/api/providers/:id/connect', async (req, reply) => {
+    if (req.body?.requireSecureStorage === true && !hasSecureProviderStorage) {
+      return reply.code(503).send({ error: 'Защищённое хранилище недоступно' });
+    }
     const p = providers.get(req.params.id);
     if (!p?.connect) return reply.code(400).send({ error: 'источник нельзя подключить' });
     try {
@@ -193,7 +206,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       events.emit({ type: 'providers' });
       return { ok: true, info: await p.info(true) };
     } catch (e) {
-      return reply.code(422).send({ error: (e as Error).message });
+      return reply.code(422).send({ error: req.body?.requireSecureStorage === true ? 'Не удалось подтвердить токен. Проверьте его и подключение к интернету.' : (e as Error).message });
     }
   });
 

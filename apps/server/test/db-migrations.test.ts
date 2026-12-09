@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
-import { openDb } from '../src/db.ts';
+import { kvGet, kvSet, openDb } from '../src/db.ts';
 
 const LATEST_VERSION = 3;
 
@@ -89,6 +89,7 @@ describe('versioned SQLite migrations', () => {
     const db = openDb(tempDir());
     try {
       expect(userVersion(db)).toBe(LATEST_VERSION);
+      expect(kvGet(db, 'desktopOnboardingPending', false)).toBe(true);
       expect(tables(db)).toEqual([
         'analysis', 'kv', 'meta', 'playlist_deletions', 'playlist_tracks', 'playlists', 'plays', 'providers', 'reactions',
         'smart_playlists', 'track_bindings', 'track_sources', 'tracks', 'transition_cache',
@@ -109,6 +110,7 @@ describe('versioned SQLite migrations', () => {
     const db = openDb(dir);
     try {
       expect(userVersion(db)).toBe(LATEST_VERSION);
+      expect(kvGet(db, 'desktopOnboardingPending', false)).toBe(false);
       expect(columns(db, 'tracks')).toEqual(expect.arrayContaining(['saved', 'pinned']));
       expect(columns(db, 'transition_log')).toEqual(expect.arrayContaining(['rating', 'rating_reason', 'rated_at']));
       expect(db.prepare('SELECT id, content_hash, title FROM tracks').all()).toEqual([{ id: 't1', content_hash: 'hash1', title: 'Сохранился' }]);
@@ -126,12 +128,14 @@ describe('versioned SQLite migrations', () => {
     const dir = tempDir();
     const first = openDb(dir);
     first.prepare("INSERT INTO tracks(id, content_hash, title, added_at, updated_at) VALUES ('t2', 'hash2', 'На месте', 1, 2)").run();
+    kvSet(first, 'desktopOnboardingPending', false);
     const before = { version: userVersion(first), tables: tables(first), trackColumns: columns(first, 'tracks') };
     first.close();
 
     const second = openDb(dir);
     try {
       expect(userVersion(second)).toBe(before.version);
+      expect(kvGet(second, 'desktopOnboardingPending', true)).toBe(false);
       expect(tables(second)).toEqual(before.tables);
       expect(columns(second, 'tracks')).toEqual(before.trackColumns);
       expect(second.prepare('SELECT title FROM tracks WHERE id = ?').get('t2')).toMatchObject({ title: 'На месте' });

@@ -35,6 +35,10 @@ async function launch() {
     const page = await waitForPage(port, { timeoutMs: 45000 });
     const cdp = await connect(page.webSocketDebuggerUrl);
     await cdp.waitFor('!!window.automixDesktop?.nativeMix && !!document.querySelector("#root")?.textContent', { timeoutMs: 45000 });
+    if (await cdp.evaluate('!!document.querySelector(".ob-step-0 .ob-secondary")')) {
+      await cdp.evaluate("document.querySelector('.ob-step-0 .ob-secondary').click()");
+      await cdp.waitFor('!!document.querySelector(".titlebar")');
+    }
     return { child, cdp, kill, log: () => log };
   } catch (e) { kill(); throw Error(`${e.message}\n${log}`); }
 }

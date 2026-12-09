@@ -251,10 +251,12 @@ const MIGRATIONS: Migration[] = [
 /** Applies every pending migration; each migration, its version bump and meta.schema commit atomically. */
 function migrate(db: Db): void {
   const applied = (db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined)?.user_version ?? 0;
+  const fresh = applied === 0 && !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
   for (const migration of MIGRATIONS) {
     if (migration.version <= applied) continue;
     tx(db, () => {
       migration.up(db);
+      if (fresh && migration.version === 1) kvSet(db, 'desktopOnboardingPending', true);
       db.exec(`PRAGMA user_version = ${migration.version}`);
       // meta.schema predates PRAGMA user_version; keep it in sync for older readers.
       db.prepare("INSERT INTO meta(key, value) VALUES ('schema', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(migration.version));

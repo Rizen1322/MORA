@@ -208,15 +208,26 @@ export function TabBar() {
 }
 
 export function Toasts() {
-  const { t } = useT();
+  const { t, tr } = useT();
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismissToast);
   return (
-    <div className="toasts" role="status" aria-live="polite">
-      {toasts.map((toast) => (
+    <div className="toasts">
+      {toasts.map((toast) => toast.kind === 'error' ? (
+        <div key={toast.id} className="toast error">
+          <span className="toast-error-icon" aria-hidden="true"><WarningCircle size={20} weight="duotone" /></span>
+          <div className="toast-error-content" role="alert">
+            <strong>{tr('Ошибка', 'Error')}</strong>
+            <span>{toast.text}</span>
+          </div>
+          <button type="button" className="toast-error-dismiss" aria-label={t('toast.dismiss')} onClick={() => dismiss(toast.id)}>
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      ) : (
         <div key={toast.id} className={`toast ${toast.kind}`}>
-          {toast.kind === 'error' ? <WarningCircle size={18} color="var(--danger)" /> : toast.kind === 'success' ? <CheckCircle size={18} color="var(--ok)" /> : <Info size={18} />}
-          <span style={{ flex: 1 }}>{toast.text}</span>
+          {toast.kind === 'success' ? <CheckCircle size={18} color="var(--ok)" /> : <Info size={18} />}
+          <span role="status" style={{ flex: 1 }}>{toast.text}</span>
           <button className="icon-btn" style={{ width: 24, height: 24 }} aria-label={t('toast.dismiss')} onClick={() => dismiss(toast.id)}>
             <X size={14} />
           </button>

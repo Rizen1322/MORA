@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource-variable/onest';
 import '@fontsource-variable/unbounded';
@@ -20,10 +20,13 @@ import { App } from './App.tsx';
 import { StartupUpdateBanner } from './components/AppUpdates.tsx';
 import { controller, trackOf, useApp } from './store/app.ts';
 import { useRoomStore } from './store/room.ts';
-import { desktop } from './lib/desktop.ts';
+import { desktop, OPEN_DESKTOP_ONBOARDING } from './lib/desktop.ts';
 import { startNativeUi } from './lib/native-ui.ts';
 import { playSplash, splashEnabled } from './lib/splash.ts';
 import { watchNetwork } from './lib/offline-wave.ts';
+import { api } from './lib/api.ts';
+
+const Onboarding = lazy(() => import('./components/onboarding/Onboarding.tsx'));
 
 // handle for debugging from the browser console: automix.state
 (window as unknown as { automix: typeof controller }).automix = controller;
@@ -64,22 +67,38 @@ if (desktop) {
   useRoomStore.subscribe(publishTray);
 }
 
-// Launch intro on the desktop app; `?splash` shows it in a browser too. The iPhone app has its
-// own native launch splash (iOS 1.0.39), so the page stays out of its way there.
-if ((desktop && splashEnabled()) || new URLSearchParams(location.search).has('splash')) {
-  let fonts = false;
-  void document.fonts.ready.then(() => { fonts = true; });
-  playSplash({
-    ready: () => fonts && (useApp.getState().loaded || !useApp.getState().serverOnline),
-    deferUntilVisible: Boolean(desktop),
-  });
+// A fresh desktop profile opens setup instead of stacking it behind the splash.
+async function boot() {
+  const pending = desktop ? await api.desktopOnboarding().then(result => result.pending, () => false) : false;
+  if ((!pending && desktop && splashEnabled()) || new URLSearchParams(location.search).has('splash')) {
+    let fonts = false;
+    void document.fonts.ready.then(() => { fonts = true; });
+    playSplash({
+      ready: () => fonts && (useApp.getState().loaded || !useApp.getState().serverOnline),
+      deferUntilVisible: Boolean(desktop),
+    });
+  }
+  startNativeUi();
+  function Root() {
+    const [setup, setSetup] = useState<'first' | 'review' | null>(pending ? 'first' : null);
+    const returnFocus = useRef<HTMLElement | null>(null);
+    useEffect(() => {
+      if (!desktop) return;
+      const open = () => {
+        returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setSetup('review');
+      };
+      window.addEventListener(OPEN_DESKTOP_ONBOARDING, open);
+      return () => window.removeEventListener(OPEN_DESKTOP_ONBOARDING, open);
+    }, []);
+    useEffect(() => {
+      if (!setup && returnFocus.current) { returnFocus.current.focus(); returnFocus.current = null; }
+    }, [setup]);
+    return <>
+      {setup !== 'first' && <div style={setup === 'review' ? { position: 'fixed', inset: 0, isolation: 'isolate' } : { display: 'contents' }} inert={setup === 'review'}><App />{desktop && <StartupUpdateBanner />}</div>}
+      {setup && <Suspense fallback={null}><Onboarding review={setup === 'review'} onFinish={() => setSetup(null)} /></Suspense>}
+    </>;
+  }
+  createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);
 }
-
-startNativeUi();
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-    {desktop && <StartupUpdateBanner />}
-  </StrictMode>,
-);
+void boot();

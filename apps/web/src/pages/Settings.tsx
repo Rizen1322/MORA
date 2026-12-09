@@ -26,7 +26,7 @@ import {
   VinylRecord,
   Waveform,
 } from '@phosphor-icons/react';
-import { desktop } from '../lib/desktop.ts';
+import { desktop, OPEN_DESKTOP_ONBOARDING } from '../lib/desktop.ts';
 import { HOTKEY_ACTIONS, comboLabel, comboOf, hotkeys, reservedCombo, resetHotkeys, setHotkey, type HotkeyAction } from '../lib/hotkeys.ts';
 import { setSplashEnabled, splashEnabled } from '../lib/splash.ts';
 import { api, type DjProfileInfo, type DjStyleInfo, type LanInfo, type StemGpu, type StemHealth, type UiTheme, type WatchFolder } from '../lib/api.ts';
@@ -1115,7 +1115,14 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           </Group>
         )}
 
-        {tab === 'general' && section === 'app' && desktop && <DesktopSettings />}
+        {tab === 'general' && section === 'app' && desktop && <>
+          <DesktopSettings />
+          <Group title={tr('Знакомство с MORA', 'Getting started with MORA')}>
+            <Row title={tr('Обучение', 'Setup guide')} desc={tr('Подключение источника, AutoMix и первые лайки.', 'Connect a source, explore AutoMix, and pick your first favorites.')}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.dispatchEvent(new Event(OPEN_DESKTOP_ONBOARDING))}>{tr('Открыть обучение', 'Open setup guide')}</button>
+            </Row>
+          </Group>
+        </>}
 
         {tab === 'general' && section === 'system' && (
           <>

@@ -189,7 +189,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
 
   app.post('/api/library/verify', async () => lib.verifySources());
 
-  app.post<{ Params: { id: string }; Body: { value: number } }>('/api/tracks/:id/reaction', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { value: number; localOnly?: boolean } }>('/api/tracks/:id/reaction', async (req, reply) => {
     const t = lib.get(req.params.id);
     if (!t) return reply.code(404).send({ error: 'трек не найден' });
     const raw = req.body?.value;
@@ -197,7 +197,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     const v = raw as ReactionValue;
     const queued = tx(db, () => {
       q(db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET value = excluded.value, updated_at = MAX(excluded.updated_at, reactions.updated_at + 1)').run(t.id, v, Date.now());
-      return s.yandexReactions.enqueue(t.id, v);
+      return req.body.localOnly === true ? { status: 'local' as const } : s.yandexReactions.enqueue(t.id, v);
     });
     // Liking a played search result keeps it: it joins the collection.
     if (v === 1 && t.saved === 0) lib.setSaved(t.id, true);

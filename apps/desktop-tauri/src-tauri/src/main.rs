@@ -557,9 +557,10 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             Command::new("explorer.exe").arg(&state.data_dir).spawn().map_err(|e| e.to_string())?;
             Ok(json!(""))
         }
-        "open-release-notes" => {
+        "open-release-notes" | "open-yandex-token" => {
             use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-            let url: Vec<u16> = "https://github.com/Rizen1322/MORA/releases\0".encode_utf16().collect();
+            let url = if action == "open-yandex-token" { "https://ym-token.marshal.dev/\0" } else { "https://github.com/Rizen1322/MORA/releases\0" };
+            let url: Vec<u16> = url.encode_utf16().collect();
             let result = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
             if result as isize <= 32 { return Err("Не удалось открыть браузер".into()); }
             Ok(Value::Null)

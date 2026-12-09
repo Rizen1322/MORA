@@ -29,6 +29,11 @@ try {
   const cdp = await connect(page.webSocketDebuggerUrl);
   try {
     await cdp.waitFor('!!window.automixDesktop && document.documentElement.classList.contains("desktop")', { timeoutMs: 45000 });
+    await cdp.waitFor('!!document.querySelector(".ob-step-0 .ob-secondary")');
+    assert.equal(await cdp.evaluate("fetch('/api/desktop/onboarding').then(r=>r.json()).then(x=>x.pending)"), true);
+    await cdp.evaluate("document.querySelector('.ob-step-0 .ob-secondary').click()");
+    await cdp.waitFor('!!document.querySelector(".titlebar")');
+    assert.equal(await cdp.evaluate("fetch('/api/desktop/onboarding').then(r=>r.json()).then(x=>x.pending)"), false);
     assert.equal(await cdp.evaluate('document.hidden'), true);
     assert.equal(await cdp.evaluate('typeof window.automixDesktop.exportPlaylists'), 'function');
     assert.equal(await cdp.evaluate("getComputedStyle(document.querySelector('a[href=\"#/library\"]')).webkitUserDrag"), 'none');

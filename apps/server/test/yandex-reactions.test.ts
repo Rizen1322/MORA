@@ -111,6 +111,24 @@ describe('Yandex reaction synchronization through local API fixtures', () => {
     fs.rmSync(resolved, { recursive: true, force: true });
   });
 
+  it('keeps an onboarding like local even if Yandex synchronization is enabled', async () => {
+    const response = await a.app.inject({ method: 'POST', url: `/api/tracks/${trackId}/reaction`, payload: { value: 1, localOnly: true } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ value: 1, sync: { status: 'local' } });
+    expect(localValue()).toBe(1);
+    expect(outbox()).toBeUndefined();
+    await a.services.yandexReactions.flush(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it('persists completion of the wizard in the profile database', async () => {
+    expect((await a.app.inject('/api/desktop/onboarding')).json()).toEqual({ pending: true });
+    expect((await a.app.inject({ method: 'POST', url: '/api/desktop/onboarding' })).statusCode).toBe(200);
+    await a.close(); appClosed = true;
+    a = await create(); appClosed = false;
+    expect((await a.app.inject('/api/desktop/onboarding')).json()).toEqual({ pending: false });
+  });
+
   it('removes the opposite remote reaction before adding a like, preserving the canonical track ID', async () => {
     disliked.add('100:10');
     const response = await react(1);

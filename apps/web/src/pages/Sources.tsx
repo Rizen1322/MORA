@@ -1,3 +1,4 @@
+import { desktop, YANDEX_TOKEN_URL } from '../lib/desktop.ts';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, MagnifyingGlass, Plus, Check, ArrowSquareOut, Play, SpinnerGap, Heart } from '@phosphor-icons/react';
 import { addBatch } from '../lib/batchImport.ts';
@@ -10,6 +11,16 @@ import { YandexLikesImport } from '../components/YandexLikesImport.tsx';
 import { YandexIntegrationSettings } from '../components/YandexIntegrationSettings.tsx';
 import { useT } from '../i18n/index.ts';
 import '../styles/prefs.css';
+
+function TokenLink({ className, children }: { className?: string; children: React.ReactNode }) {
+  const { tr } = useT();
+  const toast = useApp(s => s.toast);
+  return <a className={className} href={YANDEX_TOKEN_URL} target="_blank" rel="noreferrer noopener" onClick={event => {
+    if (!desktop?.openYandexToken) return;
+    event.preventDefault();
+    void desktop.openYandexToken().catch(() => toast(tr(`Открой адрес вручную: ${YANDEX_TOKEN_URL}`, `Open the address manually: ${YANDEX_TOKEN_URL}`), 'error'));
+  }}>{children}</a>;
+}
 
 const STATUS: Record<ProviderInfo['status'], { label: string; enLabel: string; cls: string }> = {
   connected: { label: 'Подключено', enLabel: 'Connected', cls: 'ok' },
@@ -53,9 +64,9 @@ export function SourcesPage() {
             <strong>{tr('Подключение Яндекс Музыки', 'Connect Yandex Music')}</strong>
             <span>{tr('Нужен OAuth-токен. Откройте страницу токена, войдите в аккаунт и скопируйте ', 'An OAuth token is required. Open the token page, sign in, and copy ')}<code>access_token</code>.</span>
           </div>
-          <a className="btn btn-secondary btn-sm" href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
+          <TokenLink className="btn btn-secondary btn-sm">
             {tr('Получить токен', 'Get token')} <ArrowSquareOut size={14} aria-hidden="true" />
-          </a>
+          </TokenLink>
         </div>
       )}
       <div className="src-toolbar">
@@ -159,9 +170,9 @@ function SourceCard({ p }: { p: ProviderInfo }) {
               />
               {f.help && <span className="caption dim">{f.help}</span>}
               {p.id === 'yandex' && f.key === 'token' && (
-                <a className="src-token-link" href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
+                <TokenLink className="src-token-link">
                   {tr('Получить токен Яндекс Музыки', 'Get Yandex Music token')} <ArrowSquareOut size={12} aria-hidden="true" />
-                </a>
+                </TokenLink>
               )}
             </div>
           ))}
@@ -202,10 +213,10 @@ function SourceCard({ p }: { p: ProviderInfo }) {
               </a>
             ))}
             {p.id === 'yandex' && (
-              <a href="https://ym.marshal.dev/token/" target="_blank" rel="noreferrer noopener">
+              <TokenLink>
                 {tr('Получить токен', 'Get token')}
                 <ArrowSquareOut size={12} aria-hidden="true" />
-              </a>
+              </TokenLink>
             )}
           </div>
         )}

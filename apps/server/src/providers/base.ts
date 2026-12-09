@@ -7,6 +7,7 @@ import type { Capabilities, ConfigField, ProviderInfo, ProviderStatus } from './
 const SECRET_KEY = /^[0-9a-f]{64}$/i.test(process.env.AUTOMIX_SECRET_KEY ?? '') ? Buffer.from(process.env.AUTOMIX_SECRET_KEY!, 'hex') : null;
 delete process.env.AUTOMIX_SECRET_KEY;
 const ENC = 'enc1:';
+export const hasSecureProviderStorage = SECRET_KEY !== null;
 
 export function sealSecret(plain: string, key: Buffer | null = SECRET_KEY): string {
   if (!key) return plain;

@@ -65,9 +65,10 @@ describe('the mark as one stroke', () => {
   });
 });
 
-it('remembers when the intro is turned off in Settings', () => {
+it('defaults to off and remembers an explicit change from Settings', () => {
   const store = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) });
+  expect(splashEnabled()).toBe(false);
   setSplashEnabled(false);
   expect(splashEnabled()).toBe(false);
   setSplashEnabled(true);
