@@ -2,7 +2,7 @@
  * Launch intro «Одна линия», silent, 4 s. Out of the app's night a sheet of paper blooms,
  * a brush draws the MORA mark in one stroke, one beat cuts to graph paper, the word is set
  * letter by letter and closed with an amber period. Then the ink floods the sheet back into
- * --bg while the period turns jade and lands on the period of «Моя волна.» on Home.
+ * --bg while the period turns jade and the app comes into view.
  * Everything is drawn at startup on one 2D canvas: no assets, no dependencies.
  */
 import './splash.css';
@@ -85,17 +85,33 @@ const ERODE = [[0, 0, 0], [0.16, 0.2, 0.1], [0.84, 0.76, 0.16], [0.24, 0.84, 0.2
 export interface SplashOptions {
   /** True once the interface underneath is worth revealing. */
   ready: () => boolean;
-  /** Home's jade period, the point the amber period lands on. */
-  target: () => Element | null;
+  /** Optional landing point for the final period. */
+  target?: () => Element | null;
+  /** The desktop webview may mount before the window is shown. */
+  deferUntilVisible?: boolean;
 }
 
 /** True while the intro owns the screen: the iPhone native shell steps aside (native-ui.ts). */
 export let splashing = false;
 let played = false;
+let awaitingVisibility = false;
 const release = () => { if (splashing) { splashing = false; dispatchEvent(new Event('mora-splash')); } };
 
-export function playSplash({ ready, target }: SplashOptions) {
-  if (played || document.hidden) return;
+export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) {
+  if (played || awaitingVisibility) return;
+  if (document.hidden) {
+    if (!deferUntilVisible) return;
+    awaitingVisibility = true;
+    splashing = true;
+    const show = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', show);
+      awaitingVisibility = false;
+      playSplash({ ready, target });
+    };
+    document.addEventListener('visibilitychange', show);
+    return;
+  }
   played = true;
   const root = document.createElement('div');
   root.className = 'splash';
@@ -103,7 +119,7 @@ export function playSplash({ ready, target }: SplashOptions) {
   const cv = document.createElement('canvas');
   root.append(cv);
   const g = cv.getContext('2d') as Ctx | null;
-  if (!g) return;
+  if (!g) { release(); return; }
   document.body.append(root);
   splashing = true;
 
@@ -121,7 +137,7 @@ export function playSplash({ ready, target }: SplashOptions) {
     return m === 'reduced' || ((m === 'system' || !m) && matchMedia('(prefers-reduced-motion: reduce)').matches);
   };
   const measure = () => {
-    const el = target();
+    const el = target?.();
     const b = el?.getBoundingClientRect();
     if (!b || !b.width) return;
     // where the period's ink really is: the same font measured on our canvas
@@ -217,7 +233,7 @@ export function playSplash({ ready, target }: SplashOptions) {
     const cx = W / 2, cy = (H - mw * 0.68 - fs * 1.55) / 2 + mw * 0.34 - H * 0.015;
     const font = `700 ${fs}px "Unbounded Variable", Unbounded, sans-serif`;
     const fontOk = document.fonts.check(font);
-    const waiting = wall < MAX_WAIT && ((st >= LINE_END && st < T.grid && !fontOk) || (st >= T.hold && !(ready() && (aimed || cover))));
+    const waiting = wall < MAX_WAIT && ((st >= LINE_END && st < T.grid && !fontOk) || (st >= T.hold && !ready()));
     if (freeze) st = freeze;
     else if (!waiting) st += advance;
 

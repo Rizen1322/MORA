@@ -71,7 +71,7 @@ if ((desktop && splashEnabled()) || new URLSearchParams(location.search).has('sp
   void document.fonts.ready.then(() => { fonts = true; });
   playSplash({
     ready: () => fonts && (useApp.getState().loaded || !useApp.getState().serverOnline),
-    target: () => document.querySelector('.wave-hero-title span'),
+    deferUntilVisible: Boolean(desktop),
   });
 }
 
