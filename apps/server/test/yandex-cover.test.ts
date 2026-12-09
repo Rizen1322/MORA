@@ -151,3 +151,30 @@ it('falls through to Deezer cover fallback when iTunes returns null', async () =
   expect(deezer).toHaveBeenCalledWith('lil peep', 'awful things', 'come over when you re sober pt 1');
   expect(saveCover).toHaveBeenCalledWith(deezerImg.data, 'image/jpeg');
 });
+
+it('evicts fallback covers by bytes and retries transient misses after a minute', async () => {
+  const provider = new YandexProvider({} as ProviderStore, {} as Library, { dataDir: 'unused', ffmpeg: '', ffprobe: '' } as AppConfig);
+  const image = { data: Buffer.alloc(4 * 1024 * 1024), type: 'image/jpeg' };
+  const internals = provider as unknown as {
+    fallbackCoverItunes(artist: string, title: string): Promise<typeof image | null>;
+    fallbackCoverDeezer(): Promise<typeof image | null>;
+  };
+  const search = vi.spyOn(internals, 'fallbackCoverItunes').mockImplementation(async (_artist, title) => title === 'missing' ? null : image);
+  const deezer = vi.spyOn(internals, 'fallbackCoverDeezer').mockResolvedValue(null);
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    for (let n = 0; n < 4; n++) await provider.fallbackCover('Artist', `Cover ${n}`);
+    await provider.fallbackCover('Artist', 'Cover 0');
+    await provider.fallbackCover('Artist', 'Cover 4');
+    await provider.fallbackCover('Artist', 'Cover 0');
+    expect(search).toHaveBeenCalledTimes(5);
+    await provider.fallbackCover('Artist', 'Cover 1');
+    expect(search).toHaveBeenCalledTimes(6);
+    await provider.fallbackCover('Artist', 'Missing');
+    await provider.fallbackCover('Artist', 'Missing');
+    expect(deezer).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(60_000);
+    await provider.fallbackCover('Artist', 'Missing');
+    expect(deezer).toHaveBeenCalledTimes(2);
+  } finally { now.mockRestore(); }
+});

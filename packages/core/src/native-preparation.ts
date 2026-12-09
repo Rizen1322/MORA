@@ -4,7 +4,7 @@ import type { RatingStats } from './plan/feedback.ts';
 /** Private in-app handoff. Credentials/addresses must never enter telemetry or Now Playing. */
 export type NativeMediaSource =
   | { kind: 'direct' | 'hls'; url: string; headers?: Record<string, string>; ext?: string; allowHTTP?: boolean }
-  | { kind: 'yandex'; externalId: string; token: string; apiBase: string; substitutes?: string[] }
+  | { kind: 'yandex'; externalId: string; substitutes?: string[] }
   | { kind: 'upload'; trackId: string; serverPath?: string }
   | { kind: 'unavailable' }
   | { kind: 'local'; file: number };

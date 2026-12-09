@@ -279,7 +279,12 @@ export interface ProviderInfo {
   configFields: { key: string; label: string; type: 'text' | 'password' | 'url'; secret: boolean; placeholder?: string; help?: string }[];
   config: Record<string, string>;
   hasSecret: boolean;
+  requiresNativeConnection?: boolean;
   account?: string | null;
+}
+
+declare global {
+  interface Window { moraOpenYandexSources?: () => Promise<void> }
 }
 
 export interface ExternalTrack {
@@ -806,8 +811,20 @@ export const api = {
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),
-  connectProvider: (id: string, config: Record<string, string>, secret: Record<string, string>, requireSecureStorage = false) => req<{ ok: boolean }>('POST', `/api/providers/${id}/connect`, { config, secret, ...(requireSecureStorage ? { requireSecureStorage } : {}) }),
-  disconnectProvider: (id: string) => req('POST', `/api/providers/${id}/disconnect`),
+  connectProvider: async (id: string, config: Record<string, string>, secret: Record<string, string>, requireSecureStorage = false) => {
+    if (id === 'yandex' && typeof window !== 'undefined' && window.moraOpenYandexSources) {
+      await window.moraOpenYandexSources();
+      throw new Error('Подключите Яндекс Музыку на нативном экране «Источники»');
+    }
+    return req<{ ok: boolean }>('POST', `/api/providers/${id}/connect`, { config, secret, ...(requireSecureStorage ? { requireSecureStorage } : {}) });
+  },
+  disconnectProvider: async (id: string) => {
+    if (id === 'yandex' && typeof window !== 'undefined' && window.moraOpenYandexSources) {
+      await window.moraOpenYandexSources();
+      throw new Error('Отключите Яндекс Музыку на нативном экране «Источники»');
+    }
+    return req('POST', `/api/providers/${id}/disconnect`);
+  },
   providerSearch: (id: string, q: string, signal?: AbortSignal) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`, undefined, signal),
   providerImport: (id: string, track: ExternalTrack, playback?: boolean) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track, playback }),
   yandexWaveSettings: () => req<{ groups: { id: string; name: string; values: { name: string; seed: string }[] }[] }>('GET', '/api/providers/yandex/wave/settings'),

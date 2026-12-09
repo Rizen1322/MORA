@@ -1737,6 +1737,14 @@ impl Mixer {
                 if m.decks[deck].token.as_deref() != Some(token) {
                     return Ok(());
                 }
+                if let Some(paused) = v["paused"].as_bool() {
+                    self.transport_target = if paused { 0. } else { 1. };
+                    if paused {
+                        self.transport = 0.;
+                        self.silent = self.limiter.lookahead;
+                    }
+                    m.paused = paused;
+                }
                 self.playback.reset();
                 if m.active {
                     m.abort("restart");
@@ -2087,6 +2095,22 @@ impl Mixer {
         self.check_ended();
         self.tick(l.len());
     }
+    pub fn transport_paused(&self) -> bool {
+        self.musical.borrow().paused
+    }
+
+    pub fn transport_running(&self) -> bool {
+        let musical = self.musical.borrow();
+        !musical.paused && (musical.active || musical.decks.iter().any(|deck| deck.playing))
+    }
+
+    /// There is no fade to render when the device is already parked.
+    pub fn settle_parked_pause(&mut self) {
+        self.transport = 0.;
+        self.silent = self.limiter.lookahead;
+        self.musical.borrow_mut().paused = true;
+    }
+
     fn apply_master(&mut self, l: &mut [f32], r: &mut [f32]) {
         self.limiter.soft_clip = self.musical.borrow().soft_clip_master;
         self.reverb.process(l, r);
@@ -2165,7 +2189,13 @@ impl Mixer {
         if self.since_tick < self.tick_frames {
             return;
         }
+        drop(m);
+        self.emit_tick();
+    }
+
+    pub fn emit_tick(&mut self) {
         self.since_tick = 0;
+        let mut m = self.musical.borrow_mut();
         let buffered = self.playback.buffered();
         let speed = self.playback.speed_ratio();
         let decks:Vec<_>=m.decks.iter().map(|d| { let pos=d.position();let mut c=pos.max(0.) as usize/CHUNK;while ((c*CHUNK) as i64)<d.store.total && d.store.chunks.contains_key(&c) { c+=1; }

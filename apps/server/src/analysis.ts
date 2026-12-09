@@ -72,11 +72,16 @@ export class AnalysisService {
   /** Keeps per track the current analysis and the newest other finished one (comparison tools read it).
    * Older versions were dead weight: 93 % of a long-used library database, rewritten whole on iPhone. */
   private prune(hash?: string): void {
+    if (hash !== undefined) {
+      q(this.db, `DELETE FROM analysis WHERE content_hash = ? AND version <> ? AND rowid NOT IN (
+        SELECT rowid FROM analysis WHERE content_hash = ? AND version <> ? AND status = 'done'
+        ORDER BY updated_at DESC LIMIT 1
+      )`).run(hash, ANALYZER_VERSION, hash, ANALYZER_VERSION);
+      return;
+    }
     const keep = "SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER (PARTITION BY content_hash ORDER BY updated_at DESC) AS n FROM analysis WHERE version <> ? AND status = 'done') WHERE n = 1";
-    const removed = hash
-      ? q(this.db, `DELETE FROM analysis WHERE content_hash = ? AND version <> ? AND rowid NOT IN (${keep})`).run(hash, ANALYZER_VERSION, ANALYZER_VERSION).changes
-      : q(this.db, `DELETE FROM analysis WHERE version <> ? AND rowid NOT IN (${keep})`).run(ANALYZER_VERSION, ANALYZER_VERSION).changes;
-    if (hash || !removed) return;
+    const removed = q(this.db, `DELETE FROM analysis WHERE version <> ? AND rowid NOT IN (${keep})`).run(ANALYZER_VERSION, ANALYZER_VERSION).changes;
+    if (!removed) return;
     // a large one-time cleanup: give the space back (a later per-track prune reuses its free pages)
     const pages = q(this.db, 'PRAGMA page_count').get() as { page_count: number }, free = q(this.db, 'PRAGMA freelist_count').get() as { freelist_count: number };
     if (free.freelist_count > pages.page_count / 4) this.db.exec('VACUUM');

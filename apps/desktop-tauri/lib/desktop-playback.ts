@@ -214,11 +214,11 @@ export class DesktopPlayback {
     this.commandTail = work.catch(() => {});
     return work;
   }
-  async setStation(station: NativeRadioConfig | null, context?: NativeRecoverySnapshot['context']): Promise<NativeMixState> {
+  async setStation(station: NativeRadioConfig | null, context?: NativeRecoverySnapshot['context'], queueToken?: string): Promise<NativeMixState> {
     if (station && !['own', 'yandex', 'online'].includes(station.kind)) throw Error('Неизвестный источник волны');
     // A sync describes the station the page knew when it sent it; a start in flight already chose a newer
     // one. Resetting here would abort that start's request and surface the runtime's AbortError to the page.
-    if (this.stationStarts) return this.state();
+    if (this.stationStarts || this.starting || (queueToken !== undefined && queueToken !== this.current?.token)) return this.state();
     let next = station;
     if (station && this.station?.kind === station.kind) {
       next = {
@@ -336,15 +336,20 @@ export class DesktopPlayback {
       if (revision === this.stationRevision) this.stationRetryAt = Date.now() + 15000;
     }
   }
-  recoverySnapshot(): NativeRecoverySnapshot | null {
+  recoverySnapshot(): (NativeRecoverySnapshot & { queueRevision: string }) | null {
     if (!this.current) return null;
-    const queue = this.queue().entries;
+    const { entries: queue, revision: queueRevision } = this.queue();
     const index = this.current.index;
     const station = this.station ? { ...this.station, offline: undefined } : undefined;
-    return { queue, index: queue[index]?.entryId === this.current.entryId ? index : Math.max(0, queue.findIndex(e => e.entryId === this.current!.entryId)),
+    return { queue, queueRevision, index: queue[index]?.entryId === this.current.entryId ? index : Math.max(0, queue.findIndex(e => e.entryId === this.current!.entryId)),
       position: this.position(), settings: this.values,
       device: this.device, loop: this.loop, ...(station ? { station } : {}), ...(this.context ? { context: this.context } : {}) };
   }
+  checkpointSnapshot() {
+    // Keep the previous durable session while the replacement source is unresolved.
+    return this.starting || (this.stationStarts && this.current) ? undefined : this.recoverySnapshot();
+  }
+
   async restoreRecovery(snapshot: NativeRecoverySnapshot): Promise<void> {
     const next = snapshot.queue.findIndex((e, i) => i >= snapshot.index && !this.dislikes.has(e.trackId));
     if (next < 0) throw Error('В сохранённой очереди остались только треки с дизлайком');
@@ -403,12 +408,11 @@ export class DesktopPlayback {
       if (generation !== this.generation) throw Error('Запуск отменён');
       await this.settings(this.values);
       if (generation !== this.generation) throw Error('Запуск отменён');
-      await this.audio.command({ cmd: 'pause', paused: this.paused });
-      if (generation !== this.generation) throw Error('Запуск отменён');
       if (!allowDisliked && this.dislikes.has(item.trackId)) throw Error('Эта песня отмечена дизлайком');
       const confirmed = this.confirm(item.token);
       void confirmed.catch(() => {});
-      await this.audio.command({ cmd: 'start', deck, token: item.token, frame: Math.min(item.totalFrames - 1, Math.round(config.position * this.sampleRate)) });
+      await this.audio.command({ cmd: 'start', deck, token: item.token, paused: this.paused,
+        frame: Math.min(item.totalFrames - 1, Math.round(config.position * this.sampleRate)) });
       await confirmed;
       if (generation !== this.generation) throw Error('Запуск отменён');
       this.manualDislikedEntryId = allowDisliked && this.dislikes.has(item.trackId) ? item.entryId : null;
@@ -417,6 +421,7 @@ export class DesktopPlayback {
       this.listening.start({ ...item, binding: item.source.track.binding }, this.position());
       this.focus();
       this.retireUntil[1 - deck] = Date.now() + 150;
+      this.starting = false;
       this.emitSnapshot();
       return this.state();
     } catch (error) {
@@ -425,7 +430,8 @@ export class DesktopPlayback {
     } finally { if (generation === this.generation) this.starting = false; }
   }
 
-  async prepareQueue(from: number, entries: NativeQueueEntry[], previousId: string, loop: NativeQueueEntry[] = [], replaceFuture = false, manifest?: NativeQueueEntry[]): Promise<NativeMixState> {
+  async prepareQueue(from: number, entries: NativeQueueEntry[], previousId: string, loop: NativeQueueEntry[] = [], replaceFuture = false,
+    manifest?: NativeQueueEntry[], queueToken?: string): Promise<NativeMixState> {
     if (!Number.isSafeInteger(from) || from < 1 || !Array.isArray(entries) || entries.length > 10000 || !Array.isArray(loop) || loop.length > 10000)
       throw Error('Некорректная очередь');
     for (const entry of [...entries, ...loop]) this.valid(entry);
@@ -433,9 +439,10 @@ export class DesktopPlayback {
       if (!Array.isArray(manifest) || manifest.length > 10000) throw Error('Некорректная очередь');
       for (const entry of manifest) this.valid(entry);
     }
-    const cur = this.current;
+    const cur = this.current, generation = this.generation;
     // A handoff queued before an audible swap may not resurrect its old future.
-    if (!cur || previousId !== cur.trackId || from !== cur.index + 1) return this.state();
+    if (this.starting || this.stationStarts || !cur || previousId !== cur.trackId || from !== cur.index + 1 ||
+        (queueToken !== undefined && queueToken !== cur.token)) return { ...this.state(), queueAccepted: false };
     entries = entries.filter(e => !this.dislikes.has(e.trackId));
     loop = loop.filter(e => !this.dislikes.has(e.trackId));
     manifest = manifest?.filter((e, i) => i <= cur.index || !this.dislikes.has(e.trackId));
@@ -455,6 +462,7 @@ export class DesktopPlayback {
     const incoming = this.incoming;
     if (incoming && (this.stationRepeatEntry() ?? this.future[0])?.entryId !== incoming.entryId && !this.tick?.transition?.active) {
       await this.audio.command({ cmd: 'disarm' });
+      if (generation !== this.generation || cur !== this.current) return { ...this.state(), queueAccepted: false };
       if (this.incoming === incoming && this.current !== incoming) { incoming.abort.abort(); this.incoming = null; }
     }
     if (this.incoming && this.future[0]?.entryId === this.incoming.entryId && this.incoming.styleOverride) {
@@ -1095,7 +1103,7 @@ export class DesktopPlayback {
     const track = (item: Item | null): NativeMixTrack | undefined => item ? { entryId: item.entryId, trackId: item.trackId, title: item.title,
       artist: item.artist, coverUrl: item.coverUrl, totalFrames: item.totalFrames / this.sampleRate * 48000, gainDb: item.gainDb,
       plan: item.plan, transition: item.transition } : undefined;
-    return { queueRevision: revision, ...(revision === knownQueueRevision ? {} : { queue: entries }), context: this.context ?? null, station: this.station,
+    return { queueRevision: revision, queueToken: cur?.token, ...(revision === knownQueueRevision ? {} : { queue: entries }), context: this.context ?? null, station: this.station,
       repeat: !this.loop.length ? 'off' : this.loop.length === 1 && this.loop[0].entryId === cur?.entryId ? 'one' : 'all',
       listeningOwned: true, active: !!cur && !this.failed, playing: !!cur && !this.paused && !this.ended && !this.waiting && !this.failed && !starved,
       index: cur?.index ?? 0, position, duration: cur ? cur.totalFrames / this.sampleRate : 0,
@@ -1111,6 +1119,7 @@ export class DesktopPlayback {
     this.generation++; this.manifestRevision++; this.abort.abort(); clearTimeout(this.refreshTimer);
     for (const item of this.slots) item?.abort.abort();
     this.slots = [null, null]; this.current = null; this.incoming = null; this.future = []; this.loop = []; this.history = []; this.tick = null;
+    this.manifest = null;
     this.starting = false; this.waiting = false; this.ended = false; this.failed = false; this.error = undefined; this.resumeAfterDislike = false;
     this.emitSnapshot();
     await this.audio.stop();

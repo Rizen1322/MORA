@@ -17,12 +17,23 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   backend: () => { origin: string; accessToken: string; pcmToken: string },
   services: Pick<Services, 'events' | 'lib'> & Partial<Pick<Services, 'cfg' | 'db' | 'onRemoteCommand'>>) {
   const clients = new Map<import('node:http').ServerResponse, 'control' | 'waveform' | 'all'>();
+  let waveformWanted = false;
+  const setWaveform = () => {
+    if (audio.process) void audio.command({ cmd: 'waveform', enabled: waveformWanted }).catch(console.error);
+  };
+  const syncWaveform = () => {
+    const wanted = [...clients.values()].some(stream => stream !== 'control');
+    if (wanted !== waveformWanted) {
+      waveformWanted = wanted;
+      setWaveform();
+    }
+  };
   const emit = (event: { type?: string; [key: string]: unknown }) => {
     const waveform = event.type === 'waveform';
     let line: string | undefined;
     for (const [client, stream] of clients) {
       if (waveform ? stream === 'control' : stream === 'waveform') continue;
-      if (client.destroyed || client.writableLength > 256 * 1024) { client.destroy(); clients.delete(client); continue; }
+      if (client.destroyed || client.writableLength > 256 * 1024) { client.destroy(); clients.delete(client); syncWaveform(); continue; }
       // Waveforms are disposable telemetry; backpressure is not a lost connection.
       if (!waveform || !client.writableNeedDrain) client.write(line ??= `data: ${JSON.stringify(event)}\n\n`);
     }
@@ -96,8 +107,6 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   if (!pending) { restartPaused = undefined; try { fs.unlinkSync(restartFile); } catch { /* absent */ } }
   let checkpointTask: Promise<void> | undefined;
   let checkpointRequested = false;
-  let savedCheckpoint: ReturnType<DesktopPlayback['recoverySnapshot']> = null;
-  let savedDetails: string | null | undefined = pending ? null : undefined;
   let closing = false;
   const checkpoint = (final = false) => {
     if (pending || (closing && !final)) return Promise.resolve();
@@ -106,16 +115,12 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       try {
         while (checkpointRequested) {
           checkpointRequested = false;
-          const snapshot = playback.recoverySnapshot();
-          const details = snapshot ? JSON.stringify([snapshot.index, snapshot.position, snapshot.device, snapshot.station, snapshot.context]) : undefined;
-          if (savedDetails === details && savedCheckpoint?.queue === snapshot?.queue &&
-              savedCheckpoint?.loop === snapshot?.loop && savedCheckpoint?.settings === snapshot?.settings) continue;
-          await recovery.checkpointAsync(snapshot);
-          savedCheckpoint = snapshot;
-          savedDetails = details;
+          try {
+            const snapshot = playback.checkpointSnapshot();
+            if (snapshot !== undefined) await recovery.checkpointAsync(snapshot, snapshot?.queueRevision);
+          }
+          catch (error) { console.error('playback checkpoint', error); }
         }
-      } catch (error) {
-        console.error('playback checkpoint', error);
       } finally {
         checkpointTask = undefined;
       }
@@ -197,6 +202,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   let lastRemotePos = 0;
   let remotePushInFlight = false;
   let remotePushQueued = false;
+  let remotePushForce = false;
   const pushRemoteState = (force = false) => {
     if (closing || !app.hasRoute?.({ method: 'POST', url: '/api/remote/state' })) return;
     const snap = playback.snapshot();
@@ -205,10 +211,14 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     const posJump = Math.abs(snap.position - lastRemotePos) > 1.5;
     const duePeriodic = snap.playing && (now - lastRemotePushAt >= 2000);
     if (!force && key === lastRemoteKey && !posJump && !duePeriodic) return;
+    if (remotePushInFlight) {
+      remotePushQueued = true;
+      remotePushForce ||= force;
+      return;
+    }
     lastRemoteKey = key;
     lastRemotePos = snap.position;
     lastRemotePushAt = now;
-    if (remotePushInFlight) { remotePushQueued = true; return; }
     remotePushInFlight = true;
     const token = backend().accessToken;
     void app.inject({
@@ -225,11 +235,15 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
         volume: snap.volume,
         repeat: snap.repeat,
       },
-    }).catch(() => {}).finally(() => {
+    }).then(response => {
+      if (response.statusCode >= 400) lastRemoteKey = '';
+    }, () => { lastRemoteKey = ''; }).finally(() => {
       remotePushInFlight = false;
       if (remotePushQueued && !closing) {
+        const queuedForce = remotePushForce;
         remotePushQueued = false;
-        pushRemoteState(false);
+        remotePushForce = false;
+        pushRemoteState(queuedForce);
       }
     });
   };
@@ -274,7 +288,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     playback.onEvent(event); media.audioEvent(event); emit(event);
   });
   const playback = new DesktopPlayback(audio, { backend,
-    ready: rate => { media.reset(); media.start(rate); },
+    ready: rate => { media.reset(); media.start(rate); if (waveformWanted) setWaveform(); },
     track: track => media.track(track),
     snapshot: () => syncPlaybackPresence(false) });
   const syncDislikes = () => playback.applyDislikes(services.lib.dislikedTrackIds());
@@ -319,7 +333,8 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     reply.raw.write(': connected\n\n');
     clients.set(reply.raw, kind);
-    reply.raw.on('close', () => clients.delete(reply.raw));
+    syncWaveform();
+    reply.raw.on('close', () => { clients.delete(reply.raw); syncWaveform(); });
     if (pendingRoomJoin && (kind === 'control' || kind === 'all')) {
       const invite = pendingRoomJoin;
       pendingRoomJoin = null;
@@ -331,7 +346,9 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     if (playback.state().active) throw Error('Аудиопоток уже управляется нативным плеером');
     const device = request.body?.device ?? '';
     if (typeof device !== 'string' || device.length > 4096) throw Error('Некорректное устройство');
-    media.reset(); const ready = await audio.start(device, audioQuality === 'lossless'); media.start(ready.sampleRate); saveAudio({}, device); return ready;
+    media.reset(); const ready = await audio.start(device, audioQuality === 'lossless'); media.start(ready.sampleRate);
+    if (waveformWanted) setWaveform();
+    saveAudio({}, device); return ready;
   });
   app.post<{ Body: { cmd?: unknown; device?: unknown; L?: unknown; R?: unknown } }>('/api/desktop/audio-command', { bodyLimit: 1024 * 1024 }, async request => {
     const command = request.body;
@@ -348,7 +365,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     }
     await audio.command(command); return null;
   });
-  app.post('/api/desktop/audio-stop', async () => { media.reset(); await playback.stop(); return null; });
+  app.post('/api/desktop/audio-stop', async () => { media.reset(); await playback.stop(); await checkpoint(); return null; });
   app.post<{ Body: unknown }>('/api/desktop/media-track', async request => { media.track(request.body); return null; });
   app.get('/api/desktop/settings', async () => {
     const desktopSettings = readDesktopSettings();
@@ -455,16 +472,18 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   });
   const operations: Record<string, (...args: any[]) => Promise<unknown> | unknown> = {
     startStation: (station, config) => playback.startStation(station, config),
-    setStation: (station, context) => playback.setStation(station, context),
+    setStation: (station, context, queueToken) => playback.setStation(station, context, typeof queueToken === 'string' ? queueToken : undefined),
     startSource: (entry, config) => playback.startSource(entry, config),
-    prepareQueue: (from, entries, previousId, loop, replaceFuture, manifest) => playback.prepareQueue(from, entries, previousId, loop, replaceFuture, manifest),
+    prepareQueue: (from, entries, previousId, loop, replaceFuture, manifest, queueToken) =>
+      playback.prepareQueue(from, entries, previousId, loop, replaceFuture, manifest, queueToken),
     settings: values => playback.settings(values), stop: () => playback.stop(),
     state: revision => playback.state(typeof revision === 'string' ? revision : undefined),
     command: (action, position) => playback.command(action, position),
   };
   app.post<{ Params: { operation: string }; Body: unknown }>('/api/desktop/native-mix/:operation', { bodyLimit: 32 * 1024 * 1024 }, async (request, reply) => {
     const operation = request.params.operation;
-    if (!Object.hasOwn(operations, operation) || !Array.isArray(request.body) || request.body.length > 6) return reply.code(400).send({ error: 'Некорректная команда' });
+    if (!Object.hasOwn(operations, operation) || !Array.isArray(request.body) || request.body.length > (operation === 'prepareQueue' ? 7 : 6))
+      return reply.code(400).send({ error: 'Некорректная команда' });
     const args = request.body;
     let result;
     // The bridge shows `error`; Fastify's default 500 would hide the reason behind "Internal Server Error".
@@ -472,8 +491,8 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
     catch (e) { return reply.code(502).send({ error: (e as Error).message || 'Ошибка воспроизведения' }); }
     if (operation === 'startSource' || operation === 'startStation') saveAudio(args[1]);
     if (operation === 'settings') saveAudio(args[0]);
-    if (operation !== 'state' && operation !== 'settings') void checkpoint();
-    if (operation === 'stop') media.reset();
+    if (operation === 'stop') { media.reset(); await checkpoint(); }
+    else if (operation !== 'state' && operation !== 'settings') void checkpoint();
     return result ?? null;
   });
   const resolveRecovery = async (restore: boolean) => {
@@ -626,7 +645,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
       await Promise.allSettled([playback.stop(), media.stop(), discord.close()]);
       if (!preserve) {
         await checkpointTask;
-        recovery.clean(); try { fs.unlinkSync(restartFile); } catch { /* no pending restart */ }
+        await recovery.clean(); try { fs.unlinkSync(restartFile); } catch { /* no pending restart */ }
       }
       for (const file of artworkFiles) { try { fs.unlinkSync(file); } catch { /* optional artwork */ } }
     },

@@ -58,7 +58,7 @@ export function SourcesPage() {
     <div className="main-inner prefs-page">
       <h1 className="page-title">{tr('Источники', 'Sources')}</h1>
       <p className="page-intro">{tr('Яндекс Музыка, свои файлы, YouTube Music и SoundCloud. Треки из подключённых источников заранее готовятся к сведению.', 'Yandex Music, local files, YouTube Music, and SoundCloud. Tracks from connected sources are prepared in advance for mixing.')}</p>
-      {yandex && yandex.status !== 'connected' && (
+      {yandex && !yandex.requiresNativeConnection && yandex.status !== 'connected' && (
         <div className="src-token-callout">
           <div>
             <strong>{tr('Подключение Яндекс Музыки', 'Connect Yandex Music')}</strong>
@@ -103,7 +103,9 @@ function SourceCard({ p }: { p: ProviderInfo }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const st = STATUS[p.status];
-  const connectable = p.configFields.length > 0;
+  const connectable = !p.requiresNativeConnection && p.configFields.length > 0;
+  const openNative = p.requiresNativeConnection && typeof window !== 'undefined' ? window.moraOpenYandexSources : undefined;
+  const manageNative = () => void openNative?.().catch((e: Error) => toast(e.message, 'error'));
 
   const connect = async () => {
     setBusy(true);
@@ -142,6 +144,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
 
       {/* One main action per source; everything else lives under «Подробнее». */}
       {p.id === 'local' ? <ImportActions compact />
+        : openNative && !isConnected ? <div className="src-actions"><button className="btn btn-primary" onClick={manageNative}>{tr('Управлять подключением', 'Manage connection')}</button></div>
         : connectable && !isConnected ? <div className="src-actions"><button className="btn btn-primary" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? tr('Скрыть', 'Hide') : tr('Подключить', 'Connect')}</button></div>
         : p.id === 'yandex' && isConnected ? <div className="src-actions"><a className="btn btn-primary" href="#/yandex">{tr('Открыть каталог Яндекса', 'Open Yandex catalog')}</a></div>
         : searchable ? <div className="src-actions"><button className="btn btn-secondary" onClick={() => setBrowse(!browse)} aria-expanded={browse}><MagnifyingGlass size={17} aria-hidden="true" /> {browse ? tr('Скрыть поиск', 'Hide search') : tr('Найти треки', 'Find tracks')}</button></div>
@@ -212,7 +215,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
                 <ArrowSquareOut size={12} aria-hidden="true" />
               </a>
             ))}
-            {p.id === 'yandex' && (
+            {p.id === 'yandex' && !p.requiresNativeConnection && (
               <TokenLink>
                 {tr('Получить токен', 'Get token')}
                 <ArrowSquareOut size={12} aria-hidden="true" />
@@ -220,6 +223,7 @@ function SourceCard({ p }: { p: ProviderInfo }) {
             )}
           </div>
         )}
+        {openNative && isConnected && <button className="btn btn-ghost btn-sm" onClick={manageNative}>{tr('Управлять подключением', 'Manage connection')}</button>}
         {connectable && isConnected && (
           <button
             className="btn btn-ghost btn-sm src-disconnect"

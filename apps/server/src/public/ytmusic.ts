@@ -27,9 +27,10 @@ export interface YtmItem {
 }
 
 const breakers = new Map<string, { fails: number; until: number }>();
-let transport: typeof fetch = (...args) => fetch(...args);
+type YtmTransport = (input: Parameters<typeof fetch>[0], init?: RequestInit & { maxBytes?: number }) => ReturnType<typeof fetch>;
+let transport: YtmTransport = (...args) => fetch(...args);
 /** Desktop uses Chromium networking, including the system proxy configuration. */
-export function setYtmTransport(fetcher: typeof fetch): void { transport = fetcher; }
+export function setYtmTransport(fetcher: YtmTransport): void { transport = fetcher; }
 
 
 export async function requestYtm(endpoint: 'search' | 'next' | 'browse', body: Record<string, unknown>, signal?: AbortSignal, service: 'music' | 'youtube' = 'music'): Promise<unknown> {
@@ -48,6 +49,7 @@ export async function requestYtm(endpoint: 'search' | 'next' | 'browse', body: R
       method: 'POST',
       redirect: 'error',
       signal: ctl.signal,
+      maxBytes: MAX_BYTES,
       headers: {
         'content-type': 'application/json',
         origin,
@@ -56,14 +58,35 @@ export async function requestYtm(endpoint: 'search' | 'next' | 'browse', body: R
       },
       body: JSON.stringify({ context: { client: service === 'music' ? CLIENT : { ...CLIENT, clientName: 'WEB' } }, ...body }),
     });
-    if (!res.ok) throw new Error(`YouTube Music: HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`YouTube Music: HTTP ${res.status}`);
+    }
     const len = Number(res.headers.get('content-length') ?? 0);
-    if (len > MAX_BYTES) throw new Error('YouTube Music: слишком большой ответ');
-    const text = await res.text();
-    if (text.length > MAX_BYTES) throw new Error('YouTube Music: слишком большой ответ');
+    if (len > MAX_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error('YouTube Music: слишком большой ответ');
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('YouTube Music: пустой ответ');
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_BYTES) throw new Error('YouTube Music: слишком большой ответ');
+        chunks.push(value);
+      }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
+    } finally { reader.releaseLock(); }
+    const data: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     breaker.fails = 0;
     breaker.until = 0;
-    return JSON.parse(text);
+    return data;
   } catch (e) {
     if (!signal?.aborted && ++breaker.fails >= 3) { breaker.until = Date.now() + 15_000; breaker.fails = 0; }
     throw signal?.aborted ? new Error('Отменено') : e;

@@ -2,6 +2,54 @@ import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, planRequestedTransition, planTr
 import { expect, it, vi } from 'vitest';
 import { DesktopPlayback } from '../../desktop-tauri/lib/desktop-playback.ts';
 
+it('rejects a stale handoff while another source starts, even for the same entry', async () => {
+  const entry = { trackId: 'track', entryId: 'entry' };
+  const next = { trackId: 'old-next', entryId: 'old-next' };
+  let host: DesktopPlayback;
+  let release!: () => void;
+  let delayed = false;
+  const pcmGate = new Promise<void>(resolve => { release = resolve; });
+  const audio = {
+    process: {},
+    start: async () => ({ sampleRate: 48000, queueFrames: 2048 }),
+    stop: async () => {},
+    feedFile: async () => {},
+    command: async (value: any) => {
+      if (value.cmd !== 'start') return;
+      queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: value.paused, main: value.deck,
+        decks: [0, 1].map(deck => ({ token: deck === value.deck ? value.token : null, playing: deck === value.deck,
+          position: value.frame, totalFrames: 480000, starved: false, ratio: 1, bufferedAhead: 32768 })),
+        transition: null, limiterDb: 0, peak: 0 }));
+    },
+  };
+  const fetcher: typeof fetch = async (url, init) => {
+    if (new URL(String(url)).pathname !== '/internal/desktop/pcm-source') return Response.json({});
+    if (delayed) await pcmGate;
+    return Response.json({ sourceId: 'pcm', path: 'stub', finalPath: 'stub', format: 's16h',
+      complete: true, totalFrames: 480000, availableFrames: 480000,
+      track: { trackId: JSON.parse(String(init?.body)).trackId, title: 'Track', artist: '', duration: 10, mixingAllowed: false } });
+  };
+  host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: '' }),
+    ready: () => {}, track: () => {}, fetch: fetcher });
+  try {
+    const config = { sampleRate: 48000, position: 0, paused: true };
+    const before = await host.startSource(entry, config);
+    delayed = true;
+    const restarting = host.startSource(entry, config);
+    const stale = () => host.prepareQueue(1, [next], entry.trackId, [], true, [entry, next], before.queueToken);
+    expect((await stale()).queueAccepted).toBe(false);
+    release();
+    const after = await restarting;
+    expect(after.queueToken).not.toBe(before.queueToken);
+    expect(after.queue).toEqual([entry]);
+    expect((await stale()).queueAccepted).toBe(false);
+    const accepted = await host.prepareQueue(1, [], entry.trackId, [], true, [entry, next], after.queueToken);
+    expect(accepted.queue?.map(e => e.entryId)).toEqual([entry.entryId, next.entryId]);
+    await host.stop();
+    expect(host.state()).toMatchObject({ active: false, count: 0, queue: [] });
+  } finally { release(); await host.stop(); }
+});
+
 it('restarts playback at the selected PCM rate while preserving position and pause', async () => {
   let host: DesktopPlayback;
   let rate = 48000;
