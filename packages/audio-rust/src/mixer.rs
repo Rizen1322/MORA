@@ -1337,6 +1337,10 @@ impl Musical {
                 d.token.as_deref() == Some(&t.from_token)
                     || d.token.as_deref() == Some(&t.to_token)
             });
+        if capture_b {
+            self.dbl[..len].copy_from_slice(&self.bl[..len]);
+            self.dbr[..len].copy_from_slice(&self.br[..len]);
+        }
         if d.club_iso_blend == 0. && d.club_iso_target == 0. {
             d.iso.process(&mut self.bl[..len], &mut self.br[..len], [from[1], from[2], from[3]], [to[1], to[2], to[3]], idle);
         } else if d.club_iso_blend == 1. && d.club_iso_target == 1. {
@@ -1434,8 +1438,9 @@ impl Musical {
             l[off + i] = (l[off + i] as f64 + dl as f64) as f32;
             r[off + i] = (r[off + i] as f64 + dr as f64) as f32;
             if capture_b {
-                self.dbl[i] = dl;
-                self.dbr[i] = dr;
+                let cap_g = g * fade;
+                self.dbl[i] = (self.dbl[i] as f64 * cap_g) as f32;
+                self.dbr[i] = (self.dbr[i] as f64 * cap_g) as f32;
             }
             if sending || rev_sending {
                 if gate != gate_target {

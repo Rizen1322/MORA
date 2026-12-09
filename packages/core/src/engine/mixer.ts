@@ -1301,6 +1301,10 @@ export class MixerCore {
     // An armed plan may move this deck's bands: keep the three-band chain current from then on.
     const armed = this.armed;
     const bandIdle = !d.laneTarget && !(armed && (armed.fromToken === d.token || armed.toToken === d.token));
+    if (captureL && captureR) {
+      captureL.set(bl.subarray(0, len));
+      captureR.set(br.subarray(0, len));
+    }
     if (!d.clubIso || (d.clubIsoBlend === 0 && d.clubIsoTarget === 0)) {
       d.iso.idle = bandIdle;
       d.iso.processBlock(bl, br, 0, len, [from[1], from[2], from[3]], [to[1], to[2], to[3]]);
@@ -1385,8 +1389,8 @@ export class MixerCore {
       outL[off + i] += l;
       outR[off + i] += r;
       if (captureL && captureR) {
-        captureL[i] = l;
-        captureR[i] = r;
+        captureL[i] *= g * fade;
+        captureR[i] *= g * fade;
       }
       if (sending || revSending) {
         if (gate !== gateTarget) gate = gate < gateTarget ? Math.min(gateTarget, gate + gateStep) : Math.max(gateTarget, gate - gateStep);
