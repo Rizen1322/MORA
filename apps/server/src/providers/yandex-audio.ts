@@ -8,7 +8,7 @@ import { sha256File } from '../library.ts';
 import { nativeDownload, networkFetch, type NetworkOptions } from '../rust-network.ts';
 import { SharedPreparation } from '../public/shared-preparation.ts';
 import { growingAudioInput, type GrowingAudio } from '../public/growing-audio.ts';
-import { validateUncensoredMediaUrl } from './yandex-uncensored.ts';
+import { validateUncensoredMediaUrl, type UncensoredOrigin } from './yandex-uncensored.ts';
 
 export interface YandexDownloadVariant {
   codec: string;
@@ -27,11 +27,12 @@ export interface PreparedYandexAudio {
   bitrate: number;
   /** Where the verified bytes came from; absent when restored from the local hash cache. */
   origin?: 'yandex' | 'uncensored';
+  restoredUrl?: string;
 }
 
 /** Candidate URLs for a restored recording, highest priority first. */
 export interface YandexAudioSubstitutes {
-  candidates(id: string, signal?: AbortSignal): Promise<string[]>;
+  candidates(id: string, signal?: AbortSignal, origin?: UncensoredOrigin): Promise<string[]>;
   failed(url: string): void;
   succeeded(url: string): void;
 }
@@ -76,6 +77,7 @@ export function parseYandexDownloadXml(xml: string, apiBase: string): string {
 
 export class YandexAudio {
   private pending = new SharedPreparation<PreparedYandexAudio>();
+  private restoring = new SharedPreparation<PreparedYandexAudio | null>();
   private growing = new WeakMap<AbortSignal, GrowingAudio>();
 
   constructor(private cfg: AppConfig, private ff: FfmpegTools, private apiBase: string,
@@ -106,8 +108,13 @@ export class YandexAudio {
     throw new Error('Слишком много перенаправлений аудио Яндекса');
   }
 
-  prepare(id: string, duration: number, expectedHash?: string, options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; expectedBitrate?: number } = {}): Promise<PreparedYandexAudio> {
+  prepare(id: string, duration: number, expectedHash?: string, options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; expectedBitrate?: number; restoredUrl?: string } = {}): Promise<PreparedYandexAudio> {
     return this.acquire(id, duration, expectedHash, options);
+  }
+
+  restoreSaved(id: string, duration: number, signal: AbortSignal, priority: 0 | 1 | 2 | 3): Promise<PreparedYandexAudio | null> {
+    return this.restoring.run(`${id.split(':')[0]}:${duration}`, { signal },
+      worker => this.prepareSubstitute(id, duration, worker, priority, 'fck'));
   }
 
   async playbackInput(id: string, duration: number, signal: AbortSignal, priority: 0 | 1 | 2 | 3,
@@ -123,13 +130,13 @@ export class YandexAudio {
   }
 
   private acquire(id: string, duration: number, expectedHash: string | undefined,
-    options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; expectedBitrate?: number; onJoin?: (signal: AbortSignal) => void }) {
+    options: { signal?: AbortSignal; priority?: 0 | 1 | 2 | 3; expectedBitrate?: number; restoredUrl?: string; onJoin?: (signal: AbortSignal) => void }) {
     if (!isYandexTrackId(id)) return Promise.reject(new Error('Некорректный ID трека Яндекса'));
     if (expectedHash && !/^[a-f\d]{64}$/.test(expectedHash)) return Promise.reject(new Error('Некорректный хеш аудио'));
     const key = `${id}:${expectedHash ?? ''}`;
     return this.pending.run(key, options, signal => {
       const priority = options.priority ?? 2;
-      if (expectedHash) return this.run(id, duration, expectedHash, signal, priority, undefined, options.expectedBitrate);
+      if (expectedHash) return this.run(id, duration, expectedHash, signal, priority, undefined, options.expectedBitrate, options.restoredUrl);
       const staging = path.join(this.cfg.dataDir, 'remote', 'yandex', `incoming-${crypto.randomUUID()}`);
       const task = this.run(id, duration, undefined, signal, priority, staging);
       const transfer: GrowingAudio = { staging, done: false, error: null, result: task.then(media => media.file) };
@@ -161,7 +168,7 @@ export class YandexAudio {
   }
 
   private async run(id: string, duration: number, expectedHash: string | undefined, signal: AbortSignal,
-    priority: 0 | 1 | 2 | 3, staging?: string, expectedBitrate?: number): Promise<PreparedYandexAudio> {
+    priority: 0 | 1 | 2 | 3, staging?: string, expectedBitrate?: number, restoredUrl?: string): Promise<PreparedYandexAudio> {
     signal?.throwIfAborted();
     const economy = !expectedHash && this.cfg.desktopAudioQuality === 'economy';
     const dir = path.join(this.cfg.dataDir, 'remote', 'yandex');
@@ -176,8 +183,15 @@ export class YandexAudio {
       }
       await fsp.rm(cached, { force: true });
     }
-    // Restored recordings are tried only for a new import. A known content hash
-    // means the track already has a recording and analysis; never swap it mid-queue.
+    if (expectedHash && restoredUrl) {
+      try {
+        const restored = await this.downloadSubstitute(id.split(':')[0], restoredUrl, duration, signal, priority);
+        if (restored.hash === expectedHash) return restored;
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    // Unverified imports may select any catalog; saved tracks upgrade during playback preparation.
     const restored = expectedHash ? null : await this.prepareSubstitute(id, duration, signal, priority);
     if (restored) return restored;
     const all = await this.variants(id, signal);
@@ -236,14 +250,14 @@ export class YandexAudio {
   }
 
   /** A restored recording is accepted only after the same MP3 and duration checks as the account stream. */
-  private async prepareSubstitute(id: string, duration: number, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 2): Promise<PreparedYandexAudio | null> {
+  private async prepareSubstitute(id: string, duration: number, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 2, origin?: UncensoredOrigin): Promise<PreparedYandexAudio | null> {
     const resolver = this.substitutes;
     if (!resolver) return null;
     const baseId = id.split(':')[0];
     let urls: string[];
     // A cold catalog must never delay playback for long; the shared load continues in the background.
     const budget = AbortSignal.timeout(1500);
-    try { urls = await resolver.candidates(baseId, signal ? AbortSignal.any([signal, budget]) : budget); } catch { return null; }
+    try { urls = await resolver.candidates(baseId, signal ? AbortSignal.any([signal, budget]) : budget, origin); } catch { return null; }
     for (const url of urls) {
       signal?.throwIfAborted();
       try {
@@ -279,7 +293,8 @@ export class YandexAudio {
           }
         } finally { await out.close(); await reader.cancel().catch(() => {}); }
       }
-      return await this.finish(temp, duration, 'uncensored', undefined, signal);
+      const media = await this.finish(temp, duration, 'uncensored', undefined, signal);
+      return { ...media, restoredUrl: checked.href };
     } finally { await fsp.rm(temp, { force: true }); }
   }
 

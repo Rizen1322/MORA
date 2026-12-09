@@ -22,13 +22,21 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
   const yandexPcm = new Map<string, { key: string; initial: string; verified?: string }>();
 
   // Media routes serve the recording that actually plays (a chosen alternative or the track itself).
-  const pcmEntry = async (trackId: string, sr: number, desktopRole?: string) => {
+  const pcmEntry = async (trackId: string, sr: number, role?: string, desktop = false, sourceId?: string) => {
     let t = lib.media(trackId);
     if (!t) throw Object.assign(new Error('трек не найден'), { statusCode: 404 });
     if (t.status === 'missing') throw Object.assign(new Error(t.error ?? 'файл не найден'), { statusCode: 410 });
     const caps = providers.caps(t.provider);
     if (!caps?.playback) throw Object.assign(new Error('источник не поддерживает воспроизведение'), { statusCode: 409 });
-    if (desktopRole && t.provider === 'yandex') {
+    if (t.provider === 'yandex') {
+      if (desktop && sourceId) {
+        const entry = pcm.findSource(sourceId, sr);
+        if (entry) return { t, key: sourceId.slice(0, -(`_${sr}`.length)), entry };
+      } else if (role) {
+        t = await providers.yandex.restoreSavedAudio(t, role === 'candidate' ? 3 : role === 'next' ? 1 : 0);
+      }
+    }
+    if (desktop && t.provider === 'yandex') {
       const current = t;
       const previous = yandexPcm.get(t.id);
       if (previous && (previous.initial === t.content_hash || previous.verified === t.content_hash) && pcm.status(previous.key, sr)) {
@@ -46,7 +54,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
           yandexPcm.set(t.id, transfer);
           if (yandexPcm.size > 256) yandexPcm.delete(yandexPcm.keys().next().value!);
           const entry = pcm.open(transfer.key, sr, signal => providers.yandex.playbackInput(current, remote, signal,
-            desktopRole === 'candidate' ? 3 : desktopRole === 'next' ? 1 : 0, hash => { transfer.verified = hash; }), t.duration, true);
+            role === 'candidate' ? 3 : role === 'next' ? 1 : 0, hash => { transfer.verified = hash; }), t.duration, true);
           return { t, key: transfer.key, entry };
         }
       }
@@ -63,7 +71,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     return { t, key, entry };
   };
 
-  app.post<{ Body: { trackId?: string; sampleRate?: number; role?: string; start?: number; frames?: number } }>('/internal/desktop/pcm-source', async (req, reply) => {
+  app.post<{ Body: { trackId?: string; sampleRate?: number; role?: string; start?: number; frames?: number; sourceId?: string } }>('/internal/desktop/pcm-source', async (req, reply) => {
     const secret = s.cfg.desktopPlaybackToken, supplied = req.headers['x-mora-desktop-token'];
     if (!secret || typeof supplied !== 'string' || Buffer.byteLength(secret) !== Buffer.byteLength(supplied) ||
       !timingSafeEqual(Buffer.from(secret), Buffer.from(supplied))) return reply.code(403).send({ error: 'Недоступно' });
@@ -72,7 +80,8 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
       !Number.isSafeInteger(start) || start < 0 || start > Number.MAX_SAFE_INTEGER / 8 ||
       !Number.isSafeInteger(frames) || frames < 1 || frames > 32768) return reply.code(400).send({ error: 'Некорректный источник' });
     try {
-      const { t, key, entry } = await pcmEntry(body.trackId, sr!, body.role ?? 'current');
+      const sourceId = typeof body.sourceId === 'string' && body.sourceId.length <= 256 ? body.sourceId : undefined;
+      const { t, key, entry } = await pcmEntry(body.trackId, sr!, body.role ?? 'current', true, sourceId);
       pcm.pin(key, sr!, body.role === 'candidate' ? 30000 : 10 * 60000);
       analysis.prioritize([t.id], body.role === 'current' ? PRIORITY.current : body.role === 'next' ? PRIORITY.next : PRIORITY.wave);
       const source = await pcm.nativeSource(entry, start, frames);
@@ -96,7 +105,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     const sr = Number(req.body?.sampleRate);
     if (!ALLOWED_RATES.has(sr)) return reply.code(400).send({ error: 'неподдерживаемая частота' });
     try {
-      const { t, key, entry } = await pcmEntry(req.params.id, sr);
+      const { t, key, entry } = await pcmEntry(req.params.id, sr, req.body.role ?? 'current');
       pcm.pin(key, sr, req.body.role === 'candidate' ? 30_000 : 10 * 60_000);
       analysis.prioritize([t.id], req.body.role === 'current' ? PRIORITY.current : req.body.role === 'next' ? PRIORITY.next : PRIORITY.wave);
       const st = analysis.statusOf(t.content_hash);

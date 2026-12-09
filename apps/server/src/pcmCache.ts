@@ -265,6 +265,11 @@ export class PcmCache {
     if (e.error) throw new Error(e.error);
   }
 
+  findSource(sourceId: string, sampleRate: number): Entry | undefined {
+    const entry = this.entries.get(sourceId);
+    if (entry?.sampleRate === sampleRate && !entry.error && !entry.cancelled) return entry;
+  }
+
   /** Host-only source metadata, without copying decoded PCM through JavaScript. */
   async nativeSource(e: Entry, startFrame = 0, frames = 1, timeoutMs = 30000) {
     e.readers++;

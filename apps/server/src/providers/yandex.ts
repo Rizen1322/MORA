@@ -63,6 +63,13 @@ interface YTrack {
   r128?: { i?: number; tp?: number };
 }
 
+interface YandexAudioMeta extends Record<string, unknown> {
+  audioHash?: string;
+  bitrate?: number;
+  audioOrigin?: 'yandex' | 'uncensored';
+  restoredUrl?: string;
+}
+
 export interface YandexWaveItem {
   yandexId: string;
   title: string;
@@ -79,6 +86,7 @@ export class YandexProvider implements Provider {
   private audio: YandexAudio;
   private readonly progressivePlayback: boolean;
   private readonly uncensored: YandexUncensored;
+  private readonly uncensoredEnabled: () => boolean;
   private imports = new Map<string, Promise<string>>();
   private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
@@ -98,9 +106,10 @@ export class YandexProvider implements Provider {
     options: { uncensoredEnabled?: () => boolean } = {},
   ) {
     this.progressivePlayback = Boolean(cfg.desktopPlaybackToken);
-    this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: options.uncensoredEnabled ?? (() => false) });
+    this.uncensoredEnabled = options.uncensoredEnabled ?? (() => false);
+    this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: this.uncensoredEnabled });
     this.audio = new YandexAudio(cfg, ff, this.base, (id, signal) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`, undefined, undefined, false, signal), {
-      candidates: (id, signal) => this.uncensored.candidates(id, signal),
+      candidates: (id, signal, origin) => this.uncensored.candidates(id, signal, origin),
       failed: (url) => this.uncensored.failedUrl(url),
       succeeded: (url) => this.uncensored.succeeded(url),
     });
@@ -912,6 +921,7 @@ export class YandexProvider implements Provider {
       coverId: null, saved,
       meta: { pageUrl: ext.pageUrl, coverUrl: ext.coverUrl, suffix: 'mp3', ...(media ? { audioHash: media.hash, bitrate: media.bitrate } : {}),
         ...(media?.origin ? { audioOrigin: media.origin } : {}),
+        ...(media?.restoredUrl ? { restoredUrl: media.restoredUrl } : {}),
         ...(track.lyricsInfo ? { lyricsInfo: track.lyricsInfo } : {}),
         ...(track.r128 && (Number.isFinite(track.r128.i) || Number.isFinite(track.r128.tp)) ? { r128: track.r128 } : {}),
         catalogArtists: (track.artists ?? []).filter((artist) => artist.id !== undefined && /^\d+$/.test(String(artist.id))).map((artist) => ({ id: String(artist.id), name: artist.name })),
@@ -1053,16 +1063,38 @@ export class YandexProvider implements Provider {
     return found;
   }
 
+  /** Upgrade the recording before choosing a decoder or analysis cache key. */
+  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false): Promise<TrackRow> {
+    if (!this.uncensoredEnabled() || track.status !== 'ok' || (!hasNativeFile && !/^[a-f\d]{64}$/.test(track.content_hash))) return track;
+    const sources = this.lib.sources(track.id);
+    const source = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
+    if (!source || !isYandexTrackId(source.external_id ?? '') || sources.some(src => src.kind === 'managed' || src.kind === 'linked')) return track;
+    const meta = JSON.parse(source.meta || '{}') as YandexAudioMeta;
+    if (meta.audioOrigin === 'uncensored') return track;
+    const signal = AbortSignal.timeout(12000);
+    const media = await this.audio.restoreSaved(String(source.external_id), track.duration, signal, priority).catch(() => null);
+    const current = this.lib.get(track.id);
+    if (media && current?.content_hash === track.content_hash && this.uncensoredEnabled()) {
+      const currentSource = this.lib.sources(track.id).find(src => src.id === source.id);
+      if (currentSource) {
+        const currentMeta = JSON.parse(currentSource.meta || '{}') as YandexAudioMeta;
+        if (currentMeta.audioOrigin !== 'uncensored') this.bindPrepared(current, currentSource, media, currentMeta);
+      }
+    }
+    return this.lib.get(track.id) ?? track;
+  }
+
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {
     const track = this.lib.get(src.track_id);
     if (!track) throw new Error('Трек не найден');
-    const meta = JSON.parse(src.meta || '{}') as { audioHash?: string; bitrate?: number };
+    const meta = JSON.parse(src.meta || '{}') as YandexAudioMeta;
     // A row imported without audio has no verified hash yet: download the recording and rebind the library to what arrived.
     const verified = /^[a-f\d]{64}$/.test(track.content_hash);
     if (verified && meta.audioHash && meta.audioHash !== track.content_hash) throw new Error('Версия аудио Яндекса не совпадает с сохранённым анализом');
     const media = verified
       ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority,
-        expectedBitrate: Number.isFinite(meta.bitrate) && meta.bitrate! > 0 ? meta.bitrate : undefined })
+        expectedBitrate: Number.isFinite(meta.bitrate) && meta.bitrate! > 0 ? meta.bitrate : undefined,
+        restoredUrl: meta.audioOrigin === 'uncensored' ? meta.restoredUrl : undefined })
       : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, undefined, { signal, priority });
     this.bindPrepared(track, src, media, meta);
     return media.file;
@@ -1076,10 +1108,12 @@ export class YandexProvider implements Provider {
     });
   }
 
-  private bindPrepared(track: TrackRow, source: SourceRow, media: PreparedYandexAudio, meta: Record<string, unknown>) {
-    if (media.hash !== track.content_hash && this.lib.get(track.id)?.content_hash === track.content_hash) {
+  private bindPrepared(track: TrackRow, source: SourceRow, media: PreparedYandexAudio, meta: YandexAudioMeta) {
+    if ((media.hash !== track.content_hash || (media.origin === 'uncensored' && meta.audioOrigin !== 'uncensored'))
+      && this.lib.get(track.id)?.content_hash === track.content_hash) {
       this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
-        { id: source.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });
+        { id: source.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate,
+          audioOrigin: media.origin, restoredUrl: media.restoredUrl } });
     }
   }
 }

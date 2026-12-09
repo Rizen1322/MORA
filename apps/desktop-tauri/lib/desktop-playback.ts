@@ -158,8 +158,8 @@ export class DesktopPlayback {
       revision: randomUUID(),
     };
   }
-  private source(entry: NativeQueueEntry, role: string, start = 0, frames = CHUNK_FRAMES, signal = this.abort.signal) {
-    return this.request<Source>('/internal/desktop/pcm-source', { trackId: entry.trackId, sampleRate: this.sampleRate, role, start, frames }, signal);
+  private source(entry: NativeQueueEntry, role: string, start = 0, frames = CHUNK_FRAMES, signal = this.abort.signal, sourceId?: string) {
+    return this.request<Source>('/internal/desktop/pcm-source', { trackId: entry.trackId, sampleRate: this.sampleRate, role, start, frames, sourceId }, signal);
   }
 
   private resetStation(): void {
@@ -502,7 +502,7 @@ export class DesktopPlayback {
       const start = chunk * CHUNK_FRAMES;
       if (start >= item.totalFrames) return;
       const source = ready ?? await this.source(item, item === this.current ? 'current' : 'next', start, item.source.complete ? Math.min(CHUNK_FRAMES, item.totalFrames - start) : CHUNK_FRAMES,
-        AbortSignal.any([this.abort.signal, item.abort.signal]));
+        AbortSignal.any([this.abort.signal, item.abort.signal]), item.source.sourceId);
       if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
       const completed = !item.source.complete && source.complete;
       if (!item.source.complete || source.complete) {
@@ -668,7 +668,7 @@ export class DesktopPlayback {
       const queryEntry: NativeQueueEntry = { ...entry, ...(item.styleOverride ? { styleOverride: item.styleOverride } : {}) };
       const result = await initial ?? await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, queryEntry)}`);
       if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
-      item.source = await this.source(item, 'next', 0, 1);
+      item.source = await this.source(item, 'next', 0, 1, item.abort.signal, item.source.sourceId);
       if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
       // The armed plan (often the no-analysis fallback) is replaced unless it is about to start. Judging the
       // fallback's own exit kept it for any playhead within 4 s of it (v19.2: a seek near the end played a

@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { FfmpegTools } from '../src/ffmpeg.ts';
 import { YandexAudio, type YandexAudioSubstitutes } from '../src/providers/yandex-audio.ts';
 import { configureRustNetwork } from '../src/rust-network.ts';
+import { createApp } from '../src/app.ts';
+import { nativeSources } from '../src/native-sources.ts';
 
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -133,5 +136,89 @@ describe('YandexAudio restored-recording fallback', () => {
     const media = await audio('plain-id', null).prepare('103:10', 3);
     expect(media.origin).toBe('yandex');
     expect(requests.filter((url) => url.includes('/tracks/')).length).toBe(before);
+  });
+
+  it('updates saved audio before opening PCM and keeps the original track ID', async () => {
+    const dataDir = path.join(dir, 'saved-upgrade');
+    const secret = 'fixture-desktop-pcm-token';
+    const app = await createApp({ dataDir, accessToken: null, stemsPython: null, ffmpeg, ffprobe,
+      desktopPlaybackToken: secret }, { startWorkers: false });
+    const { lib } = app.services;
+    const mediaDir = path.join(dataDir, 'remote', 'yandex');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const original = makeMp3(220, 3);
+    const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    const originalFile = path.join(mediaDir, `${hash(original)}.mp3`);
+    fs.writeFileSync(originalFile, original);
+    const probe = await ff.probe(originalFile);
+    const save = (id: string) => lib.addRemote({ provider: 'yandex', externalId: `${id}:10`, title: 'Saved song', artist: 'Artist',
+      duration: probe.duration, meta: { audioHash: hash(original), audioOrigin: 'yandex' },
+      content: { hash: hash(original), size: original.length, probe } });
+    const saved = save('110'), rejected = save('111'), mobile = save('112');
+    lib.setPinned(saved.id, true);
+    const urlTemplate = 'raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/%%';
+    const restoredUrl = `https://${urlTemplate.replace('%%', '110')}`;
+    const rejectedUrl = `https://${urlTemplate.replace('%%', '111')}`;
+    const mobileUrl = `https://${urlTemplate.replace('%%', '112')}`;
+    const downloads: string[] = [];
+    configureRustNetwork({
+      nativeDownloads: false,
+      fetch: async input => {
+        const url = String(input);
+        if (url.includes('/Hazzz895/FckCensorData/') && url.endsWith('/list_v2.json')) {
+          return Response.json({ sources: [{ tracksStorages: [{ urlTemplate, trackIds: [110, 111, 112] }] }] });
+        }
+        if (url === restoredUrl || url === rejectedUrl || url === mobileUrl) {
+          downloads.push(url);
+          return new Response(new Uint8Array(url === rejectedUrl ? long : good));
+        }
+        return new Response(null, { status: 404 });
+      },
+      download: async () => { throw Error('unused'); },
+      close: async () => {},
+    });
+    const desktop = (trackId: string, sourceId?: string) => app.app.inject({
+      method: 'POST', url: '/internal/desktop/pcm-source', headers: { 'x-mora-desktop-token': secret },
+      payload: { trackId, sampleRate: 44100, frames: 1, sourceId },
+    });
+    try {
+      const before = await desktop(saved.id);
+      expect(before.statusCode, before.body).toBe(200);
+      expect(downloads).toEqual([]);
+      const originalSource = before.json().sourceId;
+      const toggled = await app.app.inject({ method: 'PUT', url: '/api/settings', payload: { yandex: { uncensored: true } } });
+      expect(toggled.statusCode, toggled.body).toBe(200);
+
+      const [after, concurrent] = await Promise.all([desktop(saved.id), desktop(saved.id)]);
+      expect(after.statusCode, after.body).toBe(200);
+      expect(after.json().sourceId).toBe(`${hash(good)}_44100`);
+      expect(concurrent.json().sourceId).toBe(after.json().sourceId);
+      expect((await desktop(saved.id, originalSource)).json().sourceId).toBe(originalSource);
+      expect(lib.get(saved.id)).toMatchObject({ title: saved.title, added_at: saved.added_at, saved: 1, pinned: 1, content_hash: hash(good) });
+      expect(JSON.parse(lib.sources(saved.id)[0].meta)).toMatchObject({ audioHash: hash(good), audioOrigin: 'uncensored', restoredUrl });
+      expect(downloads).toEqual([restoredUrl]);
+
+      const fallback = await desktop(rejected.id);
+      expect(fallback.statusCode, fallback.body).toBe(200);
+      expect(fallback.json().sourceId).toBe(originalSource);
+      expect(lib.get(rejected.id)?.content_hash).toBe(hash(original));
+
+      const entries = [{ trackId: mobile.id, entryId: 'native-entry', file: 0 }];
+      const offline = await nativeSources(app.services, entries, saved.id, [mobile.id], true);
+      expect(offline.items[0].source.kind).toBe('upload');
+      expect(lib.get(mobile.id)?.content_hash).toBe(hash(original));
+      const online = await nativeSources(app.services, entries, saved.id);
+      expect(online.items[0]).toMatchObject({ trackId: mobile.id, source: { kind: 'upload' } });
+      expect(lib.get(mobile.id)?.content_hash).toBe(hash(good));
+
+      const replacementFile = path.join(mediaDir, `${hash(good)}.mp3`);
+      fs.unlinkSync(replacementFile);
+      expect(await lib.resolveMediaPath(saved.id)).toBe(replacementFile);
+      expect(fs.readFileSync(replacementFile)).toEqual(good);
+      expect(downloads).toEqual([restoredUrl, rejectedUrl, mobileUrl, restoredUrl]);
+    } finally {
+      await app.close();
+      configureRustNetwork(null);
+    }
   });
 });

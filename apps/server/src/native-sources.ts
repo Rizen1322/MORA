@@ -34,6 +34,7 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
     || typeof e.entryId !== 'string' || !Number.isSafeInteger(e.file) || e.file < 0 || e.file >= 1000000)) throw Error('Неверная очередь');
   if (!Array.isArray(nativeFiles) || nativeFiles.length > 1000 || nativeFiles.some(id => typeof id !== 'string' || id.length > 512)) throw Error('Неверные локальные файлы');
   const native = new Set(nativeFiles);
+  const settings = getSettings(s.db);
   let resolved = resolvedBy.get(s);
   if (!resolved) resolvedBy.set(s, resolved = new Map());
   let analysisBytes = 0;
@@ -42,11 +43,17 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
   // Address resolution happens only during handoff; native owns every later transfer/decode.
   await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
     while (next < entries.length) {
-      const index = next++, entry = entries[index], track = s.lib.media(entry.trackId);
-      if (!track || !(track.duration > 0)) continue;
+      const index = next++, entry = entries[index], initial = s.lib.media(entry.trackId);
+      if (!initial || !(initial.duration > 0)) continue;
+      const track = !offlineOnly && initial.provider === 'yandex' && settings.yandex?.uncensored
+        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id))
+        : initial;
       const identity = s.lib.get(entry.trackId) ?? track;
       const sources = s.lib.sources(track.id), remote = sources.find(source => source.kind === 'remote');
       const resolving = (async (): Promise<NativeMediaSource> => {
+        const restored = track.provider === 'yandex' && remote && JSON.parse(remote.meta || '{}').audioOrigin === 'uncensored'
+          ? yandexCachedAudio(s, track) : null;
+        if (restored?.startsWith('/data/')) return { kind: 'upload', trackId: track.id, serverPath: restored };
         if (native.has(track.id)) return { kind: 'upload', trackId: track.id };
         const local = localFile(s, track.id);
         if (local && await fs.stat(local).then(stat => stat.isFile()).catch(() => false))
@@ -126,7 +133,6 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
   const previous = s.lib.media(previousId);
   if (!previous) throw Error('Текущий трек не найден');
   // Dead entries are not handed to native; the page removes them by entryId.
-  const settings = getSettings(s.db);
   const previousIdentity = s.lib.get(previousId) ?? previous;
   return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: { trackId: previousId, duration: previous.duration,
     genre: previous.genre || undefined, album: previousIdentity.album,
