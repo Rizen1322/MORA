@@ -14,7 +14,6 @@ import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
-import { WaveSculpture } from '../components/WaveSculpture.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { useT } from '../i18n/index.ts';
 
@@ -83,10 +82,10 @@ export function WaveHero() {
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
   return (
     <section className="wave-hero" aria-label={t('nav.wave')}>
-      <div className="home-wave-object"><WaveSculpture energy={0.5} /></div>
+      <div className="home-record" data-playing={playing} aria-hidden="true"><div className="home-record-disc"><i /></div></div>
       <div className="wave-hero-copy">
-        <h2 className="wave-hero-title">{t('nav.wave')}<span>.</span></h2>
-        <p>{tr('Знакомое, любимое и то, что ещё предстоит открыть.', 'Familiar favorites and fresh discoveries mixed just for you.')}</p>
+        <h2 className="wave-hero-title">{t('nav.wave')}</h2>
+        <p>{tr('Выберите источник и слушайте непрерывную подборку.', 'Pick a source and listen to a continuous mix.')}</p>
         <div className="home-wave-source" role="group" aria-label={tr('Источник волны', 'Wave source')}>
           <button aria-pressed={source === 'own'} onClick={() => { setSource('own'); setTuning(false); }}>{tr('Моя коллекция', 'My library')}</button>
           <button aria-pressed={source === 'online'} onClick={() => { setSource('online'); setTuning(false); }} title={tr('Радио YouTube Music без аккаунта', 'YouTube Music radio without an account')}>{tr('Онлайн-радио', 'Online radio')}</button>
@@ -187,7 +186,7 @@ export function HomePage() {
         ) : (
           <a className="home-discover" href="#/search">
             <MagnifyingGlass size={28} aria-hidden="true" />
-            <div><span className="caption dim">{tr('За пределами медиатеки', 'Beyond your library')}</span><h2>{tr('Найдите свой новый трек', 'Find your next favorite track')}</h2><p>{tr('Артисты, альбомы и песни из каталога Яндекса.', 'Artists, albums, and tracks across catalogs.')}</p></div>
+            <div><h2>{tr('Поиск музыки', 'Find music')}</h2><p>{tr('Артисты, альбомы и песни из каталога.', 'Artists, albums, and songs across the catalog.')}</p></div>
             <ArrowUpRight size={22} aria-hidden="true" />
           </a>
         )}
