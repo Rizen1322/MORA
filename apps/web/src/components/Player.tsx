@@ -502,7 +502,7 @@ function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string
 export function MiniPlayer() {
   const { tr } = useT();
   const reduced = useReducedMotion();
-  const drag = useRef<{ id: number; left: number; right: number } | null>(null);
+  const drag = useRef<{ id: number; left: number; right: number; strip: HTMLDivElement } | null>(null);
   const p = useApp(useShallow((s) => ({
     trackId: s.player.queue[s.player.index]?.trackId,
     status: s.player.status,
@@ -515,15 +515,25 @@ export function MiniPlayer() {
   const open = () => (document.documentElement.classList.contains('compact') ? void desktop?.setCompact(false) : setFull(true));
   const swipe = useSwipe(() => ({ left: () => void controller.nextTrack(), right: () => void controller.prevTrack(), up: open }));
   const resetStretch = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (drag.current?.id !== event.pointerId) return;
+    const bounds = drag.current;
+    if (bounds?.id !== event.pointerId) return;
     drag.current = null;
-    event.currentTarget.removeAttribute('data-stretching');
-    event.currentTarget.style.removeProperty('--mini-stretch');
+    bounds.strip.removeAttribute('data-stretching');
+    bounds.strip.style.removeProperty('--mini-stretch');
   };
   if (!t) return null;
   const playing = p.status === 'playing' || p.status === 'buffering';
   return (
-    <div className="mini-player" {...swipe}>
+    <div className="mini-player" {...swipe}
+      onPointerMove={(event) => {
+        const bounds = drag.current;
+        if (bounds?.id !== event.pointerId) return;
+        const overflow = Math.max(bounds.left - event.clientX, event.clientX - bounds.right, 0);
+        const stretch = 10 * overflow / (24 + overflow);
+        bounds.strip.style.setProperty('--mini-stretch', String(1 + stretch / Math.max(1, bounds.right - bounds.left)));
+        if (overflow) bounds.strip.style.setProperty('--mini-stretch-origin', event.clientX < bounds.left ? 'right' : 'left');
+      }}
+      onPointerUp={resetStretch} onPointerCancel={resetStretch} onLostPointerCapture={resetStretch}>
       <div className="mini-capsule-drag" aria-hidden="true" />
       <button data-player-cover onClick={open} aria-label={tr('Открыть плеер', 'Open player')}>
         <Swap k={t.id}><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /></Swap>
@@ -552,18 +562,9 @@ export function MiniPlayer() {
           const slider = (event.target as Element).closest('[role="slider"][aria-disabled="false"]');
           if (!slider) return;
           const { left, right } = slider.getBoundingClientRect();
-          drag.current = { id: event.pointerId, left, right };
+          drag.current = { id: event.pointerId, left, right, strip: event.currentTarget };
           event.currentTarget.setAttribute('data-stretching', '');
-        }}
-        onPointerMove={(event) => {
-          const bounds = drag.current;
-          if (bounds?.id !== event.pointerId) return;
-          const overflow = Math.max(bounds.left - event.clientX, event.clientX - bounds.right, 0);
-          const stretch = 10 * overflow / (24 + overflow);
-          event.currentTarget.style.setProperty('--mini-stretch', String(1 + stretch / Math.max(1, bounds.right - bounds.left)));
-          if (overflow) event.currentTarget.style.setProperty('--mini-stretch-origin', event.clientX < bounds.left ? 'right' : 'left');
-        }}
-        onPointerUp={resetStretch} onPointerCancel={resetStretch} onLostPointerCapture={resetStretch}>
+        }}>
         <SeekSlot trackId={t.id} compact mini />
       </div>
     </div>
