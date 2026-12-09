@@ -13,11 +13,20 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::{menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder}, tray::{TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState}};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+const COMPACT_WIDTH: f64 = 420.0;
+const COMPACT_HEIGHT: f64 = 176.0;
+
+struct CompactRestore {
+    position: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    maximized: bool,
+}
+
 struct Session {
     child: Mutex<ManagedChild>,
     transport: mpsc::SyncSender<&'static str>,
     close_to_tray: Mutex<bool>,
-    compact: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>>,
+    compact: Mutex<Option<CompactRestore>>,
     compact_snapping: AtomicBool,
     compact_bounds: Mutex<Option<(Instant, i32, i32)>>,
     hotkeys: hotkeys::HotkeyManager,
@@ -505,6 +514,7 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
         "window-drag" => { window.start_dragging().map_err(|e| e.to_string())?; Ok(Value::Null) }
         "window-minimize" => { window.minimize().map_err(|e| e.to_string())?; Ok(Value::Null) }
         "window-maximize" => {
+            if state.compact.lock().unwrap().is_some() { return Ok(Value::Null); }
             if window.is_maximized().map_err(|e| e.to_string())? { window.unmaximize() } else { window.maximize() }.map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
@@ -626,21 +636,29 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
                 let enter = {
                     let mut previous = state.compact.lock().unwrap();
                     if previous.is_none() {
-                        if window.is_maximized().unwrap_or(false) { let _ = window.unmaximize(); }
-                        *previous = Some((window.outer_position().map_err(|e| e.to_string())?, window.outer_size().map_err(|e| e.to_string())?));
+                        let maximized = window.is_maximized().map_err(|e| e.to_string())?;
+                        if maximized { window.unmaximize().map_err(|e| e.to_string())?; }
+                        *previous = Some(CompactRestore {
+                            position: window.outer_position().map_err(|e| e.to_string())?,
+                            size: window.inner_size().map_err(|e| e.to_string())?,
+                            maximized,
+                        });
                         true
                     } else { false }
                 };
                 if enter {
-                    window.set_min_size(Some(tauri::LogicalSize::new(320.0, 150.0))).map_err(|e| e.to_string())?;
-                    window.set_size(tauri::LogicalSize::new(420.0, 176.0)).map_err(|e| e.to_string())?;
+                    let size = tauri::LogicalSize::new(COMPACT_WIDTH, COMPACT_HEIGHT);
+                    window.set_min_size(Some(size)).map_err(|e| e.to_string())?;
+                    window.set_max_size(Some(size)).map_err(|e| e.to_string())?;
+                    window.set_resizable(false).map_err(|e| e.to_string())?;
+                    window.set_size(size).map_err(|e| e.to_string())?;
                     let (saved_x, saved_y) = {
                         let prefs = state.prefs.lock().unwrap();
                         (prefs["compactX"].as_i64(), prefs["compactY"].as_i64())
                     };
                     if let (Some(x), Some(y)) = (saved_x, saved_y) {
                         if (-100000..=100000).contains(&x) && (-100000..=100000).contains(&y) {
-                            let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(420, 176));
+                            let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(COMPACT_WIDTH as u32, COMPACT_HEIGHT as u32));
                             let visible = window.available_monitors().unwrap_or_default().iter().any(|m| {
                                 let p = m.position(); let s = m.size();
                                 x < i64::from(p.x) + i64::from(s.width) && y < i64::from(p.y) + i64::from(s.height)
@@ -655,10 +673,13 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             } else {
                 flush_window_bounds(&state, true);
                 let previous = state.compact.lock().unwrap().take();
-                if let Some((position, size)) = previous {
-                    window.set_size(size).map_err(|e| e.to_string())?;
-                    window.set_position(position).map_err(|e| e.to_string())?;
+                if let Some(previous) = previous {
+                    window.set_max_size(None::<tauri::LogicalSize<f64>>).map_err(|e| e.to_string())?;
+                    window.set_resizable(true).map_err(|e| e.to_string())?;
                     window.set_min_size(Some(tauri::LogicalSize::new(960.0, 680.0))).map_err(|e| e.to_string())?;
+                    window.set_size(previous.size).map_err(|e| e.to_string())?;
+                    window.set_position(previous.position).map_err(|e| e.to_string())?;
+                    if previous.maximized { window.maximize().map_err(|e| e.to_string())?; }
                 }
             }
             save_preferences(&state, "compactOnTop", json!(top))?;

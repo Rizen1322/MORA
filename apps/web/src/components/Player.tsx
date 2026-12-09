@@ -44,13 +44,14 @@ import { trackAlbumHref, go } from '../lib/router.ts';
 import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
-import { PlayerBackdrop } from './PlayerBackdrop.tsx';
+import { LayeredBackdrop, PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { PatternBackdrop } from './PatternBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
 import { usePlayerLayout } from '../lib/player-layout.ts';
 import { isPatternBackdropStyle, openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
+import { ElasticSlider } from './ElasticSlider.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
@@ -421,9 +422,9 @@ export function PlayerBar() {
     };
   }, [moreOpen]);
 
-  return (
-    <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={tr('Плеер', 'Player')}>
-      <div className="pb-left">
+  const visible = dock.order.filter(id => !dock.hidden.includes(id));
+  const blocks = {
+    track: <div key="track" className="pb-left" data-dock-block="track">
         {t ? (
           <>
             <button data-player-cover onClick={() => setFull(true)} aria-label={tr('Открыть полноэкранный плеер', 'Open fullscreen player')}>
@@ -463,12 +464,12 @@ export function PlayerBar() {
             </div>}
           </details>
         </div>
-      </div>
-      <div className="pb-center">
+      </div>,
+    playback: <div key="playback" className="pb-center" data-dock-block="playback">
         <Controls p={p} />
         <SeekSlot trackId={t?.id} />
-      </div>
-      <div className="pb-right">
+      </div>,
+    tools: <div key="tools" className="pb-right" data-dock-block="tools">
         {dock.showNextPreview && nextTitle && (
           <button className="pb-next-preview" aria-pressed={queueOpen}
             aria-label={`${tr('Дальше', 'Up next')}: ${nextTitle}. ${tr('Открыть очередь', 'Open queue')}`}
@@ -482,7 +483,13 @@ export function PlayerBar() {
           {dock.showVolume && <Volume p={p} />}
           <button className="icon-btn pb-fullscreen" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} title={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}><ArrowsOutSimple size={19} /></button>
         </div>
-      </div>
+      </div>,
+  };
+  return (
+    <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={tr('Плеер', 'Player')}
+      style={visible.join(',') === 'track,playback,tools' ? undefined : { '--dock-custom-columns': visible.map(id => id === 'playback' ? 'minmax(180px, 1.22fr)' : 'minmax(0, 1fr)').join(' ') } as CSSProperties}>
+      {visible.map(id => blocks[id])}
+      {!visible.length && <button className="btn btn-ghost" onClick={openAppearanceEditor}>{tr('Настроить нижний плеер', 'Customize player bar')}</button>}
     </footer>
   );
 }
@@ -499,52 +506,60 @@ function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string
   return <WaveformSeekbar p={p} trackId={trackId} compact={compact} mini={mini} />;
 }
 
+function MiniElasticControls({ trackId }: { trackId: string }) {
+  const { tr } = useT();
+  const p = useApp(useShallow(({ player }) => ({
+    duration: player.duration, position: player.position, volume: player.volume, muted: player.muted,
+    marker: !player.transition?.active ? player.nextPlan?.aExit : undefined,
+  })));
+  const volume = p.muted ? 0 : Math.round(p.volume * 100);
+  return <div className="mini-elastic-controls">
+    <div className="mini-elastic-seek">
+      <span className="mini-elastic-time" aria-hidden="true">{fmtTime(p.position)}</span>
+      <ElasticSlider key={trackId} value={p.position} maxValue={p.duration} step={1} ariaLabel={tr('Позиция в треке', 'Seek track position')}
+        formatValue={fmtTime} onChangeEnd={value => controller.seek(value)}
+        marker={p.marker !== undefined ? { value: p.marker, title: `${tr('Переход AutoMix', 'AutoMix transition')} · ${fmtTime(p.marker)}` } : undefined} />
+      <span className="mini-elastic-time" aria-hidden="true">{fmtTime(p.duration)}</span>
+    </div>
+    {!systemVolume && <div className="mini-elastic-volume">
+      <button type="button" className="icon-btn" aria-pressed={p.muted} aria-label={p.muted ? tr('Включить звук', 'Unmute') : tr('Выключить звук', 'Mute')}
+        onClick={() => controller.toggleMute()}>{volume ? <SpeakerLow size={17} /> : <SpeakerSlash size={17} />}</button>
+      <ElasticSlider value={volume} maxValue={100} step={1} ariaLabel={tr('Громкость', 'Volume')} formatValue={value => `${value}%`}
+        onChange={value => { if (Math.round(controller.state.volume * 100) !== value || controller.state.muted) controller.setVolume(value / 100); }} />
+      <span className="mini-elastic-time mini-volume-value" aria-hidden="true">{volume}%</span>
+    </div>}
+  </div>;
+}
+
 export function MiniPlayer() {
   const { tr } = useT();
-  const reduced = useReducedMotion();
-  const drag = useRef<{ id: number; left: number; right: number; strip: HTMLDivElement } | null>(null);
   const p = useApp(useShallow((s) => ({
     trackId: s.player.queue[s.player.index]?.trackId,
     status: s.player.status,
     plan: s.player.transition?.active ? s.player.transition.plan : undefined,
   })));
+  const [compact, setCompact] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('compact'));
+  useEffect(() => desktop?.onCompact(setCompact), []);
   const setFull = useApp((s) => s.setFullPlayer);
   const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
   const t = useApp((s) => p.trackId ? s.tracks.get(p.trackId) : undefined);
   // In the desktop mini-player the cover brings the full window back.
   const open = () => (document.documentElement.classList.contains('compact') ? void desktop?.setCompact(false) : setFull(true));
   const swipe = useSwipe(() => ({ left: () => void controller.nextTrack(), right: () => void controller.prevTrack(), up: open }));
-  const resetStretch = (event: React.PointerEvent<HTMLDivElement>) => {
-    const bounds = drag.current;
-    if (bounds?.id !== event.pointerId) return;
-    drag.current = null;
-    bounds.strip.removeAttribute('data-stretching');
-    bounds.strip.style.removeProperty('--mini-stretch');
-  };
   if (!t) return null;
   const playing = p.status === 'playing' || p.status === 'buffering';
   return (
-    <div className="mini-player" {...swipe}
-      onPointerMove={(event) => {
-        const bounds = drag.current;
-        if (bounds?.id !== event.pointerId) return;
-        const overflow = Math.max(bounds.left - event.clientX, event.clientX - bounds.right, 0);
-        const stretch = 10 * overflow / (24 + overflow);
-        bounds.strip.style.setProperty('--mini-stretch', String(1 + stretch / Math.max(1, bounds.right - bounds.left)));
-        if (overflow) bounds.strip.style.setProperty('--mini-stretch-origin', event.clientX < bounds.left ? 'right' : 'left');
-      }}
-      onPointerUp={resetStretch} onPointerCancel={resetStretch} onLostPointerCapture={resetStretch}>
-      <div className="mini-capsule-drag" aria-hidden="true" />
+    <div className={`mini-player${compact ? ' mini-player-elastic' : ''}`} {...swipe}>
       <button data-player-cover onClick={open} aria-label={tr('Открыть плеер', 'Open player')}>
         <Swap k={t.id}><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /></Swap>
       </button>
-      <button onClick={open} style={{ minWidth: 0, textAlign: 'left' }}>
+      <button className="mini-track-copy" onClick={open}>
         <div className="t-title ellipsis" style={{ fontSize: 14 }}>
           <Swap k={t.id}>{t.title}</Swap>
         </div>
         <div className="caption muted ellipsis"><Swap k={p.plan && automixEnabled ? 'mix' : t.id}>{p.plan && automixEnabled ? `AutoMix · ${methodShort(p.plan)}` : t.artist}</Swap></div>
       </button>
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+      <div className="mini-transport">
         <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-label={tr('Нравится', 'Like')} aria-pressed={t.reaction > 0} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
           <Heart size={20} weight={t.reaction > 0 ? 'fill' : 'regular'} />
         </button>
@@ -554,19 +569,9 @@ export function MiniPlayer() {
         </button>
         <button className="icon-btn compact-only" aria-label={tr('Следующий', 'Next')} onClick={() => void controller.nextTrack()}><SkipForward size={20} weight="fill" /></button>
       </div>
-      <div className="mini-wave-strip"
-        onTouchStart={(event) => event.stopPropagation()}
-        onTouchEnd={(event) => event.stopPropagation()}
-        onPointerDown={(event) => {
-          if (reduced || event.button !== 0 || !event.isPrimary) return;
-          const slider = (event.target as Element).closest('[role="slider"][aria-disabled="false"]');
-          if (!slider) return;
-          const { left, right } = slider.getBoundingClientRect();
-          drag.current = { id: event.pointerId, left, right, strip: event.currentTarget };
-          event.currentTarget.setAttribute('data-stretching', '');
-        }}>
+      {compact ? <MiniElasticControls trackId={t.id} /> : <div className="mini-wave-strip" onTouchStart={event => event.stopPropagation()} onTouchEnd={event => event.stopPropagation()}>
         <SeekSlot trackId={t.id} compact mini />
-      </div>
+      </div>}
     </div>
   );
 }
@@ -735,7 +740,7 @@ export function FullPlayer() {
   const backdropMode = !custom.layout.showBackdrop ? 'none' : (custom.layout.backdropStyle ?? 'shader');
   const backdropCover = blend.from ? blend.from.coverUrl : t.coverUrl;
   return (<>
-    <div className={`full-player${backdropMode === 'amoled' ? ' fp-backdrop-amoled' : ''}`} data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label={tr('Сейчас играет', 'Now playing')} ref={dialogRef} tabIndex={-1}
+    <div className="full-player" data-backdrop-mode={backdropMode} data-cover-pos={custom.layout.coverPosition} data-cover-hidden={custom.layout.showCover === false || undefined} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label={tr('Сейчас играет', 'Now playing')} ref={dialogRef} tabIndex={-1}
       onPointerDown={(event) => {
         if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
         dialogRef.current?.focus({ preventScroll: true });
@@ -746,15 +751,10 @@ export function FullPlayer() {
         if (event.button === 3) history.back();
         else history.forward();
       }}>
-      {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
+      {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} reaction={custom.layout.backdropReaction} suspended={partyMode} />}
+      {(backdropMode === 'cover' || backdropMode === 'amoled' || backdropMode === 'spectrum') && <LayeredBackdrop mode={backdropMode} cover={backdropCover} next={blend.to?.coverUrl}
+        k={blend.k} reaction={custom.layout.backdropReaction ?? 65} suspended={partyMode} />}
       {isPatternBackdropStyle(backdropMode) && <PatternBackdrop style={backdropMode} suspended={partyMode} />}
-      {backdropMode === 'cover' && (
-        <div
-          className="fp-cover-backdrop"
-          style={backdropCover ? { backgroundImage: `url("${backdropCover.replace(/"/g, '\\"')}")` } : undefined}
-          aria-hidden="true"
-        />
-      )}
       <div className="fp-top" {...swipeTop}>
         {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label={tr('Свернуть', 'Collapse')} onClick={close}>
@@ -775,7 +775,7 @@ export function FullPlayer() {
       </div>
       {showQueue && <QueuePanel className="fp-queue" onClose={() => setShowQueue(false)} />}
       <div className="fp-body" ref={bodyRef}>
-        <div className="fp-art-stage">
+        {custom.layout.showCover !== false && <div className="fp-art-stage">
           <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} onPointerCancel={untilt} {...swipeCover}>
             {custom.layout.showVinyl && <div className="fp-vinyl" aria-hidden="true" />}
             <div className="fp-cover-transition" data-player-cover>
@@ -783,7 +783,7 @@ export function FullPlayer() {
               <span className="fp-art-reflection" aria-hidden="true" />
             </div>
           </div>
-        </div>
+        </div>}
         <div className="fp-info">
           {custom.layout.controlsOrder.map(renderBlock)}
           <PluginWidgets slot="player" onNavigate={close} />

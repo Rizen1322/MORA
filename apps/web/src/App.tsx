@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
 import { useT } from './i18n/index.ts';
@@ -21,6 +21,7 @@ import { RoomReactionStage } from './components/RoomReactionStage.tsx';
 import { PluginRuntimeHost } from './components/PluginRuntime.tsx';
 
 const PlayerCustomizerModal = lazy(() => import('./components/PlayerCustomizerModal.tsx').then(m => ({ default: m.PlayerCustomizerModal })));
+const LayoutEditMode = lazy(() => import('./components/LayoutEditMode.tsx').then(m => ({ default: m.LayoutEditMode })));
 const CommandPalette = lazy(() => import('./components/CommandPalette.tsx').then(m => ({ default: m.CommandPalette })));
 const VersionPanel = lazy(() => import('./components/VersionPanel.tsx').then(m => ({ default: m.VersionPanel })));
 const SoundPanel = lazy(() => import('./components/SoundPanel.tsx').then(m => ({ default: m.SoundPanel })));
@@ -54,10 +55,10 @@ const loadingPage = <LoadingPage />;
 function useShowMiniPlayer(): boolean {
   const [show, setShow] = useState(() => {
     if (typeof window === 'undefined') return false;
-    return window.matchMedia('(max-width: 900px)').matches || document.documentElement.classList.contains('compact');
+    return window.matchMedia('(max-width: 767px)').matches || document.documentElement.classList.contains('compact');
   });
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 900px)');
+    const mq = window.matchMedia('(max-width: 767px)');
     const update = () => setShow(mq.matches || document.documentElement.classList.contains('compact'));
     update();
     mq.addEventListener('change', update);
@@ -145,7 +146,7 @@ function useShortcuts() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target;
       if (e.defaultPrevented || !(el instanceof Element)) return;
-      if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
+      if (el.closest('.ob-shell, input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Escape') {
         if (el.closest('[role="menu"]') || document.querySelector('.queue-panel, .modal-back, dialog[open]')) return;
         if (useApp.getState().fullPlayer) {
@@ -227,11 +228,15 @@ function AppContent() {
   const { t, tr } = useT();
   const { path, query } = useRoute();
   const [customizing, setCustomizing] = useState(false);
+  const [editingLayout, setEditingLayout] = useState(false);
+  const closeLayout = useCallback(() => setEditingLayout(false), []);
+  const startLayout = () => { setCustomizing(false); setEditingLayout(true); };
   const [commandOpen, setCommandOpen] = useState(false);
   useEffect(() => {
     const open = () => setCustomizing(true);
     const openCmd = () => setCommandOpen(true);
     const shortcut = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('.ob-shell')) return;
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'Comma') {
         event.preventDefault();
         open();
@@ -269,9 +274,13 @@ function AppContent() {
     void st.loadProviders();
     return connectEvents();
   }, []);
+  const appearance = <Suspense fallback={null}>
+    {customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} onEditLayout={startLayout} />}
+    {editingLayout && <LayoutEditMode onClose={closeLayout} />}
+  </Suspense>;
   if (path === '/year-in-review') {
     const from = query.get('from');
-    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{customizing && <Suspense fallback={null}><PlayerCustomizerModal onClose={() => setCustomizing(false)} /></Suspense>}</div>;
+    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{appearance}</div>;
   }
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -295,7 +304,7 @@ function AppContent() {
       {showMini && <MiniPlayer />}
       <TabBar />
       {full && <FullPlayer />}
-      {customizing && <Suspense fallback={null}><PlayerCustomizerModal onClose={() => setCustomizing(false)} /></Suspense>}
+      {appearance}
       {commandOpen && <Suspense fallback={null}><CommandPalette onClose={() => setCommandOpen(false)} /></Suspense>}
       <Suspense fallback={null}><VersionPanel /></Suspense>
       <Toasts />

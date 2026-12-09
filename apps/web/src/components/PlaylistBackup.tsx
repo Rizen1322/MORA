@@ -4,7 +4,7 @@ import { DownloadSimple, UploadSimple } from '@phosphor-icons/react';
 import { api, type AppSettings } from '../lib/api.ts';
 import { useApp } from '../store/app.ts';
 import { useT } from '../i18n/index.ts';
-import { exportPlayerCustomJson, importPlayerCustomJson, savePlayerCustom } from '../lib/player-custom.ts';
+import { getPlayerCustom, importPlayerCustomJson, savePlayerCustom } from '../lib/player-custom.ts';
 import { exportDeviceEqProfiles, importDeviceEqProfiles } from '../lib/device-eq.ts';
 
 interface PendingRestore {
@@ -31,7 +31,7 @@ export function PlaylistBackup() {
       const playlists = await playlistRes.json();
       let hotkeysData: Record<string, string> = {};
       try { hotkeysData = JSON.parse(localStorage.getItem('mora.hotkeys') ?? '{}'); } catch { /* ignore */ }
-      const appearance = JSON.parse(exportPlayerCustomJson(JSON.parse(localStorage.getItem('mora.playerCustom.v1') ?? 'null') ?? undefined));
+      const appearance = getPlayerCustom();
       const payload = {
         format: 'mora-profile',
         version: 1,

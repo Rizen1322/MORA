@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { controller, useApp } from '../store/app.ts';
+import { useApp } from '../store/app.ts';
 import { startBackdropCanvas } from '../lib/backdrop-canvas.ts';
 import { useReducedMotion } from './common.tsx';
-import { AudibleMotion, audibleDelay } from '../lib/audible-motion.ts';
+import { BackdropMotion } from '../lib/backdrop-motion.ts';
+import type { BackdropStyle } from '../lib/player-custom.ts';
 import { visualFrames } from '../lib/visual-frames.ts';
 
 /**
@@ -15,14 +16,14 @@ import { visualFrames } from '../lib/visual-frames.ts';
  * 30 fps, low internal resolution, stops while hidden. Reduced motion uses
  * the player's artwork-coloured CSS gradient without creating a renderer.
  */
-export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cover: string | null; next?: string | null; k?: number; suspended?: boolean }) {
+export function PlayerBackdrop({ cover, next, k = 0, reaction = 65, suspended = false }: { cover: string | null; next?: string | null; k?: number; reaction?: number; suspended?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const props = useRef({ cover, next, k });
+  const props = useRef({ cover, next, k, reaction });
   const redraw = useRef<(settle?: number) => void>(() => {});
   const enable = useRef<(enabled: boolean) => void>(() => {});
   const isSuspended = useRef(suspended);
   isSuspended.current = suspended;
-  props.current = { cover, next, k };
+  props.current = { cover, next, k, reaction };
   const reduced = useReducedMotion();
   const graphics=useApp(s=>s.settings?.ui.graphics??'auto');
   const theme = useApp(s => s.settings?.ui.theme);
@@ -35,7 +36,7 @@ export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cove
     let software: ReturnType<typeof startBackdropCanvas>;
     const useFallback=()=>{
       if (disposed || software) return;
-      software = startBackdropCanvas(el, player);
+      software = startBackdropCanvas(el, player, () => props.current.reaction / 65);
       redraw.current = () => software?.invalidate();
       enable.current = value => software?.setEnabled(value);
       enable.current(!isSuspended.current);
@@ -134,7 +135,7 @@ export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cove
             c += mix(vec3(.12, .42, .29), tint, .5) * (.05 + glow * .1 + bass * .22 + kick * .3);
             c *= .78 + bass * .3 + kick * .4;
             // Keep bright sleeves below the luminance of foreground controls.
-            c = clamp(c, vec3(0.0), vec3(.38));
+            c = clamp(c, vec3(0.0), vec3(.31));
             c *= 1.0 - smoothstep(.1, 1.45, length(p * vec2(.75, 1.0)));
             gl_FragColor = vec4(c, 1.0);
           }`,
@@ -144,20 +145,14 @@ export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cove
       scene.add(new T.Mesh(geometry, material));
       const camera = new T.Camera();
 
-      const bins = new Float32Array(1024), waveform = new Float32Array(2048);
-      const lv = new AudibleMotion();
+      const lv = new BackdropMotion();
       const view = { a: props.current.cover, b: undefined as string | null | undefined, f: 0 };
       let lastBeat = -1, tintWait = 0;
       let resizeRaf = 0, viewW = 0, viewH = 0;
 
       const frame = (dt: number) => {
-        const st = controller.state;
-        const an = controller.analyser;
-        if (an && st.status === 'playing') {
-          an.getFloatFrequencyData(bins); an.getFloatTimeDomainData(waveform);
-          const now = performance.now();
-          lv.update(bins, waveform, an.context.sampleRate, an.fftSize, dt, now / 1000, audibleDelay(an.context, now));
-        } else lv.update(null, null, 48000, 2048, dt, performance.now() / 1000, 0);
+        const gain = props.current.reaction / 65;
+        if (gain) lv.sample(performance.now(), dt);
         // Cover flow: follow an AutoMix blend exactly, otherwise crossfade on change.
         const { cover: cur, next: nxt, k } = props.current;
         if (nxt !== undefined && nxt !== cur) {
@@ -181,8 +176,8 @@ export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cove
         u.texB.value = texture(view.b === undefined ? view.a : view.b);
         u.fade.value = view.f;
         u.time.value += dt * .7;
-        u.bass.value = Math.min(1, lv.bass * 1.4); u.mid.value = lv.mid; u.kick.value = lv.kick;
-        const beat = Math.round(Math.min(1, lv.kick * .8 + lv.level * .25) * 100) / 100;
+        u.bass.value = Math.min(1, lv.bass * 1.6 * gain); u.mid.value = Math.min(1, lv.mid * gain); u.kick.value = Math.min(1, lv.kick * gain);
+        const beat = Math.round(lv.pulse(gain) * 100) / 100;
         if (textures.size > 6) for (const [key, tex] of textures) {
           if (tex !== u.texA.value && tex !== u.texB.value) { textures.delete(key); tex.dispose(); }
           if (textures.size <= 6) break;
@@ -210,7 +205,8 @@ export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cove
           // repaint in the same frame so dragging the window never shows a black flash.
           if (w !== viewW || h !== viewH) {
             viewW = w; viewH = h;
-            renderer.setSize(w, h, false);
+            const scale = Math.min(1, 1500 / Math.max(w, h));
+            renderer.setSize(Math.round(w * scale), Math.round(h * scale), false);
           }
           material.uniforms.aspect.value = w / h;
           if (!document.hidden && !isSuspended.current) frame(0);
@@ -230,7 +226,43 @@ export function PlayerBackdrop({ cover, next, k = 0, suspended = false }: { cove
     }).catch(useFallback);
     return () => { disposed = true; redraw.current = () => {}; enable.current = () => {}; cleanup(); software?.dispose(); };
   }, [reduced,graphics]);
-  useEffect(() => { redraw.current(1500); }, [cover, next, theme]);
+  useEffect(() => { redraw.current(1500); }, [cover, next, reaction, theme]);
   useEffect(() => { enable.current(!suspended); }, [suspended]);
   return <div className="fp-backdrop" ref={host} aria-hidden="true" />;
+}
+
+/** Lightweight compositor layers share the same audio envelopes as the shader. */
+export function LayeredBackdrop({ mode, cover, next, k, reaction, suspended }: {
+  mode: Exclude<BackdropStyle, 'shader'>; cover?: string | null; next?: string | null; k: number; reaction: number; suspended: boolean;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    const el = host.current;
+    const player = el?.parentElement;
+    if (!el || !player || reduced || !reaction || suspended) return;
+    const motion = new BackdropMotion();
+    const bars = el.querySelectorAll<HTMLElement>('.fp-spectrum i');
+    const frames = visualFrames(el, (now, dt) => {
+      motion.sample(now, dt);
+      const pulse = motion.pulse(reaction / 65);
+      el.style.setProperty('--backdrop-pulse', pulse.toFixed(3));
+      player.style.setProperty('--beat', pulse.toFixed(3));
+      bars.forEach((bar, i) => bar.style.setProperty('--band', Math.min(1, motion.bands[i] * reaction / 48).toFixed(3)));
+    }, 30, 12);
+    return () => {
+      frames.dispose();
+      el.style.removeProperty('--backdrop-pulse');
+      player.style.removeProperty('--beat');
+      bars.forEach(bar => bar.style.removeProperty('--band'));
+    };
+  }, [mode, reaction, reduced, suspended]);
+  return <div ref={host} className="fp-layered-backdrop" data-mode={mode} aria-hidden="true">
+    {mode === 'cover' && <div className="fp-cover-field">
+      {cover && <img src={cover} alt="" decoding="async" />}
+      {next && next !== cover && <img className="fp-cover-incoming" src={next} alt="" decoding="async" style={{ opacity: k }} />}
+    </div>}
+    <div className="fp-backdrop-aura" />
+    {mode === 'spectrum' && <div className="fp-spectrum">{Array.from({ length: 16 }, (_, i) => <i key={i} />)}</div>}
+  </div>;
 }

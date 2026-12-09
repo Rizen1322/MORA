@@ -255,3 +255,49 @@
 ) { user-select: text; }
 .desktop :is(.main, .full-player)[tabindex='-1']:focus,
 .desktop [data-pointer-restore]:focus { outline: none; }
+
+/* Compact: one draggable title bar, a now-playing row and two aligned rails. */
+.compact .window-maximize { display: none; }
+.compact .window-controls button { width: 40px; }
+.mini-track-copy { min-width: 0; text-align: start; }
+.mini-transport { display: flex; align-items: center; }
+.compact .mini-player-elastic {
+  grid-template-columns: 44px minmax(0, 1fr) max-content;
+  grid-template-rows: 44px minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 5px;
+  padding: 10px 12px 8px;
+  border-color: var(--line);
+  background: linear-gradient(130deg, rgb(var(--art) / .16), transparent 70%), var(--surface-1);
+  box-shadow: none;
+}
+.compact .mini-player-elastic .mini-transport { gap: 2px; }
+.compact .mini-player-elastic .mini-transport > .icon-btn { width: 30px; height: 34px; border-radius: 9px; }
+.compact .mini-player-elastic .mini-transport > .mini-play-btn { width: 38px; height: 38px; margin-inline: 2px; border-radius: 12px; background: var(--play-circle-bg); }
+.mini-elastic-controls {
+  grid-column: 1 / -1;
+  align-self: center;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+.mini-elastic-seek, .mini-elastic-volume {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 9px;
+}
+.mini-elastic-time { color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mini-elastic-time:last-child { text-align: end; }
+.mini-elastic-volume { --elastic-ink: var(--text-2); border-top: 1px solid var(--line); padding-top: 3px; margin-top: 2px; }
+.mini-elastic-volume .icon-btn { width: 27px; height: 26px; border-radius: 8px; }
+@media (max-width: 350px) {
+  .compact .mini-player-elastic { padding-inline: 8px; column-gap: 7px; grid-template-columns: 38px minmax(0, 1fr) max-content; }
+  .compact .mini-player-elastic .cover { width: 38px; height: 38px; }
+  .compact .mini-player-elastic .mini-transport > .icon-btn:not(.mini-play-btn) { width: 26px; }
+}
+
+@media (min-width: 768px) and (max-width: 1180px) {
+  .desktop .studio-dock .pb-tools { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: 1px; }
+  .desktop .studio-dock .pb-tools .icon-btn { width: 28px; height: 28px; }
+  .desktop .studio-dock .pb-tools .volume .range { width: 42px; }
+}

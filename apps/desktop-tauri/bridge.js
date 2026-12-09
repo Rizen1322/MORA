@@ -83,11 +83,11 @@
   document.addEventListener('visibilitychange', updateWaveforms);
   const shell = (action, value) => window.__TAURI_INTERNALS__.invoke('desktop_action', { action, value });
   document.addEventListener('mousedown', event => {
-    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.titlebar, .fp-top, .mini-capsule-drag') ||
+    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.titlebar, .fp-top') ||
         event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
     event.preventDefault();
-    const isMiniDrag = !!event.target.closest('.mini-capsule-drag');
-    void shell(event.detail === 2 && !isMiniDrag ? 'window-maximize' : 'window-drag').catch(() => {});
+    const compact = document.documentElement.classList.contains('compact');
+    void shell(event.detail === 2 && !compact ? 'window-maximize' : 'window-drag').catch(() => {});
   });
   const subscribe = listeners => callback => {
     if (typeof callback !== 'function') return () => {};

@@ -1,32 +1,34 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, DotsSixVertical, Download, Eye, PaintBrush, Plus, PuzzlePiece, Sliders, Sparkle, Trash, Upload, X } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUp, Check, Code, Copy, Crosshair, DotsSixVertical, Download, Eye, PaintBrush, Plus, PuzzlePiece, Sliders, Sparkle, Trash, Upload, X } from '@phosphor-icons/react';
 import {
   ACCENT_PRESETS,
   AI_STYLE_PROMPT_TEMPLATE,
+  applyPlayerCustomCss,
   applyPlayerPreset,
   DEFAULT_PLAYER_CUSTOM,
+  getPlayerCustom,
   exportPlayerCustomJson,
-  HOME_BLOCKS,
+  AREA_BLOCKS,
+  getBlockPlacement,
+  setBlockPlacement,
   importPlayerCustomJson,
   inspectPlayerCss,
   flushDesktopAppearance,
   OPEN_APPEARANCE_EDITOR,
   openAppearanceEditor,
-  PLAYER_BLOCKS,
   PLAYER_PRESETS,
   resetPlayerCustom,
   savePlayerCustom,
   SIDEBAR_OPTIONAL_ITEMS,
   usePlayerCustom,
-  type BackdropStyle,
+  type LayoutArea,
   type CoverPosition,
   type CustomBlock,
   type PlayerFontFamily,
   type PlayerCustomConfig,
   type PlayerPresetId,
   type ScrubberStyle,
-  type SidebarGroupId,
   type SidebarOptionalItemId,
 } from '../lib/player-custom.ts';
 import {
@@ -49,8 +51,18 @@ import { useT } from '../i18n/index.ts';
 
 export { OPEN_APPEARANCE_EDITOR, openAppearanceEditor };
 
-type Tab = 'style' | 'layout' | 'code' | 'plugins';
-type LayoutArea = CustomBlock['area'] | 'sidebar' | 'dock';
+type Tab = 'style' | 'layout' | 'backdrop' | 'code' | 'plugins';
+const AREAS: Record<LayoutArea, [string, string]> = { player: ['Полный плеер', 'Full player'], home: ['Главная', 'Home'], sidebar: ['Боковое меню', 'Sidebar'], dock: ['Нижний плеер', 'Player bar'] };
+const BACKDROPS = [
+  ['shader', 'Текучий свет', 'Liquid light', 'Цвета обложки меняются вместе с треком', 'Artwork colors flow with the track'],
+  ['cover', 'Размытая обложка', 'Blurred artwork', 'Мягкий свет и плавное смешивание обложек', 'Soft light and blended artwork'],
+  ['amoled', 'AMOLED', 'AMOLED', 'Чёрный фон с деликатным свечением на басах', 'Black with a subtle bass glow'],
+  ['spectrum', 'Спектр', 'Spectrum', 'Полосы показывают энергию разных частот', 'Bars show energy across frequencies'],
+  ['gradient-ascii', 'ASCII-градиент', 'ASCII gradient', 'Поле символов', 'A field of characters'],
+  ['neon-glyphs', 'Неоновые символы', 'Neon glyphs', 'Мягкий свет', 'Soft light'],
+  ['pattern-waves', 'Контурные волны', 'Contour waves', 'Линии и контуры', 'Lines and contours'],
+  ['micro-slats', 'Микрорешётка', 'Micro slats', 'Тонкая текстура', 'Fine texture'],
+] as const;
 const FONTS: Record<PlayerFontFamily, [string, string]> = {
   inherit: ['Стандартный MORA', 'Default MORA'],
   system: ['Системный', 'System UI'],
@@ -85,16 +97,10 @@ const HOME_BLOCK_EN: Record<string, string> = {
   forgotten: 'Long unplayed',
   import: 'Add music',
 };
-const SIDEBAR_GROUP_LABELS: Record<SidebarGroupId, [string, string]> = {
-  listen: ['Главная, поиск и волна', 'Home, search, and wave'],
-  collection: ['Медиатека', 'Your music'],
-  playlists: ['Плейлисты', 'Playlists'],
-};
 const SIDEBAR_ITEM_LABELS: Record<SidebarOptionalItemId, [string, string]> = {
   wave: ['Моя волна', 'My Wave'],
   liked: ['Любимое', 'Liked'],
   stats: ['Статистика', 'Stats'],
-  playlists: ['Плейлисты', 'Playlists'],
 };
 
 function AccentPalette({ color, label, inheritsApp = false, onChange }: {
@@ -137,9 +143,10 @@ function FontPicker({ label, value = 'inherit', inheritsApp = false, onChange }:
     </label>
   );
 }
+const EXTRA_BLOCK_EN: Record<string, string> = { primary: 'Home, search and My Wave', library: 'Library, liked and stats', playlists: 'Playlist list', track: 'Cover and current track', playback: 'Playback and progress', tools: 'Queue and actions' };
 const fill = (value: number, min: number, max: number) => ({ '--fill': `${(value - min) / (max - min) * 100}%` } as CSSProperties);
 
-export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
+export function PlayerCustomizerModal({ onClose, onEditLayout }: { onClose: () => void; onEditLayout: () => void }) {
   const { tr } = useT();
   const cfg = usePlayerCustom();
   const toast = useApp((s) => s.toast);
@@ -162,6 +169,13 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
   const [copiedPluginPrompt, setCopiedPluginPrompt] = useState(false);
   const [pluginDraft, setPluginDraft] = useState('');
   const [peek, setPeek] = useState(false);
+  const [previewCss, setPreviewCss] = useState<PlayerCustomConfig>();
+  const [promptWithConfig, setPromptWithConfig] = useState(false);
+  useEffect(() => {
+    if (!peek || !previewCss) return;
+    applyPlayerCustomCss(previewCss);
+    return () => applyPlayerCustomCss(getPlayerCustom());
+  }, [peek, previewCss, cfg]);
   const [dragged, setDragged] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
   const [status, setStatus] = useState('');
@@ -221,46 +235,23 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     commit({ ...cfg, preset: 'custom', customVars: vars }, 'accent-color');
   };
 
-  const order = area === 'player' ? cfg.layout.controlsOrder : cfg.home.order;
-  const hidden = new Set<string>(area === 'player' ? cfg.layout.hiddenBlocks : cfg.home.hidden);
+  const placement = getBlockPlacement(cfg, area);
+  const { order } = placement;
+  const hidden = new Set(placement.hidden);
+  const savePlacement = (next: typeof placement) => commit(setBlockPlacement(cfg, area, next));
   const moveBlock = (index: number, target: number) => {
     if (index === target || index < 0 || target < 0 || target >= order.length) return;
-    if (area === 'player') {
-      const next = [...cfg.layout.controlsOrder];
-      next.splice(target, 0, ...next.splice(index, 1));
-      patchLayout({ controlsOrder: next });
-    } else {
-      const next = [...cfg.home.order];
-      next.splice(target, 0, ...next.splice(index, 1));
-      commit({ ...cfg, home: { ...cfg.home, order: next } });
-    }
+    const next = [...order];
+    next.splice(target, 0, ...next.splice(index, 1));
+    savePlacement({ ...placement, order: next });
     setStatus(tr(`Блок перемещён на позицию ${target + 1} из ${order.length}`, `Moved block to position ${target + 1} of ${order.length}`));
   };
 
-  const toggleBlock = (index: number) => {
-    if (area === 'player') {
-      const id = cfg.layout.controlsOrder[index];
-      const next = cfg.layout.hiddenBlocks;
-      patchLayout({ hiddenBlocks: next.includes(id) ? next.filter((item) => item !== id) : [...next, id] });
-    } else {
-      const id = cfg.home.order[index];
-      const next = cfg.home.hidden;
-      commit({ ...cfg, home: { ...cfg.home, hidden: next.includes(id) ? next.filter((item) => item !== id) : [...next, id] } });
-    }
-  };
-
   const addBlock = () => {
-    if (area !== 'player' && area !== 'home') return;
+    if (area === 'dock') return;
     const id = `custom-${crypto.randomUUID()}` as const;
     commit({ ...cfg, blocks: [...cfg.blocks, { id, area, title: tr('Новый блок', 'New block'), text: '' }] });
     setEditing(id);
-  };
-
-  const moveSidebarGroup = (index: number, target: number) => {
-    const order = [...cfg.sidebar.order];
-    order.splice(target, 0, ...order.splice(index, 1));
-    commit({ ...cfg, sidebar: { ...cfg.sidebar, order } });
-    setStatus(tr(`Раздел перемещён на позицию ${target + 1} из ${order.length}`, `Moved section to position ${target + 1} of ${order.length}`));
   };
 
   const patchBlock = (id: CustomBlock['id'], patch: Partial<CustomBlock>) => {
@@ -275,45 +266,55 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
     setAccentVar(imported.customVars['--accent'] ?? '');
   };
 
-  const applyCustomCss = () => {
+  const applyCustomCss = (action: 'check' | 'preview' | 'apply') => {
     const source = cssDraft.trim().replace(/^\x60{3}(?:css|json)?\s*\n([\s\S]*?)\n\x60{3}$/i, '$1');
     if (source.startsWith('{')) {
       try {
-        acceptConfig(source);
-        toast(tr('Оформление импортировано', 'Appearance imported'));
+        const imported = importPlayerCustomJson(source);
+        setSkipped(inspectPlayerCss(imported.customCss).skipped);
+        if (action === 'apply') {
+          acceptConfig(source);
+          setStatus(tr('Профиль оформления импортирован', 'Appearance profile imported'));
+        } else if (action === 'preview') {
+          setPreviewCss({ ...cfg, customCss: imported.customCss, customVars: imported.customVars, cssEnabled: imported.cssEnabled });
+          setPeek(true);
+        } else setStatus(tr('JSON читается. Применение заменит весь профиль оформления.', 'Valid JSON. Applying it replaces the entire appearance profile.'));
       } catch {
-        toast(tr('Некорректный JSON оформления', 'Invalid appearance JSON'));
+        setStatus(tr('Некорректный JSON оформления', 'Invalid appearance JSON'));
       }
       return;
     }
+    if (source.length > 32000) { setStatus(tr('CSS длиннее 32 000 символов.', 'CSS exceeds 32,000 characters.')); return; }
     const vars = { ...cfg.customVars };
     const accent = accentVar.trim();
     if (accent && !CSS.supports('color', accent)) {
-      toast(tr('Проверьте значение цвета акцента', 'Check the accent color value'));
+      setStatus(tr('Проверьте значение цвета акцента', 'Check the accent color value'));
       return;
     }
     if (accent) vars['--accent'] = accent;
     else delete vars['--accent'];
     const report = inspectPlayerCss(source);
     setSkipped(report.skipped);
-    if (source && !report.applied) {
-      setStatus(tr('CSS не применён. Проверьте синтаксис и список пропущенных правил.', 'CSS not applied. Check syntax and skipped rules.'));
+    if (source && !report.applied && report.skipped.length) {
+      setStatus(tr('В CSS не осталось применимых правил. Проверьте синтаксис и предупреждения.', 'No applicable CSS rules were found. Check the syntax and warnings.'));
       return;
     }
-    commit({
-      ...cfg,
-      preset: 'custom',
-      customCss: source,
-      customVars: vars,
-      layout: { ...cfg.layout, showControlPanel: source && !cfg.customCss ? false : cfg.layout.showControlPanel },
-    });
-    setCssDraft(source);
-    setStatus(report.skipped.length ? tr(`Оформление применено частично. Пропущено: ${report.skipped.length}.`, `Partially applied. Skipped: ${report.skipped.length}.`) : tr('Оформление применено', 'Appearance applied'));
+    const next = { ...cfg, preset: 'custom' as const, customCss: source, customVars: vars, cssEnabled: true };
+    if (action === 'preview') {
+      setPreviewCss(next);
+      setPeek(true);
+      return;
+    }
+    if (action === 'apply') {
+      commit(next);
+      setCssDraft(source);
+    }
+    setStatus(report.skipped.length ? tr('Некоторые правила пропущены — см. список под редактором.', 'Some rules were skipped. See the list under the editor.') : action === 'apply' ? tr('Оформление применено', 'Appearance applied') : tr('CSS проверен. Изменения не сохранены.', 'CSS checked. No changes were saved.'));
   };
 
   const copyPrompt = async () => {
     try {
-      await navigator.clipboard.writeText(AI_STYLE_PROMPT_TEMPLATE);
+      await navigator.clipboard.writeText(AI_STYLE_PROMPT_TEMPLATE + (promptWithConfig ? '\nТЕКУЩИЙ ПРОФИЛЬ:\n' + exportPlayerCustomJson(cfg) : ''));
       setCopiedPrompt(true);
       setTimeout(() => setCopiedPrompt(false), 1800);
       toast(tr('Промпт для нейросети скопирован', 'AI prompt copied'));
@@ -434,17 +435,17 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
       <div className="pc-modal" ref={dialogRef}>
         <header className="pc-head">
           <div>
-            <h2>{tr('Оформление приложения', 'App appearance')}</h2>
+            <h2>{tr('Оформление приложения', 'App appearance')} <span className="pc-version">V2</span></h2>
             <p className="caption muted">{tr('Открыть редактор в любой момент · Ctrl+Shift+,', 'Open editor anytime · Ctrl+Shift+,')}</p>
           </div>
           <div className="pc-head-actions">
-            <button type="button" className="icon-btn" aria-label={tr('Посмотреть изменения в приложении', 'Preview changes in app')} aria-pressed={peek} title={tr('Посмотреть изменения в приложении', 'Preview changes in app')} onClick={() => setPeek(!peek)}><Eye size={20} /></button>
+            <button type="button" className="icon-btn" aria-label={tr('Посмотреть изменения в приложении', 'Preview changes in app')} aria-pressed={peek} title={tr('Посмотреть изменения в приложении', 'Preview changes in app')} onClick={() => { setPreviewCss(undefined); setPeek(!peek); }}><Eye size={20} /></button>
             <button type="button" className="icon-btn" aria-label={tr('Закрыть', 'Close')} onClick={onClose} autoFocus>
               <X size={20} />
             </button>
           </div>
         </header>
-        {peek && <button className="btn btn-primary pc-return" type="button" onClick={() => setPeek(false)}>{tr('Вернуться в редактор', 'Return to editor')}</button>}
+        {peek && <button className="btn btn-primary pc-return" type="button" onClick={() => { setPeek(false); setPreviewCss(undefined); }}>{previewCss ? tr('Закрыть временное превью', 'Close temporary preview') : tr('Вернуться в редактор', 'Return to editor')}</button>}
 
         <div className="pc-tabs" role="tablist" hidden={peek}>
           <button type="button" role="tab" aria-selected={tab === 'style'} className={`pc-tab ${tab === 'style' ? 'active' : ''}`} onClick={() => setTab('style')}>
@@ -452,6 +453,9 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
           </button>
           <button type="button" role="tab" aria-selected={tab === 'layout'} className={`pc-tab ${tab === 'layout' ? 'active' : ''}`} onClick={() => setTab('layout')}>
             <Sliders size={16} /> {tr('Редактор макета', 'Layout editor')}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'backdrop'} className={`pc-tab ${tab === 'backdrop' ? 'active' : ''}`} onClick={() => setTab('backdrop')}>
+            <Sparkle size={16} /> {tr('Фоны', 'Backdrops')}
           </button>
           <button type="button" role="tab" aria-selected={tab === 'code'} className={`pc-tab ${tab === 'code' ? 'active' : ''}`} onClick={() => setTab('code')}>
             <Code size={16} /> {tr('CSS / JSON', 'CSS / JSON')}
@@ -583,10 +587,13 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
           {tab === 'layout' && (
             <div className="pc-section">
               <div className="pc-segmented pc-areas" role="group" aria-label={tr('Раздел приложения', 'App section')}>
-                <button type="button" className={`pc-seg-btn ${area === 'player' ? 'active' : ''}`} aria-pressed={area === 'player'} onClick={() => setArea('player')}>{tr('Полный плеер', 'Full player')}</button>
-                <button type="button" className={`pc-seg-btn ${area === 'home' ? 'active' : ''}`} aria-pressed={area === 'home'} onClick={() => setArea('home')}>{tr('Главная', 'Home')}</button>
-                <button type="button" className={`pc-seg-btn ${area === 'sidebar' ? 'active' : ''}`} aria-pressed={area === 'sidebar'} onClick={() => setArea('sidebar')}>{tr('Боковое меню', 'Sidebar')}</button>
-                <button type="button" className={`pc-seg-btn ${area === 'dock' ? 'active' : ''}`} aria-pressed={area === 'dock'} onClick={() => setArea('dock')}>{tr('Нижняя панель плеера', 'Player bar')}</button>
+                {(Object.keys(AREAS) as LayoutArea[]).map(id => <button key={id} type="button" className={`pc-seg-btn ${area === id ? 'active' : ''}`} aria-pressed={area === id}
+                  onClick={() => { setArea(id); setEditing(null); setDragged(undefined); setDropTarget(undefined); }}>{tr(...AREAS[id])}</button>)}
+              </div>
+              <button type="button" className="btn btn-secondary pc-live-start" onClick={onEditLayout}><Crosshair size={18} /> {tr('Редактировать прямо в приложении', 'Edit directly in the app')}</button>
+              <div className="pc-layout-toolbar">
+                <span className="caption muted">{tr(`Видно ${order.length - hidden.size} из ${order.length}. Скрытое можно вернуть.`, `${order.length - hidden.size} of ${order.length} visible. Hidden blocks can be restored.`)}</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => savePlacement(getBlockPlacement(DEFAULT_PLAYER_CUSTOM, area))}><ArrowCounterClockwise size={15} />{tr('Сбросить порядок и видимость', 'Reset order and visibility')}</button>
               </div>
               {area === 'home' && <>
                 <div className="pc-label">{tr('Акцент главной', 'Home accent')}</div>
@@ -601,10 +608,14 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   onChange={accent => commit({ ...cfg, preset: 'custom', layout: { ...cfg.layout, accent } }, 'player-accent')} />
                 <FontPicker label={tr('Шрифт плеера', 'Player font')} value={cfg.layout.fontFamily} inheritsApp
                   onChange={fontFamily => patchLayout({ fontFamily })} />
+              </>}
+              {area === 'player' && <details className="pc-layout-options">
+                <summary>{tr('Обложка и дополнительные элементы плеера', 'Artwork and additional player elements')}</summary>
                 <div className="pc-label">{tr('Расположение обложки', 'Cover placement')}</div>
                 <div className="pc-segmented">
                   {([
-                    ['left', tr('Слева (классика)', 'Left (classic)')],
+                    ['left', tr('Слева', 'Left')],
+                    ['right', tr('Справа', 'Right')],
                     ['center', tr('По центру', 'Centered')],
                     ['ambient', tr('Фон + компактно', 'Ambient compact')],
                   ] as [CoverPosition, string][]).map(([id, label]) => (
@@ -612,39 +623,13 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                       key={id}
                       type="button"
                       className={`pc-seg-btn ${cfg.layout.coverPosition === id ? 'active' : ''}`}
+                      aria-pressed={cfg.layout.coverPosition === id}
                       onClick={() => patchLayout({ coverPosition: id })}
                     >
                       {label}
                     </button>
                   ))}
                 </div>
-
-                {cfg.layout.showBackdrop && (
-                  <>
-                    <div className="pc-label">{tr('Фон полноэкранного плеера', 'Player backdrop style')}</div>
-                    <div className="pc-segmented">
-                      {([
-                        ['shader', tr('Живой градиент', 'Live shader')],
-                        ['cover', tr('Размытая обложка', 'Blurred cover')],
-                        ['amoled', tr('Чистый чёрный', 'Pure black')],
-                        ['gradient-ascii', tr('ASCII-градиент', 'ASCII gradient')],
-                        ['neon-glyphs', tr('Неоновые символы', 'Neon glyphs')],
-                        ['pattern-waves', tr('Контурные волны', 'Contour waves')],
-                        ['micro-slats', tr('Микрорешётка', 'Micro slats')],
-                      ] as [BackdropStyle, string][]).map(([id, label]) => (
-                        <button
-                          key={id}
-                          type="button"
-                          className={`pc-seg-btn ${(cfg.layout.backdropStyle ?? 'shader') === id ? 'active' : ''}`}
-                          aria-pressed={(cfg.layout.backdropStyle ?? 'shader') === id}
-                          onClick={() => patchLayout({ backdropStyle: id })}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
 
                 <div className="pc-label">{tr('Элементы интерфейса', 'Interface elements')}</div>
                 <div className="pc-toggles">
@@ -653,8 +638,8 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                     <input type="checkbox" checked={cfg.layout.showVinyl} onChange={(e) => patchLayout({ showVinyl: e.target.checked })} />
                   </label>
                   <label className="pc-toggle">
-                    <span>{tr('Фон плеера (PlayerBackdrop)', 'Player backdrop')}</span>
-                    <input type="checkbox" checked={cfg.layout.showBackdrop} onChange={(e) => patchLayout({ showBackdrop: e.target.checked })} />
+                    <span>{tr('Обложка', 'Artwork')}</span>
+                    <input type="checkbox" checked={cfg.layout.showCover !== false} onChange={(e) => patchLayout({ showCover: e.target.checked })} />
                   </label>
                   <label className="pc-toggle">
                     <span>{tr('Статус-пилюля AutoMix', 'AutoMix status pill')}</span>
@@ -677,74 +662,23 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                     <input type="checkbox" checked={cfg.app.showRoomReactions !== false} onChange={(e) => commit({ ...cfg, app: { ...cfg.app, showRoomReactions: e.target.checked } })} />
                   </label>
                 </div>
-              </>}
-              {area === 'sidebar' && <>
-                <div className="pc-label">{tr('Порядок разделов', 'Section order')}</div>
-                <div className="pc-order-list">
-                  {cfg.sidebar.order.map((id, index) => {
-                    const label = tr(...SIDEBAR_GROUP_LABELS[id]);
-                    return (
-                      <div className="pc-order-item" key={id}>
-                        <span>{label}</span>
-                        <div className="pc-order-btns">
-                          <button type="button" className="icon-btn" disabled={index === 0} onClick={() => moveSidebarGroup(index, index - 1)} aria-label={tr(`Выше «${label}»`, `Move "${label}" up`)}><ArrowUp size={16} /></button>
-                          <button type="button" className="icon-btn" disabled={index === cfg.sidebar.order.length - 1} onClick={() => moveSidebarGroup(index, index + 1)} aria-label={tr(`Ниже «${label}»`, `Move "${label}" down`)}><ArrowDown size={16} /></button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="pc-label">{tr('Пункты меню', 'Menu items')}</div>
-                <div className="pc-toggles">
-                  {SIDEBAR_OPTIONAL_ITEMS.map(id => (
-                    <label className="pc-toggle" key={id}>
-                      <span>{tr(...SIDEBAR_ITEM_LABELS[id])}</span>
-                      <input type="checkbox" checked={!cfg.sidebar.hidden.includes(id)} onChange={event => {
-                        const hiddenItems = event.target.checked ? cfg.sidebar.hidden.filter(item => item !== id) : [...cfg.sidebar.hidden, id];
-                        commit({ ...cfg, sidebar: { ...cfg.sidebar, hidden: hiddenItems } });
-                      }} />
-                    </label>
-                  ))}
-                </div>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => commit({ ...cfg, sidebar: DEFAULT_PLAYER_CUSTOM.sidebar })}>
-                  {tr('Сбросить боковое меню', 'Reset sidebar')}
-                </button>
-              </>}
-              {area === 'dock' && <>
-                <div className="pc-toggles">
-                  {([
-                    ['showMixControls', tr('Действия AutoMix', 'AutoMix actions')],
-                    ['showNextPreview', tr('«Дальше» справа над управлением', 'Up next above right controls')],
-                    ['showVolume', tr('Регулятор громкости', 'Volume control')],
-                  ] as const).map(([id, label]) => (
-                    <label className="pc-toggle" key={id}>
-                      <span>{label}</span>
-                      <input type="checkbox" checked={cfg.dock[id]}
-                        onChange={event => commit({ ...cfg, dock: { ...cfg.dock, [id]: event.target.checked } })} />
-                    </label>
-                  ))}
-                </div>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => commit({ ...cfg, dock: DEFAULT_PLAYER_CUSTOM.dock })}>
-                  {tr('Сбросить нижнюю панель', 'Reset player bar')}
-                </button>
-              </>}
-              {(area === 'home' || area === 'player') && <>
-              <div className="pc-row">
-                <div className="pc-label">{tr('Порядок и видимость блоков', 'Block order and visibility')}</div>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
-                  if (area === 'home') commit({ ...cfg, home: { ...cfg.home, order: DEFAULT_PLAYER_CUSTOM.home.order, hidden: [] } });
-                  else patchLayout({ controlsOrder: DEFAULT_PLAYER_CUSTOM.layout.controlsOrder, hiddenBlocks: [] });
-                }}>{tr('Сбросить раскладку', 'Reset layout')}</button>
-              </div>
+              </details>}
+              {area === 'sidebar' && <div className="pc-toggles">{SIDEBAR_OPTIONAL_ITEMS.map(id => <label className="pc-toggle" key={id}>
+                <span>{tr(...SIDEBAR_ITEM_LABELS[id])}</span><input type="checkbox" checked={!cfg.sidebar.hiddenItems.includes(id)} onChange={event => commit({ ...cfg, sidebar: { ...cfg.sidebar, hiddenItems: event.target.checked ? cfg.sidebar.hiddenItems.filter(item => item !== id) : [...cfg.sidebar.hiddenItems, id] } })} />
+              </label>)}</div>}
+              {area === 'dock' && <div className="pc-toggles">{([
+                ['showMixControls', tr('Действия AutoMix', 'AutoMix actions')], ['showNextPreview', tr('«Дальше»', 'Up next')], ['showVolume', tr('Громкость', 'Volume')],
+              ] as const).map(([id, label]) => <label className="pc-toggle" key={id}><span>{label}</span><input type="checkbox" checked={cfg.dock[id]} onChange={event => commit({ ...cfg, dock: { ...cfg.dock, [id]: event.target.checked } })} /></label>)}</div>}
+              <div className="pc-label">{tr('Блоки и порядок', 'Blocks & order')}</div>
               <div className="pc-order-list">
                 {order.map((id, idx) => {
                   const block = cfg.blocks.find((entry) => entry.id === id);
-                  const names: Record<string, string> = area === 'player' ? PLAYER_BLOCKS : HOME_BLOCKS;
-                  const enNames = area === 'player' ? PLAYER_BLOCK_EN : HOME_BLOCK_EN;
+                  const names: Record<string, string> = AREA_BLOCKS[area];
+                  const enNames = area === 'player' ? PLAYER_BLOCK_EN : area === 'home' ? HOME_BLOCK_EN : EXTRA_BLOCK_EN;
                   const ruLabel = names[id] ?? (block?.title || 'Свой блок');
                   const enLabel = enNames[id] ?? (block?.title || 'Custom block');
                   const label = tr(ruLabel, enLabel);
-                  return <div key={id} className="pc-block-row" data-drop-target={dropTarget === id || undefined}
+                  return <div key={id} className="pc-block-row" data-drop-target={dropTarget === id || undefined} data-hidden-block={hidden.has(id) || undefined}
                     onDragOver={event => { if (dragged && dragged !== id) { event.preventDefault(); setDropTarget(id); } }}
                     onDrop={event => {
                       event.preventDefault();
@@ -756,10 +690,11 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                         onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', id); setDragged(id); }}
                         onDragEnd={() => { setDragged(undefined); setDropTarget(undefined); }}><DotsSixVertical size={17} /></span>
                       <label className="pc-block-visibility">
-                        <input type="checkbox" checked={!hidden.has(id)} onChange={() => toggleBlock(idx)} aria-label={tr(`Показывать «${label}»`, `Show "${label}"`)} />
+                        <input type="checkbox" checked={!hidden.has(id)} onChange={() => savePlacement({ ...placement, hidden: hidden.has(id) ? placement.hidden.filter(item => item !== id) : [...placement.hidden, id] })} aria-label={tr(`Показывать «${label}»`, `Show "${label}"`)} />
                         {label}
                       </label>
                       <div className="pc-order-btns">
+                        {block && <button type="button" className="icon-btn pc-delete" aria-label={tr(`Удалить «${label}»`, `Delete “${label}”`)} onClick={() => { commit({ ...cfg, blocks: cfg.blocks.filter(entry => entry.id !== id) }); setEditing(null); }}><Trash size={16} /></button>}
                         {block && <button type="button" className="btn btn-ghost btn-sm" aria-expanded={editing === id} onClick={() => setEditing(editing === id ? null : block.id)}>{tr('Изменить', 'Edit')}</button>}
                         <button type="button" className="icon-btn" disabled={idx === 0} onClick={() => moveBlock(idx, idx - 1)} aria-label={tr(`Выше «${label}»`, `Move "${label}" up`)}>
                           <ArrowUp size={16} />
@@ -775,18 +710,39 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                       <label>{tr('Ссылка на раздел', 'Section link')}<input className="input" defaultValue={block.href ?? ''} placeholder="#/library" maxLength={302}
                         onBlur={(event) => patchBlock(block.id, { href: event.target.value.trim() })} /></label>
                       <code>[data-custom-block="{block.id}"]</code>
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
-                        commit({ ...cfg, blocks: cfg.blocks.filter((entry) => entry.id !== id) });
-                        setEditing(null);
-                      }}><Trash size={16} /> {tr('Удалить блок', 'Delete block')}</button>
+                      <label>{tr('Перенести в раздел', 'Move to section')}<select className="select" value={block.area} onChange={(event) => {
+                        const dest = event.target.value as CustomBlock['area'];
+                        patchBlock(block.id, { area: dest });
+                        setArea(dest);
+                        setStatus(tr('Блок перенесён', 'Block moved'));
+                      }}>
+                        {(['player', 'home', 'sidebar'] as const).map(dest => <option key={dest} value={dest}>{tr(...AREAS[dest])}</option>)}
+                      </select></label>
                     </div>}
                   </div>;
                 })}
               </div>
-              <button type="button" className="btn btn-secondary btn-sm pc-add-block" disabled={cfg.blocks.length >= 24} onClick={addBlock}><Plus size={16} /> {tr('Добавить свой блок', 'Add custom block')}</button>
-              </>}
+              {area !== 'dock' && <button type="button" className="btn btn-secondary btn-sm pc-add-block" disabled={cfg.blocks.length >= 24} onClick={addBlock}><Plus size={16} /> {tr('Добавить свой блок', 'Add custom block')}</button>}
             </div>
           )}
+
+          {tab === 'backdrop' && <div className="pc-section">
+            <label className="pc-toggle"><span>{tr('Показывать фон полного плеера', 'Show fullscreen player backdrop')}</span>
+              <input type="checkbox" checked={cfg.layout.showBackdrop} onChange={e => patchLayout({ showBackdrop: e.target.checked })} />
+            </label>
+            <div className="pc-backdrop-grid" role="group" aria-label={tr('Фон плеера', 'Player backdrop')}>
+              {BACKDROPS.map(([id, ru, en, description, english]) => <button type="button" key={id} className="pc-preset-card" data-backdrop-preview={id}
+                aria-pressed={cfg.layout.showBackdrop && (cfg.layout.backdropStyle ?? 'shader') === id} onClick={() => patchLayout({ backdropStyle: id, showBackdrop: true })}>
+                <span className="pc-backdrop-sample" aria-hidden="true" /><strong>{tr(ru, en)}</strong><span className="caption muted">{tr(description, english)}</span>
+              </button>)}
+            </div>
+            <label className="pc-row" htmlFor="pc-backdrop-reaction"><span>{tr('Реакция на музыку', 'Music response')}</span>
+              <span className="pc-slider-control pc-reaction"><input id="pc-backdrop-reaction" type="range" className="range" min={0} max={100} value={cfg.layout.backdropReaction ?? 65}
+                style={fill(cfg.layout.backdropReaction ?? 65, 0, 100)} onChange={e => commit({ ...cfg, preset: 'custom', layout: { ...cfg.layout, backdropReaction: Number(e.target.value) } }, 'backdrop-reaction')} />
+                <output className="pc-slider-value">{cfg.layout.backdropReaction ?? 65}%</output></span>
+            </label>
+            <p className="caption muted">{tr('Реакция видна во время воспроизведения в полном плеере. При включённом системном ограничении анимации фон остаётся статичным.', 'Backdrops react during fullscreen playback. When the system prefers reduced motion, they stay still.')}</p>
+          </div>}
 
           {tab === 'code' && (
             <div className="pc-section">
@@ -797,8 +753,8 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   <li>{tr('Вставьте его в нейросеть и допишите, что хотите изменить.', 'Paste it into an AI assistant and describe what you want to change.')}</li>
                   <li>{tr('Вставьте ответ в поле ниже — CSS или JSON определяется сам — и нажмите «Применить».', 'Paste the response below (CSS or JSON is auto-detected) and click Apply.')}</li>
                 </ol>
-                <p className="caption muted">{tr('Промпт уже объясняет нейросети, какие цвета, селекторы и формат ответа использовать. Можно вставить и свой готовый CSS.', 'The prompt documents all safe tokens, selectors, and output formats. You can also write plain CSS directly.')}</p>
-                <p className="caption muted">{tr('Безопасно менять только цвета, фон, рамки, радиусы, тени и шрифты. Размеры, отступы, позиционирование и display приложение не применяет — иначе кнопки и сетка ломаются.', 'Only colors, backgrounds, borders, radii, shadows, and fonts are allowed; layout and positioning rules are filtered out to keep controls intact.')}</p>
+                <p className="caption muted">{tr('CSS меняет внешний вид, не макет. JSON заменяет весь профиль. Превью показывает только стили и ничего не сохраняет.', 'CSS changes the look, not the layout. JSON replaces the entire profile. Preview shows styles only and saves nothing.')}</p>
+                <label className="pc-block-visibility"><input type="checkbox" checked={promptWithConfig} onChange={e => setPromptWithConfig(e.target.checked)} />{tr('Добавить к промпту текущий профиль (включая текст своих блоков)', 'Include my current profile in the prompt (including custom block text)')}</label>
               </div>
               <div className="pc-code-actions">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copyPrompt()}>
@@ -811,7 +767,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => fileRef.current?.click()}>
                   <Upload size={15} /> {tr('Импорт JSON', 'Import JSON')}
                 </button>
-                <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => void handleImportFile(e.target.files?.[0])} />
+                <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={e => { void handleImportFile(e.target.files?.[0]); e.target.value = ''; }} />
               </div>
 
               <div className="pc-row">
@@ -829,6 +785,9 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 />
               </div>
 
+              <label className="pc-toggle"><span>{tr('Пользовательский CSS включён', 'Custom CSS enabled')}</span>
+                <input type="checkbox" checked={cfg.cssEnabled} onChange={e => commit({ ...cfg, cssEnabled: e.target.checked })} />
+              </label>
               <label className="pc-label" htmlFor="pc-css-editor">{tr('Вставьте CSS или JSON для всего приложения', 'Paste CSS or JSON for the app')}</label>
               <textarea
                 id="pc-css-editor"
@@ -836,11 +795,17 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 spellCheck={false}
                 placeholder={':root { --accent: #ff6b8b; --radius-card: 4px; }\n.fp-info { background: transparent; }'}
                 value={cssDraft}
-                onChange={(e) => setCssDraft(e.target.value)}
+                onChange={(e) => { setCssDraft(e.target.value); setSkipped([]); setStatus(''); }}
+                onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); applyCustomCss('apply'); } }}
               />
               {skipped.length > 0 && <p className="caption">{tr('Пропущенные свойства и правила', 'Skipped properties & rules')} ({skipped.length}) · {[...new Set(skipped)].join(', ')}</p>}
               <div className="pc-code-footer">
-                <button type="button" className="btn btn-primary btn-sm" onClick={applyCustomCss}>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={!cfg.customCss && !cssDraft} onClick={() => {
+                  commit({ ...cfg, customCss: '' }); setCssDraft(''); setSkipped([]); setStatus(tr('CSS очищен', 'CSS cleared'));
+                }}><Trash size={15} />{tr('Очистить CSS', 'Clear CSS')}</button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => applyCustomCss('check')}>{tr('Проверить', 'Validate')}</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => applyCustomCss('preview')}><Eye size={16} />{tr('Превью', 'Preview')}</button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => applyCustomCss('apply')}>
                   {tr('Применить', 'Apply')}
                 </button>
               </div>

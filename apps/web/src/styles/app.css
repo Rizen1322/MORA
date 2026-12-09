@@ -3585,20 +3585,3 @@ button:disabled { cursor: default; }
 .sidebar-cmd-btn:hover { background: var(--tint-subtle); color: var(--text); }
 .sidebar-cmd-btn .cmd-kbd { margin-left: auto; }
 .sidebar-collapsed .sidebar-cmd-btn .cmd-kbd { display: none; }
-
-/* --------------------------------------- Fullscreen Player Backdrop Modes */
-
-.fp-cover-backdrop {
-  position: absolute;
-  inset: -40px;
-  background-position: center;
-  background-size: cover;
-  filter: blur(64px) saturate(1.25) brightness(0.45);
-  transform: scale(1.1);
-  pointer-events: none;
-  z-index: 0;
-}
-
-.full-player.fp-backdrop-amoled {
-  background: #000000 !important;
-}

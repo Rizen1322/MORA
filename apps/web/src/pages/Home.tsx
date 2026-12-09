@@ -1,6 +1,6 @@
 import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
 import { PluginWidgets } from '../components/PluginRuntime.tsx';
@@ -266,7 +266,7 @@ export function HomePage() {
     <div className="main-inner home-page">
       {custom.home.hidden.includes('greeting') && <h1 className="sr-only">{t('nav.home')}</h1>}
       {custom.home.order.filter((id) => !custom.home.hidden.includes(id)).map((id) => {
-        if (id in blocks) return <Fragment key={id}>{blocks[id as HomeBlockId]}</Fragment>;
+        if (id in blocks) return blocks[id as HomeBlockId] ? <div key={id} className="home-custom-section" data-home-block={id}>{blocks[id as HomeBlockId]}</div> : null;
         const block = custom.blocks.find((entry) => entry.id === id);
         return block ? <CustomLayoutBlock key={id} block={block} /> : null;
       })}

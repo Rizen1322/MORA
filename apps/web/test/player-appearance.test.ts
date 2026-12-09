@@ -50,8 +50,8 @@ it('keeps the greeting first for existing themes and round-trips the three confi
   expect(changed.home.order.slice(0, 2)).toEqual(['recent', 'greeting']);
   expect(changed.home).toMatchObject({ hidden: ['greeting'], accent: '#ff7a17', fontFamily: 'serif' });
   expect(changed.layout).toMatchObject({ accent: '#3456ff', hiddenBlocks: ['automix'], fontFamily: 'mono' });
-  expect(changed.sidebar).toEqual({ order: ['playlists', 'listen', 'collection'], hidden: ['stats'] });
-  expect(changed.dock).toEqual({ showMixControls: false, showNextPreview: false, showVolume: true });
+  expect(changed.sidebar).toEqual({ order: ['playlists', 'primary', 'library'], hidden: [], hiddenItems: ['stats'] });
+  expect(changed.dock).toMatchObject({ showMixControls: false, showNextPreview: false, showVolume: true });
   expect(importPlayerCustomJson(exportPlayerCustomJson(changed))).toEqual(changed);
 });
 
@@ -63,4 +63,38 @@ it('round-trips the four full-player backgrounds and falls back for unknown styl
     expect(importPlayerCustomJson(exportPlayerCustomJson(config)).layout.backdropStyle).toBe(style);
   }
   expect(importPlayerCustomJson(JSON.stringify({ layout: { backdropStyle: 'unavailable' } })).layout.backdropStyle).toBe('shader');
+});
+
+it('upgrades a V1 profile while keeping its blocks, CSS and visibility', async () => {
+  const { importPlayerCustomJson, exportPlayerCustomJson } = await import('../src/lib/player-custom.ts');
+  const config = importPlayerCustomJson(JSON.stringify({ version: 1, preset: 'warm-analog',
+    layout: { controlsOrder: ['custom-note', 'meta'], hiddenBlocks: ['custom-note'] },
+    blocks: [{ id: 'custom-note', area: 'player', title: 'Note', text: 'Keep me' }], customCss: '.app { color: lime; }' }));
+  expect(config.version).toBe(2);
+  expect(config.layout.controlsOrder.slice(0, 2)).toEqual(['custom-note', 'meta']);
+  expect(config.layout.hiddenBlocks).toEqual(['custom-note']);
+  expect(config.layout.backdropStyle).toBe('cover');
+  expect(config.sidebar.order).toEqual(['primary', 'library', 'playlists']);
+  expect(config.dock.order).toEqual(['track', 'playback', 'tools']);
+  expect(config.cssEnabled).toBe(true);
+  expect(config.customCss).toContain('lime');
+  expect(importPlayerCustomJson(exportPlayerCustomJson(config))).toEqual(config);
+  expect(() => importPlayerCustomJson('{"version":3}')).toThrow('Unsupported');
+});
+
+it('restores built-ins, deduplicates order and removes cross-area or deleted references', async () => {
+  const { importPlayerCustomJson, setBlockPlacement, getBlockPlacement, sanitizePlayerCustom } = await import('../src/lib/player-custom.ts');
+  const config = importPlayerCustomJson(JSON.stringify({ version: 2,
+    layout: { backdropStyle: 'spectrum', backdropReaction: 999, coverPosition: 'right' },
+    sidebar: { order: ['custom-link', 'library', 'library'], hidden: ['custom-link', 'meta'] },
+    dock: { order: ['tools', 'ghost'], hidden: ['playback', 'custom-link'] },
+    blocks: [{ id: 'custom-link', area: 'sidebar', title: 'Link', href: '#/library' }], cssEnabled: false }));
+  expect(config.layout).toMatchObject({ backdropStyle: 'spectrum', backdropReaction: 100, coverPosition: 'right' });
+  expect(config.cssEnabled).toBe(false);
+  expect(config.sidebar).toMatchObject({ order: ['custom-link', 'library', 'primary', 'playlists'], hidden: ['custom-link'] });
+  expect(config.dock).toMatchObject({ order: ['tools', 'track', 'playback'], hidden: ['playback'] });
+  expect(getBlockPlacement(setBlockPlacement(config, 'sidebar', { order: [], hidden: [] }), 'sidebar')).toEqual({ order: ['primary', 'library', 'playlists', 'custom-link'], hidden: [] });
+  const removed = sanitizePlayerCustom({ ...config, blocks: [] });
+  expect(removed.sidebar.order).not.toContain('custom-link');
+  expect(removed.sidebar.hidden).toEqual([]);
 });

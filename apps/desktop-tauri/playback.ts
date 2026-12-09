@@ -396,7 +396,7 @@ export async function createPlaybackHost(app: FastifyInstance, profile: string, 
   app.get('/api/desktop/appearance', async () => ({ config: settings.appearance ?? null }));
   app.post<{ Body: unknown }>('/api/desktop/appearance', { bodyLimit: 256 * 1024 }, async (request, reply) => {
     const config = request.body;
-    if (!config || typeof config !== 'object' || Array.isArray(config) || !('version' in config) || config.version !== 1) {
+    if (!config || typeof config !== 'object' || Array.isArray(config) || !('version' in config) || (config.version !== 1 && config.version !== 2)) {
       return reply.code(400).send({ error: 'Некорректное оформление' });
     }
     settings.appearance = config;

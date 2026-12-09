@@ -1,15 +1,16 @@
 import { WindowControls } from './WindowControls.tsx';
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar, SidebarSimple } from '@phosphor-icons/react';
 import { api } from '../lib/api.ts';
 import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
 import { desktop } from '../lib/desktop.ts';
-import { usePlayerCustom, type SidebarGroupId } from '../lib/player-custom.ts';
+import { usePlayerCustom } from '../lib/player-custom.ts';
 import { useT } from '../i18n/index.ts';
 import { CompactToggle } from './Player.tsx';
 import { useApp } from '../store/app.ts';
 import { Cover, PromptModal } from './common.tsx';
+import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SETTINGS_PATHS } from './SettingsTabs.tsx';
 
 function active(path: string, prefix: string, exact = false): 'page' | undefined {
@@ -38,11 +39,11 @@ export function Sidebar() {
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const [creating, setCreating] = useState(false);
   const waveOn = contextType === 'wave' || contextType === 'yandex-wave';
-  const { sidebar } = usePlayerCustom();
-  const hidden = new Set(sidebar.hidden);
-  const groups: Record<SidebarGroupId, ReactNode> = {
-    listen: (
-      <div className="nav nav-primary">
+  const custom = usePlayerCustom();
+  const hidden = new Set(custom.sidebar.hiddenItems);
+  const sections = {
+    primary: (
+      <div className="nav nav-primary" data-sidebar-block="primary">
         <a href="#/" aria-current={active(path, '/', true)}>
           <House size={22} weight={path === '/' ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.home')}</span>
@@ -62,9 +63,9 @@ export function Sidebar() {
         </a>}
       </div>
     ),
-    collection: <>
+    library: (<>
       <div className="nav-group-label">{t('nav.yourMusic')}</div>
-      <div className="nav nav-library">
+      <div className="nav nav-library" data-sidebar-block="library">
         <a href="#/library" aria-current={active(path, '/library')}>
           <Books size={22} weight={path.startsWith('/library') ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.library')}</span>
@@ -78,9 +79,9 @@ export function Sidebar() {
           <span className="label-text">{t('nav.stats')}</span>
         </a>}
       </div>
-    </>,
-    playlists: !hidden.has('playlists') && (
-      <div className="side-section">
+    </>),
+    playlists: (
+      <div className="side-section" data-sidebar-block="playlists">
         <div className="side-head">
           <span>{t('playlists.title')}</span>
           <span style={{ display: 'flex' }}>
@@ -120,7 +121,11 @@ export function Sidebar() {
           </button>
         )}
       </div>
-      {sidebar.order.map((id) => <Fragment key={id}>{groups[id]}</Fragment>)}
+      {custom.sidebar.order.filter(id => !custom.sidebar.hidden.includes(id)).map(id => {
+        if (id in sections) return <Fragment key={id}>{sections[id as keyof typeof sections]}</Fragment>;
+        const block = custom.blocks.find(entry => entry.id === id);
+        return block ? <CustomLayoutBlock key={id} block={block} /> : null;
+      })}
       <div className="nav nav-utility" aria-label={t('nav.app')}>
         <a href="#/settings" aria-current={SETTINGS_PATHS.some((p) => active(path, p)) ? 'page' : undefined}><GearSix size={20} weight={SETTINGS_PATHS.some((p) => active(path, p)) ? 'fill' : 'regular'} /><span className="label-text">{t('nav.settings')}</span></a>
       </div>

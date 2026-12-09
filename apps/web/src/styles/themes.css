@@ -493,29 +493,6 @@
 
 /* ----------------------------------------------------- Mini Capsule & Party */
 
-.mini-capsule-drag {
-  display: none;
-}
-
-.compact .mini-capsule-drag {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  grid-column: 1 / -1;
-  height: 10px;
-  margin-top: -4px;
-  -webkit-app-region: drag;
-  cursor: grab;
-}
-
-.compact .mini-capsule-drag::after {
-  content: '';
-  width: 34px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--line-strong);
-}
-
 .mini-wave-strip {
   grid-column: 1 / -1;
   width: 100%;
