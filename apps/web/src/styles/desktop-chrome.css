@@ -1,0 +1,115 @@
+/* Desktop surfaces share the app theme and keep their layout steady as panels open. */
+@media (min-width: 768px) {
+  .desktop .titlebar .icon-btn { width: 32px; height: 32px; border-radius: 8px; }
+  .desktop .titlebar-search {
+    height: 32px;
+    margin-inline-start: max(8px, calc(var(--sidebar-w) + var(--gutter) - 114px));
+    color: var(--text-2);
+  }
+  .desktop .app.sidebar-collapsed .titlebar-search { margin-inline-start: 8px; }
+  .desktop .titlebar-search kbd { color: var(--text-2); }
+
+  .desktop .sidebar .nav a[aria-current="page"]::before {
+    inset-inline-start: 0;
+    inset-block: 10px;
+    border-radius: 0 2px 2px 0;
+  }
+  .desktop .sidebar .nav a:hover:not([aria-current="page"]) { background: var(--surface-2); }
+
+  .desktop :is(.main, .queue-scroll, .pc-body) { scrollbar-gutter: stable; }
+  .desktop .app { transition-property: none; }
+  .desktop .queue-panel .queue-readiness.ready { color: var(--accent-soft); }
+  .desktop .queue-panel .queue-readiness.unavailable { color: var(--danger); }
+  .desktop .queue-panel .q-item { grid-template-columns: 16px 40px minmax(0, 1fr) auto; gap: 8px; }
+  .desktop .queue-panel .q-item :is(.cover, img) { width: 40px; height: 40px; }
+  .desktop .queue-panel .q-item:focus-within { background: var(--surface-2); }
+  .desktop .queue-panel .q-item.current:focus-within { background: var(--accent-wash); }
+  .desktop .queue-head .btn-ghost { min-height: 34px; color: var(--text-2); }
+
+  .desktop :is(.player-bar, .full-player) .icon-btn[aria-pressed="true"] {
+    color: var(--accent-soft);
+    background-color: var(--accent-wash);
+  }
+  .desktop .player-bar .pb-next-preview[aria-pressed="true"] {
+    color: var(--accent-soft);
+    background: var(--accent-wash);
+    box-shadow: inset 0 0 0 1px var(--tint-accent-line);
+  }
+  .desktop .player-bar .pb-next-preview[aria-pressed="true"] strong { color: var(--accent-soft); }
+  .desktop .full-player .fp-top :is(.icon-btn, .fp-more > summary) { min-width: 36px; min-height: 36px; }
+  .desktop .full-player .fp-top .icon-btn:hover { background: var(--tint-hover); }
+
+  .desktop :is(.titlebar, .sidebar, .player-bar, .queue-panel, .full-player, .settings-shell, .pc-modal)
+    :is(button, a, summary):focus-visible {
+    outline: 2px solid var(--accent-soft);
+    outline-offset: 2px;
+  }
+  .desktop .settings-shell .prefs-nav button[aria-current],
+  .desktop .pc-tab[aria-selected="true"] { background-color: var(--accent-wash); }
+  .desktop .pc-modal :is(.pc-tab, .pc-seg-btn) { min-height: 40px; }
+
+  .desktop .home-page .wave-hero {
+    min-height: clamp(352px, 44dvh, 432px);
+    padding-block: 40px;
+  }
+  .desktop .home-page .home-wave-object { height: min(440px, 50dvh); }
+  .desktop .library-masthead { min-height: 244px; }
+  .desktop .library-masthead .page-title {
+    font-size: clamp(32px, 6cqw, 60px);
+    overflow-wrap: normal;
+  }
+  .desktop .library-masthead .studio-lead { margin-block: 12px; }
+  .desktop .wave-studio .ws-segments button {
+    white-space: normal;
+    line-height: 1.25;
+    min-height: 40px;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1280px) {
+  .desktop .queue-panel:not(.fp-queue) { box-shadow: var(--shadow-lg); }
+}
+
+@container (max-width: 950px) {
+  .desktop .wave-studio .ws-tuning-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .desktop .wave-studio .ws-mix-control { grid-column: 1 / -1; }
+  .desktop .library-masthead { grid-template-columns: minmax(0, 1fr) minmax(0, .68fr); }
+  @media (min-width: 768px) {
+    .desktop .library-studio .tracklist:not([data-track-no-duration]) > :is(.tracklist-head, .track-row) {
+      grid-template-columns: 32px minmax(0, 3fr) minmax(0, 2fr) 46px 72px;
+      gap: 8px;
+    }
+    .desktop .library-studio .tracklist:not([data-track-no-duration]) .col-key { display: none; }
+  }
+}
+
+@container (max-width: 660px) {
+  .desktop .wave-studio .ws-tuning-grid { grid-template-columns: minmax(0, 1fr); }
+  .desktop .wave-studio .ws-mix-control { grid-column: auto; }
+}
+
+@media (min-width: 768px) and (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]).desktop :is(.titlebar-search, .pb-tools .icon-btn, .queue-head .icon-btn, .fp-top .icon-btn) {
+    transition: transform 200ms cubic-bezier(.22, 1, .36, 1);
+  }
+  :root:not([data-motion="reduced"]).desktop :is(.titlebar-search, .pb-tools .icon-btn, .queue-head .icon-btn, .fp-top .icon-btn):active {
+    transform: scale(.96);
+  }
+  :root:not([data-motion="reduced"]).desktop .queue-panel:not(.fp-queue) {
+    animation: studio-queue-in 210ms cubic-bezier(.22, 1, .36, 1);
+  }
+}
+
+@keyframes studio-queue-in {
+  from { opacity: .9; transform: translateX(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop :is(.titlebar-search, .pb-tools .icon-btn, .queue-head .icon-btn, .fp-top .icon-btn) {
+    transition-property: none;
+    transform: none;
+  }
+  .desktop .queue-panel:not(.fp-queue) { animation: none; }
+}
+:root[data-motion="reduced"].desktop .queue-panel:not(.fp-queue) { animation: none; }
