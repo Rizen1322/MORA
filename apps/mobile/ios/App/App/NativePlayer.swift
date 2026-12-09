@@ -1032,6 +1032,7 @@ final class MoraThemeStore: @unchecked Sendable {
     @Published private(set) var theme: MoraTheme = MoraThemeStore.shared.theme
     @Published private(set) var revision: Int = 0
     @Published private(set) var trackList = NativeTrackListAppearance()
+    @Published private(set) var appearance = NativeAppearance()
 
     private init() {}
 
@@ -1055,6 +1056,8 @@ final class MoraThemeStore: @unchecked Sendable {
         applyServerTheme(ui["theme"] as? String)
         let next = NativeTrackListAppearance(ui)
         if trackList != next { trackList = next }
+        let nextAppearance = NativeAppearance(ui["nativeAppearance"] as? [String: Any] ?? [:])
+        if appearance != nextAppearance { appearance = nextAppearance }
     }
 
     func updateDynamic(from image: UIImage?) {
@@ -1356,6 +1359,8 @@ struct NativePlayerView: View {
     private var isLandscape: Bool { verticalSizeClass == .compact }
     private var isLight: Bool { themeManager.theme == .light }
     private var primaryInk: Color { isLight ? Color.moraTextPrimary : .white }
+    private var appearance: NativeScreenAppearance { themeManager.appearance[.player] }
+    private var accent: Color { appearance.accent.color(light: isLight) }
 
     var body: some View {
         let s = model.state
@@ -1456,11 +1461,11 @@ struct NativePlayerView: View {
                                     Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
                                     Text(badge.text).font(.caption2.weight(.semibold))
                                 }
-                                .foregroundStyle(Color.moraMint.opacity(0.92))
+                                .foregroundStyle(accent.opacity(0.92))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
-                                .background(Color.moraMint.opacity(0.14), in: Capsule())
-                                .overlay(Capsule().stroke(Color.moraMint.opacity(0.24), lineWidth: 0.6))
+                                .background(accent.opacity(0.14), in: Capsule())
+                                .overlay(Capsule().stroke(accent.opacity(0.24), lineWidth: 0.6))
                             }
                             .buttonStyle(MoraPressStyle(scale: 0.94))
                             .accessibilityLabel("Источник: \(badge.text). Выбрать другую версию")
@@ -1495,19 +1500,48 @@ struct NativePlayerView: View {
                 NativeQueueContent(model: model).frame(maxHeight: .infinity)
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 16)))
             } else {
-                Spacer(minLength: 12)
-                cover(playing: s.playing).matchedGeometryEffect(id: "cover", in: playerLayout)
-                Spacer(minLength: 14)
-                metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
+                if appearance.hidden.contains(.artwork) { Spacer(minLength: 12) }
+                ForEach(appearance.visible, id: \.rawValue) { block in
+                    portraitBlock(block, state: s)
+                }
+                if appearance.hidden.contains(.volume) { Spacer(minLength: 6) }
             }
-            NativeScrubber(state: s, clock: model.clock, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
-                .padding(.top, showLyrics ? 8 : 16)
-            transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
-            if !showLyrics { Spacer(minLength: 6) }
-            NativeSystemVolume().frame(height: 30).padding(.top, showLyrics ? 4 : 8)
+            if showLyrics || queueOpen {
+                scrubber(s).padding(.top, showLyrics ? 8 : 16)
+                transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
+                if !showLyrics { Spacer(minLength: 6) }
+                if !appearance.hidden.contains(.volume) {
+                    NativeSystemVolume().frame(height: 30).padding(.top, showLyrics ? 4 : 8)
+                }
+            }
             bottomActionsBar
                 .padding(.top, 8)
         }
+    }
+
+    @ViewBuilder private func portraitBlock(_ block: NativeLayoutBlock, state: NativePlayerState) -> some View {
+        switch block {
+        case .artwork:
+            Spacer(minLength: 12)
+            cover(playing: state.playing).matchedGeometryEffect(id: "cover", in: playerLayout)
+            Spacer(minLength: 14)
+        case .track:
+            metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
+        case .seek:
+            scrubber(state).padding(.top, 16)
+        case .transport:
+            transport(playing: state.playing).padding(.vertical, 10)
+        case .volume:
+            Spacer(minLength: 6)
+            NativeSystemVolume().frame(height: 30).padding(.top, 8)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func scrubber(_ state: NativePlayerState) -> some View {
+        NativeScrubber(state: state, clock: model.clock, pending: model.scrub, peaks: model.peaks,
+                       primaryInk: primaryInk, accent: accent) { model.seek(to: $0) }
     }
 
     @ViewBuilder private func landscapeBody(_ s: NativePlayerState) -> some View {
@@ -1523,10 +1557,10 @@ struct NativePlayerView: View {
                                 Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
                                 Text(badge.text).font(.caption2.weight(.semibold))
                             }
-                            .foregroundStyle(Color.moraMint)
+                            .foregroundStyle(accent)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color.moraMint.opacity(0.14), in: Capsule())
+                            .background(accent.opacity(0.14), in: Capsule())
                         }
                         .buttonStyle(MoraPressStyle(scale: 0.94))
                     }
@@ -1545,7 +1579,7 @@ struct NativePlayerView: View {
                     metadata
                 }
                 Spacer(minLength: 2)
-                NativeScrubber(state: s, clock: model.clock, pending: model.scrub, peaks: model.peaks, primaryInk: primaryInk) { model.seek(to: $0) }
+                scrubber(s)
                 transport(playing: s.playing, compact: true)
                 bottomActionsBar
             }
@@ -1580,8 +1614,8 @@ struct NativePlayerView: View {
                 panel = (panel == .queue) ? .cover : .queue
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
-            .foregroundStyle(queueOpen ? Color.moraMint : primaryInk.opacity(0.7))
-            .background(Circle().fill(Color.moraMint.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
+            .foregroundStyle(queueOpen ? accent : primaryInk.opacity(0.7))
+            .background(Circle().fill(accent.opacity(queueOpen ? 0.2 : 0)).frame(width: 42, height: 42))
         }
     }
 
@@ -1643,7 +1677,7 @@ struct NativePlayerView: View {
             .accessibilityLabel("Показать обложку")
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.title.isEmpty ? "MORA" : s.title)
-                    .font(.headline.bold())
+                    .font(.system(.headline, design: appearance.font.design).bold())
                     .lineLimit(1)
                     .foregroundStyle(primaryInk)
                 Text(s.artist)
@@ -1658,7 +1692,7 @@ struct NativePlayerView: View {
                     .contentTransition(.symbolEffect(.replace))
                     .symbolEffect(.bounce, value: model.reaction > 0)
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(model.reaction > 0 ? Color.moraMint : primaryInk.opacity(0.85))
+                    .foregroundStyle(model.reaction > 0 ? accent : primaryInk.opacity(0.85))
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
@@ -1697,7 +1731,7 @@ struct NativePlayerView: View {
             Image(systemName: sleep.mode == nil ? "moon" : "moon.fill").font(.title3.weight(.semibold))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .foregroundStyle(sleep.mode == nil ? primaryInk.opacity(0.7) : Color.moraMint)
+        .foregroundStyle(sleep.mode == nil ? primaryInk.opacity(0.7) : accent)
         .accessibilityLabel("Таймер сна")
         .accessibilityValue(sleep.label ?? "Выключен")
     }
@@ -1706,7 +1740,9 @@ struct NativePlayerView: View {
         HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 4) {
                 Button { model.open("album") } label: {
-                    Text(model.state.title.isEmpty ? "MORA" : model.state.title).contentTransition(.opacity).font(.title2.bold()).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(model.state.title.isEmpty ? "MORA" : model.state.title).contentTransition(.opacity)
+                        .font(.system(.title2, design: appearance.font.design).bold()).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain).disabled(model.albumPath == nil)
                     .accessibilityHint("Открыть альбом").accessibilityIdentifier("player.album")
                 artistLine
@@ -1714,7 +1750,7 @@ struct NativePlayerView: View {
             IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: model.reaction > 0)
-                .foregroundStyle(model.reaction > 0 ? Color.moraMint : primaryInk)
+                .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
                 .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
             IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: "Не нравится") { model.react(-1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
@@ -1828,7 +1864,7 @@ struct NativePlayerView: View {
                 LinearGradient(colors: [Color.moraBackground.opacity(0.45), Color.moraBackground.opacity(0.80)], startPoint: .top, endPoint: .bottom)
             } else if showLyrics {
                 ZStack {
-                    RadialGradient(colors: [Color.moraMint.opacity(0.12), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
+                    RadialGradient(colors: [accent.opacity(0.12), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
                     LinearGradient(colors: [Color.black.opacity(0.34), Color.black.opacity(0.58)], startPoint: .top, endPoint: .bottom)
                 }
             } else {
@@ -1856,7 +1892,7 @@ struct NativePlayerView: View {
                         Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
                     } else {
                         ZStack {
-                            Color.moraMint.opacity(0.12)
+                            accent.opacity(0.12)
                             Image(systemName: "music.note").font(.system(size: 64)).foregroundStyle(primaryInk.opacity(0.4))
                         }
                         .accessibilityHidden(true)
@@ -1918,8 +1954,8 @@ struct NativePlayerView: View {
                     if showLikeBurst {
                         Image(systemName: "heart.fill")
                             .font(.system(size: 72, weight: .bold))
-                            .foregroundStyle(Color.moraMint)
-                            .shadow(color: Color.moraMint.opacity(0.55), radius: 22)
+                            .foregroundStyle(accent)
+                            .shadow(color: accent.opacity(0.55), radius: 22)
                             .scaleEffect(showLikeBurst ? 1.0 : 0.6)
                             .transition(.scale(scale: 0.55).combined(with: .opacity))
                             .allowsHitTesting(false)
@@ -1956,6 +1992,7 @@ struct NativePlayerView: View {
                     .frame(width: playFrame, height: playFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
+            .foregroundStyle(appearance.accent == .theme ? primaryInk : accent)
             .accessibilityLabel(playing ? "Пауза" : "Играть")
             Spacer()
             Button {
@@ -2512,6 +2549,7 @@ private struct NativeScrubber: View {
     let pending: Double?
     var peaks: [Double] = []
     var primaryInk: Color = .white
+    let accent: Color
     let seek: (Double) -> Void
     @GestureState private var drag: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2536,7 +2574,8 @@ private struct NativeScrubber: View {
                         state: state,
                         peaks: peaks,
                         useWaveform: useWaveformScrubber,
-                        primaryInk: primaryInk
+                        primaryInk: primaryInk,
+                        accent: accent
                     )
                     .contentShape(Rectangle())
                     .gesture(
@@ -2592,6 +2631,7 @@ private struct NativeScrubberTrack: View {
     let peaks: [Double]
     let useWaveform: Bool
     let primaryInk: Color
+    let accent: Color
 
     var body: some View {
         let x: CGFloat = width * CGFloat(shownFrac)
@@ -2616,6 +2656,7 @@ private struct NativeScrubberTrack: View {
                     isDragging: isDragging,
                     blending: state.blending,
                     primaryInk: primaryInk,
+                    accent: accent,
                     mixStartFrac: mixStartFrac,
                     mixEndFrac: mixEndFrac,
                     mixX: mixX,
@@ -2630,6 +2671,7 @@ private struct NativeScrubberTrack: View {
                     blending: state.blending,
                     inMixZone: inMixZone,
                     primaryInk: primaryInk,
+                    accent: accent,
                     mixX: mixX,
                     mixW: mixW
                 )
@@ -2650,6 +2692,7 @@ private struct NativeScrubberWaveform: View {
     let isDragging: Bool
     let blending: Bool
     let primaryInk: Color
+    let accent: Color
     let mixStartFrac: Double?
     let mixEndFrac: Double?
     let mixX: CGFloat?
@@ -2664,7 +2707,7 @@ private struct NativeScrubberWaveform: View {
             let barW: CGFloat = max(1.5, (size.width - CGFloat(max(0, count - 1)) * spacing) / CGFloat(max(1, count)))
             if let mixX, let mixW {
                 let rect = CGRect(x: mixX, y: (size.height - maxBarHeight - 4) / 2, width: mixW, height: maxBarHeight + 4)
-                context.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(Color.moraMint.opacity(blending ? 0.24 : 0.12)))
+                context.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(accent.opacity(blending ? 0.24 : 0.12)))
             }
             for index in 0..<count {
                 let barFrac: Double = (Double(index) + 0.5) / Double(max(1, count))
@@ -2675,9 +2718,9 @@ private struct NativeScrubberWaveform: View {
                 }()
                 let color: Color
                 if inMix {
-                    color = played ? Color.moraGold : Color.moraMint.opacity(blending ? 0.85 : 0.50)
+                    color = played ? Color.moraGold : accent.opacity(blending ? 0.85 : 0.50)
                 } else {
-                    color = played ? Color.moraMint : primaryInk.opacity(0.22)
+                    color = played ? accent : primaryInk.opacity(0.22)
                 }
                 let height: CGFloat = max(4, maxBarHeight * CGFloat(min(1, max(0.08, peaks[index]))))
                 let y: CGFloat = (size.height - height) / 2
@@ -2702,15 +2745,16 @@ private struct NativeScrubberBar: View {
     let blending: Bool
     let inMixZone: Bool
     let primaryInk: Color
+    let accent: Color
     let mixX: CGFloat?
     let mixW: CGFloat?
 
     private var fill: LinearGradient {
         if inMixZone {
-            return LinearGradient(colors: [Color.moraMint, Color.moraGold], startPoint: .leading, endPoint: .trailing)
+            return LinearGradient(colors: [accent, Color.moraGold], startPoint: .leading, endPoint: .trailing)
         }
         return LinearGradient(
-            colors: [primaryInk.opacity(isDragging ? 1.0 : 0.92), Color.moraMint.opacity(isDragging ? 0.95 : 0.78)],
+            colors: [primaryInk.opacity(isDragging ? 1.0 : 0.92), accent.opacity(isDragging ? 0.95 : 0.78)],
             startPoint: .leading,
             endPoint: .trailing
         )
@@ -2725,7 +2769,7 @@ private struct NativeScrubberBar: View {
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color.moraMint.opacity(blending ? 0.80 : 0.35),
+                                accent.opacity(blending ? 0.80 : 0.35),
                                 Color.moraGold.opacity(blending ? 0.65 : 0.25)
                             ],
                             startPoint: .leading,
@@ -2741,13 +2785,13 @@ private struct NativeScrubberBar: View {
         Capsule()
             .fill(fill)
             .frame(width: max(barHeight, x), height: barHeight)
-            .shadow(color: inMixZone ? Color.moraMint.opacity(0.35) : .clear, radius: 6)
+            .shadow(color: inMixZone ? accent.opacity(0.35) : .clear, radius: 6)
         if let mixX {
             Capsule()
-                .fill(Color.moraMint)
+                .fill(accent)
                 .frame(width: 2.5, height: isDragging ? 13 : 9)
                 .offset(x: min(max(0, mixX - 1.25), max(0, width - 2.5)))
-                .shadow(color: Color.moraMint.opacity(0.5), radius: 3)
+                .shadow(color: accent.opacity(0.5), radius: 3)
         }
         if isDragging {
             Circle()

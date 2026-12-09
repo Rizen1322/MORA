@@ -1,5 +1,6 @@
 import { DEFAULT_AUTOMIX_SETTINGS, sanitizeDjGenreRules, sanitizeSound } from '@automix/core';
 import { DEFAULT_SETTINGS, type AppSettings } from './automix.ts';
+import { sanitizeNativeAppearance } from './native-appearance.ts';
 import { validateSmartRules, type SmartRules } from './smart-playlists.ts';
 
 /** Explicit settings fields only; arbitrary kv/provider configuration never enters a backup. */
@@ -26,7 +27,8 @@ export function backupSettings(raw: AppSettings): AppSettings {
       theme: ['dark', 'amoled', 'dynamic', 'light'].includes(raw.ui.theme ?? '') ? raw.ui.theme : 'dark',
       compactTrackRows: raw.ui.compactTrackRows === true,
       showTrackArtwork: raw.ui.showTrackArtwork !== false,
-      showTrackDuration: raw.ui.showTrackDuration !== false },
+      showTrackDuration: raw.ui.showTrackDuration !== false,
+      nativeAppearance: sanitizeNativeAppearance(raw.ui.nativeAppearance) },
     yandex: primitives(DEFAULT_SETTINGS.yandex, raw.yandex),
     downloads: { autoLiked: !!raw.downloads.autoLiked, wifiOnly: !!raw.downloads.wifiOnly,
       keepWave: [5, 10, 20, 50].includes(raw.downloads.keepWave ?? 0) ? raw.downloads.keepWave : 0,

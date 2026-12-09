@@ -64,6 +64,29 @@ it('preserves independent track list preferences through partial edits and backu
   } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+it('preserves per-screen native appearance and keeps essential player blocks visible', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-appearance-'));
+  const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
+  const put = (ui: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload: { ui } });
+  try {
+    const defaults = (await app.app.inject('/api/settings')).json().ui.nativeAppearance;
+    expect(defaults.player.order).toEqual(['artwork', 'track', 'seek', 'transport', 'volume']);
+    expect((await put({ nativeAppearance: {
+      home: { order: ['liked', 'liked', 'unknown'], hidden: ['greeting', 'artwork'], font: 'rounded', accent: 'blue' },
+      player: { order: ['transport', 'seek'], hidden: ['seek', 'transport', 'volume'], font: 'serif', accent: 'violet' },
+    } })).statusCode).toBe(200);
+    expect((await put({ nativeAppearance: { home: { accent: 'rose' } } })).statusCode).toBe(200);
+    expect((await put({ theme: 'light' })).statusCode).toBe(200);
+    const saved = (await app.app.inject('/api/settings')).json();
+    const { home, player } = saved.ui.nativeAppearance;
+    expect(home.order[0]).toBe('liked');
+    expect(home.order).toHaveLength(defaults.home.order.length);
+    expect(home).toMatchObject({ hidden: ['greeting'], font: 'rounded', accent: 'rose' });
+    expect(player).toEqual({ order: ['transport', 'seek', 'artwork', 'track', 'volume'], hidden: ['volume'], font: 'serif', accent: 'violet' });
+    expect(backupSettings(saved).ui.nativeAppearance).toEqual({ home, player });
+  } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 it('merges partial native EQ edits without resetting other tone or playback settings', async () => {  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-eq-'));
   const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
   const put = (payload: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload });

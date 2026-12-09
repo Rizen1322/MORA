@@ -32,6 +32,7 @@ import { reviewedGeometryHash, type ReviewedPlanResolver } from './reviewed-tran
 import { rustCompute, rustComputeAsync, rustCorePath } from './rust-core.ts';
 import { measureRust } from './rust-render.ts';
 import { creativeFinalists } from './creative-selection.ts';
+import { sanitizeNativeAppearance, type NativeAppearance } from './native-appearance.ts';
 
 export interface AppSettings {
   automix: AutoMixSettings;
@@ -45,6 +46,7 @@ export interface AppSettings {
     compactTrackRows?: boolean;
     showTrackArtwork?: boolean;
     showTrackDuration?: boolean;
+    nativeAppearance?: NativeAppearance;
   };
   sound: SoundSettings;
   yandex: YandexIntegrationSettings;
@@ -114,6 +116,7 @@ export function getSettings(db: Db): AppSettings {
       compactTrackRows: s.ui?.compactTrackRows === true,
       showTrackArtwork: s.ui?.showTrackArtwork !== false,
       showTrackDuration: s.ui?.showTrackDuration !== false,
+      nativeAppearance: sanitizeNativeAppearance(s.ui?.nativeAppearance),
     },
     // Older settings have no sound section: flat and bypassed.
     sound: sanitizeSound(s.sound),
