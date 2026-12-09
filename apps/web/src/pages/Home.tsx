@@ -155,6 +155,15 @@ export function HomePage() {
   }, [all]);
 
   const blocks: Record<HomeBlockId, ReactNode> = {
+    greeting: (
+      <header className="home-heading">
+        <div>
+          <p className="eyebrow">{new Date().toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+          <h1 className="page-title home-greeting">{greeting(language === 'en')}<span className="studio-period">.</span></h1>
+        </div>
+        <a className="btn btn-ghost home-search-link" href="#/search" aria-label={t('titlebar.search')}><MagnifyingGlass size={18} /> {t('titlebar.search')}</a>
+      </header>
+    ),
     featured: (
       <div className="home-featured">
         <WaveHero />
@@ -255,13 +264,7 @@ export function HomePage() {
   };
   return (
     <div className="main-inner home-page">
-      <header className="home-heading">
-        <div>
-          <p className="eyebrow">{new Date().toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <h1 className="page-title home-greeting">{greeting(language === 'en')}<span className="studio-period">.</span></h1>
-        </div>
-        <a className="btn btn-ghost home-search-link" href="#/search" aria-label={t('titlebar.search')}><MagnifyingGlass size={18} /> {t('titlebar.search')}</a>
-      </header>
+      {custom.home.hidden.includes('greeting') && <h1 className="sr-only">{t('nav.home')}</h1>}
       {custom.home.order.filter((id) => !custom.home.hidden.includes(id)).map((id) => {
         if (id in blocks) return <Fragment key={id}>{blocks[id as HomeBlockId]}</Fragment>;
         const block = custom.blocks.find((entry) => entry.id === id);

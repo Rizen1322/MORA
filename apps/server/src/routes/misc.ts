@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeDjGenreRules, sanitizeSound, type DjProfile } from '@automix/core';
 import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
+import { sanitizeNativeAppearance } from '../native-appearance.ts';
 import { kvSet, q } from '../db.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
@@ -119,6 +120,10 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
         motion: b.ui?.motion === 'full' || b.ui?.motion === 'reduced' || b.ui?.motion === 'system' ? b.ui.motion : cur.ui.motion ?? 'system',
         graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto',
+        compactTrackRows: typeof b.ui?.compactTrackRows === 'boolean' ? b.ui.compactTrackRows : cur.ui.compactTrackRows,
+        showTrackArtwork: typeof b.ui?.showTrackArtwork === 'boolean' ? b.ui.showTrackArtwork : cur.ui.showTrackArtwork,
+        showTrackDuration: typeof b.ui?.showTrackDuration === 'boolean' ? b.ui.showTrackDuration : cur.ui.showTrackDuration,
+        nativeAppearance: sanitizeNativeAppearance(b.ui?.nativeAppearance, cur.ui.nativeAppearance),
         theme: (b.ui?.theme as string | undefined) === 'emerald'
           ? 'dark'
           : typeof b.ui?.theme === 'string' && VALID_THEMES.has(b.ui.theme)

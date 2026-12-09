@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
+import { backupSettings } from '../src/library-backup.ts';
 
 it('notifies other clients only after settings are accepted and saved', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-settings-events-'));
@@ -44,6 +45,45 @@ it('saves the restored-audio toggle and warms or clears the catalog only on chan
     const status = await app.app.inject('/api/providers/yandex/uncensored');
     expect(status.statusCode, status.body).toBe(200);
     expect(status.json()).toMatchObject({ enabled: false, ready: false, entries: 0 });
+  } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('preserves independent track list preferences through partial edits and backup export', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-track-list-settings-'));
+  const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
+  const put = (ui: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload: { ui } });
+  try {
+    const defaults = (await app.app.inject('/api/settings')).json();
+    expect(defaults.ui).toMatchObject({ compactTrackRows: false, showTrackArtwork: true, showTrackDuration: true });
+    expect((await put({ compactTrackRows: true, showTrackArtwork: false })).statusCode).toBe(200);
+    expect((await put({ showTrackDuration: false, compactTrackRows: 'false' })).statusCode).toBe(200);
+    const saved = (await app.app.inject('/api/settings')).json();
+    const expected = { compactTrackRows: true, showTrackArtwork: false, showTrackDuration: false };
+    expect(saved.ui).toMatchObject(expected);
+    expect(backupSettings(saved).ui).toMatchObject(expected);
+  } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('preserves per-screen native appearance and keeps essential player blocks visible', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-appearance-'));
+  const app = await createApp({ dataDir: dir, port: 0, stemsPython: null, accessToken: null }, { startWorkers: false });
+  const put = (ui: Record<string, unknown>) => app.app.inject({ method: 'PUT', url: '/api/settings', payload: { ui } });
+  try {
+    const defaults = (await app.app.inject('/api/settings')).json().ui.nativeAppearance;
+    expect(defaults.player.order).toEqual(['artwork', 'track', 'seek', 'transport', 'volume']);
+    expect((await put({ nativeAppearance: {
+      home: { order: ['liked', 'liked', 'unknown'], hidden: ['greeting', 'artwork'], font: 'rounded', accent: 'blue' },
+      player: { order: ['transport', 'seek'], hidden: ['seek', 'transport', 'volume'], font: 'serif', accent: 'violet' },
+    } })).statusCode).toBe(200);
+    expect((await put({ nativeAppearance: { home: { accent: 'rose' } } })).statusCode).toBe(200);
+    expect((await put({ theme: 'light' })).statusCode).toBe(200);
+    const saved = (await app.app.inject('/api/settings')).json();
+    const { home, player } = saved.ui.nativeAppearance;
+    expect(home.order[0]).toBe('liked');
+    expect(home.order).toHaveLength(defaults.home.order.length);
+    expect(home).toMatchObject({ hidden: ['greeting'], font: 'rounded', accent: 'rose' });
+    expect(player).toEqual({ order: ['transport', 'seek', 'artwork', 'track', 'volume'], hidden: ['volume'], font: 'serif', accent: 'violet' });
+    expect(backupSettings(saved).ui.nativeAppearance).toEqual({ home, player });
   } finally { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
