@@ -738,6 +738,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   const save = useApp((st) => st.saveSettings);
   const toast = useApp((st) => st.toast);
   const [section, setSection] = useState<GeneralSection>('playback');
+  const appearanceOpen = tab === 'general' && section === 'appearance';
   const [mixSection, setMixSection] = useState<MixSection>('transitions');
   const [integrationSection, setIntegrationSection] = useState<IntegrationsSection>('scrobble');
   const player = useApp(useShallow((st) => ({
@@ -1052,7 +1053,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           {vocalModel && (a.stemMixing ?? true) && <VocalPreparation stems={health?.stems} offline={healthOffline} loading={!health} onChange={() => void api.health().then(setHealth, () => {})} />}
         </Group>}
 
-        {tab === 'general' && section === 'appearance' && (
+        {appearanceOpen && (
           <Group title={tr('Оформление', 'Appearance')} id="prefs-appearance">
             <Row title={t('language.label')} desc={language === 'en' ? 'Interface language (Russian / English).' : 'Язык интерфейса (Русский / English).'}>
               <LanguageSwitch />
@@ -1084,7 +1085,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
                 );
               })}
             </div>
-            <Row title={tr('Своё оформление', 'Custom theme')} desc={tr('Шрифты, скругления, порядок блоков на главной и в плеере, свой CSS или JSON.', 'Fonts, corner radius, Home and player block order, custom CSS or JSON.')}>
+            <Row title={tr('Своё оформление', 'Custom theme')} desc={tr('Шрифты, скругления, боковое меню, блоки главной и плеера, свой CSS или JSON.', 'Fonts, corner radius, sidebar, Home and player blocks, custom CSS or JSON.')}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={openAppearanceEditor}>{tr('Настроить', 'Customize')}</button>
             </Row>
             <Row wide title={tr('Анимации', 'Motion')} desc={tr('«Минимум движения» заменяет визуализации статичным оформлением.', 'Reduced motion replaces live visualizers with static surfaces.')}>
@@ -1097,6 +1098,19 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
               <select className="select" aria-label={tr('Графика волны', 'Wave graphics')} value={s.ui.graphics ?? 'auto'} onChange={(e) => void save({ ui: { ...s.ui, graphics: e.target.value as 'auto' | 'canvas' } })}>
                 <option value="auto">{tr('Автоматически', 'Automatic')}</option><option value="canvas">{tr('Совместимый режим', 'Compatibility mode')}</option>
               </select>
+            </Row>
+          </Group>
+        )}
+        {appearanceOpen && (
+          <Group title={tr('Списки треков', 'Track lists')} id="prefs-track-lists">
+            <Row title={tr('Компактные строки', 'Compact rows')}>
+              <Switch label={tr('Компактные строки', 'Compact rows')} checked={s.ui.compactTrackRows === true} onChange={(v) => void save({ ui: { ...s.ui, compactTrackRows: v } })} />
+            </Row>
+            <Row title={tr('Обложки в списках', 'Artwork in lists')}>
+              <Switch label={tr('Обложки в списках', 'Artwork in lists')} checked={s.ui.showTrackArtwork !== false} onChange={(v) => void save({ ui: { ...s.ui, showTrackArtwork: v } })} />
+            </Row>
+            <Row title={tr('Длительность треков', 'Track duration')}>
+              <Switch label={tr('Длительность треков', 'Track duration')} checked={s.ui.showTrackDuration !== false} onChange={(v) => void save({ ui: { ...s.ui, showTrackDuration: v } })} />
             </Row>
           </Group>
         )}

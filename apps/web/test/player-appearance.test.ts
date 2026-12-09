@@ -32,3 +32,25 @@ it('retries an unsynced CSS edit on launch instead of restoring the older profil
   expect(bridge.saveAppearance).toHaveBeenLastCalledWith(expect.objectContaining({ customCss }));
   expect(values.has('mora.playerCustom.v1.pending')).toBe(false);
 });
+
+it('keeps the greeting first for existing themes and round-trips the three configurable surfaces', async () => {
+  const { importPlayerCustomJson, exportPlayerCustomJson, DEFAULT_PLAYER_CUSTOM } = await import('../src/lib/player-custom.ts');
+  const old = importPlayerCustomJson(JSON.stringify({ version: 1, home: { order: ['liked', 'recent'], hidden: ['featured'] } }));
+  expect(old.home.order.slice(0, 3)).toEqual(['greeting', 'liked', 'recent']);
+  expect(old.home.hidden).toEqual(['featured']);
+  expect(old.sidebar).toEqual(DEFAULT_PLAYER_CUSTOM.sidebar);
+  expect(old.dock).toEqual(DEFAULT_PLAYER_CUSTOM.dock);
+
+  const changed = importPlayerCustomJson(JSON.stringify({
+    home: { order: ['recent', 'greeting'], hidden: ['greeting'], accent: '#FF7A17', fontFamily: 'serif' },
+    layout: { accent: '#3456ff', hiddenBlocks: ['automix'], fontFamily: 'mono' },
+    sidebar: { order: ['playlists', 'playlists', 'unknown'], hidden: ['stats', 'home', 'settings'] },
+    dock: { showMixControls: false, showNextPreview: false, showVolume: 'invalid' },
+  }));
+  expect(changed.home.order.slice(0, 2)).toEqual(['recent', 'greeting']);
+  expect(changed.home).toMatchObject({ hidden: ['greeting'], accent: '#ff7a17', fontFamily: 'serif' });
+  expect(changed.layout).toMatchObject({ accent: '#3456ff', hiddenBlocks: ['automix'], fontFamily: 'mono' });
+  expect(changed.sidebar).toEqual({ order: ['playlists', 'listen', 'collection'], hidden: ['stats'] });
+  expect(changed.dock).toEqual({ showMixControls: false, showNextPreview: false, showVolume: true });
+  expect(importPlayerCustomJson(exportPlayerCustomJson(changed))).toEqual(changed);
+});

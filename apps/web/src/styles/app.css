@@ -1131,7 +1131,7 @@ img.cover {
 }
 
 .track-row {
-  height: 56px;
+  height: var(--track-list-row-height, 56px);
   border-radius: 12px;
   color: var(--text-2);
   user-select: none;
@@ -1203,6 +1203,22 @@ img.cover {
 .track-row:hover .track-art-play > span,
 .track-art-play:focus-visible > span {
   opacity: 1;
+}
+
+.tracklist[data-track-compact] .track-art-play { min-width: 44px; min-height: 44px; }
+.tracklist .track-art-play-plain { width: 44px; height: 44px; }
+.tracklist .track-art-play-plain > span { opacity: 1; background: transparent; }
+
+@media (min-width: 768px) {
+  .tracklist[data-track-no-duration] > :is(.tracklist-head, .track-row) {
+    grid-template-columns: 40px minmax(0, 4fr) minmax(0, 3fr) 88px 104px 72px;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1100px) {
+  .tracklist[data-track-no-duration] > :is(.tracklist-head, .track-row) {
+    grid-template-columns: 40px minmax(0, 4fr) minmax(0, 2fr) 72px;
+  }
 }
 
 .t-title {
@@ -2876,7 +2892,6 @@ pre.json {
   .track-row {
     grid-template-columns: minmax(0, 1fr) auto;
     padding: 0 4px;
-    height: 56px;
   }
   .track-row .t-num,
   .track-row .col-album,

@@ -1247,12 +1247,18 @@ private struct NativeTrackTitleLabel: View {
     let title: String
     let trackId: String
     @ObservedObject var nowPlaying: NativeNowPlayingBadgeState
+    var showsIndicator = false
 
     var body: some View {
-        Text(title)
-            .font(.body.weight(.medium))
-            .foregroundStyle(nowPlaying.trackId == trackId ? Color.moraMint : .white)
-            .lineLimit(1)
+        HStack(spacing: 4) {
+            if showsIndicator && nowPlaying.trackId == trackId {
+                NativePlayingIndicator(playing: nowPlaying.playing)
+            }
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(nowPlaying.trackId == trackId ? Color.moraMint : .white)
+                .lineLimit(1)
+        }
     }
 }
 
@@ -1264,10 +1270,12 @@ struct NativeTrackRow: View {
     /// Set while the list is choosing tracks: a tap toggles this row.
     var selected: Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var appearance = MoraThemeManager.shared
     private let badge = NativeShellStore.shared?.nowPlaying
 
     var body: some View {
         Button(action: play) {
+            let list = appearance.trackList
             HStack(spacing: 12) {
                 if let selected {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title3)
@@ -1275,16 +1283,18 @@ struct NativeTrackRow: View {
                         .transition(.scale.combined(with: .opacity))
                         .accessibilityHidden(true)
                 }
-                NativeCover(url: track.cover, size: 48, monogram: track.title)
-                    .overlay {
-                        if let badge {
-                            NativeTrackCoverBadge(trackId: track.id, nowPlaying: badge)
+                if list.artwork {
+                    NativeCover(url: track.cover, size: list.compact ? 40 : 48, monogram: track.title)
+                        .overlay {
+                            if let badge {
+                                NativeTrackCoverBadge(trackId: track.id, nowPlaying: badge)
+                            }
                         }
-                    }
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75))
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     if let badge {
-                        NativeTrackTitleLabel(title: track.title, trackId: track.id, nowPlaying: badge)
+                        NativeTrackTitleLabel(title: track.title, trackId: track.id, nowPlaying: badge, showsIndicator: !list.artwork)
                     } else {
                         Text(track.title).font(.body.weight(.medium)).foregroundStyle(.white).lineLimit(1)
                     }
@@ -1302,11 +1312,13 @@ struct NativeTrackRow: View {
                 if track.liked {
                     Image(systemName: "heart.fill").font(.caption).foregroundStyle(Color.moraMint).accessibilityHidden(true)
                 }
-                Text(NativePlayerTime.text(track.duration)).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
-                    .accessibilityHidden(true)
+                if list.duration {
+                    Text(NativePlayerTime.text(track.duration)).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.5))
+                        .accessibilityHidden(true)
+                }
             }
             .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8), value: selected)
-            .frame(minHeight: 56)
+            .frame(minHeight: list.compact ? 48 : 56)
             .contentShape(Rectangle())
             .opacity(track.ok || selected != nil ? 1 : 0.45)
         }

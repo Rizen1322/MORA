@@ -213,7 +213,7 @@ struct NativeSettingsView: View {
             Text(settings?.bool("downloads", "wifiOnly", fallback: false) == true ? "Фоновые загрузки ждут подключения к Wi-Fi." : "Загрузка идёт через любое подключение, в том числе мобильное.")
         }.listRowBackground(Color.moraSurface)
     }
-    private var appearance: some View {
+    @ViewBuilder private var appearance: some View {
         Section("Внешний вид") {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
@@ -239,6 +239,11 @@ struct NativeSettingsView: View {
             }
             .disabled(busy)
             picker("Анимации", "ui", "motion", "system", [("system", "Как в системе"), ("full", "Полные"), ("reduced", "Минимум движения")], "Минимум заменяет визуализации статичным видом")
+        }.listRowBackground(Color.moraSurface)
+        Section("Списки треков") {
+            toggle("Компактные строки", "ui", "compactTrackRows", false, "Больше треков на экране")
+            toggle("Обложки в списках", "ui", "showTrackArtwork", true, "В медиатеке, плейлистах и поиске")
+            toggle("Длительность треков", "ui", "showTrackDuration", true, "В строках списков")
         }.listRowBackground(Color.moraSurface)
     }
     private var more: some View {
@@ -420,7 +425,7 @@ struct NativeSettingsView: View {
             let raw = try await NativeServerApp.request("GET", "/api/settings")
             let value = try NativeSettingsState(raw)
             settings = value; confirmed = value; failure = nil
-            MoraThemeManager.shared.applyServerTheme(value.string("ui", "theme", fallback: "emerald"))
+            MoraThemeManager.shared.applyServerAppearance(value.raw["ui"] as? [String: Any])
             NativeDownloadManager.shared.applySettings(value.raw["downloads"] as? [String: Any] ?? [:])
         } catch { failure = error.localizedDescription }
     }
@@ -435,7 +440,7 @@ struct NativeSettingsView: View {
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
                 if group == "automix", key == "respectAlbums" { NativeQueueController.shared.refreshUpcomingTransitions() }
-                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { settings = confirmed; failure = "Настройки не сохранены: \(error.localizedDescription)" }
         }
@@ -494,7 +499,7 @@ struct NativeSettingsView: View {
                 let raw = try await NativeServerApp.request("GET", "/api/settings")
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
-                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { failure = "Копия восстановлена, но настройки не удалось обновить: \(error.localizedDescription)" }
         }

@@ -300,7 +300,15 @@ export type UiTheme = 'dark' | 'amoled' | 'dynamic' | 'light';
 export interface AppSettings {
   automix: AutoMixSettings;
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode?: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio?: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: UiTheme };
+  ui: {
+    showDiagnostics: boolean;
+    motion?: 'system' | 'full' | 'reduced';
+    graphics?: 'auto' | 'canvas';
+    theme?: UiTheme;
+    compactTrackRows?: boolean;
+    showTrackArtwork?: boolean;
+    showTrackDuration?: boolean;
+  };
   sound: SoundSettings;
   yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean; uncensored: boolean };
   downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };

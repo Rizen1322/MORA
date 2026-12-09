@@ -1031,6 +1031,7 @@ final class MoraThemeStore: @unchecked Sendable {
 
     @Published private(set) var theme: MoraTheme = MoraThemeStore.shared.theme
     @Published private(set) var revision: Int = 0
+    @Published private(set) var trackList = NativeTrackListAppearance()
 
     private init() {}
 
@@ -1047,6 +1048,13 @@ final class MoraThemeStore: @unchecked Sendable {
     func applyServerTheme(_ raw: String?) {
         guard let raw, let parsed = MoraTheme(rawValue: raw) else { return }
         setTheme(parsed)
+    }
+
+    func applyServerAppearance(_ ui: [String: Any]?) {
+        guard let ui else { return }
+        applyServerTheme(ui["theme"] as? String)
+        let next = NativeTrackListAppearance(ui)
+        if trackList != next { trackList = next }
     }
 
     func updateDynamic(from image: UIImage?) {

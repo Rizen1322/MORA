@@ -373,6 +373,7 @@ function SleepMenu() {
 
 export function PlayerBar() {
   const { tr } = useT();
+  const { dock } = usePlayerCustom();
   const p = useApp(useShallow(({ player }) => ({
     queue: player.queue, index: player.index, status: player.status, repeat: player.repeat,
     shuffle: player.shuffle, context: player.context, transition: player.transition?.active ? player.transition : null,
@@ -406,7 +407,7 @@ export function PlayerBar() {
               </div>
               <div className="small muted ellipsis"><Swap k={t.id}><TrackArtists track={t} /></Swap></div>
             </div>
-            <MixActions p={p} compact />
+            {dock.showMixControls && <MixActions p={p} compact />}
           </>
         ) : (
           <span className="small dim">{tr('Ничего не играет', 'Nothing playing')}</span>
@@ -455,10 +456,12 @@ export function PlayerBar() {
               </a>
             </div>
           )}
-          <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={upcoming ? `${tr('Дальше', 'Up next')}: ${upcoming.title}. ${tr('Открыть очередь', 'Open queue')}` : tr('Очередь', 'Queue')}>
+          {dock.showNextPreview ? <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={upcoming ? `${tr('Дальше', 'Up next')}: ${upcoming.title}. ${tr('Открыть очередь', 'Open queue')}` : tr('Очередь', 'Queue')}>
             {upcoming ? <><Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={30} /><span><span>{tr('Дальше', 'Up next')}</span><strong>{upcoming.title}</strong></span><Queue size={16} /></>
               : p.continuation ? <><span><span>{tr('Дальше', 'Up next')}</span><strong>{p.continuation}</strong></span><Queue size={16} /></> : <span>{tr('Ваша очередь', 'Your queue')} <Queue size={16} /></span>}
-          </button>
+          </button> : <button className="icon-btn" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={tr('Очередь', 'Queue')}>
+            <Queue size={19} />
+          </button>}
         </div>
         <div className="pb-tools">
         <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label={tr('Нравится', 'Like')} title={tr('Нравится', 'Like')} disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
@@ -484,7 +487,7 @@ export function PlayerBar() {
             <UsersThree size={20} />
           </button>
         )}
-        <Volume p={p} />
+        {dock.showVolume && <Volume p={p} />}
         <button className="icon-btn" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}>
           <ArrowsOutSimple size={18} />
         </button>

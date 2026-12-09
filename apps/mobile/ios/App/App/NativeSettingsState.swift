@@ -1,6 +1,18 @@
 import Foundation
 import CoreFoundation
 
+struct NativeTrackListAppearance: Equatable {
+    let compact: Bool
+    let artwork: Bool
+    let duration: Bool
+
+    init(_ ui: [String: Any] = [:]) {
+        compact = ui["compactTrackRows"] as? Bool ?? false
+        artwork = ui["showTrackArtwork"] as? Bool ?? true
+        duration = ui["showTrackDuration"] as? Bool ?? true
+    }
+}
+
 /// Keep the server's full settings object, including fields this screen does not edit.
 struct NativeSettingsState {
     let raw: [String: Any]
