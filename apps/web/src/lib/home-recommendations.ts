@@ -23,10 +23,14 @@ async function youtubeRecommendations(seeds: Track[], signal: AbortSignal): Prom
   return related.flatMap((result) => result.status === 'fulfilled' ? result.value.items : []);
 }
 
-async function soundCloudRecommendations(seed: Track, signal: AbortSignal): Promise<PublicTrack[]> {
-  const artists = artistsOf(seed.artist);
-  const { items } = await api.publicSearch('soundcloud', seed.artist.trim().slice(0, 200), signal);
-  return items.filter((track) => artistsOf(track.artist || track.uploader).some((artist) => artists.includes(artist)));
+async function soundCloudRecommendations(seeds: Track[], signal: AbortSignal): Promise<PublicTrack[]> {
+  const found = await Promise.allSettled(seeds.map(async (seed) => {
+    const artists = artistsOf(seed.artist);
+    const { items } = await api.publicSearch('soundcloud', seed.artist.trim().slice(0, 200), signal);
+    return items.filter((track) => artistsOf(track.artist || track.uploader).some((artist) => artists.includes(artist)));
+  }));
+  if (found.every((result) => result.status === 'rejected')) throw new Error('SoundCloud unavailable');
+  return found.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
 }
 
 export async function fetchHomeRecommendations(source: WaveSource, tracks: Map<string, Track>, tuning: AppSettings['wave'] | undefined, signal: AbortSignal): Promise<HomeRecommendations> {
@@ -45,22 +49,27 @@ export async function fetchHomeRecommendations(source: WaveSource, tracks: Map<s
   }
 
   const library = [...tracks.values()];
-  const seeds = tasteSeeds(library).filter((track) => track.artist.trim()).slice(0, 2);
+  const seeds = tasteSeeds(library).filter((track) => track.artist.trim()).slice(0, 3);
   if (!seeds.length) return { kind: source, tracks: [] };
   const responses = await Promise.allSettled([
-    youtubeRecommendations(seeds, AbortSignal.any([signal, AbortSignal.timeout(14000)])),
-    soundCloudRecommendations(seeds[0], AbortSignal.any([signal, AbortSignal.timeout(7000)])),
+    youtubeRecommendations(seeds.slice(0, 2), AbortSignal.any([signal, AbortSignal.timeout(14000)])),
+    soundCloudRecommendations(seeds, AbortSignal.any([signal, AbortSignal.timeout(7000)])),
   ]);
   signal.throwIfAborted();
   const candidates = responses.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
   if (!candidates.length && responses.every((result) => result.status === 'rejected')) throw new Error('Online sources unavailable');
   const seen = new Set(seeds.map(radioIdentity));
-  const ranked = rankRadio(candidates, library, seen, [], tuning ?? { mood: 'normal', diversity: 'balanced' }, seeds[0]);
-  const picks = ranked.slice(0, LIMIT);
-  // Keep the shelf open to both online catalogs when each returned a good match.
-  if (picks.length === LIMIT && picks.every((track) => track.audioProvider === picks[0].audioProvider)) {
-    const other = ranked.find((track) => track.audioProvider !== picks[0].audioProvider);
-    if (other) picks[LIMIT - 1] = other;
+  const settings = tuning ?? { mood: 'normal', diversity: 'balanced' };
+  const picks = rankRadio(candidates, library, seen, [], settings, seeds[0]).slice(0, LIMIT);
+  const first = picks[0];
+  if (first && picks.every((track) => track.audioProvider === first.audioProvider)) {
+    // Rank the other catalog on its own so artist spacing and cross-catalog duplicates don't hide it.
+    const other = rankRadio(candidates.filter((track) => track.audioProvider !== first.audioProvider), library, seen, [], settings, seeds[0])[0];
+    if (other) {
+      const duplicate = picks.findIndex((track) => radioIdentity(track) === radioIdentity(other));
+      if (duplicate >= 0 && picks.length > 1) picks[duplicate] = other;
+      else if (duplicate < 0) picks[Math.min(picks.length, LIMIT - 1)] = other;
+    }
   }
   return { kind: source, tracks: picks };
 }

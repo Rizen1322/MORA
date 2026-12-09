@@ -5,7 +5,10 @@ import { deriveDynamicAccent, relativeLuminance } from './color.ts';
 export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'neon-studio' | 'warm-analog' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'center' | 'ambient';
-export type BackdropStyle = 'shader' | 'cover' | 'amoled';
+const PATTERN_BACKDROPS = ['gradient-ascii', 'neon-glyphs', 'pattern-waves', 'micro-slats'] as const;
+export type PatternBackdropStyle = (typeof PATTERN_BACKDROPS)[number];
+export type BackdropStyle = 'shader' | 'cover' | 'amoled' | PatternBackdropStyle;
+export const isPatternBackdropStyle = (value: unknown): value is PatternBackdropStyle => PATTERN_BACKDROPS.some((style) => style === value);
 export type PlayerFontFamily = 'inherit' | 'system' | 'grotesk' | 'mono' | 'serif';
 
 export const OPEN_APPEARANCE_EDITOR = 'mora:open-appearance-editor';
@@ -359,7 +362,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
     ? lay.coverPosition
     : base.layout.coverPosition;
-  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader'
+  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader' || isPatternBackdropStyle(lay?.backdropStyle)
     ? lay.backdropStyle
     : 'shader';
   const blocks = sanitizeBlocks(r.blocks);

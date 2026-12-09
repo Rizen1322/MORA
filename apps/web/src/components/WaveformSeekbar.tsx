@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PlayerSnapshot } from '../audio/controller.ts';
 import { api } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
@@ -204,28 +204,8 @@ export function WaveformSeekbar({
     return () => ro.disconnect();
   }, [!!bars]);
 
-  const colorsRef = useRef({
-    played: '#8bf5be',
-    unplayed: 'rgba(255,255,255,0.16)',
-    zone: '#f5c86e',
-    zoneBg: 'rgba(245,200,110,0.14)',
-    playhead: '#ffffff',
-  });
-
-  useEffect(() => {
-    const el = canvasRef.current;
-    if (!el) return;
-    const s = getComputedStyle(el);
-    colorsRef.current = {
-      played: s.getPropertyValue('--accent-soft').trim() || '#8bf5be',
-      unplayed: s.getPropertyValue('--tint-track').trim() || 'rgba(255,255,255,0.16)',
-      zone: s.getPropertyValue('--glow').trim() || '#f5c86e',
-      zoneBg: s.getPropertyValue('--glow-wash').trim() || 'rgba(245,200,110,0.14)',
-      playhead: s.getPropertyValue('--text').trim() || '#ffffff',
-    };
-  }, [theme, trackId]);
-
-  useEffect(() => {
+  const repaint = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !bars || size.w <= 0 || size.h <= 0) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -235,8 +215,34 @@ export function WaveformSeekbar({
       canvas.width = pw;
       canvas.height = ph;
     }
-    drawWaveform(canvas, bars, quantizedPct, zone, dur > 0 && (hovered || drag !== null), colorsRef.current);
+    const paint = () => {
+      const style = getComputedStyle(canvas);
+      drawWaveform(canvas, bars, quantizedPct, zone, dur > 0 && (hovered || drag !== null), {
+        played: style.getPropertyValue('--accent-soft').trim() || '#8bf5be',
+        unplayed: style.getPropertyValue('--tint-track').trim() || 'rgba(255,255,255,0.16)',
+        zone: style.getPropertyValue('--glow').trim() || '#f5c86e',
+        zoneBg: style.getPropertyValue('--glow-wash').trim() || 'rgba(245,200,110,0.14)',
+        playhead: style.getPropertyValue('--text').trim() || '#ffffff',
+      });
+    };
+    repaint.current = paint;
+    paint();
+    return () => { repaint.current = null; };
   }, [bars, size.w, size.h, quantizedPct, zone?.l, zone?.w, dur, hovered, drag !== null, theme]);
+
+  useEffect(() => {
+    if (!bars || theme !== 'dynamic') return;
+    const root = document.documentElement;
+    let accent = root.style.getPropertyValue('--art-accent-soft');
+    const observer = new MutationObserver(() => {
+      const next = root.style.getPropertyValue('--art-accent-soft');
+      if (next === accent) return;
+      accent = next;
+      repaint.current?.();
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ['style'] });
+    return () => observer.disconnect();
+  }, [!!bars, theme]);
 
   const at = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect();

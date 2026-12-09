@@ -45,10 +45,11 @@ import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { PlayerBackdrop } from './PlayerBackdrop.tsx';
+import { PatternBackdrop } from './PatternBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
 import { usePlayerLayout } from '../lib/player-layout.ts';
-import { openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
+import { isPatternBackdropStyle, openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
@@ -500,6 +501,8 @@ function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string
 
 export function MiniPlayer() {
   const { tr } = useT();
+  const reduced = useReducedMotion();
+  const drag = useRef<{ id: number; left: number; right: number } | null>(null);
   const p = useApp(useShallow((s) => ({
     trackId: s.player.queue[s.player.index]?.trackId,
     status: s.player.status,
@@ -511,6 +514,12 @@ export function MiniPlayer() {
   // In the desktop mini-player the cover brings the full window back.
   const open = () => (document.documentElement.classList.contains('compact') ? void desktop?.setCompact(false) : setFull(true));
   const swipe = useSwipe(() => ({ left: () => void controller.nextTrack(), right: () => void controller.prevTrack(), up: open }));
+  const resetStretch = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.id !== event.pointerId) return;
+    drag.current = null;
+    event.currentTarget.removeAttribute('data-stretching');
+    event.currentTarget.style.removeProperty('--mini-stretch');
+  };
   if (!t) return null;
   const playing = p.status === 'playing' || p.status === 'buffering';
   return (
@@ -535,7 +544,26 @@ export function MiniPlayer() {
         </button>
         <button className="icon-btn compact-only" aria-label={tr('Следующий', 'Next')} onClick={() => void controller.nextTrack()}><SkipForward size={20} weight="fill" /></button>
       </div>
-      <div className="mini-wave-strip">
+      <div className="mini-wave-strip"
+        onTouchStart={(event) => event.stopPropagation()}
+        onTouchEnd={(event) => event.stopPropagation()}
+        onPointerDown={(event) => {
+          if (reduced || event.button !== 0 || !event.isPrimary) return;
+          const slider = (event.target as Element).closest('[role="slider"][aria-disabled="false"]');
+          if (!slider) return;
+          const { left, right } = slider.getBoundingClientRect();
+          drag.current = { id: event.pointerId, left, right };
+          event.currentTarget.setAttribute('data-stretching', '');
+        }}
+        onPointerMove={(event) => {
+          const bounds = drag.current;
+          if (bounds?.id !== event.pointerId) return;
+          const overflow = Math.max(bounds.left - event.clientX, event.clientX - bounds.right, 0);
+          const stretch = 10 * overflow / (24 + overflow);
+          event.currentTarget.style.setProperty('--mini-stretch', String(1 + stretch / Math.max(1, bounds.right - bounds.left)));
+          if (overflow) event.currentTarget.style.setProperty('--mini-stretch-origin', event.clientX < bounds.left ? 'right' : 'left');
+        }}
+        onPointerUp={resetStretch} onPointerCancel={resetStretch} onLostPointerCapture={resetStretch}>
         <SeekSlot trackId={t.id} compact mini />
       </div>
     </div>
@@ -602,14 +630,16 @@ export function FullPlayer() {
   const tilt = (e: React.PointerEvent<HTMLDivElement>) => {
     if (reduced || e.pointerType !== 'mouse') return;
     const r = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width - 0.5;
-    const y = (e.clientY - r.top) / r.height - 0.5;
-    e.currentTarget.style.setProperty('--ry', `${x * 14}deg`);
-    e.currentTarget.style.setProperty('--rx', `${y * -14}deg`);
+    const x = Math.max(-.5, Math.min(.5, (e.clientX - r.left) / r.width - .5));
+    const y = Math.max(-.5, Math.min(.5, (e.clientY - r.top) / r.height - .5));
+    e.currentTarget.setAttribute('data-reflecting', '');
+    e.currentTarget.style.setProperty('--ry', `${x * 19}deg`);
+    e.currentTarget.style.setProperty('--rx', `${y * -19}deg`);
     e.currentTarget.style.setProperty('--px', String(x));
     e.currentTarget.style.setProperty('--py', String(y));
   };
   const untilt = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.removeAttribute('data-reflecting');
     e.currentTarget.style.removeProperty('--ry');
     e.currentTarget.style.removeProperty('--rx');
     e.currentTarget.style.removeProperty('--px');
@@ -716,6 +746,7 @@ export function FullPlayer() {
         else history.forward();
       }}>
       {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
+      {isPatternBackdropStyle(backdropMode) && <PatternBackdrop style={backdropMode} suspended={partyMode} />}
       {backdropMode === 'cover' && (
         <div
           className="fp-cover-backdrop"
@@ -744,10 +775,11 @@ export function FullPlayer() {
       {showQueue && <QueuePanel className="fp-queue" onClose={() => setShowQueue(false)} />}
       <div className="fp-body" ref={bodyRef}>
         <div className="fp-art-stage">
-          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} {...swipeCover}>
+          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} onPointerCancel={untilt} {...swipeCover}>
             {custom.layout.showVinyl && <div className="fp-vinyl" aria-hidden="true" />}
             <div className="fp-cover-transition" data-player-cover>
               <CoverStack current={t} from={blend.from} to={blend.to} k={blend.k} />
+              <span className="fp-art-reflection" aria-hidden="true" />
             </div>
           </div>
         </div>

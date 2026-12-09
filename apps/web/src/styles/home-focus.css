@@ -157,6 +157,16 @@
 .home-wave-tuning { width: 100%; padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); }
 .home-wave-tuning .ws-tuning-grid { grid-template-columns: minmax(0, 1fr); }
 
+@keyframes home-controls-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .home-wave-tuning { animation: home-controls-in 170ms var(--ease) both; }
+  :root:not([data-motion="reduced"]) .home-play-button { transition: filter 130ms var(--ease), scale 130ms var(--ease); }
+  :root:not([data-motion="reduced"]) .home-play-button:not(:disabled):active { scale: .94; }
+}
+
 @container (max-width: 480px) {
   .home-page .home-heading { gap: 8px; }
   .home-page .home-featured { grid-template-columns: minmax(0, 1fr); }

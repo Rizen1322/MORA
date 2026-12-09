@@ -54,3 +54,13 @@ it('keeps the greeting first for existing themes and round-trips the three confi
   expect(changed.dock).toEqual({ showMixControls: false, showNextPreview: false, showVolume: true });
   expect(importPlayerCustomJson(exportPlayerCustomJson(changed))).toEqual(changed);
 });
+
+it('round-trips the four full-player backgrounds and falls back for unknown styles', async () => {
+  const { importPlayerCustomJson, exportPlayerCustomJson } = await import('../src/lib/player-custom.ts');
+  for (const style of ['gradient-ascii', 'neon-glyphs', 'pattern-waves', 'micro-slats']) {
+    const config = importPlayerCustomJson(JSON.stringify({ layout: { backdropStyle: style } }));
+    expect(config.layout.backdropStyle).toBe(style);
+    expect(importPlayerCustomJson(exportPlayerCustomJson(config)).layout.backdropStyle).toBe(style);
+  }
+  expect(importPlayerCustomJson(JSON.stringify({ layout: { backdropStyle: 'unavailable' } })).layout.backdropStyle).toBe('shader');
+});

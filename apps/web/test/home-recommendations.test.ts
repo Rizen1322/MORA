@@ -49,4 +49,20 @@ describe('Home recommendations follow the Wave source', () => {
     expect(radio).toHaveBeenCalledWith('seed', expect.any(AbortSignal));
     expect(yandex).not.toHaveBeenCalled();
   });
+
+  it('uses another liked artist when the first one has no fresh SoundCloud results', async () => {
+    const second = { ...seed, id: 'two', addedAt: 0, artist: 'Other Artist', title: 'Another seed' };
+    const nextLibrary = new Map([[seed.id, seed], [second.id, second]]);
+    const related = onlineTrack('ytmusic', 'related', 'Related', 'Discovery');
+    const cloud = onlineTrack('soundcloud', 'cloud', 'New song', second.artist);
+    const publicSearch = vi.spyOn(api, 'publicSearch').mockImplementation(async (source, query) => {
+      if (source !== 'soundcloud') return { items: [onlineTrack('ytmusic', 'seed', seed.title)] };
+      return { items: query === second.artist ? [cloud] : [onlineTrack('soundcloud', 'original', seed.title)] };
+    });
+    vi.spyOn(api, 'publicRadio').mockResolvedValue({ items: [related] });
+
+    const result = await fetchHomeRecommendations('online', nextLibrary, undefined, new AbortController().signal);
+    expect(result.tracks).toEqual(expect.arrayContaining([related, cloud]));
+    expect(publicSearch).toHaveBeenCalledWith('soundcloud', second.artist, expect.any(AbortSignal));
+  });
 });

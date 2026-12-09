@@ -165,7 +165,9 @@
   .pb-action:not(:disabled):hover { background: var(--tint-hover); }
   .pb-action[aria-pressed=true] { color: var(--accent-soft); }
   .pb-more-panel :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
-  .pb-more .player-mix-actions { padding: 0 7px 4px; }
+  .pb-more .player-mix-actions { display: block; padding: 0 7px 4px; }
+  .pb-more .automix-status-wrap { display: flex; flex-direction: column; align-items: stretch; }
+  .pb-more .automix-pill-btn { align-self: flex-start; max-width: 100%; }
   .pb-more .style-picker-popover, .pb-more .pb-sleep > div {
     position: static;
     width: 100%;
@@ -176,6 +178,7 @@
     backdrop-filter: none;
     background: var(--surface-2);
   }
+  .pb-more .style-picker-popover { max-height: min(250px, 42vh); }
   .pb-more .player-mix-actions > * { min-width: 0; }
   .pb-room-reactions { display: flex; flex-wrap: wrap; padding-inline: 5px; }
   .pb-next-preview {
@@ -221,6 +224,22 @@
 }
 @media(prefers-reduced-transparency:reduce) { .studio-dock,.mini-player { background:var(--surface-2); } }
 .collection-studio>.tabs[role=tablist] .chip { box-shadow:none; }
+
+@keyframes dock-popover-in {
+  from { opacity: 0; transform: translateY(5px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .pb-more-panel {
+    transform-origin: bottom left;
+    animation: dock-popover-in 160ms var(--ease) both;
+  }
+  :root:not([data-motion="reduced"]) .pb-more-panel .style-picker-popover,
+  :root:not([data-motion="reduced"]) .pb-next-preview {
+    animation: dock-popover-in 160ms var(--ease) both;
+  }
+  :root:not([data-motion="reduced"]) .pb-more-panel .pb-action { transition: background-color 140ms var(--ease); }
+}
 .studio-playlists:has(>.playlist-create-card:only-child) { grid-template-columns:minmax(0,420px); }
 .studio-disliked { border-top:1px solid var(--line); padding-top:20px; margin-top:32px; }
 .studio-disliked summary { width:fit-content; cursor:pointer; color:var(--text-2); font-size:13px; }

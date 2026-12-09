@@ -627,11 +627,16 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                         ['shader', tr('Живой градиент', 'Live shader')],
                         ['cover', tr('Размытая обложка', 'Blurred cover')],
                         ['amoled', tr('Чистый чёрный', 'Pure black')],
+                        ['gradient-ascii', tr('ASCII-градиент', 'ASCII gradient')],
+                        ['neon-glyphs', tr('Неоновые символы', 'Neon glyphs')],
+                        ['pattern-waves', tr('Контурные волны', 'Contour waves')],
+                        ['micro-slats', tr('Микрорешётка', 'Micro slats')],
                       ] as [BackdropStyle, string][]).map(([id, label]) => (
                         <button
                           key={id}
                           type="button"
                           className={`pc-seg-btn ${(cfg.layout.backdropStyle ?? 'shader') === id ? 'active' : ''}`}
+                          aria-pressed={(cfg.layout.backdropStyle ?? 'shader') === id}
                           onClick={() => patchLayout({ backdropStyle: id })}
                         >
                           {label}
