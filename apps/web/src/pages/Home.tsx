@@ -12,7 +12,7 @@ import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
-import { ListeningSculpture } from '../components/ListeningSculpture.tsx';
+import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
@@ -83,10 +83,11 @@ export function WaveHero() {
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
   return (
     <section className="wave-hero" aria-label={t('nav.wave')}>
-      <ListeningSculpture kind="home" className="home-wave-sculpture" playing={playing} />
       <div className="wave-hero-copy">
-        <h2 className="wave-hero-title">{t('nav.wave')}</h2>
-        <p>{tr('Выберите источник и слушайте непрерывную подборку.', 'Pick a source and listen to a continuous mix.')}</p>
+        <div className="home-wave-heading">
+          <span className="home-wave-icon"><Waveform size={24} aria-hidden="true" /></span>
+          <h2 className="wave-hero-title">{t('nav.wave')}</h2>
+        </div>
         <div className="home-wave-source" role="group" aria-label={tr('Источник волны', 'Wave source')}>
           <button aria-pressed={source === 'own'} onClick={() => { setSource('own'); setTuning(false); }}>{tr('Моя коллекция', 'My library')}</button>
           <button aria-pressed={source === 'online'} onClick={() => { setSource('online'); setTuning(false); }} title={tr('Радио YouTube Music без аккаунта', 'YouTube Music radio without an account')}>{tr('Онлайн-радио', 'Online radio')}</button>
@@ -139,6 +140,8 @@ export function HomePage() {
   const playing = player.status === 'playing' || player.status === 'buffering';
   const all = useMemo(() => order.map((id) => tracksMap.get(id)!).filter(Boolean), [order, tracksMap]);
   const recent = all.slice(0, 16);
+  const playableRecent = recent.filter((track) => track.status === 'ok');
+  const featured = current ?? playableRecent[0];
   const liked = useMemo(() => all.filter((t) => t.reaction > 0).slice(0, 16), [all]);
   const forgotten = useMemo(
     () =>
@@ -159,38 +162,44 @@ export function HomePage() {
       <header className="home-heading">
         <div>
           <p className="eyebrow">{new Date().toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <h1 className="page-title home-greeting">{greeting(language === 'en')}<span className="studio-period">.</span></h1>
+          <h1 className="page-title home-greeting">{greeting(language === 'en')}</h1>
         </div>
         <a className="btn btn-ghost home-search-link" href="#/search" aria-label={t('titlebar.search')}><MagnifyingGlass size={18} /> {t('titlebar.search')}</a>
       </header>
     ),
     featured: (
       <div className="home-featured">
-        <WaveHero />
-        {current ? (
-          <section className="home-session" aria-label={tr('Текущее прослушивание', 'Now playing')}>
-            <div className="home-session-heading"><span className="session-dot" data-playing={playing} aria-hidden="true" />{playing ? tr('Сейчас играет', 'Now playing') : tr('Продолжить слушать', 'Continue listening')}</div>
+        {featured ? (
+          <section className="home-session" aria-label={current ? tr('Текущее прослушивание', 'Now playing') : tr('Трек из медиатеки', 'A track from your library')}>
             <div className="home-session-track">
-              <button className="home-session-art" aria-label={tr('Открыть плеер', 'Open player')} onClick={() => setFull(true)}><Swap k={current.id}><Cover url={current.coverUrl} seed={current.album || current.id} size={80} /></Swap></button>
-              <div>
-                <div className="caption dim ellipsis">{player.context?.label ?? tr('Ваша очередь', 'Your queue')}</div>
-                <button className="home-session-title" onClick={() => setFull(true)} title={current.title}><Swap k={current.id}>{current.title}</Swap></button>
-                <p className="small muted ellipsis"><Swap k={current.id}>{current.artist || tr('Неизвестный исполнитель', 'Unknown artist')}</Swap></p>
+              <ListeningArtwork track={featured} />
+              <div className="home-session-info">
+                <div className="home-session-heading"><span className="session-dot" data-playing={!!current && playing} aria-hidden="true" />{current ? playing ? tr('Сейчас играет', 'Now playing') : tr('Продолжить слушать', 'Continue listening') : tr('Из медиатеки', 'From your library')}</div>
+                <h2 className="home-session-title">{featured.title}</h2>
+                <p className="home-session-artist"><TrackArtists track={featured} /></p>
+                {featured.album && <p className="home-session-album">{featured.album}</p>}
+                {current && <HomeSessionProgress />}
+                <div className="home-session-footer">
+                  <button className="btn btn-primary home-session-play" type="button" onClick={() => current
+                    ? controller.toggle()
+                    : void controller.playTracks(playableRecent.map((track) => track.id), playableRecent.indexOf(featured), { type: 'library', label: tr('Недавно добавленные', 'Recently added') })}>
+                    {current && playing ? <Pause size={18} weight="fill" /> : <Play size={18} weight="fill" />}
+                    {current ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : tr('Слушать', 'Play')}
+                  </button>
+                  {current && <button className="btn btn-ghost home-session-open" type="button" onClick={() => setFull(true)}>{tr('Открыть плеер', 'Open player')} <ArrowUpRight size={14} /></button>}
+                  {current && <HomeSessionTime />}
+                </div>
               </div>
-            </div>
-            <HomeSessionProgress />
-            <div className="home-session-footer">
-              <HomeSessionTime />
-              <button className="play-circle" aria-label={playing ? tr('Пауза', 'Pause') : tr('Продолжить слушать', 'Resume playback')} onClick={() => controller.toggle()}>{playing ? <Pause size={21} weight="fill" /> : <Play size={21} weight="fill" />}</button>
             </div>
           </section>
         ) : (
           <a className="home-discover" href="#/search">
-            <MagnifyingGlass size={28} aria-hidden="true" />
+            <MagnifyingGlass size={25} aria-hidden="true" />
             <div><h2>{tr('Поиск музыки', 'Find music')}</h2><p>{tr('Артисты, альбомы и песни из каталога.', 'Artists, albums, and songs across the catalog.')}</p></div>
-            <ArrowUpRight size={22} aria-hidden="true" />
+            <ArrowUpRight size={20} aria-hidden="true" />
           </a>
         )}
+        <WaveHero />
       </div>
     ),
     shortcuts: all.length > 0 && <nav className="home-shortcuts" aria-label={t('nav.yourMusic')}><a href="#/library"><Books size={19} /> {t('nav.library')} <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> {t('nav.liked')} <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> {t('playlists.title')} <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> {t('nav.stats')}<ArrowUpRight size={15} aria-hidden="true" /></a></nav>,
