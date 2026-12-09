@@ -46,7 +46,7 @@ class SignalThread extends Curve<Vector3> {
     const envelope = Math.pow(Math.sin(Math.PI * t), 1.3);
     const turn = t * TAU * 1.28 + this.offset * .43;
     const center = .42 * Math.sin(t * TAU * 1.5 - .7) * envelope;
-    return target.set(x, center + Math.sin(turn) * this.offset * envelope * .17, Math.cos(turn) * this.offset * envelope * .21);
+    return target.set(x, center + Math.sin(turn) * this.offset * envelope * .15, Math.cos(turn) * this.offset * envelope * .21);
   }
 }
 
@@ -118,7 +118,7 @@ export function createListeningScene(host: HTMLDivElement, kind: SceneKind): Lis
     bass += ((analyser ? motion.bass : 0) - bass) * followSound;
     level += ((analyser ? motion.level : 0) - level) * followSound;
     group.rotation.set(
-      (signal ? -.20 : -.41) + pose * Math.sin(phase * .59) * .20,
+      (signal ? -.20 : -.41) + pose * Math.sin(phase * .59) * (signal ? .13 : .20),
       (signal ? -.20 : .31) + pose * Math.sin(phase * .48) * (signal ? .19 : .38),
       (signal ? -.12 : -.31) + pose * Math.sin(phase * .38) * .11,
     );
@@ -126,7 +126,7 @@ export function createListeningScene(host: HTMLDivElement, kind: SceneKind): Lis
     if (signal) {
       meshes.forEach((thread, index) => {
         const flow = pose * Math.sin(phase * 1.06 + index * .3);
-        thread.scale.y = 1 + .15 * flow + level * .3;
+        thread.scale.y = 1 + .13 * flow + level * .18;
         thread.scale.z = 1 + .13 * flow + bass * .27;
         thread.rotation.x = flow * .13;
       });
@@ -143,8 +143,9 @@ export function createListeningScene(host: HTMLDivElement, kind: SceneKind): Lis
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     const horizontal = (signal ? 2.92 : 1.8) / camera.aspect;
-    const vertical = signal ? 1.67 : 1.65;
+    const vertical = signal ? 1.98 : 1.65;
     camera.position.z = .72 + Math.max(horizontal, vertical) / Math.tan(camera.fov * Math.PI / 360);
+    camera.position.y = signal ? -.14 : 0;
     camera.updateProjectionMatrix();
     frames.invalidate();
   };
