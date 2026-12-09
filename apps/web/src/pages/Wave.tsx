@@ -1,8 +1,9 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Sparkle, Lightning } from '@phosphor-icons/react';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
+import { ListeningSculpture } from '../components/ListeningSculpture.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
 import { startRadio, useRadio } from '../lib/radio.ts';
@@ -16,7 +17,6 @@ const MOODS = [
   { id: 'normal', label: 'В моём ритме', enLabel: 'In my rhythm', caption: 'Знакомый ритм вашего дня', enCaption: 'The familiar pace of your day' },
   { id: 'energetic', label: 'Бодрее', enLabel: 'Energetic', caption: 'Добавить движения', enCaption: 'Pick up the energy' },
 ] as const;
-const SIGNAL_BARS = [9, 14, 11, 24, 41, 28, 54, 46, 22, 38, 63, 81, 57, 91, 67, 45, 98, 76, 52, 33, 54, 39, 67, 44, 29, 34, 20, 27, 16, 11, 7];
 const DIVERSITY = [
   { id: 'familiar', label: 'Любимое', enLabel: 'Familiar' },
   { id: 'balanced', label: 'Вперемешку', enLabel: 'Balanced' },
@@ -87,9 +87,7 @@ export function WavePage() {
           {p.error && <p className="ws-error" role="alert">{p.error}</p>}
         </div>
         <div className="ws-signal-panel" data-playing={playing}>
-          <div className="ws-signal" aria-hidden="true">
-            {SIGNAL_BARS.map((height, index) => <i key={index} style={{ '--signal-height': `${height}%`, '--signal-delay': `${index * -93}ms` } as CSSProperties} />)}
-          </div>
+          <ListeningSculpture kind="signal" className="wave-signal-sculpture" playing={playing} />
           <p className="ws-station-status" role="status"><i aria-hidden="true" />{p.waveLoading || radio.loading
             ? tr('Подбираю музыку…', 'Picking music…')
             : p.status === 'buffering' && selectedActive

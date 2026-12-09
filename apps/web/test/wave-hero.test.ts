@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('../src/store/app.ts', () => ({ controller: {}, trackOf: vi.fn(), useApp: (select: any) => select(h.app) }));
 vi.mock('../src/lib/radio.ts', () => ({ startRadio: vi.fn(), useRadio: () => h.radio }));
-vi.mock('../src/components/WaveSculpture.tsx', () => ({ WaveSculpture: () => null }));
+vi.mock('../src/components/ListeningSculpture.tsx', () => ({ ListeningSculpture: () => null }));
 vi.mock('../src/components/RadioTuning.tsx', () => ({ RadioTuning: () => null }));
 vi.mock('../src/components/YandexWaveTuning.tsx', () => ({ YandexWaveTuning: () => null }));
 vi.mock('../src/components/ImportActions.tsx', () => ({ ImportActions: () => null }));

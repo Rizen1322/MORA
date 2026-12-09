@@ -3,7 +3,7 @@ import { controller } from '../store/app.ts';
 
 /** Audio-reactive scenes render only while visible, playing or settling. */
 export function visualFrames(el: HTMLElement, draw: (now: number, dt: number) => void, fps: number, idleFps: number) {
-  let visible = false, enabled = true, disposed = false, playing = controller.state.status === 'playing', retained = false;
+  let visible = false, enabled = true, live = true, disposed = false, playing = controller.state.status === 'playing', retained = false;
   let raf = 0, last = 0, settleUntil = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const canDraw = () => !disposed && enabled && visible && !document.hidden;
@@ -22,18 +22,19 @@ export function visualFrames(el: HTMLElement, draw: (now: number, dt: number) =>
   function frame(now: number) {
     raf = 0;
     if (!canDraw()) return;
-    const interval = 1000 / (playing ? fps : idleFps);
+    const moving = playing && live;
+    const interval = 1000 / (moving ? fps : idleFps);
     if (last && now - last < interval - 2) {
       schedule(interval - (now - last) - 8);
       return;
     }
     draw(now, last ? Math.min(.25, (now - last) / 1000) : interval / 1000);
     last = now;
-    if (playing || now < settleUntil) schedule(interval - 12);
+    if (moving || now < settleUntil) schedule(interval - 12);
     else last = 0;
   }
   const sync = () => {
-    const wanted = canDraw() && playing;
+    const wanted = canDraw() && playing && live;
     if (wanted !== retained) {
       retained = wanted;
       if (wanted) retainWaveformAnalyser();
@@ -53,11 +54,16 @@ export function visualFrames(el: HTMLElement, draw: (now: number, dt: number) =>
     const next = state.status === 'playing';
     if (next === playing) return;
     playing = next;
-    if (!playing) invalidate(900);
+    if (!playing && live) invalidate(900);
     sync();
   });
   return {
     invalidate,
+    setLive(value: boolean) {
+      live = value;
+      if (!live) settleUntil = 0;
+      sync();
+    },
     setEnabled(value: boolean) { enabled = value; sync(); },
     dispose() {
       disposed = true; sync();

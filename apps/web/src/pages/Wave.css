@@ -63,45 +63,33 @@
   min-width: 0;
   min-height: 172px;
   position: relative;
-  display: grid;
-  grid-template-rows: 1fr auto;
+  isolation: isolate;
+  display: flex;
+  align-items: flex-end;
   padding: clamp(12px, 2cqi, 22px);
-  border: 1px solid var(--line);
   border-radius: 15px;
-  background:
-    linear-gradient(var(--line) 1px, transparent 1px) center / 100% 25%,
-    linear-gradient(90deg, var(--line) 1px, transparent 1px) center / 12.5% 100%,
-    radial-gradient(ellipse at 63% 65%, var(--accent-wash), transparent 76%),
-    var(--surface-1);
 }
-.ws-signal {
-  height: clamp(64px, 12cqi, 155px);
-  align-self: center;
-  display: grid;
-  grid-template-columns: repeat(31, minmax(0, 1fr));
-  align-items: center;
-  gap: clamp(2px, .42cqi, 7px);
+.ws-signal-panel::before {
+  content: '';
+  position: absolute;
+  inset: 3% 0 14%;
+  z-index: -1;
+  background: radial-gradient(ellipse at 53% 54%, color-mix(in srgb, var(--accent) 23%, transparent), transparent 68%);
+  opacity: .63;
+  transition: opacity .32s var(--ease);
 }
-.ws-signal i {
-  display: block;
-  height: var(--signal-height);
-  min-height: 2px;
-  border-radius: 4px;
-  background: var(--accent);
-  opacity: .48;
-  transform-origin: center;
-}
-.ws-signal-panel[data-playing="true"] .ws-signal i { opacity: .85; }
+.ws-signal-panel[data-playing="true"]::before { opacity: 1; }
 .ws-station-status {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
   width: fit-content;
   max-width: 100%;
-  margin: 6px 0 0;
+  margin: 0;
   padding: 4px 8px;
   border-radius: 7px;
-  background: var(--surface-1);
+  background: var(--surface-2);
   color: var(--text-2);
   font-size: 12px;
 }
@@ -144,21 +132,19 @@
 .radio-tuning > .caption { margin: 0 0 14px; max-width: 75ch; line-height: 1.6; }
 .home-wave-tuning .radio-tuning { text-align: left; }
 
-@keyframes ws-signal-live { 50% { transform: scaleY(.55); } }
 @keyframes ws-enter { from { opacity: .75; transform: translateY(6px); } }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion="reduced"]) .ws-stage { animation: ws-enter .22s var(--ease) both; }
-  :root:not([data-motion="reduced"]) .ws-signal-panel[data-playing="true"] .ws-signal i { animation: ws-signal-live 1.8s ease-in-out var(--signal-delay) infinite; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wave-studio * { animation: none !important; transition: none !important; }
+  .wave-studio *, .wave-studio .ws-signal-panel::before { animation: none !important; transition: none !important; }
 }
-:root[data-motion="reduced"] .wave-studio * { animation: none !important; transition: none !important; }
+:root[data-motion="reduced"] .wave-studio *,
+:root[data-motion="reduced"] .wave-studio .ws-signal-panel::before { animation: none !important; transition: none !important; }
 
 @container (max-width: 720px) {
   .ws-stage { grid-template-columns: minmax(0, 1fr); }
-  .ws-signal-panel { min-height: 86px; }
-  .ws-signal { height: 52px; }
+  .ws-signal-panel { min-height: 124px; }
   .ws-dashboard { grid-template-columns: minmax(0, 1fr); }
 }
 @container (max-width: 390px) {

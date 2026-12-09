@@ -12,6 +12,7 @@ import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
+import { ListeningSculpture } from '../components/ListeningSculpture.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
@@ -82,7 +83,7 @@ export function WaveHero() {
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
   return (
     <section className="wave-hero" aria-label={t('nav.wave')}>
-      <div className="home-record" data-playing={playing} aria-hidden="true"><div className="home-record-disc"><i /></div></div>
+      <ListeningSculpture kind="home" className="home-wave-sculpture" playing={playing} />
       <div className="wave-hero-copy">
         <h2 className="wave-hero-title">{t('nav.wave')}</h2>
         <p>{tr('Выберите источник и слушайте непрерывную подборку.', 'Pick a source and listen to a continuous mix.')}</p>
