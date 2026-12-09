@@ -1,8 +1,7 @@
 /**
  * Launch intro «Одна линия», silent, 4 s. Out of the app's night a sheet of paper blooms,
  * a brush draws the MORA mark in one stroke, one beat cuts to graph paper, the word is set
- * letter by letter and closed with an amber period. Then the ink floods the sheet back into
- * --bg while the period turns jade and the app comes into view.
+ * letter by letter. Then the ink floods the sheet back into --bg and reveals the app.
  * Everything is drawn at startup on one 2D canvas: no assets, no dependencies.
  */
 import './splash.css';
@@ -13,12 +12,11 @@ type Ctx = CanvasRenderingContext2D;
 /** The scene keeps an unheard tempo: every cut sits on this grid, the word lands on a downbeat. */
 export const BEAT = 0.25;
 /** Scene seconds. HOLD is where the scene waits (logo complete) while the app is still loading. */
-export const T = { bloom: 0.5, grid: 1.75, word: 2, dot: 2.5, hold: 2.75, fade: 3.4, end: 4 };
+export const T = { bloom: 0.5, grid: 1.75, word: 2, hold: 2.75, fade: 3.4, end: 4 };
 const LINE_END = 1.7, FLOOD = 0.7, MAX_WAIT = 10;
 
 const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const BG = hex('#0c0d0f');
-const JADE = hex('#4ade9a');
 /** --glow, deepened so it holds on paper. */
 const SUN = hex('#e8a13a');
 // the ink is --bg itself: when it floods the sheet, mark and word dissolve into it without a seam
@@ -80,14 +78,12 @@ function paperTile() {
 /** Lit cells on the graph-paper beat, in grid cells from the mark's centre; all clear of the stroke. */
 const CELLS = [[-7, 2], [-3, 0], [1, -4], [6, -3], [4, 5], [-1, 5]];
 
-/** Where the ink breaks through on the iPhone, as [x, y, delay] in screen and flood fractions; the first sits on the period. */
+/** Additional ink breaks on the iPhone, as [x, y, delay] in screen and flood fractions. */
 const ERODE = [[0, 0, 0], [0.16, 0.2, 0.1], [0.84, 0.76, 0.16], [0.24, 0.84, 0.24], [0.8, 0.14, 0.3], [0.5, 0.5, 0.36], [0.08, 0.52, 0.42]];
 
 export interface SplashOptions {
   /** True once the interface underneath is worth revealing. */
   ready: () => boolean;
-  /** Optional landing point for the final period. */
-  target?: () => Element | null;
   /** The desktop webview may mount before the window is shown. */
   deferUntilVisible?: boolean;
 }
@@ -98,7 +94,7 @@ let played = false;
 let awaitingVisibility = false;
 const release = () => { if (splashing) { splashing = false; dispatchEvent(new Event('mora-splash')); } };
 
-export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) {
+export function playSplash({ ready, deferUntilVisible }: SplashOptions) {
   if (played || awaitingVisibility) return;
   if (document.hidden) {
     if (!deferUntilVisible) return;
@@ -108,7 +104,7 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
       if (document.hidden) return;
       document.removeEventListener('visibilitychange', show);
       awaitingVisibility = false;
-      playSplash({ ready, target });
+      playSplash({ ready });
     };
     document.addEventListener('visibilitychange', show);
     return;
@@ -128,7 +124,6 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
   document.body.append(root);
   splashing = true;
   let W = 0, H = 0, q = 1;
-  let dotX = 0, dotY = 0, dotR = 0, aimed = false;
   // `?splash=2.6` holds the scene at that second, for design review
   const freeze = Number(new URLSearchParams(location.search).get('splash')) || 0;
   let st = 0, last = 0, wall = 0, fade = -1, fadeLen = T.end - T.fade, revealed = false, done = false;
@@ -136,21 +131,6 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
   const reduced = () => {
     const m = document.documentElement.dataset.motion;
     return m === 'reduced' || ((m === 'system' || !m) && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  };
-  const measure = () => {
-    const el = target?.();
-    const b = el?.getBoundingClientRect();
-    if (!b || !b.width) return;
-    // where the period's ink really is: the same font measured on our canvas
-    const cs = getComputedStyle(el!);
-    g.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    const m = g.measureText('.');
-    const base = b.top + (b.height - m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2 + m.fontBoundingBoxAscent;
-    const x = b.left + (m.actualBoundingBoxRight - m.actualBoundingBoxLeft) / 2;
-    const y = base - (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
-    const rad = (m.actualBoundingBoxRight + m.actualBoundingBoxLeft) / 2;
-    if (!aimed) { dotX = x; dotY = y; dotR = rad; aimed = true; }
-    else { dotX += (x - dotX) * 0.2; dotY += (y - dotY) * 0.2; dotR += (rad - dotR) * 0.2; }
   };
   const skip = () => { if (fade < 0) { fade = st; fadeLen = 0.35; } };
   const stop = () => {
@@ -227,7 +207,6 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
       q = Math.min(devicePixelRatio || 1, 3, Math.sqrt(3.6e6 / (W * H)));
       cv.width = Math.round(W * q); cv.height = Math.round(H * q);
     }
-    measure();
     // iPhone: native screens take over instead of the web Home, so there is nothing to aim at
     const cover = document.documentElement.classList.contains('mora-native-shell');
     const advance = dt * (cover ? (T.fade + 0.2) / 2.2 : 1);
@@ -255,9 +234,8 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
     // the word's geometry, measured in its own font
     g.font = font;
     const track = fs * 0.14, letters = [...'MORA'].map((ch) => ({ ch, w: g.measureText(ch).width }));
-    const pr = fs * 0.09, wordW = letters.reduce((a, l) => a + l.w + track, 0) + pr * 2;
+    const wordW = letters.reduce((a, l) => a + l.w, 0) + track * (letters.length - 1);
     const baseY = cy + mw * 0.34 + fs * 1.55;
-    const px = cx + wordW / 2 - pr, py = baseY - pr;
 
     if (flood < 1) {
       if (!graph) {
@@ -295,10 +273,9 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
       g.setTransform(q, 0, 0, q, 0, 0);
     }
 
-    // the period's place on screen, through the push-in
-    const sx = cx + (px - cx) * zoom, sy = H / 2 + (py - H / 2) * zoom;
+    const sx = cx, sy = H / 2 + (baseY - fs * .28 - H / 2) * zoom;
 
-    // ink soaks out from the period, slowly at first, then takes the whole sheet
+    // Ink soaks out from the wordmark and takes the whole sheet.
     if (flood > 0 && flood < 1) {
       const R = Math.hypot(Math.max(sx, W - sx), Math.max(sy, H - sy)) * 1.2 * Math.pow(flood, 2.1);
       // the wet edge: soft lobes where the paper drinks faster, layered so the rim bleeds instead of ending
@@ -312,7 +289,7 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
         }
         g.fill();
       };
-      // iPhone: no period to land on, so the sheet is eaten away from several spots at once
+      // The iPhone's shorter intro also fades the paper from several points at once.
       const spots = cover
         ? ERODE.map(([u, v, d], n) => [n ? u * W : sx, n ? v * H : sy, Math.hypot(W, H) * 0.62 * Math.pow(clamp((flood - d) / (1 - d)), 1.9), n * 1.7])
         : [[sx, sy, R, 0]];
@@ -325,25 +302,6 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
     // the sheet is already gone by now; native screens need no long dissolve
     if (fade < 0 && st >= T.fade && !freeze) { fade = T.fade; if (cover) fadeLen = 0.2; }
     const k = fade < 0 ? 0 : smooth((st - fade) / fadeLen);
-
-    // the period: stamped amber, turns jade in the ink and travels to Home's own period
-    if (st >= T.dot) {
-      const fly = cover || !aimed ? 0 : smooth((st - T.hold - 0.05) / 0.8);
-      const x = mix(sx, dotX, fly), y = mix(sy, dotY, fly);
-      const r = mix(pr * zoom * (1 + 1.3 * (1 - out((st - T.dot) / 0.22))), dotR, fly);
-      const c: RGB = [0, 1, 2].map((i) => mix(SUN[i], JADE[i], cover ? 0 : smooth((st - T.hold) / 0.45))) as RGB;
-      // on the iPhone the ink simply takes the period with the rest of the sheet
-      g.globalAlpha = out((st - T.dot) / 0.12) * (cover ? 1 - smooth(flood / 0.3) : 1);
-      const lit = cover ? 0 : smooth((st - T.hold) / 0.4) * (1 - 0.75 * smooth((st - T.fade) / 0.5));
-      if (lit > 0) {
-        const halo = g.createRadialGradient(x, y, 0, x, y, r * 7);
-        halo.addColorStop(0, css(c, 0.4 * lit)); halo.addColorStop(1, css(c, 0));
-        g.fillStyle = halo; g.fillRect(x - r * 7, y - r * 7, r * 14, r * 14);
-      }
-      g.fillStyle = css(c);
-      g.beginPath(); g.arc(x, y, r, 0, 6.29); g.fill();
-      g.globalAlpha = 1;
-    }
 
     // opening: the sheet blooms out of the app's night from the point the brush will touch
     const open = smooth(st / T.bloom);
@@ -369,7 +327,7 @@ export function playSplash({ ready, target, deferUntilVisible }: SplashOptions) 
         g.fillStyle = css(BG, k); g.fillRect(0, 0, W, H);
         if (k >= 1) { done = true; release(); setTimeout(stop, 300); return; }
       } else {
-        if (!revealed) { revealed = true; root.style.pointerEvents = 'none'; document.documentElement.classList.add('splash-reveal'); }
+        if (!revealed) { revealed = true; root.style.pointerEvents = 'none'; if (!minimal) document.documentElement.classList.add('splash-reveal'); }
         root.style.opacity = String(1 - k);
         if (k >= 1) { done = true; stop(); setTimeout(() => document.documentElement.classList.remove('splash-reveal'), 1200); return; }
       }

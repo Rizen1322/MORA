@@ -131,6 +131,7 @@
 .ws-queue-play { opacity: 0; color: var(--accent-soft); }
 .ws-queue button:hover .ws-queue-play, .ws-queue button:focus-visible .ws-queue-play { opacity: 1; }
 .ws-queue-empty p { margin: 0 0 3px; }
+.ws-next .ws-queue-all { margin-block-start: 12px; }
 .ws-about { padding: 12px clamp(15px, 2.5cqi, 25px); border-top: 1px solid var(--ws-line); color: var(--text-2); font-size: 12px; }
 .ws-about summary { cursor: pointer; width: fit-content; }
 .ws-about p { line-height: 1.6; margin-bottom: 2px; }

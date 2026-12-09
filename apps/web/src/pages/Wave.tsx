@@ -162,7 +162,7 @@ export function WavePage() {
               if (!t) return null;
               return <button key={entry.entryId} onClick={() => controller.jumpTo(p.index + 1 + index)} aria-label={`${tr('Слушать', 'Play')} ${t.title}, ${t.artist}`}><span className="ws-queue-number">{String(index + 1).padStart(2, '0')}</span><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /><span className="ws-queue-copy"><strong>{t.title}</strong><span>{t.artist}</span></span><Play size={17} weight="fill" className="ws-queue-play" /></button>;
             })}</div> : <div className="ws-queue-empty"><p>{tr('Запустите волну, чтобы увидеть следующие треки.', 'Start My Wave to see upcoming tracks.')}</p></div>}
-            {upcomingCount > upcoming.length && <button className="btn btn-ghost" onClick={() => useApp.getState().setQueueOpen(true)}>{tr('Вся очередь', 'Full queue')} <ArrowUpRight size={15} /></button>}
+            {upcomingCount > upcoming.length && <button className="btn btn-ghost ws-queue-all" onClick={() => useApp.getState().setQueueOpen(true)}>{tr('Вся очередь', 'Full queue')} <ArrowUpRight size={15} /></button>}
           </section>
           <details className="ws-about"><summary>{tr('Как собирается подборка?', 'How are tracks picked?')}</summary><p>{tr('Лайки, дослушивания и пропуски влияют на следующие треки. Яндекс Музыка использует рекомендации вашего аккаунта.', 'Likes, completions, and skips shape what comes next. Yandex Music uses recommendations from your account.')}</p></details>
         </div>

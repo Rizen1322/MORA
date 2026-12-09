@@ -18,7 +18,7 @@ it.each(['hidden', 'stalled'] as const)('clears a %s startup overlay without rep
   vi.stubGlobal('removeEventListener', vi.fn());
   vi.stubGlobal('dispatchEvent', vi.fn());
   vi.stubGlobal('requestAnimationFrame', vi.fn());
-  const options = { ready: () => false, target: () => null };
+  const options = { ready: () => false };
   splash.playSplash(options);
   expect(doc.createElement).not.toHaveBeenCalled();
   doc.hidden = false;
@@ -42,11 +42,11 @@ describe('launch splash timeline', () => {
   it('fits the 3–5 s brief, beats in order', () => {
     expect(T.end).toBeGreaterThanOrEqual(3);
     expect(T.end).toBeLessThanOrEqual(5);
-    expect(T.bloom < T.grid && T.grid < T.word && T.word < T.dot && T.dot < T.hold && T.hold < T.fade && T.fade < T.end).toBe(true);
+    expect(T.bloom < T.grid && T.grid < T.word && T.word < T.hold && T.hold < T.fade && T.fade < T.end).toBe(true);
   });
 
   it('cuts on a musical grid with the word on a downbeat', () => {
-    for (const t of [T.bloom, T.grid, T.word, T.dot, T.hold]) expect((t / BEAT) % 1).toBeCloseTo(0);
+    for (const t of [T.bloom, T.grid, T.word, T.hold]) expect((t / BEAT) % 1).toBeCloseTo(0);
     expect((T.word / BEAT) % 4).toBeCloseTo(0);
   });
 });
@@ -78,7 +78,7 @@ it.each([
   ['full', false],
   ['reduced', false],
   ['reduced', true],
-] as const)('reveals a hidden launch in %s motion (native cover: %s) without needing a landing target', async (motion, cover) => {
+] as const)('reveals a hidden launch in %s motion (native cover: %s)', async (motion, cover) => {
   vi.useFakeTimers(); vi.resetModules();
   const frames: FrameRequestCallback[] = [];
   const visibility = new Set<() => void>();
