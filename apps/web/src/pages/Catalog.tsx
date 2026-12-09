@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowLeft, ArrowSquareOut, BookmarkSimple, Check, Clock, Heart, ListPlus, MagnifyingGlass, Play, Plus, Shuffle, SpinnerGap, ThumbsDown, X } from '@phosphor-icons/react';
+import { ArrowLeft, ArrowSquareOut, BookmarkSimple, Check, Clock, Heart, ListPlus, MagnifyingGlass, Play, Plus, Shuffle, SpinnerGap, ThumbsDown } from '@phosphor-icons/react';
 import type { CatalogAlbum, CatalogAlbumPage as AlbumData, CatalogArtist, CatalogArtistPage as ArtistData, CatalogArtistRef, CatalogSearchResult, CatalogSearchType, CatalogTrack } from '@automix/core';
 import { api } from '../lib/api.ts';
 import { fmtTime, fmtTotal, tracksWord } from '../lib/format.ts';
 import { catalogAlbumHref, catalogArtistHref, go, searchHref, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
 import { catalogPlayer, useCatalogPlayback } from '../store/catalog.ts';
+import { SearchControls, SearchEmpty } from '../components/SearchControls.tsx';
 import { Cover } from '../components/common.tsx';
 import { TrackList, react } from '../components/TrackList.tsx';
 import type { ReactionSync } from '../lib/api.ts';
@@ -283,21 +284,28 @@ export function YandexSearchPage() {
   const bestTrack = result?.best?.type === 'track' ? result.tracks.find((a) => a.externalId === result.best!.id) : undefined;
   const hasResults = !!result && !!(result.tracks.length + result.artists.length + result.albums.length);
   return <div className="main-inner catalog-page catalog-search-page" onKeyDown={moveResultFocus}>
-    <header className="catalog-search-header"><div><p className="catalog-eyebrow">{tr('Каталог музыки', 'Music catalog')}</p><h1 className="page-title">{tr('Поиск', 'Search')}</h1></div><span className="catalog-source-label">{scope === 'local' ? tr('Ваша медиатека', 'Your library') : tr('Яндекс Музыка', 'Yandex Music')}</span></header>
-    <div className="catalog-search-tools"><form className="catalog-search-field" role="search" onSubmit={(e) => { e.preventDefault(); rememberQuery(query); setSettled(query.trim()); }}>
-      {waiting && resource.data ? <SpinnerGap size={22} className="catalog-spin" role="status" aria-label={tr('Обновляю результаты', 'Refreshing results')} /> : <MagnifyingGlass size={22} aria-hidden="true" />}
-      <input ref={searchRef} type="search" maxLength={300} placeholder={tr('Трек, исполнитель или альбом', 'Track, artist, or album')} aria-label={tr('Поиск музыки', 'Search music')} aria-controls="catalog-search-results" value={query} onChange={(e) => updateQuery(e.target.value)} />
-      {query && <button className="icon-btn" type="button" aria-label={tr('Очистить поиск', 'Clear search')} onClick={() => { updateQuery(''); searchRef.current?.focus(); }}><X size={19} /></button>}
-    </form>
-    <div className="catalog-scopes" aria-label={tr('Тип результатов', 'Result type')}>{SCOPES.map(([id, label, enLabel]) => <button className={`chip ${scope === id ? 'on' : ''}`} key={id} aria-pressed={scope === id} onClick={() => changeScope(id)}>{tr(label, enLabel)}</button>)}
-      <a className="chip" href={`#/search?${new URLSearchParams({ q: query })}`}>{tr('Другие источники', 'Other sources')}</a></div></div>
+    <h1 className="page-title">{tr('Яндекс Музыка', 'Yandex Music')}</h1>
+    <SearchControls query={query} input={searchRef} placeholder={tr('Трек, исполнитель или альбом', 'Track, artist, or album')}
+      label={scope === 'local' ? tr('Поиск в медиатеке', 'Search library') : tr('Поиск в Яндекс Музыке', 'Search Yandex Music')}
+      resultsId="catalog-search-results" maxLength={300}
+      onQuery={updateQuery} onCommit={() => { rememberQuery(query); setSettled(query.trim()); }}
+      filterLabel={tr('Тип результатов', 'Result type')}
+      filters={SCOPES.map(([id, label, enLabel]) => <button key={id} type="button" aria-pressed={scope === id}
+        onClick={() => changeScope(id)}>{tr(label, enLabel)}</button>)}
+      destination={{ href: `#/search?${new URLSearchParams({ q: query })}`, label: tr('Другие источники', 'Other sources') }} />
+    <p className="sr-only" role="status">{waiting ? tr('Ищем в Яндекс Музыке…', 'Searching Yandex Music…')
+      : shownQuery && !resource.error ? tr('Поиск завершён', 'Search complete') : ''}</p>
     {!query && recent.length > 0 && <section className="catalog-recent"><div className="catalog-section-heading"><h2>{tr('Недавно искали', 'Recent searches')}</h2><button onClick={clear}>{tr('Очистить', 'Clear')}</button></div><div>{recent.map((q) => <button key={q} onClick={() => { updateQuery(q); setSettled(q.trim()); }}><Clock size={15} />{q}</button>)}</div></section>}
-    <div id="catalog-search-results" ref={resultsRef} aria-busy={waiting}>
+    <div id="catalog-search-results" ref={resultsRef} role="region" aria-label={tr('Результаты', 'Results')} aria-busy={waiting}>
     {scope === 'local' ? <Section title={query ? `${tr('В медиатеке', 'In library')} · ${local.length}` : tr('Ваша музыка', 'Your music')}><TrackList tracks={local} emptyText={tr('В медиатеке ничего не нашлось', 'Nothing found in your library')} onPlay={(i) => { rememberQuery(query); void controller.playTracks(local.map((t) => t.id), i, { type: 'search', label: query || tr('Медиатека', 'Library') }); }} /></Section>
       : !connected ? providers.length ? <ConnectionCard /> : <Skeleton />
       : resource.error ? <Failure message={resource.error} retry={resource.retry} />
       : (!result || waiting && !hasResults) ? <Skeleton />
-      : !hasResults && query ? <div className="catalog-empty"><MagnifyingGlass size={32} /><h2>{tr('Ничего не нашлось', 'Nothing found')}</h2><p>{tr('Проверьте название или попробуйте имя исполнителя. Можно также поискать в своей медиатеке.', 'Check the title or try an artist name. You can also search your library.')}</p><button className="btn btn-ghost" onClick={() => changeScope('local')}>{tr('Искать в медиатеке', 'Search library')}</button></div>
+      : !hasResults && query ? <SearchEmpty title={tr('Ничего не нашлось', 'Nothing found')}
+        detail={tr('Проверьте название или попробуйте имя исполнителя.', 'Check the title or try an artist name.')}
+        action={<button className="btn btn-ghost" onClick={() => changeScope('local')}>{tr('Искать в медиатеке', 'Search library')}</button>} />
+      : !hasResults && !saved.length ? <SearchEmpty title={tr('Найдите музыку в каталоге', 'Find music in the catalog')}
+        detail={tr('Введите название трека, имя исполнителя или название альбома.', 'Enter a track title, an artist name, or an album title.')} />
       : <>
         {shownQuery && scope === 'all' && (bestArtist || bestAlbum || bestTrack) && <Section title={tr('Лучшее совпадение', 'Top result')}>
           {bestArtist ? <a className="catalog-best" href={catalogArtistHref(bestArtist.id)} onClick={remember}><Cover url={bestArtist.imageUrl} seed={bestArtist.id} round size={104} /><div><span>{tr('Исполнитель', 'Artist')}</span><h3>{bestArtist.name}</h3><span>{tr('Открыть страницу →', 'Open page →')}</span></div></a>
