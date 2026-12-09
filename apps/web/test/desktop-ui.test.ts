@@ -54,6 +54,7 @@ vi.mock('../src/components/VersionPanel.tsx', () => ({}));
 vi.mock('../src/lib/playlist-export.ts', () => ({ exportPlaylistBackup: vi.fn() }));
 
 import { SearchPage } from '../src/pages/Search.tsx';
+import { SearchControls } from '../src/components/SearchControls.tsx';
 import { TrackList } from '../src/components/TrackList.tsx';
 import { WordLyricLine } from '../src/components/WordLyricLine.tsx';
 import { ConfirmModal, PromptModal } from '../src/components/common.tsx';
@@ -82,6 +83,8 @@ function find(node: any, predicate: (node: any) => boolean): any {
   }
 }
 const inputOf = (node: any) => find(node, child => child.type === 'input');
+const searchControlsOf = (page: ReactElement) => SearchControls(find(page, node => node.type === SearchControls).props);
+const searchInputOf = (page: ReactElement) => inputOf(searchControlsOf(page));
 const track = { id: 'a', title: 'song', artist: '', album: '', albumArtist: '', genre: '', duration: 100, status: 'ok', reaction: 0, analysis: {}, addedAt: 0 } as any;
 
 it('moves repeated LRC timestamps and preserves the gaps between words', () => {
@@ -108,33 +111,45 @@ afterEach(() => {
 
 it('leaves buttons alone and submits a changed query instead of playing old results', () => {
   let page = render(SearchPage, true);
-  expect(page.props.onKeyDown).toBeUndefined();
-  const key = { key: 'Enter', nativeEvent: { isComposing: false }, preventDefault: vi.fn() };
-  inputOf(page).props.onChange({ target: { value: 'new song' } });
+  const controls = find(page, node => node.type === SearchControls);
+  const oldResult = { click: vi.fn() };
+  const field = {};
+  controls.props.input.current = field;
+  find(page, node => node.props?.id === 'search-results').props.ref.current = {
+    querySelectorAll: () => [oldResult],
+  };
+  const key = { key: 'Enter', target: {}, nativeEvent: { isComposing: false }, preventDefault: vi.fn() };
+  page.props.onKeyDown(key);
+  expect(key.preventDefault).not.toHaveBeenCalled();
+  expect(oldResult.click).not.toHaveBeenCalled();
+
+  searchInputOf(page).props.onChange({ target: { value: 'new song' } });
   page = render(SearchPage);
-  inputOf(page).props.onKeyDown(key);
-  expect(key.preventDefault).not.toHaveBeenCalled(); expect(h.play).not.toHaveBeenCalled();
-  find(page, node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  page.props.onKeyDown({ ...key, target: field });
+  expect(key.preventDefault).not.toHaveBeenCalled();
+  expect(oldResult.click).not.toHaveBeenCalled();
+  expect(h.play).not.toHaveBeenCalled();
+  find(searchControlsOf(page), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
   page = render(SearchPage, true);
   expect(history.replaceState).toHaveBeenLastCalledWith(null, '', '#/search?q=new+song&src=local');
 });
 
 it('restores route query/source even when navigating to the original query after a local edit', async () => {
   let page = render(SearchPage, true);
-  inputOf(page).props.onChange({ target: { value: 'edited' } });
+  searchInputOf(page).props.onChange({ target: { value: 'edited' } });
   render(SearchPage, true); await vi.advanceTimersByTimeAsync(300); render(SearchPage, true);
   h.route = { query: new URLSearchParams('q=song&src=local') };
   page = render(SearchPage, true);
-  expect(inputOf(page).props.value).toBe('song');
+  expect(searchInputOf(page).props.value).toBe('song');
   h.route = { query: new URLSearchParams('q=other&src=youtube') };
   page = render(SearchPage, true);
-  expect(inputOf(page).props.value).toBe('other');
+  expect(searchInputOf(page).props.value).toBe('other');
   expect(h.publicSearch).toHaveBeenCalledWith('youtube', 'other', expect.any(AbortSignal));
 });
 
 it('clears the address when the query is cleared', async () => {
   const page = render(SearchPage, true);
-  inputOf(page).props.onChange({ target: { value: '' } });
+  searchInputOf(page).props.onChange({ target: { value: '' } });
   render(SearchPage, true); await vi.advanceTimersByTimeAsync(300); render(SearchPage, true);
   expect(history.replaceState).toHaveBeenLastCalledWith(null, '', '#/search?q=&src=local');
 });

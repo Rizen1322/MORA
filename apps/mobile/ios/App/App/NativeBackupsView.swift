@@ -170,6 +170,7 @@ struct NativeBackupsView: View {
             store.refreshLibrary()
             do {
                 let saved = try NativeSettingsState(try await NativeServerApp.request("GET", "/api/settings"))
+                MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.setWiFiOnly(saved.bool("downloads", "wifiOnly", fallback: false))
             } catch { failure = "Копия восстановлена, но настройки не удалось обновить: \(error.localizedDescription)" }
         }

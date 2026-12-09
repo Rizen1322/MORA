@@ -1,22 +1,24 @@
 import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
 import { PluginWidgets } from '../components/PluginRuntime.tsx';
+import { HomeForYou } from '../components/HomeForYou.tsx';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
 import { RadioTuning } from '../components/RadioTuning.tsx';
-import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Waveform, Stack, Books } from '@phosphor-icons/react';
+import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Radio, SlidersHorizontal, Stack, Books } from '@phosphor-icons/react';
 import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
-import { Cover, Swap } from '../components/common.tsx';
+import { Cover } from '../components/common.tsx';
+import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
-import { WaveSculpture } from '../components/WaveSculpture.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { useT } from '../i18n/index.ts';
+import { useWaveSource } from '../lib/wave-source.ts';
 
 function greeting(en: boolean): string {
   const h = new Date().getHours();
@@ -65,60 +67,48 @@ export function WaveHero() {
   const tracks = useApp((s) => s.order.length);
   const providers = useApp((s) => s.providers);
   const connected = providers.some((v) => v.id === 'yandex' && (v.status === 'connected' || v.hasSecret && v.status === 'error'));
-  const [source, setSource] = useState<'own' | 'yandex' | 'online'>(radio.active || p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : tracks ? 'own' : 'online');
+  const [source, setSource] = useWaveSource();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [tuning, setTuning] = useState(false);
-  useEffect(() => {
-    if (radio.active || p.context?.type === 'online-radio') setSource('online');
-    else if (p.context?.type === 'yandex-wave') setSource('yandex');
-    else if (p.context?.type === 'wave') setSource('own');
-    else if (connected) setSource('yandex');
-    else if (!tracks) setSource('online');
-  }, [connected, p.context?.type, tracks, radio.active]);
-  // Personal radio uses distinct liked artists; an empty profile starts with search.
-  const startOnline = () => {
-    void startRadio();
-  };
-  const waveOn = p.context?.type === 'wave' || p.context?.type === 'yandex-wave';
-  const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio' : waveOn && (p.context?.type === 'yandex-wave' ? 'yandex' : 'own') === source;
+  const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio'
+    : p.context?.type === (source === 'yandex' ? 'yandex-wave' : 'wave');
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
+  const busy = source === 'online' ? radio.loading : p.waveLoading;
+  const playLabel = busy ? tr('Подбираю…', 'Picking tracks…') : playing ? tr('Пауза', 'Pause') : selectedActive ? tr('Продолжить', 'Resume') : tr('Слушать волну', 'Play My Wave');
+  const sourceLabel = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
   return (
     <section className="wave-hero" aria-label={t('nav.wave')}>
-      <div className="home-wave-object"><WaveSculpture energy={0.5} /></div>
       <div className="wave-hero-copy">
-        <h2 className="wave-hero-title">{t('nav.wave')}<span>.</span></h2>
-        <p>{tr('Знакомое, любимое и то, что ещё предстоит открыть.', 'Familiar favorites and fresh discoveries mixed just for you.')}</p>
-        <div className="home-wave-source" role="group" aria-label={tr('Источник волны', 'Wave source')}>
-          <button aria-pressed={source === 'own'} onClick={() => { setSource('own'); setTuning(false); }}>{tr('Моя коллекция', 'My library')}</button>
-          <button aria-pressed={source === 'online'} onClick={() => { setSource('online'); setTuning(false); }} title={tr('Радио YouTube Music без аккаунта', 'YouTube Music radio without an account')}>{tr('Онлайн-радио', 'Online radio')}</button>
-          {connected && <button aria-pressed={source === 'yandex'} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')}</button>}
+        <div className="home-wave-heading">
+          <div>
+            <h2 className="wave-hero-title"><a href="#/wave">{t('nav.wave')}</a></h2>
+            <p>{sourceLabel}</p>
+          </div>
+          <Radio size={20} aria-hidden="true" />
         </div>
         <div className="hero-actions">
-          {source === 'online' ? (
-            <button className="btn btn-primary" disabled={radio.loading} onClick={() => selectedActive ? controller.toggle() : startOnline()}>{playing ? <Pause size={18} weight="fill"/> : <Waveform size={18} weight="bold" />} {radio.loading ? tr('Подбираю…', 'Picking tracks…') : selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : tr('Включить радио', 'Start radio')}</button>
-          ) : selectedActive ? (
-            <button className="btn btn-primary" onClick={() => controller.toggle()}>
-              {playing ? <Pause size={18} weight="fill" /> : <Play size={18} weight="fill" />} {playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume')}
-            </button>
-          ) : (
-            <button className="btn btn-primary" disabled={(source === 'own' ? !tracks : !connected) || p.waveLoading} onClick={() => void controller.startWave(source as 'own' | 'yandex')}>
-              <Waveform size={18} weight="bold" /> {p.waveLoading ? tr('Подбираю…', 'Picking tracks…') : tr('Слушать волну', 'Play My Wave')}
-            </button>
-          )}
-          {source === 'online' || source === 'yandex' ? <button className="btn btn-ghost" aria-expanded={tuning} aria-controls="home-wave-tuning" onClick={() => setTuning((v) => !v)}>{tr('Настроить волну', 'Tune wave')}</button> : <a className="btn btn-ghost" href="#/wave">{tr('Настроить волну', 'Tune wave')} <ArrowUpRight size={15} aria-hidden="true" /></a>}
+          <button className="home-play-button" aria-label={playLabel} title={playLabel}
+            disabled={busy || (!selectedActive && (source === 'own' ? !tracks : source === 'yandex' && !connected))}
+            onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
+            {playing ? <Pause size={14} weight="fill" /> : <Play size={14} weight="fill" />}
+          </button>
+          <button className="icon-btn home-wave-settings" aria-label={tr('Настройки волны', 'Wave settings')} title={tr('Настройки волны', 'Wave settings')} aria-expanded={settingsOpen} aria-controls="home-wave-settings" onClick={() => setSettingsOpen((v) => !v)}><SlidersHorizontal size={17} /></button>
         </div>
-        {p.error && <p className="ws-error" role="alert">{p.error}</p>}
+        {selectedActive && p.error && <p className="ws-error" role="alert">{p.error}</p>}
       </div>
-      {source === 'yandex' && tuning && <section className="home-wave-tuning" id="home-wave-tuning" aria-label={tr('Настройки Яндекс-волны', 'Yandex Wave settings')}><YandexWaveTuning /></section>}
-      {source === 'online' && tuning && <section className="home-wave-tuning" id="home-wave-tuning" aria-label={tr('Настройки онлайн-радио', 'Online radio settings')}><RadioTuning /></section>}
+      {settingsOpen && <div className="home-wave-tuning" id="home-wave-settings">
+        <div className="home-wave-source" role="group" aria-label={tr('Источник волны', 'Wave source')}>
+          <button aria-pressed={source === 'own'} onClick={() => { setSource('own'); setTuning(false); }}>{tr('Моя коллекция', 'My library')}</button>
+          <button aria-pressed={source === 'online'} onClick={() => { setSource('online'); setTuning(false); }}>{tr('Онлайн-радио', 'Online radio')}</button>
+          {connected && <button aria-pressed={source === 'yandex'} onClick={() => { setSource('yandex'); setTuning(false); }}>{tr('Яндекс Музыка', 'Yandex Music')}</button>}
+        </div>
+        {source === 'own' ? <a className="btn btn-ghost" href="#/wave">{tr('Настроить волну', 'Tune wave')} <ArrowUpRight size={15} aria-hidden="true" /></a> : <button className="btn btn-ghost" aria-expanded={tuning} onClick={() => setTuning((v) => !v)}>{tr('Настроить волну', 'Tune wave')}</button>}
+        {source === 'yandex' && tuning && <YandexWaveTuning />}
+        {source === 'online' && tuning && <RadioTuning />}
+      </div>}
     </section>
   );
 }
-
-function HomeSessionProgress() {
-  const progress = useApp(({ player }) => player.duration ? player.position / player.duration : 0);
-  return <div className="home-session-progress" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }} /></div>;
-}
-
 function HomeSessionTime() {
   const time = useApp(({ player }) => `${fmtTime(player.position)} / ${fmtTime(player.duration)}`);
   return <span className="caption dim tnum">{time}</span>;
@@ -138,7 +128,12 @@ export function HomePage() {
   const setFull = useApp((s) => s.setFullPlayer);
   const playing = player.status === 'playing' || player.status === 'buffering';
   const all = useMemo(() => order.map((id) => tracksMap.get(id)!).filter(Boolean), [order, tracksMap]);
-  const recent = all.slice(0, 16);
+  const listeningHistory = useMemo(() => all.filter((track) => track.status === 'ok' && track.lastPlayedAt)
+    .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0)).slice(0, 16), [all]);
+  const recent = listeningHistory.length ? listeningHistory : all.filter((track) => track.status === 'ok').slice(0, 16);
+  const recentLabel = listeningHistory.length ? tr('Недавно слушали', 'Recently played') : tr('Недавно добавленные', 'Recently added');
+  const featured = current ?? recent[0];
+  const featuredLabel = current || listeningHistory.length ? tr('Продолжить прослушивание', 'Continue listening') : tr('Из медиатеки', 'From your library');
   const liked = useMemo(() => all.filter((t) => t.reaction > 0).slice(0, 16), [all]);
   const forgotten = useMemo(
     () =>
@@ -155,43 +150,58 @@ export function HomePage() {
   }, [all]);
 
   const blocks: Record<HomeBlockId, ReactNode> = {
+    greeting: (
+      <header className="home-heading">
+        <div>
+          <p className="eyebrow">{greeting(language === 'en')}</p>
+          <h1 className="page-title home-greeting">{t('nav.home')}</h1>
+        </div>
+        <a className="btn btn-ghost home-search-link" href="#/search" aria-label={t('titlebar.search')}><MagnifyingGlass size={18} /> {t('titlebar.search')}</a>
+      </header>
+    ),
     featured: (
-      <div className="home-featured">
-        <WaveHero />
-        {current ? (
-          <section className="home-session" aria-label={tr('Текущее прослушивание', 'Now playing')}>
-            <div className="home-session-heading"><span className="session-dot" data-playing={playing} aria-hidden="true" />{playing ? tr('Сейчас играет', 'Now playing') : tr('Продолжить слушать', 'Continue listening')}</div>
+      <section className="home-lead" aria-label={featuredLabel}>
+       {featured && <h2 className="section-title home-lead-title">{featuredLabel}</h2>}
+       <div className="home-featured">
+        {featured ? (
+          <section className="home-session" aria-label={current ? tr('Текущее прослушивание', 'Now playing') : tr('Трек из медиатеки', 'A track from your library')}>
             <div className="home-session-track">
-              <button className="home-session-art" aria-label={tr('Открыть плеер', 'Open player')} onClick={() => setFull(true)}><Swap k={current.id}><Cover url={current.coverUrl} seed={current.album || current.id} size={80} /></Swap></button>
-              <div>
-                <div className="caption dim ellipsis">{player.context?.label ?? tr('Ваша очередь', 'Your queue')}</div>
-                <button className="home-session-title" onClick={() => setFull(true)} title={current.title}><Swap k={current.id}>{current.title}</Swap></button>
-                <p className="small muted ellipsis"><Swap k={current.id}>{current.artist || tr('Неизвестный исполнитель', 'Unknown artist')}</Swap></p>
+              <ListeningArtwork track={featured} compact />
+              <div className="home-session-info">
+                <h3 className="home-session-title">{featured.title}</h3>
+                <p className="home-session-artist"><TrackArtists track={featured} /></p>
+                <div className="home-session-footer">
+                  <button className="home-play-button" type="button" aria-label={current && playing ? tr('Пауза', 'Pause') : tr('Слушать', 'Play')} onClick={() => current
+                    ? controller.toggle()
+                    : void controller.playTracks(recent.map((track) => track.id), 0, { type: 'library', label: recentLabel })}>
+                    {current && playing ? <Pause size={14} weight="fill" /> : <Play size={14} weight="fill" />}
+                  </button>
+                  {current && <HomeSessionTime />}
+                </div>
               </div>
-            </div>
-            <HomeSessionProgress />
-            <div className="home-session-footer">
-              <HomeSessionTime />
-              <button className="play-circle" aria-label={playing ? tr('Пауза', 'Pause') : tr('Продолжить слушать', 'Resume playback')} onClick={() => controller.toggle()}>{playing ? <Pause size={21} weight="fill" /> : <Play size={21} weight="fill" />}</button>
+              {current && <button className="icon-btn home-session-open" type="button" aria-label={tr('Открыть плеер', 'Open player')} title={tr('Открыть плеер', 'Open player')} onClick={() => setFull(true)}><ArrowUpRight size={17} /></button>}
             </div>
           </section>
         ) : (
           <a className="home-discover" href="#/search">
-            <MagnifyingGlass size={28} aria-hidden="true" />
-            <div><span className="caption dim">{tr('За пределами медиатеки', 'Beyond your library')}</span><h2>{tr('Найдите свой новый трек', 'Find your next favorite track')}</h2><p>{tr('Артисты, альбомы и песни из каталога Яндекса.', 'Artists, albums, and tracks across catalogs.')}</p></div>
-            <ArrowUpRight size={22} aria-hidden="true" />
+            <MagnifyingGlass size={25} aria-hidden="true" />
+            <div><h2>{tr('Поиск музыки', 'Find music')}</h2><p>{tr('Артисты, альбомы и песни из каталога.', 'Artists, albums, and songs across the catalog.')}</p></div>
+            <ArrowUpRight size={20} aria-hidden="true" />
           </a>
         )}
-      </div>
+        <WaveHero />
+       </div>
+      </section>
     ),
     shortcuts: all.length > 0 && <nav className="home-shortcuts" aria-label={t('nav.yourMusic')}><a href="#/library"><Books size={19} /> {t('nav.library')} <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> {t('nav.liked')} <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> {t('playlists.title')} <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> {t('nav.stats')}<ArrowUpRight size={15} aria-hidden="true" /></a></nav>,
     recent: recent.length > 0 && (
-        <Rail title={tr('Недавно добавленные', 'Recently added')} href="#/library">
+        <Rail title={recentLabel} href={listeningHistory.length ? '#/stats' : '#/library'}>
           {recent.map((track, i) => (
-            <TrackCard key={track.id} t={track} list={recent} index={i} label={tr('Недавно добавленные', 'Recently added')} />
+            <TrackCard key={track.id} t={track} list={recent} index={i} label={recentLabel} />
           ))}
         </Rail>
       ),
+    forYou: <HomeForYou />,
     liked: liked.length > 0 && (
         <Rail title={t('nav.liked')} href="#/liked">
           {liked.map((track, i) => (
@@ -255,13 +265,7 @@ export function HomePage() {
   };
   return (
     <div className="main-inner home-page">
-      <header className="home-heading">
-        <div>
-          <p className="eyebrow">{new Date().toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <h1 className="page-title home-greeting">{greeting(language === 'en')}<span className="studio-period">.</span></h1>
-        </div>
-        <a className="btn btn-ghost home-search-link" href="#/search" aria-label={t('titlebar.search')}><MagnifyingGlass size={18} /> {t('titlebar.search')}</a>
-      </header>
+      {custom.home.hidden.includes('greeting') && <h1 className="sr-only">{t('nav.home')}</h1>}
       {custom.home.order.filter((id) => !custom.home.hidden.includes(id)).map((id) => {
         if (id in blocks) return <Fragment key={id}>{blocks[id as HomeBlockId]}</Fragment>;
         const block = custom.blocks.find((entry) => entry.id === id);

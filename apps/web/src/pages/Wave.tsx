@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Sparkle, Lightning } from '@phosphor-icons/react';
+import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Lightning } from '@phosphor-icons/react';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
-import { WaveSculpture } from '../components/WaveSculpture.tsx';
+import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
 import { startRadio, useRadio } from '../lib/radio.ts';
+import { useWaveSource } from '../lib/wave-source.ts';
 import { react } from '../components/TrackList.tsx';
-import { methodShort, tracksWord } from '../lib/format.ts';
+import { fmtTime, methodShort, tracksWord } from '../lib/format.ts';
 import { useT } from '../i18n/index.ts';
 import './Wave.css';
 
@@ -23,6 +24,15 @@ const DIVERSITY = [
   { id: 'discover', label: 'Открытия', enLabel: 'Discover' },
 ] as const;
 
+function WaveTrackProgress() {
+  const { position, duration } = useApp(useShallow(({ player }) => ({ position: player.position, duration: player.duration })));
+  const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
+  return <div className="ws-track-progress">
+    <i aria-hidden="true"><span style={{ width: `${progress * 100}%` }} /></i>
+    <div><span>{fmtTime(position)}</span><span>{fmtTime(duration)}</span></div>
+  </div>;
+}
+
 export function WavePage() {
   const { t: tx, tr, language } = useT();
   const isEn = language === 'en';
@@ -34,14 +44,11 @@ export function WavePage() {
   const settings = useApp((s) => s.settings);
   const save = useApp((s) => s.saveSettings);
   const providers = useApp((s) => s.providers);
-  const count = useApp((s) => s.order.length);
+  const order = useApp((s) => s.order);
+  const count = order.length;
   const tracks = useApp((s) => s.tracks);
-  const [source, setSource] = useState<'own' | 'yandex' | 'online'>(p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : 'own');
+  const [source, setSource] = useWaveSource();
   const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (p.context?.type === 'online-radio') setSource('online');
-    else if (p.context?.type === 'wave' || p.context?.type === 'yandex-wave') setSource(p.context.type === 'yandex-wave' ? 'yandex' : 'own');
-  }, [p.context?.type]);
   const yandexConnected = providers.some((x) => x.id === 'yandex' && (x.status === 'connected' || x.hasSecret && x.status === 'error'));
   const activeSource = p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : p.context?.type === 'wave' ? 'own' : null;
   const waveOn = activeSource !== null;
@@ -50,7 +57,10 @@ export function WavePage() {
   const cur = waveOn ? trackOf(p.queue[p.index]?.trackId) : undefined;
   const upcoming = waveOn ? p.queue.slice(p.index + 1, p.index + 6) : [];
   const upcomingCount = waveOn ? Math.max(0, p.queue.length - p.index - 1) : 0;
-  const likes = [...tracks.values()].filter((t) => t.reaction > 0).length;
+  const librarySample = useMemo(() => order.slice(0, 3).flatMap(id => {
+    const track = tracks.get(id);
+    return track ? [track] : [];
+  }), [order, tracks]);
   const mood = settings?.wave.mood ?? 'normal';
   const diversity = settings?.wave.diversity ?? 'balanced';
   const mode = settings?.wave.mode ?? 'normal';
@@ -65,74 +75,97 @@ export function WavePage() {
   return (
     <div className="main-inner wave-studio">
       <header className="ws-header">
-        <a href="#/library" className="ws-library">{tx('nav.library')} <ArrowUpRight size={16} /></a>
+        <h1>{tx('nav.wave')}</h1>
+        <a href="#/library" className="ws-library">{tx('nav.library')} <ArrowUpRight size={15} aria-hidden="true" /></a>
       </header>
-      <section className="ws-stage" aria-labelledby="wave-heading">
-        <div className="ws-stage-copy">
-          <h1 id="wave-heading">{isEn ? <>My<br /><span>Wave</span></> : <>Моя<br /><span>волна</span></>}<span className="ws-title-dot">.</span></h1>
-          <p className="ws-intro">{isEn ? <>Music that feels<br />your rhythm.</> : <>Музыка, которая чувствует<br />ваш ритм.</>}</p>
-          <div className="ws-source" role="group" aria-label={tr('Источник музыки', 'Music source')}>
-            <button aria-pressed={source === 'own'} onClick={() => setSource('own')}><MusicNotes size={16} /> {tr('Моя коллекция', 'My library')}</button>
-            <button aria-pressed={source === 'online'} onClick={() => setSource('online')}><Waveform size={16}/> {tr('Онлайн-радио', 'Online radio')}</button>
-            <button aria-pressed={source === 'yandex'} disabled={!yandexConnected} title={!yandexConnected ? tr('Подключите Яндекс Музыку в настройках', 'Connect Yandex Music in Sources') : undefined} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')} <ArrowUpRight size={14} /></button>
-          </div>
-          <div className="ws-launch-row">
-            <button className="ws-launch" disabled={!selectedActive && (p.waveLoading || radio.loading || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
-              {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}
-              {selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : p.waveLoading || radio.loading ? tr('Подбираю музыку…', 'Picking music…') : source === 'online' ? tr('Включить радио', 'Start radio') : tr('Поймать волну', 'Start My Wave')}
-            </button>
-            {selectedActive && <button className="ws-skip" aria-label={tr('Другой трек', 'Skip track')} onClick={() => void controller.nextTrack()}><SkipForward size={22} weight="fill" /></button>}
-          </div>
-          {unavailable && !selectedActive && <p className="ws-help">{source === 'own' ? <>{tr('Добавьте музыку в ', 'Add music to ')}<a href="#/library">{tr('медиатеку', 'your library')}</a>{tr(', чтобы начать.', ' to start.')}</> : <>{tr('Подключите Яндекс Музыку в ', 'Connect Yandex Music in ')}<a href="#/sources">{tr('источниках', 'Sources')}</a>.</>}</p>}
-          {p.error && <p className="ws-error" role="alert">{p.error}</p>}
-        </div>
-        <div className="ws-art">
-          <WaveSculpture energy={moodIndex / 2} />
-        </div>
-      </section>
-      <section className="ws-tuning" aria-labelledby="wave-tuning">
-        <div className="ws-section-heading"><h2 id="wave-tuning"><SlidersHorizontal size={19} /> {tr('Настроить звучание', 'Tune the stream')}</h2><span aria-live="polite">{saving ? tr('Сохраняю…', 'Saving…') : tr('Для следующих треков', 'Applies to next tracks')}</span></div>
-        {source === 'online' ? <RadioTuning /> : source === 'yandex' ? <YandexWaveTuning /> : <div className="ws-tuning-grid">
-          <fieldset className="ws-control" disabled={!settings || saving}>
-            <legend>01 <span>{tr('Энергия', 'Energy')}</span></legend>
-            <div className="ws-segments ws-moods">{MOODS.map((m, i) => <button key={m.id} aria-pressed={mood === m.id} onClick={() => void update({ mood: m.id })}><span className={`ws-energy-bars bars-${i}`} aria-hidden="true"><i /><i /><i /></span>{isEn ? m.enLabel : m.label}</button>)}</div>
-            <p>{isEn ? MOODS[moodIndex].enCaption : MOODS[moodIndex].caption}</p>
-          </fieldset>
-          <fieldset className="ws-control" disabled={!settings || saving}>
-            <legend>02 <span>{tr('Характер', 'Character')}</span></legend>
-            <div className="ws-segments">{DIVERSITY.map((d) => <button key={d.id} aria-pressed={diversity === d.id} onClick={() => void update({ diversity: d.id })}>{isEn ? d.enLabel : d.label}</button>)}</div>
-            <p>{diversity === 'discover' ? tr('Больше музыки, которую вы ещё не слышали', 'More music you have not heard yet') : diversity === 'familiar' ? tr('Ближе к тому, что уже нравится', 'Closer to what you already love') : tr('Знакомые треки и новые находки', 'Familiar tracks mixed with new discoveries')}</p>
-          </fieldset>
-          <fieldset className="ws-control ws-mix-control" disabled={!settings || saving}>
-            <legend>03 <span>{tr('Подбор для сведения', 'Mix-friendly')}</span></legend>
-            <button className="ws-mix-toggle" role="switch" aria-checked={mode === 'mix'} onClick={() => void update({ mode: mode === 'mix' ? 'normal' : 'mix' })}><span><Lightning size={19} weight={mode === 'mix' ? 'fill' : 'regular'} /> {tr('Для микса', 'For AutoMix')}</span><span className="ws-toggle-track"><i /></span></button>
-            <p>{mode === 'mix' ? tr('Больше совместимых по ритму треков', 'Prioritize tempo- and beat-compatible tracks') : tr('Подбор прежде всего по вашему вкусу', 'Prioritize your listening taste')}</p>
-          </fieldset>
-        </div>}
-      </section>
-      <div className="ws-bottom-grid">
-        <section className="ws-now" aria-labelledby="wave-now">
-          <div className="ws-section-heading"><h2 id="wave-now">{cur ? tr('Сейчас в эфире', 'On air now') : tr('Ваша частота', 'Your frequency')}</h2><Waveform size={19} className="ws-muted" /></div>
-          {cur ? <>
-            <div className="ws-now-track">
-              <Swap k={cur.id}><Cover url={cur.coverUrl} seed={cur.album || cur.id} size={88} /></Swap>
-              <div className="ws-track-copy"><Swap k={cur.id}><h3>{cur.title}</h3><p>{cur.artist}</p></Swap><span className="ws-current-source">{activeSource === 'online' ? tr('Онлайн-радио', 'Online radio') : activeSource === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : tr('Моя коллекция', 'My library')}</span></div>
-              <div className="ws-reactions"><button className={`icon-btn ${cur.reaction > 0 ? 'liked' : ''}`} aria-pressed={cur.reaction > 0} aria-label={tr('Нравится', 'Like')} onClick={() => void react(cur, cur.reaction > 0 ? 0 : 1)}><Heart size={23} weight={cur.reaction > 0 ? 'fill' : 'regular'} /></button><button className="icon-btn" aria-label={tr('Не нравится, убрать из волны', 'Dislike and remove from wave')} onClick={() => void react(cur, -1)}><HeartBreak size={22} /></button></div>
+      <div className="ws-dashboard">
+        <div className="ws-console">
+          <section className="ws-stage" aria-labelledby="wave-station">
+            <h2 id="wave-station">{tr('Источник', 'Source')}</h2>
+            <div className="ws-source" role="group" aria-label={tr('Источник музыки', 'Music source')}>
+              <button aria-pressed={source === 'own'} onClick={() => setSource('own')}><MusicNotes size={16} /> {tr('Моя коллекция', 'My library')}</button>
+              <button aria-pressed={source === 'online'} onClick={() => setSource('online')}><Waveform size={16}/> {tr('Онлайн-радио', 'Online radio')}</button>
+              <button aria-pressed={source === 'yandex'} disabled={!yandexConnected} title={!yandexConnected ? tr('Подключите Яндекс Музыку в настройках', 'Connect Yandex Music in Sources') : undefined} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')} <ArrowUpRight size={14} /></button>
             </div>
-            {p.nextPlan && <div className="ws-transition"><span /> {tr('Следующий переход', 'Next transition')}: {methodShort(p.nextPlan)}</div>}
-          </> : <div className="ws-idle"><div className="ws-idle-mark"><Waveform size={32} /></div><h3>{tr('Всё начинается с вас', 'It starts with you')}</h3><p>{isEn ? <>Like what moves you.<br />My Wave adapts to your taste.</> : <>Лайкайте то, что цепляет.<br />Волна подстроится под ваш вкус.</>}</p><span>{likes > 0 ? tr(`${tracksWord(likes)} в любимом`, `${tracksWord(likes)} liked`) : tr('Первый лайк — начало знакомства', 'Your first like starts personalization')}</span></div>}
-          <details className="ws-about"><summary>{tr('Как волна узнаёт мой вкус?', 'How does My Wave learn my taste?')}</summary><p>{tr('Учитываем лайки, дослушивания и пропуски. «Не нравится» исключает трек из подборки. Ваша коллекция использует рекомендации приложения; источник «Яндекс Музыка» — рекомендации вашего аккаунта.', 'Likes, completions, and skips shape what plays next. Disliking removes a track from rotation. My library uses local recommendations; Yandex Music uses your account feed.')}</p></details>
-        </section>
-        <section className="ws-next" aria-labelledby="wave-next">
-          <div className="ws-section-heading"><h2 id="wave-next">{tr('На подходе', 'Up next')}</h2><span aria-live="polite">{p.waveLoading ? tr('Готовим продолжение…', 'Preparing next tracks…') : upcomingCount > 0 ? tracksWord(upcomingCount) : tr('Без конца и края', 'Endless stream')}</span></div>
-          {p.waveRefillError && <p className="ws-help" role="status">{p.waveRefillError}</p>}
-          {upcoming.length > 0 ? <div className="ws-queue">{upcoming.map((entry, index) => {
-            const t = trackOf(entry.trackId);
-            if (!t) return null;
-            return <button key={entry.entryId} onClick={() => controller.jumpTo(p.index + 1 + index)} aria-label={`${tr('Слушать', 'Play')} ${t.title}, ${t.artist}`}><span className="ws-queue-number">{String(index + 1).padStart(2, '0')}</span><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /><span className="ws-queue-copy"><strong>{t.title}</strong><span>{t.artist}</span></span><Play size={17} weight="fill" className="ws-queue-play" /></button>;
-          })}</div> : <div className="ws-queue-empty"><Sparkle size={27} weight="duotone" /><p>{tr('Оставьте выбор музыке', 'Let the music choose')}</p><span>{isEn ? <>Start the wave and upcoming tracks<br />will appear right here.</> : <>Запустите волну — здесь появятся<br />следующие треки вашей подборки.</>}</span></div>}
-          {upcomingCount > upcoming.length && <button className="btn btn-ghost" onClick={() => useApp.getState().setQueueOpen(true)}>{tr('Вся очередь', 'Full queue')} <ArrowUpRight size={15} /></button>}
-        </section>
+            <div className="ws-launch-row">
+              <button className="ws-launch" disabled={!selectedActive && (p.waveLoading || radio.loading || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
+                {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}
+                {selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : p.waveLoading || radio.loading ? tr('Подбираю музыку…', 'Picking music…') : source === 'online' ? tr('Включить радио', 'Start radio') : tr('Поймать волну', 'Start My Wave')}
+              </button>
+              {selectedActive && <button className="ws-skip" aria-label={tr('Другой трек', 'Skip track')} onClick={() => void controller.nextTrack()}><SkipForward size={22} weight="fill" /></button>}
+            </div>
+            {unavailable && !selectedActive && <p className="ws-help">{source === 'own' ? <>{tr('Добавьте музыку в ', 'Add music to ')}<a href="#/library">{tr('медиатеку', 'your library')}</a>{tr(', чтобы начать.', ' to start.')}</> : <>{tr('Подключите Яндекс Музыку в ', 'Connect Yandex Music in ')}<a href="#/sources">{tr('источниках', 'Sources')}</a>.</>}</p>}
+            {p.error && <p className="ws-error" role="alert">{p.error}</p>}
+          </section>
+          <section className="ws-tuning" aria-labelledby="wave-tuning">
+            <div className="ws-section-heading"><h2 id="wave-tuning"><SlidersHorizontal size={19} /> {tr('Настроить звучание', 'Tune the stream')}</h2><span aria-live="polite">{saving ? tr('Сохраняю…', 'Saving…') : tr('Для следующих треков', 'Applies to next tracks')}</span></div>
+            {source === 'online' ? <RadioTuning /> : source === 'yandex' ? <YandexWaveTuning /> : <div className="ws-tuning-grid">
+              <fieldset className="ws-control" disabled={!settings || saving}>
+                <legend>{tr('Энергия', 'Energy')}</legend>
+                <div className="ws-segments ws-moods">{MOODS.map((m, i) => <button key={m.id} aria-pressed={mood === m.id} onClick={() => void update({ mood: m.id })}><span className={`ws-energy-bars bars-${i}`} aria-hidden="true"><i /><i /><i /></span>{isEn ? m.enLabel : m.label}</button>)}</div>
+                <p>{isEn ? MOODS[moodIndex].enCaption : MOODS[moodIndex].caption}</p>
+              </fieldset>
+              <fieldset className="ws-control" disabled={!settings || saving}>
+                <legend>{tr('Характер', 'Character')}</legend>
+                <div className="ws-segments">{DIVERSITY.map((d) => <button key={d.id} aria-pressed={diversity === d.id} onClick={() => void update({ diversity: d.id })}>{isEn ? d.enLabel : d.label}</button>)}</div>
+                <p>{diversity === 'discover' ? tr('Больше музыки, которую вы ещё не слышали', 'More music you have not heard yet') : diversity === 'familiar' ? tr('Ближе к тому, что уже нравится', 'Closer to what you already love') : tr('Знакомые треки и новые находки', 'Familiar tracks mixed with new discoveries')}</p>
+              </fieldset>
+              <fieldset className="ws-control ws-mix-control" disabled={!settings || saving}>
+                <legend>{tr('Подбор для сведения', 'Mix-friendly')}</legend>
+                <button className="ws-mix-toggle" role="switch" aria-checked={mode === 'mix'} onClick={() => void update({ mode: mode === 'mix' ? 'normal' : 'mix' })}><span><Lightning size={19} weight={mode === 'mix' ? 'fill' : 'regular'} /> {tr('Для микса', 'For AutoMix')}</span><span className="ws-toggle-track"><i /></span></button>
+                <p>{mode === 'mix' ? tr('Больше совместимых по ритму треков', 'Prioritize tempo- and beat-compatible tracks') : tr('Подбор прежде всего по вашему вкусу', 'Prioritize your listening taste')}</p>
+              </fieldset>
+            </div>}
+          </section>
+        </div>
+        <div className="ws-program">
+          <section className="ws-now" aria-labelledby="wave-now">
+            <div className="ws-section-heading">
+              <h2 id="wave-now">{tr('В эфире', 'On air')}</h2>
+              <p className="ws-station-status" role="status" data-playing={p.status === 'playing' && waveOn}>
+                <i aria-hidden="true" />
+                {p.waveLoading || radio.loading ? tr('Подбираю музыку…', 'Picking music…')
+                  : waveOn && p.status === 'buffering' ? tr('Загружаю трек…', 'Loading track…')
+                  : waveOn && p.status === 'playing' ? tr('Играет', 'Playing')
+                  : waveOn && p.status === 'paused' ? tr('На паузе', 'Paused')
+                  : tr('В ожидании запуска', 'Ready to start')}
+              </p>
+            </div>
+            {cur ? <>
+              <div className="ws-now-track">
+                <ListeningArtwork key={cur.id} track={cur} compact />
+                <div className="ws-track-copy">
+                  <Swap k={cur.id}><h3>{cur.title}</h3><p>{cur.artist}</p></Swap>
+                  <span className="ws-current-source">{activeSource === 'online' ? tr('Онлайн-радио', 'Online radio') : activeSource === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : tr('Моя коллекция', 'My library')}</span>
+                  <div className="ws-reactions"><button className={`icon-btn ${cur.reaction > 0 ? 'liked' : ''}`} aria-pressed={cur.reaction > 0} aria-label={tr('Нравится', 'Like')} onClick={() => void react(cur, cur.reaction > 0 ? 0 : 1)}><Heart size={21} weight={cur.reaction > 0 ? 'fill' : 'regular'} /></button><button className="icon-btn" aria-label={tr('Не нравится, убрать из волны', 'Dislike and remove from wave')} onClick={() => void react(cur, -1)}><HeartBreak size={21} /></button></div>
+                </div>
+              </div>
+              <WaveTrackProgress />
+              {p.nextPlan && <div className="ws-transition"><span /> {tr('Следующий переход', 'Next transition')}: {methodShort(p.nextPlan)}</div>}
+            </> : (
+              <div className="ws-idle">
+                {source === 'own' && librarySample.length > 0
+                  ? <div className="ws-library-sleeves">{librarySample.map(track => <ListeningArtwork key={track.id} track={track} compact />)}</div>
+                  : <div className="ws-idle-icon" aria-hidden="true">{source === 'own' ? <MusicNotes size={26} /> : <Waveform size={26} />}</div>}
+                <div>
+                  <h3>{source === 'online' ? tr('Онлайн-радио', 'Online radio') : source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : tr('Моя коллекция', 'My library')}</h3>
+                  <p>{source === 'own' && count ? tracksWord(count) : source === 'yandex' ? tr('Рекомендации вашего аккаунта', 'Recommendations from your account') : source === 'online' ? tr('Подборка по вашему вкусу', 'A mix based on your taste') : tr('Добавьте музыку в медиатеку', 'Add music to your library')}</p>
+                </div>
+              </div>
+            )}
+          </section>
+          <section className="ws-next" aria-labelledby="wave-next">
+            <div className="ws-section-heading"><h2 id="wave-next">{tr('На подходе', 'Up next')}</h2><span aria-live="polite">{p.waveLoading ? tr('Готовим продолжение…', 'Preparing next tracks…') : upcomingCount > 0 ? tracksWord(upcomingCount) : null}</span></div>
+            {p.waveRefillError && <p className="ws-help" role="status">{p.waveRefillError}</p>}
+            {upcoming.length > 0 ? <div className="ws-queue">{upcoming.map((entry, index) => {
+              const t = trackOf(entry.trackId);
+              if (!t) return null;
+              return <button key={entry.entryId} onClick={() => controller.jumpTo(p.index + 1 + index)} aria-label={`${tr('Слушать', 'Play')} ${t.title}, ${t.artist}`}><span className="ws-queue-number">{String(index + 1).padStart(2, '0')}</span><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /><span className="ws-queue-copy"><strong>{t.title}</strong><span>{t.artist}</span></span><Play size={17} weight="fill" className="ws-queue-play" /></button>;
+            })}</div> : <div className="ws-queue-empty"><p>{tr('Запустите волну, чтобы увидеть следующие треки.', 'Start My Wave to see upcoming tracks.')}</p></div>}
+            {upcomingCount > upcoming.length && <button className="btn btn-ghost" onClick={() => useApp.getState().setQueueOpen(true)}>{tr('Вся очередь', 'Full queue')} <ArrowUpRight size={15} /></button>}
+          </section>
+          <details className="ws-about"><summary>{tr('Как собирается подборка?', 'How are tracks picked?')}</summary><p>{tr('Лайки, дослушивания и пропуски влияют на следующие треки. Яндекс Музыка использует рекомендации вашего аккаунта.', 'Likes, completions, and skips shape what comes next. Yandex Music uses recommendations from your account.')}</p></details>
+        </div>
       </div>
     </div>
   );

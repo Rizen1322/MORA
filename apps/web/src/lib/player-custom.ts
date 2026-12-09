@@ -1,10 +1,14 @@
 import { useSyncExternalStore } from 'react';
 import { desktop } from './desktop.ts';
+import { deriveDynamicAccent, relativeLuminance } from './color.ts';
 
 export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'neon-studio' | 'warm-analog' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'center' | 'ambient';
-export type BackdropStyle = 'shader' | 'cover' | 'amoled';
+const PATTERN_BACKDROPS = ['gradient-ascii', 'neon-glyphs', 'pattern-waves', 'micro-slats'] as const;
+export type PatternBackdropStyle = (typeof PATTERN_BACKDROPS)[number];
+export type BackdropStyle = 'shader' | 'cover' | 'amoled' | PatternBackdropStyle;
+export const isPatternBackdropStyle = (value: unknown): value is PatternBackdropStyle => PATTERN_BACKDROPS.some((style) => style === value);
 export type PlayerFontFamily = 'inherit' | 'system' | 'grotesk' | 'mono' | 'serif';
 
 export const OPEN_APPEARANCE_EDITOR = 'mora:open-appearance-editor';
@@ -31,9 +35,11 @@ export const PLAYER_BLOCKS = {
 } as const;
 
 export const HOME_BLOCKS = {
+  greeting: 'Приветствие и поиск',
   featured: 'Волна и текущее прослушивание',
+  recent: 'Недавнее прослушивание',
+  forYou: 'Для тебя',
   shortcuts: 'Быстрые ссылки',
-  recent: 'Недавно добавленные',
   liked: 'Любимое',
   playlists: 'Плейлисты',
   albums: 'Альбомы',
@@ -41,6 +47,10 @@ export const HOME_BLOCKS = {
   import: 'Добавление музыки',
 } as const;
 
+export const SIDEBAR_GROUPS = ['listen', 'collection', 'playlists'] as const;
+export const SIDEBAR_OPTIONAL_ITEMS = ['wave', 'liked', 'stats', 'playlists'] as const;
+export type SidebarGroupId = typeof SIDEBAR_GROUPS[number];
+export type SidebarOptionalItemId = typeof SIDEBAR_OPTIONAL_ITEMS[number];
 export type PlayerBlockId = keyof typeof PLAYER_BLOCKS;
 export type HomeBlockId = keyof typeof HOME_BLOCKS;
 export type CustomBlockId = `custom-${string}`;
@@ -66,6 +76,7 @@ export interface PlayerCustomLayout {
   showControlPanel: boolean;
   showRoomOverlay?: boolean;
   fontFamily: PlayerFontFamily;
+  accent?: string | null;
 }
 
 export interface PlayerCustomConfig {
@@ -73,7 +84,14 @@ export interface PlayerCustomConfig {
   preset: PlayerPresetId;
   scrubberStyle: ScrubberStyle;
   layout: PlayerCustomLayout;
-  home: { order: (HomeBlockId | CustomBlockId)[]; hidden: (HomeBlockId | CustomBlockId)[] };
+  home: {
+    order: (HomeBlockId | CustomBlockId)[];
+    hidden: (HomeBlockId | CustomBlockId)[];
+    fontFamily?: PlayerFontFamily;
+    accent?: string | null;
+  };
+  sidebar: { order: SidebarGroupId[]; hidden: SidebarOptionalItemId[] };
+  dock: { showMixControls: boolean; showNextPreview: boolean; showVolume: boolean };
   app: {
     fontFamily: PlayerFontFamily;
     radius: number | null;
@@ -91,6 +109,7 @@ const PENDING_KEY = STORAGE_KEY + '.pending';
 const STYLE_EL_ID = 'mora-custom-player-css';
 const ALL_BLOCKS = Object.keys(PLAYER_BLOCKS) as PlayerBlockId[];
 const ALL_HOME_BLOCKS = Object.keys(HOME_BLOCKS) as HomeBlockId[];
+const PREVIOUS_HOME_ORDER = ['greeting', 'featured', 'shortcuts', 'recent', 'liked', 'playlists', 'albums', 'forgotten', 'import'];
 
 export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
   label: string;
@@ -210,6 +229,8 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   scrubberStyle: PLAYER_PRESETS.studio.scrubberStyle,
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
   home: { order: ALL_HOME_BLOCKS, hidden: [] },
+  sidebar: { order: [...SIDEBAR_GROUPS], hidden: [] },
+  dock: { showMixControls: true, showNextPreview: false, showVolume: true },
   app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null, showRoomReactions: true },
   blocks: [],
   customCss: '',
@@ -254,7 +275,7 @@ export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформит�
   "preset": "custom",
   "scrubberStyle": "bar",
   "layout": { "showControlPanel": true, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next"], "hiddenBlocks": [] },
-  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import"], "hidden": [] },
+  "home": { "order": ["greeting", "featured", "recent", "forYou", "shortcuts", "liked", "playlists", "albums", "forgotten", "import"], "hidden": [] },
   "blocks": [{ "id": "custom-note", "area": "player", "title": "Мой блок", "text": "Подпись", "href": "#/library" }],
   "customVars": { "--accent": "#ff6b8b" },
   "customCss": "[data-custom-block=custom-note] { border-radius: 0; }"
@@ -273,7 +294,7 @@ const FONT_STACKS: Record<PlayerFontFamily, string> = {
   serif: 'Georgia, "Times New Roman", serif',
 };
 
-function sanitizeIds<T extends string>(raw: unknown, allowed: T[]): T[] {
+function sanitizeIds<T extends string>(raw: unknown, allowed: readonly T[]): T[] {
   return Array.isArray(raw)
     ? [...new Set(raw.filter((id): id is T => allowed.includes(id)))]
     : [];
@@ -302,6 +323,10 @@ function fontChoice(value: unknown): PlayerFontFamily {
   return typeof value === 'string' && Object.hasOwn(FONT_STACKS, value) ? value as PlayerFontFamily : 'inherit';
 }
 
+function accentChoice(value: unknown): string | null {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+}
+
 function radiusChoice(value: unknown, max: number): number | null {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.max(0, Math.min(max, Math.round(value)))
@@ -316,7 +341,7 @@ export function isLocalCssValue(value: string): boolean {
 /** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
 const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|box-shadow|text-shadow|font-(?:family|weight|style|variant.*)|letter-spacing|word-spacing|text-transform|text-decoration(?:-.+)?|opacity|backdrop-filter|accent-color|fill|stroke(?:-.+)?|outline(?:-.+)?|transition(?:-.+)?|animation(?:-.+)?|mix-blend-mode)$/i;
 /** Shell geometry must never come from an AI-generated theme. */
-const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|safe-)/i;
+const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|track-list-row-height|safe-)/i;
 export const isSafeCssVar = (name: string) => !LAYOUT_VAR.test(name);
 const isSafeVar = isSafeCssVar;
 
@@ -337,12 +362,18 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
     ? lay.coverPosition
     : base.layout.coverPosition;
-  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader'
+  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader' || isPatternBackdropStyle(lay?.backdropStyle)
     ? lay.backdropStyle
     : 'shader';
   const blocks = sanitizeBlocks(r.blocks);
   const controlIds = [...base.layout.controlsOrder, ...blocks.filter((block) => block.area === 'player').map((block) => block.id)];
   const homeIds = [...ALL_HOME_BLOCKS, ...blocks.filter((block) => block.area === 'home').map((block) => block.id)];
+  let homeOrder = sanitizeIds(r.home?.order, homeIds);
+  // The greeting used to sit outside the editor, always above the other sections.
+  if (!homeOrder.includes('greeting')) homeOrder.unshift('greeting');
+  if (homeOrder.length === PREVIOUS_HOME_ORDER.length && PREVIOUS_HOME_ORDER.every((id, index) => id === homeOrder[index])) {
+    homeOrder = ALL_HOME_BLOCKS;
+  }
   const customVars: Record<string, string> = {};
   if (r.customVars && typeof r.customVars === 'object') {
     for (const [k, v] of Object.entries(r.customVars)) {
@@ -360,6 +391,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       coverPosition,
       coverRadius: radiusChoice(lay?.coverRadius, 36) ?? base.layout.coverRadius,
       fontFamily: fontChoice(lay?.fontFamily ?? base.layout.fontFamily),
+      accent: accentChoice(lay?.accent),
       controlsOrder: [...new Set([...sanitizeIds(lay?.controlsOrder, controlIds), ...controlIds])],
       hiddenBlocks: sanitizeIds(lay?.hiddenBlocks, controlIds),
       showVinyl: boolChoice(lay?.showVinyl, base.layout.showVinyl),
@@ -371,8 +403,19 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showRoomOverlay: boolChoice(lay?.showRoomOverlay, true),
     },
     home: {
-      order: [...new Set([...sanitizeIds(r.home?.order, homeIds), ...homeIds])],
+      order: [...new Set([...homeOrder, ...homeIds])],
       hidden: sanitizeIds(r.home?.hidden, homeIds),
+      fontFamily: fontChoice(r.home?.fontFamily),
+      accent: accentChoice(r.home?.accent),
+    },
+    sidebar: {
+      order: [...new Set([...sanitizeIds(r.sidebar?.order, SIDEBAR_GROUPS), ...SIDEBAR_GROUPS])],
+      hidden: sanitizeIds(r.sidebar?.hidden, SIDEBAR_OPTIONAL_ITEMS),
+    },
+    dock: {
+      showMixControls: boolChoice(r.dock?.showMixControls, true),
+      showNextPreview: boolChoice(r.dock?.showNextPreview, DEFAULT_PLAYER_CUSTOM.dock.showNextPreview),
+      showVolume: boolChoice(r.dock?.showVolume, true),
     },
     app: {
       fontFamily: fontChoice(r.app?.fontFamily),
@@ -481,6 +524,18 @@ function declarations(vars: Record<string, string>): string {
   return Object.entries(vars).map(([name, value]) => name + ': ' + value + ';').join('\n');
 }
 
+function scopedAccentVars(accent: string): Record<string, string> {
+  const rgb: [number, number, number] = [1, 3, 5].map((offset) => parseInt(accent.slice(offset, offset + 2), 16)) as [number, number, number];
+  const onAccent = relativeLuminance(rgb) > 0.179 ? '#000000' : '#ffffff';
+  return {
+    ...accentVars({ '--accent': accent, '--on-accent': onAccent, '--accent-soft': deriveDynamicAccent(rgb).accentSoft }),
+    // Keep the text legible on every point of the button background.
+    '--btn-primary-bg': 'var(--accent)',
+    '--btn-primary-hover': 'var(--accent)',
+    '--play-circle-bg': 'var(--accent)',
+  };
+}
+
 function localCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
   if (!raw.trim() || typeof CSSStyleSheet === 'undefined') return { scoped: '', rootTokens: '', skipped: [] };
   const sheet = new CSSStyleSheet();
@@ -575,7 +630,21 @@ export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
   }
   // The editor is portalled outside #root so a theme can always be repaired.
   const { scoped, rootTokens } = localCss(cfg.customCss);
+  const home = {
+    ...(cfg.home.accent ? scopedAccentVars(cfg.home.accent) : {}),
+    ...(cfg.home.fontFamily && cfg.home.fontFamily !== 'inherit' ? {
+      '--font-ui': FONT_STACKS[cfg.home.fontFamily],
+      '--font-display': FONT_STACKS[cfg.home.fontFamily],
+      'font-family': 'var(--font-ui)',
+    } : {}),
+  };
+  const lightHome = cfg.home.accent
+    ? '.home-page { --accent-soft: color-mix(in srgb, var(--accent) 45%, black); }'
+    : '';
   const combined = ':root[data-mora-personalized] {\n' + declarations(vars) + '\n}\n'
+    + (Object.keys(home).length ? '.home-page {\n' + declarations(home) + '\n}\n' : '')
+    + (lightHome ? ':root[data-theme="light"] ' + lightHome + '\n' : '')
+    + (cfg.layout.accent ? '.full-player {\n' + declarations(scopedAccentVars(cfg.layout.accent)) + '\n}\n' : '')
     + rootTokens
     + (scoped ? '\n@scope (#root, [data-mora-app-overlay]) {\n' + scoped + '\n}' : '');
   if (el.textContent !== combined) el.textContent = combined;
@@ -609,6 +678,7 @@ export function applyPlayerPreset(presetId: Exclude<PlayerPresetId, 'custom'>): 
     layout: {
       ...p.layout,
       showRoomOverlay: currentConfig.layout.showRoomOverlay,
+      accent: currentConfig.layout.accent,
       controlsOrder: [...p.layout.controlsOrder, ...currentConfig.layout.controlsOrder.filter((id) => id.startsWith('custom-'))],
       hiddenBlocks: currentConfig.layout.hiddenBlocks.filter((id) => id.startsWith('custom-')),
     },

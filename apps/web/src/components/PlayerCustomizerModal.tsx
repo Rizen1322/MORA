@@ -5,6 +5,7 @@ import {
   ACCENT_PRESETS,
   AI_STYLE_PROMPT_TEMPLATE,
   applyPlayerPreset,
+  DEFAULT_PLAYER_CUSTOM,
   exportPlayerCustomJson,
   HOME_BLOCKS,
   importPlayerCustomJson,
@@ -16,6 +17,7 @@ import {
   PLAYER_PRESETS,
   resetPlayerCustom,
   savePlayerCustom,
+  SIDEBAR_OPTIONAL_ITEMS,
   usePlayerCustom,
   type BackdropStyle,
   type CoverPosition,
@@ -24,6 +26,8 @@ import {
   type PlayerCustomConfig,
   type PlayerPresetId,
   type ScrubberStyle,
+  type SidebarGroupId,
+  type SidebarOptionalItemId,
 } from '../lib/player-custom.ts';
 import {
   AI_PLUGIN_PROMPT_TEMPLATE,
@@ -46,6 +50,7 @@ import { useT } from '../i18n/index.ts';
 export { OPEN_APPEARANCE_EDITOR, openAppearanceEditor };
 
 type Tab = 'style' | 'layout' | 'code' | 'plugins';
+type LayoutArea = CustomBlock['area'] | 'sidebar' | 'dock';
 const FONTS: Record<PlayerFontFamily, [string, string]> = {
   inherit: ['Стандартный MORA', 'Default MORA'],
   system: ['Системный', 'System UI'],
@@ -70,6 +75,7 @@ const PLAYER_BLOCK_EN: Record<string, string> = {
   next: 'Up next track',
 };
 const HOME_BLOCK_EN: Record<string, string> = {
+  greeting: 'Greeting and search',
   featured: 'My Wave and now playing',
   shortcuts: 'Quick shortcuts',
   recent: 'Recently added',
@@ -79,6 +85,58 @@ const HOME_BLOCK_EN: Record<string, string> = {
   forgotten: 'Long unplayed',
   import: 'Add music',
 };
+const SIDEBAR_GROUP_LABELS: Record<SidebarGroupId, [string, string]> = {
+  listen: ['Главная, поиск и волна', 'Home, search, and wave'],
+  collection: ['Медиатека', 'Your music'],
+  playlists: ['Плейлисты', 'Playlists'],
+};
+const SIDEBAR_ITEM_LABELS: Record<SidebarOptionalItemId, [string, string]> = {
+  wave: ['Моя волна', 'My Wave'],
+  liked: ['Любимое', 'Liked'],
+  stats: ['Статистика', 'Stats'],
+  playlists: ['Плейлисты', 'Playlists'],
+};
+
+function AccentPalette({ color, label, inheritsApp = false, onChange }: {
+  color?: string | null; label: string; inheritsApp?: boolean; onChange: (value: string | null) => void;
+}) {
+  const { tr } = useT();
+  return (
+    <div className="pc-accent-swatches" role="group" aria-label={label}>
+      {ACCENT_PRESETS.map(swatch => {
+        const selected = swatch.color === null ? !color : color?.toLowerCase() === swatch.color;
+        const name = inheritsApp && swatch.color === null ? tr('Как в приложении', 'Follow app') : tr(swatch.label, swatch.enLabel);
+        return (
+          <button key={swatch.id} type="button" className={`pc-accent-swatch${selected ? ' active' : ''}`}
+            onClick={() => onChange(swatch.color)} aria-pressed={selected}>
+            <i style={swatch.color ? { background: swatch.color } : undefined} />
+            <span>{name}</span>
+          </button>
+        );
+      })}
+      <label className="pc-accent-swatch pc-accent-picker">
+        <input type="color" value={color && /^#[0-9a-f]{6}$/i.test(color) ? color : '#4ade9a'} onChange={event => onChange(event.target.value)} aria-label={tr('Выбрать свой цвет акцента', 'Pick custom accent color')} />
+        <span>{tr('Свой цвет', 'Custom color')}</span>
+      </label>
+    </div>
+  );
+}
+
+function FontPicker({ label, value = 'inherit', inheritsApp = false, onChange }: {
+  label: string; value?: PlayerFontFamily; inheritsApp?: boolean; onChange: (value: PlayerFontFamily) => void;
+}) {
+  const { tr } = useT();
+  return (
+    <label className="pc-row">
+      <span>{label}</span>
+      <select className="select" value={value} onChange={event => onChange(event.target.value as PlayerFontFamily)}>
+        {Object.entries(FONTS).map(([id, [ru, en]]) => (
+          <option key={id} value={id}>{inheritsApp && id === 'inherit' ? tr('Как в приложении', 'Follow app') : tr(ru, en)}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
 const fill = (value: number, min: number, max: number) => ({ '--fill': `${(value - min) / (max - min) * 100}%` } as CSSProperties);
 
 export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
@@ -96,7 +154,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
   const unsafePluginScripts = usePluginUnsafeScripts();
   const [unsafeBusy, setUnsafeBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('style');
-  const [area, setArea] = useState<CustomBlock['area']>('player');
+  const [area, setArea] = useState<LayoutArea>('player');
   const [editing, setEditing] = useState<CustomBlock['id'] | null>(null);
   const [cssDraft, setCssDraft] = useState(cfg.customCss);
   const [accentVar, setAccentVar] = useState(cfg.customVars['--accent'] ?? '');
@@ -192,9 +250,17 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
   };
 
   const addBlock = () => {
+    if (area !== 'player' && area !== 'home') return;
     const id = `custom-${crypto.randomUUID()}` as const;
     commit({ ...cfg, blocks: [...cfg.blocks, { id, area, title: tr('Новый блок', 'New block'), text: '' }] });
     setEditing(id);
+  };
+
+  const moveSidebarGroup = (index: number, target: number) => {
+    const order = [...cfg.sidebar.order];
+    order.splice(target, 0, ...order.splice(index, 1));
+    commit({ ...cfg, sidebar: { ...cfg.sidebar, order } });
+    setStatus(tr(`Раздел перемещён на позицию ${target + 1} из ${order.length}`, `Moved section to position ${target + 1} of ${order.length}`));
   };
 
   const patchBlock = (id: CustomBlock['id'], patch: Partial<CustomBlock>) => {
@@ -402,40 +468,9 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
           {tab === 'style' && (
             <div className="pc-section">
               <div className="pc-label">{tr('Акцентный цвет', 'Accent color')}</div>
-              <div className="pc-accent-swatches" role="group" aria-label={tr('Палитра акцента', 'Accent palette')}>
-                {ACCENT_PRESETS.map((swatch) => {
-                  const selected = swatch.color === null ? !activeAccent : activeAccent?.toLowerCase() === swatch.color;
-                  return (
-                    <button
-                      key={swatch.id}
-                      type="button"
-                      className={`pc-accent-swatch${selected ? ' active' : ''}`}
-                      onClick={() => applyAccentPreset(swatch.color)}
-                      aria-pressed={selected}
-                    >
-                      <i style={swatch.color ? { background: swatch.color } : undefined} />
-                      <span>{tr(swatch.label, swatch.enLabel)}</span>
-                    </button>
-                  );
-                })}
-                <label className="pc-accent-swatch pc-accent-picker" title={tr('Свой цвет', 'Custom color')}>
-                  <input
-                    type="color"
-                    value={activeAccent && /^#[0-9a-f]{6}$/i.test(activeAccent) ? activeAccent : '#4ade9a'}
-                    onChange={(e) => applyAccentPreset(e.target.value)}
-                    aria-label={tr('Выбрать свой цвет акцента', 'Pick custom accent color')}
-                  />
-                  <span>{tr('Свой', 'Custom')}</span>
-                </label>
-              </div>
-
-              <label className="pc-row">
-                <span>{tr('Шрифт приложения', 'App font')}</span>
-                <select className="select" value={cfg.app.fontFamily}
-                  onChange={(event) => commit({ ...cfg, app: { ...cfg.app, fontFamily: event.target.value as PlayerFontFamily } })}>
-                  {Object.entries(FONTS).map(([id, [ru, en]]) => <option key={id} value={id}>{tr(ru, en)}</option>)}
-                </select>
-              </label>
+              <AccentPalette color={activeAccent} label={tr('Акцент приложения', 'App accent')} onChange={applyAccentPreset} />
+              <FontPicker label={tr('Шрифт приложения', 'App font')} value={cfg.app.fontFamily}
+                onChange={fontFamily => commit({ ...cfg, app: { ...cfg.app, fontFamily } })} />
               <div className="pc-row pc-slider-row">
                 <label htmlFor="app-radius"><span className="pc-row-title">{tr('Скругление карточек и панелей', 'Card & panel rounding')}</span><span className="caption muted">{tr('Влияет на карточки, панели и док', 'Applies to cards, panels, and dock')}</span></label>
                 <div className="pc-slider-control">
@@ -522,20 +557,6 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 ))}
               </div>
 
-              <div className="pc-row">
-                <div>
-                  <div className="pc-row-title">{tr('Шрифт плеера', 'Player font')}</div>
-                  <div className="caption muted">{tr('Меняет типографику заголовка и исполнителя', 'Changes track title and artist typography')}</div>
-                </div>
-                <select
-                  className="select"
-                  value={cfg.layout.fontFamily}
-                  onChange={(e) => patchLayout({ fontFamily: e.target.value as PlayerFontFamily })}
-                >
-                  {Object.entries(FONTS).map(([id, [ru, en]]) => <option key={id} value={id}>{tr(ru, en)}</option>)}
-                </select>
-              </div>
-
               <div className="pc-row pc-slider-row">
                 <div>
                   <div className="pc-row-title">{tr('Скругление обложки', 'Cover art rounding')}</div>
@@ -564,8 +585,22 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
               <div className="pc-segmented pc-areas" role="group" aria-label={tr('Раздел приложения', 'App section')}>
                 <button type="button" className={`pc-seg-btn ${area === 'player' ? 'active' : ''}`} aria-pressed={area === 'player'} onClick={() => setArea('player')}>{tr('Полный плеер', 'Full player')}</button>
                 <button type="button" className={`pc-seg-btn ${area === 'home' ? 'active' : ''}`} aria-pressed={area === 'home'} onClick={() => setArea('home')}>{tr('Главная', 'Home')}</button>
+                <button type="button" className={`pc-seg-btn ${area === 'sidebar' ? 'active' : ''}`} aria-pressed={area === 'sidebar'} onClick={() => setArea('sidebar')}>{tr('Боковое меню', 'Sidebar')}</button>
+                <button type="button" className={`pc-seg-btn ${area === 'dock' ? 'active' : ''}`} aria-pressed={area === 'dock'} onClick={() => setArea('dock')}>{tr('Нижняя панель плеера', 'Player bar')}</button>
               </div>
+              {area === 'home' && <>
+                <div className="pc-label">{tr('Акцент главной', 'Home accent')}</div>
+                <AccentPalette color={cfg.home.accent} label={tr('Акцент главной', 'Home accent')} inheritsApp
+                  onChange={accent => commit({ ...cfg, home: { ...cfg.home, accent } }, 'home-accent')} />
+                <FontPicker label={tr('Шрифт главной', 'Home font')} value={cfg.home.fontFamily} inheritsApp
+                  onChange={fontFamily => commit({ ...cfg, home: { ...cfg.home, fontFamily } })} />
+              </>}
               {area === 'player' && <>
+                <div className="pc-label">{tr('Акцент полного плеера', 'Fullscreen player accent')}</div>
+                <AccentPalette color={cfg.layout.accent} label={tr('Акцент полного плеера', 'Fullscreen player accent')} inheritsApp
+                  onChange={accent => commit({ ...cfg, preset: 'custom', layout: { ...cfg.layout, accent } }, 'player-accent')} />
+                <FontPicker label={tr('Шрифт плеера', 'Player font')} value={cfg.layout.fontFamily} inheritsApp
+                  onChange={fontFamily => patchLayout({ fontFamily })} />
                 <div className="pc-label">{tr('Расположение обложки', 'Cover placement')}</div>
                 <div className="pc-segmented">
                   {([
@@ -592,11 +627,16 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                         ['shader', tr('Живой градиент', 'Live shader')],
                         ['cover', tr('Размытая обложка', 'Blurred cover')],
                         ['amoled', tr('Чистый чёрный', 'Pure black')],
+                        ['gradient-ascii', tr('ASCII-градиент', 'ASCII gradient')],
+                        ['neon-glyphs', tr('Неоновые символы', 'Neon glyphs')],
+                        ['pattern-waves', tr('Контурные волны', 'Contour waves')],
+                        ['micro-slats', tr('Микрорешётка', 'Micro slats')],
                       ] as [BackdropStyle, string][]).map(([id, label]) => (
                         <button
                           key={id}
                           type="button"
                           className={`pc-seg-btn ${(cfg.layout.backdropStyle ?? 'shader') === id ? 'active' : ''}`}
+                          aria-pressed={(cfg.layout.backdropStyle ?? 'shader') === id}
                           onClick={() => patchLayout({ backdropStyle: id })}
                         >
                           {label}
@@ -638,7 +678,64 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                   </label>
                 </div>
               </>}
-              <div className="pc-label">{tr('Блоки и порядок', 'Blocks & order')}</div>
+              {area === 'sidebar' && <>
+                <div className="pc-label">{tr('Порядок разделов', 'Section order')}</div>
+                <div className="pc-order-list">
+                  {cfg.sidebar.order.map((id, index) => {
+                    const label = tr(...SIDEBAR_GROUP_LABELS[id]);
+                    return (
+                      <div className="pc-order-item" key={id}>
+                        <span>{label}</span>
+                        <div className="pc-order-btns">
+                          <button type="button" className="icon-btn" disabled={index === 0} onClick={() => moveSidebarGroup(index, index - 1)} aria-label={tr(`Выше «${label}»`, `Move "${label}" up`)}><ArrowUp size={16} /></button>
+                          <button type="button" className="icon-btn" disabled={index === cfg.sidebar.order.length - 1} onClick={() => moveSidebarGroup(index, index + 1)} aria-label={tr(`Ниже «${label}»`, `Move "${label}" down`)}><ArrowDown size={16} /></button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="pc-label">{tr('Пункты меню', 'Menu items')}</div>
+                <div className="pc-toggles">
+                  {SIDEBAR_OPTIONAL_ITEMS.map(id => (
+                    <label className="pc-toggle" key={id}>
+                      <span>{tr(...SIDEBAR_ITEM_LABELS[id])}</span>
+                      <input type="checkbox" checked={!cfg.sidebar.hidden.includes(id)} onChange={event => {
+                        const hiddenItems = event.target.checked ? cfg.sidebar.hidden.filter(item => item !== id) : [...cfg.sidebar.hidden, id];
+                        commit({ ...cfg, sidebar: { ...cfg.sidebar, hidden: hiddenItems } });
+                      }} />
+                    </label>
+                  ))}
+                </div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => commit({ ...cfg, sidebar: DEFAULT_PLAYER_CUSTOM.sidebar })}>
+                  {tr('Сбросить боковое меню', 'Reset sidebar')}
+                </button>
+              </>}
+              {area === 'dock' && <>
+                <div className="pc-toggles">
+                  {([
+                    ['showMixControls', tr('Действия AutoMix', 'AutoMix actions')],
+                    ['showNextPreview', tr('«Дальше» справа над управлением', 'Up next above right controls')],
+                    ['showVolume', tr('Регулятор громкости', 'Volume control')],
+                  ] as const).map(([id, label]) => (
+                    <label className="pc-toggle" key={id}>
+                      <span>{label}</span>
+                      <input type="checkbox" checked={cfg.dock[id]}
+                        onChange={event => commit({ ...cfg, dock: { ...cfg.dock, [id]: event.target.checked } })} />
+                    </label>
+                  ))}
+                </div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => commit({ ...cfg, dock: DEFAULT_PLAYER_CUSTOM.dock })}>
+                  {tr('Сбросить нижнюю панель', 'Reset player bar')}
+                </button>
+              </>}
+              {(area === 'home' || area === 'player') && <>
+              <div className="pc-row">
+                <div className="pc-label">{tr('Порядок и видимость блоков', 'Block order and visibility')}</div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                  if (area === 'home') commit({ ...cfg, home: { ...cfg.home, order: DEFAULT_PLAYER_CUSTOM.home.order, hidden: [] } });
+                  else patchLayout({ controlsOrder: DEFAULT_PLAYER_CUSTOM.layout.controlsOrder, hiddenBlocks: [] });
+                }}>{tr('Сбросить раскладку', 'Reset layout')}</button>
+              </div>
               <div className="pc-order-list">
                 {order.map((id, idx) => {
                   const block = cfg.blocks.find((entry) => entry.id === id);
@@ -687,6 +784,7 @@ export function PlayerCustomizerModal({ onClose }: { onClose: () => void }) {
                 })}
               </div>
               <button type="button" className="btn btn-secondary btn-sm pc-add-block" disabled={cfg.blocks.length >= 24} onClick={addBlock}><Plus size={16} /> {tr('Добавить свой блок', 'Add custom block')}</button>
+              </>}
             </div>
           )}
 

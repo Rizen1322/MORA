@@ -580,6 +580,27 @@ export class YandexProvider implements Provider {
 
   private waveSettingsCache?: { at: number; groups: YandexWaveSetting[] };
 
+  /** Browse recommendations without importing audio, touching the playback buffer, or sending feedback. */
+  async wavePreview(seeds: string[] = [], signal?: AbortSignal): Promise<ExternalTrack[]> {
+    const result = await this.call<{ sequence?: { track: YTrack }[] }>('POST', '/rotor/session/new', {
+      seeds: [...new Set(['user:onyourwave', ...seeds])],
+      includeTracksInResponse: true,
+      interactive: true,
+    }, undefined, false, signal);
+    const items: ExternalTrack[] = [];
+    const seen = new Set<string>();
+    for (const { track } of result.sequence ?? []) {
+      if (!track?.id) continue;
+      const item = this.external(track);
+      const id = item.externalId.split(':')[0];
+      if (!item.playable || seen.has(id) || this.localReactionFor?.(item.externalId) === -1 || this.localReactionFor?.(id) === -1) continue;
+      seen.add(id);
+      items.push(item);
+      if (items.length >= 5) break;
+    }
+    return items;
+  }
+
   /** Labels and serialized seeds belong to the provider, never approximate local moods. */
   async waveSettings(): Promise<{ groups: YandexWaveSetting[] }> {
     if (this.waveSettingsCache && Date.now() - this.waveSettingsCache.at < 300_000) return { groups: this.waveSettingsCache.groups };

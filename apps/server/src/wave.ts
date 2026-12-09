@@ -12,7 +12,7 @@ export class WaveService {
   ) {}
 
   /** offline: only songs that play without the network (files, downloads), as the offline wave needs. */
-  private library(offline = false): RecTrack[] {
+  private library(offline = false, collectionOnly = false): RecTrack[] {
     const online = offline
       ? new Set((q(this.db, "SELECT DISTINCT track_id FROM track_sources WHERE kind = 'remote'").all() as { track_id: string }[]).map((r) => r.track_id))
       : null;
@@ -27,7 +27,7 @@ export class WaveService {
         return [r.content_hash, { features: a.features ?? null, bpm: a.bpm ?? null, camelot: a.camelot || null }];
       }),
     );
-    return this.lib.all().map((t) => {
+    return this.lib.all().filter((t) => !collectionOnly || t.saved !== 0).map((t) => {
       const f = feats.get(t.content_hash);
       return {
         id: t.id,
@@ -44,7 +44,7 @@ export class WaveService {
     });
   }
 
-  next(input: { currentId: string | null; session: string[]; mood: WaveMood; diversity: WaveDiversity; mix?: boolean; count: number; exclude?: string[]; offline?: boolean }): WavePick[] {
+  next(input: { currentId: string | null; session: string[]; mood: WaveMood; diversity: WaveDiversity; mix?: boolean; count: number; exclude?: string[]; offline?: boolean; preview?: boolean }): WavePick[] {
     const reactions = q(this.db, 'SELECT track_id, value FROM reactions').all() as { track_id: string; value: number }[];
     const likes = new Set(reactions.filter((r) => r.value > 0).map((r) => r.track_id));
     const dislikes = new Set(reactions.filter((r) => r.value < 0).map((r) => r.track_id));
@@ -66,13 +66,13 @@ export class WaveService {
       }),
     );
     const picks = recommendNext(
-      this.library(input.offline),
+      this.library(input.offline, input.preview),
       { likes, dislikes, plays, now: Date.now() },
       { currentId: input.currentId, session: input.session.slice(-200), mood: input.mood, diversity: input.diversity, mix: input.mix, exclude: new Set(input.exclude ?? []) },
       Math.max(1, Math.min(10, input.count)),
     );
     // get candidates analyzed early so their transitions can be planned
-    this.analysis.prioritize(
+    if (!input.preview) this.analysis.prioritize(
       picks.map((p) => p.id),
       PRIORITY.wave,
     );

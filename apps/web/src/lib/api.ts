@@ -300,7 +300,15 @@ export type UiTheme = 'dark' | 'amoled' | 'dynamic' | 'light';
 export interface AppSettings {
   automix: AutoMixSettings;
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode?: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio?: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: UiTheme };
+  ui: {
+    showDiagnostics: boolean;
+    motion?: 'system' | 'full' | 'reduced';
+    graphics?: 'auto' | 'canvas';
+    theme?: UiTheme;
+    compactTrackRows?: boolean;
+    showTrackArtwork?: boolean;
+    showTrackDuration?: boolean;
+  };
   sound: SoundSettings;
   yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean; uncensored: boolean };
   downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
@@ -688,8 +696,8 @@ export const api = {
       ...(catchUp !== undefined ? { catchUp } : {}),
     }),
   transitions: (limit = 30) => req<{ items: TransitionLogItem[] }>('GET', `/api/automix/log?limit=${limit}`),
-  waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[]; offline?: boolean }) =>
-    req<{ picks: WavePick[] }>('POST', '/api/wave/next', b),
+  waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[]; offline?: boolean; preview?: boolean }, signal?: AbortSignal) =>
+    req<{ picks: WavePick[] }>('POST', '/api/wave/next', b, signal),
   startPlay: (trackId: string, context: string) => req<{ id: number }>('POST', '/api/plays', { trackId, context }),
   endPlay: (id: number, playedMs: number, endReason: string, transitionId?: string) => req('PATCH', `/api/plays/${id}`, { playedMs, endReason, transitionId }),
   history: (limit = 200) => req<{ items: HistoryItem[] }>('GET', `/api/history?limit=${limit}`),
@@ -801,6 +809,7 @@ export const api = {
   providerSearch: (id: string, q: string) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`),
   providerImport: (id: string, track: ExternalTrack, playback?: boolean) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track, playback }),
   yandexWaveSettings: () => req<{ groups: { id: string; name: string; values: { name: string; seed: string }[] }[] }>('GET', '/api/providers/yandex/wave/settings'),
+  yandexWavePreview: (signal?: AbortSignal) => req<{ items: ExternalTrack[] }>('GET', '/api/providers/yandex/wave/preview', undefined, signal),
   yandexWave: (session?: string | null, options: { queue?: string[]; count?: number; batchId?: string | null; fresh?: boolean; seed?: string } = {}) =>
     req<{ sessionId: string; batchId: string | null; items: { yandexId: string; title: string; artist: string; trackId: string | null }[] }>(
       'POST',

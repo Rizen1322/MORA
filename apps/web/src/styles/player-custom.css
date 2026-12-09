@@ -85,6 +85,25 @@
   transform: translate(-50%, -50%) scale(1);
 }
 
+.mini-wave-strip :is(.simple-seek.is-mini, .wf-seekbar.is-mini, .seekbar.is-mini) { height: 18px; }
+.mini-wave-strip .simple-seek.is-mini .simple-seek-track { height: 4px; }
+.mini-wave-strip .simple-seek:is(:hover, :focus-visible, .is-dragging) .simple-seek-track { height: 8px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .mini-wave-strip :is(.simple-seek-track, .wf-canvas, .seekbar .track) {
+    transform: scaleX(var(--mini-stretch, 1));
+    transform-origin: var(--mini-stretch-origin, center);
+    transition: transform 330ms cubic-bezier(.2, 1.65, .42, 1), height 150ms var(--ease);
+  }
+  :root:not([data-motion="reduced"]) .mini-wave-strip[data-stretching] :is(.simple-seek-track, .wf-canvas, .seekbar .track) {
+    transition: height 110ms var(--ease);
+  }
+}
+:root[data-motion="reduced"] .mini-wave-strip .simple-seek-track { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mini-wave-strip .simple-seek-track { transition: none; }
+}
+
 /* Defaults use low specificity so the editor can target a component by class. */
 .app {
   color: var(--text);

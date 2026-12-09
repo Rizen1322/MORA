@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowBendDownRight, ArrowClockwise, ArrowSquareOut, Clock, DotsThree, DownloadSimple, Heart, ListPlus, MagnifyingGlass, Play, Plus, Radio, SpinnerGap, Swap, X } from '@phosphor-icons/react';
+import { ArrowBendDownRight, ArrowClockwise, ArrowSquareOut, Clock, DotsThree, DownloadSimple, Heart, ListPlus, Play, Plus, Radio, SpinnerGap, Swap } from '@phosphor-icons/react';
 import { useIntentWarmup } from '../lib/intent-warmup.ts';
 import { startRadio } from '../lib/radio.ts';
 import { asCatalog, ensurePublic, SOURCE_LABEL } from '../lib/public-tracks.ts';
+import { SearchControls, SearchEmpty } from '../components/SearchControls.tsx';
 import { VersionTags } from '../components/VersionTags.tsx';
 import { api, type PublicSource, type PublicTrack, type Track } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
@@ -58,9 +59,9 @@ export function SearchPage() {
   const [settled, setSettled] = useState(query.trim());
   const [slots, setSlots] = useState<Partial<Record<PublicSource, Slot>>>({});
   const { recent, remember, clear } = useRecentSearches();
-  const [selected, setSelected] = useState<string | null>(null);
   const controllers = useRef(new Map<PublicSource, AbortController>());
   const input = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const providers = useApp((s) => s.providers);
   const yandex = providers.find((p) => p.id === 'yandex')?.status === 'connected';
   const tracks = useApp((s) => s.tracks), order = useApp((s) => s.order);
@@ -74,7 +75,7 @@ export function SearchPage() {
     controllers.current.get(src)?.abort();
     const ctl = new AbortController();
     controllers.current.set(src, ctl);
-    setSlots((s) => ({ ...s, [src]: { displayedQuery: q, items: [], ...s[src], status: 'loading', error: undefined } }));
+    setSlots((s) => ({ ...s, [src]: { displayedQuery: q, items: [], status: 'loading' } }));
     api.publicSearch(src, q, ctl.signal)
       .then((r) => { if (!ctl.signal.aborted) setSlots((s) => ({ ...s, [src]: { status: 'done', items: r.items, displayedQuery: q } })); })
       .catch((e) => { if (!ctl.signal.aborted) setSlots((s) => ({ ...s, [src]: { status: 'error', items: [], displayedQuery: q, error: (e as Error).message } })); });
@@ -83,7 +84,6 @@ export function SearchPage() {
   useEffect(() => {
     for (const c of controllers.current.values()) c.abort();
     controllers.current.clear();
-    setSelected(null);
     history.replaceState(null, '', `#/search?${new URLSearchParams({ q: settled, src: filter })}`);
     if (!settled) { setSlots({}); return; }
     for (const src of filter === 'all' ? REMOTE : REMOTE.includes(filter as PublicSource) ? [filter as PublicSource] : []) run(src, settled);
@@ -97,13 +97,16 @@ export function SearchPage() {
       && parts.every((p) => `${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase('ru').replace(/ё/g, 'е').includes(p)));
   }, [settled, filter, order, tracks, hidden]);
 
-  // One flat list for the keyboard, in the same fixed section order as on screen.
   const limit = filter === 'all' ? 6 : 50;
   const localShown = filter === 'all' ? local.slice(0, 4) : local;
-  const sections = REMOTE.filter((s) => settled && slots[s] && (filter === 'all' || filter === s))
-    .map((s) => ({ src: s, slot: slots[s]!, items: slots[s]!.items.slice(0, limit) }));
-  const keys = [...localShown.map((t) => `local:${t.id}`),
-    ...sections.flatMap(({ src, slot, items }) => slot.displayedQuery === settled ? items.filter((t) => t.playable).map((t) => `${src}:${t.externalId}`) : [])];
+  const sources = filter === 'all' ? REMOTE : REMOTE.filter((src) => src === filter);
+  const sections = settled ? sources.map((src) => {
+    const current = slots[src];
+    const slot: Slot = current?.displayedQuery === settled ? current : { status: 'loading', items: [], displayedQuery: settled };
+    return { src, slot, items: slot.items.slice(0, limit) };
+  }) : [];
+  const waiting = query.trim() !== settled || sections.some(({ slot }) => slot.status === 'loading');
+  const noMatches = !!settled && !waiting && !local.length && sections.every(({ slot }) => slot.status === 'done' && !slot.items.length);
 
   const playPublic = (src: PublicSource, i: number) => {
     const slot = slots[src]!;
@@ -111,63 +114,70 @@ export function SearchPage() {
     void publicPlayer.play(slot.items.map(asCatalog), i, { type: 'search', label: `${SOURCE_LABEL[src]} · ${slot.displayedQuery}` });
   };
   const playLocal = (i: number) => { remember(settled); void controller.playTracks(localShown.map((t) => t.id), i, { type: 'search', label: settled }); };
-  const activate = (key: string) => {
-    const [src, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
-    if (src === 'local') playLocal(localShown.findIndex((t) => t.id === id));
-    else playPublic(src as PublicSource, slots[src as PublicSource]!.items.findIndex((t) => t.externalId === id));
+  const moveResultFocus = (event: KeyboardEvent) => {
+    if (query.trim() !== settled || event.nativeEvent.isComposing) return;
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return;
+    const items = [...results.current?.querySelectorAll<HTMLButtonElement>('button[data-search-result]:enabled') ?? []];
+    if (!items.length) return;
+    const inField = event.target === input.current;
+    const index = items.indexOf(event.target as HTMLButtonElement);
+    if (!inField && index < 0) return;
+    if (event.key === 'Enter') {
+      if (inField) { event.preventDefault(); items[0].click(); }
+      return;
+    }
+    const next = event.key === 'ArrowDown' ? items[index + 1] : index === 0 ? input.current : items[index - 1];
+    if (next) { event.preventDefault(); next.focus(); }
   };
-  const onKey = (e: KeyboardEvent) => {
-    if (query.trim() !== settled || e.nativeEvent.isComposing) return;
-    if (!keys.length || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter')) return;
-    if (e.key === 'Enter') { e.preventDefault(); activate(selected && keys.includes(selected) ? selected : keys[0]); return; }
-    e.preventDefault();
-    const i = selected ? keys.indexOf(selected) : -1;
-    const next = keys[Math.max(0, Math.min(keys.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    setSelected(next);
-    document.getElementById(`sr-${next}`)?.scrollIntoView({ block: 'nearest' });
+  const updateQuery = (value: string) => {
+    setQuery(value);
+    if (!value.trim()) setSettled('');
   };
+  const changeFilter = (f: Filter) => { setFilter(f); setSettled(query.trim()); };
 
-  return <div className="main-inner search-page">
+  return <div className="main-inner search-page" onKeyDown={moveResultFocus}>
     <h1 className="page-title">{t('nav.search')}</h1>
-    <form className="search-bar" role="search" onSubmit={(e) => { e.preventDefault(); setSettled(query.trim()); }}>
-      <MagnifyingGlass size={22} aria-hidden="true" />
-      <input ref={input} type="search" maxLength={200} placeholder={tr('Исполнитель, трек или ссылка', 'Artist, track, or link')} aria-label={t('titlebar.search')} value={query}
-        onChange={(e) => setQuery(e.target.value)} onKeyDown={onKey} aria-controls="search-results" aria-activedescendant={selected ? `sr-${selected}` : undefined} />
-      {query && <button type="button" className="icon-btn" aria-label={tr('Очистить', 'Clear')} onClick={() => { setQuery(''); setSettled(''); input.current?.focus(); }}><X size={18} /></button>}
-    </form>
+    <SearchControls query={query} input={input} placeholder={tr('Исполнитель, трек или ссылка', 'Artist, track, or link')}
+      label={t('titlebar.search')} resultsId="search-results" maxLength={200} onQuery={updateQuery} onCommit={() => setSettled(query.trim())}
+      filterLabel={tr('Где искать', 'Where to search')} selectedFilter={filter}
+      filters={FILTERS.map(([f, ruLabel, enLabel]) => <button key={f} type="button" aria-pressed={filter === f}
+        onClick={() => changeFilter(f)}>{isEn ? enLabel : ruLabel}</button>)}
+      destination={yandex ? { href: `#/yandex?${new URLSearchParams({ q: query, type: 'all' })}`, label: tr('Яндекс Музыка', 'Yandex Music') } : undefined} />
     {preparation.phase === 'starting' && <div role="status" className="setting"><span>{tr(`Подготавливаем «${preparation.title}»…`, `Preparing "${preparation.title}"…`)}</span><button className="btn btn-ghost btn-sm" onClick={() => publicPlayer.cancel()}>{t('common.cancel')}</button></div>}
     {preparation.error && <div role="alert" className="setting"><span className="error-text">{preparation.error}</span><button className="btn btn-ghost btn-sm" onClick={() => publicPlayer.dismissError()}>{tr('Закрыть', 'Dismiss')}</button></div>}
-    <div className="search-filters" role="group" aria-label={tr('Где искать', 'Where to search')}>
-      {yandex && <a className="chip" href={`#/yandex?${new URLSearchParams({ q: query, type: 'all' })}`}>{tr('Яндекс Музыка', 'Yandex Music')}</a>}
-      {FILTERS.map(([f, ruLabel, enLabel]) => <button key={f} className={`chip ${filter === f ? 'on' : ''}`} aria-pressed={filter === f} onClick={() => { setFilter(f); setSettled(query.trim()); }}>{isEn ? enLabel : ruLabel}</button>)}
-    </div>
-
-    {!settled && <section className="search-recent">
+    {!query.trim() && <section className="search-recent">
       {recent.length > 0 ? <>
         <div className="search-section-head"><h2>{tr('Недавно искали', 'Recent searches')}</h2><button className="btn btn-ghost btn-sm" onClick={clear}>{tr('Очистить', 'Clear')}</button></div>
         <div className="search-recent-list">{recent.map((r) => <button key={r} onClick={() => setQuery(r)}><Clock size={15} aria-hidden="true" />{r}</button>)}</div>
-      </> : <p className="muted">{tr('Найдите любую песню: результаты YouTube Music, YouTube и SoundCloud играют сразу, без аккаунта. Ссылку на трек тоже можно вставить.', 'Find any track: YouTube Music, YouTube, and SoundCloud results play right away without an account. You can also paste a link.')}</p>}
+      </> : <SearchEmpty title={tr('Найдите музыку', 'Find music')}
+        detail={tr('Введите название трека, имя исполнителя или вставьте ссылку.', 'Enter a track title, an artist name, or paste a link.')} />}
     </section>}
 
-    <div id="search-results" role="listbox" aria-label={tr('Результаты', 'Results')}>
+    <p className="sr-only" role="status">{waiting ? tr('Ищем музыку…', 'Searching for music…')
+      : settled ? tr('Поиск завершён', 'Search complete') : ''}</p>
+    <div id="search-results" ref={results} role="region" aria-label={tr('Результаты', 'Results')} aria-busy={waiting}>
+      {noMatches && <SearchEmpty title={tr('Ничего не нашлось', 'Nothing found')}
+        detail={tr('Проверьте название или попробуйте имя исполнителя.', 'Check the title or try the artist name.')}
+        action={filter !== 'all' ? <button className="btn btn-ghost" onClick={() => changeFilter('all')}>{tr('Искать во всех источниках', 'Search all sources')}</button> : undefined} />}
       {localShown.length > 0 && <section className="search-section">
-        <div className="search-section-head"><h2>{tr('Моя музыка', 'My library')}</h2>{filter === 'all' && local.length > 4 && <button className="btn btn-ghost btn-sm" onClick={() => setFilter('local')}>{tr(`Все ${local.length}`, `All ${local.length}`)}</button>}</div>
-        {localShown.map((t, i) => <LocalRow key={t.id} t={t} id={`local:${t.id}`} active={selected === `local:${t.id}`} onPlay={() => playLocal(i)} />)}
+        <div className="search-section-head"><h2>{tr('Моя музыка', 'My library')}</h2>{filter === 'all' && local.length > 4 && <button className="btn btn-ghost btn-sm" onClick={() => changeFilter('local')}>{tr(`Все ${local.length}`, `All ${local.length}`)}</button>}</div>
+        {localShown.map((t, i) => <LocalRow key={t.id} t={t} onPlay={() => playLocal(i)} />)}
       </section>}
-      {settled && filter === 'local' && !local.length && <p className="muted">{tr('В вашей музыке ничего не нашлось.', 'Nothing found in your library.')}</p>}
-      {sections.map(({ src, slot, items }) => <section className="search-section" key={src} aria-busy={slot.status === 'loading'}>
+      {!noMatches && sections.map(({ src, slot, items }) => <section className="search-section" key={src} aria-busy={slot.status === 'loading'}>
         <div className="search-section-head"><h2>{SOURCE_LABEL[src]}</h2>
-          {filter === 'all' && slot.items.length > limit && <button className="btn btn-ghost btn-sm" onClick={() => setFilter(src)}>{tr(`Ещё ${slot.items.length - limit}`, `${slot.items.length - limit} more`)}</button>}</div>
+          {filter === 'all' && slot.items.length > limit && <button className="btn btn-ghost btn-sm" onClick={() => changeFilter(src)}>{tr(`Ещё ${slot.items.length - limit}`, `${slot.items.length - limit} more`)}</button>}</div>
         {slot.status === 'loading' && !items.length && <div className="search-skeleton" aria-hidden="true">{Array.from({ length: 3 }, (_, i) => <i key={i} />)}</div>}
         {slot.status === 'error' && <div className="search-error" role="alert"><span>{slot.error}</span><button className="btn btn-ghost btn-sm" onClick={() => run(src, settled)}><ArrowClockwise size={15} /> {tr('Повторить', 'Retry')}</button></div>}
         {slot.status === 'done' && !items.length && <p className="muted small">{tr('Ничего не нашлось.', 'Nothing found.')}</p>}
-        {items.map((t, i) => <PublicRow key={t.externalId} t={t} id={`${src}:${t.externalId}`} active={selected === `${src}:${t.externalId}`} onPlay={() => playPublic(src, i)} />)}
+        {items.length > 0 && <div className="discovery-result-arrival" key={slot.displayedQuery}>
+          {items.map((t, i) => <PublicRow key={t.externalId} t={t} id={`${src}:${t.externalId}`} active={false} onPlay={() => playPublic(src, i)} />)}
+        </div>}
       </section>)}
     </div>
   </div>;
 }
 
-function LocalRow({ t, id, active, onPlay }: { t: Track; id: string; active: boolean; onPlay: () => void }) {
+function LocalRow({ t, onPlay }: { t: Track; onPlay: () => void }) {
   const { tr } = useT();
   const roomCtx = useOptionalListenRoom();
   const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
@@ -189,15 +199,15 @@ function LocalRow({ t, id, active, onPlay }: { t: Track; id: string; active: boo
       toast(tr('Добавлено в очередь', 'Added to queue'));
     }
   };
-  return <div id={`sr-${id}`} role="option" aria-selected={active} className={`search-row ${active ? 'selected' : ''} ${current === t.id ? 'playing' : ''}`}>
-    <button className="search-row-main" onClick={onPlay} aria-label={`${tr('Слушать', 'Play')}: ${t.title}`}>
+  return <div className={`search-row ${current === t.id ? 'playing' : ''}`}>
+    <button className="search-row-main" data-search-result="" onClick={onPlay} aria-label={`${tr('Слушать', 'Play')}: ${t.title}`}>
       <Cover url={t.coverUrl} seed={t.album || t.id} size={44} />
       <span className="search-row-text"><strong>{t.title}</strong><span className="muted small">{t.artist} · {tr('В медиатеке', 'In library')}</span></span>
     </button>
     <span className="search-row-time tnum">{fmtTime(t.duration)}</span>
     <div className="search-row-actions">
       <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-pressed={t.reaction > 0} aria-label={tr('Нравится', 'Like')} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}><Heart size={18} weight={t.reaction > 0 ? 'fill' : 'regular'} /></button>
-      <button className="icon-btn" aria-label={`${inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')}: ${t.title}`} title={inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')} disabled={t.status !== 'ok'} onClick={queueLocal}><ListPlus size={18} /></button>
+      <button className="icon-btn search-row-queue" aria-label={`${inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')}: ${t.title}`} title={inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')} disabled={t.status !== 'ok'} onClick={queueLocal}><ListPlus size={18} /></button>
       <button className="icon-btn" aria-label={`${tr('Действия', 'Actions')}: ${t.title}`} aria-haspopup="menu" aria-expanded={!!menu} onClick={openMenu}><DotsThree size={20} weight="bold" /></button>
     </div>
     {menu && <TrackMenu track={t} x={menu.x} y={menu.y} onClose={() => setMenu(null)} onPlay={onPlay} />}
@@ -249,16 +259,16 @@ export function PublicRow({ t, id, active, onPlay, compact = false }: { t: Publi
       void publicPlayer.enqueue(asCatalog(t), playNext);
     }
   };
-  return <div {...warmup} id={`sr-${id}`} role="option" aria-selected={active} className={`search-row ${active ? 'selected' : ''} ${known && current === known ? 'playing' : ''}`}>
+  return <div {...warmup} id={`sr-${id}`} className={`search-row ${active ? 'selected' : ''} ${known && current === known ? 'playing' : ''}`}>
     <div className="search-row-main">
-      <button className="search-row-art" onClick={onPlay} aria-label={`${tr('Слушать', 'Play')}: ${t.title}`} disabled={!t.playable}><Cover url={t.coverUrl} seed={t.externalId} size={44} />{busy ? <SpinnerGap size={20} className="spin" /> : <Play size={18} weight="fill" />}</button>
+      <button className="search-row-art" data-search-result="" onClick={onPlay} aria-label={`${tr('Слушать', 'Play')}: ${t.title}`} disabled={!t.playable}><Cover url={t.coverUrl} seed={t.externalId} size={44} />{busy ? <SpinnerGap size={20} className="spin" /> : <Play size={18} weight="fill" />}</button>
       <span className="search-row-text"><strong><button className="ellipsis public-track-title" onClick={onPlay} disabled={!t.playable}>{t.title}</button><VersionTags labels={t.labels} explicit={t.explicit} /></strong>
         <span className="muted small ellipsis public-track-credits">{credits.map((credit, index) => <span key={credit.href}>{index > 0 && ', '}<a href={credit.href}>{credit.name}</a></span>)}{t.album && <> · {albumLink ? <a href={albumLink}>{t.album}</a> : t.album}</>}{!compact && ` · ${SOURCE_LABEL[t.source]}`}{t.kind === 'video' ? ` · ${tr('видео', 'video')}` : ''}{busy ? ` · ${tr('готовим трек…', 'preparing…')}` : ''}</span></span>
     </div>
     <span className="search-row-time tnum">{t.duration ? fmtTime(t.duration) : ''}</span>
     <div className="search-row-actions">
       <button className={`icon-btn ${lib && lib.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!lib && lib.reaction > 0} aria-label={`${tr('Нравится', 'Like')}: ${t.title}`} onClick={() => withTrack((x) => react(x, x.reaction > 0 ? 0 : 1))}><Heart size={18} weight={lib && lib.reaction > 0 ? 'fill' : 'regular'} /></button>
-      {!compact && <button className="icon-btn" aria-label={`${inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')}: ${t.title}`} title={inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')} onClick={() => queuePublic(false)}><ListPlus size={18} /></button>}
+      {!compact && <button className="icon-btn search-row-queue" aria-label={`${inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')}: ${t.title}`} title={inRoom ? tr('В очередь комнаты', 'Add to room queue') : tr('В очередь', 'Add to queue')} onClick={() => queuePublic(false)}><ListPlus size={18} /></button>}
       <TrackActionsMenu title={t.title}>
         {((t.source === 'ytmusic' && /^UC[\w-]{22}$/.test(t.artistId ?? '')) || (t.source === 'soundcloud' && /^\d{1,20}$/.test(t.artistId ?? ''))) && credits[0] && <a role="menuitem" href={credits[0].href}>{tr('Открыть исполнителя', 'Open artist')}</a>}
         {albumLink && <a role="menuitem" href={albumLink}>{tr('Открыть альбом', 'Open album')}</a>}

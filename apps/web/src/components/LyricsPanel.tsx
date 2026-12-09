@@ -107,10 +107,10 @@ export function LyricsPanel({ embedded = false, onClose }: { embedded?: boolean;
   return (
     <aside className={embedded ? 'lyrics-panel lyrics-stage' : 'queue-panel lyrics-panel'} aria-label={tr('Текст песни', 'Lyrics')}>
       <div className="queue-head">
-        <div><h2 className="section-title">{tr('Текст', 'Lyrics')}</h2>{!embedded && <p className="caption dim queue-subtitle ellipsis">{t ? `${t.artist} — ${t.title}` : tr('Ничего не играет', 'Nothing playing')}</p>}</div>
-        <div className="playlist-refresh-actions">
-          {t && <button className="btn btn-ghost btn-sm" aria-label={tr('Редактировать текст', 'Edit lyrics')} disabled={!current?.data && !current?.error}
-            onClick={() => setEditing(recording)}><PencilSimple size={17} />{tr('Редактировать', 'Edit')}</button>}
+        <div className="lyrics-heading"><h2 className="section-title">{tr('Текст', 'Lyrics')}</h2>{!embedded && <p className="caption dim queue-subtitle ellipsis">{t ? `${t.artist} — ${t.title}` : tr('Ничего не играет', 'Nothing playing')}</p>}</div>
+        <div className="lyrics-header-actions">
+          {t && <button className="btn btn-ghost btn-sm lyrics-edit" aria-label={tr('Редактировать текст', 'Edit lyrics')} title={tr('Редактировать текст', 'Edit lyrics')} disabled={!current?.data && !current?.error}
+            onClick={() => setEditing(recording)}><PencilSimple size={17} /><span>{tr('Редактировать', 'Edit')}</span></button>}
           <button className="icon-btn" aria-label={embedded ? tr('Вернуться к обложке', 'Back to cover') : tr('Закрыть', 'Close')} onClick={() => onClose ? onClose() : setPanel(null)}><X size={20} /></button>
         </div>
       </div>

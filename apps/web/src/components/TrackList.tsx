@@ -1,6 +1,6 @@
 import { TrackArtists } from './TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { DotsThree, Heart, Play, Pause, Warning, CircleNotch } from '@phosphor-icons/react';
 import { api, type Track } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
@@ -12,7 +12,8 @@ import { getLanguage, useT } from '../i18n/index.ts';
 
 export type SortKey = 'title' | 'artist' | 'album' | 'added' | 'updated' | 'duration' | 'bpm' | 'plays' | 'skipRate';
 
-const ROW_H = 56;
+const DEFAULT_ROW_HEIGHT = 56;
+const COMPACT_ROW_HEIGHT = 48;
 
 export interface TrackListProps {
   tracks: Track[];
@@ -58,6 +59,10 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
   const resolvedEmpty = emptyText ?? tr('Здесь пока пусто', 'Nothing here yet');
   const ref = useRef<HTMLDivElement>(null);
   const player = useApp(useShallow((s) => ({ queue: s.player.queue, index: s.player.index, status: s.player.status })));
+  const compact = useApp((s) => s.settings?.ui.compactTrackRows === true);
+  const artwork = useApp((s) => s.settings?.ui.showTrackArtwork !== false);
+  const duration = useApp((s) => s.settings?.ui.showTrackDuration !== false);
+  const rowHeight = compact ? COMPACT_ROW_HEIGHT : DEFAULT_ROW_HEIGHT;
   const curId = player.queue[player.index]?.trackId;
   const playing = player.status === 'playing' || player.status === 'buffering';
   const [menu, setMenu] = useState<{ t: Track; i: number; x: number; y: number } | null>(null);
@@ -69,10 +74,10 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
     const main = el?.closest('.main') as HTMLElement | null;
     if (!el || !main) return;
     const top = el.getBoundingClientRect().top - main.getBoundingClientRect().top;
-    const start = Math.max(0, Math.floor(-top / ROW_H) - 10);
-    const end = Math.min(tracks.length, start + Math.ceil(main.clientHeight / ROW_H) + 20);
+    const start = Math.max(0, Math.floor(-top / rowHeight) - 10);
+    const end = Math.min(tracks.length, start + Math.ceil(main.clientHeight / rowHeight) + 20);
     if (start !== range[0] || end !== range[1]) setRange([start, end]);
-  }, [tracks.length, scrollTick]);
+  }, [tracks.length, scrollTick, rowHeight]);
 
   const openMenu = useCallback((e: React.MouseEvent, t: Track, i: number) => {
     // A right-click on selected text belongs to the browser's Copy menu, not ours.
@@ -96,17 +101,19 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
 
   const [a, b] = range;
   return (
-    <div className="tracklist" ref={ref} role="table" aria-label={tr('Список треков', 'Track list')} aria-rowcount={tracks.length}>
+    <div className="tracklist" ref={ref} role="table" aria-label={tr('Список треков', 'Track list')} aria-rowcount={tracks.length}
+      data-track-compact={compact || undefined} data-track-no-duration={!duration || undefined}
+      style={{ '--track-list-row-height': `${rowHeight}px` } as CSSProperties}>
       <div className="tracklist-head" role="row">
         <span className="t-num">{selection ? <input type="checkbox" aria-label={tr('Выбрать все видимые треки', 'Select all visible tracks')} checked={tracks.every(track => selection.ids.has(track.id))} onChange={selection.toggleAll} /> : '#'}</span>
         {head('title', tr('Название', 'Title'))}
         {showAlbum ? head('album', tr('Альбом', 'Album'), 'col-album') : head('artist', tr('Исполнитель', 'Artist'), 'col-album')}
         {head('bpm', tr('BPM · тон', 'BPM · Key'), 'col-bpm col-key')}
         {head('added', tr('Добавлен', 'Added'), 'col-key')}
-        {head('duration', tr('Время', 'Time'), 'col-dur')}
+        {duration && head('duration', tr('Время', 'Time'), 'col-dur')}
         <span />
       </div>
-      <div style={{ height: a * ROW_H }} />
+      <div style={{ height: a * rowHeight }} />
       {tracks.slice(a, b).map((t, k) => {
         const i = a + k;
         const current = player.queue[player.index];
@@ -134,8 +141,8 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
               )}
             </span>
             <span className="t-main" role="cell">
-              <button className="track-art-play" aria-label={isCur && playing ? `${tr('Пауза', 'Pause')}: ${t.title}` : `${tr('Играть', 'Play')}: ${t.title}`} disabled={unavailable} onClick={() => isCur ? controller.toggle() : onPlay(i)}>
-                <Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={40} />
+              <button className={artwork ? 'track-art-play' : 'track-art-play icon-btn track-art-play-plain'} aria-label={isCur && playing ? `${tr('Пауза', 'Pause')}: ${t.title}` : `${tr('Играть', 'Play')}: ${t.title}`} disabled={unavailable} onClick={() => isCur ? controller.toggle() : onPlay(i)}>
+                {artwork && <Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} size={compact ? 36 : 40} />}
                 <span aria-hidden="true">{isCur && playing ? <Pause size={17} weight="fill" /> : <Play size={17} weight="fill" />}</span>
               </button>
               <span style={{ minWidth: 0 }}>
@@ -155,9 +162,9 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
             <span className="col-key small dim" role="cell">
               {new Date(t.addedAt).toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short' })}
             </span>
-            <span className="col-dur small tnum" role="cell">
+            {duration && <span className="col-dur small tnum" role="cell">
               {fmtTime(t.duration)}
-            </span>
+            </span>}
             <span className="t-actions" role="cell">
               <button
                 className={`icon-btn ${t.reaction > 0 ? 'liked' : 'hover-only'}`}
@@ -174,7 +181,7 @@ export function TrackList({ tracks, onPlay, showAlbum = true, numbered = true, s
           </div>
         );
       })}
-      <div style={{ height: Math.max(0, tracks.length - b) * ROW_H }} />
+      <div style={{ height: Math.max(0, tracks.length - b) * rowHeight }} />
       {menu && <TrackMenu track={menu.t} x={menu.x} y={menu.y} onClose={() => setMenu(null)} onPlay={() => onPlay(menu.i)} extra={extraMenu?.(menu.t, menu.i)} />}
     </div>
   );

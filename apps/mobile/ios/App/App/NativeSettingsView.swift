@@ -2,6 +2,32 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+extension NativeLayoutAccent {
+    func color(light: Bool) -> Color {
+        let hex: Int
+        switch self {
+        case .theme: return .moraMint
+        case .mint: hex = light ? 0x126946 : 0x64E7A8
+        case .rose: hex = light ? 0x9E2E55 : 0xFF9AB7
+        case .amber: hex = light ? 0x845005 : 0xFFCB69
+        case .blue: hex = light ? 0x235998 : 0x8EC5FF
+        case .violet: hex = light ? 0x694197 : 0xCDB0FF
+        }
+        return Color(red: Double(hex >> 16) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+}
+
+extension NativeLayoutFont {
+    var design: Font.Design {
+        switch self {
+        case .system: return .default
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .monospaced: return .monospaced
+        }
+    }
+}
+
 /// Settings are fetched and saved in the app-process server; no page description or page command.
 struct NativeSettingsView: View {
     @EnvironmentObject private var store: NativeShellStore
@@ -213,7 +239,7 @@ struct NativeSettingsView: View {
             Text(settings?.bool("downloads", "wifiOnly", fallback: false) == true ? "Фоновые загрузки ждут подключения к Wi-Fi." : "Загрузка идёт через любое подключение, в том числе мобильное.")
         }.listRowBackground(Color.moraSurface)
     }
-    private var appearance: some View {
+    @ViewBuilder private var appearance: some View {
         Section("Внешний вид") {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
@@ -239,7 +265,30 @@ struct NativeSettingsView: View {
             }
             .disabled(busy)
             picker("Анимации", "ui", "motion", "system", [("system", "Как в системе"), ("full", "Полные"), ("reduced", "Минимум движения")], "Минимум заменяет визуализации статичным видом")
+            ForEach(NativeLayoutScreen.allCases, id: \.rawValue) { screen in
+                NavigationLink {
+                    layoutSettings(screen)
+                } label: {
+                    label(screen.title, "Цвет, шрифт и расположение блоков")
+                }
+            }
         }.listRowBackground(Color.moraSurface)
+        Section("Списки треков") {
+            toggle("Компактные строки", "ui", "compactTrackRows", false, "Больше треков на экране")
+            toggle("Обложки в списках", "ui", "showTrackArtwork", true, "В медиатеке, плейлистах и поиске")
+            toggle("Длительность треков", "ui", "showTrackDuration", true, "В строках списков")
+        }.listRowBackground(Color.moraSurface)
+    }
+    private func layoutSettings(_ screen: NativeLayoutScreen) -> some View {
+        NativeLayoutEditor(
+            screen: screen,
+            appearance: Binding(
+                get: { settings?.nativeAppearance ?? NativeAppearance() },
+                set: { save("ui", "nativeAppearance", $0.wire) }
+            ),
+            busy: $busy,
+            failure: $failure
+        )
     }
     private var more: some View {
         Section("Ещё") {
@@ -420,7 +469,7 @@ struct NativeSettingsView: View {
             let raw = try await NativeServerApp.request("GET", "/api/settings")
             let value = try NativeSettingsState(raw)
             settings = value; confirmed = value; failure = nil
-            MoraThemeManager.shared.applyServerTheme(value.string("ui", "theme", fallback: "emerald"))
+            MoraThemeManager.shared.applyServerAppearance(value.raw["ui"] as? [String: Any])
             NativeDownloadManager.shared.applySettings(value.raw["downloads"] as? [String: Any] ?? [:])
         } catch { failure = error.localizedDescription }
     }
@@ -435,7 +484,7 @@ struct NativeSettingsView: View {
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
                 if group == "automix", key == "respectAlbums" { NativeQueueController.shared.refreshUpcomingTransitions() }
-                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { settings = confirmed; failure = "Настройки не сохранены: \(error.localizedDescription)" }
         }
@@ -494,7 +543,7 @@ struct NativeSettingsView: View {
                 let raw = try await NativeServerApp.request("GET", "/api/settings")
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
-                MoraThemeManager.shared.applyServerTheme(saved.string("ui", "theme", fallback: "emerald"))
+                MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { failure = "Копия восстановлена, но настройки не удалось обновить: \(error.localizedDescription)" }
         }
@@ -616,4 +665,103 @@ private struct NativeSettingsShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private struct NativeLayoutEditor: View {
+    let screen: NativeLayoutScreen
+    @Binding var appearance: NativeAppearance
+    @Binding var busy: Bool
+    @Binding var failure: String?
+    @ObservedObject private var themeManager = MoraThemeManager.shared
+
+    var body: some View {
+        let profile = appearance[screen]
+        return Form {
+            Section("Стиль") {
+                Picker("Цвет акцента", selection: Binding(
+                    get: { profile.accent },
+                    set: { accent in editLayout { $0.accent = accent } }
+                )) {
+                    ForEach(NativeLayoutAccent.allCases, id: \.rawValue) { accent in
+                        Label {
+                            Text(accent.title)
+                        } icon: {
+                            Circle().fill(accent.color(light: themeManager.theme == .light)).frame(width: 14, height: 14)
+                        }
+                        .tag(accent)
+                    }
+                }
+                Picker("Шрифт заголовков", selection: Binding(
+                    get: { profile.font },
+                    set: { font in editLayout { $0.font = font } }
+                )) {
+                    ForEach(NativeLayoutFont.allCases, id: \.rawValue) { font in
+                        Text(font.title).font(.system(.body, design: font.design)).tag(font)
+                    }
+                }
+                Text(screen == .home ? "Моя волна" : "Сейчас играет")
+                    .font(.system(.title2, design: profile.font.design).bold())
+                    .foregroundStyle(profile.accent.color(light: themeManager.theme == .light))
+            }.listRowBackground(Color.moraSurface)
+            Section {
+                ForEach(profile.order, id: \.rawValue) { block in
+                    let index = profile.order.firstIndex(of: block) ?? 0
+                    HStack(spacing: 4) {
+                        Text(block.title).frame(maxWidth: .infinity, alignment: .leading)
+                        if block.canHide {
+                            Button {
+                                editLayout { $0.setVisible(block, profile.hidden.contains(block)) }
+                            } label: {
+                                Image(systemName: profile.hidden.contains(block) ? "eye.slash" : "eye")
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(profile.hidden.contains(block) ? "Показать: \(block.title)" : "Скрыть: \(block.title)")
+                        }
+                        Button {
+                            editLayout { $0.move(block, by: -1) }
+                        } label: {
+                            Image(systemName: "chevron.up").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Поднять: \(block.title)")
+                        .disabled(index == 0)
+                        Button {
+                            editLayout { $0.move(block, by: 1) }
+                        } label: {
+                            Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Опустить: \(block.title)")
+                        .disabled(index == profile.order.count - 1)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            } header: {
+                Text("Порядок и видимость")
+            } footer: {
+                Text(screen == .player
+                     ? "Порядок применяется на экране обложки в портретной ориентации. Управление воспроизведением, перемотка и сведения о треке всегда доступны."
+                     : "Некоторые блоки появляются, когда для них есть музыка или история.")
+            }
+            .listRowBackground(Color.moraSurface)
+            if let failure {
+                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.moraSurface)
+            }
+            Section {
+                Button("Сбросить оформление") {
+                    editLayout { $0 = NativeScreenAppearance(screen) }
+                }
+                .disabled(profile == NativeScreenAppearance(screen))
+            }.listRowBackground(Color.moraSurface)
+        }
+        .disabled(busy)
+        .scrollContentBackground(.hidden)
+        .background(Color.moraBackground)
+        .tint(Color.moraMint)
+        .navigationTitle(screen.title)
+    }
+
+    private func editLayout(_ edit: (inout NativeScreenAppearance) -> Void) {
+        var next = appearance
+        edit(&next[screen])
+        appearance = next
+    }
 }
