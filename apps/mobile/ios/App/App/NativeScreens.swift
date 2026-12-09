@@ -1567,7 +1567,7 @@ struct NativeSearchView: View {
                     if reduceMotion { store.pickSearchSource("local") }
                     else { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { store.pickSearchSource("local") } }
                 } label: {
-                    Text("Открыть медиатеку")
+                    Text("Искать в медиатеке")
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 46)
                         .foregroundStyle(Color.moraBackground)
@@ -1646,66 +1646,63 @@ struct NativeSearchView: View {
     }
     private var filters: some View {
         Section {
-            VStack(alignment: .leading, spacing: 9) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(availableSourceChips, id: \.self) { value in
-                            let selected = store.searchSource == value
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                if reduceMotion { store.pickSearchSource(value) }
-                                else { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { store.pickSearchSource(value) } }
-                            } label: {
-                                Text(Self.shortTitle(value))
-                                    .font(.subheadline.weight(selected ? .semibold : .medium))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .foregroundStyle(selected ? Color.moraBackground : .white.opacity(0.84))
-                                    .background(selected ? Color.moraMint : Color.white.opacity(0.07), in: Capsule())
-                                    .overlay(Capsule().stroke(selected ? Color.clear : Color.white.opacity(0.09), lineWidth: 0.5))
-                            }
-                            .buttonStyle(MoraPressStyle())
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-                    .padding(.horizontal, 16)
+            VStack(alignment: .leading, spacing: 4) {
+                searchFilters(availableSourceChips.map { ($0, Self.shortTitle($0)) },
+                              selection: source, identifier: "search.source", label: "Источники поиска") { value in
+                    store.pickSearchSource(value)
                 }
-                .accessibilityIdentifier("search.source")
-
                 if source == "yandex" {
-                    let scopes: [(String, String)] = [("all", "Всё"), ("track", "Треки"), ("artist", "Артисты"), ("album", "Альбомы"), ("playlist", "Плейлисты")]
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 7) {
-                            ForEach(scopes, id: \.0) { value, label in
-                                let selected = store.searchScope == value
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    if reduceMotion { store.searchScope = value }
-                                    else { withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { store.searchScope = value } }
-                                } label: {
-                                    Text(label)
-                                        .font(.caption.weight(selected ? .semibold : .medium))
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 6)
-                                        .foregroundStyle(selected ? Color.moraMint : .white.opacity(0.68))
-                                        .background(selected ? Color.moraMint.opacity(0.16) : Color.white.opacity(0.05), in: Capsule())
-                                        .overlay(Capsule().stroke(selected ? Color.moraMint.opacity(0.35) : Color.clear, lineWidth: 0.5))
-                                }
-                                .buttonStyle(MoraPressStyle())
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                            }
-                        }
-                        .padding(.horizontal, 16)
+                    searchFilters([("all", "Всё"), ("track", "Треки"), ("artist", "Артисты"), ("album", "Альбомы"), ("playlist", "Плейлисты")],
+                                  selection: scope, identifier: "search.scope", label: "Тип результатов", secondary: true) { value in
+                        store.searchScope = value
                     }
-                    .accessibilityIdentifier("search.scope")
                 }
             }
-            .padding(.vertical, 2)
         }
-        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 6, trailing: 0))
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
+
+    private func searchFilters(_ choices: [(String, String)], selection: String, identifier: String,
+                               label: LocalizedStringKey, secondary: Bool = false,
+                               select: @escaping (String) -> Void) -> some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(choices, id: \.0) { value, title in
+                        let selected = selection == value
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            select(value)
+                        } label: {
+                            Text(title)
+                                .font((secondary ? Font.footnote : Font.subheadline).weight(selected ? .semibold : .medium))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(selected && !secondary ? Color.moraBackground : selected ? .moraMint : .primary)
+                                .background(selected ? Color.moraMint.opacity(secondary ? 0.18 : 1) : Color.white.opacity(0.07), in: Capsule())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MoraPressStyle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .id(value)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text(label))
+            }
+            .accessibilityIdentifier(identifier)
+            .onAppear { reader.scrollTo(selection) }
+            .onChange(of: selection) { _, value in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { reader.scrollTo(value) }
+            }
+        }
+    }
+
     @ViewBuilder private var history: some View {
         if !recent.isEmpty {
             Section {
