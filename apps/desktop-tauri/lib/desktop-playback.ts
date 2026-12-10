@@ -19,9 +19,12 @@ interface Source {
 }
 // Keep an unread block beyond the estimate so Rust requests more until the decoder confirms EOF.
 const sourceFrames = (source: Source) => Math.max(1, source.totalFrames, source.complete ? 0 : source.availableFrames + CHUNK_FRAMES);
+// Refresh before the PCM cache's 30-second grace window for entries outside its focus.
+const PCM_SOURCE_REFRESH_MS = 15_000;
 interface Item extends NativeMixTrack, NativeQueueEntry {
   entryId: string; trackId: string; index: number; deck: number; token: string;
   source: Source; abort: AbortController; feeds: Map<number, Promise<void>>; plan?: TransitionPlan; position: number;
+  sourceCheckedAt: number;
   sentPlans: Map<string, TransitionPlan>;
   manualRequested?: boolean;
 }
@@ -487,7 +490,7 @@ export class DesktopPlayback {
     gainDb = source.gainDb ?? gainDb;
     const item: Item = { ...source.track, ...entry, source,
       index, deck, token: `${entry.entryId}#host-${++this.sequence}`, totalFrames: sourceFrames(source), gainDb,
-      abort: new AbortController(), feeds: new Map(), sentPlans: new Map(), position };
+      abort: new AbortController(), feeds: new Map(), sentPlans: new Map(), position, sourceCheckedAt: Date.now() };
     this.slots[deck] = item;
     this.budget.observe(Date.now() - started);
     this.options.track(item);
@@ -509,12 +512,22 @@ export class DesktopPlayback {
       if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
       const start = chunk * CHUNK_FRAMES;
       if (start >= item.totalFrames) return;
+      if (!ready && item.source.complete && Date.now() - item.sourceCheckedAt < PCM_SOURCE_REFRESH_MS) {
+        try {
+          await this.feedSource(item, chunk, item.source);
+          return;
+        } catch {
+          // A cache eviction or replacement can invalidate the saved path before its refresh.
+          if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
+        }
+      }
       const source = ready ?? await this.source(item, item === this.current ? 'current' : 'next', start, item.source.complete ? Math.min(CHUNK_FRAMES, item.totalFrames - start) : CHUNK_FRAMES,
         AbortSignal.any([this.abort.signal, item.abort.signal]), item.source.sourceId);
       if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
       const completed = !item.source.complete && source.complete;
       if (!item.source.complete || source.complete) {
         item.source = source;
+        item.sourceCheckedAt = Date.now();
         const totalFrames = source.complete ? sourceFrames(source) : Math.max(item.totalFrames, sourceFrames(source));
         if (totalFrames !== item.totalFrames) {
           item.totalFrames = totalFrames;
@@ -523,17 +536,22 @@ export class DesktopPlayback {
       }
       if (completed && item === this.current && this.incoming?.plan && !this.incoming.manualRequested)
         void this.arm(item, this.incoming, this.incoming.plan).catch(error => this.preparationError(error));
-      const frames = Math.min(CHUNK_FRAMES, item.totalFrames - start);
-      if (frames <= 0) return;
-      try { await this.audio.feedFile({ cmd: 'feedFile', deck: item.deck, token: item.token, chunk, frames, path: source.path, format: source.format }); }
-      catch (error) {
-        if (source.path === source.finalPath || item.abort.signal.aborted) throw error;
-        // The decoder atomically publishes its final name between metadata and read.
-        await this.audio.feedFile({ cmd: 'feedFile', deck: item.deck, token: item.token, chunk, frames, path: source.finalPath, format: source.format });
-      }
+      await this.feedSource(item, chunk, source);
     })().finally(() => item.feeds.delete(chunk));
     item.feeds.set(chunk, work);
     return work;
+  }
+
+  private async feedSource(item: Item, chunk: number, source: Source): Promise<void> {
+    const frames = Math.min(CHUNK_FRAMES, item.totalFrames - chunk * CHUNK_FRAMES);
+    if (frames <= 0) return;
+    const command = { cmd: 'feedFile', deck: item.deck, token: item.token, chunk, frames, path: source.path, format: source.format };
+    try { await this.audio.feedFile(command); }
+    catch (error) {
+      if (source.path === source.finalPath || item.abort.signal.aborted) throw error;
+      // The decoder atomically publishes its final name between metadata and read.
+      await this.audio.feedFile({ ...command, path: source.finalPath });
+    }
   }
 
   private prepare(): Promise<void> {

@@ -97,6 +97,7 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
   const total = (chunk + 2) * CHUNK_FRAMES + 123;
   let host: DesktopPlayback, loaded: any;
   let complete = false;
+  let finalPath = 'a.f32';
   const audio = { process: {}, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
     feedFile: vi.fn(async (_value: object) => {}), stop: vi.fn(async () => {}),
     command: vi.fn(async (value: any) => {
@@ -109,7 +110,7 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
   const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     if (new URL(String(url)).pathname !== '/internal/desktop/pcm-source') return Response.json({});
     const { start, frames } = JSON.parse(String(init?.body));
-    return Response.json({ sourceId: 'a', path: complete ? 'a.f32' : 'a.part', finalPath: 'a.f32', partPath: 'a.part',
+    return Response.json({ sourceId: 'a', path: complete ? finalPath : 'a.part', finalPath, partPath: 'a.part',
       format: 'f32le', totalFrames: complete ? total : estimate,
       availableFrames: complete ? total : start + frames, complete,
       track: { trackId: 'a', title: '', artist: '', duration: estimate / 48000, coverUrl: '', mixingAllowed: true } });
@@ -128,9 +129,18 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
     complete = true;
     need(chunk + 1);
     await vi.waitFor(() => expect(audio.command).toHaveBeenCalledWith({ cmd: 'length', deck: loaded.deck, token: loaded.token, totalFrames: total }));
+    const sourceRequests = () => fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/internal/desktop/pcm-source').length;
+    const before = sourceRequests();
     need(chunk + 2);
     await vi.waitFor(() => expect(audio.feedFile).toHaveBeenCalledWith(expect.objectContaining({ chunk: chunk + 2, frames: 123, path: 'a.f32' })));
+    expect(sourceRequests()).toBe(before);
     expect(host.state().duration * 48000).toBeCloseTo(total);
+
+    finalPath = 'replacement.f32';
+    audio.feedFile.mockRejectedValueOnce(new Error('PCM cache entry was removed'));
+    need(chunk);
+    await vi.waitFor(() => expect(audio.feedFile).toHaveBeenCalledWith(expect.objectContaining({ chunk, path: finalPath })));
+    expect(sourceRequests()).toBe(before + 1);
   } finally { await host.stop(); }
 });
 
