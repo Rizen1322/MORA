@@ -43,10 +43,10 @@ it('supports preferredStyle override in planJSON and bar-aligned mixNowJSON', ()
     a: c.from,
     b: c.to,
     settings: c.settings,
-    preferredStyle: 'club-echo-drop',
+    preferredStyle: 'spotify-4bar-s-drop',
     sampleRate: 48000,
   })));
-  expect(planned.plan.debug.djLab?.style).toBe('club-echo-drop');
+  expect(planned.plan.debug.djLab?.style).toBe('spotify-4bar-s-drop');
   expect(planned.transition.planId).toBe(planned.plan.id);
 
   const pos = 32.0;
@@ -104,7 +104,7 @@ it('keeps consecutive album tracks gapless even when a DJ style is preferred', (
     a: { ...c.from, album: 'Album', albumArtist: 'Artist', trackNo: 1 },
     b: { ...c.to, album: 'Album', albumArtist: 'Artist', trackNo: 2 },
     settings: { ...c.settings, respectAlbums: true },
-    preferredStyle: 'club-echo-drop',
+    preferredStyle: 'spotify-4bar-s-drop',
     position: 32,
     sampleRate: 48000,
   });

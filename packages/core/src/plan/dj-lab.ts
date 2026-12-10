@@ -16,30 +16,12 @@ import {
 import { fnv1a, normalizationGain, tempoRelation, type TempoRelation } from './planner.ts';
 
 export const DJ_LAB_STYLES = [
-  // 5 upgraded existing transitions
+  // 2 upgraded existing transitions (zero loops / zero echo)
   {
     id: 'club-beatmatch-blend',
     category: 'upgraded',
     name: 'Клубный beatmatch-blend',
-    description: 'Кроссовер 250 Гц, моно-бас <120 Гц, мгновенная смена баса с 1/8-долевой паузой, M/S-карман для вокала и резонансный HPF + ping-pong эхо на выходе.',
-  },
-  {
-    id: 'club-loop-roll',
-    category: 'upgraded',
-    name: 'Клубный loop-roll (1 → 1/16)',
-    description: 'Укорочение лупа A от двух долей до дробей доли. B входит на ближайшей прямой, половинной или двойной сетке и возвращается к своему темпу.',
-  },
-  {
-    id: 'club-echo-drop',
-    category: 'upgraded',
-    name: 'Клубный echo-drop',
-    description: 'Затухающее стереоэхо A поверх мягкого входа B. Фильтр раскрывает B в течение первых долей после сильной доли.',
-  },
-  {
-    id: 'club-slowing-echo',
-    category: 'upgraded',
-    name: 'Замедляющееся эхо (калиброванное)',
-    description: 'Эхо A растягивается от 3/4 доли A к 3/4 доли B. Фильтр раскрывает B на фоне затухающих повторов.',
+    description: 'Кроссовер 250 Гц, моно-бас <120 Гц, мгновенная смена баса с 1/8-долевой паузой, M/S-карман для вокала и резонансный HPF + реверб-шлейф на выходе.',
   },
   {
     id: 'club-vinyl-brake',
@@ -48,16 +30,40 @@ export const DJ_LAB_STYLES = [
     description: 'Экспоненциальный tape-stop тормоз A (1–1.5 доли) в короткий реверб-шлейф, переходящий в сильную долю B.',
   },
   {
+    id: 'spotify-drop-lock',
+    category: 'new',
+    name: 'Spotify Drop-Lock + V-Chop',
+    description: 'Авто-захват реального дропа B за 4–6 тактов, LPF-вход интро B, жёсткий Bass Swap в дроп и двойной V-чоп финала A.',
+  },
+  {
+    id: 'spotify-bar1-takeover',
+    category: 'new',
+    name: 'Spotify Bar-1 Bass Takeover',
+    description: 'Мгновенная смена саба на 1-й доле + 8-тактовый мэшап вокала A поверх низковокального бита B с сайдчейном.',
+  },
+  {
+    id: 'spotify-diagonal-rise',
+    category: 'new',
+    name: 'Spotify Diagonal Rise → Drop',
+    description: 'Плавный диагональный рост B (0%→95%) через LPF под полной громкостью A + HPF A во второй половине → Drop Swap.',
+  },
+  {
+    id: 'spotify-4bar-s-drop',
+    category: 'new',
+    name: 'Spotify 4-Bar Tight S-Drop',
+    description: 'Плотный 4-тактовый S-кросс с LPF-входом B 2 такта, вертикальным Bass Flip точно в дроп B на 3-м такте и HPF-уходом A.',
+  },
+  {
+    id: 'spotify-zigzag-weave',
+    category: 'new',
+    name: 'Spotify Zig-Zag Filter Weave',
+    description: '8-тактовый Full-Power бленд с противофазной волной фильтров и середины + вертикальный Bass Flip на 5-м такте.',
+  },
+  {
     id: 'fakeout-drop-swap',
     category: 'new',
     name: 'Fakeout Drop Swap',
-    description: 'Разгон на луп-ролле A с резонансным HPF и NoiseRiser → микро-вакуум реверба → удар прямо в измеренный дроп B.',
-  },
-  {
-    id: 'loop-b-intro-lock',
-    category: 'new',
-    name: 'Loop-B Intro Lock',
-    description: 'Захват чистого интро-лупа B под A с релизом лупа прямо в куплет/дроп B после смены баса.',
+    description: 'Разгон A с резонансным HPF и NoiseRiser → микро-вакуум реверба → удар прямо в измеренный дроп B.',
   },
   {
     id: 'space-reverb-wash',
@@ -75,7 +81,7 @@ export const DJ_LAB_STYLES = [
     id: 'beat-gate-cut',
     category: 'new',
     name: 'Beat-Gate Cut',
-    description: 'Чёткий стерео-гейт с автопанорамой рубит A на восьмые в последнем такте, очищает бас и бросает в пинг-понг эхо перед ударом B.',
+    description: 'Чёткий стерео-гейт с автопанорамой рубит A на восьмые в последнем такте, очищает бас и растворяет в ревербе перед ударом B.',
   },
   {
     id: 'beat-gate-vocal-first',
@@ -93,7 +99,7 @@ export const DJ_LAB_STYLES = [
     id: 'sidechain-pump-blend',
     category: 'new',
     name: 'Sidechain Pump Blend',
-    description: 'Длинное сведение, где бочка B ритмично качает трек A и хвост пинг-понг эха (сайдчейн-пампинг).',
+    description: 'Длинное сведение, где бочка B ритмично качает трек A через сайдчейн-пампинг до смены баса.',
   },
   {
     id: 'double-drop',
@@ -166,12 +172,6 @@ export const DJ_LAB_STYLES = [
     category: 'new',
     name: 'Ответ затактом',
     description: 'A уступает место короткому вступлению B перед первым ударом такта.',
-  },
-  {
-    id: 'last-beat-dub',
-    category: 'new',
-    name: 'Даб-эхо последней доли',
-    description: 'Короткий посыл с последней доли A оставляет пару тёплых триольных повторов, пока раскрывается B.',
   },
 ] as const;
 
@@ -296,14 +296,6 @@ function smoothCurve(t0: number, t1: number, fn: (u: number) => number, steps = 
   return pts;
 }
 
-function clampEchoDelay(d: number): number {
-  let x = d;
-  if (!Number.isFinite(x) || x <= 0) return 0.375;
-  while (x < 0.12) x *= 2;
-  while (x > 1.2) x /= 2;
-  return r3(clamp(x, 0.04, 2.0));
-}
-
 function computeNormGain(an: TrackAnalysis, settings: AutoMixSettings): number {
   return Number.isFinite(settings.loudnessTarget) && Number.isFinite(an.loudness.truePeakDb)
     ? normalizationGain(an, settings.loudnessTarget)
@@ -375,8 +367,8 @@ function makeBasePlan(
   const compat = camelotCompatibility(A.key.camelot, B.key.camelot);
   const keyInfo = { a: A.key.camelot, b: B.key.camelot, compatibility: compat.score, label: compat.label };
   const keyStr = [a.id, b.id, styleId, r3(aExit), r3(bEntry), r3(duration), gainA, gainB].join('|');
-  const revision = styleId === 'club-echo-drop' ? 'djlab-v10'
-    : ['club-beatmatch-blend', 'double-drop', 'club-slowing-echo', 'last-beat-dub'].includes(styleId) ? 'djlab-v-next'
+  const revision = styleId.startsWith('spotify-') ? 'djlab-spotify-v1'
+    : ['club-beatmatch-blend', 'double-drop'].includes(styleId) ? 'djlab-v-next'
     : styleId === 'slam-on-the-one' ? 'djlab-v6'
     : ['space-reverb-wash', 'beat-gate-cut'].includes(styleId) ? 'djlab-v5'
     : ['filter-stutter-drop', 'beat-gate-vocal-first', 'beat-gate-beat-first'].includes(styleId) ? 'djlab-v4' : 'djlab-v3';
@@ -649,60 +641,94 @@ export function findBDrop(tB: DjLabTrack, B: TrackAnalysis, gb: BeatGrid, maxSki
   return best;
 }
 
-function buildHalvingLoopRoll(
-  A: TrackAnalysis,
-  beatA: number,
-  handoff: number,
-  maxPreBars: number,
-): {
-  aExit: number;
-  T: number;
-  loopA: NonNullable<TransitionPlan['loopA']>;
-} | null {
-  // Keep the 2-beat slice in the analyzed grid. The engine rounds its subdivisions to whole frames.
-  const L = 2 * beatA;
-  if (L < 0.55 || L > 4.0) return null;
-  const crossfade = 0.004;
-  if (crossfade > L / 8) return null;
+function curvePercentile(values: number[], rate: number, from: number, to: number, q = 0.72): number {
+  if (!Number.isFinite(rate) || rate <= 0 || !Array.isArray(values) || !values.length) return -16;
+  const lo = Math.max(0, Math.min(values.length - 1, Math.floor(from * rate)));
+  const hi = Math.max(lo + 1, Math.min(values.length, Math.ceil(to * rate)));
+  const vals: number[] = [];
+  for (let i = lo; i < hi; i++) if (Number.isFinite(values[i])) vals.push(values[i]);
+  if (!vals.length) return -16;
+  vals.sort((x, y) => x - y);
+  return vals[Math.max(0, Math.min(vals.length - 1, Math.floor((vals.length - 1) * q)))];
+}
 
-  const start = handoff - 4 * L;
-  const end = start + L;
-  if (start - crossfade < A.audibleStart + 0.02 || end > A.audibleEnd) return null;
+function getBodyLowDb(an: TrackAnalysis): number {
+  const from = an.audibleStart + 3;
+  const to = Math.max(from + 6, an.audibleEnd - 3);
+  return curvePercentile(an.curves.lowDb, an.curves.rate, from, to, 0.72);
+}
 
-  // Repeat L once ([start..start+2L]), then halve repeatedly up to until = start + 4*L:
-  // step 0: L/2 x2 -> +L (at 3L)
-  // step 1: L/4 x2 -> +L/2 (at 3.5L)
-  // step 2: L/8 x2 -> +L/4 (at 3.75L)
-  // step 3: L/16 x4 -> +L/4 (fills to 4L)
-  const roll: { at: number; length: number }[] = [];
-  const stepAts = [2 * L, 3 * L, 3.5 * L, 3.75 * L];
-  let len = L;
-  for (let step = 0; step < 4; step++) {
-    const nextLen = len / 2;
-    if (nextLen < 0.038 || nextLen < 2 * crossfade) break;
-    roll.push({ at: start + stepAts[step], length: nextLen });
-    len = nextLen;
+function pickDropAlignedB(
+  b: DjLabTrack,
+  B: TrackAnalysis,
+  gb: BeatGrid,
+  preferredPreBars: number[],
+  maxSkip: number,
+): { entry: number; dropTime: number; preBars: number; foundDrop: boolean } | null {
+  const barB = 4 * gb.period;
+  const bodyLow = getBodyLowDb(B);
+  const minDrop = B.audibleStart + Math.max(2.2, 1.6 * barB);
+  const maxDrop = Math.min(B.audibleEnd - 4 * barB, B.audibleStart + Math.max(24, maxSkip + 24));
+  const drop = maxSkip >= 4 ? findBDrop(b, B, gb, Math.max(24, maxSkip)) : null;
+
+  if (drop && drop.time >= minDrop && drop.time <= maxDrop) {
+    const postLow2 = measured(B, 'lowDb', drop.time, drop.time + 2 * barB);
+    const postRms2 = measured(B, 'rmsDb', drop.time, drop.time + 2 * barB);
+    if (postLow2 >= bodyLow - 3.5 && postRms2 >= B.bodyRmsDb - 3.8) {
+      for (const preBars of preferredPreBars) {
+        const entry = r3(drop.time - preBars * barB);
+        if (entry < B.audibleStart + 0.05) continue;
+        if (measured(B, 'rmsDb', entry, drop.time) < B.bodyRmsDb - 13.5) continue;
+        return { entry, dropTime: drop.time, preBars, foundDrop: true };
+      }
+    }
   }
-  if (roll.length < 3) return null;
+  const tail = (preferredPreBars[0] ?? 4) * barB;
+  const clean = pickCleanBEntry(b, B, gb, tail, maxSkip);
+  if (!clean) return null;
+  const preBars = preferredPreBars[0] ?? 4;
+  return { entry: clean.entry, dropTime: r3(clean.entry + preBars * barB), preBars, foundDrop: false };
+}
 
-  const until = start + 4 * L;
-  const dryLead = 2 * L; // 1 half-bar / 1 bar natural lead before the roll hits
-  const useDryLead = maxPreBars >= 3 && start - dryLead >= A.audibleStart + 0.05;
-  const aExit = useDryLead ? start - dryLead : start;
-  const T = until - aExit;
-  return {
-    aExit,
-    T,
-    loopA: {
-      start,
-      end,
-      until,
-      crossfade,
-      equalPower: true,
-      minRollSeconds: 0.035,
-      roll,
-    },
-  };
+function pickBeatBedB(
+  B: TrackAnalysis,
+  gb: BeatGrid,
+  barsNeeded: number,
+  maxSkip: number,
+  preferLowVocal = true,
+): number | null {
+  const barB = 4 * gb.period;
+  const winDur = Math.max(2 * barB, barsNeeded * barB);
+  const maxEntry = Math.min(B.audibleStart + maxSkip, B.audibleEnd - winDur - 1);
+  const bodyLow = getBodyLowDb(B);
+  const cands = gb.downbeats.filter((t) => t >= B.audibleStart + 0.1 && t <= maxEntry);
+  if (!cands.length) return B.audibleStart + winDur < B.audibleEnd ? r3(B.audibleStart) : null;
+
+  let best: number | null = null;
+  let bestScore = -Infinity;
+  for (const t of cands) {
+    let sustained = true;
+    for (let s = t; s < t + winDur - 0.3; s += 1.8) {
+      const e = Math.min(t + winDur, s + 1.8);
+      if (measured(B, 'rmsDb', s, e) < B.bodyRmsDb - 5.8 || measured(B, 'lowDb', s, e) < bodyLow - 5.8) {
+        sustained = false;
+        break;
+      }
+    }
+    let score = sustained ? 16 : -28;
+    if (B.phrases.some((p) => Math.abs(p - t) <= 0.22)) score += 2.5;
+    if (B.sectionBoundaries.some((s) => Math.abs(s - t) <= 0.22)) score += 2.5;
+    if (preferLowVocal) {
+      const md = measured(B, 'midDensity', t, t + winDur);
+      if (Number.isFinite(md)) score -= 9.0 * md;
+    }
+    score -= 0.05 * (t - B.audibleStart);
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return best !== null ? r3(best) : null;
 }
 
 function snapBassSwap(
@@ -721,8 +747,180 @@ function snapBassSwap(
   lb.set('B', 'low', [[0, 0], [bSwap, 0], [bSnapEnd, 1], [duration - bDelay, 1]]);
 }
 
-function isCleanLoopRollCandidate(tA: DjLabTrack, A: TrackAnalysis, start: number, end: number): boolean {
-  return vocalLikelihoodMean(tA, start, end) <= 0.58 && measured(A, 'rmsDb', start, end) >= A.bodyRmsDb - 10;
+function planSpotifyBeatmatchStyle(
+  a: DjLabTrack,
+  b: DjLabTrack,
+  A: TrackAnalysis,
+  B: TrackAnalysis,
+  ga: BeatGrid,
+  gb: BeatGrid,
+  settings: AutoMixSettings,
+  styleId: 'spotify-drop-lock' | 'spotify-bar1-takeover' | 'spotify-diagonal-rise' | 'spotify-4bar-s-drop' | 'spotify-zigzag-weave',
+  preferredHandoffA?: number,
+): TransitionPlan | null {
+  const rel = tempoRelation(ga.bpm, gb.bpm);
+  const maxStretch = Math.min(10, settings.maxStretchPercent);
+  if (rel.stretchPercent > maxStretch) return null;
+
+  const barA = 4 * ga.period;
+  const maxBlend = Math.min(48, settings.maxBlendSeconds);
+  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
+
+  let preBars = 4;
+  let postBars = 4;
+  let bEntry = B.audibleStart;
+  let arrival = B.audibleStart;
+  let foundDrop = false;
+
+  if (styleId === 'spotify-drop-lock') {
+    const dl = pickDropAlignedB(b, B, gb, [4, 6, 8], maxSkip);
+    if (!dl) return null;
+    preBars = dl.preBars;
+    postBars = 4;
+    bEntry = dl.entry;
+    arrival = dl.dropTime;
+    foundDrop = dl.foundDrop;
+  } else if (styleId === 'spotify-bar1-takeover') {
+    preBars = 1;
+    postBars = 7;
+    const bed = pickBeatBedB(B, gb, 8, maxSkip, true);
+    if (bed === null) return null;
+    bEntry = bed;
+    arrival = bed;
+  } else if (styleId === 'spotify-diagonal-rise') {
+    const dl = pickDropAlignedB(b, B, gb, [8, 4], maxSkip);
+    if (!dl) return null;
+    preBars = dl.preBars;
+    postBars = 1.5;
+    bEntry = dl.entry;
+    arrival = dl.dropTime;
+    foundDrop = dl.foundDrop;
+  } else if (styleId === 'spotify-4bar-s-drop') {
+    const dl = pickDropAlignedB(b, B, gb, [2], maxSkip);
+    if (!dl) return null;
+    preBars = 2;
+    postBars = 2;
+    bEntry = dl.entry;
+    arrival = dl.dropTime;
+    foundDrop = dl.foundDrop;
+  } else {
+    const dl = pickDropAlignedB(b, B, gb, [4], maxSkip);
+    if (!dl) return null;
+    preBars = 4;
+    postBars = 4;
+    bEntry = dl.entry;
+    arrival = dl.dropTime;
+    foundDrop = dl.foundDrop;
+  }
+
+  let totalBars = preBars + postBars;
+  while (totalBars * barA > maxBlend && postBars > 2) {
+    postBars = Math.max(2, postBars - 2);
+    totalBars = preBars + postBars;
+  }
+  const tg = buildTempoGlide(totalBars, ga.period, rel);
+  if (tg.duration > maxBlend) return null;
+  const nativeA = totalBars * barA;
+  const nativeB = nativeA * rel.ratio;
+  if (bEntry + nativeB > B.audibleEnd) return null;
+
+  const handoffs = findHandoffs(a, A, ga, nativeA, 0.05, preferredHandoffA, 0.45);
+  for (const handoff of handoffs) {
+    const aExit = handoff - nativeA;
+    if (aExit < A.audibleStart + 0.02 || aExit + nativeA > A.audibleEnd) continue;
+
+    const D = tg.duration;
+    const swap = styleId === 'spotify-bar1-takeover' ? r3(0.25 * tg.beatAtSwap) : r3(tg.tOfA(preBars * barA));
+    const beat = tg.beatAtSwap;
+    const bar = 4 * beat;
+    const plan = makeBasePlan(a, b, A, B, settings, styleId, 'beatmatch_blend', aExit, bEntry, D, swap, 0);
+    plan.tempoA = tg.tempoA;
+    plan.tempoB = tg.tempoB;
+    plan.beatAlign = {
+      bpmA: ga.bpm,
+      bpmB: gb.bpm,
+      relation: rel.m,
+      ratio: Math.round(rel.ratio * 1e5) / 1e5,
+      stretchPercent: Math.round(rel.stretchPercent * 100) / 100,
+      overlapBeats: Math.round(totalBars * 4),
+      phraseAligned: A.phrases.some((p) => Math.abs(p - handoff) <= 0.08),
+      glide: tg.glide,
+    };
+    plan.entrySelection = {
+      kind: bEntry > B.audibleStart + 0.1 ? 'section' : 'start',
+      skippedSeconds: r3(bEntry - B.audibleStart),
+      arrivalTime: r3(arrival),
+      confidence: r3(foundDrop ? Math.max(0.85, gb.downbeatConfidence) : gb.downbeatConfidence),
+    };
+    plan.djDsp = {
+      clubCrossoverHz: 250,
+      monoBassBelowHz: 140,
+      filterQ: { A: 1.1, B: 1.0 },
+      sidechainDuckA:
+        styleId === 'spotify-bar1-takeover'
+          ? { depth: 0.34, releaseMs: 110 }
+          : styleId === 'spotify-drop-lock'
+            ? { depth: 0.24, releaseMs: 105 }
+            : undefined,
+      softClipMaster: true,
+    };
+
+    const lb = new LaneBuilder(D, 0);
+    const e = 0.024;
+    if (styleId === 'spotify-drop-lock') {
+      const vStart = Math.max(swap + bar, D - 2 * bar);
+      lb.set('A', 'gain', [
+        [0, 1], [swap, 0.96], [Math.min(vStart, swap + 0.35 * bar), 0.74], [vStart, 0.74],
+        [vStart + 1.6 * beat, 0.06], [vStart + 3.2 * beat, 0.72], [vStart + bar, 0.72],
+        [vStart + bar + 1.4 * beat, 0.05], [vStart + bar + 2.6 * beat, 0.56], [D, 0],
+      ]);
+      lb.set('B', 'gain', [[0, 0], ...smoothCurve(0, Math.max(0.05, swap - e), (u) => 0.86 * sinUp(u)), [Math.min(D, swap + e), 1], [D, 1]]);
+      snapBassSwap(lb, swap, beat, D, 0, 0.025);
+      lb.set('B', 'filter', [[0, -0.72], ...smoothCurve(0, swap, (u) => -0.72 * (1 - smoothstep(u))), [D, 0]]);
+      lb.set('A', 'filter', [[0, 0], [Math.max(0, swap - bar), 0], [swap, 0.14], ...smoothCurve(swap, D, (u) => 0.14 + 0.44 * smoothstep(u)), [D, 0.58]]);
+      lb.set('A', 'midPocket', [[0, 0], [swap, 0.30], [D, 0.60]]);
+      plan.confidence = foundDrop ? 0.91 : 0.85;
+    } else if (styleId === 'spotify-bar1-takeover') {
+      const exitStart = Math.max(bar, D - 2 * bar);
+      lb.set('A', 'gain', [[0, 0.96], [0.15 * bar, 0.86], [exitStart, 0.78], ...smoothCurve(exitStart, D, (u) => 0.78 * cosDown(u)), [D, 0]]);
+      lb.set('B', 'gain', [[0, 0], [0.075, 0.94], [exitStart, 0.96], [D, 1]]);
+      lb.set('A', 'low', [[0, 1], [0.075, 0], [D, 0]]);
+      lb.set('B', 'low', [[0, 0], [0.075, 1], [D, 1]]);
+      lb.set('A', 'filter', [[0, 0], [0.08, 0.20], [exitStart, 0.25], ...smoothCurve(exitStart, D, (u) => 0.25 + 0.38 * smoothstep(u)), [D, 0.63]]);
+      lb.set('B', 'mid', [[0, 0.60], [exitStart, 0.72], ...smoothCurve(exitStart, D, (u) => 0.72 + 0.28 * smoothstep(u)), [D, 1]]);
+      lb.set('A', 'midPocket', [[0, 0.42], [D, 0.42]]);
+      plan.confidence = 0.87;
+    } else if (styleId === 'spotify-diagonal-rise') {
+      const cutEnd = Math.min(D, swap + 1.5 * beat);
+      lb.set('A', 'gain', [[0, 1], [0.5 * swap, 0.96], [swap, 0.76], ...smoothCurve(swap, cutEnd, (u) => 0.76 * (1 - smoothstep(u))), [D, 0]]);
+      lb.set('B', 'gain', [[0, 0], [0.5 * bar, 0.22], [swap, 0.95], [Math.min(D, swap + e), 1], [D, 1]]);
+      lb.set('A', 'low', [[0, 1], [0.5 * swap, 1], [Math.max(0.5 * swap, swap - e), 0.35], [Math.min(D, swap + e), 0], [D, 0]]);
+      lb.set('B', 'low', [[0, 0], [Math.max(0.02, swap - e), 0], [Math.min(D, swap + e), 1], [D, 1]]);
+      lb.set('A', 'filter', [[0, 0], [0.5 * swap, 0], ...smoothCurve(0.5 * swap, swap, (u) => 0.52 * smoothstep(u)), [D, 0.62]]);
+      lb.set('B', 'filter', [[0, -0.58], ...smoothCurve(0, swap, (u) => -0.58 * (1 - smoothstep(u))), [D, 0]]);
+      plan.confidence = foundDrop ? 0.90 : 0.85;
+    } else if (styleId === 'spotify-4bar-s-drop') {
+      lb.set('A', 'gain', [[0, 1], [Math.max(0, swap - 0.5 * beat), 0.84], [Math.min(D, swap + 0.5 * bar), 0.40], ...smoothCurve(Math.min(D, swap + 0.5 * bar), D, (u) => 0.40 * cosDown(u)), [D, 0]]);
+      lb.set('B', 'gain', [[0, 0], ...smoothCurve(0, Math.max(0.05, swap - 0.25 * beat), (u) => 0.64 * smoothstep(u)), [Math.min(D, swap + 0.25 * beat), 0.98], [D, 1]]);
+      snapBassSwap(lb, swap, beat, D, 0, 0.025);
+      lb.set('B', 'filter', [[0, -0.74], ...smoothCurve(0, swap, (u) => -0.74 * (1 - smoothstep(u))), [D, 0]]);
+      lb.set('A', 'filter', [[0, 0], [swap, 0], ...smoothCurve(swap, D, (u) => 0.64 * smoothstep(u)), [D, 0.64]]);
+      plan.confidence = foundDrop ? 0.91 : 0.86;
+    } else {
+      lb.set('A', 'gain', [[0, 0.96], [swap, 0.92], [Math.max(swap, D - bar), 0.86], ...smoothCurve(Math.max(swap, D - bar), D, (u) => 0.86 * (1 - smoothstep(u))), [D, 0]]);
+      lb.set('B', 'gain', [[0, 0], [0.35 * bar, 0.88], [swap, 0.96], [D, 1]]);
+      snapBassSwap(lb, swap, beat, D, 0, 0.025);
+      lb.set('A', 'filter', [[0, 0], [2 * bar, -0.45], [4 * bar, 0], [6 * bar, 0.35], [D, 0.60]]);
+      lb.set('B', 'filter', [[0, -0.62], [2 * bar, -0.08], [3.2 * bar, -0.35], [4 * bar, 0], [5.5 * bar, -0.22], [D, 0]]);
+      lb.set('A', 'mid', [[0, 1], [2 * bar, 0.72], [4 * bar, 1], [D, 0.68]]);
+      lb.set('B', 'mid', [[0, 0.68], [2 * bar, 1], [3.2 * bar, 0.74], [D, 1]]);
+      plan.confidence = 0.88;
+    }
+
+    plan.automation = lb.build();
+    return plan;
+  }
+  return null;
 }
 
 function planBeatmatchStyle(
@@ -914,261 +1112,6 @@ function planBeatmatchStyle(
   return null;
 }
 
-function planClubLoopRoll(
-  a: DjLabTrack,
-  b: DjLabTrack,
-  A: TrackAnalysis,
-  B: TrackAnalysis,
-  ga: BeatGrid,
-  gb: BeatGrid,
-  settings: AutoMixSettings,
-  preferredHandoffA?: number,
-): TransitionPlan | null {
-  const rel = tempoRelation(ga.bpm, gb.bpm);
-  if (settings.loopBridges === false || !ga.stable || !gb.stable || ga.confidence < 0.7 || ga.jitterMs > 16 ||
-    rel.stretchPercent > Math.min(12, settings.maxStretchPercent)) return null;
-  const barA = 4 * ga.period;
-  const barB = 4 * gb.period;
-  const tail = clamp(1.5 * barB, 2.2, 5.0);
-  const maxBlend = Math.min(48, settings.maxBlendSeconds);
-  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
-  const bInfo = pickCleanBEntry(b, B, gb, tail * Math.max(1, rel.ratio), maxSkip);
-  if (!bInfo) return null;
-
-  const handoffs = findHandoffs(a, A, ga, 2 * barA, 0.05, preferredHandoffA, 0.5);
-  for (const handoff of handoffs) {
-    const maxPreBars = Math.floor((maxBlend - tail) / barA);
-    if (maxPreBars < 2) continue;
-    const rollPlan = buildHalvingLoopRoll(A, ga.period, handoff, maxPreBars);
-    if (!rollPlan) continue;
-    if (rollPlan.aExit < minAllowedAExit(A)) continue;
-    if (!isCleanLoopRollCandidate(a, A, rollPlan.loopA.start, rollPlan.loopA.end)) continue;
-
-    const T = r3(rollPlan.T);
-    const pickup = bInfo.pickup / rel.ratio;
-    if (pickup > T) continue;
-    const bDelay = r3(T - pickup);
-    const D = r3(Math.max(T + 1.0, T + tail));
-    if (D > maxBlend || bInfo.firstDownbeat + tail * Math.max(1, rel.ratio) > B.audibleEnd) continue;
-
-    const vacuum = 0.025;
-    const cutAt = r3(Math.max(0.05, T - vacuum));
-    const fxClear = r3(Math.min(D, T + 2.5 * gb.period));
-    const plan = makeBasePlan(a, b, A, B, settings, 'club-loop-roll', 'drop_mix', rollPlan.aExit, bInfo.entry, D, T, bDelay);
-    plan.loopA = rollPlan.loopA;
-    plan.tempoB = cueTempo(rel.ratio, pickup, tail);
-    Object.assign(plan.debug.djLab as object, { tempoRelation: rel.m, entryRateB: rel.ratio });
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * ga.period),
-      feedback: 0.45,
-      width: 0.78,
-      lowpassHz: 4600,
-      interp: 'hermite',
-      sidechainDuck: 0.45,
-      clearAt: fxClear,
-    };
-    plan.djDsp = {
-      filterQ: { A: 1.45 },
-      riser: { fromHz: 400, toHz: 6500, q: 1.8 },
-      softClipMaster: true,
-    };
-    plan.entrySelection = {
-      kind: bInfo.entry > B.audibleStart + 0.1 ? 'section' : 'start',
-      skippedSeconds: r3(bInfo.entry - B.audibleStart),
-      arrivalTime: r3(bInfo.firstDownbeat),
-      confidence: r3(gb.downbeatConfidence),
-    };
-
-    const rollStart = rollPlan.loopA.start - rollPlan.aExit;
-    const lowRollEnd = Math.max(rollStart, cutAt - 1.5 * ga.period);
-    const fxStart = Math.max(rollStart, cutAt - 1.5 * ga.period);
-    const lb = new LaneBuilder(D, bDelay);
-    lb.set('A', 'gain', [[0, 1], [Math.max(0, cutAt - 0.015), 1], [cutAt, 0], [D, 0]]);
-    lb.set('A', 'low', [[0, 1], [rollStart, 1], [lowRollEnd, 0.55], ...smoothCurve(lowRollEnd, cutAt, (u) => 0.55 * (1 - smoothstep(u)), 4), [D, 0]]);
-    lb.set('A', 'filter', [[0, 0], [rollStart, 0], ...smoothCurve(rollStart, cutAt, (u) => 0.45 * smoothstep(u)), [D, 0.45]]);
-    lb.set('A', 'riser', [[0, 0], [rollStart, 0], ...smoothCurve(rollStart, Math.max(rollStart + 0.05, cutAt - 0.02), (u) => 0.30 * smoothstep(u)), [cutAt, 0], [D, 0]]);
-    lb.set('A', 'echo', [[0, 0], [fxStart, 0], [Math.max(fxStart + 0.02, cutAt - 0.015), 0.44], [cutAt, 0], [D, 0]]);
-    applyPunchBEntry(lb, D, bDelay, { pickup });
-    plan.automation = lb.build();
-    plan.confidence = r3(clamp(0.79 + 0.05 * ga.confidence, 0.81, 0.84));
-    return plan;
-  }
-  return null;
-}
-
-function planClubEchoDrop(
-  a: DjLabTrack,
-  b: DjLabTrack,
-  A: TrackAnalysis,
-  B: TrackAnalysis,
-  ga: BeatGrid,
-  gb: BeatGrid,
-  settings: AutoMixSettings,
-  preferredHandoffA?: number,
-  style: 'club-echo-drop' | 'last-beat-dub' = 'club-echo-drop',
-): TransitionPlan | null {
-  const dub = style === 'last-beat-dub';
-  const delay = clampEchoDelay(dub ? ga.period * 2 / 3 : gb.period);
-  const barA = 4 * ga.period;
-  const barB = 4 * gb.period;
-  const maxBlend = Math.min(48, settings.maxBlendSeconds);
-  const pre = r3(barA >= 1.8 ? barA : 2 * barA);
-  const tail = r3(dub ? Math.max(6 * delay, barB) : clamp(8 * delay, 2.6, 8));
-  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
-  const bInfo = pickCleanBEntry(b, B, gb, tail, maxSkip);
-  if (!bInfo) return null;
-
-  const effectivePre = r3(Math.max(pre, bInfo.pickup + 0.15));
-  const bDelay = r3(Math.max(0, effectivePre - bInfo.pickup));
-  const D = r3(effectivePre + tail);
-  if (D > maxBlend || bInfo.entry + D - bDelay > B.audibleEnd) return null;
-
-  const handoffs = findHandoffs(a, A, ga, effectivePre, 0.1, preferredHandoffA, 0.5);
-  for (const handoff of handoffs) {
-    const aExit = handoff - effectivePre;
-    if (aExit < A.audibleStart + 0.02 || aExit + effectivePre + 0.05 > A.audibleEnd) continue;
-
-    const plan = makeBasePlan(a, b, A, B, settings, style, 'echo_out', aExit, bInfo.entry, D, effectivePre, bDelay);
-    plan.echo = {
-      delay,
-      feedback: dub ? 0.48 : 0.60,
-      width: dub ? 0.72 : 0.56,
-      lowpassHz: dub ? 3500 : 3750,
-      interp: 'hermite',
-      saturation: 0.12,
-      sidechainDuck: dub ? 0.25 : 0.32,
-      clearAt: D,
-    };
-    plan.djDsp = {
-      softClipMaster: true,
-    };
-    plan.entrySelection = {
-      kind: bInfo.entry > B.audibleStart + 0.1 ? 'section' : 'start',
-      skippedSeconds: r3(bInfo.entry - B.audibleStart),
-      arrivalTime: r3(bInfo.firstDownbeat),
-      confidence: r3(gb.downbeatConfidence),
-    };
-
-    // Echo Drop opens one beat of B before the handoff so the first repeat lands
-    // on B's downbeat, even when A's last beat is shorter.
-    const echoStart = r3(Math.max(0, effectivePre - (dub ? 1.05 * ga.period : delay)));
-    const echoFullAt = r3(dub ? effectivePre - 0.98 * ga.period
-      : echoStart + Math.min(0.014, 0.025 * delay));
-    const releaseStart = r3(Math.max(0, effectivePre - (dub ? 0.028 : Math.min(0.055, 0.12 * ga.period))));
-    const send = dub ? 0.82 : 0.80;
-
-    const lb = new LaneBuilder(D, bDelay);
-    lb.set('A', 'gain', dub ? [[0, 1], [releaseStart, 1], [effectivePre, 0], [D, 0]]
-      : [[0, 1], ...smoothCurve(releaseStart, effectivePre, u => Math.cos(u * Math.PI / 2)), [D, 0]]);
-    lb.set('A', 'low', dub ? [[0, 1], [echoFullAt, 1], [effectivePre, 0.28], [D, 0]]
-      : [[0, 1], [Math.max(0, echoStart - 0.15 * ga.period), 1], [echoFullAt, 0.45], [effectivePre, 0.30], [D, 0]]);
-    lb.set('A', 'echo', [
-      [0, 0],
-      [echoStart, 0],
-      [echoFullAt, send],
-      [dub ? effectivePre - 0.48 * ga.period : effectivePre - 0.016, send],
-      [dub ? effectivePre - 0.33 * ga.period : effectivePre, 0],
-      [D, 0],
-    ]);
-    if (dub) applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.26, 0.85, 0.35);
-    else applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.43, 1.5, 0.045);
-    plan.automation = lb.build();
-    plan.confidence = dub ? 0.82 : 0.84;
-    return plan;
-  }
-  return null;
-}
-
-function planClubSlowingEcho(
-  a: DjLabTrack,
-  b: DjLabTrack,
-  A: TrackAnalysis,
-  B: TrackAnalysis,
-  ga: BeatGrid,
-  gb: BeatGrid,
-  settings: AutoMixSettings,
-  preferredHandoffA?: number,
-  forced = false,
-): TransitionPlan | null {
-  // Slow the wet repeats across the handoff while the dry deck reaches its real downbeat.
-  if (!forced && gb.bpm >= ga.bpm * 0.94) return null;
-
-  const beatA = ga.period;
-  const beatB = gb.period;
-  const barA = 4 * beatA;
-  const barB = 4 * beatB;
-  const basePre = r3(barA);
-  const tail = r3(clamp(Math.max(4 * beatB, 1.5 * barB), 3.0, 6.0));
-  const maxBlend = Math.min(48, settings.maxBlendSeconds);
-  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
-  const bInfo = pickCleanBEntry(b, B, gb, tail, maxSkip);
-  if (!bInfo) return null;
-
-  const pre = r3(Math.max(basePre, bInfo.pickup + 0.15));
-  const bDelay = r3(pre - bInfo.pickup);
-  const D = r3(Math.max(pre + tail, bDelay + bInfo.pickup + tail));
-  if (D > maxBlend || bInfo.entry + D - bDelay > B.audibleEnd) return null;
-
-  const handoffs = findHandoffs(a, A, ga, pre, 0.1, preferredHandoffA, 0.52);
-  for (const handoff of handoffs) {
-    const aExit = handoff - pre;
-    if (aExit < A.audibleStart + 0.02 || aExit + pre + 0.05 > A.audibleEnd) continue;
-
-    const plan = makeBasePlan(a, b, A, B, settings, 'club-slowing-echo', 'echo_out', aExit, bInfo.entry, D, pre, bDelay);
-    const slowStart = r3(pre);
-    const d0 = clampEchoDelay(0.75 * beatA);
-    const d1 = clampEchoDelay(Math.max(d0 * 1.48, 0.75 * beatB));
-    const slowEnd = Math.min(D, pre + 2.2 * beatB);
-    const slowDelayPts: Points = [[0, d0], [slowStart, d0]];
-    for (let i = 1; i <= 6; i++) {
-      const u = i / 6;
-      const t = r3(slowStart + (slowEnd - slowStart) * u);
-      slowDelayPts.push([t, r3(clamp(d0 + (d1 - d0) * smoothstep(u), 0.04, 2.35))]);
-    }
-    slowDelayPts.push([D, r3(clamp(d1, 0.04, 2.35))]);
-    plan.echo = {
-      delay: d0,
-      feedback: 0.60,
-      width: 0.76,
-      lowpassHz: 3600,
-      interp: 'hermite',
-      saturation: 0.16,
-      sidechainDuck: 0.22,
-      clearAt: D,
-      delayPoints: buildPoints(slowDelayPts, D, 0.04, 2.35),
-    };
-    plan.reverb = {
-      decay: 0.62,
-      highpassHz: 340,
-      damp: 0.36,
-      sidechainDuck: 0.45,
-      clearAt: r3(Math.min(D, pre + 2.0 * beatB)),
-    };
-    plan.djDsp = {
-      softClipMaster: true,
-    };
-    plan.entrySelection = {
-      kind: bInfo.entry > B.audibleStart + 0.1 ? 'section' : 'start',
-      skippedSeconds: r3(bInfo.entry - B.audibleStart),
-      arrivalTime: r3(bInfo.firstDownbeat),
-      confidence: r3(gb.downbeatConfidence),
-    };
-
-    const echoStart = r3(Math.max(0, pre - d0));
-    const echoFullAt = r3(echoStart + 0.025);
-    const lb = new LaneBuilder(D, bDelay);
-    lb.set('A', 'gain', [[0, 1], [Math.max(0, pre - 0.025), 1], [pre, 0], [D, 0]]);
-    lb.set('A', 'low', [[0, 1], [Math.max(0, pre - beatA), 1], [pre, 0.35], [D, 0]]);
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [echoFullAt, 0.78], [Math.max(echoFullAt, pre - 0.015), 0.78], [pre, 0], [D, 0]]);
-    lb.set('A', 'reverb', [[0, 0], [Math.max(0, pre - 0.5 * beatA), 0], [Math.max(0.02, pre - 0.02), 0.12], [Math.min(D, pre + 0.02), 0], [D, 0]]);
-    applyWarmBEntry(lb, D, bDelay, beatB, bInfo, -0.45, 1.4, 0.35);
-    plan.automation = lb.build();
-    plan.confidence = 0.83;
-    return plan;
-  }
-  return null;
-}
-
 function planClubVinylBrake(
   a: DjLabTrack,
   b: DjLabTrack,
@@ -1252,13 +1195,8 @@ function planFakeoutDropSwap(
 
   const handoffs = findHandoffs(a, A, ga, 2 * barA, 0.05, preferredHandoffA, 0.48);
   for (const handoff of handoffs) {
-    const canRoll = settings.loopBridges !== false && ga.confidence >= 0.7 && ga.jitterMs <= 16 &&
-      rel.stretchPercent <= Math.min(12, settings.maxStretchPercent);
-    const candidate = canRoll ? buildHalvingLoopRoll(A, ga.period, handoff, Math.floor((maxBlend - tail) / barA)) : null;
-
-    const rollPlan = candidate && isCleanLoopRollCandidate(a, A, candidate.loopA.start, candidate.loopA.end) ? candidate : null;
-    const aExit = rollPlan ? rollPlan.aExit : r3(handoff - 2 * barA);
-    const T = rollPlan ? r3(rollPlan.T) : r3(2 * barA);
+    const aExit = r3(handoff - 2 * barA);
+    const T = r3(2 * barA);
     if (aExit < A.audibleStart + 0.02 || handoff > A.audibleEnd) continue;
 
     const vacuum = 0.025;
@@ -1268,10 +1206,6 @@ function planFakeoutDropSwap(
     if (D > maxBlend) continue;
 
     const plan = makeBasePlan(a, b, A, B, settings, 'fakeout-drop-swap', 'drop_mix', aExit, drop.time, D, T, bDelay);
-    if (rollPlan) {
-      plan.loopA = rollPlan.loopA;
-      plan.tempoB = cueTempo(rel.ratio, 0, tail);
-    }
     const fxClear = r3(Math.min(D, T + 2.5 * gb.period));
     plan.reverb = {
       decay: 0.78,
@@ -1293,7 +1227,7 @@ function planFakeoutDropSwap(
       confidence: r3(drop.confidence),
     };
 
-    const sweepStart = rollPlan ? Math.max(0, rollPlan.loopA.start - aExit) : 0;
+    const sweepStart = 0;
     const lowStart = Math.max(sweepStart, cutAt - 1.5 * ga.period);
     const revStart = Math.max(sweepStart, cutAt - 2 * ga.period);
     const lb = new LaneBuilder(D, bDelay);
@@ -1310,158 +1244,6 @@ function planFakeoutDropSwap(
   return null;
 }
 
-function planLoopBIntroLock(
-  a: DjLabTrack,
-  b: DjLabTrack,
-  A: TrackAnalysis,
-  B: TrackAnalysis,
-  ga: BeatGrid,
-  gb: BeatGrid,
-  settings: AutoMixSettings,
-  preferredHandoffA?: number,
-): TransitionPlan | null {
-  if (settings.loopBridges === false) return null;
-  const rel = tempoRelation(ga.bpm, gb.bpm);
-  const maxStretch = Math.min(10, settings.maxStretchPercent);
-  if (rel.stretchPercent > maxStretch || rel.m !== 1) return null;
-
-  const maxSkip = settings.entryMode === 'preserve' ? 0 : settings.maxEntrySkipSeconds ?? 45;
-  const barB = 4 * gb.period;
-  const barA = 4 * ga.period;
-  const crossfade = 0.008;
-
-  // Preserve mode cannot cue past the opening to grab a later intro loop.
-  if (!maxSkip) return null;
-  let loopStart = 0;
-  let loopEnd = 0;
-  const safe =
-    b.dj?.safeLoops.find(
-      (l) =>
-        l.bars === 1 &&
-        l.start >= Math.max(B.audibleStart, 0.02) &&
-        l.start <= B.audibleStart + maxSkip &&
-        l.meanVocal <= 0.35 &&
-        l.end - l.start >= 0.5 &&
-        l.end - l.start <= 2.6 &&
-        l.end + barB <= B.audibleEnd,
-    ) ??
-    b.dj?.safeLoops.find(
-      (l) =>
-        l.start >= Math.max(B.audibleStart, 0.02) &&
-        l.start <= B.audibleStart + maxSkip &&
-        l.meanVocal <= 0.35 &&
-        l.start + barB <= B.audibleEnd - barB &&
-        barB >= 0.5 &&
-        barB <= 2.6,
-    );
-  if (safe) {
-    loopStart = safe.start;
-    loopEnd = safe.bars === 1 ? safe.end : Math.min(safe.end, safe.start + barB);
-  } else {
-    const firstDb = gb.downbeats.find(
-      (t) => t >= Math.max(B.audibleStart, 0.02) && t <= B.audibleStart + Math.min(12, maxSkip) && t + 2 * barB <= B.audibleEnd,
-    );
-    if (firstDb === undefined || barB > 2.6) return null;
-    if (vocalLikelihoodMean(b, firstDb, firstDb + barB) > 0.42) return null;
-    loopStart = firstDb;
-    loopEnd = firstDb + barB;
-  }
-
-  const loopLen = loopEnd - loopStart;
-  if (loopLen < 0.4 || loopLen > 2.6 || crossfade > loopLen / 8) return null;
-  const cycles = loopLen * 2 <= 2.6 ? 3 : 2;
-  const totalBars = 4;
-  const maxBlend = Math.min(48, settings.maxBlendSeconds);
-  const tg = buildTempoGlide(totalBars, ga.period, rel);
-  if (tg.duration > maxBlend) return null;
-
-  const nativeA = totalBars * barA;
-  const releaseBSourceConsumed = (totalBars - (cycles - 1)) * barB;
-  if (loopEnd + releaseBSourceConsumed > B.audibleEnd) return null;
-
-  const handoffs = findHandoffs(a, A, ga, nativeA, 0.05, preferredHandoffA, 0.45);
-  for (const handoff of handoffs) {
-    const aExit = handoff - nativeA;
-    if (aExit < A.audibleStart + 0.02 || aExit + nativeA > A.audibleEnd) continue;
-
-    const outgoing = aExit + 1.5 * barA;
-    const incoming = loopStart + 0.5 * loopLen;
-    const aKey = keyAt(A, outgoing);
-    const bKey = keyAt(B, incoming);
-    const compatibility = camelotCompatibility(aKey, bKey).score;
-    const loudnessGap = Math.abs(
-      measured(A, 'rmsDb', outgoing - barA, outgoing + barA) + computeNormGain(A, settings) -
-      measured(B, 'rmsDb', loopStart, loopEnd) - computeNormGain(B, settings),
-    );
-    const brightness = (an: TrackAnalysis, start: number, end: number) =>
-      measured(an, 'highDb', start, end) - measured(an, 'rmsDb', start, end);
-    const brightnessGap = Math.abs(brightness(A, outgoing - barA, outgoing + barA) - brightness(B, loopStart, loopEnd));
-    const keyConflict = !!aKey && !!bKey && compatibility < 0.55;
-    const modeChanges = !!aKey && !!bKey && aKey.slice(-1) !== bKey.slice(-1);
-    if (keyConflict || loudnessGap > 5 || (modeChanges && (loudnessGap > 2.5 || brightnessGap > 5))) continue;
-    const percussionFirst = !aKey || !bKey || modeChanges || brightnessGap > 5;
-    const D = tg.duration;
-    const swap = tg.swapAt;
-    const beat = tg.beatAtSwap;
-    const until = loopStart + cycles * loopLen;
-
-    const plan = makeBasePlan(a, b, A, B, settings, 'loop-b-intro-lock', 'beatmatch_blend', aExit, loopStart, D, swap, 0);
-    plan.tempoA = tg.tempoA;
-    plan.tempoB = tg.tempoB;
-    plan.loopB = {
-      start: loopStart,
-      end: loopEnd,
-      until,
-      crossfade,
-      release: true,
-      equalPower: true,
-    };
-    plan.djDsp = {
-      clubCrossoverHz: 250,
-      monoBassBelowHz: 120,
-      filterQ: { A: 1.35 },
-      sidechainDuckA: { depth: 0.30, releaseMs: 105 },
-      softClipMaster: true,
-    };
-    plan.beatAlign = {
-      bpmA: ga.bpm,
-      bpmB: gb.bpm,
-      relation: rel.m,
-      ratio: Math.round(rel.ratio * 1e5) / 1e5,
-      stretchPercent: Math.round(rel.stretchPercent * 100) / 100,
-      overlapBeats: totalBars * 4,
-      phraseAligned: A.phrases.some((p) => Math.abs(p - handoff) <= 0.08),
-      glide: tg.glide,
-    };
-    plan.entrySelection = {
-      kind: loopStart > B.audibleStart + 0.1 ? 'section' : 'start',
-      skippedSeconds: r3(loopStart - B.audibleStart),
-      arrivalTime: r3(loopStart),
-      confidence: r3(safe?.score ?? gb.downbeatConfidence),
-    };
-
-    const lb = new LaneBuilder(D, 0);
-    const blendEnd = percussionFirst ? Math.min(D, swap + 2 * beat) : D;
-    const midOpen = percussionFirst ? Math.min(blendEnd, swap + beat) : Math.min(swap, D);
-    const bedGain = percussionFirst ? 0.50 : 0.76;
-    lb.set('B', 'gain', [
-      ...smoothCurve(0, swap, (u) => bedGain * sinUp(u)),
-      ...smoothCurve(swap, Math.min(D, swap + 1.5 * beat), (u) => bedGain + (1 - bedGain) * smoothstep(u)), [D, 1],
-    ]);
-    lb.set('B', 'mid', [[0, percussionFirst ? 0.22 : 0.58], ...smoothCurve(
-      percussionFirst ? swap : 0, midOpen, (u) => (percussionFirst ? 0.22 : 0.58) + (percussionFirst ? 0.78 : 0.42) * smoothstep(u),
-    ), [D, 1]]);
-    lb.set('A', 'gain', [[0, 1], [swap, 1], ...smoothCurve(swap, blendEnd, cosDown), [D, 0]]);
-    lb.set('A', 'filter', [[0, 0], [swap, 0], ...smoothCurve(swap, D, (u) => 0.35 * smoothstep(u))]);
-    lb.set('A', 'midPocket', [[0, 0], ...smoothCurve(Math.max(0, swap - beat), Math.min(D, swap + beat), (u) => 0.65 * smoothstep(u)), [D, 0.65]]);
-    snapBassSwap(lb, swap, beat, D, 0, 0.03);
-    Object.assign(plan.debug.djLab as object, { aKey, bKey, loudnessGap: r3(loudnessGap), brightnessGap: r3(brightnessGap), percussionFirst });
-    plan.automation = lb.build();
-    plan.confidence = r3(clamp(0.78 + 0.05 * (safe?.score ?? 0.6), 0.80, 0.83));
-    return plan;
-  }
-  return null;
-}
 
 function planSpaceReverbWash(
   a: DjLabTrack,
@@ -1666,15 +1448,6 @@ function planBeatGateStaggered(
       filterQ: { A: 1.75 },
       softClipMaster: true,
     };
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * beat),
-      feedback: 0.54,
-      width: 0.78,
-      lowpassHz: 4400,
-      interp: 'hermite',
-      sidechainDuck: 0.26,
-      clearAt: D,
-    };
     plan.reverb = {
       decay: 0.62,
       highpassHz: 380,
@@ -1691,7 +1464,6 @@ function planBeatGateStaggered(
 
     const lb = new LaneBuilder(D, 0);
     const gap = r3(Math.min(0.08, 0.125 * beat));
-    const echoStart = r3(Math.max(swap, D - 2 * beat));
     const revStart = r3(Math.max(swap, D - beat));
     const fadeEnd = r3(Math.max(swap + 0.05, D - 0.02));
 
@@ -1727,7 +1499,6 @@ function planBeatGateStaggered(
       lb.set('A', 'gate', [[0, 0], [Math.max(0, swap - 0.015), 0], [swap, 0.94], [D, 1]]);
       lb.set('A', 'filter', [[0, 0], [swap, 0], ...smoothCurve(swap, D, (u) => 0.55 * smoothstep(u)), [D, 0.55]]);
     }
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, fadeEnd), mode === 'beat-gate-beat-first' ? 0.56 : 0.52], [D, 0]]);
     lb.set('A', 'reverb', [[0, 0], [revStart, 0], [Math.max(revStart + 0.02, fadeEnd), 0.14], [D, 0]]);
     plan.automation = lb.build();
     plan.confidence = canMatch ? 0.84 : 0.78;
@@ -2108,15 +1879,6 @@ function planSlamOnTheOne(
     const throwStart = r3(pre - beatA);
 
     const plan = makeBasePlan(a, b, A, B, settings, 'slam-on-the-one', 'drop_mix', aExit, bEntry, D, pre, bDelay);
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * beatA),
-      feedback: 0.34,
-      width: 0.80,
-      lowpassHz: 4200,
-      interp: 'hermite',
-      sidechainDuck: 0.48,
-      clearAt: fxClear,
-    };
     plan.reverb = { decay: 0.72, highpassHz: 300, damp: 0.35, sidechainDuck: 0.25, clearAt: fxClear };
     plan.djDsp = {
       riser: { fromHz: 450, toHz: 5300, q: 1.5 },
@@ -2134,7 +1896,6 @@ function planSlamOnTheOne(
     lb.set('A', 'gain', [[0, 1], [pre - 0.35 * beatA, 1], [pre, 0.22], [pre + extraRelease, 0], [D, 0]]);
     lb.set('A', 'low', [[0, 1], [pre - 0.35 * beatA, 1], [pre, 0.12], [pre + extraRelease, 0], [D, 0]]);
     lb.set('A', 'filter', [[0, 0], [throwStart, 0], ...smoothCurve(throwStart, pre, (u) => 0.35 * smoothstep(u), 4), [D, 0.35]]);
-    lb.set('A', 'echo', [[0, 0], [throwStart, 0], [pre - 0.6 * beatA, 0.36], [pre - 0.04, 0.36], [pre, 0], [D, 0]]);
     lb.set('A', 'reverb', [[0, 0], [throwStart, 0], [pre - 0.25 * beatA, 0.20], [pre, 0], [D, 0]]);
     lb.set('A', 'riser', [[0, 0], [throwStart, 0], [pre - 0.11, 0.21], [pre - 0.012, 0], [D, 0]]);
     applyWarmBEntry(lb, D, bDelay, gb.period, bInfo, -0.36, 1.1, 0.65);
@@ -2432,15 +2193,6 @@ function planFilterStutterDrop(
     const cutAt = pre;
     const fxClear = r3(Math.min(D, pre + 2.5 * gb.period));
     const plan = makeBasePlan(a, b, A, B, settings, 'filter-stutter-drop', 'drop_mix', aExit, bInfo.entry, D, pre, bDelay);
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * ga.period),
-      feedback: 0.44,
-      width: 0.78,
-      lowpassHz: 4600,
-      interp: 'hermite',
-      sidechainDuck: 0.45,
-      clearAt: fxClear,
-    };
     plan.reverb = {
       decay: 0.62,
       highpassHz: 360,
@@ -2478,7 +2230,6 @@ function planFilterStutterDrop(
     lb.set('A', 'gain', gainPts);
     lb.set('A', 'low', [[0, 1], [lowStart, 1], ...smoothCurve(lowStart, cutAt, (u) => 1 - smoothstep(u), 4), [D, 0]]);
     lb.set('A', 'filter', stutterPts);
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, cutAt - 0.015), 0.28], [cutAt, 0], [D, 0]]);
     lb.set('A', 'reverb', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, cutAt - 0.015), 0.10], [cutAt, 0], [D, 0]]);
     applyPunchBEntry(lb, D, bDelay, bInfo, true);
     plan.automation = lb.build();
@@ -2524,19 +2275,8 @@ function planRiserTensionHijack(
     if (aExit < A.audibleStart + 0.02 || aExit + pre > A.audibleEnd) continue;
 
     const cutAt = r3(Math.max(0.1, pre - Math.min(0.14, 0.24 * beatA)));
-    const fxClear = r3(Math.min(D, pre + 2.5 * gb.period));
-    const echoStart = Math.max(0, cutAt - beatA);
 
     const plan = makeBasePlan(a, b, A, B, settings, 'riser-tension-hijack', 'drop_mix', aExit, bEntry, D, pre, bDelay);
-    plan.echo = {
-      delay: clampEchoDelay(0.5 * beatA),
-      feedback: 0.48,
-      width: 0.82,
-      lowpassHz: 4800,
-      interp: 'hermite',
-      sidechainDuck: 0.46,
-      clearAt: fxClear,
-    };
     plan.djDsp = {
       filterQ: { A: 1.5 },
       riser: { fromHz: 310, toHz: 6800, q: 1.5 },
@@ -2555,7 +2295,6 @@ function planRiserTensionHijack(
     lb.set('A', 'low', [[0, 1], [lowStart, 1], ...smoothCurve(lowStart, cutAt, (u) => 1 - smoothstep(u), 4), [D, 0]]);
     lb.set('A', 'filter', [[0, 0], ...smoothCurve(0, cutAt, (u) => 0.71 * smoothstep(u)), [D, 0.71]]);
     lb.set('A', 'riser', [[0, 0], ...smoothCurve(0, Math.max(0.05, cutAt - 0.045), (u) => 0.88 * smoothstep(u)), [cutAt, 0], [D, 0]]);
-    lb.set('A', 'echo', [[0, 0], [echoStart, 0], [Math.max(echoStart + 0.02, cutAt - 0.015), 0.50], [cutAt, 0], [D, 0]]);
     applyPunchBEntry(lb, D, bDelay, { pickup: effectivePickup });
 
     plan.automation = lb.build();
@@ -2568,9 +2307,6 @@ function planRiserTensionHijack(
 const RELAXED_GRID_STYLES = new Set<DjLabStyleId>([
   'space-reverb-wash',
   'submerge-emerge',
-  'club-echo-drop',
-  'last-beat-dub',
-  'club-slowing-echo',
   'club-vinyl-brake',
   'beat-gate-cut',
   'beat-gate-vocal-first',
@@ -2603,19 +2339,16 @@ export function planDjLabTransition(
     case 'eq-ghost-blend':
     case 'phrase-bass-relay':
       return planBeatmatchStyle(a, b, A, B, ga, gb, settings, styleId, preferredHandoffA);
-    case 'club-loop-roll':
-      return planClubLoopRoll(a, b, A, B, ga, gb, settings, preferredHandoffA);
-    case 'club-echo-drop':
-    case 'last-beat-dub':
-      return planClubEchoDrop(a, b, A, B, ga, gb, settings, preferredHandoffA, styleId);
-    case 'club-slowing-echo':
-      return planClubSlowingEcho(a, b, A, B, ga, gb, settings, preferredHandoffA, forced);
+    case 'spotify-drop-lock':
+    case 'spotify-bar1-takeover':
+    case 'spotify-diagonal-rise':
+    case 'spotify-4bar-s-drop':
+    case 'spotify-zigzag-weave':
+      return planSpotifyBeatmatchStyle(a, b, A, B, ga, gb, settings, styleId, preferredHandoffA);
     case 'club-vinyl-brake':
       return planClubVinylBrake(a, b, A, B, ga, gb, settings, preferredHandoffA);
     case 'fakeout-drop-swap':
       return planFakeoutDropSwap(a, b, A, B, ga, gb, settings, preferredHandoffA);
-    case 'loop-b-intro-lock':
-      return planLoopBIntroLock(a, b, A, B, ga, gb, settings, preferredHandoffA);
     case 'space-reverb-wash':
       return planSpaceReverbWash(a, b, A, B, ga, gb, settings, preferredHandoffA);
     case 'beat-gate-cut':
@@ -2652,7 +2385,6 @@ const SHOCKER_STYLES = new Set<DjLabStyleId>([
   'beat-gate-vocal-first',
   'beat-gate-beat-first',
   'double-drop',
-  'club-loop-roll',
   'fakeout-drop-swap',
   'filter-stutter-drop',
   'riser-tension-hijack',
@@ -2660,27 +2392,9 @@ const SHOCKER_STYLES = new Set<DjLabStyleId>([
 ]);
 
 const FX_STYLES = new Set<DjLabStyleId>([
-  'club-loop-roll',
   'fakeout-drop-swap',
-  'loop-b-intro-lock',
   'space-reverb-wash',
   'teaser-stabs',
-  'club-slowing-echo',
-  'club-echo-drop',
-  'last-beat-dub',
-]);
-
-const LOOP_FAMILY = new Set<DjLabStyleId>([
-  'club-loop-roll',
-  'fakeout-drop-swap',
-  'loop-b-intro-lock',
-]);
-
-const ECHO_FAMILY = new Set<DjLabStyleId>([
-  'club-echo-drop',
-  'club-slowing-echo',
-  'space-reverb-wash',
-  'last-beat-dub',
 ]);
 
 const FILTER_FAMILY = new Set<DjLabStyleId>([
@@ -2695,11 +2409,16 @@ const BLEND_FAMILY = new Set<DjLabStyleId>([
   'sidechain-pump-blend',
   'tempo-ladder-ride',
   'phrase-bass-relay',
+  'spotify-drop-lock',
+  'spotify-bar1-takeover',
+  'spotify-diagonal-rise',
+  'spotify-4bar-s-drop',
+  'spotify-zigzag-weave',
 ]);
 
 function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number {
   if (!history.length) return 0;
-  const maxLookback = SHOCKER_STYLES.has(styleId) || LOOP_FAMILY.has(styleId) ? 5 : FX_STYLES.has(styleId) || FILTER_FAMILY.has(styleId) || ECHO_FAMILY.has(styleId) ? 3 : 2;
+  const maxLookback = SHOCKER_STYLES.has(styleId) ? 5 : FX_STYLES.has(styleId) || FILTER_FAMILY.has(styleId) ? 3 : 2;
   let penalty = 0;
   for (let dist = 1; dist <= Math.min(maxLookback, history.length); dist++) {
     const prev = history[history.length - dist];
@@ -2712,19 +2431,12 @@ function cooldownPenalty(styleId: DjLabStyleId, history: DjLabStyleId[]): number
         // Avoid chaining two different shocker FX back-to-back
         penalty += dist === 1 ? 0.55 : 0.25;
       }
-      if (ECHO_FAMILY.has(styleId) && ECHO_FAMILY.has(prev) && dist <= 3) {
-        penalty += dist === 1 ? 0.55 : dist === 2 ? 0.28 : 0.12;
-      }
       if (FILTER_FAMILY.has(styleId) && FILTER_FAMILY.has(prev) && dist <= 3) {
         penalty += dist === 1 ? 0.52 : dist === 2 ? 0.25 : 0.10;
       }
       if (BLEND_FAMILY.has(styleId) && BLEND_FAMILY.has(prev) && dist <= 2) {
         penalty += dist === 1 ? 0.24 : 0.10;
       }
-    }
-    if (LOOP_FAMILY.has(styleId) && LOOP_FAMILY.has(prev)) {
-      // Keep loop tricks sparse (~1 in 5–6 tracks) so they never take over a set
-      penalty += [1.85, 1.35, 0.90, 0.50, 0.25][dist - 1] ?? 0;
     }
   }
   return penalty;
@@ -2742,6 +2454,7 @@ const CHILL_BOOST_STYLES = new Set<DjLabStyleId>([
   'space-reverb-wash',
   'submerge-emerge',
   'phrase-bass-relay',
+  'spotify-diagonal-rise',
 ]);
 
 const CLUB_BOOST_STYLES = new Set<DjLabStyleId>([
@@ -2754,6 +2467,10 @@ const CLUB_BOOST_STYLES = new Set<DjLabStyleId>([
   'beat-gate-vocal-first',
   'beat-gate-beat-first',
   'teaser-stabs',
+  'spotify-drop-lock',
+  'spotify-4bar-s-drop',
+  'spotify-bar1-takeover',
+  'spotify-zigzag-weave',
 ]);
 
 const CHAOS_BOOST_STYLES = new Set<DjLabStyleId>([
@@ -2824,16 +2541,12 @@ export function chooseDjLabTransition(
   const clubPair = genreA === 'club' && genreB === 'club';
   const unclassified = (genre: DjGenreGroup) => genre === 'unknown' || genre === 'other';
   const brakeFits = !quietPair && !clubPair && (genreA === 'breaks' || genreB === 'breaks' || (unclassified(genreA) && unclassified(genreB) && hasDropB && bpmGap >= 12));
-  const hasSafeLoopB =
-    (b.dj?.safeLoops.some((l) => l.start <= B.audibleStart + 45 && l.meanVocal <= 0.35) ?? false) ||
-    (B.intro.end - B.audibleStart >= 4 * gb.period &&
-      measured(B, 'midDensity', B.audibleStart, Math.min(B.intro.end, B.audibleStart + 8 * gb.period)) <= 0.52);
 
   let best: { styleId: DjLabStyleId; plan: TransitionPlan; score: number; why: string[] } | null = null;
 
   for (const spec of DJ_LAB_STYLES) {
     if (disabledSet.has(spec.id)) continue;
-    if (profile === 'chill' && (SHOCKER_STYLES.has(spec.id) || LOOP_FAMILY.has(spec.id))) continue;
+    if (profile === 'chill' && SHOCKER_STYLES.has(spec.id)) continue;
     const allowedGenres = settings.djGenreRules?.[spec.id];
     if (allowedGenres) {
       if (!allowedGenres.includes(genreB)) continue;
@@ -2870,48 +2583,50 @@ export function chooseDjLabTransition(
 
     if (bpmGap <= 10 && bothStable) {
       if (keyCompat >= 0.65) {
+        if (spec.id === 'spotify-drop-lock') { score += hasDropB ? 0.36 : 0.24; why.push('Spotify Drop-Lock: влёт в припев B'); }
+        if (spec.id === 'spotify-bar1-takeover') { score += hasDropB ? 0.35 : 0.25; why.push('Spotify Bar-1 Bass Takeover'); }
+        if (spec.id === 'spotify-diagonal-rise') { score += 0.34; why.push('Spotify Diagonal Rise'); }
+        if (spec.id === 'spotify-4bar-s-drop') { score += 0.34; why.push('Spotify 4-Bar S-Curve Drop'); }
+        if (spec.id === 'spotify-zigzag-weave') { score += 0.33; why.push('Spotify Zigzag Mid Weave'); }
         if (spec.id === 'club-beatmatch-blend') { score += 0.31; why.push('гармоничное сведение'); }
         if (spec.id === 'eq-ghost-blend') { score += 0.30; why.push('призрачная ротация EQ в тональности'); }
         if (spec.id === 'phrase-bass-relay') { score += 0.30; why.push('совместимый темп, чистый вход B и смена баса на сильной доле'); }
         if (spec.id === 'cross-filter-x-swap') { score += 0.30; why.push('встречные фильтры в тональности'); }
         if (spec.id === 'sidechain-pump-blend') { score += 0.26; why.push('ритмический сайдчейн-грув'); }
         if (spec.id === 'submerge-emerge') { score += 0.26; why.push('подводный фильтр-туннель'); }
-        if (spec.id === 'club-echo-drop') { score += 0.14; why.push('чистый echo-out на фразе'); }
         if (spec.id === 'slam-on-the-one') { score += 0.21; why.push('чистый слэм в сильную долю'); }
         if (spec.id === 'double-drop') { score += hasDropB ? 0.23 : 0.14; why.push('совместимые BPM и тональность + дроп'); }
         if (spec.id === 'teaser-stabs') { score += hasDropB ? 0.22 : 0.12; why.push('тизеры перед дропом'); }
         if (spec.id === 'beat-gate-vocal-first') score += 0.19;
         if (spec.id === 'beat-gate-beat-first') score += 0.19;
-        if (spec.id === 'loop-b-intro-lock') { score += hasSafeLoopB ? 0.18 : 0.08; why.push('чистый луп интро B'); }
       } else if (keyCompat < 0.45) {
         if (spec.id === 'dry-phrase-cut') { score += 0.36; why.push('смена тональности на границе фразы'); }
         if (spec.id === 'pickup-answer-cut') { score += 0.35; why.push('затакт B звучит отдельно'); }
         if (spec.id === 'cross-filter-x-swap') { score += 0.25; why.push('конфликт тональностей → встречный фильтр'); }
         if (spec.id === 'club-beatmatch-blend') { score += 0.24; why.push('конфликт тональностей → чистый bass swap'); }
         if (spec.id === 'submerge-emerge') { score += 0.23; why.push('конфликт тональностей → подводный LPF'); }
-        if (spec.id === 'club-echo-drop') { score += 0.22; why.push('конфликт тональностей → echo-out'); }
         if (spec.id === 'slam-on-the-one') { score += 0.21; why.push('конфликт тональностей → чистый слэм'); }
         if (spec.id === 'beat-gate-vocal-first') score += 0.16;
         if (spec.id === 'beat-gate-beat-first') score += 0.16;
         if (spec.id === 'filter-stutter-drop') { score += 0.14; }
-        if (spec.id === 'club-loop-roll') { score += 0.12; }
       } else {
+        if (spec.id === 'spotify-drop-lock') score += hasDropB ? 0.30 : 0.20;
+        if (spec.id === 'spotify-bar1-takeover') score += 0.29;
+        if (spec.id === 'spotify-diagonal-rise') score += 0.28;
+        if (spec.id === 'spotify-4bar-s-drop') score += 0.28;
+        if (spec.id === 'spotify-zigzag-weave') score += 0.27;
         if (spec.id === 'club-beatmatch-blend') score += 0.29;
         if (spec.id === 'eq-ghost-blend') score += 0.28;
         if (spec.id === 'cross-filter-x-swap') score += 0.26;
         if (spec.id === 'submerge-emerge') score += 0.24;
         if (spec.id === 'sidechain-pump-blend') score += 0.22;
-        if (spec.id === 'club-echo-drop') score += 0.21;
         if (spec.id === 'slam-on-the-one') score += 0.20;
         if (spec.id === 'beat-gate-vocal-first') score += 0.21;
         if (spec.id === 'beat-gate-beat-first') score += 0.21;
-        if (spec.id === 'loop-b-intro-lock') score += hasSafeLoopB ? 0.16 : 0.08;
       }
     } else {
       // Incompatible BPM or relaxed beat grid: prioritize clean pro club/open-format staples; keep novelty shockers as spice
       if (bpmRatio >= 0.5 && bpmRatio <= 0.88) {
-        if (spec.id === 'club-slowing-echo') { score += 0.35; why.push('сброс темпа вниз → замедляющееся эхо'); }
-        if (spec.id === 'club-echo-drop') { score += 0.29; why.push('сброс темпа вниз → чистый echo-out'); }
         if (spec.id === 'submerge-emerge') { score += 0.26; why.push('сброс темпа вниз → подводный фильтр'); }
         if (spec.id === 'space-reverb-wash') { score += 0.26; why.push('сброс темпа вниз → заморозка реверба'); }
         if (spec.id === 'slam-on-the-one') { score += 0.25; why.push('сброс темпа вниз → слэм в сильную долю'); }
@@ -2919,38 +2634,30 @@ export function chooseDjLabTransition(
       }
       if (gb.bpm > ga.bpm) {
         if (spec.id === 'slam-on-the-one') { score += 0.30; why.push('разгон темпа вверх → чистый слэм'); }
-        if (spec.id === 'club-echo-drop') { score += 0.18; why.push('разгон темпа вверх → echo-out'); }
         if (spec.id === 'riser-tension-hijack') { score += 0.29; why.push('разгон темпа вверх → райзер-дроп'); }
         if (spec.id === 'submerge-emerge') score += 0.27;
         if (spec.id === 'space-reverb-wash') score += 0.27;
         if (spec.id === 'filter-stutter-drop') score += 0.20;
         if (spec.id === 'beat-gate-cut') score += 0.22;
         if (spec.id === 'fakeout-drop-swap') score += hasDropB ? 0.23 : 0.16;
-        if (spec.id === 'club-loop-roll') score += 0.14;
       }
       if (spec.id === 'slam-on-the-one' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.26;
-      if (spec.id === 'club-echo-drop' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) { score += 0.26; why.push('смена темпа через ping-pong эхо'); }
-      if (spec.id === 'last-beat-dub') { score += 0.24; why.push('короткий посыл при смене темпа'); }
       if (spec.id === 'submerge-emerge' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.24;
       if (spec.id === 'space-reverb-wash' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88) && !(gb.bpm > ga.bpm)) score += 0.23;
       if (spec.id === 'club-vinyl-brake' && !(bpmRatio >= 0.5 && bpmRatio <= 0.88)) { score += 0.15; }
       if (spec.id === 'beat-gate-cut' && !(gb.bpm > ga.bpm)) { score += 0.14; }
       if (spec.id === 'filter-stutter-drop' && !(gb.bpm > ga.bpm)) { score += bpmRatio >= 0.5 && bpmRatio <= 0.88 ? 0.10 : 0.15; }
-      if (spec.id === 'club-loop-roll' && !(gb.bpm > ga.bpm)) { score += 0.11; }
     }
 
     if (energyDelta >= 1.5) {
       if (spec.id === 'slam-on-the-one') score += 0.19;
       if (spec.id === 'riser-tension-hijack') { score += 0.18; why.push('подъём энергии через райзер'); }
-      if (spec.id === 'club-echo-drop') score += 0.16;
       if (spec.id === 'teaser-stabs') score += 0.15;
       if (spec.id === 'filter-stutter-drop') score += 0.12;
       if (spec.id === 'fakeout-drop-swap') score += 0.11;
-      if (spec.id === 'club-loop-roll') score += 0.08;
     } else if (energyDelta <= -1.5) {
       if (spec.id === 'submerge-emerge') { score += 0.22; why.push('спад энергии → подводное погружение'); }
       if (spec.id === 'space-reverb-wash') { score += 0.22; why.push('спад энергии → атмосферный шлейф'); }
-      if (spec.id === 'club-slowing-echo') score += 0.19;
       if (spec.id === 'club-vinyl-brake') score += 0.14;
     }
 

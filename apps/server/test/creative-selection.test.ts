@@ -78,14 +78,14 @@ it('accepts tempo_bridge/phrase_cut baselines and seeds DJ history from transiti
     const analysisSvc = { get: (hash: string) => hash === 'B' ? c.to.analysis : c.from.analysis, prioritize: vi.fn() } as unknown as AnalysisService;
 
     const first = new AutoMixService(db, library, analysisSvc);
-    const loopPlan = { ...base, id: 'logged-loop-1', debug: { processingAllowed: true, djLab: { style: 'club-loop-roll', name: 'Луп-ролл', category: 'upgraded' } } };
+    const loopPlan = { ...base, id: 'logged-loop-1', debug: { processingAllowed: true, djLab: { style: 'fakeout-drop-swap', name: 'Фейкаут-дроп', category: 'new' } } };
     first.log({ plan: loopPlan, outcome: { natural: true } });
 
     const restarted = new AutoMixService(db, library, analysisSvc);
     const planned = restarted.plan('A1', 'B').plan;
     const style = (planned.debug.djLab as { style?: string } | undefined)?.style;
     if (style) {
-      expect(['club-loop-roll', 'fakeout-drop-swap', 'loop-b-intro-lock']).not.toContain(style);
+      expect(['fakeout-drop-swap']).not.toContain(style);
     }
   } finally {
     db.close();

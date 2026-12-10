@@ -62,12 +62,8 @@ export const METHOD_LABEL: Record<string, string> = {
 
 export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
   'club-beatmatch-blend': 'Клубный битматч',
-  'club-loop-roll': 'Луп-ролл',
-  'club-echo-drop': 'Эхо-дроп',
-  'club-slowing-echo': 'Замедляющееся эхо',
   'club-vinyl-brake': 'Виниловый тормоз',
   'fakeout-drop-swap': 'Фейкаут-дроп',
-  'loop-b-intro-lock': 'Луп-интро',
   'space-reverb-wash': 'Реверб-фриз',
   'cross-filter-x-swap': 'Кросс-фильтр',
   'beat-gate-cut': 'Бит-гейт',
@@ -84,9 +80,13 @@ export const DJ_LAB_STYLE_LABEL: Record<string, string> = {
   'tempo-ladder-ride': 'Разгон темпа',
   'riser-tension-hijack': 'Райзер-дроп',
   'phrase-bass-relay': 'Эстафета баса',
-  'last-beat-dub': 'Даб-эхо последней доли',
   'dry-phrase-cut': 'Сухой стык по фразе',
   'pickup-answer-cut': 'Ответ затактом',
+  'spotify-drop-lock': 'Spotify: влёт в припев',
+  'spotify-bar1-takeover': 'Spotify: перехват на 1-м такте',
+  'spotify-diagonal-rise': 'Spotify: диагональный рост',
+  'spotify-4bar-s-drop': 'Spotify: S-кривая (4 такта)',
+  'spotify-zigzag-weave': 'Spotify: перекличка середины',
 };
 
 export function methodShort(p: { method: string; beatAlign?: { overlapBeats: number; glide?:boolean; bridge?:unknown }; duration: number; debug?: Record<string, unknown> }): string {
