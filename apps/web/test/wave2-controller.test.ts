@@ -120,10 +120,10 @@ describe('Wave 2 controller mixNow and overrideNextStyle', () => {
     const { controller, h, postMessage } = setupWeb();
     try {
       controller.instantNext = true;
-      await controller.mixNow('club-echo-drop');
+      await controller.mixNow('spotify-4bar-s-drop');
 
-      expect(api.mixNow).toHaveBeenCalledWith('a', 'b', 20, 'club-echo-drop');
-      expect((controller.state.nextPlan?.debug?.djLab as { style?: string } | undefined)?.style).toBe('club-echo-drop');
+      expect(api.mixNow).toHaveBeenCalledWith('a', 'b', 20, 'spotify-4bar-s-drop');
+      expect((controller.state.nextPlan?.debug?.djLab as { style?: string } | undefined)?.style).toBe('spotify-4bar-s-drop');
       expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ cmd: 'arm' }), expect.any(Array));
     } finally {
       if (h.saveTimer) clearTimeout(h.saveTimer);
@@ -160,7 +160,7 @@ describe('Wave 2 controller mixNow and overrideNextStyle', () => {
 
   it('overrideNextStyle forwards overridestyle command to desktop nativeMix and applies returned nextPlan', async () => {
     const plan = basePlan('b', 'a').plan;
-    plan.debug = { ...plan.debug, djLab: { style: 'club-echo-drop', name: 'Клубный echo-drop' } };
+    plan.debug = { ...plan.debug, djLab: { style: 'spotify-4bar-s-drop', name: 'Spotify: S-кривая (4 такта)' } };
     const transition = {
       planId: plan.id,
       fromToken: 'a-token',
@@ -195,10 +195,10 @@ describe('Wave 2 controller mixNow and overrideNextStyle', () => {
     h.nativeAt = 0;
     controller.state = { ...controller.state, queue, index: 0, position: 20, duration: 180, status: 'playing' };
     try {
-      await controller.overrideNextStyle('club-echo-drop');
+      await controller.overrideNextStyle('spotify-4bar-s-drop');
 
-      expect(cmdSpy).toHaveBeenCalledWith('overridestyle', { style: 'club-echo-drop' });
-      expect((controller.state.nextPlan?.debug?.djLab as { style?: string } | undefined)?.style).toBe('club-echo-drop');
+      expect(cmdSpy).toHaveBeenCalledWith('overridestyle', { style: 'spotify-4bar-s-drop' });
+      expect((controller.state.nextPlan?.debug?.djLab as { style?: string } | undefined)?.style).toBe('spotify-4bar-s-drop');
     } finally {
       if (h.saveTimer) clearTimeout(h.saveTimer);
     }

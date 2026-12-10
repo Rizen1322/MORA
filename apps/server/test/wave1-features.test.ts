@@ -133,10 +133,10 @@ describe('Wave 1 server features', () => {
     const mixNow = await app.app.inject({
       method: 'POST',
       url: '/api/automix/mix-now',
-      payload: { fromId: 'plan-a', toId: 'plan-b', position: 64, style: 'club-echo-drop' },
+      payload: { fromId: 'plan-a', toId: 'plan-b', position: 64, style: 'spotify-4bar-s-drop' },
     });
     expect(mixNow.statusCode, mixNow.body).toBe(200);
-    expect(mixNow.json().plan.debug.djLab.style).toBe('club-echo-drop');
+    expect(mixNow.json().plan.debug.djLab.style).toBe('spotify-4bar-s-drop');
     expect(mixNow.json().plan.fromTrackId).toBe('plan-a');
     expect(mixNow.json().plan.toTrackId).toBe('plan-b');
   });

@@ -67,7 +67,7 @@ it.skipIf(!nativeAvailable)('renders Beat Gate, Freeze, Slam and Echo in both mi
   const outgoing = { L, R: L, sampleRate };
   const zero = new Float32Array(L.length);
   const tone = Float32Array.from(L, (_, i) => 0.3 * Math.sin(i * 2 * Math.PI * 230 / sampleRate));
-  for (const style of ['beat-gate-cut', 'space-reverb-wash', 'slam-on-the-one', 'club-echo-drop'] as const) {
+  for (const style of ['beat-gate-cut', 'space-reverb-wash', 'slam-on-the-one', 'cross-filter-x-swap'] as const) {
     const samples = style === 'space-reverb-wash' ? zero : tone;
     const incoming = { L: samples, R: samples, sampleRate };
     const plan = { ...planDjLabTransition(a, b, DEFAULT_AUTOMIX_SETTINGS, style)!, aExit: 1, bEntry: 0 };

@@ -48,8 +48,7 @@ describe('DJ profiles, disabled styles, and preferredStyle override', () => {
   it('skips shockers and loops in chill profile', () => {
     const blocked = new Set([
       'club-vinyl-brake', 'beat-gate-cut', 'double-drop',
-      'club-loop-roll', 'fakeout-drop-swap', 'filter-stutter-drop', 'riser-tension-hijack', 'slam-on-the-one',
-      'loop-b-intro-lock',
+      'fakeout-drop-swap', 'filter-stutter-drop', 'riser-tension-hijack', 'slam-on-the-one',
     ]);
     for (let i = 0; i < 6; i++) {
       const trA = creativeTrack(`chill-a-${i}`, 124);
@@ -78,8 +77,8 @@ describe('DJ profiles, disabled styles, and preferredStyle override', () => {
 
   it('threads preferredStyle through creativeFinalists', () => {
     const base = planTransition(a, b, DEFAULT_AUTOMIX_SETTINGS);
-    const picked = creativeFinalists([base], a, b, DEFAULT_AUTOMIX_SETTINGS, null, [], 'club-echo-drop');
-    expect((picked[0].debug.djLab as { style: string }).style).toBe('club-echo-drop');
+    const picked = creativeFinalists([base], a, b, DEFAULT_AUTOMIX_SETTINGS, null, [], 'spotify-4bar-s-drop');
+    expect((picked[0].debug.djLab as { style: string }).style).toBe('spotify-4bar-s-drop');
   });
 });
 
