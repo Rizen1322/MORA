@@ -8,7 +8,7 @@ import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard }
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
-import { OPEN_APPEARANCE_EDITOR } from './lib/player-custom.ts';
+import { OPEN_APPEARANCE_EDITOR, type LayoutArea } from './lib/player-custom.ts';
 import { OPEN_COMMAND_PALETTE } from './lib/command-palette.ts';
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { react } from './components/TrackList.tsx';
@@ -230,7 +230,16 @@ function AppContent() {
   const [customizing, setCustomizing] = useState(false);
   const [editingLayout, setEditingLayout] = useState(false);
   const closeLayout = useCallback(() => setEditingLayout(false), []);
-  const startLayout = () => { setCustomizing(false); setEditingLayout(true); };
+  const startLayout = (area: LayoutArea) => {
+    const state = useApp.getState();
+    const canOpenPlayer = !!trackOf(state.player.queue[state.player.index]?.trackId);
+    state.setFullPlayer(area === 'player' && canOpenPlayer);
+    if (area === 'home') location.hash = '#/';
+    if (area === 'wave') location.hash = '#/wave';
+    if (area === 'sidebar') state.setSidebarCollapsed(false);
+    setCustomizing(false);
+    setEditingLayout(true);
+  };
   const [commandOpen, setCommandOpen] = useState(false);
   useEffect(() => {
     const open = () => setCustomizing(true);

@@ -127,6 +127,10 @@
     appearance: base-select;
   }
 
+  .desktop select:not([multiple]):not([size]) {
+    align-items: center;
+  }
+
   .desktop select.select:not([multiple]):not([size]) {
     padding-inline: 14px;
     background-image: none;
@@ -145,6 +149,7 @@
   }
 
   .desktop select:not([multiple]):not([size]) option {
+    align-items: center;
     gap: 10px;
     min-height: 32px;
     padding: 6px 10px;

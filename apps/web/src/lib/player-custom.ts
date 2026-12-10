@@ -38,7 +38,8 @@ export const PLAYER_BLOCKS = {
 
 export const HOME_BLOCKS = {
   greeting: 'Приветствие и поиск',
-  featured: 'Волна и текущее прослушивание',
+  featured: 'Продолжить прослушивание',
+  waveShortcut: 'Карточка Моей волны',
   recent: 'Недавнее прослушивание',
   forYou: 'Для тебя',
   shortcuts: 'Быстрые ссылки',
@@ -49,17 +50,19 @@ export const HOME_BLOCKS = {
   import: 'Добавление музыки',
 } as const;
 
+export const WAVE_BLOCKS = { source: 'Источник', tuning: 'Настроить звучание', onAir: 'В эфире', upNext: 'На подходе', about: 'Как собирается подборка' } as const;
 export const SIDEBAR_BLOCKS = { primary: 'Главная, поиск и Волна', library: 'Медиатека, любимое и статистика', playlists: 'Список плейлистов' } as const;
 export const DOCK_BLOCKS = { track: 'Обложка и текущий трек', playback: 'Воспроизведение и прогресс', tools: 'Очередь и действия' } as const;
-export const AREA_BLOCKS = { player: PLAYER_BLOCKS, home: HOME_BLOCKS, sidebar: SIDEBAR_BLOCKS, dock: DOCK_BLOCKS };
+export const AREA_BLOCKS = { player: PLAYER_BLOCKS, home: HOME_BLOCKS, wave: WAVE_BLOCKS, sidebar: SIDEBAR_BLOCKS, dock: DOCK_BLOCKS };
 export type LayoutArea = keyof typeof AREA_BLOCKS;
-export type BlockId = keyof typeof PLAYER_BLOCKS | keyof typeof HOME_BLOCKS | keyof typeof SIDEBAR_BLOCKS | keyof typeof DOCK_BLOCKS | CustomBlockId;
+export type BlockId = keyof typeof PLAYER_BLOCKS | keyof typeof HOME_BLOCKS | WaveBlockId | keyof typeof SIDEBAR_BLOCKS | keyof typeof DOCK_BLOCKS | CustomBlockId;
 type BlockPlacement<T extends BlockId = BlockId> = { order: T[]; hidden: T[] };
 
 export const SIDEBAR_OPTIONAL_ITEMS = ['wave', 'liked', 'stats'] as const;
 export type SidebarOptionalItemId = typeof SIDEBAR_OPTIONAL_ITEMS[number];
 export type PlayerBlockId = keyof typeof PLAYER_BLOCKS;
 export type HomeBlockId = keyof typeof HOME_BLOCKS;
+export type WaveBlockId = keyof typeof WAVE_BLOCKS;
 export type CustomBlockId = `custom-${string}`;
 
 export interface CustomBlock {
@@ -94,6 +97,7 @@ export interface PlayerCustomConfig {
   scrubberStyle: ScrubberStyle;
   layout: PlayerCustomLayout;
   home: BlockPlacement<HomeBlockId | CustomBlockId> & { fontFamily?: PlayerFontFamily; accent?: string | null };
+  wave: BlockPlacement<WaveBlockId | CustomBlockId>;
   sidebar: BlockPlacement<keyof typeof SIDEBAR_BLOCKS | CustomBlockId> & { hiddenItems: SidebarOptionalItemId[] };
   dock: BlockPlacement<keyof typeof DOCK_BLOCKS> & { showMixControls: boolean; showNextPreview: boolean; showVolume: boolean };
   app: {
@@ -115,6 +119,7 @@ const PENDING_KEY = STORAGE_KEY + '.pending';
 const STYLE_EL_ID = 'mora-custom-player-css';
 const ALL_BLOCKS = Object.keys(PLAYER_BLOCKS) as PlayerBlockId[];
 const ALL_HOME_BLOCKS = Object.keys(HOME_BLOCKS) as HomeBlockId[];
+const ALL_WAVE_BLOCKS = Object.keys(WAVE_BLOCKS) as WaveBlockId[];
 const PREVIOUS_HOME_ORDER = ['greeting', 'featured', 'shortcuts', 'recent', 'liked', 'playlists', 'albums', 'forgotten', 'import'];
 
 export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
@@ -235,6 +240,7 @@ export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
   scrubberStyle: PLAYER_PRESETS.studio.scrubberStyle,
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
   home: { order: ALL_HOME_BLOCKS, hidden: [] },
+  wave: { order: ALL_WAVE_BLOCKS, hidden: [] },
   sidebar: { order: Object.keys(SIDEBAR_BLOCKS) as (keyof typeof SIDEBAR_BLOCKS)[], hidden: [], hiddenItems: [] },
   dock: { order: Object.keys(DOCK_BLOCKS) as (keyof typeof DOCK_BLOCKS)[], hidden: [], showMixControls: true, showNextPreview: false, showVolume: true },
   app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null, showRoomReactions: true },
@@ -254,18 +260,19 @@ CSS: ИСПОЛЬЗУЙ РЕАЛЬНЫЕ ТОКЕНЫ И СОСТОЯНИЯ
 • :root: --bg, --surface-1, --surface-2, --text, --text-2, --line, --accent, --accent-soft, --on-accent, --radius-card, --radius-panel, --font-ui, --font-display, --dock-bg и --menu-bg.
 • Плеер: --fp-cover-radius, --fp-panel-radius, --fp-panel-bg, --fp-panel-border, --fp-panel-shadow, --fp-vinyl-label, --fp-vinyl-outer, --fp-vinyl-groove.
 • Кнопки: --btn-primary-bg, --btn-primary-hover, --play-circle-bg. Если задаёшь свой цвет/градиент кнопки, проверь контраст --on-accent на всём фоне (4.5:1 для текста). Не трогай фокус и disabled; ограничивай hover через :hover:not(:disabled).
-• Селекторы: .app, .titlebar, .sidebar, .home-page, .wave-hero, .track-row, .card, .btn, .icon-btn, .menu, .player-bar, .mini-player, .full-player, .fp-info, .fp-art .cover, .play-circle, .simple-seek-fill, .wf-seekbar. Для точных блоков: [data-player-block], [data-home-block], [data-sidebar-block], [data-dock-block], [data-custom-block="custom-note"].
+• Селекторы: .app, .titlebar, .sidebar, .home-page, .wave-hero, .track-row, .card, .btn, .icon-btn, .menu, .player-bar, .mini-player, .full-player, .fp-info, .fp-art .cover, .play-circle, .simple-seek-fill, .wf-seekbar. Для точных блоков: [data-player-block], [data-home-block], [data-wave-block], [data-sidebar-block], [data-dock-block], [data-custom-block="custom-note"].
 • Используй обычные плоские правила. Допустимы цвет, фон, цвет и стиль рамки, радиус, тень, шрифт и декоративные свойства текста. Не меняй геометрию, display, opacity, position, transform, порядок и анимации. Никаких URL, внешних шрифтов, @import, JS, !important. Для select меняй background-color, не background: так сохранится стрелка.
 Пример: :root { --accent: #ff6b8b; --radius-card: 14px; } .full-player .fp-info { background-color: #111820; }
 
 JSON V2: ИЗМЕНЯЙ ТОЛЬКО НУЖНОЕ
 • layout.controlsOrder / layout.hiddenBlocks: meta, automix, scrubber, transport, extras, next.
-• home.order / home.hidden: greeting, featured, recent, forYou, shortcuts, liked, playlists, albums, forgotten, import.
+• home.order / home.hidden: greeting, featured, waveShortcut, recent, forYou, shortcuts, liked, playlists, albums, forgotten, import.
 • sidebar.order / sidebar.hidden: primary, library, playlists. Ссылка на настройки закреплена.
 • dock.order / dock.hidden: track, playback, tools. Встроенный блок скрывай через hidden, не удаляй из order.
 • layout: coverPosition = left/right/center/ambient; showCover, showVinyl, showBackdrop — boolean; backdropStyle = shader/cover/amoled/spectrum/aurora/gradient-ascii/neon-glyphs/pattern-waves/micro-slats; backdropReaction = 0–100.
-• frames — необязательные размеры по зонам и ID: {"home":{"featured":{"span":8,"column":3,"height":180}}}. span/column — доли 12-колоночной сетки главной и полного плеера; height — минимальная высота. Узкие окна складывают блоки в колонку.
-• blocks: {"id":"custom-note","area":"player","title":"Заголовок","text":"Текст","href":"#/library"}. area: player/home/sidebar; href необязателен. Добавь id в порядок той же зоны. Чтобы удалить свой блок, убери его из blocks и из порядка/скрытых. Оставь version: 2.
+• wave.order / wave.hidden: source, tuning, onAir, upNext, about.
+• frames — необязательные размеры по зонам и ID: {"home":{"featured":{"span":8,"column":3,"height":180}}}. span/column/row — ширина, колонка и ряд 12-колоночной сетки; height — минимальная высота, либо точная высота с fixedHeight: true. Узкие окна складывают блоки в колонку.
+• blocks: {"id":"custom-note","area":"player","title":"Заголовок","text":"Текст","href":"#/library"}. area: player/home/wave/sidebar; href необязателен. Добавь id в порядок той же зоны. Чтобы удалить свой блок, убери его из blocks и из порядка/скрытых. Оставь version: 2.
 
 МОИ ПОЖЕЛАНИЯ: [замени этот текст своим описанием]
 `;
@@ -291,7 +298,7 @@ function sanitizeBlocks(raw: unknown): CustomBlock[] {
     if (!item || typeof item !== 'object') continue;
     const { id, area, title, text, href } = item as Partial<CustomBlock>;
     if (typeof id !== 'string' || !/^custom-[a-z0-9-]{1,40}$/.test(id) || blocks.has(id)) continue;
-    if (area !== 'player' && area !== 'home' && area !== 'sidebar') continue;
+    if (area !== 'player' && area !== 'home' && area !== 'wave' && area !== 'sidebar') continue;
     blocks.set(id, {
       id,
       area,
@@ -325,7 +332,7 @@ export function isLocalCssValue(value: string): boolean {
 /** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
 const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?-(?:color|style)|border-(?:radius|(?:top|bottom)-(?:left|right)-radius|(?:start|end)-(?:start|end)-radius)|box-shadow|text-shadow|font-(?:family|weight|style)|text-decoration(?:-.+)?|accent-color|fill|stroke|outline-(?:color|style)|caret-color)$/i;
 /** Shell geometry and runtime signals are owned by the app. */
-const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|track-list-row-height|safe-|layout-(?:span|column|height)|fp-panel-padding|dock-custom-|beat$|band$|backdrop-pulse$|crosshair-)/i;
+const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|track-list-row-height|safe-|layout-(?:span|column|row|height|min-height)|fp-panel-padding|dock-custom-|beat$|band$|backdrop-pulse$|crosshair-)/i;
 export const isSafeCssVar = (name: string) => !LAYOUT_VAR.test(name);
 const isSafeVar = isSafeCssVar;
 
@@ -355,9 +362,14 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   let homeOrder = sanitizeIds(r.home?.order, homeIds);
   // The greeting used to sit outside the editor, always above the other sections.
   if (!homeOrder.includes('greeting')) homeOrder.unshift('greeting');
+  const hadWaveShortcut = homeOrder.includes('waveShortcut');
+  const homeHidden = sanitizeIds(r.home?.hidden, homeIds);
   if (homeOrder.length === PREVIOUS_HOME_ORDER.length && PREVIOUS_HOME_ORDER.every((id, index) => id === homeOrder[index])) {
     homeOrder = ALL_HOME_BLOCKS;
   }
+  if (!homeOrder.includes('waveShortcut')) homeOrder = homeOrder.includes('featured')
+    ? homeOrder.flatMap(id => id === 'featured' ? [id, 'waveShortcut'] : [id])
+    : [...homeOrder, 'waveShortcut'];
   const place = <T extends BlockId>(raw: BlockPlacement<T> | undefined, ids: T[]): BlockPlacement<T> => ({
     order: [...new Set([...sanitizeIds(raw?.order, ids), ...ids])],
     hidden: sanitizeIds(raw?.hidden, ids),
@@ -399,7 +411,10 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showControlPanel: boolChoice(lay?.showControlPanel, base.layout.showControlPanel),
       showRoomOverlay: boolChoice(lay?.showRoomOverlay, true),
     },
-    home: { ...place(r.home, homeIds), order: [...new Set([...homeOrder, ...homeIds])], fontFamily: fontChoice(r.home?.fontFamily), accent: accentChoice(r.home?.accent) },
+    home: { ...place(r.home, homeIds), order: [...new Set([...homeOrder, ...homeIds])],
+      hidden: !hadWaveShortcut && homeHidden.includes('featured') && !homeHidden.includes('waveShortcut') ? [...homeHidden, 'waveShortcut'] : homeHidden,
+      fontFamily: fontChoice(r.home?.fontFamily), accent: accentChoice(r.home?.accent) },
+    wave: place(r.wave, [...ALL_WAVE_BLOCKS, ...blocks.filter(block => block.area === 'wave').map(block => block.id)]),
     sidebar: {
       ...place({ order: Array.isArray(r.sidebar?.order) ? r.sidebar.order.map(id => String(id) === 'listen' ? 'primary' : String(id) === 'collection' ? 'library' : id) : [], hidden: r.sidebar?.hidden ?? [] },
         [...DEFAULT_PLAYER_CUSTOM.sidebar.order, ...blocks.filter(block => block.area === 'sidebar').map(block => block.id)]),

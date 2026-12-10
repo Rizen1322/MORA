@@ -9,6 +9,11 @@
 .ws-console, .ws-program { min-width: 0; border: 1px solid var(--ws-line); border-radius: 18px; background: var(--surface-2); padding: 0; box-shadow: none; }
 .ws-console > section, .ws-program > section { padding: clamp(15px, 2.5cqi, 25px); }
 .ws-console > section + section, .ws-program > section + section { border-top: 1px solid var(--ws-line); }
+.ws-custom-card { min-width: 0; border: 1px solid var(--ws-line); border-radius: 18px; background: var(--surface-2); }
+.ws-custom-card > section { padding: clamp(15px, 2.5cqi, 25px); }
+.ws-custom-card > .ws-about { border-top: 0; }
+.ws-custom-layout { min-height: 48px; }
+.ws-custom-slot :is(.ws-segments, .ws-section-heading) { flex-wrap: wrap; }
 .ws-stage h2, .ws-section-heading h2 {
   display: flex; align-items: center; gap: 7px; margin: 0 0 13px;
   font: 650 16px/1.3 var(--font-ui);

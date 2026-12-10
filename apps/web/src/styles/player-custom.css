@@ -911,12 +911,16 @@
 
 /* User geometry is an in-flow grid, not absolute positioning. When a column
    gets narrow, it reflows to the original reading order without overlap. */
-.layout-responsive-grid[data-custom-grid] { container: appearance-grid / inline-size; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
-.layout-responsive-grid[data-custom-grid] > * { grid-column: var(--layout-column, auto) / span var(--layout-span, 12); min-width: 0; }
-[data-layout-item] { min-height: var(--layout-height, auto); }
+.layout-responsive-grid[data-custom-grid] { container: appearance-grid / inline-size; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.layout-responsive-grid[data-custom-grid] > * { grid-column: var(--layout-column, auto) / span var(--layout-span, 12); grid-row: var(--layout-row, auto); min-width: 0; }
+[data-layout-item] { height: var(--layout-height, auto); min-height: var(--layout-min-height, auto); }
+[data-layout-item][style*="--layout-height"] { min-height: 0; overflow: auto; }
+.home-layout-grid[data-custom-grid]:not([data-layout-frames]) { row-gap: 0; }
+.home-layout-grid:not([data-layout-frames]) > [data-home-block="waveShortcut"]:not([style*="--layout-height"]) { align-self: end; }
 .layout-responsive-grid[data-custom-grid] .fp-controls { flex-wrap: wrap; }
 @container appearance-grid (max-width: 540px) {
-  .layout-responsive-grid[data-custom-grid] > * { grid-column: 1 / -1; min-height: auto; }
+  .layout-responsive-grid[data-custom-grid] > * { grid-column: 1 / -1; grid-row: auto; height: auto; min-height: auto; }
+  .home-layout-grid > [data-home-block="waveShortcut"] { margin-top: 12px; }
 }
 
 .layout-grips { position: fixed; inset: 0; z-index: 111; pointer-events: none; }
@@ -935,6 +939,8 @@
 }
 .layout-grip-move { left: var(--grip-left); top: var(--grip-top); cursor: grab; }
 .layout-grip-move:active { cursor: grabbing; }
+.layout-grip[hidden] { display: none; }
+.layout-grip-resize-left { left: var(--grip-left); top: var(--grip-bottom); cursor: nesw-resize; }
 .layout-grip-resize { left: var(--grip-right); top: var(--grip-bottom); cursor: nwse-resize; }
 .layout-gesture-preview {
   position: fixed;
@@ -952,8 +958,10 @@
 .layout-edit-toolbar { z-index: 112; }
 .layout-edit-dimensions { padding-block-start: 4px; }
 .layout-edit-dimensions label { display: inline-flex; gap: 5px; align-items: center; }
-.layout-edit-dimensions input { width: 58px; min-height: 34px; }
+html[data-layout-editing] :is(.home-layout-grid, .ws-dashboard, .ws-custom-layout, .fp-info)[data-layout-area] { padding-bottom: 48px; }
+.layout-edit-dimensions input { width: 68px; min-height: 34px; }
 
+.layout-edit-toolbar[data-dragging] { pointer-events: none; opacity: .44; }
 .layout-edit-toolbar[data-bottom] { top: auto; bottom: max(16px, env(safe-area-inset-bottom)); }
 
 [data-adjusted-dock] .pb-right-controls { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }

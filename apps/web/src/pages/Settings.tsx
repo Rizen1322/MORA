@@ -1085,7 +1085,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
                 );
               })}
             </div>
-            <Row title={tr('Своё оформление', 'Custom theme')} desc={tr('Шрифты, скругления, боковое меню, блоки главной и плеера, свой CSS или JSON.', 'Fonts, corner radius, sidebar, Home and player blocks, custom CSS or JSON.')}>
+            <Row title={tr('Своё оформление', 'Custom theme')} desc={tr('Шрифты, скругления, блоки главной, Моей волны и плеера, боковое меню, свой CSS или JSON.', 'Fonts, corner radius, blocks on Home, My Wave and the player, sidebar, custom CSS or JSON.')}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={openAppearanceEditor}>{tr('Настроить', 'Customize')}</button>
             </Row>
             <Row wide title={tr('Анимации', 'Motion')} desc={tr('«Минимум движения» заменяет визуализации статичным оформлением.', 'Reduced motion replaces live visualizers with static surfaces.')}>

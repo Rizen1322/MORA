@@ -49,7 +49,7 @@ import ShinyText from './react-bits/ShinyText.tsx';
 import { PatternBackdrop } from './PatternBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
-import { blockFrameStyle } from '../lib/responsive-layout.ts';
+import { blockFrameStyle, resolveBlockGrid } from '../lib/responsive-layout.ts';
 import { usePlayerLayout } from '../lib/player-layout.ts';
 import { isPatternBackdropStyle, openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
@@ -757,6 +757,11 @@ export function FullPlayer() {
     }
   };
 
+  const controls = custom.layout.controlsOrder.flatMap(id => {
+    const element = renderBlock(id);
+    return element ? [{ id, element }] : [];
+  });
+  const positions = custom.frames?.player ? resolveBlockGrid('player', controls.map(({ id }) => id), custom.frames.player) : undefined;
   const backdropMode = !custom.layout.showBackdrop ? 'none' : (custom.layout.backdropStyle ?? 'shader');
   const backdropCover = blend.from ? blend.from.coverUrl : t.coverUrl;
   return (<>
@@ -805,11 +810,12 @@ export function FullPlayer() {
           </div>
         </div>}
         <div className="fp-info layout-responsive-grid" data-layout-area="player" data-custom-grid={!!custom.frames?.player || undefined}>
-          {custom.layout.controlsOrder.map(id => {
-            const element = renderBlock(id);
-            return element && !id.startsWith('custom-') ? cloneElement(element, {
-              'data-layout-item': '', style: blockFrameStyle(custom.frames?.player?.[id]),
-            } as { style?: CSSProperties }) : element;
+          {controls.map(({ id, element }) => {
+            const position = positions?.[id];
+            return cloneElement(element, {
+              'data-layout-item': '', 'data-layout-row': position?.row, 'data-layout-column': position?.column, 'data-layout-span': position?.span,
+              style: blockFrameStyle(position),
+            } as { style?: CSSProperties });
           })}
           <PluginWidgets slot="player" onNavigate={close} />
           {p.transition?.fallback && (desktop ? <div className="caption player-next-help">{tr('Звук продолжается с простым переходом.', 'Playback continues with a plain crossfade.')} <button className="link" onClick={() => setShowQueue(true)}>{tr('Проверить следующий трек', 'Check next track')}</button><details><summary>{tr('Подробнее', 'Details')}</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}

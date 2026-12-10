@@ -45,6 +45,7 @@ import {
   usePluginUnsafeScripts,
   type MoraPlugin,
 } from '../lib/plugins.ts';
+import { useRoute } from '../lib/router.ts';
 import { useApp } from '../store/app.ts';
 import { Switch, useDialogFocus } from './common.tsx';
 import { useT } from '../i18n/index.ts';
@@ -52,7 +53,7 @@ import { useT } from '../i18n/index.ts';
 export { OPEN_APPEARANCE_EDITOR, openAppearanceEditor };
 
 type Tab = 'style' | 'layout' | 'backdrop' | 'code' | 'plugins';
-const AREAS: Record<LayoutArea, [string, string]> = { player: ['Полный плеер', 'Full player'], home: ['Главная', 'Home'], sidebar: ['Боковое меню', 'Sidebar'], dock: ['Нижний плеер', 'Player bar'] };
+const AREAS: Record<LayoutArea, [string, string]> = { player: ['Полный плеер', 'Full player'], home: ['Главная', 'Home'], wave: ['Моя волна', 'My Wave'], sidebar: ['Боковое меню', 'Sidebar'], dock: ['Нижний плеер', 'Player bar'] };
 const BACKDROPS = [
   ['shader', 'Текучий свет', 'Liquid light', 'Цвета обложки меняются вместе с треком', 'Artwork colors flow with the track'],
   ['cover', 'Размытая обложка', 'Blurred artwork', 'Мягкий свет и плавное смешивание обложек', 'Soft light and blended artwork'],
@@ -89,6 +90,7 @@ const PLAYER_BLOCK_EN: Record<string, string> = {
 };
 const HOME_BLOCK_EN: Record<string, string> = {
   greeting: 'Greeting and search',
+  waveShortcut: 'My Wave card',
   featured: 'My Wave and now playing',
   shortcuts: 'Quick shortcuts',
   recent: 'Recently added',
@@ -144,10 +146,10 @@ function FontPicker({ label, value = 'inherit', inheritsApp = false, onChange }:
     </label>
   );
 }
-const EXTRA_BLOCK_EN: Record<string, string> = { primary: 'Home, search and My Wave', library: 'Library, liked and stats', playlists: 'Playlist list', track: 'Cover and current track', playback: 'Playback and progress', tools: 'Queue and actions' };
+const EXTRA_BLOCK_EN: Record<string, string> = { source: 'Source', tuning: 'Tune the stream', onAir: 'On air', upNext: 'Up next', about: 'How tracks are picked', primary: 'Home, search and My Wave', library: 'Library, liked and stats', playlists: 'Playlist list', track: 'Cover and current track', playback: 'Playback and progress', tools: 'Queue and actions' };
 const fill = (value: number, min: number, max: number) => ({ '--fill': `${(value - min) / (max - min) * 100}%` } as CSSProperties);
 
-export function PlayerCustomizerModal({ onClose, onEditLayout }: { onClose: () => void; onEditLayout: () => void }) {
+export function PlayerCustomizerModal({ onClose, onEditLayout }: { onClose: () => void; onEditLayout: (area: LayoutArea) => void }) {
   const { tr } = useT();
   const cfg = usePlayerCustom();
   const toast = useApp((s) => s.toast);
@@ -162,7 +164,9 @@ export function PlayerCustomizerModal({ onClose, onEditLayout }: { onClose: () =
   const unsafePluginScripts = usePluginUnsafeScripts();
   const [unsafeBusy, setUnsafeBusy] = useState(false);
   const [tab, setTab] = useState<Tab>('style');
-  const [area, setArea] = useState<LayoutArea>('player');
+  const { path } = useRoute();
+  const full = useApp(s => s.fullPlayer);
+  const [area, setArea] = useState<LayoutArea>(full ? 'player' : path === '/wave' ? 'wave' : 'home');
   const [editing, setEditing] = useState<CustomBlock['id'] | null>(null);
   const [cssDraft, setCssDraft] = useState(cfg.customCss);
   const [accentVar, setAccentVar] = useState(cfg.customVars['--accent'] ?? '');
@@ -591,7 +595,7 @@ export function PlayerCustomizerModal({ onClose, onEditLayout }: { onClose: () =
                 {(Object.keys(AREAS) as LayoutArea[]).map(id => <button key={id} type="button" className={`pc-seg-btn ${area === id ? 'active' : ''}`} aria-pressed={area === id}
                   onClick={() => { setArea(id); setEditing(null); setDragged(undefined); setDropTarget(undefined); }}>{tr(...AREAS[id])}</button>)}
               </div>
-              <button type="button" className="btn btn-secondary pc-live-start" onClick={onEditLayout}><Crosshair size={18} /> {tr('Редактировать прямо в приложении', 'Edit directly in the app')}</button>
+              <button type="button" className="btn btn-secondary pc-live-start" onClick={() => onEditLayout(area)}><Crosshair size={18} /> {tr('Редактировать прямо в приложении', 'Edit directly in the app')}</button>
               <div className="pc-layout-toolbar">
                 <span className="caption muted">{tr(`Видно ${order.length - hidden.size} из ${order.length}. Скрытое можно вернуть.`, `${order.length - hidden.size} of ${order.length} visible. Hidden blocks can be restored.`)}</span>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => savePlacement(getBlockPlacement(DEFAULT_PLAYER_CUSTOM, area))}><ArrowCounterClockwise size={15} />{tr('Сбросить порядок и видимость', 'Reset order and visibility')}</button>
@@ -717,7 +721,7 @@ export function PlayerCustomizerModal({ onClose, onEditLayout }: { onClose: () =
                         setArea(dest);
                         setStatus(tr('Блок перенесён', 'Block moved'));
                       }}>
-                        {(['player', 'home', 'sidebar'] as const).map(dest => <option key={dest} value={dest}>{tr(...AREAS[dest])}</option>)}
+                        {(['player', 'home', 'wave', 'sidebar'] as const).map(dest => <option key={dest} value={dest}>{tr(...AREAS[dest])}</option>)}
                       </select></label>
                     </div>}
                   </div>;

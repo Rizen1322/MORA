@@ -2,7 +2,7 @@ import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
 import { useMemo, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
-import { blockFrameStyle } from '../lib/responsive-layout.ts';
+import { blockFrameStyle, resolveBlockGrid } from '../lib/responsive-layout.ts';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
 import { PluginWidgets } from '../components/PluginRuntime.tsx';
 import { HomeForYou } from '../components/HomeForYou.tsx';
@@ -151,7 +151,6 @@ export function HomePage() {
     featured: (
       <section className="home-lead" aria-label={featuredLabel}>
        {featured && <h2 className="section-title home-lead-title">{featuredLabel}</h2>}
-       <div className="home-featured">
         {featured ? (
           <ListeningSpotlight as="section" className="home-session" aria-label={current ? tr('Текущее прослушивание', 'Now playing') : tr('Трек из медиатеки', 'A track from your library')}>
             <div className="home-session-track">
@@ -178,10 +177,9 @@ export function HomePage() {
             <ArrowUpRight size={20} aria-hidden="true" />
           </a>
         )}
-        <WaveHero />
-       </div>
       </section>
     ),
+    waveShortcut: <WaveHero />,
     shortcuts: all.length > 0 && <nav className="home-shortcuts" aria-label={t('nav.yourMusic')}><a href="#/library"><Books size={19} /> {t('nav.library')} <span>{tracksWord(all.length)}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/liked"><Heart size={19} aria-hidden="true" /> {t('nav.liked')} <span>{all.filter((track) => track.reaction > 0).length}</span><ArrowUpRight size={15} aria-hidden="true" /></a><a href="#/library/playlists"><Stack size={19} /> {t('playlists.title')} <span>{playlists.length}</span><ArrowUpRight size={15} /></a><a href="#/stats"><ChartBar size={19} aria-hidden="true" /> {t('nav.stats')}<ArrowUpRight size={15} aria-hidden="true" /></a></nav>,
     recent: recent.length > 0 && (
         <Rail title={recentLabel} href={listeningHistory.length ? '#/stats' : '#/library'}>
@@ -251,15 +249,20 @@ export function HomePage() {
         </section>
       ),
   };
+  const slots = custom.home.order.flatMap(id => {
+    if (custom.home.hidden.includes(id)) return [];
+    const block = custom.blocks.find(entry => entry.id === id);
+    const content = block ? <CustomLayoutBlock block={block} /> : blocks[id as HomeBlockId];
+    return content ? [{ id, content }] : [];
+  });
+  const positions = resolveBlockGrid('home', slots.map(({ id }) => id), custom.frames?.home);
   return (
     <div className="main-inner home-page">
       {custom.home.hidden.includes('greeting') && <h1 className="sr-only">{t('nav.home')}</h1>}
-      <div className="layout-responsive-grid" data-layout-area="home" data-custom-grid={!!custom.frames?.home || undefined}>
-        {custom.home.order.filter(id => !custom.home.hidden.includes(id)).map(id => {
-          const block = custom.blocks.find(entry => entry.id === id);
-          const content = block ? <CustomLayoutBlock block={block} /> : blocks[id as HomeBlockId];
-          return content ? <div key={id} className="home-custom-section" data-home-block={id} data-layout-item style={blockFrameStyle(custom.frames?.home?.[id])}>{content}</div> : null;
-        })}
+      <div className="layout-responsive-grid home-layout-grid" data-layout-area="home" data-custom-grid data-layout-frames={!!custom.frames?.home || undefined}>
+        {slots.map(({ id, content }) => <div key={id} className="home-custom-section" data-home-block={id} data-layout-item
+          data-layout-row={positions?.[id]?.row} data-layout-column={positions?.[id]?.column} data-layout-span={positions?.[id]?.span}
+          style={blockFrameStyle(positions?.[id])}>{content}</div>)}
       </div>
       <PluginWidgets slot="home" />
     </div>
