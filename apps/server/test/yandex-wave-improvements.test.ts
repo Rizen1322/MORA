@@ -49,7 +49,9 @@ describe('Yandex wave, feedback, and catalog improvements', () => {
       sequence: [makeTrack(6), makeTrack(6), { ...makeTrack(7), available: false }].map((track) => ({ track })),
     });
     const preview = await provider.wavePreview(['settingMood:calm']);
-    expect(preview).toEqual([expect.objectContaining({ externalId: '6:106', coverUrl: expect.stringContaining('avatars.yandex.net') })]);
+    expect(preview).toEqual([expect.objectContaining({
+      externalId: '6:106', coverUrl: expect.stringContaining('avatars.yandex.net'), artists: [{ id: '1', name: 'Artist' }],
+    })]);
     expect(call.mock.calls[1][2]).toMatchObject({ seeds: ['user:onyourwave', 'settingMood:calm'] });
     expect(library.addRemote).not.toHaveBeenCalled();
     const next = await provider.wave('sid-current', ['1:101'], { count: 1, exclude: ['1:101'] });

@@ -37,7 +37,7 @@ export async function fetchHomeRecommendations(source: WaveSource, tracks: Map<s
   if (source === 'own') {
     if (![...tracks.values()].some((track) => track.saved !== false && track.status === 'ok' && track.reaction >= 0)) return { kind: source, tracks: [] };
     const { picks } = await api.waveNext({ currentId: null, session: [], count: LIMIT, preview: true }, signal);
-    return { kind: source, tracks: picks.flatMap(({ id }) => {
+    return { kind: source, tracks: [...new Set(picks.map(({ id }) => id))].flatMap(id => {
       const track = tracks.get(id);
       return track && track.saved !== false && track.status === 'ok' && track.reaction >= 0 ? [track] : [];
     }) };

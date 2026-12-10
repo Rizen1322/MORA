@@ -822,7 +822,10 @@ export class YandexProvider implements Provider {
     const baseId = String(t.id).split(':')[0];
     const externalId = album?.id ? `${baseId}:${album.id}` : String(t.id);
     const coverUrl = this.coverUrlFromTrack(t, requestedAlbumId);
-    return { externalId, title: `${t.title}${t.version ? ` (${t.version})` : ''}`, artist: t.artists?.map((a) => a.name).join(', ') ?? '',
+    const artists = (t.artists ?? []).filter(a => a.name.trim()).map(a => ({
+      name: a.name, id: /^\d+$/.test(String(a.id ?? '')) ? String(a.id) : '',
+    }));
+    return { externalId, title: `${t.title}${t.version ? ` (${t.version})` : ''}`, artist: artists.map(a => a.name).join(', '), artists,
       album: `${album?.title ?? ''}${album?.version ? ` (${album.version})` : ''}`, duration: (t.durationMs ?? 0) / 1000, coverUrl,
       pageUrl: `https://music.yandex.ru/track/${String(t.id).split(':')[0]}`, license: null,
       playable: t.available !== false || t.availableForPremiumUsers === true };

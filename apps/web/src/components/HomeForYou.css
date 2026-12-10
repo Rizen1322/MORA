@@ -25,7 +25,6 @@
   background: transparent;
   color: var(--text);
   text-align: left;
-  cursor: pointer;
 }
 
 .home-for-you-track .cover {
@@ -35,16 +34,20 @@
 }
 
 .home-for-you-track .cover-fallback svg { width: 22px; }
-.home-for-you-track:not(:disabled):hover,
-.home-for-you-track:focus-visible { background: var(--surface-2); }
+.home-for-you-track:hover,
+.home-for-you-track:focus-within { background: var(--surface-2); }
 
 .home-for-you-copy { display: grid; min-width: 0; gap: 3px; }
 .home-for-you-copy strong { font-size: 13px; font-weight: 650; }
 .home-for-you-copy > span { color: var(--text-2); font-size: 12px; }
-.home-for-you-play { display: grid; place-items: center; color: var(--text); opacity: 0; }
-.home-for-you-track:hover .home-for-you-play,
-.home-for-you-track:focus-visible .home-for-you-play { opacity: 1; }
-.home-for-you-track:disabled { cursor: progress; }
+.home-for-you-copy a { position: relative; z-index: 2; color: inherit; }
+.home-for-you-copy a:is(:hover, :focus-visible) { color: var(--text); text-decoration: underline; }
+.home-for-you-play { position: static; display: grid; place-items: center; color: var(--text); justify-self: stretch; }
+.home-for-you-play::after { content: ''; position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+.home-for-you-play:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+.home-for-you-play:disabled { cursor: progress; }
+.home-for-you-play svg { opacity: 0; }
+.home-for-you-track:is(:hover, :focus-within) .home-for-you-play svg { opacity: 1; }
 
 .home-for-you .home-for-you-lead {
   grid-row: span 2;
@@ -58,7 +61,7 @@
 
 .home-for-you-lead .cover { grid-column: 1 / -1; width: 76px; height: 76px; }
 .home-for-you-lead .home-for-you-copy { width: 100%; }
-.home-for-you-lead .home-for-you-play { opacity: 1; }
+.home-for-you-lead .home-for-you-play svg { opacity: 1; }
 
 .home-for-you-empty {
   min-height: 66px;

@@ -1,6 +1,6 @@
 import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
 import { blockFrameStyle } from '../lib/responsive-layout.ts';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
@@ -8,7 +8,6 @@ import { PluginWidgets } from '../components/PluginRuntime.tsx';
 import { HomeForYou } from '../components/HomeForYou.tsx';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
-import { RadioTuning } from '../components/RadioTuning.tsx';
 import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Radio, SlidersHorizontal, Stack, Books } from '@phosphor-icons/react';
 import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
@@ -18,7 +17,6 @@ import { ListeningSpotlight } from '../components/ListeningSpotlight.tsx';
 import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
-import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { useT } from '../i18n/index.ts';
 import { useWaveSource } from '../lib/wave-source.ts';
 
@@ -69,9 +67,7 @@ export function WaveHero() {
   const tracks = useApp((s) => s.order.length);
   const providers = useApp((s) => s.providers);
   const connected = providers.some((v) => v.id === 'yandex' && (v.status === 'connected' || v.hasSecret && v.status === 'error'));
-  const [source, setSource] = useWaveSource();
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [tuning, setTuning] = useState(false);
+  const [source] = useWaveSource();
   const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio'
     : p.context?.type === (source === 'yandex' ? 'yandex-wave' : 'wave');
@@ -95,20 +91,10 @@ export function WaveHero() {
             onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
             {playing ? <Pause size={14} weight="fill" /> : <Play size={14} weight="fill" />}
           </button>
-          <button className="icon-btn home-wave-settings" aria-label={tr('Настройки волны', 'Wave settings')} title={tr('Настройки волны', 'Wave settings')} aria-expanded={settingsOpen} aria-controls="home-wave-settings" onClick={() => setSettingsOpen((v) => !v)}><SlidersHorizontal size={17} /></button>
+          <a className="icon-btn home-wave-settings" href="#/wave" aria-label={tr('Настроить волну', 'Tune My Wave')} title={tr('Настроить волну', 'Tune My Wave')}><SlidersHorizontal size={17} /></a>
         </div>
         {selectedActive && p.error && <p className="ws-error" role="alert">{p.error}</p>}
       </div>
-      {settingsOpen && <div className="home-wave-tuning" id="home-wave-settings">
-        <div className="home-wave-source" role="group" aria-label={tr('Источник волны', 'Wave source')}>
-          <button aria-pressed={source === 'own'} onClick={() => { setSource('own'); setTuning(false); }}>{tr('Моя коллекция', 'My library')}</button>
-          <button aria-pressed={source === 'online'} onClick={() => { setSource('online'); setTuning(false); }}>{tr('Онлайн-радио', 'Online radio')}</button>
-          {connected && <button aria-pressed={source === 'yandex'} onClick={() => { setSource('yandex'); setTuning(false); }}>{tr('Яндекс Музыка', 'Yandex Music')}</button>}
-        </div>
-        {source === 'own' ? <a className="btn btn-ghost" href="#/wave">{tr('Настроить волну', 'Tune wave')} <ArrowUpRight size={15} aria-hidden="true" /></a> : <button className="btn btn-ghost" aria-expanded={tuning} onClick={() => setTuning((v) => !v)}>{tr('Настроить волну', 'Tune wave')}</button>}
-        {source === 'yandex' && tuning && <YandexWaveTuning />}
-        {source === 'online' && tuning && <RadioTuning />}
-      </div>}
     </ListeningSpotlight>
   );
 }

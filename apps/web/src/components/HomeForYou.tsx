@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useT } from '../i18n/index.ts';
 import { fetchHomeRecommendations, type HomeRecommendations } from '../lib/home-recommendations.ts';
 import { asCatalog, SOURCE_LABEL } from '../lib/public-tracks.ts';
+import { publicTrackArtistLinks, trackArtistLinks, yandexRecommendationArtists } from '../lib/router.ts';
 import { useWaveSource, type WaveSource } from '../lib/wave-source.ts';
 import { controller, useApp } from '../store/app.ts';
 import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
@@ -74,7 +75,7 @@ export function HomeForYou() {
       }
       const player = selection.kind === 'online' ? publicPlayer : catalogPlayer;
       const tracks = selection.kind === 'online' ? selection.tracks.map(asCatalog) : selection.tracks.map((track) => ({
-        ...track, libraryTrackId: track.libraryTrackId ?? null, artists: [], albumId: null, explicit: false,
+        ...track, libraryTrackId: track.libraryTrackId ?? null, artists: track.artists?.filter(artist => artist.id) ?? [], albumId: null, explicit: false,
       }));
       if (isCurrent(player.known(tracks[index]))) {
         await controller.resume();
@@ -99,17 +100,24 @@ export function HomeForYou() {
         <div className="home-for-you-grid">
           {result.tracks.map((track, index) => {
             const key = itemKey(track);
-            const artist = [track.artist, 'audioProvider' in track ? SOURCE_LABEL[track.source] : ''].filter(Boolean).join(' · ');
+            const artists = 'audioProvider' in track ? publicTrackArtistLinks(track)
+              : 'externalId' in track ? yandexRecommendationArtists(track) : trackArtistLinks(track);
+            const provider = 'audioProvider' in track ? SOURCE_LABEL[track.source] : '';
             return (
-              <ListeningSpotlight as="button" key={key} type="button" className={`home-for-you-track${index === 0 ? ' home-for-you-lead' : ''}`}
-                aria-label={`${tr('Слушать', 'Play')} ${track.title}${track.artist ? `, ${track.artist}` : ''}`}
-                aria-busy={pending === key} disabled={pending !== null} onClick={() => void play(result, index, key)}>
+              <ListeningSpotlight key={key} className={`home-for-you-track${index === 0 ? ' home-for-you-lead' : ''}`}>
                 <Cover url={track.coverUrl} seed={track.album || key} />
                 <span className="home-for-you-copy">
                   <strong className="ellipsis">{track.title}</strong>
-                  {artist && <span className="ellipsis">{artist}</span>}
+                  {(artists.length > 0 || provider) && <span className="ellipsis">
+                    {artists.map(({ name, href }, i) => <span key={href}>{i > 0 && ', '}<a href={href}>{name}</a></span>)}
+                    {provider && (artists.length ? ` · ${provider}` : provider)}
+                  </span>}
                 </span>
-                <span className="home-for-you-play" aria-hidden="true"><Play size={16} weight="fill" /></span>
+                <button className="home-for-you-play" type="button"
+                  aria-label={`${tr('Слушать', 'Play')} ${track.title}${track.artist ? `, ${track.artist}` : ''}`}
+                  aria-busy={pending === key} disabled={pending !== null} onClick={() => void play(result, index, key)}>
+                  <Play size={16} weight="fill" aria-hidden="true" />
+                </button>
               </ListeningSpotlight>
             );
           })}

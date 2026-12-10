@@ -33,6 +33,7 @@ describe('home radio playback control', () => {
     expect(html).toContain(status === 'paused' ? 'Продолжить' : 'Пауза');
     expect(html).not.toContain('Слушать волну');
     expect(html).toContain('Онлайн-радио');
+    expect(html).toContain('class="icon-btn home-wave-settings" href="#/wave"');
   });
 
   it('offers to start the selected Wave source when another playback context is active', () => {

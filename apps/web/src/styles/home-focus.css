@@ -123,19 +123,6 @@
 .home-page .wave-hero-title { margin: 0; font: 650 16px/1.26 var(--font-ui); letter-spacing: -.015em; }
 .home-page .home-wave-heading p { max-width: none; margin: 3px 0 0; color: var(--text-2); font-size: 12px; }
 .home-page .home-wave-settings { width: 32px; height: 32px; color: var(--text-2); }
-.home-page .home-wave-source { display: flex; flex-wrap: wrap; gap: 5px; }
-.home-wave-source button {
-  min-height: 35px;
-  padding: 6px 9px;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 12px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  cursor: pointer;
-}
-.home-wave-source button:hover { color: var(--text); background: var(--tint-hover); }
-.home-wave-source button[aria-pressed=true] { color: var(--accent-soft); background: var(--accent-wash); border-color: var(--tint-accent-line); }
 .home-page .home-discover { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 14px; }
 .home-page .home-discover > svg { position: static; flex: none; margin: 0; }
 .home-page .home-discover > svg:first-child { margin: 0; }
@@ -160,15 +147,7 @@
 .home-page .card > .cover, .home-page .card .art-wrap { border-radius: 8px; box-shadow: none; }
 .home-page .card:hover > .cover, .home-page .card:hover .art-wrap { transform: none; box-shadow: none; }
 .home-page .home-shortcuts { justify-content: flex-start; margin: 25px 0; padding-block: 12px; border-block: 1px solid var(--line); }
-.home-wave-tuning { width: 100%; padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--line); }
-.home-wave-tuning .ws-tuning-grid { grid-template-columns: minmax(0, 1fr); }
-
-@keyframes home-controls-in {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: none; }
-}
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduced"]) .home-wave-tuning { animation: home-controls-in 170ms var(--ease) both; }
   :root:not([data-motion="reduced"]) .home-play-button { transition: filter 130ms var(--ease), scale 130ms var(--ease); }
   :root:not([data-motion="reduced"]) .home-play-button:not(:disabled):active { scale: .94; }
 }

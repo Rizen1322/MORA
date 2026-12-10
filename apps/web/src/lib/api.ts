@@ -291,6 +291,7 @@ export interface ExternalTrack {
   externalId: string;
   title: string;
   artist: string;
+  artists?: { id: string; name: string }[];
   album: string;
   duration: number;
   coverUrl: string | null;
