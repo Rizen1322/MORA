@@ -7,9 +7,11 @@ import { useWaveSource, type WaveSource } from '../lib/wave-source.ts';
 import { controller, useApp } from '../store/app.ts';
 import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
 import { Cover } from './common.tsx';
+import { ListeningSpotlight } from './ListeningSpotlight.tsx';
 import './HomeForYou.css';
 
-type RecommendationState = { source: WaveSource; result: HomeRecommendations | null; failed: boolean };
+type RecommendationState = { key: string; result: HomeRecommendations | null; failed: boolean };
+const recommendations = new Map<WaveSource, RecommendationState>();
 
 function itemKey(track: HomeRecommendations['tracks'][number]): string {
   if ('audioProvider' in track) return `${track.audioProvider}:${track.externalId}`;
@@ -28,32 +30,45 @@ export function HomeForYou() {
   const [state, setState] = useState<RecommendationState | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const available = source !== 'yandex' || yandex;
+  const key = JSON.stringify([source, source === 'own' ? savedTrackCount : source === 'online' ? !!savedTrackCount : null,
+    source === 'yandex' ? null : wave?.mood, source === 'yandex' ? null : wave?.diversity, source === 'yandex' ? null : wave?.mode]);
 
   useEffect(() => {
-    setState(null);
-    if (!loaded || !online || !available) return;
+    if (!loaded || !online || !available || recommendations.get(source)?.key === key) return;
     const abort = new AbortController();
     const tracks = useApp.getState().tracks;
     void fetchHomeRecommendations(source, tracks, wave, abort.signal).then(result => {
-      if (!abort.signal.aborted) setState({ source, result, failed: false });
+      if (abort.signal.aborted) return;
+      const next = { key, result, failed: false };
+      if (result.tracks.length) recommendations.set(source, next);
+      setState(next);
     }).catch(() => {
-      if (!abort.signal.aborted) setState({ source, result: null, failed: true });
+      if (!abort.signal.aborted) setState({ key, result: null, failed: true });
     });
     return () => abort.abort();
-  }, [source, loaded, online, available, wave, savedTrackCount, refresh]);
+  }, [source, loaded, online, available, key, refresh]);
 
   const label = tr('Для тебя', 'For you');
   const sourceLabel = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music')
     : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
-  const current = state?.source === source ? state : null;
-  const result = available ? current?.result : null;
+  const cached = recommendations.get(source);
+  const current = state?.key === key ? state : cached?.key === key ? cached : null;
+  const result = available ? current?.result ?? cached?.result : null;
   const loading = available && online && !current;
 
   const play = async (selection: HomeRecommendations, index: number, key: string) => {
     setPending(key);
-    const context = { type: 'library' as const, label };
+    const context = { type: 'library' as const, id: `home-recommendations:${selection.kind}`, label };
+    const playerState = useApp.getState().player;
+    const currentTrackId = playerState.queue[playerState.index]?.trackId;
+    const isCurrent = (id: string | null) => !!id && id === currentTrackId && playerState.context?.id === context.id &&
+      playerState.status !== 'idle';
     try {
       if (selection.kind === 'own') {
+        if (isCurrent(selection.tracks[index].id)) {
+          await controller.resume();
+          return;
+        }
         await controller.playTracks(selection.tracks.map((track) => track.id), index, context);
         return;
       }
@@ -61,6 +76,10 @@ export function HomeForYou() {
       const tracks = selection.kind === 'online' ? selection.tracks.map(asCatalog) : selection.tracks.map((track) => ({
         ...track, libraryTrackId: track.libraryTrackId ?? null, artists: [], albumId: null, explicit: false,
       }));
+      if (isCurrent(player.known(tracks[index]))) {
+        await controller.resume();
+        return;
+      }
       await player.play(tracks, index, context);
       if (player.state.error) throw new Error(player.state.error);
     } catch (error) {
@@ -82,7 +101,7 @@ export function HomeForYou() {
             const key = itemKey(track);
             const artist = [track.artist, 'audioProvider' in track ? SOURCE_LABEL[track.source] : ''].filter(Boolean).join(' · ');
             return (
-              <button key={key} type="button" className={`home-for-you-track${index === 0 ? ' home-for-you-lead' : ''}`}
+              <ListeningSpotlight as="button" key={key} type="button" className={`home-for-you-track${index === 0 ? ' home-for-you-lead' : ''}`}
                 aria-label={`${tr('Слушать', 'Play')} ${track.title}${track.artist ? `, ${track.artist}` : ''}`}
                 aria-busy={pending === key} disabled={pending !== null} onClick={() => void play(result, index, key)}>
                 <Cover url={track.coverUrl} seed={track.album || key} />
@@ -91,7 +110,7 @@ export function HomeForYou() {
                   {artist && <span className="ellipsis">{artist}</span>}
                 </span>
                 <span className="home-for-you-play" aria-hidden="true"><Play size={16} weight="fill" /></span>
-              </button>
+              </ListeningSpotlight>
             );
           })}
         </div>

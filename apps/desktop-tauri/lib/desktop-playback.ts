@@ -113,6 +113,7 @@ export class DesktopPlayback {
   private lastTransition?: NativeMixState['lastTransition'];
   private budget = new PreparationBudget();
   private station: NativeRadioConfig | null = null;
+  private suspendedStations = new Map<NativeRadioConfig['kind'], NativeRecoverySnapshot>();
   private context: NativeRecoverySnapshot['context'];
   private stationRevision = 0;
   private stationAbort = new AbortController();
@@ -163,6 +164,21 @@ export class DesktopPlayback {
   }
   private source(entry: NativeQueueEntry, role: string, start = 0, frames = CHUNK_FRAMES, signal = this.abort.signal, sourceId?: string) {
     return this.request<Source>('/internal/desktop/pcm-source', { trackId: entry.trackId, sampleRate: this.sampleRate, role, start, frames, sourceId }, signal);
+  }
+
+  private rememberStation(): void {
+    if (!this.station || !this.current || this.starting || this.failed) return;
+    const snapshot = this.recoverySnapshot();
+    if (!snapshot) return;
+    const atEnd = this.ended || snapshot.position >= this.current.totalFrames / this.sampleRate - 0.1;
+    const index = snapshot.queue.findIndex((entry, i) => i >= snapshot.index + Number(atEnd) && !this.dislikes.has(entry.trackId));
+    if (index < 0) {
+      this.suspendedStations.delete(this.station.kind);
+      return;
+    }
+    this.suspendedStations.set(this.station.kind, {
+      ...snapshot, index, position: index === snapshot.index ? snapshot.position : 0,
+    });
   }
 
   private resetStation(): void {
@@ -271,6 +287,36 @@ export class DesktopPlayback {
   }
   async startStation(station: NativeRadioConfig, config: NativeSourceConfig): Promise<NativeMixState> {
     if (!station || !['own', 'yandex', 'online'].includes(station.kind)) throw Error('Неизвестный источник волны');
+    const { resume, ...requested } = station;
+    station = requested;
+    const suspended = resume && this.station?.kind !== station.kind ? this.suspendedStations.get(station.kind) : undefined;
+    if (suspended && !this.stationStarts) {
+      const index = suspended.queue.findIndex((entry, i) => i >= suspended.index && !this.dislikes.has(entry.trackId));
+      if (index >= 0) {
+        const restoring = this.restoreSession({
+          ...suspended,
+          index,
+          position: index === suspended.index ? suspended.position : 0,
+          queue: suspended.queue.filter((entry, i) => i <= index || !this.dislikes.has(entry.trackId)),
+          settings: {
+            ...this.values, volume: config.volume, userVolume: config.userVolume, muted: config.muted,
+            tone: config.tone, playback: config.playback, preDb: config.preDb,
+          },
+          station: { ...suspended.station!, offline: station.offline },
+        }, !!config.paused, false);
+        const generation = this.generation;
+        try {
+          await restoring;
+          if (generation !== this.generation) throw Error('Запуск отменён');
+          this.suspendedStations.delete(station.kind);
+          return this.state();
+        } catch (error) {
+          if (generation !== this.generation || ![404, 409, 410].includes((error as { statusCode?: number }).statusCode ?? 0)) throw error;
+        }
+      }
+      this.suspendedStations.delete(station.kind);
+    }
+    this.rememberStation();
     this.resetStation();
     this.stationStarts++;
     try {
@@ -385,6 +431,7 @@ export class DesktopPlayback {
     const allowDisliked = config.allowDisliked === true;
     if (!allowDisliked && this.dislikes.has(entry.trackId)) throw Error('Эта песня отмечена дизлайком');
     if (!config || !Number.isFinite(config.position) || config.position < 0) throw Error('Некорректная позиция');
+    this.rememberStation();
     this.resetStation(); this.context = undefined; this.manifest = null;
     const generation = ++this.generation;
     this.abort.abort(); this.abort = new AbortController();
@@ -1122,6 +1169,7 @@ export class DesktopPlayback {
       artist: item.artist, coverUrl: item.coverUrl, totalFrames: item.totalFrames / this.sampleRate * 48000, gainDb: item.gainDb,
       plan: item.plan, transition: item.transition } : undefined;
     return { queueRevision: revision, queueToken: cur?.token, ...(revision === knownQueueRevision ? {} : { queue: entries }), context: this.context ?? null, station: this.station,
+      resumableStations: [...this.suspendedStations.keys()].filter(kind => kind !== this.station?.kind),
       repeat: !this.loop.length ? 'off' : this.loop.length === 1 && this.loop[0].entryId === cur?.entryId ? 'one' : 'all',
       listeningOwned: true, active: !!cur && !this.failed, playing: !!cur && !this.paused && !this.ended && !this.waiting && !this.failed && !starved,
       index: cur?.index ?? 0, position, duration: cur ? cur.totalFrames / this.sampleRate : 0,

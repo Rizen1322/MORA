@@ -62,3 +62,6 @@ export const trackArtistHref = (track: Track) => trackArtistLinks(track)[0]?.hre
 export const trackAlbumHref = (track: Track) => track.provider === 'yandex'
   ? track.catalogAlbumId ? catalogAlbumHref(track.catalogAlbumId) : searchHref(`${track.artist} ${track.album}`, 'album')
   : track.origin?.metadataSource === 'ytmusic' && /^MPRE[\w-]{6,80}$/.test(track.origin.albumId ?? '') ? publicAlbumHref(track.origin.albumId!) : albumHref(track.albumArtist || track.artist, track.album);
+export const trackDetailsHref = (track: Track) => track.album || track.provider === 'yandex' && track.catalogAlbumId ||
+  track.origin?.metadataSource === 'ytmusic' && /^MPRE[\w-]{6,80}$/.test(track.origin.albumId ?? '')
+  ? trackAlbumHref(track) : searchHref([track.title, track.artist].filter(Boolean).join(' '), 'track');

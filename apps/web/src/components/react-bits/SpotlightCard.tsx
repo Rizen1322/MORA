@@ -6,7 +6,11 @@ import './SpotlightCard.css';
 
 export type SpotlightShape = 'circle' | 'beam';
 
-export type SpotlightCardProps = React.HTMLAttributes<HTMLDivElement> & {
+export type SpotlightCardProps = (
+  | ({ as?: 'div' } & React.ComponentPropsWithoutRef<'div'>)
+  | ({ as: 'section' } & React.ComponentPropsWithoutRef<'section'>)
+  | ({ as: 'button' } & React.ComponentPropsWithoutRef<'button'>)
+) & {
   spotlightColor?: string;
   intensity?: number;
   spotlightSize?: number;
@@ -81,6 +85,7 @@ const falloff = (color: string, softness: number) => {
 };
 
 const SpotlightCard = ({
+  as = 'div',
   children,
   className = '',
   style,
@@ -99,7 +104,7 @@ const SpotlightCard = ({
   disabled = false,
   ...rest
 }: SpotlightCardProps) => {
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
   const lightRef = useRef<HTMLSpanElement>(null);
   const grainRef = useRef<HTMLSpanElement>(null);
   const edgeRef = useRef<HTMLSpanElement>(null);
@@ -302,27 +307,23 @@ const SpotlightCard = ({
     };
   }, [disabled]);
 
-  return (
-    <div
-      ref={rootRef}
-      className={`spotlight-card${className ? ` ${className}` : ''}`}
-      style={
-        {
-          '--spotlight-card-surface': palette.surface,
-          '--spotlight-card-border': palette.border,
-          '--spotlight-card-shadow': palette.shadow,
-          ...style
-        } as React.CSSProperties
-      }
-      {...rest}
-    >
+  return React.createElement(as, {
+    ...rest,
+    ref: rootRef,
+    className: `spotlight-card${className ? ` ${className}` : ''}`,
+    style: {
+      '--spotlight-card-surface': palette.surface,
+      '--spotlight-card-border': palette.border,
+      '--spotlight-card-shadow': palette.shadow,
+      ...style
+    } as React.CSSProperties,
+  }, <>
       <span ref={lightRef} className="spotlight-card__light" aria-hidden="true" />
       <span ref={grainRef} className="spotlight-card__grain" style={{ backgroundImage: NOISE }} aria-hidden="true" />
       {children}
       <span className="spotlight-card__border" aria-hidden="true" />
       <span ref={edgeRef} className="spotlight-card__edge" aria-hidden="true" />
-    </div>
-  );
+  </>);
 };
 
 export default SpotlightCard;

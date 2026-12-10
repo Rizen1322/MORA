@@ -49,3 +49,5 @@
 .spotlight-card__edge {
   opacity: 0;
 }
+
+.listening-spotlight .spotlight-card__border { display: none; }

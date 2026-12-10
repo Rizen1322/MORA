@@ -13,8 +13,8 @@ import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Radio, Sli
 import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
-import { Cover, useReducedMotion } from '../components/common.tsx';
-import SpotlightCard from '../components/react-bits/SpotlightCard.tsx';
+import { Cover } from '../components/common.tsx';
+import { ListeningSpotlight } from '../components/ListeningSpotlight.tsx';
 import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
@@ -65,7 +65,6 @@ export function Rail({ title, href, children }: { title: string; href?: string; 
 export function WaveHero() {
   const { t, tr } = useT();
   const radio = useRadio();
-  const reduced = useReducedMotion();
   const p = useApp(useShallow((s) => ({ context: s.player.context, status: s.player.status, waveLoading: s.player.waveLoading, error: s.player.error })));
   const tracks = useApp((s) => s.order.length);
   const providers = useApp((s) => s.providers);
@@ -73,16 +72,15 @@ export function WaveHero() {
   const [source, setSource] = useWaveSource();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tuning, setTuning] = useState(false);
+  const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio'
     : p.context?.type === (source === 'yandex' ? 'yandex-wave' : 'wave');
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
   const busy = source === 'online' ? radio.loading : p.waveLoading;
-  const playLabel = busy ? tr('Подбираю…', 'Picking tracks…') : playing ? tr('Пауза', 'Pause') : selectedActive ? tr('Продолжить', 'Resume') : tr('Слушать волну', 'Play My Wave');
+  const playLabel = busy ? tr('Подбираю…', 'Picking tracks…') : playing ? tr('Пауза', 'Pause') : selectedActive ? tr('Продолжить', 'Resume') : canResume ? tr('Продолжить волну', 'Resume My Wave') : tr('Слушать волну', 'Play My Wave');
   const sourceLabel = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
   return (
-    <SpotlightCard className="wave-hero" role="region" aria-label={t('nav.wave')}
-      spotlightColor="color-mix(in srgb, rgb(var(--art)), var(--accent) 45%)"
-      intensity={0.14} borderGlow={0.34} proximity={0} flare={false} disabled={reduced}>
+    <ListeningSpotlight as="section" className="wave-hero" aria-label={t('nav.wave')}>
       <div className="wave-hero-copy">
         <div className="home-wave-heading">
           <div>
@@ -111,7 +109,7 @@ export function WaveHero() {
         {source === 'yandex' && tuning && <YandexWaveTuning />}
         {source === 'online' && tuning && <RadioTuning />}
       </div>}
-    </SpotlightCard>
+    </ListeningSpotlight>
   );
 }
 function HomeSessionTime() {
@@ -169,7 +167,7 @@ export function HomePage() {
        {featured && <h2 className="section-title home-lead-title">{featuredLabel}</h2>}
        <div className="home-featured">
         {featured ? (
-          <section className="home-session" aria-label={current ? tr('Текущее прослушивание', 'Now playing') : tr('Трек из медиатеки', 'A track from your library')}>
+          <ListeningSpotlight as="section" className="home-session" aria-label={current ? tr('Текущее прослушивание', 'Now playing') : tr('Трек из медиатеки', 'A track from your library')}>
             <div className="home-session-track">
               <ListeningArtwork track={featured} compact />
               <div className="home-session-info">
@@ -186,7 +184,7 @@ export function HomePage() {
               </div>
               {current && <button className="icon-btn home-session-open" type="button" aria-label={tr('Открыть плеер', 'Open player')} title={tr('Открыть плеер', 'Open player')} onClick={() => setFull(true)}><ArrowUpRight size={17} /></button>}
             </div>
-          </section>
+          </ListeningSpotlight>
         ) : (
           <a className="home-discover" href="#/search">
             <MagnifyingGlass size={25} aria-hidden="true" />

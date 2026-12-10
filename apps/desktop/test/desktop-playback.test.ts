@@ -2,6 +2,48 @@ import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, planRequestedTransition, planTr
 import { expect, it, vi } from 'vitest';
 import { DesktopPlayback } from '../../desktop-tauri/lib/desktop-playback.ts';
 
+it('resumes a suspended wave at its previous position with the same upcoming track', async () => {
+  const first = { trackId: 'wave-first', entryId: 'wave-first-entry' };
+  const next = { trackId: 'wave-next', entryId: 'wave-next-entry' };
+  const other = { trackId: 'other', entryId: 'other-entry' };
+  const context = { type: 'yandex-wave' as const, label: 'Моя волна Яндекса' };
+  const config = { sampleRate: 48000, position: 0 };
+  const audio = {
+    process: {},
+    start: async () => ({ sampleRate: 48000, queueFrames: 2048 }),
+    stop: async () => {},
+    feedFile: async () => {},
+    command: async (value: any) => {
+      if (value.cmd !== 'start') return;
+      queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: value.paused, main: value.deck,
+        decks: [0, 1].map(deck => ({ token: deck === value.deck ? value.token : null, playing: deck === value.deck,
+          position: value.frame, totalFrames: 480000, starved: false, ratio: 1, bufferedAhead: 32768 })),
+        transition: null, limiterDb: 0, peak: 0 }));
+    },
+  };
+  const fetcher: typeof fetch = async (url, init) => {
+    const request = new URL(String(url)).pathname;
+    if (request === '/internal/desktop/station-next') return Response.json({ entries: [] });
+    if (request !== '/internal/desktop/pcm-source') return Response.json({});
+    const { trackId } = JSON.parse(String(init?.body));
+    return Response.json({ sourceId: trackId, path: 'stub', finalPath: 'stub', format: 's16h',
+      complete: true, totalFrames: 480000, availableFrames: 480000,
+      track: { trackId, title: 'Track', artist: '', duration: 10, mixingAllowed: false } });
+  };
+  const host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: '' }),
+    ready: () => {}, track: () => {}, fetch: fetcher });
+  try {
+    await host.startSource(first, { ...config, position: 2.5, paused: true });
+    await host.prepareQueue(1, [next], first.trackId);
+    await host.setStation({ kind: 'yandex', yandexSessionId: 'existing-session' }, context);
+    const alternate = await host.startSource(other, config);
+    expect(alternate.resumableStations).toEqual(['yandex']);
+    const resumed = await host.startStation({ kind: 'yandex', resume: true }, config);
+    expect(resumed).toMatchObject({ entryId: first.entryId, playing: true, position: 2.5, resumableStations: [],
+      queue: [first, next], context, station: { kind: 'yandex', yandexSessionId: 'existing-session' } });
+  } finally { await host.stop(); }
+});
+
 it('rejects a stale handoff while another source starts, even for the same entry', async () => {
   const entry = { trackId: 'track', entryId: 'entry' };
   const next = { trackId: 'old-next', entryId: 'old-next' };

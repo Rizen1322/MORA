@@ -47,6 +47,7 @@ export interface PlayerSnapshot {
   lastTransition: { plan: TransitionPlan; outcome: Record<string, unknown>; at: number; logId?: number; rating?: TransitionRating | null; ratingReason?: TransitionRatingReason | null } | null;
   waveLoading: boolean;
   waveRefillError?: string | null;
+  resumableWaveSources?: NativeRadioConfig['kind'][];
   /** The finite queue ends: label of the station being chosen to continue it. */
   continuation?: string | null;
   engineReady: boolean;
@@ -768,7 +769,9 @@ export class PlayerController {
       this.set({ lastTransition: s.lastTransition });
     }
     this.maxPos = Math.max(this.maxPos, s.position);
+    const resumeChanged = s.resumableStations?.join() !== this.state.resumableWaveSources?.join();
     this.set({ position: s.position, duration: s.duration || this.state.duration, status,
+      ...(resumeChanged ? { resumableWaveSources: s.resumableStations } : {}),
       ...(desktop?.nativeMix ? { engineReady: true, sampleRate: s.sampleRate ?? NATIVE_SR } : {}), ...this.nativeTransition(s) });
     if (status === 'playing') void this.topUpWave();
     if (s.ended) void this.nativeSync();
@@ -1336,7 +1339,10 @@ export class PlayerController {
   }
 
   async startWave(kind: 'own' | 'yandex' = 'own'): Promise<void> {
-    if (this.autonomousRadio) return this.startDesktopStation({ kind });
+    if (this.autonomousRadio) {
+      await this.startDesktopStation({ kind, resume: true }).catch((error: Error) => this.notify(error.message, 'error'));
+      return;
+    }
     const revision = ++this.previewRevision;
     this.resetWaveBuffer();
     const epoch = this.waveEpoch;

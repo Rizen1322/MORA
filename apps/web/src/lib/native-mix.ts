@@ -43,6 +43,7 @@ export interface NativeMixState {
   context?: import('./queue-types.ts').PlayContext | null;
   station?: NativeRadioConfig | null;
   listeningOwned?: boolean;
+  resumableStations?: NativeRadioConfig['kind'][];
   repeat?: 'off' | 'all' | 'one';
   lastTransition?: { plan: import('@automix/core').TransitionPlan; outcome: Record<string, unknown>; at: number; logId?: number };
   active: boolean;
@@ -109,6 +110,7 @@ export interface NativeQueueEntry {
 
 export interface NativeRadioConfig {
   kind: 'own' | 'yandex' | 'online';
+  resume?: boolean;
   offline?: boolean;
   seed?: { title: string; artist: string };
   anchor?: 'seed';

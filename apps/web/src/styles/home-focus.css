@@ -118,7 +118,6 @@
 .home-play-button:not(:disabled):hover { filter: brightness(.9); }
 .home-page .wave-hero { position: relative; overflow: visible; display: block; }
 .home-page .wave-hero-copy { width: 100%; max-width: none; text-align: left; }
-.home-page .wave-hero.spotlight-card .spotlight-card__border { display: none; }
 .home-wave-heading { display: flex; justify-content: space-between; gap: 10px; }
 .home-wave-heading > svg { flex: none; color: var(--text-2); }
 .home-page .wave-hero-title { margin: 0; font: 650 16px/1.26 var(--font-ui); letter-spacing: -.015em; }

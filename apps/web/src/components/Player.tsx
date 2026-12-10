@@ -817,6 +817,6 @@ export function FullPlayer() {
       </div>
       {custom.layout.showRoomOverlay !== false && <RoomLiveOverlay variant="full" />}
     </div>
-    {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
+    {partyMode && <PartyMode onClose={() => setPartyMode(false)} onNavigate={() => setFull(false)} />}
   </>);
 }
