@@ -128,7 +128,8 @@
     windowCommand: action => shell(`window-${action}`),
     nativeMix: {
       startStation: native('startStation'), setStation: native('setStation'), startSource: native('startSource'),
-      prepareQueue: (from, entries, previousId, loop, _signal, replaceFuture, manifest) => native('prepareQueue')(from, entries, previousId, loop, replaceFuture, manifest),
+      prepareQueue: (from, entries, previousId, loop, _signal, replaceFuture, manifest, queueToken) =>
+        native('prepareQueue')(from, entries, previousId, loop, replaceFuture, manifest, ...(queueToken === undefined ? [] : [queueToken])),
       settings: native('settings'), stop: native('stop'), state: revision => revision ? native('state')(revision) : native('state')(),
       command: (action, value) => value === undefined ? native('command')(action) : native('command')(action, value),
     },

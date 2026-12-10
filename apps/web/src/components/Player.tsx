@@ -45,6 +45,7 @@ import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { LayeredBackdrop, PlayerBackdrop } from './PlayerBackdrop.tsx';
+import ShinyText from './react-bits/ShinyText.tsx';
 import { PatternBackdrop } from './PatternBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
@@ -618,6 +619,14 @@ export function FullPlayer() {
   const reduced = useReducedMotion();
   const [showQueue, setShowQueue] = useState(false);
   const [partyMode, setPartyMode] = useState(false);
+  const activeMixId = automixEnabled ? p.transition?.planId ?? null : null;
+  const previousMixId = useRef(activeMixId);
+  const [shinyMixId, setShinyMixId] = useState<string | null>(null);
+  useEffect(() => {
+    if (reduced || partyMode || !activeMixId) setShinyMixId(null);
+    else if (activeMixId !== previousMixId.current) setShinyMixId(activeMixId);
+    previousMixId.current = activeMixId;
+  }, [activeMixId, partyMode, reduced]);
   useDialogFocus(dialogRef, () => {
     if (showQueue) {
       setShowQueue(false);
@@ -721,10 +730,18 @@ export function FullPlayer() {
           </div>
         );
       case 'next':
-        return next ? <section key={id} className={`fp-up-next ${automixEnabled && p.transition?.active ? 'is-mixing' : ''}`} data-player-block={id} aria-label={automixEnabled && p.transition?.active ? tr('Идёт переход', 'Mixing now') : tr('Следующий трек', 'Next track')}>
+        return next ? <section key={id} className={`fp-up-next ${activeMixId ? 'is-mixing' : ''}`} data-player-block={id} aria-label={activeMixId ? tr('Идёт переход', 'Mixing now') : tr('Следующий трек', 'Next track')}>
           <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`${tr('Открыть очередь. Далее', 'Open queue. Up next')}: ${next.title}`}>
             <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
-            <span><span className="fp-next-label">{automixEnabled && p.transition?.active ? tr('Уже входит в микс', 'Blending into mix') : tr('Далее', 'Up next')}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
+            <span>
+              <span className="fp-next-label">
+                {activeMixId && activeMixId === shinyMixId && !reduced && !partyMode
+                  ? <ShinyText key={activeMixId} text={tr('Уже входит в микс', 'Blending into mix')}
+                      color="#e9ceaa" shineColor="#fff5df" trigger="view" speed={0.85} respectSystemMotion={false} />
+                  : activeMixId ? tr('Уже входит в микс', 'Blending into mix') : tr('Далее', 'Up next')}
+              </span>
+              <Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap>
+            </span>
             <CaretRight size={18} aria-hidden="true" />
           </button>
         </section> : p.continuation ? <section key={id} className="fp-up-next" data-player-block={id} aria-label={tr('Следующий трек', 'Next track')}>
@@ -755,7 +772,7 @@ export function FullPlayer() {
         else history.forward();
       }}>
       {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} reaction={custom.layout.backdropReaction} suspended={partyMode} />}
-      {(backdropMode === 'cover' || backdropMode === 'amoled' || backdropMode === 'spectrum') && <LayeredBackdrop mode={backdropMode} cover={backdropCover} next={blend.to?.coverUrl}
+      {(backdropMode === 'cover' || backdropMode === 'amoled' || backdropMode === 'spectrum' || backdropMode === 'aurora') && <LayeredBackdrop mode={backdropMode} cover={backdropCover} next={blend.to?.coverUrl}
         k={blend.k} reaction={custom.layout.backdropReaction ?? 65} suspended={partyMode} />}
       {isPatternBackdropStyle(backdropMode) && <PatternBackdrop style={backdropMode} suspended={partyMode} />}
       <div className="fp-top" {...swipeTop}>
@@ -800,6 +817,6 @@ export function FullPlayer() {
       </div>
       {custom.layout.showRoomOverlay !== false && <RoomLiveOverlay variant="full" />}
     </div>
-    {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
+    {partyMode && <PartyMode onClose={() => setPartyMode(false)} onNavigate={() => setFull(false)} />}
   </>);
 }

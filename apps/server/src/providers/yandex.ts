@@ -4,7 +4,7 @@ import type { AppConfig } from '../config.ts';
 import { FfmpegTools } from '../ffmpeg.ts';
 import type { Library, SourceRow, TrackRow } from '../library.ts';
 import type { YandexReactionSession } from '../yandex-reactions.ts';
-import { ProviderStore, StatusCache, makeInfo, type InfoParts } from './base.ts';
+import { ProviderStore, StatusCache, hasSecureProviderStorage, isNativeProviderStorage, isOpfsProviderStorage, makeInfo, yandexNativeStorageRequired, type InfoParts } from './base.ts';
 import { httpJson, normKey, type Capabilities, type ExternalTrack, type Provider, type ProviderInfo } from './types.ts';
 import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type PreparedYandexAudio, type YandexDownloadVariant } from './yandex-audio.ts';
 import { YandexCatalog } from './yandex-catalog.ts';
@@ -106,7 +106,7 @@ export class YandexProvider implements Provider {
     options: { uncensoredEnabled?: () => boolean } = {},
   ) {
     this.progressivePlayback = Boolean(cfg.desktopPlaybackToken);
-    this.uncensoredEnabled = options.uncensoredEnabled ?? (() => false);
+    this.uncensoredEnabled = () => !isOpfsProviderStorage() && options.uncensoredEnabled?.() === true;
     this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: this.uncensoredEnabled });
     this.audio = new YandexAudio(cfg, ff, this.base, (id, signal) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`, undefined, undefined, false, signal), {
       candidates: (id, signal, origin) => this.uncensored.candidates(id, signal, origin),
@@ -189,9 +189,9 @@ export class YandexProvider implements Provider {
     }
     return null;
   }
-  async nativeSource(src: SourceRow): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
-    const token = this.token();
-    if (!token) throw new Error('Подключите Яндекс Музыку');
+  async nativeSource(src: SourceRow, signal?: AbortSignal): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
+    signal?.throwIfAborted();
+    if (!this.token()) throw new Error('Подключите Яндекс Музыку');
     const baseId = String(src.external_id).split(':')[0];
     // A verified content hash means this recording is already fixed; the phone must not
     // silently swap it for another version when a cached file was evicted.
@@ -199,9 +199,11 @@ export class YandexProvider implements Provider {
       && /^[a-f\d]{64}$/.test(this.lib.get(src.track_id)?.content_hash ?? '');
     let substitutes: string[] = [];
     if (!verified) {
-      try { substitutes = await this.uncensored.nativeCandidates(baseId, AbortSignal.timeout(1800)); } catch { substitutes = []; }
+      const deadline = AbortSignal.timeout(1800);
+      try { substitutes = await this.uncensored.nativeCandidates(baseId, signal ? AbortSignal.any([signal, deadline]) : deadline); }
+      catch { signal?.throwIfAborted(); }
     }
-    return { kind: 'yandex', externalId: String(src.external_id), token, apiBase: this.base,
+    return { kind: 'yandex', externalId: String(src.external_id),
       ...(substitutes.length ? { substitutes } : {}) };
   }
 
@@ -356,6 +358,8 @@ export class YandexProvider implements Provider {
   }
 
   async info(force = false): Promise<ProviderInfo> {
+    if (isOpfsProviderStorage()) return makeInfo(PARTS, 'unavailable', yandexNativeStorageRequired);
+    if (isNativeProviderStorage() && !hasSecureProviderStorage) return makeInfo(PARTS, 'unavailable', 'Защищённое хранилище недоступно');
     return this.cache.get(force, async () => {
       const token = this.token();
       if (!token) return makeInfo(PARTS, 'needs_credentials', 'Подключите аккаунт: поиск, лайки и подготовка доступных полных треков для AutoMix');
@@ -372,6 +376,8 @@ export class YandexProvider implements Provider {
   }
 
   async connect(_c: Record<string, string>, secret: Record<string, string>): Promise<void> {
+    if (isOpfsProviderStorage()) throw new Error(yandexNativeStorageRequired);
+    if (isNativeProviderStorage() && !hasSecureProviderStorage) throw new Error('Защищённое хранилище недоступно');
     let token = (secret.token ?? '').trim().replace(/^OAuth\s+/i, '');
     if (/^https?:\/\//i.test(token)) {
       try {
@@ -1063,7 +1069,8 @@ export class YandexProvider implements Provider {
     }
   }
 
-  private readonly fallbackCoverCache = new Map<string, { data: Buffer; type: string } | null>();
+  private readonly fallbackCoverCache = new Map<string, { cover: { data: Buffer; type: string } | null; retryAt: number }>();
+  private fallbackCoverBytes = 0;
 
   async fallbackCover(artist: string, title: string, album = ''): Promise<{ data: Buffer; type: string } | null> {
     const primaryArtist = this.normalizeCoverSearch(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
@@ -1071,31 +1078,39 @@ export class YandexProvider implements Provider {
     if (!primaryArtist || !cleanTitle) return null;
     const cleanAlbum = this.normalizeCoverSearch(album);
     const cacheKey = `${primaryArtist}|${cleanTitle}|${cleanAlbum}`;
-    if (this.fallbackCoverCache.has(cacheKey)) {
-      return this.fallbackCoverCache.get(cacheKey) ?? null;
+    const cached = this.fallbackCoverCache.get(cacheKey);
+    if (cached && (cached.cover || Date.now() < cached.retryAt)) {
+      this.fallbackCoverCache.delete(cacheKey);
+      this.fallbackCoverCache.set(cacheKey, cached);
+      return cached.cover;
     }
     const found = (await this.fallbackCoverItunes(primaryArtist, cleanTitle, cleanAlbum))
       ?? (await this.fallbackCoverDeezer(primaryArtist, cleanTitle, cleanAlbum));
-    if (this.fallbackCoverCache.size >= 200) {
-      const first = this.fallbackCoverCache.keys().next().value;
-      if (first !== undefined) this.fallbackCoverCache.delete(first);
+    this.fallbackCoverBytes -= this.fallbackCoverCache.get(cacheKey)?.cover?.data.length ?? 0;
+    this.fallbackCoverCache.delete(cacheKey);
+    this.fallbackCoverCache.set(cacheKey, { cover: found, retryAt: Date.now() + 60_000 });
+    this.fallbackCoverBytes += found?.data.length ?? 0;
+    while (this.fallbackCoverCache.size > 200 || this.fallbackCoverBytes > 16 * 1024 * 1024) {
+      const oldest = this.fallbackCoverCache.entries().next().value!;
+      this.fallbackCoverBytes -= oldest[1].cover?.data.length ?? 0;
+      this.fallbackCoverCache.delete(oldest[0]);
     }
-    this.fallbackCoverCache.set(cacheKey, found);
     return found;
   }
 
   /** Upgrade the recording before choosing a decoder or analysis cache key. */
-  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false): Promise<TrackRow> {
+  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false, caller?: AbortSignal): Promise<TrackRow> {
     if (!this.uncensoredEnabled() || track.status !== 'ok' || (!hasNativeFile && !/^[a-f\d]{64}$/.test(track.content_hash))) return track;
     const sources = this.lib.sources(track.id);
     const source = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
     if (!source || !isYandexTrackId(source.external_id ?? '') || sources.some(src => src.kind === 'managed' || src.kind === 'linked')) return track;
     const meta = JSON.parse(source.meta || '{}') as YandexAudioMeta;
     if (meta.audioOrigin === 'uncensored') return track;
-    const signal = AbortSignal.timeout(12000);
+    const deadline = AbortSignal.timeout(12000);
+    const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
     const media = await this.audio.restoreSaved(String(source.external_id), track.duration, signal, priority).catch(() => null);
     const current = this.lib.get(track.id);
-    if (media && current?.content_hash === track.content_hash && this.uncensoredEnabled()) {
+    if (!signal.aborted && media && current?.content_hash === track.content_hash && this.uncensoredEnabled()) {
       const currentSource = this.lib.sources(track.id).find(src => src.id === source.id);
       if (currentSource) {
         const currentMeta = JSON.parse(currentSource.meta || '{}') as YandexAudioMeta;

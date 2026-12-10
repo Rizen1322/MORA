@@ -417,10 +417,15 @@ it('holds the native launch gate while a foreground WebKit document is still hid
   const listen = vi.fn();
   vi.stubGlobal('window', { moraNativePlayback: { uiState: push }, addEventListener: vi.fn() });
   vi.stubGlobal('document', { hidden: true, addEventListener: listen, documentElement: { classList: { toggle: vi.fn() } } });
-  const { startNativeUi } = await import('../src/lib/native-ui.ts');
-  startNativeUi();
-  await vi.advanceTimersByTimeAsync(500);
-  expect(listen).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
-  expect(push.mock.calls.at(-1)?.[0]).toMatchObject({ launchIntro: false, splash: true, overlay: true });
-  vi.useRealTimers();
+  vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'mora.splash' ? 'on' : null });
+  try {
+    const { startNativeUi } = await import('../src/lib/native-ui.ts');
+    startNativeUi();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(listen).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+    expect(push.mock.calls.at(-1)?.[0]).toMatchObject({ launchIntro: false, splash: true, overlay: true });
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });

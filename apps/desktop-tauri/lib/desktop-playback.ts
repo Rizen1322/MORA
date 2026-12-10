@@ -19,9 +19,12 @@ interface Source {
 }
 // Keep an unread block beyond the estimate so Rust requests more until the decoder confirms EOF.
 const sourceFrames = (source: Source) => Math.max(1, source.totalFrames, source.complete ? 0 : source.availableFrames + CHUNK_FRAMES);
+// Refresh before the PCM cache's 30-second grace window for entries outside its focus.
+const PCM_SOURCE_REFRESH_MS = 15_000;
 interface Item extends NativeMixTrack, NativeQueueEntry {
   entryId: string; trackId: string; index: number; deck: number; token: string;
   source: Source; abort: AbortController; feeds: Map<number, Promise<void>>; plan?: TransitionPlan; position: number;
+  sourceCheckedAt: number;
   sentPlans: Map<string, TransitionPlan>;
   manualRequested?: boolean;
 }
@@ -110,6 +113,7 @@ export class DesktopPlayback {
   private lastTransition?: NativeMixState['lastTransition'];
   private budget = new PreparationBudget();
   private station: NativeRadioConfig | null = null;
+  private suspendedStations = new Map<NativeRadioConfig['kind'], NativeRecoverySnapshot>();
   private context: NativeRecoverySnapshot['context'];
   private stationRevision = 0;
   private stationAbort = new AbortController();
@@ -160,6 +164,21 @@ export class DesktopPlayback {
   }
   private source(entry: NativeQueueEntry, role: string, start = 0, frames = CHUNK_FRAMES, signal = this.abort.signal, sourceId?: string) {
     return this.request<Source>('/internal/desktop/pcm-source', { trackId: entry.trackId, sampleRate: this.sampleRate, role, start, frames, sourceId }, signal);
+  }
+
+  private rememberStation(): void {
+    if (!this.station || !this.current || this.starting || this.failed) return;
+    const snapshot = this.recoverySnapshot();
+    if (!snapshot) return;
+    const atEnd = this.ended || snapshot.position >= this.current.totalFrames / this.sampleRate - 0.1;
+    const index = snapshot.queue.findIndex((entry, i) => i >= snapshot.index + Number(atEnd) && !this.dislikes.has(entry.trackId));
+    if (index < 0) {
+      this.suspendedStations.delete(this.station.kind);
+      return;
+    }
+    this.suspendedStations.set(this.station.kind, {
+      ...snapshot, index, position: index === snapshot.index ? snapshot.position : 0,
+    });
   }
 
   private resetStation(): void {
@@ -214,11 +233,11 @@ export class DesktopPlayback {
     this.commandTail = work.catch(() => {});
     return work;
   }
-  async setStation(station: NativeRadioConfig | null, context?: NativeRecoverySnapshot['context']): Promise<NativeMixState> {
+  async setStation(station: NativeRadioConfig | null, context?: NativeRecoverySnapshot['context'], queueToken?: string): Promise<NativeMixState> {
     if (station && !['own', 'yandex', 'online'].includes(station.kind)) throw Error('Неизвестный источник волны');
     // A sync describes the station the page knew when it sent it; a start in flight already chose a newer
     // one. Resetting here would abort that start's request and surface the runtime's AbortError to the page.
-    if (this.stationStarts) return this.state();
+    if (this.stationStarts || this.starting || (queueToken !== undefined && queueToken !== this.current?.token)) return this.state();
     let next = station;
     if (station && this.station?.kind === station.kind) {
       next = {
@@ -268,6 +287,36 @@ export class DesktopPlayback {
   }
   async startStation(station: NativeRadioConfig, config: NativeSourceConfig): Promise<NativeMixState> {
     if (!station || !['own', 'yandex', 'online'].includes(station.kind)) throw Error('Неизвестный источник волны');
+    const { resume, ...requested } = station;
+    station = requested;
+    const suspended = resume && this.station?.kind !== station.kind ? this.suspendedStations.get(station.kind) : undefined;
+    if (suspended && !this.stationStarts) {
+      const index = suspended.queue.findIndex((entry, i) => i >= suspended.index && !this.dislikes.has(entry.trackId));
+      if (index >= 0) {
+        const restoring = this.restoreSession({
+          ...suspended,
+          index,
+          position: index === suspended.index ? suspended.position : 0,
+          queue: suspended.queue.filter((entry, i) => i <= index || !this.dislikes.has(entry.trackId)),
+          settings: {
+            ...this.values, volume: config.volume, userVolume: config.userVolume, muted: config.muted,
+            tone: config.tone, playback: config.playback, preDb: config.preDb,
+          },
+          station: { ...suspended.station!, offline: station.offline },
+        }, !!config.paused, false);
+        const generation = this.generation;
+        try {
+          await restoring;
+          if (generation !== this.generation) throw Error('Запуск отменён');
+          this.suspendedStations.delete(station.kind);
+          return this.state();
+        } catch (error) {
+          if (generation !== this.generation || ![404, 409, 410].includes((error as { statusCode?: number }).statusCode ?? 0)) throw error;
+        }
+      }
+      this.suspendedStations.delete(station.kind);
+    }
+    this.rememberStation();
     this.resetStation();
     this.stationStarts++;
     try {
@@ -336,15 +385,20 @@ export class DesktopPlayback {
       if (revision === this.stationRevision) this.stationRetryAt = Date.now() + 15000;
     }
   }
-  recoverySnapshot(): NativeRecoverySnapshot | null {
+  recoverySnapshot(): (NativeRecoverySnapshot & { queueRevision: string }) | null {
     if (!this.current) return null;
-    const queue = this.queue().entries;
+    const { entries: queue, revision: queueRevision } = this.queue();
     const index = this.current.index;
     const station = this.station ? { ...this.station, offline: undefined } : undefined;
-    return { queue, index: queue[index]?.entryId === this.current.entryId ? index : Math.max(0, queue.findIndex(e => e.entryId === this.current!.entryId)),
+    return { queue, queueRevision, index: queue[index]?.entryId === this.current.entryId ? index : Math.max(0, queue.findIndex(e => e.entryId === this.current!.entryId)),
       position: this.position(), settings: this.values,
       device: this.device, loop: this.loop, ...(station ? { station } : {}), ...(this.context ? { context: this.context } : {}) };
   }
+  checkpointSnapshot() {
+    // Keep the previous durable session while the replacement source is unresolved.
+    return this.starting || (this.stationStarts && this.current) ? undefined : this.recoverySnapshot();
+  }
+
   async restoreRecovery(snapshot: NativeRecoverySnapshot): Promise<void> {
     const next = snapshot.queue.findIndex((e, i) => i >= snapshot.index && !this.dislikes.has(e.trackId));
     if (next < 0) throw Error('В сохранённой очереди остались только треки с дизлайком');
@@ -377,6 +431,7 @@ export class DesktopPlayback {
     const allowDisliked = config.allowDisliked === true;
     if (!allowDisliked && this.dislikes.has(entry.trackId)) throw Error('Эта песня отмечена дизлайком');
     if (!config || !Number.isFinite(config.position) || config.position < 0) throw Error('Некорректная позиция');
+    this.rememberStation();
     this.resetStation(); this.context = undefined; this.manifest = null;
     const generation = ++this.generation;
     this.abort.abort(); this.abort = new AbortController();
@@ -403,12 +458,11 @@ export class DesktopPlayback {
       if (generation !== this.generation) throw Error('Запуск отменён');
       await this.settings(this.values);
       if (generation !== this.generation) throw Error('Запуск отменён');
-      await this.audio.command({ cmd: 'pause', paused: this.paused });
-      if (generation !== this.generation) throw Error('Запуск отменён');
       if (!allowDisliked && this.dislikes.has(item.trackId)) throw Error('Эта песня отмечена дизлайком');
       const confirmed = this.confirm(item.token);
       void confirmed.catch(() => {});
-      await this.audio.command({ cmd: 'start', deck, token: item.token, frame: Math.min(item.totalFrames - 1, Math.round(config.position * this.sampleRate)) });
+      await this.audio.command({ cmd: 'start', deck, token: item.token, paused: this.paused,
+        frame: Math.min(item.totalFrames - 1, Math.round(config.position * this.sampleRate)) });
       await confirmed;
       if (generation !== this.generation) throw Error('Запуск отменён');
       this.manualDislikedEntryId = allowDisliked && this.dislikes.has(item.trackId) ? item.entryId : null;
@@ -417,6 +471,7 @@ export class DesktopPlayback {
       this.listening.start({ ...item, binding: item.source.track.binding }, this.position());
       this.focus();
       this.retireUntil[1 - deck] = Date.now() + 150;
+      this.starting = false;
       this.emitSnapshot();
       return this.state();
     } catch (error) {
@@ -425,7 +480,8 @@ export class DesktopPlayback {
     } finally { if (generation === this.generation) this.starting = false; }
   }
 
-  async prepareQueue(from: number, entries: NativeQueueEntry[], previousId: string, loop: NativeQueueEntry[] = [], replaceFuture = false, manifest?: NativeQueueEntry[]): Promise<NativeMixState> {
+  async prepareQueue(from: number, entries: NativeQueueEntry[], previousId: string, loop: NativeQueueEntry[] = [], replaceFuture = false,
+    manifest?: NativeQueueEntry[], queueToken?: string): Promise<NativeMixState> {
     if (!Number.isSafeInteger(from) || from < 1 || !Array.isArray(entries) || entries.length > 10000 || !Array.isArray(loop) || loop.length > 10000)
       throw Error('Некорректная очередь');
     for (const entry of [...entries, ...loop]) this.valid(entry);
@@ -433,9 +489,10 @@ export class DesktopPlayback {
       if (!Array.isArray(manifest) || manifest.length > 10000) throw Error('Некорректная очередь');
       for (const entry of manifest) this.valid(entry);
     }
-    const cur = this.current;
+    const cur = this.current, generation = this.generation;
     // A handoff queued before an audible swap may not resurrect its old future.
-    if (!cur || previousId !== cur.trackId || from !== cur.index + 1) return this.state();
+    if (this.starting || this.stationStarts || !cur || previousId !== cur.trackId || from !== cur.index + 1 ||
+        (queueToken !== undefined && queueToken !== cur.token)) return { ...this.state(), queueAccepted: false };
     entries = entries.filter(e => !this.dislikes.has(e.trackId));
     loop = loop.filter(e => !this.dislikes.has(e.trackId));
     manifest = manifest?.filter((e, i) => i <= cur.index || !this.dislikes.has(e.trackId));
@@ -455,6 +512,7 @@ export class DesktopPlayback {
     const incoming = this.incoming;
     if (incoming && (this.stationRepeatEntry() ?? this.future[0])?.entryId !== incoming.entryId && !this.tick?.transition?.active) {
       await this.audio.command({ cmd: 'disarm' });
+      if (generation !== this.generation || cur !== this.current) return { ...this.state(), queueAccepted: false };
       if (this.incoming === incoming && this.current !== incoming) { incoming.abort.abort(); this.incoming = null; }
     }
     if (this.incoming && this.future[0]?.entryId === this.incoming.entryId && this.incoming.styleOverride) {
@@ -479,7 +537,7 @@ export class DesktopPlayback {
     gainDb = source.gainDb ?? gainDb;
     const item: Item = { ...source.track, ...entry, source,
       index, deck, token: `${entry.entryId}#host-${++this.sequence}`, totalFrames: sourceFrames(source), gainDb,
-      abort: new AbortController(), feeds: new Map(), sentPlans: new Map(), position };
+      abort: new AbortController(), feeds: new Map(), sentPlans: new Map(), position, sourceCheckedAt: Date.now() };
     this.slots[deck] = item;
     this.budget.observe(Date.now() - started);
     this.options.track(item);
@@ -501,12 +559,22 @@ export class DesktopPlayback {
       if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
       const start = chunk * CHUNK_FRAMES;
       if (start >= item.totalFrames) return;
+      if (!ready && item.source.complete && Date.now() - item.sourceCheckedAt < PCM_SOURCE_REFRESH_MS) {
+        try {
+          await this.feedSource(item, chunk, item.source);
+          return;
+        } catch {
+          // A cache eviction or replacement can invalidate the saved path before its refresh.
+          if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
+        }
+      }
       const source = ready ?? await this.source(item, item === this.current ? 'current' : 'next', start, item.source.complete ? Math.min(CHUNK_FRAMES, item.totalFrames - start) : CHUNK_FRAMES,
         AbortSignal.any([this.abort.signal, item.abort.signal]), item.source.sourceId);
       if (item.abort.signal.aborted || this.slots[item.deck] !== item) return;
       const completed = !item.source.complete && source.complete;
       if (!item.source.complete || source.complete) {
         item.source = source;
+        item.sourceCheckedAt = Date.now();
         const totalFrames = source.complete ? sourceFrames(source) : Math.max(item.totalFrames, sourceFrames(source));
         if (totalFrames !== item.totalFrames) {
           item.totalFrames = totalFrames;
@@ -515,17 +583,22 @@ export class DesktopPlayback {
       }
       if (completed && item === this.current && this.incoming?.plan && !this.incoming.manualRequested)
         void this.arm(item, this.incoming, this.incoming.plan).catch(error => this.preparationError(error));
-      const frames = Math.min(CHUNK_FRAMES, item.totalFrames - start);
-      if (frames <= 0) return;
-      try { await this.audio.feedFile({ cmd: 'feedFile', deck: item.deck, token: item.token, chunk, frames, path: source.path, format: source.format }); }
-      catch (error) {
-        if (source.path === source.finalPath || item.abort.signal.aborted) throw error;
-        // The decoder atomically publishes its final name between metadata and read.
-        await this.audio.feedFile({ cmd: 'feedFile', deck: item.deck, token: item.token, chunk, frames, path: source.finalPath, format: source.format });
-      }
+      await this.feedSource(item, chunk, source);
     })().finally(() => item.feeds.delete(chunk));
     item.feeds.set(chunk, work);
     return work;
+  }
+
+  private async feedSource(item: Item, chunk: number, source: Source): Promise<void> {
+    const frames = Math.min(CHUNK_FRAMES, item.totalFrames - chunk * CHUNK_FRAMES);
+    if (frames <= 0) return;
+    const command = { cmd: 'feedFile', deck: item.deck, token: item.token, chunk, frames, path: source.path, format: source.format };
+    try { await this.audio.feedFile(command); }
+    catch (error) {
+      if (source.path === source.finalPath || item.abort.signal.aborted) throw error;
+      // The decoder atomically publishes its final name between metadata and read.
+      await this.audio.feedFile({ ...command, path: source.finalPath });
+    }
   }
 
   private prepare(): Promise<void> {
@@ -1095,7 +1168,8 @@ export class DesktopPlayback {
     const track = (item: Item | null): NativeMixTrack | undefined => item ? { entryId: item.entryId, trackId: item.trackId, title: item.title,
       artist: item.artist, coverUrl: item.coverUrl, totalFrames: item.totalFrames / this.sampleRate * 48000, gainDb: item.gainDb,
       plan: item.plan, transition: item.transition } : undefined;
-    return { queueRevision: revision, ...(revision === knownQueueRevision ? {} : { queue: entries }), context: this.context ?? null, station: this.station,
+    return { queueRevision: revision, queueToken: cur?.token, ...(revision === knownQueueRevision ? {} : { queue: entries }), context: this.context ?? null, station: this.station,
+      resumableStations: [...this.suspendedStations.keys()].filter(kind => kind !== this.station?.kind),
       repeat: !this.loop.length ? 'off' : this.loop.length === 1 && this.loop[0].entryId === cur?.entryId ? 'one' : 'all',
       listeningOwned: true, active: !!cur && !this.failed, playing: !!cur && !this.paused && !this.ended && !this.waiting && !this.failed && !starved,
       index: cur?.index ?? 0, position, duration: cur ? cur.totalFrames / this.sampleRate : 0,
@@ -1111,6 +1185,7 @@ export class DesktopPlayback {
     this.generation++; this.manifestRevision++; this.abort.abort(); clearTimeout(this.refreshTimer);
     for (const item of this.slots) item?.abort.abort();
     this.slots = [null, null]; this.current = null; this.incoming = null; this.future = []; this.loop = []; this.history = []; this.tick = null;
+    this.manifest = null;
     this.starting = false; this.waiting = false; this.ended = false; this.failed = false; this.error = undefined; this.resumeAfterDislike = false;
     this.emitSnapshot();
     await this.audio.stop();

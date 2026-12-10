@@ -846,6 +846,7 @@
 [data-backdrop-preview="cover"] .pc-backdrop-sample { background: radial-gradient(ellipse at 25% 15%, #b37362, transparent 66%), linear-gradient(140deg, #553643, #181d38); }
 [data-backdrop-preview="amoled"] .pc-backdrop-sample { background: radial-gradient(ellipse at 25% 100%, #153b36, black 68%); }
 [data-backdrop-preview="spectrum"] .pc-backdrop-sample { background: linear-gradient(0deg, #15443e, transparent 65%), repeating-linear-gradient(90deg, #2b5b5e 0 2%, #172126 2% 5%); }
+[data-backdrop-preview="aurora"] .pc-backdrop-sample { background: radial-gradient(ellipse at 47% -25%, #76beab, transparent 72%), radial-gradient(ellipse at 85% 0%, #456896, transparent 67%), #121c24; }
 .pc-reaction { grid-template-columns: minmax(80px, 200px) auto; }
 @media (min-width: 560px) { .pc-areas { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
@@ -865,6 +866,8 @@
   transform: scale(calc(1 + .08 * var(--backdrop-pulse, 0)));
 }
 [data-mode="amoled"] .fp-backdrop-aura { background: radial-gradient(ellipse at 25% 103%, rgb(var(--art) / .62), transparent 48%); opacity: calc(.24 + .38 * var(--backdrop-pulse, 0)); }
+[data-mode="aurora"] .fp-backdrop-aura { background: radial-gradient(ellipse at 50% -18%, rgb(var(--art) / .76), transparent 52%), radial-gradient(ellipse at 86% 0%, rgb(var(--art-2) / .64), transparent 50%); }
+.fp-layered-backdrop .fp-aurora { position: absolute; inset: 0 0 auto; height: 64%; opacity: calc(.84 + .16 * var(--backdrop-pulse, 0)); }
 .fp-layered-backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, #0005, transparent 26%, #0007 100%); }
 .fp-spectrum { position: absolute; inset: auto 5% 0; height: min(45vh, 360px); display: grid; grid-template-columns: repeat(16, 1fr); align-items: end; gap: clamp(4px, 1.1vw, 18px); }
 .fp-spectrum i { height: 100%; transform-origin: bottom; transform: scaleY(calc(.04 + .96 * var(--band, 0))); border-radius: 12px 12px 0 0; background: linear-gradient(rgb(var(--art-2) / .52), rgb(var(--art) / .12)); }

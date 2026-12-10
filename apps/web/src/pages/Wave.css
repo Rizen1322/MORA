@@ -6,7 +6,7 @@
 .ws-library:hover { color: var(--accent-soft); }
 
 .ws-dashboard { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr); gap: 16px; align-items: start; }
-.ws-console, .ws-program { min-width: 0; border: 1px solid var(--ws-line); border-radius: 18px; background: var(--surface-2); }
+.ws-console, .ws-program { min-width: 0; border: 1px solid var(--ws-line); border-radius: 18px; background: var(--surface-2); padding: 0; box-shadow: none; }
 .ws-console > section, .ws-program > section { padding: clamp(15px, 2.5cqi, 25px); }
 .ws-console > section + section, .ws-program > section + section { border-top: 1px solid var(--ws-line); }
 .ws-stage h2, .ws-section-heading h2 {
@@ -137,9 +137,7 @@
 .ws-about p { line-height: 1.6; margin-bottom: 2px; }
 .wave-studio :is(button, a, summary):focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
 
-@keyframes wave-program-enter { from { opacity: .8; transform: translateY(5px); } }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduced"]) .ws-program { animation: wave-program-enter .24s var(--ease) both; }
 }
 @media (prefers-reduced-motion: reduce) {
   .wave-studio :is(button, a, .ws-toggle-track i) { transition: none; }

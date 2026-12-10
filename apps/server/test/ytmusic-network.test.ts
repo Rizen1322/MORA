@@ -23,3 +23,18 @@ it('does not start an already cancelled request', async () => {
   await expect(searchYtm('test', 'song', AbortSignal.abort())).rejects.toThrow('Отменено');
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('cancels oversized chunked metadata as soon as the byte cap is exceeded', async () => {
+  const { setYtmTransport, searchYtm } = await import('../src/public/ytmusic.ts');
+  const cancel = vi.fn();
+  const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+    controller.enqueue(new Uint8Array(1 << 20));
+    if (pull.mock.calls.length >= 12) controller.close();
+  });
+  const fetcher = vi.fn(async () => new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 })));
+  setYtmTransport(fetcher);
+  await expect(searchYtm('test', 'song')).rejects.toThrow('слишком большой');
+  expect(pull.mock.calls.length).toBeLessThan(12);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ maxBytes: expect.any(Number) }));
+});

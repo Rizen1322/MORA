@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { getEventListeners } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { YtDlp } from '../src/public/ytdlp.ts';
 
@@ -37,6 +38,25 @@ it('reserves a slot for playback and promotes queued or not-yet-queued shared wo
   await vi.waitFor(() => expect(starts).toEqual(['background', 'shared', 'early promotion']));
   finish.get('background')!(); finish.get('early promotion')!();
   await Promise.all([first, third]);
+});
+
+it('removes queue abort handlers when work starts and removes cancelled queued work', async () => {
+  const runner = new YtDlp({ bin: null, jsRuntime: null, runtimeIsElectron: false, ffmpegDir: null, cacheDir: '', concurrency: 1 });
+  const schedule = (runner as unknown as { schedule(priority: 0, signal: AbortSignal, work: () => Promise<void>): Promise<void> }).schedule.bind(runner);
+  const active = new AbortController();
+  let release!: () => void;
+  const running = schedule(0, active.signal, () => new Promise(resolve => { release = resolve; }));
+  const queued = new AbortController();
+  const work = vi.fn(async () => {});
+  const waiting = schedule(0, queued.signal, work);
+  expect(getEventListeners(active.signal, 'abort')).toHaveLength(0);
+  expect(getEventListeners(queued.signal, 'abort')).toHaveLength(1);
+  queued.abort();
+  await expect(waiting).rejects.toThrow();
+  release();
+  await running;
+  expect(work).not.toHaveBeenCalled();
+  expect(getEventListeners(queued.signal, 'abort')).toHaveLength(0);
 });
 
 it('impersonates Chrome only for YouTube and only when the binary supports it', async () => {

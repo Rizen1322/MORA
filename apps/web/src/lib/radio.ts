@@ -27,7 +27,7 @@ async function resolveSeed(seed: { title: string; artist: string }, signal: Abor
 export async function startRadio(seed?: { title: string; artist: string }): Promise<void> {
   if (controller.autonomousRadio) {
     useRadio.setState({ loading: true, error: null });
-    try { await controller.startDesktopStation({ kind: 'online', ...(seed ? { seed } : {}) }); }
+    try { await controller.startDesktopStation({ kind: 'online', ...(seed ? { seed } : { resume: true }) }); }
     catch (e) { const error = (e as Error).message; useRadio.setState({ error }); useApp.getState().toast(error, 'error'); }
     finally { useRadio.setState({ loading: false }); }
     return;

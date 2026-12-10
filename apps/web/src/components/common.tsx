@@ -256,7 +256,7 @@ export function Swap({ k, children, className = '' }: { k: string; children: Rea
   }, [leaving]);
   return (
     <span className={`swap ${className}`}>
-      {leaving && <span key={`out-${leaving.k}`} className="swap-out" aria-hidden="true">{leaving.node}</span>}
+      {leaving && <span key={`out-${leaving.k}`} className="swap-out" aria-hidden="true" inert>{leaving.node}</span>}
       <span key={k} className="swap-in">{children}</span>
     </span>
   );

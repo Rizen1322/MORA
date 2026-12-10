@@ -4,15 +4,20 @@ import type { NativeMediaSource, NativePreparationItem } from '@automix/core/nat
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { sha256File, type TrackRow } from './library.ts';
 import { isLanHash, lanTrackAnalysis, lanTrackFiles, saveLanTrackAnalysis } from './lan-tracks.ts';
 import { readRecipe, recipeContext, type RecipeContext } from './phrase-recipes.ts';
+import { SharedPreparation } from './public/shared-preparation.ts';
 
 const RESOLVE_TIMEOUT_MS = 20000;
 // A growing Wave reserve is handed off several times; stream addresses outlive 30 min, so do not re-run yt-dlp each time.
 const RESOLVED_TTL_MS = 30 * 60 * 1000;
-const resolvedBy = new WeakMap<Services, Map<string, { source?: NativeMediaSource; pending?: Promise<NativeMediaSource>; at: number }>>();
+interface ResolutionCache {
+  ready: Map<string, { source: NativeMediaSource; at: number }>;
+  jobs: SharedPreparation<NativeMediaSource>;
+}
+const resolvedBy = new WeakMap<Services, ResolutionCache>();
 /** The restored-audio switch changes the source shape, so cached handoffs must be recomputed. */
 export function resetNativeSourceCache(s: Services): void { resolvedBy.delete(s); }
 interface Entry { trackId: string; entryId: string; file: number; transitionContext?: RecipeContext; fromEntryId?: string }
@@ -29,28 +34,38 @@ function localFile(s: Services, trackId: string): string | null {
     ?? s.publicMusic.cachedAudioPath(t.id)
     ?? yandexCachedAudio(s, t);
 }
-export async function nativeSources(s: Services, entries: Entry[], previousId: string, nativeFiles: string[] = [], offlineOnly = false) {
+export async function nativeSources(s: Services, entries: Entry[], previousId: string, nativeFiles: string[] = [], offlineOnly = false,
+                                    options: { signal?: AbortSignal; workerPlayback?: boolean } = {}) {
   if (!Array.isArray(entries) || entries.length > 1000 || entries.some(e => !e || typeof e.trackId !== 'string'
     || typeof e.entryId !== 'string' || !Number.isSafeInteger(e.file) || e.file < 0 || e.file >= 1000000)) throw Error('Неверная очередь');
   if (!Array.isArray(nativeFiles) || nativeFiles.length > 1000 || nativeFiles.some(id => typeof id !== 'string' || id.length > 512)) throw Error('Неверные локальные файлы');
   const native = new Set(nativeFiles);
   const settings = getSettings(s.db);
   let resolved = resolvedBy.get(s);
-  if (!resolved) resolvedBy.set(s, resolved = new Map());
+  if (!resolved) resolvedBy.set(s, resolved = { ready: new Map(), jobs: new SharedPreparation() });
+  const { ready, jobs } = resolved;
+  options.signal?.throwIfAborted();
+  const budget = new AbortController();
+  const abort = () => budget.abort(options.signal?.reason);
+  options.signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => budget.abort(), RESOLVE_TIMEOUT_MS);
+  const signal = budget.signal;
   let analysisBytes = 0;
   const items: NativePreparationItem[] = new Array(entries.length);
   let next = 0;
   // Address resolution happens only during handoff; native owns every later transfer/decode.
   await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
     while (next < entries.length) {
+      options.signal?.throwIfAborted();
       const index = next++, entry = entries[index], initial = s.lib.media(entry.trackId);
       if (!initial || !(initial.duration > 0)) continue;
-      const track = !offlineOnly && initial.provider === 'yandex' && settings.yandex?.uncensored
-        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id))
+      const track = !offlineOnly && !signal.aborted && initial.provider === 'yandex' && settings.yandex?.uncensored
+        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id), signal)
         : initial;
+      options.signal?.throwIfAborted();
       const identity = s.lib.get(entry.trackId) ?? track;
       const sources = s.lib.sources(track.id), remote = sources.find(source => source.kind === 'remote');
-      const resolving = (async (): Promise<NativeMediaSource> => {
+      const resolve = async (): Promise<NativeMediaSource> => {
         const restored = track.provider === 'yandex' && remote && JSON.parse(remote.meta || '{}').audioOrigin === 'uncensored'
           ? yandexCachedAudio(s, track) : null;
         if (restored?.startsWith('/data/')) return { kind: 'upload', trackId: track.id, serverPath: restored };
@@ -59,45 +74,37 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
         if (local && await fs.stat(local).then(stat => stat.isFile()).catch(() => false))
           return { kind: 'upload', trackId: track.id, ...(local.startsWith('/data/') ? { serverPath: local } : {}) };
         if (offlineOnly) return { kind: 'unavailable' };
-        const cached = resolved.get(track.id);
-        if (cached?.pending && Date.now() - cached.at < RESOLVE_TIMEOUT_MS) return cached.pending;
-        if (cached?.source && Date.now() - cached.at < RESOLVED_TTL_MS) return cached.source;
-        const pending = (async () => {
-          let found: NativeMediaSource;
-          if (remote && ['youtube', 'soundcloud'].includes(remote.provider)) {
-            const resolver = s.publicMusic.ytdlp as unknown as { nativeSource(url: string): Promise<NativeMediaSource> };
+        if (!remote) return { kind: 'unavailable' };
+        if (remote.provider === 'yandex') {
+          if (options.workerPlayback) return s.providers.yandex.nativeCredentials()
+            ? { kind: 'upload', trackId: track.id } : { kind: 'unavailable' };
+          return s.providers.yandex.nativeSource(remote, signal);
+        }
+        const cached = ready.get(track.id);
+        if (cached && Date.now() - cached.at < RESOLVED_TTL_MS) return cached.source;
+        return jobs.run(track.id, { signal }, async (jobSignal) => {
+          let source: NativeMediaSource;
+          if (['youtube', 'soundcloud'].includes(remote.provider)) {
+            const resolver = s.publicMusic.ytdlp as unknown as { nativeSource(url: string, signal?: AbortSignal): Promise<NativeMediaSource> };
             if (typeof resolver.nativeSource !== 'function') throw Error('Нужен нативный мобильный загрузчик');
             const meta = JSON.parse(remote.meta || '{}') as { pageUrl?: string; canonicalUrl?: string };
-            found = await resolver.nativeSource(meta.pageUrl ?? meta.canonicalUrl ?? (remote.provider === 'youtube'
+            source = await resolver.nativeSource(meta.pageUrl ?? meta.canonicalUrl ?? (remote.provider === 'youtube'
               ? `https://www.youtube.com/watch?v=${encodeURIComponent(remote.external_id ?? '')}`
-              : `https://soundcloud.com/${encodeURIComponent(remote.external_id ?? '')}`));
-          } else if (remote) {
+              : `https://soundcloud.com/${encodeURIComponent(remote.external_id ?? '')}`), jobSignal);
+          } else {
             const provider = s.providers.get(remote.provider);
             if (!provider?.nativeSource) throw Error('Источник пока не поддерживает нативную подготовку');
-            found = await provider.nativeSource(remote);
-          } else throw Error('Не найден источник аудио');
-          return found;
-        })();
-        const loading = { pending, at: Date.now() };
-        resolved.set(track.id, loading);
-        try {
-          const source = await pending;
-          if (resolved.get(track.id) === loading) {
-            resolved.set(track.id, { source, at: Date.now() });
-            if (resolved.size > 500) resolved.delete(resolved.keys().next().value!);
+            source = await provider.nativeSource(remote, jobSignal);
           }
+          jobSignal.throwIfAborted();
+          ready.set(track.id, { source, at: Date.now() });
+          if (ready.size > 500) ready.delete(ready.keys().next().value!);
           return source;
-        } finally {
-          if (resolved.get(track.id) === loading) resolved.delete(track.id);
-        }
-      })();
-      resolving.catch(() => {});
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let source: NativeMediaSource;
-      try {
-        source = await Promise.race([resolving, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('timeout')), RESOLVE_TIMEOUT_MS); })]);
-      } catch { source = { kind: 'unavailable' }; }
-      finally { clearTimeout(timer); }
+        });
+      };
+      const source = await resolve().catch((): NativeMediaSource => ({ kind: 'unavailable' }));
+      options.signal?.throwIfAborted();
+      if (source.kind === 'unavailable') continue;
       const analysis = s.analysis.get(track.content_hash);
       const size = analysis ? JSON.stringify(analysis).length : 0;
       const includeAnalysis = analysisBytes + size <= 2 * 1024 * 1024;
@@ -129,7 +136,10 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
         analysis: includeAnalysis ? analysis : null, ...(artwork ? { artwork } : {}),
         ...(meta.coverUrl?.startsWith('https:') ? { coverUrl: meta.coverUrl } : {}) };
     }
-  }));
+  })).finally(() => {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
+  });
   const previous = s.lib.media(previousId);
   if (!previous) throw Error('Текущий трек не найден');
   // Dead entries are not handed to native; the page removes them by entryId.
@@ -141,11 +151,24 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
     settings: settings.automix, sound: settings.sound, feedback: s.automix.ratingStats() };
 }
 
+function nativeInternalToken(): string | null {
+  const expected = (globalThis as { moraHost?: { internalToken?: unknown } }).moraHost?.internalToken;
+  return typeof expected === 'string' && expected.length > 0 ? expected : null;
+}
+
 /** Verifies that an internal mobile request came from Swift rather than the WebView. */
 export function hasNativeInternalAuth(headers: Record<string, unknown> | undefined): boolean {
-  const expected = (globalThis as { moraHost?: { internalToken?: unknown } }).moraHost?.internalToken;
-  const given = headers?.['x-mora-native'];
-  return typeof expected === 'string' && expected.length > 0 && given === expected;
+  const expected = nativeInternalToken();
+  return expected !== null && headers?.['x-mora-native'] === expected;
+}
+
+async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  reply.raw.once('close', abort);
+  if (reply.raw.destroyed) abort();
+  try { return await work(controller.signal); }
+  finally { reply.raw.removeListener('close', abort); }
 }
 
 /** Mobile worker only. These private handoff routes are never registered by the desktop server. */
@@ -190,11 +213,27 @@ export function registerNativeSources(app: FastifyInstance, services: Services) 
     return { ok: true };
   });
   app.post('/api/mobile/native-sources', async (req: any, reply: any) => {
-    try { return await nativeSources(services, req.body?.entries, req.body?.previousId, req.body?.nativeFiles, req.body?.offlineOnly === true); }
-    catch { return reply.code(409).send({ error: 'Не удалось передать источники очереди. Откройте приложение и повторите.' }); }
+    reply.header('Cache-Control', 'no-store');
+    try {
+      return await whileConnected(reply, signal => nativeSources(services, req.body?.entries, req.body?.previousId,
+        req.body?.nativeFiles, req.body?.offlineOnly === true, { signal, workerPlayback: nativeInternalToken() === null }));
+    } catch {
+      if (reply.raw.destroyed) return reply;
+      return reply.code(409).send({ error: 'Не удалось передать источники очереди. Откройте приложение и повторите.' });
+    }
   });
   app.get('/api/mobile/native-file', async (req: any, reply: any) => {
-    const file = typeof req.query.id === 'string' && localFile(services, req.query.id);
+    const id = req.query.id;
+    if (typeof id !== 'string') return reply.code(404).send({ error: 'Файл не найден' });
+    let file = localFile(services, id);
+    // The browser worker can provide audio bytes from its library without a credential handoff to Swift.
+    if (!file && nativeInternalToken() === null) {
+      const track = services.lib.media(id);
+      if (track?.provider === 'yandex') {
+        file = await whileConnected(reply, signal => services.lib.resolveMediaPath(track.id, signal, 0)).catch(() => null);
+      }
+    }
+    if (reply.raw.destroyed) return reply;
     if (!file) return reply.code(404).send({ error: 'Файл не найден' });
     const stat = await fs.stat(file), start = Math.max(0, Math.floor(Number(req.query.start) || 0));
     const handle = await fs.open(file, 'r');

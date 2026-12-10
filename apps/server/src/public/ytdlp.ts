@@ -105,16 +105,18 @@ export class YtDlp {
       const job: Job = {
         priority: Math.min(priority, signal ? this.priorities.get(signal) ?? priority : priority) as Priority, seq: this.seq++, signal,
         start: () => {
+          signal?.removeEventListener('abort', onAbort);
           this.running++;
           const background = job.priority === 3;
           if (background) this.backgroundRunning++;
-          work().then(resolve, reject).finally(() => { this.running--; if (background) this.backgroundRunning--; this.pump(); });
+          void work().then(resolve, reject).finally(() => { this.running--; if (background) this.backgroundRunning--; this.pump(); });
         },
       };
-      signal?.addEventListener('abort', () => {
+      const onAbort = () => {
         const i = this.queue.indexOf(job);
         if (i >= 0) { this.queue.splice(i, 1); reject(new ResolverError('Отменено', 'cancelled')); }
-      }, { once: true });
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
       this.queue.push(job);
       this.pump();
     });
@@ -139,7 +141,7 @@ export class YtDlp {
   /** Runs yt-dlp with fixed arguments; resolves with stdout. */
   run(args: string[], opts: { priority: Priority; timeoutMs: number; signal?: AbortSignal; maxBytes?: number; onProgress?: (fraction: number) => void; networkTarget?: string }): Promise<string> {
     if (!this.available) return Promise.reject(new ResolverError('Компонент для онлайн-источников не установлен', 'not-installed'));
-    return this.schedule(opts.priority, opts.signal, async () => { const chrome = await this.impersonation(); return new Promise<string>((resolve, reject) => {
+    return this.schedule(opts.priority, opts.signal, async () => { const chrome = await this.impersonation(); opts.signal?.throwIfAborted(); return new Promise<string>((resolve, reject) => {
       const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
       delete env.ACCESS_TOKEN;
       delete env.AUTOMIX_SECRET_KEY;
@@ -255,7 +257,7 @@ export class YtDlp {
   async download(url: string, stagingDir: string, opts: { priority: Priority; signal?: AbortSignal; maxMb?: number; onProgress?: (fraction: number) => void; skipWarm?: boolean; preserveContainer?: boolean }): Promise<{ file: string; info: Record<string, unknown> }> {
     const target = checkedMediaUrl(url);
     await fsp.mkdir(stagingDir, { recursive: true });
-    const warmed = opts.skipWarm ? null : this.warmInfo(target);
+    let warmed = opts.skipWarm ? null : this.warmInfo(target);
     const infoFile = path.join(stagingDir, '.source-info.json');
     if (warmed) await fsp.writeFile(infoFile, JSON.stringify(warmed));
     const format = this.cfg.getQuality?.() === 'economy' ? 'bestaudio[abr<=96]/worstaudio/bestaudio/best' : 'bestaudio/best';
@@ -281,8 +283,9 @@ export class YtDlp {
           const progress = opts.onProgress && total > 0 ? setInterval(() => {
             void fsp.stat(file).then(stat => opts.onProgress?.(Math.min(.99, stat.size / total))).catch(() => {});
           }, 200) : null;
+          let transferred: boolean;
           try {
-            await this.schedule(opts.priority, opts.signal, async () => {
+            transferred = await this.schedule(opts.priority, opts.signal, async () => {
               const priority = opts.signal ? this.priorities.get(opts.signal) ?? opts.priority : opts.priority;
               const headers = new Headers();
               for (const [name, value] of Object.entries((selected.http_headers ?? info.http_headers ?? {}) as Record<string, unknown>)) {
@@ -293,13 +296,22 @@ export class YtDlp {
                 proxy: target.includes('soundcloud.com/') ? this.cfg.proxies?.soundcloud : this.cfg.proxies?.youtube });
               if (!transfer) throw new Error('native HTTP stopped');
               await transfer;
+            }).then(() => true, (error: unknown) => {
+              if (opts.signal?.aborted) throw new ResolverError('Отменено', 'cancelled');
+              const message = error instanceof Error ? error.message : '';
+              // These Rust transport errors occur before the staging file is opened.
+              if (message === 'download HTTP status rejected' || message === 'HTTP connection failed' || message.startsWith('system proxy ')) return false;
+              throw new ResolverError('Источник не отдал полный аудиофайл', /size limit/.test(message) ? 'too-large' : 'timeout');
             });
+          } finally { if (progress) clearInterval(progress); }
+          if (transferred) {
+            if (warmed) await fsp.rm(infoFile, { force: true });
             opts.onProgress?.(1);
             return { file, info: { ...info, ext } };
-          } catch (error) {
-            if (opts.signal?.aborted) throw new ResolverError('Отменено', 'cancelled');
-            throw new ResolverError('Источник не отдал полный аудиофайл', /size limit/.test(String(error)) ? 'too-large' : 'timeout');
-          } finally { if (progress) clearInterval(progress); if (warmed) await fsp.rm(infoFile, { force: true }); }
+          }
+          this.warm.delete(target);
+          if (warmed) await fsp.rm(infoFile, { force: true });
+          warmed = null;
         }
         // shortcut: segmented HLS/DASH remains in yt-dlp; migrate only with a tested native manifest reader.
       } catch (error) { this.warm.delete(target); if (warmed) await fsp.rm(infoFile, { force: true }); throw error; }

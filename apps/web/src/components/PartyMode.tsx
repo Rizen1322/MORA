@@ -9,6 +9,8 @@ import { PlayerBackdrop } from './PlayerBackdrop.tsx';
 import { TransitionMomentHud } from './TransitionHud.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { WindowControls } from './WindowControls.tsx';
+import { TrackArtists } from './TrackArtists.tsx';
+import { trackDetailsHref } from '../lib/router.ts';
 import { estimateLyricWords, WordLyricLine } from './WordLyricLine.tsx';
 import { RoomLiveOverlay } from './RoomLiveOverlay.tsx';
 import { buildVariantWordLines, matchSecondaryLine } from '../lib/lyrics-sync.ts';
@@ -18,7 +20,7 @@ import { useT } from '../i18n/index.ts';
 type PartyVariant = 'original' | 'dual' | 'translation' | 'romanized';
 
 /** Fullscreen TV / Party karaoke overlay with synced word-level lyrics and live DJ HUD. */
-export function PartyMode({ onClose }: { onClose: () => void }) {
+export function PartyMode({ onClose, onNavigate }: { onClose: () => void; onNavigate: () => void }) {
   const { tr } = useT();
   const p = useApp(useShallow((s) => ({
     queue: s.player.queue,
@@ -137,7 +139,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
         </button>
         <div className="party-track">
           <div className="caption muted">Режим вечеринки</div>
-          <div className="t-title ellipsis">{t.title} — <span className="muted">{t.artist}</span></div>
+          <div className="t-title ellipsis"><a className="fp-link" href={trackDetailsHref(t)} onClick={onNavigate}>{t.title}</a> — <span className="muted"><TrackArtists track={t} className="fp-link" onNavigate={onNavigate} /></span></div>
         </div>
         <div className="party-actions">
           {automixEnabled && (p.transition?.active ? (
@@ -163,7 +165,7 @@ export function PartyMode({ onClose }: { onClose: () => void }) {
           </div>
           {nextTrack && (
             <div className="caption muted ellipsis" style={{ maxWidth: '100%' }}>
-              Дальше: <strong>{nextTrack.title}</strong> · {nextTrack.artist}
+              {tr('Дальше:', 'Up next:')} <strong><a className="fp-link" href={trackDetailsHref(nextTrack)} onClick={onNavigate}>{nextTrack.title}</a></strong> · <TrackArtists track={nextTrack} className="fp-link" onNavigate={onNavigate} />
             </div>
           )}
         </div>

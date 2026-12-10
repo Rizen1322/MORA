@@ -18,7 +18,7 @@ export async function backupBeforeUpgrade(profile, dataDir, version, starting = 
     if (Object.values(result)[0] !== 'ok') throw Error('Исходная медиатека повреждена; обновление остановлено');
     await backup(db, path.join(target, 'automix.sqlite'));
   } finally { db.close(); }
-  for (const name of ['desktop.json', 'secret.bin', 'tauri-secret.bin', 'Local State', 'playback-recovery.json']) {
+  for (const name of ['desktop.json', 'secret.bin', 'tauri-secret.bin', 'Local State', 'playback-recovery.json', 'playback-recovery-position.json']) {
     const file = path.join(profile, name);
     if (fs.existsSync(file)) fs.copyFileSync(file, path.join(target, name));
   }

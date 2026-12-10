@@ -90,6 +90,23 @@ test('a per-call response cap reaches the helper without changing its default me
   expect(Buffer.from(await defaultLimit.arrayBuffer())).toEqual(bytes);
 });
 
+test('foreground fetch can use the reserved slot while background responses are streaming', async () => {
+  const controllers = Array.from({ length: 3 }, () => new AbortController());
+  const bulk = Promise.allSettled(controllers.map(async controller => {
+    const response = await network.fetch(`${origin}/slow`, { signal: controller.signal }, 32 << 20, 3);
+    return response.body!.getReader().read();
+  }));
+  try {
+    await vi.waitFor(() => expect(bulkActive).toBe(3));
+    const response = await network.fetch(`${origin}/audio`, { signal: AbortSignal.timeout(2000) }, bytes.length, 0);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  } finally {
+    controllers.forEach(controller => controller.abort());
+    await bulk;
+    await vi.waitFor(() => expect(bulkActive).toBe(0));
+  }
+});
+
 test('manual/error redirects hold and cross-origin redirects strip credentials', async () => {
   const manual = await network.fetch(`${origin}/redirect`, { redirect: 'manual' });
   expect(manual.status).toBe(302); expect(manual.headers.get('location')).toBe(`${otherOrigin}/headers`);

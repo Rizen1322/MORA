@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { kvGet, kvSet, openDb } from '../src/db.ts';
 
-const LATEST_VERSION = 3;
+const LATEST_VERSION = 5;
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -91,7 +91,7 @@ describe('versioned SQLite migrations', () => {
       expect(userVersion(db)).toBe(LATEST_VERSION);
       expect(kvGet(db, 'desktopOnboardingPending', false)).toBe(true);
       expect(tables(db)).toEqual([
-        'analysis', 'kv', 'meta', 'playlist_deletions', 'playlist_tracks', 'playlists', 'plays', 'providers', 'reactions',
+        'analysis', 'kv', 'meta', 'native_library_revisions', 'playlist_deletions', 'playlist_tracks', 'playlists', 'plays', 'providers', 'reactions',
         'smart_playlists', 'track_bindings', 'track_sources', 'tracks', 'transition_cache',
         'transition_log', 'transition_recipes', 'watch_folders', 'yandex_playlist_sources', 'yandex_reaction_sync',
       ]);
@@ -144,6 +144,33 @@ describe('versioned SQLite migrations', () => {
     }
   });
 
+  it('indexes linked paths in an existing version 3 library', () => {
+    const dir = tempDir();
+    const previous = openDb(dir);
+    try {
+      previous.exec(`DROP INDEX idx_sources_linked_path;
+        PRAGMA user_version = 3;
+        UPDATE meta SET value = '3' WHERE key = 'schema';
+        INSERT INTO tracks(id, content_hash, title, added_at, updated_at) VALUES ('t1', 'h1', 'Track', 1, 1);
+        INSERT INTO track_sources(track_id, provider, kind, path) VALUES ('t1', 'local', 'linked', 'track.mp3');`);
+    } finally {
+      previous.close();
+    }
+
+    const db = openDb(dir);
+    try {
+      const lookup = "SELECT 1 FROM track_sources WHERE kind = 'linked' AND path = ?";
+      expect(userVersion(db)).toBe(LATEST_VERSION);
+      expect(db.prepare(lookup).get('track.mp3')).toBeDefined();
+      expect(db.prepare(lookup).get('missing.mp3')).toBeUndefined();
+      expect(db.prepare(`EXPLAIN QUERY PLAN ${lookup}`).get('track.mp3')).toMatchObject({
+        detail: expect.stringContaining('idx_sources_linked_path'),
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it('opens a pre-migrations database that already has the additive columns', () => {
     const dir = tempDir();
     const legacy = new DatabaseSync(path.join(dir, 'automix.sqlite'));
@@ -166,5 +193,32 @@ describe('versioned SQLite migrations', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('tracks native library projections without invalidating them on queue writes', () => {
+    const dir = tempDir();
+    const db = openDb(dir);
+    const reader = new DatabaseSync(path.join(dir, 'automix.sqlite'), { readOnly: true });
+    const revision = () => reader.prepare('SELECT tracks, playlists, history FROM native_library_revisions WHERE id = 1').get();
+    try {
+      expect(revision()).toEqual({ tracks: 0, playlists: 0, history: 0 });
+      db.exec(`INSERT INTO tracks(id, content_hash, title, added_at, updated_at) VALUES ('t1', 'h1', 'Track', 1, 1);
+        INSERT INTO playlists(id, name, created_at, updated_at) VALUES ('p', 'Playlist', 1, 1);
+        INSERT INTO playlist_tracks(playlist_id, track_id, position, added_at) VALUES ('p', 't1', 0, 1);`);
+      expect(revision()).toEqual({ tracks: 1, playlists: 2, history: 0 });
+      kvSet(db, 'queue', { position: 17 });
+      db.exec("UPDATE tracks SET updated_at = 2, title = title WHERE id = 't1'");
+      expect(revision()).toEqual({ tracks: 1, playlists: 2, history: 0 });
+
+      db.exec("BEGIN; INSERT INTO plays(track_id, started_at) VALUES ('t1', 3)");
+      expect(revision()).toEqual({ tracks: 1, playlists: 2, history: 0 });
+      db.exec('COMMIT');
+      expect(revision()).toEqual({ tracks: 1, playlists: 2, history: 1 });
+
+      db.exec("BEGIN; INSERT INTO reactions(track_id, value, updated_at) VALUES ('t1', 1, 4); ROLLBACK");
+      expect(revision()).toEqual({ tracks: 1, playlists: 2, history: 1 });
+      db.exec("DELETE FROM tracks WHERE id = 't1'");
+      expect(revision()).toEqual({ tracks: 2, playlists: 3, history: 2 });
+    } finally { reader.close(); db.close(); }
   });
 });

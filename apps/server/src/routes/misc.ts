@@ -5,7 +5,7 @@ import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
 import { sanitizeNativeAppearance } from '../native-appearance.ts';
 import { kvGet, kvSet, q } from '../db.ts';
-import { hasSecureProviderStorage } from '../providers/base.ts';
+import { hasSecureProviderStorage, isNativeProviderStorage, isOpfsProviderStorage, yandexNativeStorageRequired } from '../providers/base.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
 import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
@@ -193,9 +193,21 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
 
   // ---------------------------------------------------------------- providers
 
-  app.get<{ Querystring: { force?: string } }>('/api/providers', async (req) => ({ providers: await providers.infos(req.query.force === '1') }));
+  app.get<{ Querystring: { force?: string } }>('/api/providers', async (req) => {
+    const infos = await providers.infos(req.query.force === '1');
+    const page = !hasNativeInternalAuth(req.headers);
+    return { providers: infos.map(info => info.id === 'yandex' && page && (isNativeProviderStorage() || isOpfsProviderStorage())
+      ? { ...info, configFields: [], requiresNativeConnection: true }
+      : info) };
+  });
 
   app.post<{ Params: { id: string }; Body: { config?: Record<string, string>; secret?: Record<string, string>; requireSecureStorage?: boolean } }>('/api/providers/:id/connect', async (req, reply) => {
+    if (req.params.id === 'yandex') {
+      if (isOpfsProviderStorage() || (isNativeProviderStorage() && !hasNativeInternalAuth(req.headers))) {
+        return reply.code(403).send({ error: yandexNativeStorageRequired });
+      }
+      if (isNativeProviderStorage() && !hasSecureProviderStorage) return reply.code(503).send({ error: 'Защищённое хранилище недоступно' });
+    }
     if (req.body?.requireSecureStorage === true && !hasSecureProviderStorage) {
       return reply.code(503).send({ error: 'Защищённое хранилище недоступно' });
     }
@@ -211,6 +223,9 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
   });
 
   app.post<{ Params: { id: string } }>('/api/providers/:id/disconnect', async (req, reply) => {
+    if (req.params.id === 'yandex' && (isOpfsProviderStorage() || (isNativeProviderStorage() && !hasNativeInternalAuth(req.headers)))) {
+      return reply.code(403).send({ error: yandexNativeStorageRequired });
+    }
     const p = providers.get(req.params.id);
     if (!p?.disconnect) return reply.code(400).send({ error: 'нечего отключать' });
     await p.disconnect();

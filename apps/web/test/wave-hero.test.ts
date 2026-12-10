@@ -12,7 +12,11 @@ vi.mock('../src/components/HomeForYou.tsx', () => ({ HomeForYou: () => null }));
 vi.mock('../src/components/RadioTuning.tsx', () => ({ RadioTuning: () => null }));
 vi.mock('../src/components/YandexWaveTuning.tsx', () => ({ YandexWaveTuning: () => null }));
 vi.mock('../src/components/ImportActions.tsx', () => ({ ImportActions: () => null }));
-vi.mock('../src/components/common.tsx', () => ({ Cover: () => null, Swap: () => null }));
+vi.mock('../src/components/common.tsx', () => ({
+  Cover: () => null,
+  Swap: () => null,
+  useReducedMotion: () => false,
+}));
 import { WaveHero } from '../src/pages/Home.tsx';
 
 beforeEach(() => {

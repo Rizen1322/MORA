@@ -58,6 +58,7 @@ const BACKDROPS = [
   ['cover', 'Размытая обложка', 'Blurred artwork', 'Мягкий свет и плавное смешивание обложек', 'Soft light and blended artwork'],
   ['amoled', 'AMOLED', 'AMOLED', 'Чёрный фон с деликатным свечением на басах', 'Black with a subtle bass glow'],
   ['spectrum', 'Спектр', 'Spectrum', 'Полосы показывают энергию разных частот', 'Bars show energy across frequencies'],
+  ['aurora', 'Северное сияние', 'Aurora', 'Свет над обложкой в цветах трека', 'Light along the top in the track’s artwork colors'],
   ['gradient-ascii', 'ASCII-градиент', 'ASCII gradient', 'Поле символов', 'A field of characters'],
   ['neon-glyphs', 'Неоновые символы', 'Neon glyphs', 'Мягкий свет', 'Soft light'],
   ['pattern-waves', 'Контурные волны', 'Contour waves', 'Линии и контуры', 'Lines and contours'],

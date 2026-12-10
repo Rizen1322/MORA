@@ -3,6 +3,9 @@ import { useShallow } from 'zustand/react/shallow';
 import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Lightning } from '@phosphor-icons/react';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
+import { ListeningSpotlight } from '../components/ListeningSpotlight.tsx';
+import { TrackArtists } from '../components/TrackArtists.tsx';
+import { trackDetailsHref } from '../lib/router.ts';
 import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
@@ -48,6 +51,7 @@ export function WavePage() {
   const count = order.length;
   const tracks = useApp((s) => s.tracks);
   const [source, setSource] = useWaveSource();
+  const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const [saving, setSaving] = useState(false);
   const yandexConnected = providers.some((x) => x.id === 'yandex' && (x.status === 'connected' || x.hasSecret && x.status === 'error'));
   const activeSource = p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : p.context?.type === 'wave' ? 'own' : null;
@@ -79,7 +83,7 @@ export function WavePage() {
         <a href="#/library" className="ws-library">{tx('nav.library')} <ArrowUpRight size={15} aria-hidden="true" /></a>
       </header>
       <div className="ws-dashboard">
-        <div className="ws-console">
+        <ListeningSpotlight className="ws-console">
           <section className="ws-stage" aria-labelledby="wave-station">
             <h2 id="wave-station">{tr('Источник', 'Source')}</h2>
             <div className="ws-source" role="group" aria-label={tr('Источник музыки', 'Music source')}>
@@ -90,7 +94,7 @@ export function WavePage() {
             <div className="ws-launch-row">
               <button className="ws-launch" disabled={!selectedActive && (p.waveLoading || radio.loading || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
                 {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}
-                {selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : p.waveLoading || radio.loading ? tr('Подбираю музыку…', 'Picking music…') : source === 'online' ? tr('Включить радио', 'Start radio') : tr('Поймать волну', 'Start My Wave')}
+                {selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : p.waveLoading || radio.loading ? tr('Подбираю музыку…', 'Picking music…') : canResume ? tr('Продолжить волну', 'Resume My Wave') : source === 'online' ? tr('Включить радио', 'Start radio') : tr('Поймать волну', 'Start My Wave')}
               </button>
               {selectedActive && <button className="ws-skip" aria-label={tr('Другой трек', 'Skip track')} onClick={() => void controller.nextTrack()}><SkipForward size={22} weight="fill" /></button>}
             </div>
@@ -117,8 +121,8 @@ export function WavePage() {
               </fieldset>
             </div>}
           </section>
-        </div>
-        <div className="ws-program">
+        </ListeningSpotlight>
+        <ListeningSpotlight className="ws-program">
           <section className="ws-now" aria-labelledby="wave-now">
             <div className="ws-section-heading">
               <h2 id="wave-now">{tr('В эфире', 'On air')}</h2>
@@ -135,7 +139,7 @@ export function WavePage() {
               <div className="ws-now-track">
                 <ListeningArtwork key={cur.id} track={cur} compact />
                 <div className="ws-track-copy">
-                  <Swap k={cur.id}><h3>{cur.title}</h3><p>{cur.artist}</p></Swap>
+                  <Swap k={cur.id}><h3><a className="fp-link" href={trackDetailsHref(cur)}>{cur.title}</a></h3><p><TrackArtists track={cur} className="fp-link" /></p></Swap>
                   <span className="ws-current-source">{activeSource === 'online' ? tr('Онлайн-радио', 'Online radio') : activeSource === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : tr('Моя коллекция', 'My library')}</span>
                   <div className="ws-reactions"><button className={`icon-btn ${cur.reaction > 0 ? 'liked' : ''}`} aria-pressed={cur.reaction > 0} aria-label={tr('Нравится', 'Like')} onClick={() => void react(cur, cur.reaction > 0 ? 0 : 1)}><Heart size={21} weight={cur.reaction > 0 ? 'fill' : 'regular'} /></button><button className="icon-btn" aria-label={tr('Не нравится, убрать из волны', 'Dislike and remove from wave')} onClick={() => void react(cur, -1)}><HeartBreak size={21} /></button></div>
                 </div>
@@ -165,7 +169,7 @@ export function WavePage() {
             {upcomingCount > upcoming.length && <button className="btn btn-ghost ws-queue-all" onClick={() => useApp.getState().setQueueOpen(true)}>{tr('Вся очередь', 'Full queue')} <ArrowUpRight size={15} /></button>}
           </section>
           <details className="ws-about"><summary>{tr('Как собирается подборка?', 'How are tracks picked?')}</summary><p>{tr('Лайки, дослушивания и пропуски влияют на следующие треки. Яндекс Музыка использует рекомендации вашего аккаунта.', 'Likes, completions, and skips shape what comes next. Yandex Music uses recommendations from your account.')}</p></details>
-        </div>
+        </ListeningSpotlight>
       </div>
     </div>
   );

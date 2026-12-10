@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PlaybackRecovery, recoverySnapshot, soundSettings, audioPreferences, audioOutputSettings } from '../../desktop-tauri/lib/recovery.mjs';
+import { PlaybackRecovery, readPlaybackRecovery, recoverySnapshot, soundSettings, audioPreferences, audioOutputSettings } from '../../desktop-tauri/lib/recovery.mjs';
 
 const folders: string[] = [];
 afterEach(() => {
@@ -18,28 +18,28 @@ const snapshot = () => ({ queue: [{ trackId: 'a', entryId: 'first' }, { trackId:
   loop: [{ trackId: 'a', entryId: 'first' }], context: { type: 'playlist', id: 'saved', label: 'Моя музыка' },
   station: { kind: 'yandex', yandexSessionId: 'session', seed: { title: 'Song', artist: '' } } });
 
-it('offers the last complete queue, native position, loop and station after an unclean exit', () => {
+it('offers the last complete queue, native position, loop and station after an unclean exit', async () => {
   const file = profile(), recovery = new PlaybackRecovery(file);
   expect(recovery.begin()).toBeNull();
-  recovery.checkpoint(snapshot());
+  await recovery.checkpointAsync(snapshot());
   expect(new PlaybackRecovery(file).begin()).toEqual(snapshot());
   // Dismissing the offer must not repeat it if this launch later crashes while idle.
-  recovery.checkpoint(null);
+  await recovery.checkpointAsync(null);
   expect(new PlaybackRecovery(file).begin()).toBeNull();
 });
 
-it('does not offer playback after a graceful shutdown', () => {
+it('does not offer playback after a graceful shutdown', async () => {
   const file = profile(), recovery = new PlaybackRecovery(file);
-  recovery.begin(); recovery.checkpoint(snapshot()); recovery.clean();
+  recovery.begin(); await recovery.checkpointAsync(snapshot()); await recovery.clean();
   expect(new PlaybackRecovery(file).begin()).toBeNull();
 });
 
-it('leaves the previous atomic checkpoint intact when publication fails', () => {
+it('leaves the previous atomic checkpoint intact when publication fails', async () => {
   const file = profile(), recovery = new PlaybackRecovery(file);
-  recovery.begin(); recovery.checkpoint(snapshot());
+  recovery.begin(); await recovery.checkpointAsync(snapshot());
   const before = fs.readFileSync(file, 'utf8');
-  vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw Error('disk failure'); });
-  expect(() => recovery.checkpoint({ ...snapshot(), position: 50 })).toThrow('disk failure');
+  vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(Error('disk failure'));
+  await expect(recovery.checkpointAsync({ ...snapshot(), position: 50 })).rejects.toThrow('disk failure');
   expect(fs.readFileSync(file, 'utf8')).toBe(before);
   expect(fs.readdirSync(path.dirname(file))).toEqual(['playback-recovery.json']);
   expect(new PlaybackRecovery(file).begin()?.position).toBe(42.5);
@@ -73,12 +73,12 @@ it('preserves playlist and Yandex attribution on both queue and repeated entries
     transitionContext: entry.transitionContext, fromEntryId: entry.fromEntryId });
 });
 
-it('keeps the previous readable checkpoint when unusually large attribution exceeds the file bound', () => {
+it('keeps the previous readable checkpoint when unusually large attribution exceeds the file bound', async () => {
   const file = profile(), recovery = new PlaybackRecovery(file);
-  recovery.begin(); recovery.checkpoint(snapshot());
+  recovery.begin(); await recovery.checkpointAsync(snapshot());
   const queue = Array.from({ length: 9000 }, (_, i) => ({ trackId: `t${i}`, entryId: `e${i}`, yandexSessionId: 'я'.repeat(4096) }));
-  expect(() => recovery.checkpoint({ ...snapshot(), queue, index: 0 })).toThrow('32 МБ');
-  expect(() => recovery.checkpoint({ ...snapshot(), position: NaN })).toThrow('Некорректная');
+  await expect(recovery.checkpointAsync({ ...snapshot(), queue, index: 0 })).rejects.toThrow('32 МБ');
+  await expect(recovery.checkpointAsync({ ...snapshot(), position: NaN })).rejects.toThrow('Некорректная');
   expect(new PlaybackRecovery(file).begin()).toEqual(snapshot());
 });
 
@@ -101,4 +101,89 @@ it('coalesces concurrent async checkpoints and writes the latest snapshot', asyn
   const s3 = { ...snapshot(), position: 3 };
   await Promise.all([recovery.checkpointAsync(s1), recovery.checkpointAsync(s2), recovery.checkpointAsync(s3)]);
   expect(new PlaybackRecovery(file).begin()).toEqual(s3);
+});
+
+it('migrates a complete v1 checkpoint on startup', () => {
+  const file = profile();
+  const legacy = JSON.stringify({ version: 1, clean: false, snapshot: snapshot() });
+  fs.writeFileSync(file, legacy);
+  expect(readPlaybackRecovery(file)).toEqual(snapshot());
+  expect(fs.readFileSync(file, 'utf8')).toBe(legacy);
+  expect(new PlaybackRecovery(file).begin()).toEqual(snapshot());
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ version: 2, clean: false, snapshot: snapshot() });
+  expect(new PlaybackRecovery(file).begin()).toEqual(snapshot());
+});
+
+it('journals position, track index and runtime fields without reopening the queue manifest', async () => {
+  const file = profile(), recovery = new PlaybackRecovery(file);
+  recovery.begin();
+  const first = snapshot();
+  await recovery.checkpointAsync(first, 'queue-1');
+  const manifest = fs.readFileSync(file, 'utf8');
+  const latest = { ...first, index: 0, position: 97.25, station: undefined, context: undefined, settings: { volume: .2 } };
+  const open = vi.spyOn(fs.promises, 'open');
+  await recovery.checkpointAsync(latest, 'queue-1');
+  await recovery.checkpointAsync(latest, 'queue-1');
+  expect(open.mock.calls.map(([name]) => name)).toEqual([`${recovery.positionFile}.tmp`]);
+  expect(fs.readFileSync(file, 'utf8')).toBe(manifest);
+  expect(fs.statSync(recovery.positionFile).size).toBeLessThan(512);
+  const current = {
+    queue: first.queue, loop: first.loop, index: 0, position: 97.25, settings: { volume: .2 }, device: first.device,
+  };
+  const temporary = `${recovery.positionFile}.tmp`;
+  fs.writeFileSync(temporary, 'checkpoint about to be published');
+  expect(readPlaybackRecovery(file)).toStrictEqual(current);
+  expect(fs.readFileSync(temporary, 'utf8')).toBe('checkpoint about to be published');
+  expect(new PlaybackRecovery(file).begin()).toStrictEqual(current);
+  expect(fs.existsSync(temporary)).toBe(false);
+
+  const standalone = profile();
+  fs.writeFileSync(standalone, JSON.stringify({ version: 1, clean: false, snapshot: current }));
+  expect(readPlaybackRecovery(standalone)).toStrictEqual(current);
+});
+
+it('falls back to the last complete position on a journal failure and ignores a different manifest revision', async () => {
+  const file = profile(), recovery = new PlaybackRecovery(file);
+  recovery.begin();
+  const first = snapshot();
+  await recovery.checkpointAsync(first, 'queue-1');
+  const latest = { ...first, position: 77.5 };
+  await recovery.checkpointAsync(latest, 'queue-1');
+  vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(Error('position publication failed'));
+  await expect(recovery.checkpointAsync({ ...first, position: 90 }, 'queue-1')).rejects.toThrow('position publication failed');
+  expect(new PlaybackRecovery(file).begin()).toEqual(latest);
+
+  const edited = { ...first, queue: [first.queue[1], { trackId: 'c', entryId: 'third' }], index: 0, position: 5 };
+  await recovery.checkpointAsync(edited, 'queue-2');
+  expect(JSON.parse(fs.readFileSync(recovery.positionFile, 'utf8')).position).toBe(77.5);
+  expect(new PlaybackRecovery(file).begin()).toEqual(edited);
+
+  await recovery.checkpointAsync({ ...edited, position: 41 }, 'queue-2');
+  fs.writeFileSync(recovery.positionFile, '{');
+  expect(new PlaybackRecovery(file).begin()).toEqual(edited);
+});
+
+it.each(['stop', 'clean'])('cannot resurrect an in-flight checkpoint after %s', async mode => {
+  const file = profile(), recovery = new PlaybackRecovery(file);
+  recovery.begin();
+  const first = snapshot();
+  await recovery.checkpointAsync(first, 'queue-1');
+  let writing!: () => void, release!: () => void;
+  const atRename = new Promise<void>(resolve => { writing = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const rename = fs.promises.rename;
+  vi.spyOn(fs.promises, 'rename').mockImplementationOnce(async (from, to) => {
+    writing();
+    await wait;
+    await rename(from, to);
+  });
+  const before = recovery.checkpointAsync({ ...first, position: 40 }, 'queue-1');
+  await atRename;
+  const cleared = mode === 'clean' ? recovery.clean() : recovery.checkpointAsync(null);
+  const late = mode === 'clean' ? recovery.checkpointAsync({ ...first, position: 99 }, 'queue-1') : undefined;
+  release();
+  await Promise.all([before, cleared, late]);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ clean: mode === 'clean', snapshot: null });
+  expect(fs.existsSync(recovery.positionFile)).toBe(false);
+  expect(new PlaybackRecovery(file).begin()).toBeNull();
 });

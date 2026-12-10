@@ -7,7 +7,7 @@ use std::{
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -66,6 +66,7 @@ fn config(device: &cpal::Device, sr: Option<u32>, hires: bool) -> Result<cpal::S
 }
 struct Output {
     _stream: cpal::Stream,
+    running: bool,
     producer: rtrb::Producer<[f32; 2]>,
     capture: rtrb::Consumer<[f32; 2]>,
     underruns: Arc<AtomicU64>,
@@ -73,7 +74,21 @@ struct Output {
     error: Arc<std::sync::Mutex<Option<String>>>,
     queue_frames: usize,
 }
-fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig) -> Result<Output, String> {
+impl Output {
+    fn set_running(&mut self, running: bool) -> Result<(), String> {
+        if running != self.running {
+            if running {
+                self._stream.play().map_err(|error| error.to_string())?;
+            } else {
+                self._stream.pause().map_err(|error| error.to_string())?;
+            }
+            self.running = running;
+        }
+        Ok(())
+    }
+}
+
+fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig, capture_on: Arc<AtomicBool>) -> Result<Output, String> {
     let queue_frames = (c.sample_rate().0 as usize / 24).max(2048).next_multiple_of(128);
     let (mut producer, mut consumer) = rtrb::RingBuffer::<[f32; 2]>::new(queue_frames * 2);
     let (mut monitor, capture) = rtrb::RingBuffer::<[f32; 2]>::new(8192);
@@ -90,6 +105,7 @@ fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig) -> Result<Outp
             &c.config(),
             move |data: &mut [f32], _| {
                 let mut missed = false;
+                let capture_on = capture_on.load(Ordering::Relaxed);
                 for frame in data.chunks_exact_mut(channels) {
                     let sample = consumer.pop().unwrap_or_else(|_| {
                         missed = true;
@@ -97,7 +113,9 @@ fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig) -> Result<Outp
                     });
                     frame[..2].copy_from_slice(&sample);
                     frame[2..].fill(0.);
-                    let _ = monitor.push(sample);
+                    if capture_on {
+                        let _ = monitor.push(sample);
+                    }
                 }
                 if missed {
                     u.fetch_add(1, Ordering::Relaxed);
@@ -115,10 +133,10 @@ fn output(device: &cpal::Device, c: &cpal::SupportedStreamConfig) -> Result<Outp
     for _ in 0..queue_frames {
         producer.push([0., 0.]).map_err(|e| e.to_string())?;
     }
-    stream.play().map_err(|e| e.to_string())?;
     Ok(Output {
         queue_frames,
         _stream: stream,
+        running: false,
         producer,
         capture,
         underruns,
@@ -198,7 +216,8 @@ fn realtime(id: &str, hires: bool) -> Result<(), String> {
     let device = select(id)?;
     let c = config(&device, None, hires)?;
     let sr = c.sample_rate().0;
-    let mut sink = output(&device, &c)?;
+    let capture_on = Arc::new(AtomicBool::new(false));
+    let mut sink = output(&device, &c, capture_on.clone())?;
     let mut mixer = Mixer::new(sr)?;
     let (send, receive) = mpsc::sync_channel::<PreparedCommand>(32);
     let (wire, out) = mpsc::sync_channel::<Value>(32);
@@ -244,14 +263,24 @@ fn realtime(id: &str, hires: bool) -> Result<(), String> {
     let mut tick = None;
     let mut quitting = false;
     let mut suspended = false;
+    let mut quiet_frames = 0;
+    let mut stopped = false;
     while !quitting {
         flush_control(&mut control, &wire)?;
+        let mut first = None;
+        if !sink.running && control.is_empty() && tick.is_none() {
+            match receive.recv_timeout(Duration::from_secs(1)) {
+                Ok(command) => first = Some(command),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
         for _ in 0..16 {
             // Leave room for mixer events while the UI is slow, without delaying the audio producer.
             if control.len() >= 64 {
                 break;
             }
-            let command = match receive.try_recv() {
+            let command = match first.take().map_or_else(|| receive.try_recv(), Ok) {
                 Ok(command) => command,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(_) => {
@@ -265,28 +294,34 @@ fn realtime(id: &str, hires: bool) -> Result<(), String> {
                 break;
             }
             let request = v["request"].clone();
+            let report_while_parked = matches!(v["cmd"].as_str(), Some("start" | "seek" | "length" | "stop" | "pause"));
+            let stop = v["cmd"] == "stop";
+            let park_pause = !sink.running && v["cmd"] == "pause" && v["paused"] == true;
             let result = match v["cmd"].as_str() {
-                Some("suspend") => sink
-                    ._stream
-                    .pause()
-                    .map(|()| suspended = true)
-                    .map_err(|e| e.to_string()),
-                Some("resume") => sink
-                    ._stream
-                    .play()
-                    .map(|()| suspended = false)
-                    .map_err(|e| e.to_string()),
+                Some("suspend") => sink.set_running(false).map(|()| suspended = true),
+                Some("resume") => { suspended = false; Ok(()) }
+                Some("waveform") => v["enabled"].as_bool().ok_or_else(|| "Invalid waveform setting".into())
+                    .map(|enabled| capture_on.store(enabled, Ordering::Relaxed)),
                 Some("output") => {
                     let id = v["device"].as_str().unwrap_or("");
                     select(id)
-                        .and_then(|d| config(&d, Some(sr), hires).and_then(|c| output(&d, &c)))
+                        .and_then(|d| config(&d, Some(sr), hires).and_then(|c| output(&d, &c, capture_on.clone())))
                         .map(|o| {
                             sink = o;
-                            suspended = false;
+                            quiet_frames = 0;
                         })
                 }
                 _ => mixer.prepared_command(command),
             };
+            if result.is_ok() {
+                stopped |= stop;
+                if park_pause {
+                    mixer.settle_parked_pause();
+                }
+                if report_while_parked && !sink.running {
+                    mixer.emit_tick();
+                }
+            }
             control.push_back(match result {
                 Ok(()) => json!({"type":"ack","request":request}),
                 Err(e) => json!({"type":"error","request":request,"error":e}),
@@ -298,7 +333,14 @@ fn realtime(id: &str, hires: bool) -> Result<(), String> {
         if let Some(error) = sink.error.lock().map_err(|e| e.to_string())?.take() {
             return Err(format!("Audio device error: {error}"));
         }
-        while !suspended && sink.producer.slots() > sink.queue_frames {
+        if mixer.transport_running() {
+            stopped = false;
+            if !suspended && !sink.running {
+                quiet_frames = 0;
+                sink.set_running(true)?;
+            }
+        }
+        while sink.running && sink.producer.slots() > sink.queue_frames {
             let (mut l, mut r) = ([0.; 128], [0.; 128]);
             let start = Instant::now();
             mixer.process(&mut l, &mut r);
@@ -308,6 +350,20 @@ fn realtime(id: &str, hires: bool) -> Result<(), String> {
                 sink.producer
                     .push([l[i], r[i]])
                     .map_err(|e| e.to_string())?;
+            }
+            let transport_running = mixer.transport_running();
+            if !transport_running && l.iter().chain(&r).all(|sample| sample.abs() <= 1e-6) {
+                quiet_frames += 128;
+                // Drain the producer queue before closing a paused sink. After EOF allow the
+                // full echo delay for a tail that may still follow an interval of silence.
+                let drain_frames = 2 * sink.queue_frames + 128;
+                let tail_frames = if stopped || mixer.transport_paused() { 0 } else { sr as usize * 5 / 2 };
+                if quiet_frames >= drain_frames + tail_frames {
+                    sink.set_running(false)?;
+                    mixer.emit_tick();
+                }
+            } else {
+                quiet_frames = 0;
             }
         }
         for event in mixer.take_events() {
@@ -330,25 +386,34 @@ fn realtime(id: &str, hires: bool) -> Result<(), String> {
                 }
             }
         }
-        while let Ok(frame) = sink.capture.pop() {
-            if waveform.len() == 2048 {
-                if control.is_empty() && tick.is_none() {
-                    let _ = wire.try_send(json!({"type":"waveform","samples":waveform}));
+        if capture_on.load(Ordering::Relaxed) {
+            while let Ok(frame) = sink.capture.pop() {
+                if waveform.len() == 2048 {
+                    if control.is_empty() && tick.is_none() {
+                        let _ = wire.try_send(json!({"type":"waveform","samples":waveform}));
+                    }
+                    waveform.clear();
                 }
-                waveform.clear();
+                waveform.push((frame[0] as f64 + frame[1] as f64) * 0.5);
             }
-            waveform.push((frame[0] as f64 + frame[1] as f64) * 0.5);
+        } else {
+            waveform.clear();
+            while sink.capture.pop().is_ok() {
+                // Discard the frames written by the last callback before the switch.
+            }
         }
         if last.elapsed() >= Duration::from_secs(1) {
             let metrics = stats(&mut times, rendered, sr);
-            if control.is_empty() && tick.is_none() {
+            if rendered > 0 && control.is_empty() && tick.is_none() {
                 let _ = wire.try_send(json!({"type":"audioHealth","maxRenderMs":metrics["maxMs"],"slowBlocks":times.iter().filter(|t|**t>128000./sr as f64).count(),"p95Ms":metrics["p95Ms"],"p99Ms":metrics["p99Ms"],"deviceUnderruns":sink.underruns.load(Ordering::Relaxed),"presentedFrames":sink.presented.load(Ordering::Relaxed)}));
             }
             times.clear();
             rendered = 0;
             last = Instant::now();
         }
-        thread::sleep(Duration::from_millis(1));
+        if sink.running || !control.is_empty() || tick.is_some() {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     Ok(())
 }

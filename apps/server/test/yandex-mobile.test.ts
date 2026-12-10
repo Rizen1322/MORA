@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import type { SourceRow } from '../src/library.ts';
+import { registerNativeSources } from '../src/native-sources.ts';
+
+vi.hoisted(() => { process.env.AUTOMIX_SECRET_KEY = '2a'.repeat(32); });
 
 it('keeps like dates and reuses wave metadata on iPhone without downloading audio', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-yandex-mobile-'));
@@ -28,6 +31,7 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
   process.env.YANDEX_API_BASE = `http://127.0.0.1:${(fixture.address() as any).port}`;
   const app = await createApp({ dataDir: dir, port: 0, accessToken: null, stemsPython: null }, { startWorkers: false });
   try {
+    registerNativeSources(app.app, app.services);
     await app.app.inject({ method: 'POST', url: '/api/providers/yandex/connect', payload: { secret: { token: 'fixture-token' } } });
     const provider = app.services.providers.yandex;
     expect((await provider.likeIds()).ids).toEqual(['102:10', '101:10']);
@@ -42,10 +46,36 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
       nativeCandidates: async (id: string) => id === '103' ? substitutes : [],
       failedUrl: () => {},
     };
-    expect(await provider.nativeSource({ external_id: '103:10' } as SourceRow)).toMatchObject({ kind: 'yandex', substitutes });
+    const descriptor = { kind: 'yandex', externalId: '103:10', substitutes };
+    expect(await provider.nativeSource({ external_id: '103:10' } as SourceRow)).toEqual(descriptor);
+    const trackId = wave.items[0].trackId!;
+    const payload = { previousId: trackId, entries: [{ trackId, entryId: 'entry', file: 0 }] };
+    const handoff = () => app.app.inject({ method: 'POST', url: '/api/mobile/native-sources', payload });
+    const worker = await handoff();
+    expect(worker.json().items[0].source).toEqual({ kind: 'upload', trackId });
+    expect(worker.body).not.toContain('fixture-token');
+
+    vi.stubGlobal('moraHost', { internalToken: 'internal-fixture' });
+    const web = await handoff();
+    expect(web.headers['cache-control']).toBe('no-store');
+    expect(web.json().items[0].source).toEqual(descriptor);
+    expect(web.body).not.toContain('fixture-token');
+    const credentials = '/api/mobile/yandex-credentials';
+    const rejected = await app.app.inject({ url: credentials, headers: { 'x-mora-native': 'from-the-page' } });
+    expect(rejected.statusCode).toBe(403);
+    expect(rejected.body).not.toContain('fixture-token');
+    const native = await app.app.inject({ url: credentials, headers: { 'x-mora-native': 'internal-fixture' } });
+    expect(native.headers['cache-control']).toBe('no-store');
+    expect(native.json()).toEqual({ token: 'fixture-token', apiBase: process.env.YANDEX_API_BASE });
+    expect((await app.app.inject({ method: 'POST', url: '/api/providers/yandex/disconnect' })).statusCode).toBe(403);
+    expect((await app.app.inject({ method: 'POST', url: '/api/providers/yandex/connect', payload: { secret: { token: 'page-token' } } })).statusCode).toBe(403);
+    expect((await app.app.inject({ method: 'POST', url: '/api/providers/yandex/disconnect', headers: { 'x-mora-native': 'internal-fixture' } })).statusCode).toBe(200);
+    expect((await handoff()).json().items).toEqual([]);
+    expect((await app.app.inject({ url: credentials, headers: { 'x-mora-native': 'internal-fixture' } })).statusCode).toBe(409);
     expect(provider.failUncensored(substitutes[0])).toBe(true);
     expect(provider.failUncensored('https://evil.example/tracks/103')).toBe(false);
   } finally {
+    vi.unstubAllGlobals();
     await app.close(); fixture.closeAllConnections();
     await new Promise<void>(resolve => fixture.close(() => resolve()));
     if (previous === undefined) delete process.env.YANDEX_API_BASE; else process.env.YANDEX_API_BASE = previous;

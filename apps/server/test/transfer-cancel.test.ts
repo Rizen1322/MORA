@@ -44,6 +44,33 @@ it('stops a transfer when its only subscriber cancels', async () => {
   expect(signals[0].aborted).toBe(true);
 });
 
+it('does not start a transfer for a subscriber already gone before work begins', async () => {
+  const { pm, signals } = music();
+  const cancel = new AbortController();
+  const job = pm.fetchAudio(src, cancel.signal);
+  cancel.abort();
+  await expect(job).rejects.toThrow();
+  await expect(pm.fetchAudio(src, cancel.signal)).rejects.toThrow();
+  await pm.stop();
+  expect(signals).toHaveLength(0);
+});
+
+it('starts a new transfer if playback retries while the cancelled attempt is unwinding', async () => {
+  const { pm, signals } = music();
+  const cancel = new AbortController();
+  const job = pm.fetchAudio(src, cancel.signal);
+  const rejected = expect(job).rejects.toThrow();
+  await vi.waitFor(() => expect(signals).toHaveLength(1));
+  cancel.abort();
+  const playback = pm.fetchAudio(src);
+  const stopped = expect(playback).rejects.toThrow();
+  await rejected;
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  expect(signals.map(signal => signal.aborted)).toEqual([true, false]);
+  await pm.stop();
+  await stopped;
+});
+
 it('keeps a transfer the player still listens to', async () => {
   const { pm, signals } = music();
   const pause = new AbortController();

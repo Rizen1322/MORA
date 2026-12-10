@@ -12,11 +12,13 @@ it('backs up WAL rows, provider ciphertext, custom paths and settings before mig
     original.exec("PRAGMA journal_mode=WAL;CREATE TABLE playlists(id TEXT);INSERT INTO playlists VALUES('mine');CREATE TABLE providers(secret TEXT);INSERT INTO providers VALUES('enc1:test')");
     fs.writeFileSync(path.join(profile,'desktop.json'),JSON.stringify({dataDir:data,audio:{volume:.42}}));
     fs.writeFileSync(path.join(profile,'secret.bin'),'encrypted-source-key');
+    fs.writeFileSync(path.join(profile,'playback-recovery-position.json'),'saved-position');
     const starting = vi.fn();
     await backupBeforeUpgrade(profile,data,'0.4.2',starting);
     const saved=new DatabaseSync(path.join(profile,'upgrade-backups/0.4.2/automix.sqlite'),{readOnly:true});
     try {expect(saved.prepare('SELECT id FROM playlists').get().id).toBe('mine');expect(saved.prepare('SELECT secret FROM providers').get().secret).toBe('enc1:test');}finally{saved.close()}
     expect(fs.readFileSync(path.join(profile,'upgrade-backups/0.4.2/secret.bin'),'utf8')).toBe('encrypted-source-key');
+    expect(fs.readFileSync(path.join(profile,'upgrade-backups/0.4.2/playback-recovery-position.json'),'utf8')).toBe('saved-position');
     original.exec("INSERT INTO playlists VALUES('later')");
     await backupBeforeUpgrade(profile,data,'0.4.2',starting);
     expect(starting).toHaveBeenCalledOnce();

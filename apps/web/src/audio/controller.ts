@@ -47,6 +47,7 @@ export interface PlayerSnapshot {
   lastTransition: { plan: TransitionPlan; outcome: Record<string, unknown>; at: number; logId?: number; rating?: TransitionRating | null; ratingReason?: TransitionRatingReason | null } | null;
   waveLoading: boolean;
   waveRefillError?: string | null;
+  resumableWaveSources?: NativeRadioConfig['kind'][];
   /** The finite queue ends: label of the station being chosen to continue it. */
   continuation?: string | null;
   engineReady: boolean;
@@ -361,7 +362,8 @@ export class PlayerController {
       const ids = this.unknownNativeTracks(state);
       if (ids.length) await this.refreshLibrary(ids);
       if (nativeRevision !== this.nativeRevision) return;
-      if (context) await desktop.nativeMix.setStation?.(station, context);
+      if (context) await desktop.nativeMix.setStation?.(station, context, state.queueToken);
+      if (nativeRevision !== this.nativeRevision) return;
       this.finishPlay('skip'); this.nativeAt = state.index; this.nativeTracks = []; this.nativeManifestKey = '';
       this.set({ queue: (state.queue ?? []).map(e => ({ ...e, origin: e.origin ?? 'wave' })), index: state.index,
         context: context ?? state.context ?? null, repeat: 'off', shuffle: false });
@@ -373,7 +375,7 @@ export class PlayerController {
   }
 
   async configureDesktopStation(station: NativeRadioConfig, context?: PlayContext): Promise<void> {
-    await desktop?.nativeMix?.setStation?.(station, context ?? this.state.context);
+    await desktop?.nativeMix?.setStation?.(station, context ?? this.state.context, this.nativeQueueToken);
   }
   private nativeFiles = new Map<string, { file: number; frames: number }>();
   private nativeFileSeq = 0;
@@ -395,6 +397,7 @@ export class PlayerController {
   private nativeManifestKey = '';
   private nativeQueueRevision = 0;
   private nativeQueuePollRevision?: string;
+  private nativeQueueToken?: string;
   private nativeQueueEditRevision = 0;
   private nativeSkip = false;
   private nativeStation: NativeRadioConfig | null = null;
@@ -485,7 +488,7 @@ export class PlayerController {
         }
         this.nativeTracks = [];
         this.nativeTracks[s.index] = { ...s.currentTrack, file: s.currentTrack.file ?? 0, entryId: entry.entryId, trackId: entry.trackId };
-        this.nativeAt = s.index; this.nativeManifestKey = ''; this.nativeFiles.clear();
+        this.nativeAt = s.index; this.nativeQueueToken = s.queueToken; this.nativeManifestKey = ''; this.nativeFiles.clear();
         if (desktopNative) { this.nativeStarting = false; this.nativePendingEntry = null; }
         this.skipStreak = 0; this.maxPos = s.position;
         this.set({ status: s.playing ? 'playing' : 'paused', position: s.position, duration: s.duration || this.state.duration,
@@ -561,7 +564,7 @@ export class PlayerController {
       else void this.topUpWave();
     }
     if (revision !== this.nativeRevision) return;
-    const at = this.nativeAt, queueRevision = this.nativeQueueEditRevision;
+    const at = this.nativeAt, queueRevision = this.nativeQueueEditRevision, queueToken = this.nativeQueueToken;
     if (this.nativeMix.prepareQueue) {
       const manifestKey = () => JSON.stringify([this.queueRevision, this.state.queue.map(e => e.entryId), this.state.repeat, this.state.shuffle, this.loudnessTarget]);
       let key = manifestKey();
@@ -579,13 +582,19 @@ export class PlayerController {
         };
         const handoff = await this.nativeMix.prepareQueue(at + 1, entries.map((e, i) => manifestEntry(e, i ? entries[i - 1] : current)), current.trackId,
           loop.map((e, i) => manifestEntry(e, i ? loop[i - 1] : undefined)), this.nativeAbort.signal, queueRevision !== this.nativeQueueRevision,
-          this.state.queue.map((e, i, queue) => manifestEntry(e, i ? queue[i - 1] : undefined)));
+          this.state.queue.map((e, i, queue) => manifestEntry(e, i ? queue[i - 1] : undefined)), queueToken);
+        if (revision !== this.nativeRevision || queueToken !== this.nativeQueueToken) return;
+        if (handoff?.queueAccepted === false) {
+          this.set({ nextPending: [] });
+          this.onNativeState(handoff);
+          return;
+        }
         if (desktop?.nativeMix?.setStation) {
           const type = this.state.context?.type;
           const station: NativeRadioConfig | null = type === 'wave' ? { kind: 'own' } : type === 'yandex-wave' ? { kind: 'yandex', yandexSessionId: current.yandexSessionId } : type === 'online-radio' ? { kind: 'online' } : null;
-          await desktop.nativeMix.setStation(station && station.kind === this.nativeStation?.kind ? this.nativeStation : station, this.state.context);
+          await desktop.nativeMix.setStation(station && station.kind === this.nativeStation?.kind ? this.nativeStation : station, this.state.context, queueToken);
         }
-        if (revision !== this.nativeRevision) return;
+        if (revision !== this.nativeRevision || queueToken !== this.nativeQueueToken) return;
         const dead = new Set(handoff?.dropped);
         if (dead.size) {
           const unchanged = key === manifestKey();
@@ -597,7 +606,7 @@ export class PlayerController {
         this.nativeQueueRevision = queueRevision; this.nativeManifestKey = key; this.set({ nextPending: [], error: null });
         tracePlayback('native.queue.handoff', { outcome: 'accepted' });
       } catch {
-        if (revision !== this.nativeRevision || this.nativeAbort.signal.aborted) return;
+        if (revision !== this.nativeRevision || queueToken !== this.nativeQueueToken || this.nativeAbort.signal.aborted) return;
         this.set({ error: 'Очередь ещё не передана для фонового воспроизведения. Откройте приложение и нажмите Play.', nextPending: [] });
         tracePlayback('native.queue.handoff', { outcome: 'rejected' });
       }
@@ -706,6 +715,7 @@ export class PlayerController {
     if (!s.active || s.failed) {
       this.nativeRevision++; this.nativeAbort.abort(); this.nativeManifestKey = ''; this.nativeQueuePollRevision = undefined;
       this.nativeAt = -1;
+      this.nativeQueueToken = undefined;
       this.nativeFiles.clear();
       this.nativeTracks = [];
       this.finishPlay('error');
@@ -717,6 +727,8 @@ export class PlayerController {
     if (unknown.length) {
       this.nativeLibraryRefresh ??= this.refreshLibrary(unknown).catch(() => {}).finally(() => { this.nativeLibraryRefresh = null; });
     }
+    const tokenChanged = this.nativeQueueToken !== s.queueToken;
+    this.nativeQueueToken = s.queueToken;
     if (s.station !== undefined) {
       this.nativeStation = s.station;
       this.syncDesktopStationNetwork();
@@ -748,6 +760,8 @@ export class PlayerController {
       this.focusAnalysis();
       this.scheduleSave();
       void this.nativeSync();
+    } else if (tokenChanged && s.queueToken) {
+      void this.nativeSync();
     }
     const status = s.playing ? 'playing' : s.waitingForPreparation ? 'buffering' : s.ended ? 'idle' : 'paused';
     if (s.lastTransition && (s.lastTransition.at > (this.state.lastTransition?.at ?? 0) ||
@@ -755,7 +769,9 @@ export class PlayerController {
       this.set({ lastTransition: s.lastTransition });
     }
     this.maxPos = Math.max(this.maxPos, s.position);
+    const resumeChanged = s.resumableStations?.join() !== this.state.resumableWaveSources?.join();
     this.set({ position: s.position, duration: s.duration || this.state.duration, status,
+      ...(resumeChanged ? { resumableWaveSources: s.resumableStations } : {}),
       ...(desktop?.nativeMix ? { engineReady: true, sampleRate: s.sampleRate ?? NATIVE_SR } : {}), ...this.nativeTransition(s) });
     if (status === 'playing') void this.topUpWave();
     if (s.ended) void this.nativeSync();
@@ -1323,7 +1339,10 @@ export class PlayerController {
   }
 
   async startWave(kind: 'own' | 'yandex' = 'own'): Promise<void> {
-    if (this.autonomousRadio) return this.startDesktopStation({ kind });
+    if (this.autonomousRadio) {
+      await this.startDesktopStation({ kind, resume: true }).catch((error: Error) => this.notify(error.message, 'error'));
+      return;
+    }
     const revision = ++this.previewRevision;
     this.resetWaveBuffer();
     const epoch = this.waveEpoch;
@@ -1960,7 +1979,7 @@ export class PlayerController {
     const mix = desktop?.nativeMix;
     const station = this.nativeStation;
     if (!mix?.setStation || !station || !!station.offline === this.offlineOnly || this.desktopStationSync) return;
-    this.desktopStationSync = mix.setStation({ ...station, offline: this.offlineOnly }, this.state.context)
+    this.desktopStationSync = mix.setStation({ ...station, offline: this.offlineOnly }, this.state.context, this.nativeQueueToken)
       .then(() => {}, () => {}).finally(() => { this.desktopStationSync = undefined; });
   }
 
@@ -2247,7 +2266,8 @@ export class PlayerController {
       const cur = this.currentEntry;
       const orig = this.originalOrder ?? queue;
       const present = new Set(queue.map((e) => e.entryId));
-      const restored = [...orig.filter((e) => present.has(e.entryId)), ...queue.filter((e) => !orig.some((o) => o.entryId === e.entryId))];
+      const originalIds = new Set(orig.map((e) => e.entryId));
+      const restored = [...orig.filter((e) => present.has(e.entryId)), ...queue.filter((e) => !originalIds.has(e.entryId))];
       this.originalOrder = null;
       this.set({ shuffle: false, queue: restored, index: restored.findIndex((e) => e.entryId === cur?.entryId) });
     }
@@ -2979,7 +2999,7 @@ export class PlayerController {
           const context = this.state.context, type = context?.type;
           const station: NativeRadioConfig | null = type === 'online-radio' ? { kind: 'online' } : type === 'wave' ? { kind: 'own' }
             : type === 'yandex-wave' ? { kind: 'yandex', yandexSessionId: items[index]?.yandexSessionId } : null;
-          if (station) await desktop.nativeMix.setStation(station, context);
+          if (station) await desktop.nativeMix.setStation(station, context, ...(active.queueToken === undefined ? [] : [active.queueToken]));
         }
       }
     } catch {

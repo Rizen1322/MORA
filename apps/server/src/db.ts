@@ -246,6 +246,44 @@ const MIGRATIONS: Migration[] = [
     name: 'LAN playlist deletions',
     up: (db) => db.exec('CREATE TABLE IF NOT EXISTS playlist_deletions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)'),
   },
+  {
+    version: 4,
+    name: 'linked audio path lookups',
+    up: (db) => db.exec("CREATE INDEX IF NOT EXISTS idx_sources_linked_path ON track_sources(path) WHERE kind = 'linked'"),
+  },
+  {
+    version: 5,
+    name: 'native library revisions',
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS native_library_revisions (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        tracks INTEGER NOT NULL DEFAULT 0,
+        playlists INTEGER NOT NULL DEFAULT 0,
+        history INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO native_library_revisions(id) VALUES (1);`);
+      // These revisions commit with the corresponding rows, including imports and foreign-key cascades.
+      const inputs = [
+        ['tracks', 'tracks', 'id title artist album album_artist track_no year genre duration cover_id provider status added_at play_count last_played_at saved pinned'],
+        ['track_sources', 'tracks', 'id track_id provider kind external_id meta'],
+        ['track_bindings', 'tracks', 'track_id asset_id'],
+        ['reactions', 'tracks', 'track_id value updated_at'],
+        ['playlists', 'playlists', 'id name created_at updated_at'],
+        ['playlist_tracks', 'playlists', 'id playlist_id track_id position'],
+        ['plays', 'history', 'id track_id started_at played_ms end_reason'],
+      ];
+      for (const [table, revision, fields] of inputs) {
+        const columns = fields.split(' ');
+        for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
+          const update = operation === 'UPDATE';
+          db.exec(`CREATE TRIGGER IF NOT EXISTS native_library_${table}_${operation.toLowerCase()}
+            AFTER ${operation}${update ? ` OF ${columns.join(', ')}` : ''} ON ${table}
+            ${update ? `WHEN ${columns.map(column => `OLD.${column} IS NOT NEW.${column}`).join(' OR ')}` : ''}
+            BEGIN UPDATE native_library_revisions SET ${revision} = ${revision} + 1 WHERE id = 1; END;`);
+        }
+      }
+    },
+  },
 ];
 
 /** Applies every pending migration; each migration, its version bump and meta.schema commit atomically. */
