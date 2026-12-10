@@ -9,7 +9,7 @@ export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
 export type CoverPosition = 'left' | 'right' | 'center' | 'ambient';
 const PATTERN_BACKDROPS = ['gradient-ascii', 'neon-glyphs', 'pattern-waves', 'micro-slats'] as const;
 export type PatternBackdropStyle = (typeof PATTERN_BACKDROPS)[number];
-export type BackdropStyle = 'shader' | 'cover' | 'amoled' | 'spectrum' | PatternBackdropStyle;
+export type BackdropStyle = 'shader' | 'cover' | 'amoled' | 'spectrum' | 'aurora' | PatternBackdropStyle;
 export const isPatternBackdropStyle = (value: unknown): value is PatternBackdropStyle => PATTERN_BACKDROPS.some((style) => style === value);
 export type PlayerFontFamily = 'inherit' | 'system' | 'grotesk' | 'mono' | 'serif';
 
@@ -263,7 +263,7 @@ JSON V2: ИЗМЕНЯЙ ТОЛЬКО НУЖНОЕ
 • home.order / home.hidden: greeting, featured, recent, forYou, shortcuts, liked, playlists, albums, forgotten, import.
 • sidebar.order / sidebar.hidden: primary, library, playlists. Ссылка на настройки закреплена.
 • dock.order / dock.hidden: track, playback, tools. Встроенный блок скрывай через hidden, не удаляй из order.
-• layout: coverPosition = left/right/center/ambient; showCover, showVinyl, showBackdrop — boolean; backdropStyle = shader/cover/amoled/spectrum/gradient-ascii/neon-glyphs/pattern-waves/micro-slats; backdropReaction = 0–100.
+• layout: coverPosition = left/right/center/ambient; showCover, showVinyl, showBackdrop — boolean; backdropStyle = shader/cover/amoled/spectrum/aurora/gradient-ascii/neon-glyphs/pattern-waves/micro-slats; backdropReaction = 0–100.
 • frames — необязательные размеры по зонам и ID: {"home":{"featured":{"span":8,"column":3,"height":180}}}. span/column — доли 12-колоночной сетки главной и полного плеера; height — минимальная высота. Узкие окна складывают блоки в колонку.
 • blocks: {"id":"custom-note","area":"player","title":"Заголовок","text":"Текст","href":"#/library"}. area: player/home/sidebar; href необязателен. Добавь id в порядок той же зоны. Чтобы удалить свой блок, убери его из blocks и из порядка/скрытых. Оставь version: 2.
 
@@ -346,7 +346,7 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
   const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'right' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
     ? lay.coverPosition
     : base.layout.coverPosition;
-  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'spectrum' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader' || isPatternBackdropStyle(lay?.backdropStyle)
+  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'spectrum' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader' || lay?.backdropStyle === 'aurora' || isPatternBackdropStyle(lay?.backdropStyle)
     ? lay.backdropStyle
     : base.layout.backdropStyle ?? 'shader';
   const blocks = sanitizeBlocks(r.blocks);

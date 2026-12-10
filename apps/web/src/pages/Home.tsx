@@ -13,7 +13,8 @@ import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Radio, Sli
 import type { Track } from '../lib/api.ts';
 import { albumHref } from '../lib/router.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
-import { Cover } from '../components/common.tsx';
+import { Cover, useReducedMotion } from '../components/common.tsx';
+import SpotlightCard from '../components/react-bits/SpotlightCard.tsx';
 import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
@@ -64,6 +65,7 @@ export function Rail({ title, href, children }: { title: string; href?: string; 
 export function WaveHero() {
   const { t, tr } = useT();
   const radio = useRadio();
+  const reduced = useReducedMotion();
   const p = useApp(useShallow((s) => ({ context: s.player.context, status: s.player.status, waveLoading: s.player.waveLoading, error: s.player.error })));
   const tracks = useApp((s) => s.order.length);
   const providers = useApp((s) => s.providers);
@@ -78,7 +80,9 @@ export function WaveHero() {
   const playLabel = busy ? tr('Подбираю…', 'Picking tracks…') : playing ? tr('Пауза', 'Pause') : selectedActive ? tr('Продолжить', 'Resume') : tr('Слушать волну', 'Play My Wave');
   const sourceLabel = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
   return (
-    <section className="wave-hero" aria-label={t('nav.wave')}>
+    <SpotlightCard className="wave-hero" role="region" aria-label={t('nav.wave')}
+      spotlightColor="color-mix(in srgb, rgb(var(--art)), var(--accent) 45%)"
+      intensity={0.14} borderGlow={0.34} proximity={0} flare={false} disabled={reduced}>
       <div className="wave-hero-copy">
         <div className="home-wave-heading">
           <div>
@@ -107,7 +111,7 @@ export function WaveHero() {
         {source === 'yandex' && tuning && <YandexWaveTuning />}
         {source === 'online' && tuning && <RadioTuning />}
       </div>}
-    </section>
+    </SpotlightCard>
   );
 }
 function HomeSessionTime() {

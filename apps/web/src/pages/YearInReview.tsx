@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Pause, Play, ShareNetwork, VinylRecord, X } from '@phosphor-icons/react';
-import { Cover, useDialogFocus } from '../components/common.tsx';
+import { Cover, useDialogFocus, useReducedMotion } from '../components/common.tsx';
+import CountUp from '../components/react-bits/CountUp.tsx';
+import SplitText from '../components/SplitText.jsx';
 import { api, type YearInReview } from '../lib/api.ts';
 import { nativePlaybackControls } from '../lib/playback-trace.ts';
 import { go } from '../lib/router.ts';
@@ -19,6 +21,7 @@ const palettes = {
 interface Scene {
   title: string;
   feature: string;
+  counter?: { value: number; unit: string };
   detail?: string;
   palette: keyof typeof palettes;
   content?: ReactNode;
@@ -45,10 +48,13 @@ function TrackRanks({ tracks }: { tracks: YearInReview['topTracks'] }) {
 
 function stories(data: YearInReview): Scene[] {
   const peak = Math.max(...data.months);
+  const minutes = Math.floor(data.playedMs / 60_000);
   const favorite = data.topTracks[0];
   const artist = data.topArtists[0];
   return [
-    { title: 'Время с музыкой', feature: timeLabel(data.playedMs), detail: 'Прослушиваний: ' + number.format(data.plays), palette: 'mint', duration: 7200 },
+    { title: 'Время с музыкой', feature: timeLabel(data.playedMs),
+      counter: minutes ? { value: minutes, unit: 'мин' } : undefined,
+      detail: 'Прослушиваний: ' + number.format(data.plays), palette: 'mint', duration: 7200 },
     { title: 'Трек на повторе', feature: favorite.title, detail: (favorite.artist || 'Неизвестный артист') + ' · ' + number.format(favorite.plays) + ' просл.',
       palette: 'gold', content: <Cover className="year-review-feature-cover" url={favorite.coverUrl} seed={favorite.id} />, duration: 7900 },
     { title: 'Топ треков', feature: '', palette: 'violet', content: <TrackRanks tracks={data.topTracks} />,
@@ -135,7 +141,8 @@ export function YearInReviewPage({ back }: { back: string }) {
   const [actionError, setActionError] = useState('');
   const [starting, setStarting] = useState(false);
   const [visible, setVisible] = useState(!document.hidden);
-  const motion = useApp((state) => state.settings?.ui.motion ?? 'system');
+  const [started, setStarted] = useState(false);
+  const reduced = useReducedMotion();
   const trackMap = useApp((state) => state.tracks);
   const native = nativePlaybackControls()?.yearInReview;
   const browserShare = typeof navigator.share === 'function';
@@ -202,7 +209,8 @@ export function YearInReviewPage({ back }: { back: string }) {
   }, [step, duration, paused, visible]);
 
   function start() {
-    setPaused(motion === 'reduced' || motion === 'system' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    setStarted(true);
+    setPaused(reduced);
     move(0);
   }
 
@@ -288,11 +296,22 @@ export function YearInReviewPage({ back }: { back: string }) {
         <div className="year-review-copy">
           {scene ? <>
             <h1>{scene.title}</h1>
-            {scene.feature && <p className="year-review-feature">{scene.feature}</p>}
+            {scene.feature && <p className="year-review-feature">
+              {scene.counter && !reduced ? <>
+                <span className="sr-only">{scene.feature}</span>
+                <span aria-hidden="true">
+                  <CountUp to={scene.counter.value} suffix={' ' + scene.counter.unit} separator={'\u00a0'}
+                    trigger="load" duration={0.9} delay={0.15} respectSystemMotion={false} />
+                </span>
+              </> : scene.feature}
+            </p>}
             {scene.detail && <p className="year-review-detail">{scene.detail}</p>}
             {scene.content}
           </> : <>
-            <h1 className="year-review-intro-title">Итоги года</h1>
+            <h1 className="year-review-intro-title">{reduced || started ? 'Итоги года' :
+              <SplitText text="Итоги года" tag="span" splitType="words" textAlign="inherit" trigger="load"
+                effect="fade" delay={95} duration={0.4} respectSystemMotion={false} />}
+            </h1>
             <p className="year-review-feature">{year}</p>
             <p className="year-review-detail" role="status">{failed ? 'Не удалось загрузить статистику' : !selectedData ? 'Собираем историю прослушиваний…' :
               selectedData.plays ? 'Ваш музыкальный год в MORA' : 'За этот год пока нет прослушиваний в MORA'}</p>

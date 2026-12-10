@@ -1,10 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store/app.ts';
 import { startBackdropCanvas } from '../lib/backdrop-canvas.ts';
 import { useReducedMotion } from './common.tsx';
 import { BackdropMotion } from '../lib/backdrop-motion.ts';
 import type { BackdropStyle } from '../lib/player-custom.ts';
 import { visualFrames } from '../lib/visual-frames.ts';
+import { artColors } from '../lib/color.ts';
+import Aurora from './react-bits/Aurora.tsx';
 
 /**
  * Full-player backdrop: the current cover, shrunk to a few pixels so only its
@@ -231,12 +233,33 @@ export function PlayerBackdrop({ cover, next, k = 0, reaction = 65, suspended = 
   return <div className="fp-backdrop" ref={host} aria-hidden="true" />;
 }
 
+const AURORA_PALETTE: Awaited<ReturnType<typeof artColors>> = [[69, 150, 128], [20, 54, 60]];
+
+function AuroraBackdrop({ cover, next, blend }: { cover?: string | null; next?: string | null; blend: number }) {
+  const [palettes, setPalettes] = useState([AURORA_PALETTE, AURORA_PALETTE]);
+  useEffect(() => {
+    let active = true;
+    const current = cover ? artColors(cover).catch(() => AURORA_PALETTE) : Promise.resolve(AURORA_PALETTE);
+    const upcoming = next && next !== cover ? artColors(next).catch(() => AURORA_PALETTE) : current;
+    void Promise.all([current, upcoming]).then((colors) => { if (active) setPalettes(colors); });
+    return () => { active = false; };
+  }, [cover, next]);
+
+  const stops = palettes[0].map((rgb, i) => {
+    const channels = rgb.map((value, channel) => Math.round(value + (palettes[1][i][channel] - value) * blend));
+    return `rgb(${channels.join(', ')})`;
+  });
+  return <Aurora className="fp-aurora" colorStops={[stops[1], stops[0], stops[1]]} height={0.57} blend={0.72}
+    speed={0.65} opacity={0.72} dpr={0.75} intro={false} mouseInteraction={false} respectSystemMotion={false} />;
+}
+
 /** Lightweight compositor layers share the same audio envelopes as the shader. */
 export function LayeredBackdrop({ mode, cover, next, k, reaction, suspended }: {
   mode: Exclude<BackdropStyle, 'shader'>; cover?: string | null; next?: string | null; k: number; reaction: number; suspended: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
+  const graphics = useApp(s => s.settings?.ui.graphics ?? 'auto');
   useEffect(() => {
     const el = host.current;
     const player = el?.parentElement;
@@ -263,6 +286,7 @@ export function LayeredBackdrop({ mode, cover, next, k, reaction, suspended }: {
       {next && next !== cover && <img className="fp-cover-incoming" src={next} alt="" decoding="async" style={{ opacity: k }} />}
     </div>}
     <div className="fp-backdrop-aura" />
+    {mode === 'aurora' && !reduced && !suspended && graphics !== 'canvas' && <AuroraBackdrop cover={cover} next={next} blend={k} />}
     {mode === 'spectrum' && <div className="fp-spectrum">{Array.from({ length: 16 }, (_, i) => <i key={i} />)}</div>}
   </div>;
 }
