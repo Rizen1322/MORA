@@ -13,6 +13,7 @@ import { AppUpdates } from './lib/app-update.mjs';
 import { GithubNsisUpdater } from './app-updater.mjs';
 import { startLanListener } from './lan.ts';
 import { registerLanAudioRoutes } from './lan-audio.ts';
+import { registerSpotify } from './spotify.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -84,6 +85,8 @@ try {
   });
   process.env.YTDLP_PATH = resolver.executable();
   const created = await createApp({ host: '127.0.0.1', port: wanted, accessToken: token, desktopPlaybackToken }, { deferVerifySources: true });
+  let port = 0;
+  registerSpotify(created.app, created.services.providers.store, () => port, created.services);
   registerLanAudioRoutes(created.app, created.services);
   let lan: Awaited<ReturnType<typeof startLanListener>> | undefined;
   let lanChange = Promise.resolve();
@@ -130,8 +133,8 @@ try {
     return { enabled: unsafePluginScripts };
   });
   created.app.addHook('onSend', async (_request, reply, payload) => {
-    const scriptSrc = unsafePluginScripts ? "script-src 'self' 'unsafe-eval'" : "script-src 'self'";
-    reply.header('Content-Security-Policy', `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+    const scriptSrc = `script-src 'self' https://sdk.scdn.co${unsafePluginScripts ? " 'unsafe-eval'" : ''}`;
+    reply.header('Content-Security-Policy', `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' blob: https://*.scdn.co; connect-src 'self' https://*.spotify.com wss://*.spotify.com https://*.scdn.co; frame-src https://sdk.scdn.co; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
     return payload;
   });
   analysis = created.services.analysis;
@@ -157,7 +160,6 @@ try {
     if (action === 'check' || action === 'cancel' || action === 'install') return updates[action]();
     return reply.code(400).send({ error: 'Некорректная команда' });
   });
-  let port = 0;
   playback = await createPlaybackHost(created.app, profile, resources, () => ({
     origin: `http://127.0.0.1:${port}`, accessToken: token, pcmToken: desktopPlaybackToken,
   }), created.services);

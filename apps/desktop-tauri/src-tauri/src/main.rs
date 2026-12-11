@@ -557,10 +557,27 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             Command::new("explorer.exe").arg(&state.data_dir).spawn().map_err(|e| e.to_string())?;
             Ok(json!(""))
         }
-        "open-release-notes" | "open-yandex-token" => {
+        "open-release-notes" | "open-yandex-token" | "open-spotify-url" => {
             use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-            let url = if action == "open-yandex-token" { "https://ym-token.marshal.dev/\0" } else { "https://github.com/Rizen1322/MORA/releases\0" };
-            let url: Vec<u16> = url.encode_utf16().collect();
+            let spotify_url;
+            let url = match action {
+                "open-yandex-token" => "https://ym-token.marshal.dev/",
+                "open-spotify-url" => {
+                    let input = value.as_ref().and_then(Value::as_str).ok_or("Некорректная ссылка Spotify")?;
+                    spotify_url = tauri::Url::parse(input).map_err(|_| "Некорректная ссылка Spotify")?;
+                    let allowed = match (spotify_url.host_str(), spotify_url.path()) {
+                        (Some("accounts.spotify.com"), "/authorize") | (Some("developer.spotify.com"), "/dashboard") => true,
+                        (Some("open.spotify.com"), path) => path.strip_prefix("/track/").or_else(|| path.strip_prefix("/playlist/"))
+                            .is_some_and(|id| id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())),
+                        _ => false,
+                    };
+                    if spotify_url.scheme() != "https" || spotify_url.port().is_some() || !spotify_url.username().is_empty()
+                        || spotify_url.password().is_some() || !allowed { return Err("Недопустимая ссылка Spotify".into()); }
+                    spotify_url.as_str()
+                }
+                _ => "https://github.com/Rizen1322/MORA/releases",
+            };
+            let url: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
             let result = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
             if result as isize <= 32 { return Err("Не удалось открыть браузер".into()); }
             Ok(Value::Null)

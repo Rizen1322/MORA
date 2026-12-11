@@ -1,14 +1,16 @@
 import { create } from 'zustand';
 import { useApp } from '../store/app.ts';
+import { desktop } from './desktop.ts';
 
-export type WaveSource = 'own' | 'yandex' | 'online';
+export type MoraWaveSource = 'own' | 'yandex' | 'online';
+export type WaveSource = MoraWaveSource | 'spotify';
 
 const STORAGE_KEY = 'mora.wave.source';
 
 function savedSource(): WaveSource | null {
   try {
     const source = localStorage.getItem(STORAGE_KEY);
-    return source === 'own' || source === 'yandex' || source === 'online' ? source : null;
+    return source === 'own' || source === 'yandex' || source === 'online' || (source === 'spotify' && desktop?.openSpotifyUrl) ? source : null;
   } catch {
     return null;
   }

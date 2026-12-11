@@ -29,6 +29,7 @@ export interface DesktopBridge {
   appUpdateInstall(): Promise<AppUpdateStatus>;
   openReleaseNotes?(): Promise<void>;
   openYandexToken?(): Promise<void>;
+  openSpotifyUrl?(url: string): Promise<void>;
   onAppUpdate(cb: (status: AppUpdateStatus) => void): () => void;
   resolverStatus(): Promise<ResolverStatus>;
   resolverCheck(): Promise<ResolverStatus>;

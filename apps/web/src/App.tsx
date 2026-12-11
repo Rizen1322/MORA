@@ -8,6 +8,8 @@ import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard }
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
+import { SpotifyPlayer } from './components/SpotifyPlayer.tsx';
+import { spotifyCommand, useSpotifyPlayback } from './lib/spotify-player.ts';
 import { OPEN_APPEARANCE_EDITOR, type LayoutArea } from './lib/player-custom.ts';
 import { OPEN_COMMAND_PALETTE } from './lib/command-palette.ts';
 import { QueuePanel } from './components/QueuePanel.tsx';
@@ -31,6 +33,7 @@ const WavePage = lazy(() => import('./pages/Wave.tsx').then(m => ({ default: m.W
 const HistoryPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.HistoryPage })));
 const LikedPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.LikedPage })));
 const PlaylistPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.PlaylistPage })));
+const SpotifyPage = lazy(() => import('./pages/Spotify.tsx').then(module => ({ default: module.SpotifyPage })));
 const SourcesPage = lazy(() => import('./pages/Sources.tsx').then(m => ({ default: m.SourcesPage })));
 const MorePage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.MorePage })));
 const SettingsPage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.SettingsPage })));
@@ -111,8 +114,10 @@ function PageContent() {
       return <LikedPage />;
     case 'history':
       return <HistoryPage />;
+    case 'spotify':
+      return <SpotifyPage />;
     case 'sources':
-      return <SourcesPage />;
+      return parts[1] === 'spotify' ? <SpotifyPage /> : <SourcesPage />;
     case 'settings':
       return <SettingsPage tab={parts[1] === 'automix' ? 'automix' : parts[1] === 'integrations' ? 'integrations' : 'general'} />;
     case 'stats':
@@ -173,6 +178,21 @@ function useShortcuts() {
       // the phone has no in-app volume control to unmute with
       if ((action === 'volumeUp' || action === 'volumeDown' || action === 'mute') && systemVolume) return;
       e.preventDefault();
+      const spotify = useSpotifyPlayback.getState();
+      if (spotify.active) {
+        switch (action) {
+          case 'toggle': case 'next': case 'prev': void spotifyCommand(action); return;
+          case 'seekForward': case 'seekBack':
+            void spotifyCommand('seek', Math.min(spotify.playback?.duration ?? 0,
+              Math.max(0, (spotify.playback?.position ?? 0) + (action === 'seekForward' ? 5000 : -5000))));
+            return;
+          case 'volumeUp': case 'volumeDown':
+            void spotifyCommand('volume', Math.min(1, Math.max(0, spotify.volume + (action === 'volumeUp' ? 0.05 : -0.05))));
+            return;
+          case 'mute': void spotifyCommand('volume', spotify.volume ? 0 : 0.7); return;
+          case 'like': case 'queue': case 'fullPlayer': return;
+        }
+      }
       const p = controller.state;
       switch (action) {
         case 'toggle': controller.toggle(); break;
@@ -275,6 +295,7 @@ function AppContent() {
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const online = useApp((s) => s.serverOnline);
   const showMini = useShowMiniPlayer();
+  const spotifyActive = useSpotifyPlayback(s => s.active);
   useShortcuts();
   useEffect(() => {
     const st = useApp.getState();
@@ -306,13 +327,12 @@ function AppContent() {
         <CatalogPlaybackNotice />
         <Page />
       </main>
-      {queueOpen && <QueuePanel />}
+      {queueOpen && !spotifyActive && <QueuePanel />}
       {panel === 'sound' && <Suspense fallback={null}><SoundPanel /></Suspense>}
       {panel === 'lyrics' && <Suspense fallback={null}><LyricsPanel /></Suspense>}
-      <PlayerBar />
-      {showMini && <MiniPlayer />}
+      {spotifyActive ? <SpotifyPlayer compact={showMini} /> : <><PlayerBar />{showMini && <MiniPlayer />}</>}
       <TabBar />
-      {full && <FullPlayer />}
+      {full && !spotifyActive && <FullPlayer />}
       {appearance}
       {commandOpen && <Suspense fallback={null}><CommandPalette onClose={() => setCommandOpen(false)} /></Suspense>}
       <Suspense fallback={null}><VersionPanel /></Suspense>

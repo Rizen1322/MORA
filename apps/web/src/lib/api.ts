@@ -5,7 +5,8 @@ import type { CatalogAlbumPage, CatalogArtistPage, CatalogSearchResult, CatalogS
 import { nativePlaybackControls } from './playback-trace.ts';
 export interface ReactionSync { status: 'synced' | 'pending' | 'error' | 'local'; error?: string }
 export interface ReactionResult { value: number; sync?: ReactionSync }
-export interface YandexLikesJob { id: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; busy: boolean; total: number; done: number; failed: number; skipped: number; preparing: number; message: string }
+export type YandexLikesDestination = { playlistId: string } | { playlistName: string };
+export interface YandexLikesJob { playlist?: { id: string; name: string; exists: boolean }; id: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; busy: boolean; total: number; done: number; failed: number; skipped: number; preparing: number; message: string }
 
 export interface YearInReview {
   year: number;
@@ -147,6 +148,7 @@ export interface PlaylistDetail {
   name: string;
   description: string;
   yandexLinked?: boolean;
+  spotifyCount?: number;
   entries: { entryId: number; trackId: string; addedAt: number }[];
 }
 export interface YandexPlaylistPreview {
@@ -569,6 +571,28 @@ async function req<T>(method: string, url: string, body?: unknown, signal?: Abor
 }
 
 export const api = {
+  spotifyStatus: () => req<SpotifyStatus>('GET', '/api/desktop/spotify/status'),
+  spotifyLogin: (clientId: string) => req<{ url: string }>('POST', '/api/desktop/spotify/login', { clientId }),
+  spotifyDisconnect: () => req<{ ok: boolean }>('DELETE', '/api/desktop/spotify/session'),
+  spotifyToken: () => req<{ token: string }>('POST', '/api/desktop/spotify/token'),
+  spotifySearch: (q: string, offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/search?${new URLSearchParams({ q, offset: String(offset) })}`, undefined, signal),
+  spotifyPlaylists: (offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyPlaylist>>('GET', `/api/desktop/spotify/playlists?offset=${offset}`, undefined, signal),
+  spotifyPlaylist: (id: string, offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/playlists/${encodeURIComponent(id)}?offset=${offset}`, undefined, signal),
+  spotifyTop: (signal?: AbortSignal) => req<{ items: SpotifyTrack[] }>('GET', '/api/desktop/spotify/top', undefined, signal),
+  spotifyLikes: (offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/likes?offset=${offset}`, undefined, signal),
+  spotifyImportPreview: (url: string) => req<{ title: string; cover: string | null } | null>('POST', '/api/desktop/spotify/import/preview', { url }),
+  spotifyImport: (body: { url?: string; likes?: boolean; playlistId?: string; name?: string }) =>
+    req<{ playlistId: string; added: number; skipped: number; alreadyAdded: number }>('POST', '/api/desktop/spotify/import', body),
+  spotifyMoraPlaylist: (id: string, offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/mora-playlists/${encodeURIComponent(id)}?offset=${offset}`, undefined, signal),
+  removeSpotifyFromPlaylist: (id: string, entryId: number) =>
+    req<{ ok: boolean }>('DELETE', `/api/desktop/spotify/mora-playlists/${encodeURIComponent(id)}/${entryId}`),
+  spotifyPlay: (deviceId: string, selection: { uris: string[] } | { contextUri: string; position: number }) =>
+    req<void>('POST', '/api/desktop/spotify/play', { deviceId, ...selection }),
   publicSearch: (source: PublicSource, q: string, signal?: AbortSignal) => req<{ items: PublicTrack[] }>('GET', `/api/search/${source}?q=${encodeURIComponent(q)}`, undefined, signal),
   publicCatalog: (type: 'artist' | 'album', id: string, signal?: AbortSignal) => req<PublicCatalogPage>('GET', `/api/catalog/public/${type}s/${encodeURIComponent(id)}`, undefined, signal),
   soundCloudArtist: (id: string, signal?: AbortSignal) => req<SoundCloudArtistPage>('GET', `/api/catalog/soundcloud/artists/${encodeURIComponent(id)}`, undefined, signal),
@@ -660,7 +684,7 @@ export const api = {
   react: (id: string, value: number, localOnly = false) => req<ReactionResult>('POST', `/api/tracks/${encodeURIComponent(id)}/reaction`, { value, ...(localOnly ? { localOnly } : {}) }),
   orderFavorites: (trackIds: string[]) => req<{ ok: boolean }>('POST', '/api/library/favorites/order', { trackIds }),
   yandexLikesJob: () => req<YandexLikesJob | null>('GET', '/api/providers/yandex/likes/import'),
-  startYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import'),
+  startYandexLikes: (destination?: YandexLikesDestination) => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import', destination),
   pauseYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/pause'),
   cancelYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/cancel'),
   resumeYandexLikes: (retryFailed = false) => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/resume', { retryFailed }),
@@ -850,6 +874,16 @@ export const api = {
   installStemGpu: (acceptBytes: number) => req<StemGpu>('POST', '/api/stems/gpu', { acceptBytes }),
   removeStemGpu: () => req<StemGpu>('DELETE', '/api/stems/gpu'),
 };
+
+export interface SpotifyStatus {
+  connected: boolean; pending: boolean; error: string | null; clientId: string; redirect: string;
+}
+export interface SpotifyTrack {
+  id: string; uri: string; title: string; artist: string; duration: number; cover: string | null;
+  playable: boolean; position?: number; entryId?: number;
+}
+export interface SpotifyPlaylist { id: string; title: string; cover: string | null }
+interface SpotifyPage<T> { items: T[]; more: boolean }
 
 /** Uploads one file into the managed library (raw body, streamed). */
 export function uploadFile(file: File, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<{ trackId: string; duplicate: boolean; title: string }> {

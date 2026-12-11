@@ -284,6 +284,16 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 6,
+    name: 'Spotify playlist references',
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS spotify_playlist_tracks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      track_id TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_spotify_playlist_tracks ON spotify_playlist_tracks(playlist_id, id);`),
+  },
 ];
 
 /** Applies every pending migration; each migration, its version bump and meta.schema commit atomically. */

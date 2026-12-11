@@ -15,6 +15,7 @@ import { desktop } from '../lib/desktop.ts';
 import { PlaylistPreparation } from '../components/PlaylistPreparation.tsx';
 import { YandexPlaylistRefresh } from '../components/YandexPlaylistRefresh.tsx';
 import { useT } from '../i18n/index.ts';
+import { SpotifyMoraTracks } from '../components/SpotifyCollections.tsx';
 
 export function PlaylistPage() {
   const { tr } = useT();
@@ -89,11 +90,12 @@ export function PlaylistPage() {
     void saveOrder(ids);
   };
   const cover = tracks.find((t) => t.coverUrl)?.coverUrl ?? null;
+  const spotifyCount = desktop?.openSpotifyUrl ? pl.spotifyCount ?? 0 : 0;
 
   return (
     <div className="main-inner collection-studio playlist-studio">
       <a className="studio-back" href="#/library/playlists">{tr('Все плейлисты', 'All playlists')} <ArrowUpRight size={15} /></a>
-      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind={tr('Плейлист', 'Playlist')} title={pl.name} sub={`${tracksWord(tracks.length)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}`} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
+      <CollectionHeader disabled={reorder ? !tracks.length : !visibleRows.length} kind={tr('Плейлист', 'Playlist')} title={pl.name} sub={tracks.length ? `${tracksWord(tracks.length + spotifyCount)}, ${fmtTotal(tracks.reduce((a, t) => a + t.duration, 0))}` : tracksWord(spotifyCount)} cover={cover} seed={pl.id} onPlay={() => tracks.length && playHeader(false)} onShuffle={() => tracks.length && playHeader(true)}>
         <button className="btn btn-secondary btn-sm" disabled={tracks.length < 2} onClick={() => setMix(true)}>{tr('Собрать микс', 'Build mix')}</button>
         <button className="btn btn-ghost btn-sm" disabled={tracks.length < 2} onClick={() => setExportOpen(true)}><Export size={16} /> {tr('Экспорт DJ-микса', 'Export DJ mix')}</button>
         {reorder && <button className="btn btn-ghost btn-sm" onClick={() => setReorder(false)}><Check size={16} /> {tr('Готово', 'Done')}</button>}
@@ -130,7 +132,7 @@ export function PlaylistPage() {
       )}
       {exportOpen && <MixExportModal playlistId={pl.id} name={pl.name} onClose={() => setExportOpen(false)} />}
       {transitionEntry !== null && (() => { const at = rows.findIndex(r => r.e.entryId === transitionEntry); const a = rows[at], b = rows[at + 1]; return a && b ? <TransitionEditor key={`${id}:${a.e.entryId}:${b.e.entryId}`} from={a.t} to={b.t} edge={{ playlistId: id, fromItemId: a.e.entryId, toItemId: b.e.entryId }} onClose={() => setTransitionEntry(null)} /> : null; })()}
-      {!tracks.length && <div className="studio-empty"><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></div>}
+      {!tracks.length && !spotifyCount && <div className="studio-empty"><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></div>}
       {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в плейлисте', 'Search playlist')}</span><input type="search" placeholder={tr('Найти в плейлисте', 'Find in playlist')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
       {reorder ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 8 }} aria-label={tr('Изменение порядка', 'Reorder tracks')}>
@@ -193,6 +195,7 @@ export function PlaylistPage() {
           )}
         />
       )}
+      {spotifyCount > 0 && <SpotifyMoraTracks key={id} id={id} count={spotifyCount} />}
       {modal === 'rename' && (
         <PromptModal
           title={tr('Переименовать плейлист', 'Rename playlist')}

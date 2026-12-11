@@ -4,15 +4,16 @@ import { useT } from '../i18n/index.ts';
 import { fetchHomeRecommendations, type HomeRecommendations } from '../lib/home-recommendations.ts';
 import { asCatalog, SOURCE_LABEL } from '../lib/public-tracks.ts';
 import { publicTrackArtistLinks, trackArtistLinks, yandexRecommendationArtists } from '../lib/router.ts';
-import { useWaveSource, type WaveSource } from '../lib/wave-source.ts';
+import { useWaveSource, type MoraWaveSource } from '../lib/wave-source.ts';
 import { controller, useApp } from '../store/app.ts';
 import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
 import { Cover } from './common.tsx';
 import { ListeningSpotlight } from './ListeningSpotlight.tsx';
+import { SpotifyForYou } from './SpotifyDiscovery.tsx';
 import './HomeForYou.css';
 
 type RecommendationState = { key: string; result: HomeRecommendations | null; failed: boolean };
-const recommendations = new Map<WaveSource, RecommendationState>();
+const recommendations = new Map<MoraWaveSource, RecommendationState>();
 
 function itemKey(track: HomeRecommendations['tracks'][number]): string {
   if ('audioProvider' in track) return `${track.audioProvider}:${track.externalId}`;
@@ -20,8 +21,12 @@ function itemKey(track: HomeRecommendations['tracks'][number]): string {
 }
 
 export function HomeForYou() {
-  const { tr } = useT();
   const [source] = useWaveSource();
+  return source === 'spotify' ? <SpotifyForYou /> : <MoraForYou source={source} />;
+}
+
+function MoraForYou({ source }: { source: MoraWaveSource }) {
+  const { tr } = useT();
   const loaded = useApp((s) => s.loaded);
   const online = useApp((s) => s.serverOnline);
   const savedTrackCount = useApp((s) => s.order.length);

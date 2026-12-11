@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { kvGet, kvSet, openDb } from '../src/db.ts';
 
-const LATEST_VERSION = 5;
+const LATEST_VERSION = 6;
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -92,7 +92,7 @@ describe('versioned SQLite migrations', () => {
       expect(kvGet(db, 'desktopOnboardingPending', false)).toBe(true);
       expect(tables(db)).toEqual([
         'analysis', 'kv', 'meta', 'native_library_revisions', 'playlist_deletions', 'playlist_tracks', 'playlists', 'plays', 'providers', 'reactions',
-        'smart_playlists', 'track_bindings', 'track_sources', 'tracks', 'transition_cache',
+        'smart_playlists', 'spotify_playlist_tracks', 'track_bindings', 'track_sources', 'tracks', 'transition_cache',
         'transition_log', 'transition_recipes', 'watch_folders', 'yandex_playlist_sources', 'yandex_reaction_sync',
       ]);
       expect(columns(db, 'tracks')).toEqual(expect.arrayContaining(['saved', 'pinned']));

@@ -1,8 +1,8 @@
 import { desktop, YANDEX_TOKEN_URL } from '../lib/desktop.ts';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowClockwise, MagnifyingGlass, Plus, Check, ArrowSquareOut, Play, SpinnerGap, Heart } from '@phosphor-icons/react';
+import { ArrowClockwise, MagnifyingGlass, Plus, Check, ArrowSquareOut, Play, SpinnerGap, Heart, SpotifyLogo } from '@phosphor-icons/react';
 import { addBatch } from '../lib/batchImport.ts';
-import { api, type ExternalTrack, type ProviderInfo } from '../lib/api.ts';
+import { api, type ExternalTrack, type ProviderInfo, type SpotifyStatus } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Cover } from '../components/common.tsx';
@@ -47,17 +47,27 @@ export function SourcesPage() {
   const providers = useApp((s) => s.providers);
   const load = useApp((s) => s.loadProviders);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const [spotify, setSpotify] = useState<SpotifyStatus | null>();
+  const checkSpotify = async () => {
+    if (!desktop?.openSpotifyUrl) return;
+    try { setSpotify(await api.spotifyStatus()); }
+    catch { setSpotify(null); }
+  };
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void checkSpotify(); }, []);
   const order = ['yandex', 'local', 'youtube', 'soundcloud'];
   const available = order.map((id) => providers.find((p) => p.id === id)).filter((p): p is ProviderInfo => !!p);
-  const connected = available.filter((p) => p.status === 'connected').length;
+  const connected = available.filter((p) => p.status === 'connected').length + Number(!!spotify?.connected);
+  const total = available.length + Number(!!desktop?.openSpotifyUrl);
+  const spotifyLabel = spotify === undefined ? tr('Проверяем…', 'Checking…')
+    : spotify === null ? tr('Недоступно', 'Unavailable')
+    : spotify.connected ? tr('Вход выполнен', 'Signed in')
+    : spotify.pending ? tr('Ожидает входа', 'Awaiting sign-in') : tr('Требуется подключение', 'Sign in required');
   const yandex = providers.find((p) => p.id === 'yandex');
   return (
     <div className="main-inner prefs-page">
       <h1 className="page-title">{tr('Источники', 'Sources')}</h1>
-      <p className="page-intro">{tr('Яндекс Музыка, свои файлы, YouTube Music и SoundCloud. Треки из подключённых источников заранее готовятся к сведению.', 'Yandex Music, local files, YouTube Music, and SoundCloud. Tracks from connected sources are prepared in advance for mixing.')}</p>
+      <p className="page-intro">{tr('Подключайте музыкальные сервисы и добавляйте файлы в медиатеку.', 'Connect music services and add files to your library.')}</p>
       {yandex && !yandex.requiresNativeConnection && yandex.status !== 'connected' && (
         <div className="src-token-callout">
           <div>
@@ -70,13 +80,13 @@ export function SourcesPage() {
         </div>
       )}
       <div className="src-toolbar">
-        <span className="small muted tnum" role="status">{available.length ? tr(`Подключено ${connected} из ${available.length}`, `Connected ${connected} of ${available.length}`) : tr('Проверяем источники…', 'Checking sources…')}</span>
+        <span className="small muted tnum" role="status">{available.length ? tr(`Подключено ${connected} из ${total}`, `Connected ${connected} of ${total}`) : tr('Проверяем источники…', 'Checking sources…')}</span>
         <button
           className="btn btn-ghost btn-sm"
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            await load(true);
+            await Promise.all([load(true), checkSpotify()]);
             setBusy(false);
           }}
         >
@@ -84,6 +94,19 @@ export function SourcesPage() {
         </button>
       </div>
       <div className="src-grid">
+        {desktop?.openSpotifyUrl && <article className="src-card src-card-primary" aria-labelledby="src-spotify">
+          <header className="src-head">
+            <div className="src-title source-service-title">
+              <SpotifyLogo size={24} aria-hidden="true" />
+              <div><h2 id="src-spotify">Spotify</h2><p className="src-meta">{tr('Официальный API', 'Official API')}</p></div>
+            </div>
+            <span className={'src-status' + (spotify?.connected ? ' ok' : spotify === null ? ' warn' : '')}><i aria-hidden="true" />{spotifyLabel}</span>
+          </header>
+          <p className="src-text">{tr('Поиск, плейлисты и любимые треки. Для воспроизведения нужен Spotify Premium.', 'Search, playlists, and liked tracks. Spotify Premium is required for playback.')}</p>
+          <div className="src-actions"><a className="btn btn-primary" href="#/sources/spotify">
+            {spotify?.connected ? tr('Открыть каталог Spotify', 'Open Spotify catalog') : tr('Подключить Spotify', 'Connect Spotify')}
+          </a></div>
+        </article>}
         {available.map((p) => (
           <SourceCard key={p.id} p={p} />
         ))}

@@ -149,6 +149,7 @@
     appUpdateCancel: updateAction('cancel'), onAppUpdate: subscribe(updateListeners),
     openReleaseNotes: () => shell('open-release-notes'),
     openYandexToken: () => shell('open-yandex-token'),
+    openSpotifyUrl: url => shell('open-spotify-url', url),
     appUpdateInstall: async () => {
       const status = await invoke('/api/desktop/app-update');
       if (status.phase !== 'downloaded') throw Error('Сначала скачайте обновление');

@@ -283,8 +283,11 @@
   .src-card-primary .yandex-integration:last-of-type .setting { grid-column: 1 / -1; }
 }
 
-.src-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.src-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .src-title { min-width: 0; }
+.source-service-title { display: flex; align-items: center; gap: 12px; }
+.source-service-title > svg { flex: none; }
+.source-service-title p { margin: 2px 0 0; }
 .src-title h2 { margin: 0; font-family: var(--font-ui); font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; overflow-wrap: anywhere; }
 .src-meta { margin-top: 2px; font-size: 13px; color: var(--text-3); overflow-wrap: anywhere; }
 

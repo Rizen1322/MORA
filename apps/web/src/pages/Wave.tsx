@@ -1,6 +1,6 @@
 import { cloneElement, useMemo, useState, type HTMLAttributes, type ReactElement } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Lightning } from '@phosphor-icons/react';
+import { Play, Pause, Waveform, SkipForward, HeartBreak, Heart, ArrowUpRight, SlidersHorizontal, MusicNotes, Lightning, SpotifyLogo } from '@phosphor-icons/react';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, Swap } from '../components/common.tsx';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
@@ -13,7 +13,9 @@ import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
 import { startRadio, useRadio } from '../lib/radio.ts';
-import { useWaveSource } from '../lib/wave-source.ts';
+import { useWaveSource, type MoraWaveSource, type WaveSource } from '../lib/wave-source.ts';
+import { desktop } from '../lib/desktop.ts';
+import { SpotifyWave } from '../components/SpotifyDiscovery.tsx';
 import { react } from '../components/TrackList.tsx';
 import { fmtTime, methodShort, tracksWord } from '../lib/format.ts';
 import { useT } from '../i18n/index.ts';
@@ -40,6 +42,26 @@ function WaveTrackProgress() {
 }
 
 export function WavePage() {
+  const [source, setSource] = useWaveSource();
+  const { t } = useT();
+  const yandex = useApp(s => s.providers.some(p => p.id === 'yandex' && (p.status === 'connected' || p.hasSecret)));
+  return source === 'spotify'
+    ? <div className="main-inner wave-studio"><header className="ws-header"><h1>{t('nav.wave')}</h1></header>
+      <ListeningSpotlight as="section" className="ws-console"><WaveSources source={source} yandex={yandex} setSource={setSource} /><SpotifyWave /></ListeningSpotlight></div>
+    : <MoraWavePage source={source} setSource={setSource} />;
+}
+
+function WaveSources({ source, yandex, setSource }: { source: WaveSource; yandex: boolean; setSource: (source: WaveSource) => void }) {
+  const { tr } = useT();
+  return <div className="ws-source" role="group" aria-label={tr('Источник музыки', 'Music source')}>
+    <button aria-pressed={source === 'own'} onClick={() => setSource('own')}><MusicNotes size={16} /> {tr('Моя коллекция', 'My library')}</button>
+    <button aria-pressed={source === 'online'} onClick={() => setSource('online')}><Waveform size={16} /> {tr('Онлайн-радио', 'Online radio')}</button>
+    <button aria-pressed={source === 'yandex'} disabled={!yandex} title={!yandex ? tr('Подключите Яндекс Музыку в источниках', 'Connect Yandex Music in Sources') : undefined} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')} <ArrowUpRight size={14} /></button>
+    {desktop?.openSpotifyUrl && <button aria-pressed={source === 'spotify'} onClick={() => setSource('spotify')}><SpotifyLogo size={16} /> Spotify</button>}
+  </div>;
+}
+
+function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource: (source: WaveSource) => void }) {
   const { t: tx, tr, language } = useT();
   const { wave, blocks, frames } = usePlayerCustom();
   const isEn = language === 'en';
@@ -54,7 +76,6 @@ export function WavePage() {
   const order = useApp((s) => s.order);
   const count = order.length;
   const tracks = useApp((s) => s.tracks);
-  const [source, setSource] = useWaveSource();
   const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const [saving, setSaving] = useState(false);
   const yandexConnected = providers.some((x) => x.id === 'yandex' && (x.status === 'connected' || x.hasSecret && x.status === 'error'));
@@ -84,11 +105,7 @@ export function WavePage() {
     source: (
     <section className="ws-stage" aria-labelledby="wave-station">
       <h2 id="wave-station">{tr('Источник', 'Source')}</h2>
-      <div className="ws-source" role="group" aria-label={tr('Источник музыки', 'Music source')}>
-        <button aria-pressed={source === 'own'} onClick={() => setSource('own')}><MusicNotes size={16} /> {tr('Моя коллекция', 'My library')}</button>
-        <button aria-pressed={source === 'online'} onClick={() => setSource('online')}><Waveform size={16}/> {tr('Онлайн-радио', 'Online radio')}</button>
-        <button aria-pressed={source === 'yandex'} disabled={!yandexConnected} title={!yandexConnected ? tr('Подключите Яндекс Музыку в настройках', 'Connect Yandex Music in Sources') : undefined} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')} <ArrowUpRight size={14} /></button>
-      </div>
+      <WaveSources source={source} yandex={yandexConnected} setSource={setSource} />
       <div className="ws-launch-row">
         <button className="ws-launch" disabled={!selectedActive && (p.waveLoading || radio.loading || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
           {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}

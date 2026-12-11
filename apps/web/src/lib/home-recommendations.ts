@@ -1,6 +1,6 @@
 import { api, type AppSettings, type ExternalTrack, type PublicTrack, type Track } from './api.ts';
 import { artistsOf, radioIdentity, rankRadio, tasteSeeds } from './radio-taste.ts';
-import type { WaveSource } from './wave-source.ts';
+import type { MoraWaveSource } from './wave-source.ts';
 
 const LIMIT = 5;
 
@@ -33,7 +33,7 @@ async function soundCloudRecommendations(seeds: Track[], signal: AbortSignal): P
   return found.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
 }
 
-export async function fetchHomeRecommendations(source: WaveSource, tracks: Map<string, Track>, tuning: AppSettings['wave'] | undefined, signal: AbortSignal): Promise<HomeRecommendations> {
+export async function fetchHomeRecommendations(source: MoraWaveSource, tracks: Map<string, Track>, tuning: AppSettings['wave'] | undefined, signal: AbortSignal): Promise<HomeRecommendations> {
   if (source === 'own') {
     if (![...tracks.values()].some((track) => track.saved !== false && track.status === 'ok' && track.reaction >= 0)) return { kind: source, tracks: [] };
     const { picks } = await api.waveNext({ currentId: null, session: [], count: LIMIT, preview: true }, signal);

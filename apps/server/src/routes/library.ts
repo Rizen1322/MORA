@@ -214,7 +214,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   app.get('/api/playlists', async () => {
     const rows = q(
       db,
-      `SELECT p.*, COUNT(pt.id) AS count, (SELECT t.cover_id FROM playlist_tracks x JOIN tracks t ON t.id = x.track_id WHERE x.playlist_id = p.id AND t.cover_id IS NOT NULL ORDER BY x.position LIMIT 1) AS cover,
+      `SELECT p.*, COUNT(pt.id) + (SELECT COUNT(*) FROM spotify_playlist_tracks sp WHERE sp.playlist_id = p.id) AS count, (SELECT t.cover_id FROM playlist_tracks x JOIN tracks t ON t.id = x.track_id WHERE x.playlist_id = p.id AND t.cover_id IS NOT NULL ORDER BY x.position LIMIT 1) AS cover,
        (SELECT t.id FROM playlist_tracks x JOIN tracks t ON t.id = x.track_id WHERE x.playlist_id = p.id AND t.provider IN ('youtube', 'soundcloud') ORDER BY x.position LIMIT 1) AS cover_track
        FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id GROUP BY p.id ORDER BY p.updated_at DESC`,
     ).all() as { id: string; name: string; description: string; created_at: number; updated_at: number; count: number; cover: string | null; cover_track: string | null }[];
@@ -249,6 +249,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     }[];
     return { id: p.id, name: p.name, description: p.description, createdAt: p.created_at, updatedAt: p.updated_at,
       yandexLinked: !!s.imports.yandexSource(p.id),
+      spotifyCount: Number(q(db, 'SELECT COUNT(*) AS count FROM spotify_playlist_tracks WHERE playlist_id = ?').get(p.id)?.count ?? 0),
       entries: entries.map((e) => ({ entryId: e.id, trackId: e.track_id, addedAt: e.added_at })) };
   });
 

@@ -86,3 +86,10 @@
   .lyrics-loading-line { animation: none; }
  }
 }
+
+.likes-import-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.likes-import-form .field { flex: 1 1 200px; max-width: 300px; margin: 0; }
+.likes-import-form :is(.input, .select) { width: 100%; min-height: 44px; }
+.likes-import-form .btn { min-height: 44px; }
+.likes-import-progress-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.likes-import-progress .likes-import-actions { margin-top: 8px; }

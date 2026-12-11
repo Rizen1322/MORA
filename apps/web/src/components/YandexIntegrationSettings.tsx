@@ -42,9 +42,9 @@ export function YandexIntegrationSettings() {
           onChange={(v) => set({ syncDislikes: v })}
         />
         <Toggle
-          title="Импорт лайков в медиатеку"
-          desc="Перенос всей коллекции лайков Яндекса в «Любимое» MORA с подготовкой полных треков."
-          label="Импорт лайков в медиатеку"
+          title="Импорт лайков"
+          desc="Разрешить перенос лайков Яндекса в «Любимое» или выбранный плейлист MORA."
+          label="Импорт лайков"
           checked={y.importLikes}
           onChange={(v) => set({ importLikes: v })}
         />
