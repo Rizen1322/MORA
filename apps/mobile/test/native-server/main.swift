@@ -54,7 +54,8 @@ func evaluate(_ script: String) -> Any {
 }
 
 server.start()
-server.send(["t": "secret-key", "key": NSNull()])
+// Use a disposable 32-byte key for this temporary profile, matching the Keychain handoff.
+server.send(["t": "secret-key", "key": String(repeating: "ab", count: 32)])
 _ = wait("ready") { $0["t"] as? String == "ready" }
 
 let health = request("GET", "/api/health")
