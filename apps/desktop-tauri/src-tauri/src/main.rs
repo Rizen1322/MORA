@@ -388,7 +388,7 @@ fn spawn_backend(profile: &Path, resources: &Path, token: &str, pcm: &str, port:
     let node = env::var_os("AUTOMIX_NODE_PATH").map(PathBuf::from).unwrap_or_else(|| resources.join("node/node.exe"));
     let entry = env::var_os("AUTOMIX_BACKEND_ENTRY").map(PathBuf::from).unwrap_or_else(|| resources.join("backend/tauri-backend.mjs"));
     let network = env::var_os("AUTOMIX_NETWORK_RUST").map(PathBuf::from).unwrap_or_else(|| resources.join("network/mora-network.exe"));
-    let old: Value = fs::read(profile.join("desktop.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let old = profile::read_settings(profile)?;
     let data = old["dataDir"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| profile.join("data"));
     recover_data_dir(&data)?;
     let key = secrets::secret_key(profile)?;
@@ -783,6 +783,7 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
         Some(path) => PathBuf::from(path),
         None => env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("Не найдена папка MORA")?.join("resources"),
     };
+    let initial = profile::read_settings(&profile)?;
     let token = random_hex()?; let pcm = random_hex()?;
     // Keep the loopback origin stable between launches. WebView2 scopes localStorage
     // (player customisation, collapsed panels) by origin, so a new random port each
@@ -796,7 +797,6 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
     let (mut child, port, recovery) = started?;
     if preferred != Some(port) { let _ = fs::write(profile.join("backend-port"), port.to_string()); }
     offer_recovery(&mut child, recovery);
-    let initial: Value = fs::read(profile.join("desktop.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut saved: Value = fs::read(profile.join("tauri-window.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
     if !saved.is_object() { saved = json!({}); }
     if saved["window"].is_null() && initial["window"].is_object() { saved["window"] = initial["window"].clone(); }

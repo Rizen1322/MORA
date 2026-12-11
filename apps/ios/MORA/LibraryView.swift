@@ -9,10 +9,13 @@ struct LibraryView: View {
     @State private var query = ""
 
     private var tracks: [LocalTrack] {
-        library.tracks.filter { (!likedOnly || $0.liked) && $0.matches(query) }
+        let source = likedOnly ? library.likedTracks : library.tracks
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return search.isEmpty ? source : source.filter { $0.matches(search) }
     }
 
     var body: some View {
+        let tracks = tracks
         List {
             if !searching {
                 Picker("Раздел медиатеки", selection: $likedOnly) {

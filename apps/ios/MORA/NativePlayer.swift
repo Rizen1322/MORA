@@ -11,11 +11,15 @@ final class NativePlayer: NSObject, ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var position: Double = 0
     @Published var error: String?
+    @Published var checkpointError: String?
     private var engine = AVAudioEngine()
     private var node = AVAudioPlayerNode()
+    private var connectedFormat: AVAudioFormat?
     private var file: AVAudioFile?
     private var library: LocalLibrary?
     private var queue: [LocalTrack] = []
+    private var queueRevision = UUID()
+    private var savedQueueRevision: UUID?
     private var index = 0
     private var startOffset: Double = 0
     private var generation = 0
@@ -24,7 +28,7 @@ final class NativePlayer: NSObject, ObservableObject {
     private var commands: [(MPRemoteCommand, Any)] = []
     private var artwork: MPMediaItemArtwork?
     private var lastInfoSecond = -1
-    private var lastCheckpoint = Date.distantPast
+    private var lastCheckpointAttempt = Date.distantPast
 
     override init() {
         super.init()
@@ -40,14 +44,13 @@ final class NativePlayer: NSObject, ObservableObject {
 
     private func attachGraph() {
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: nil)
-        // Provisional headroom until measured LUFS/true-peak normalization is ported.
-        engine.mainMixerNode.outputVolume = 0.5
+        connectedFormat = nil
     }
 
     func play(_ track: LocalTrack, from tracks: [LocalTrack], library: LocalLibrary) {
         guard let selected = tracks.firstIndex(where: { $0.id == track.id }) else { return }
         self.library = library; queue = tracks; index = selected
+        queueRevision = UUID()
         loadCurrent()
     }
 
@@ -56,12 +59,13 @@ final class NativePlayer: NSObject, ObservableObject {
         guard current == nil, queue.isEmpty else { return }
         self.library = library
         do {
-            guard let saved = try PlaybackBookmarkStore(directory: library.directory).load() else { return }
-            let byID = Dictionary(library.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            guard let saved = try PlaybackBookmarkStore(directory: library.directory).load(onPositionError: {
+                checkpointError = "Не удалось восстановить последнюю позицию: \($0.localizedDescription)"
+            }) else { return }
             var restored: [LocalTrack] = []
             var selected: Int?
             for (i, id) in saved.queue.enumerated() {
-                guard let track = byID[id] else { continue }
+                guard let track = library.track(id: id) else { continue }
                 restored.append(track)
                 if i == saved.index { selected = restored.count - 1 }
             }
@@ -78,11 +82,21 @@ final class NativePlayer: NSObject, ObservableObject {
 
     func checkpoint(force: Bool = true) {
         guard let library = library, queue.indices.contains(index), current?.id == queue[index].id else { return }
-        if !force && Date().timeIntervalSince(lastCheckpoint) < 10 { return }
-        lastCheckpoint = Date()
+        if !force && Date().timeIntervalSince(lastCheckpointAttempt) < 10 { return }
+        lastCheckpointAttempt = Date()
+        let store = PlaybackBookmarkStore(directory: library.directory)
+        let savedPosition = min(86400, max(0, position))
         do {
-            try PlaybackBookmarkStore(directory: library.directory).save(PlaybackBookmark(queue: queue.map(\.id), index: index, position: min(86400, max(0, position))))
-        } catch { self.error = "Не удалось сохранить позицию: \(error.localizedDescription)" }
+            if savedQueueRevision == queueRevision {
+                try store.savePosition(savedPosition, index: index, revision: queueRevision)
+            } else {
+                try store.saveQueue(PlaybackBookmark(queue: queue.map(\.id), index: index, position: savedPosition), revision: queueRevision)
+                savedQueueRevision = queueRevision
+            }
+            if checkpointError != nil { checkpointError = nil }
+        } catch {
+            checkpointError = "Не удалось сохранить позицию: \(error.localizedDescription)"
+        }
     }
 
     private func loadCurrent(at seconds: Double = 0) {
@@ -132,18 +146,22 @@ final class NativePlayer: NSObject, ObservableObject {
         try session.setActive(true)
     }
     private func schedule(at seconds: Double, playing: Bool) throws {
-        guard let file = file, file.length > 0 else { return }
+        guard let file = file, file.length > 0 else { throw CocoaError(.fileReadCorruptFile) }
         generation += 1
         let token = generation
         node.stop()
-        engine.stop()
         let rate = file.processingFormat.sampleRate
         let bounded = min(max(0, seconds), Double(file.length - 1) / rate)
         let start = min(file.length - 1, max(0, AVAudioFramePosition(bounded * rate)))
         startOffset = Double(start) / rate; position = startOffset
-        // Explicit file format lets the engine convert 44.1/48/96 kHz to the hardware rate.
-        engine.disconnectNodeOutput(node)
-        engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
+        // The mixer converts the file format to the hardware rate.
+        if connectedFormat?.isEqual(file.processingFormat) != true {
+            engine.stop()
+            if connectedFormat != nil { engine.disconnectNodeOutput(node) }
+            engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
+            engine.mainMixerNode.outputVolume = 0.5
+            connectedFormat = file.processingFormat
+        }
         let remaining = file.length - start
         guard remaining <= Int64(UInt32.max) else { throw CocoaError(.fileReadTooLarge) }
         node.scheduleSegment(file, startingFrame: start, frameCount: AVAudioFrameCount(remaining), at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in

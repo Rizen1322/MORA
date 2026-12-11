@@ -47,6 +47,7 @@ struct PlayerView: View {
         NavigationStack {
             ScrollView {
                 if let track = player.current {
+                    let liked = library.isLiked(id: track.id)
                     VStack(alignment: .leading, spacing: 24) {
                         Artwork(track: track, library: library).aspectRatio(1, contentMode: .fit)
                             .frame(maxWidth: 340).clipShape(RoundedRectangle(cornerRadius: 26)).frame(maxWidth: .infinity)
@@ -56,8 +57,8 @@ struct PlayerView: View {
                                 Text(track.artist).font(.title3).foregroundStyle(MORAStyle.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             Button { library.toggleLike(track) } label: {
-                                Image(systemName: liked(track) ? "heart.fill" : "heart").font(.title2).frame(minWidth: 44, minHeight: 44)
-                            }.accessibilityLabel(liked(track) ? "Убрать из любимого" : "В любимое")
+                                Image(systemName: liked ? "heart.fill" : "heart").font(.title2).frame(minWidth: 44, minHeight: 44)
+                            }.accessibilityLabel(liked ? "Убрать из любимого" : "В любимое")
                         }
                         VStack(spacing: 4) {
                             Slider(value: Binding(get: { seeking ?? player.position }, set: { seeking = $0 }), in: 0...max(1, track.duration), onEditingChanged: { editing in
@@ -102,7 +103,6 @@ struct PlayerView: View {
         }.tint(MORAStyle.accent).onChange(of: player.current?.id) { _, _ in seeking = nil }
     }
 
-    private func liked(_ track: LocalTrack) -> Bool { library.tracks.first(where: { $0.id == track.id })?.liked == true }
 }
 
 private struct SystemVolume: UIViewRepresentable {
