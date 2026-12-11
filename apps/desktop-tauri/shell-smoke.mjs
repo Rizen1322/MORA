@@ -29,6 +29,11 @@ try {
   const cdp = await connect(page.webSocketDebuggerUrl);
   try {
     await cdp.waitFor('!!window.automixDesktop && document.documentElement.classList.contains("desktop")', { timeoutMs: 45000 });
+    await cdp.waitFor('!!document.querySelector(".ob-step-0 .ob-secondary")');
+    assert.equal(await cdp.evaluate("fetch('/api/desktop/onboarding').then(r=>r.json()).then(x=>x.pending)"), true);
+    await cdp.evaluate("document.querySelector('.ob-step-0 .ob-secondary').click()");
+    await cdp.waitFor('!!document.querySelector(".titlebar")');
+    assert.equal(await cdp.evaluate("fetch('/api/desktop/onboarding').then(r=>r.json()).then(x=>x.pending)"), false);
     assert.equal(await cdp.evaluate('document.hidden'), true);
     assert.equal(await cdp.evaluate('typeof window.automixDesktop.exportPlaylists'), 'function');
     assert.equal(await cdp.evaluate("getComputedStyle(document.querySelector('a[href=\"#/library\"]')).webkitUserDrag"), 'none');
@@ -52,6 +57,13 @@ try {
     await cdp.waitFor('document.documentElement.classList.contains("compact")');
     assert.equal(await cdp.evaluate('getComputedStyle(document.querySelector(".window-controls")).display'), 'flex');
     assert.equal(await cdp.evaluate('window.automixDesktop.setCompact(false).then(x => x.on)'), false);
+    await cdp.evaluate("window.__TAURI_INTERNALS__.invoke('desktop_action',{action:'window-focus'})");
+    await cdp.evaluate("window.automixDesktop.windowCommand('maximize')");
+    assert.equal(await cdp.evaluate('window.automixDesktop.getSettings().then(x => x.maximized)'), true);
+    assert.equal(await cdp.evaluate('window.automixDesktop.setCompact(true).then(x => x.on)', { timeoutMs: 10000 }), true);
+    assert.equal(await cdp.evaluate('window.automixDesktop.getSettings().then(x => x.maximized)'), false);
+    assert.equal(await cdp.evaluate('window.automixDesktop.setCompact(false).then(x => x.on)', { timeoutMs: 10000 }), false);
+    assert.equal(await cdp.evaluate('window.automixDesktop.getSettings().then(x => x.maximized)'), true);
     await cdp.evaluate('window.automixDesktop.restartBackend()');
     assert.equal(await cdp.evaluate('window.automixDesktop.nativeMix.state().then(x => x.active)'), false);
     const second = spawn(child.spawnfile, [], { windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] });

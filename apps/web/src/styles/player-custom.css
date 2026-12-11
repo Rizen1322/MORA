@@ -85,6 +85,25 @@
   transform: translate(-50%, -50%) scale(1);
 }
 
+.mini-wave-strip :is(.simple-seek.is-mini, .wf-seekbar.is-mini, .seekbar.is-mini) { height: 18px; }
+.mini-wave-strip .simple-seek.is-mini .simple-seek-track { height: 4px; }
+.mini-wave-strip .simple-seek:is(:hover, :focus-visible, .is-dragging) .simple-seek-track { height: 8px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .mini-wave-strip :is(.simple-seek-track, .wf-canvas, .seekbar .track) {
+    transform: scaleX(var(--mini-stretch, 1));
+    transform-origin: var(--mini-stretch-origin, center);
+    transition: transform 330ms cubic-bezier(.2, 1.65, .42, 1), height 150ms var(--ease);
+  }
+  :root:not([data-motion="reduced"]) .mini-wave-strip[data-stretching] :is(.simple-seek-track, .wf-canvas, .seekbar .track) {
+    transition: height 110ms var(--ease);
+  }
+}
+:root[data-motion="reduced"] .mini-wave-strip .simple-seek-track { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mini-wave-strip .simple-seek-track { transition: none; }
+}
+
 /* Defaults use low specificity so the editor can target a component by class. */
 .app {
   color: var(--text);
@@ -345,6 +364,7 @@
 
 .pc-tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 8px;
   padding: 12px 22px 0;
   border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
@@ -730,7 +750,7 @@
 
 /* Mounted MORA Plugin Widgets */
 .fp-backdrop,
-.fp-cover-backdrop {
+.fp-layered-backdrop {
   opacity: var(--mora-ambient-strength, 1);
 }
 
@@ -794,3 +814,155 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Layout V2: ordered DOM keeps keyboard focus in visual order. */
+@media (min-width: 768px) {
+  .player-bar.studio-dock { grid-template-columns: var(--dock-custom-columns, minmax(0, 1fr) minmax(205px, 1.22fr) minmax(0, 1fr)); }
+  .full-player[data-cover-pos="right"] .fp-body { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  .full-player[data-cover-pos="right"] .fp-art-stage { grid-area: 1 / 2; }
+  .full-player[data-cover-pos="right"] .fp-info { grid-area: 1 / 1; }
+}
+.full-player[data-cover-hidden] .fp-body { grid-template-columns: minmax(0, 720px); justify-content: center; }
+.full-player[data-cover-hidden] .fp-info { grid-area: auto; }
+.sidebar .mora-custom-block { flex-shrink: 0; margin-inline: 5px; }
+.sidebar-collapsed .sidebar .mora-custom-block { display: none; }
+
+.pc-modal { width: min(760px, 100%); }
+.pc-version { display: inline-block; vertical-align: 2px; margin-inline-start: 4px; padding: 3px 7px; color: var(--accent); background: var(--accent-wash); border-radius: 7px; font-size: 10px; }
+.pc-tabs { overflow-x: auto; }
+.pc-tab { flex-shrink: 0; }
+.pc-tab:hover, .pc-seg-btn:hover, .pc-preset-card:hover { background: var(--tint-hover); }
+.pc-modal :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.pc-modal .icon-btn { border-radius: 9px; }
+.pc-layout-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.pc-layout-options { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.pc-layout-options > summary { cursor: pointer; font-size: 13px; }
+.pc-layout-options > .pc-label { margin-block: 14px 8px; }
+.pc-block-row[data-hidden-block] .pc-block-visibility { color: var(--text-3); }
+.pc-delete:hover { color: #ff9585; }
+.pc-backdrop-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.pc-backdrop-grid [aria-pressed="true"] { border-color: var(--accent); background: var(--accent-wash); }
+.pc-backdrop-sample { display: block; width: 100%; aspect-ratio: 4 / 1; margin-bottom: 5px; border-radius: 8px; background: radial-gradient(ellipse at 32% 28%, #56868e, transparent 63%), radial-gradient(ellipse at bottom right, #5f365e, #18212e); }
+[data-backdrop-preview="cover"] .pc-backdrop-sample { background: radial-gradient(ellipse at 25% 15%, #b37362, transparent 66%), linear-gradient(140deg, #553643, #181d38); }
+[data-backdrop-preview="amoled"] .pc-backdrop-sample { background: radial-gradient(ellipse at 25% 100%, #153b36, black 68%); }
+[data-backdrop-preview="spectrum"] .pc-backdrop-sample { background: linear-gradient(0deg, #15443e, transparent 65%), repeating-linear-gradient(90deg, #2b5b5e 0 2%, #172126 2% 5%); }
+[data-backdrop-preview="aurora"] .pc-backdrop-sample { background: radial-gradient(ellipse at 47% -25%, #76beab, transparent 72%), radial-gradient(ellipse at 85% 0%, #456896, transparent 67%), #121c24; }
+.pc-reaction { grid-template-columns: minmax(80px, 200px) auto; }
+@media (min-width: 560px) { .pc-areas { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+.full-player[data-backdrop-mode] { background: #080c10; }
+.full-player[data-backdrop-mode="amoled"] { background: #000; }
+.full-player[data-backdrop-mode="shader"] .fp-backdrop {
+  background: radial-gradient(ellipse at 18% 24%, rgb(var(--art) / .64), transparent 68%), radial-gradient(ellipse at 82% 100%, rgb(var(--art-2) / .68), transparent 65%);
+}
+.fp-layered-backdrop { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
+.fp-cover-field { position: absolute; inset: -10%; filter: blur(clamp(36px, 7vw, 95px)) saturate(1.35) brightness(.46); transform: scale(calc(1 + .045 * var(--backdrop-pulse, 0))); }
+.fp-cover-field img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.fp-backdrop-aura {
+  position: absolute;
+  inset: -6%;
+  background: radial-gradient(ellipse at 20% 28%, rgb(var(--art) / .6), transparent 63%), radial-gradient(ellipse at 82% 82%, rgb(var(--art-2) / .55), transparent 59%);
+  opacity: calc(.54 + .3 * var(--backdrop-pulse, 0));
+  transform: scale(calc(1 + .08 * var(--backdrop-pulse, 0)));
+}
+[data-mode="amoled"] .fp-backdrop-aura { background: radial-gradient(ellipse at 25% 103%, rgb(var(--art) / .62), transparent 48%); opacity: calc(.24 + .38 * var(--backdrop-pulse, 0)); }
+[data-mode="aurora"] .fp-backdrop-aura { background: radial-gradient(ellipse at 50% -18%, rgb(var(--art) / .76), transparent 52%), radial-gradient(ellipse at 86% 0%, rgb(var(--art-2) / .64), transparent 50%); }
+.fp-layered-backdrop .fp-aurora { position: absolute; inset: 0 0 auto; height: 64%; opacity: calc(.84 + .16 * var(--backdrop-pulse, 0)); }
+.fp-layered-backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, #0005, transparent 26%, #0007 100%); }
+.fp-spectrum { position: absolute; inset: auto 5% 0; height: min(45vh, 360px); display: grid; grid-template-columns: repeat(16, 1fr); align-items: end; gap: clamp(4px, 1.1vw, 18px); }
+.fp-spectrum i { height: 100%; transform-origin: bottom; transform: scaleY(calc(.04 + .96 * var(--band, 0))); border-radius: 12px 12px 0 0; background: linear-gradient(rgb(var(--art-2) / .52), rgb(var(--art) / .12)); }
+
+/* The on-screen editor is portalled outside the themed app so it stays usable. */
+.layout-crosshair, .layout-edit-toolbar { position: fixed; z-index: 110; }
+.layout-crosshair { inset: 0; pointer-events: none; overflow: hidden; color: #a7f3d9; }
+.layout-crosshair > i { display: none; position: absolute; background: currentColor; opacity: .46; box-shadow: 0 0 3px #041812; }
+.layout-crosshair[data-pointing] > i { display: block; }
+.layout-crosshair > i:first-child { inset: var(--crosshair-y) 0 auto; height: 1px; }
+.layout-crosshair > i:nth-child(2) { inset: 0 auto 0 var(--crosshair-x); width: 1px; }
+.layout-crosshair-box { position: absolute; inset: 0 auto auto 0; outline: 1px solid currentColor; outline-offset: 3px; box-shadow: 0 0 0 4px #04181290; border-radius: 5px; }
+.layout-crosshair-box span { position: absolute; top: 4px; right: 4px; border-radius: 4px; background: #10251e; padding: 3px 6px; font: 11px ui-monospace, monospace; }
+.layout-edit-toolbar {
+  inset: max(56px, calc(env(safe-area-inset-top) + 52px)) 16px auto auto;
+  max-width: calc(100vw - 32px);
+  padding: 12px;
+  border: 1px solid #527a6f;
+  border-radius: 16px;
+  background: #0e1a1b;
+  color: #eaf3ef;
+  box-shadow: 0 14px 40px #0009;
+  --text: #eaf3ef; --text-2: #c0cec7; --text-3: #98ada2;
+  --accent: #85d9bd; --on-accent: #092119; --btn-primary-bg: #85d9bd; --btn-primary-hover: #b6efdb;
+  --surface-2: #16272a; --surface-3: #1d292d; --line: #ffffff25; --tint-hover: #ffffff18;
+  font: 13px system-ui, sans-serif;
+}
+.layout-edit-heading, .layout-edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.layout-edit-heading { justify-content: space-between; margin-bottom: 8px; }
+.layout-edit-heading span { color: var(--text-2); font-size: 11px; }
+.layout-edit-actions select { max-width: 150px; min-height: 34px; }
+.layout-edit-actions [aria-pressed="true"] { color: var(--accent); outline: 1px solid; }
+.layout-edit-selection { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px; }
+.layout-edit-selection strong { flex: 1; }
+.pc-live-start { align-self: flex-start; }
+
+.layout-edit-inline { margin-block: 6px; }
+.layout-edit-inline summary { cursor: pointer; }
+.layout-edit-inline form { display: grid; gap: 6px; margin-block: 6px; }
+.layout-edit-inline .pc-textarea { min-height: 55px; }
+
+/* User geometry is an in-flow grid, not absolute positioning. When a column
+   gets narrow, it reflows to the original reading order without overlap. */
+.layout-responsive-grid[data-custom-grid] { container: appearance-grid / inline-size; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.layout-responsive-grid[data-custom-grid] > * { grid-column: var(--layout-column, auto) / span var(--layout-span, 12); grid-row: var(--layout-row, auto); min-width: 0; }
+[data-layout-item] { height: var(--layout-height, auto); min-height: var(--layout-min-height, auto); }
+[data-layout-item][style*="--layout-height"] { min-height: 0; overflow: auto; }
+.home-layout-grid[data-custom-grid]:not([data-layout-frames]) { row-gap: 0; }
+.home-layout-grid:not([data-layout-frames]) > [data-home-block="waveShortcut"]:not([style*="--layout-height"]) { align-self: end; }
+.layout-responsive-grid[data-custom-grid] .fp-controls { flex-wrap: wrap; }
+@container appearance-grid (max-width: 540px) {
+  .layout-responsive-grid[data-custom-grid] > * { grid-column: 1 / -1; grid-row: auto; height: auto; min-height: auto; }
+  .home-layout-grid > [data-home-block="waveShortcut"] { margin-top: 12px; }
+}
+
+.layout-grips { position: fixed; inset: 0; z-index: 111; pointer-events: none; }
+.layout-grip {
+  position: fixed;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #87cdb7;
+  border-radius: 7px;
+  background: #10251e;
+  color: #b8f5de;
+  touch-action: none;
+  pointer-events: auto;
+}
+.layout-grip-move { left: var(--grip-left); top: var(--grip-top); cursor: grab; }
+.layout-grip-move:active { cursor: grabbing; }
+.layout-grip[hidden] { display: none; }
+.layout-grip-resize-left { left: var(--grip-left); top: var(--grip-bottom); cursor: nesw-resize; }
+.layout-grip-resize { left: var(--grip-right); top: var(--grip-bottom); cursor: nwse-resize; }
+.layout-gesture-preview {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 110;
+  pointer-events: none;
+  overflow: hidden;
+  padding: 8px;
+  border: 1px dashed #b8f5de;
+  border-radius: 8px;
+  background: #153f3499;
+  color: white;
+  font: 11px ui-monospace, monospace;
+}
+.layout-edit-toolbar { z-index: 112; }
+.layout-edit-dimensions { padding-block-start: 4px; }
+.layout-edit-dimensions label { display: inline-flex; gap: 5px; align-items: center; }
+html[data-layout-editing] :is(.home-layout-grid, .ws-dashboard, .ws-custom-layout, .fp-info)[data-layout-area] { padding-bottom: 48px; }
+.layout-edit-dimensions input { width: 68px; min-height: 34px; }
+
+.layout-edit-toolbar[data-dragging] { pointer-events: none; opacity: .44; }
+.layout-edit-toolbar[data-bottom] { top: auto; bottom: max(16px, env(safe-area-inset-bottom)); }
+
+[data-adjusted-dock] .pb-right-controls { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+[data-adjusted-dock] .pb-right-controls .volume { min-width: 0; }

@@ -1988,9 +1988,7 @@ final class NativeShellStore: ObservableObject {
             syncedSettingsOnce = true
             Task { @MainActor in
                 guard let raw = try? await NativeServerApp.request("GET", "/api/settings") else { return }
-                if let themeRaw = (raw["ui"] as? [String: Any])?["theme"] as? String {
-                    MoraThemeManager.shared.applyServerTheme(themeRaw)
-                }
+                MoraThemeManager.shared.applyServerAppearance(raw["ui"] as? [String: Any])
                 if let dl = raw["downloads"] as? [String: Any] {
                     NativeDownloadManager.shared.applySettings(dl)
                 }

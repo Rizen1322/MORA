@@ -32,12 +32,22 @@ import { reviewedGeometryHash, type ReviewedPlanResolver } from './reviewed-tran
 import { rustCompute, rustComputeAsync, rustCorePath } from './rust-core.ts';
 import { measureRust } from './rust-render.ts';
 import { creativeFinalists } from './creative-selection.ts';
+import { sanitizeNativeAppearance, type NativeAppearance } from './native-appearance.ts';
 
 export interface AppSettings {
   automix: AutoMixSettings;
   /** continueRadio: a finished queue goes on as a station of similar music. */
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: 'dark'|'amoled'|'dynamic'|'light' };
+  ui: {
+    showDiagnostics: boolean;
+    motion?: 'system' | 'full' | 'reduced';
+    graphics?: 'auto' | 'canvas';
+    theme?: 'dark' | 'amoled' | 'dynamic' | 'light';
+    compactTrackRows?: boolean;
+    showTrackArtwork?: boolean;
+    showTrackDuration?: boolean;
+    nativeAppearance?: NativeAppearance;
+  };
   sound: SoundSettings;
   yandex: YandexIntegrationSettings;
   /** autoLiked: liking an online track also downloads it for offline listening. */
@@ -103,6 +113,10 @@ export function getSettings(db: Db): AppSettings {
       motion: process.env.AUTOMIX_DESKTOP === '1' ? 'full' : 'system',
       ...(s.ui ?? {}),
       theme: s.ui?.theme === 'amoled' || s.ui?.theme === 'dynamic' || s.ui?.theme === 'light' ? s.ui.theme : 'dark',
+      compactTrackRows: s.ui?.compactTrackRows === true,
+      showTrackArtwork: s.ui?.showTrackArtwork !== false,
+      showTrackDuration: s.ui?.showTrackDuration !== false,
+      nativeAppearance: sanitizeNativeAppearance(s.ui?.nativeAppearance),
     },
     // Older settings have no sound section: flat and bypassed.
     sound: sanitizeSound(s.sound),

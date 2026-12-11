@@ -12,13 +12,52 @@
 .full-player .swap { position: relative; }
 .full-player .swap-out { position: absolute; inset: 0; }
 .fp-art-stage { position: relative; }
-.fp-art-stage > .fp-art { transition: opacity .35s ease, scale .5s cubic-bezier(.22, 1, .36, 1), filter .35s ease; }
+.fp-pattern-backdrop {
+  background: radial-gradient(ellipse at 29% 56%, rgb(var(--art) / .32), transparent 66%),
+    linear-gradient(122deg, #0d111a, #080a0f 74%);
+}
+.fp-pattern-backdrop canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mask-image: radial-gradient(ellipse at 32% 56%, #000 12%, rgb(0 0 0 / .58) 48%, transparent 85%);
+}
+.fp-art-stage > .fp-art { transition: transform 390ms var(--spring), opacity .35s ease, scale .5s cubic-bezier(.22, 1, .36, 1), filter .35s ease; }
+.fp-art-stage > .fp-art[data-reflecting] { transition-timing-function: var(--ease); transition-duration: 150ms, .35s, .5s, .35s; }
+.fp-cover-transition { position: relative; }
+.fp-art-reflection {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: var(--fp-cover-radius, 20px);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms var(--ease);
+  background:
+    radial-gradient(ellipse at calc(50% + var(--px, 0) * 90%) calc(50% + var(--py, 0) * 90%), rgb(255 255 255 / .25), transparent 59%),
+    linear-gradient(calc(127deg + var(--px, 0) * 30deg), transparent 29%, rgb(255 255 255 / .11) 47%, transparent 64%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .25);
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not([data-motion="reduced"]) .fp-art[data-reflecting] .fp-art-reflection { opacity: .8; }
+}
+:root[data-motion="reduced"] .fp-art-stage > .fp-art { transform: none; transition: none; }
 .fp-art-stage.shows-lyrics > .fp-art { opacity: 0; scale: .92; filter: blur(8px); pointer-events: none; }
 .fp-lyrics-layer { position: absolute; inset: 0; display: flex; align-items: center; opacity: 0; transform: translateY(16px) scale(.98); transition: opacity .32s ease, transform .48s cubic-bezier(.22, 1, .36, 1); pointer-events: none; }
 .shows-lyrics .fp-lyrics-layer { opacity: 1; transform: none; pointer-events: auto; }
 @starting-style { .shows-lyrics .fp-lyrics-layer { opacity: 0; transform: translateY(16px) scale(.98); } }
 .lyrics-stage { position: relative; width: 100%; height: clamp(320px, 54vh, 580px); display: flex; flex-direction: column; min-height: 0; border-radius: 24px; background: var(--lyrics-bg); border: 1px solid var(--lyrics-border); box-shadow: var(--shadow-lg); overflow: hidden; }
 .lyrics-stage .queue-head { flex: none; padding: 16px 20px 8px; border: 0; align-items: center; }
+.lyrics-panel { container-type: inline-size; }
+.lyrics-panel .queue-head { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
+.lyrics-heading { min-width: 0; }
+.lyrics-header-actions { display: flex; flex-wrap: nowrap; gap: 4px; }
+.lyrics-header-actions > button { flex: none; }
+@container (max-width: 310px) {
+  .lyrics-header-actions .lyrics-edit { width: 36px; padding-inline: 0; justify-content: center; }
+  .lyrics-header-actions .lyrics-edit > span { display: none; }
+}
 .lyrics-stage .section-title { font-family: var(--font-ui); font-size: 13px; font-weight: 600; color: var(--text-2); }
 .lyrics-stage .lyrics-tools { flex: none; padding: 0 16px 8px; font-size: 11px; flex-wrap: wrap; }
 .lyrics-stage .lyrics-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 32px 24px 48%; scrollbar-width: thin; scrollbar-color: var(--tint-track) transparent; scroll-padding-block: 32px; mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 28px), transparent); }
@@ -43,6 +82,14 @@
 @media (prefers-reduced-motion: reduce) {
 :root:not([data-motion="full"]) { 
   .fp-art-stage > .fp-art, .fp-lyrics-layer, .lyrics-stage .lyrics-line, .lyrics-stage .lyrics-word { transition: none; }
+  .fp-art-reflection { display: none; }
   .lyrics-loading-line { animation: none; }
  }
 }
+
+.likes-import-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.likes-import-form .field { flex: 1 1 200px; max-width: 300px; margin: 0; }
+.likes-import-form :is(.input, .select) { width: 100%; min-height: 44px; }
+.likes-import-form .btn { min-height: 44px; }
+.likes-import-progress-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.likes-import-progress .likes-import-actions { margin-top: 8px; }

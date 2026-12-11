@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs';
 import { ANALYZER_VERSION, DJ_LAB_STYLES, PLANNER_VERSION, sanitizeDjGenreRules, sanitizeSound, type DjProfile } from '@automix/core';
 import type { Services } from '../app.ts';
 import { getSettings, type AppSettings } from '../automix.ts';
-import { kvSet, q } from '../db.ts';
+import { sanitizeNativeAppearance } from '../native-appearance.ts';
+import { kvGet, kvSet, q } from '../db.ts';
+import { hasSecureProviderStorage, isNativeProviderStorage, isOpfsProviderStorage, yandexNativeStorageRequired } from '../providers/base.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
 import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
@@ -65,6 +67,15 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     return reply;
   });
 
+  app.get('/api/desktop/onboarding', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return { pending: kvGet(db, 'desktopOnboardingPending', false) };
+  });
+  app.post('/api/desktop/onboarding', async () => {
+    kvSet(db, 'desktopOnboardingPending', false);
+    return { ok: true };
+  });
+
   app.get('/api/settings', async () => getSettings(db));
 
   app.put<{ Body: Partial<AppSettings> }>('/api/settings', async (req, reply) => {
@@ -119,6 +130,10 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         showDiagnostics: b.ui?.showDiagnostics ?? cur.ui.showDiagnostics,
         motion: b.ui?.motion === 'full' || b.ui?.motion === 'reduced' || b.ui?.motion === 'system' ? b.ui.motion : cur.ui.motion ?? 'system',
         graphics: b.ui?.graphics === 'canvas' || b.ui?.graphics === 'auto' ? b.ui.graphics : cur.ui.graphics ?? 'auto',
+        compactTrackRows: typeof b.ui?.compactTrackRows === 'boolean' ? b.ui.compactTrackRows : cur.ui.compactTrackRows,
+        showTrackArtwork: typeof b.ui?.showTrackArtwork === 'boolean' ? b.ui.showTrackArtwork : cur.ui.showTrackArtwork,
+        showTrackDuration: typeof b.ui?.showTrackDuration === 'boolean' ? b.ui.showTrackDuration : cur.ui.showTrackDuration,
+        nativeAppearance: sanitizeNativeAppearance(b.ui?.nativeAppearance, cur.ui.nativeAppearance),
         theme: (b.ui?.theme as string | undefined) === 'emerald'
           ? 'dark'
           : typeof b.ui?.theme === 'string' && VALID_THEMES.has(b.ui.theme)
@@ -178,9 +193,24 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
 
   // ---------------------------------------------------------------- providers
 
-  app.get<{ Querystring: { force?: string } }>('/api/providers', async (req) => ({ providers: await providers.infos(req.query.force === '1') }));
+  app.get<{ Querystring: { force?: string } }>('/api/providers', async (req) => {
+    const infos = await providers.infos(req.query.force === '1');
+    const page = !hasNativeInternalAuth(req.headers);
+    return { providers: infos.map(info => info.id === 'yandex' && page && (isNativeProviderStorage() || isOpfsProviderStorage())
+      ? { ...info, configFields: [], requiresNativeConnection: true }
+      : info) };
+  });
 
-  app.post<{ Params: { id: string }; Body: { config?: Record<string, string>; secret?: Record<string, string> } }>('/api/providers/:id/connect', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { config?: Record<string, string>; secret?: Record<string, string>; requireSecureStorage?: boolean } }>('/api/providers/:id/connect', async (req, reply) => {
+    if (req.params.id === 'yandex') {
+      if (isOpfsProviderStorage() || (isNativeProviderStorage() && !hasNativeInternalAuth(req.headers))) {
+        return reply.code(403).send({ error: yandexNativeStorageRequired });
+      }
+      if (isNativeProviderStorage() && !hasSecureProviderStorage) return reply.code(503).send({ error: 'Защищённое хранилище недоступно' });
+    }
+    if (req.body?.requireSecureStorage === true && !hasSecureProviderStorage) {
+      return reply.code(503).send({ error: 'Защищённое хранилище недоступно' });
+    }
     const p = providers.get(req.params.id);
     if (!p?.connect) return reply.code(400).send({ error: 'источник нельзя подключить' });
     try {
@@ -188,11 +218,14 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       events.emit({ type: 'providers' });
       return { ok: true, info: await p.info(true) };
     } catch (e) {
-      return reply.code(422).send({ error: (e as Error).message });
+      return reply.code(422).send({ error: req.body?.requireSecureStorage === true ? 'Не удалось подтвердить токен. Проверьте его и подключение к интернету.' : (e as Error).message });
     }
   });
 
   app.post<{ Params: { id: string } }>('/api/providers/:id/disconnect', async (req, reply) => {
+    if (req.params.id === 'yandex' && (isOpfsProviderStorage() || (isNativeProviderStorage() && !hasNativeInternalAuth(req.headers)))) {
+      return reply.code(403).send({ error: yandexNativeStorageRequired });
+    }
     const p = providers.get(req.params.id);
     if (!p?.disconnect) return reply.code(400).send({ error: 'нечего отключать' });
     await p.disconnect();
@@ -248,6 +281,17 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       return reply.send(Buffer.from(await res.arrayBuffer()));
     } catch {
       return reply.code(404).send();
+    }
+  });
+
+  app.get('/api/providers/yandex/wave/preview', async (_req, reply) => {
+    const abort = new AbortController();
+    reply.raw.once('close', () => { if (!reply.raw.writableEnded) abort.abort(); });
+    try {
+      const items = await providers.yandex.wavePreview(getSettings(db).wave.yandexSeeds, abort.signal);
+      return { items: markKnown(items, 'yandex') };
+    } catch (e) {
+      return reply.code(abort.signal.aborted ? 499 : 502).send({ error: (e as Error).message });
     }
   });
 

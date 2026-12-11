@@ -5,7 +5,8 @@ import type { CatalogAlbumPage, CatalogArtistPage, CatalogSearchResult, CatalogS
 import { nativePlaybackControls } from './playback-trace.ts';
 export interface ReactionSync { status: 'synced' | 'pending' | 'error' | 'local'; error?: string }
 export interface ReactionResult { value: number; sync?: ReactionSync }
-export interface YandexLikesJob { id: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; busy: boolean; total: number; done: number; failed: number; skipped: number; preparing: number; message: string }
+export type YandexLikesDestination = { playlistId: string } | { playlistName: string };
+export interface YandexLikesJob { playlist?: { id: string; name: string; exists: boolean }; id: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; busy: boolean; total: number; done: number; failed: number; skipped: number; preparing: number; message: string }
 
 export interface YearInReview {
   year: number;
@@ -147,6 +148,7 @@ export interface PlaylistDetail {
   name: string;
   description: string;
   yandexLinked?: boolean;
+  spotifyCount?: number;
   entries: { entryId: number; trackId: string; addedAt: number }[];
 }
 export interface YandexPlaylistPreview {
@@ -279,13 +281,19 @@ export interface ProviderInfo {
   configFields: { key: string; label: string; type: 'text' | 'password' | 'url'; secret: boolean; placeholder?: string; help?: string }[];
   config: Record<string, string>;
   hasSecret: boolean;
+  requiresNativeConnection?: boolean;
   account?: string | null;
+}
+
+declare global {
+  interface Window { moraOpenYandexSources?: () => Promise<void> }
 }
 
 export interface ExternalTrack {
   externalId: string;
   title: string;
   artist: string;
+  artists?: { id: string; name: string }[];
   album: string;
   duration: number;
   coverUrl: string | null;
@@ -300,7 +308,15 @@ export type UiTheme = 'dark' | 'amoled' | 'dynamic' | 'light';
 export interface AppSettings {
   automix: AutoMixSettings;
   wave: { mood: 'calm' | 'normal' | 'energetic'; diversity: 'familiar' | 'balanced' | 'discover'; mode?: 'normal' | 'mix'; yandexSeeds?: string[]; continueRadio?: boolean };
-  ui: { showDiagnostics: boolean; motion?: 'system'|'full'|'reduced'; graphics?: 'auto'|'canvas'; theme?: UiTheme };
+  ui: {
+    showDiagnostics: boolean;
+    motion?: 'system' | 'full' | 'reduced';
+    graphics?: 'auto' | 'canvas';
+    theme?: UiTheme;
+    compactTrackRows?: boolean;
+    showTrackArtwork?: boolean;
+    showTrackDuration?: boolean;
+  };
   sound: SoundSettings;
   yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean; uncensored: boolean };
   downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
@@ -555,6 +571,28 @@ async function req<T>(method: string, url: string, body?: unknown, signal?: Abor
 }
 
 export const api = {
+  spotifyStatus: () => req<SpotifyStatus>('GET', '/api/desktop/spotify/status'),
+  spotifyLogin: (clientId: string) => req<{ url: string }>('POST', '/api/desktop/spotify/login', { clientId }),
+  spotifyDisconnect: () => req<{ ok: boolean }>('DELETE', '/api/desktop/spotify/session'),
+  spotifyToken: () => req<{ token: string }>('POST', '/api/desktop/spotify/token'),
+  spotifySearch: (q: string, offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/search?${new URLSearchParams({ q, offset: String(offset) })}`, undefined, signal),
+  spotifyPlaylists: (offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyPlaylist>>('GET', `/api/desktop/spotify/playlists?offset=${offset}`, undefined, signal),
+  spotifyPlaylist: (id: string, offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/playlists/${encodeURIComponent(id)}?offset=${offset}`, undefined, signal),
+  spotifyTop: (signal?: AbortSignal) => req<{ items: SpotifyTrack[] }>('GET', '/api/desktop/spotify/top', undefined, signal),
+  spotifyLikes: (offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/likes?offset=${offset}`, undefined, signal),
+  spotifyImportPreview: (url: string) => req<{ title: string; cover: string | null } | null>('POST', '/api/desktop/spotify/import/preview', { url }),
+  spotifyImport: (body: { url?: string; likes?: boolean; playlistId?: string; name?: string }) =>
+    req<{ playlistId: string; added: number; skipped: number; alreadyAdded: number }>('POST', '/api/desktop/spotify/import', body),
+  spotifyMoraPlaylist: (id: string, offset: number, signal?: AbortSignal) =>
+    req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/mora-playlists/${encodeURIComponent(id)}?offset=${offset}`, undefined, signal),
+  removeSpotifyFromPlaylist: (id: string, entryId: number) =>
+    req<{ ok: boolean }>('DELETE', `/api/desktop/spotify/mora-playlists/${encodeURIComponent(id)}/${entryId}`),
+  spotifyPlay: (deviceId: string, selection: { uris: string[] } | { contextUri: string; position: number }) =>
+    req<void>('POST', '/api/desktop/spotify/play', { deviceId, ...selection }),
   publicSearch: (source: PublicSource, q: string, signal?: AbortSignal) => req<{ items: PublicTrack[] }>('GET', `/api/search/${source}?q=${encodeURIComponent(q)}`, undefined, signal),
   publicCatalog: (type: 'artist' | 'album', id: string, signal?: AbortSignal) => req<PublicCatalogPage>('GET', `/api/catalog/public/${type}s/${encodeURIComponent(id)}`, undefined, signal),
   soundCloudArtist: (id: string, signal?: AbortSignal) => req<SoundCloudArtistPage>('GET', `/api/catalog/soundcloud/artists/${encodeURIComponent(id)}`, undefined, signal),
@@ -643,10 +681,10 @@ export const api = {
   yandexPlaylists: () => req<{ playlists: { kind: string; name: string; count: number }[] }>('GET', '/api/providers/yandex/playlists'),
   importYandexPlaylist: (kind: string) => req<{ id: string; count: number; unavailable: number }>('POST', `/api/providers/yandex/playlists/${kind}/import`),
   deleteTrack: (id: string) => req('DELETE', `/api/tracks/${id}`),
-  react: (id: string, value: number) => req<ReactionResult>('POST', `/api/tracks/${id}/reaction`, { value }),
+  react: (id: string, value: number, localOnly = false) => req<ReactionResult>('POST', `/api/tracks/${encodeURIComponent(id)}/reaction`, { value, ...(localOnly ? { localOnly } : {}) }),
   orderFavorites: (trackIds: string[]) => req<{ ok: boolean }>('POST', '/api/library/favorites/order', { trackIds }),
   yandexLikesJob: () => req<YandexLikesJob | null>('GET', '/api/providers/yandex/likes/import'),
-  startYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import'),
+  startYandexLikes: (destination?: YandexLikesDestination) => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import', destination),
   pauseYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/pause'),
   cancelYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/cancel'),
   resumeYandexLikes: (retryFailed = false) => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/resume', { retryFailed }),
@@ -688,8 +726,8 @@ export const api = {
       ...(catchUp !== undefined ? { catchUp } : {}),
     }),
   transitions: (limit = 30) => req<{ items: TransitionLogItem[] }>('GET', `/api/automix/log?limit=${limit}`),
-  waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[]; offline?: boolean }) =>
-    req<{ picks: WavePick[] }>('POST', '/api/wave/next', b),
+  waveNext: (b: { currentId: string | null; session: string[]; count: number; mood?: string; diversity?: string; exclude?: string[]; offline?: boolean; preview?: boolean }, signal?: AbortSignal) =>
+    req<{ picks: WavePick[] }>('POST', '/api/wave/next', b, signal),
   startPlay: (trackId: string, context: string) => req<{ id: number }>('POST', '/api/plays', { trackId, context }),
   endPlay: (id: number, playedMs: number, endReason: string, transitionId?: string) => req('PATCH', `/api/plays/${id}`, { playedMs, endReason, transitionId }),
   history: (limit = 200) => req<{ items: HistoryItem[] }>('GET', `/api/history?limit=${limit}`),
@@ -793,14 +831,29 @@ export const api = {
     req<{ ok: boolean; serverNow?: number }>('POST', '/api/room/close', { code, hostToken }),
   roomRelay: <T = unknown>(relayUrl: string, path: string, method: 'GET' | 'POST' = 'GET', body?: unknown, signal?: AbortSignal) =>
     req<T>('POST', '/api/room/relay', { relayUrl, path, method, ...(body !== undefined ? { body } : {}) }, signal),
+  desktopOnboarding: () => req<{ pending: boolean }>('GET', '/api/desktop/onboarding', undefined, AbortSignal.timeout(3500)),
+  finishDesktopOnboarding: () => req<{ ok: boolean }>('POST', '/api/desktop/onboarding'),
   settings: () => req<AppSettings>('GET', '/api/settings'),
   saveSettings: (s: Partial<AppSettings>) => req<AppSettings>('PUT', '/api/settings', s),
   providers: (force = false) => req<{ providers: ProviderInfo[] }>('GET', `/api/providers${force ? '?force=1' : ''}`),
-  connectProvider: (id: string, config: Record<string, string>, secret: Record<string, string>) => req<{ ok: boolean }>('POST', `/api/providers/${id}/connect`, { config, secret }),
-  disconnectProvider: (id: string) => req('POST', `/api/providers/${id}/disconnect`),
-  providerSearch: (id: string, q: string) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`),
+  connectProvider: async (id: string, config: Record<string, string>, secret: Record<string, string>, requireSecureStorage = false) => {
+    if (id === 'yandex' && typeof window !== 'undefined' && window.moraOpenYandexSources) {
+      await window.moraOpenYandexSources();
+      throw new Error('Подключите Яндекс Музыку на нативном экране «Источники»');
+    }
+    return req<{ ok: boolean }>('POST', `/api/providers/${id}/connect`, { config, secret, ...(requireSecureStorage ? { requireSecureStorage } : {}) });
+  },
+  disconnectProvider: async (id: string) => {
+    if (id === 'yandex' && typeof window !== 'undefined' && window.moraOpenYandexSources) {
+      await window.moraOpenYandexSources();
+      throw new Error('Отключите Яндекс Музыку на нативном экране «Источники»');
+    }
+    return req('POST', `/api/providers/${id}/disconnect`);
+  },
+  providerSearch: (id: string, q: string, signal?: AbortSignal) => req<{ items: ExternalTrack[] }>('GET', `/api/providers/${id}/search?q=${encodeURIComponent(q)}`, undefined, signal),
   providerImport: (id: string, track: ExternalTrack, playback?: boolean) => req<{ trackId: string }>('POST', `/api/providers/${id}/import`, { track, playback }),
   yandexWaveSettings: () => req<{ groups: { id: string; name: string; values: { name: string; seed: string }[] }[] }>('GET', '/api/providers/yandex/wave/settings'),
+  yandexWavePreview: (signal?: AbortSignal) => req<{ items: ExternalTrack[] }>('GET', '/api/providers/yandex/wave/preview', undefined, signal),
   yandexWave: (session?: string | null, options: { queue?: string[]; count?: number; batchId?: string | null; fresh?: boolean; seed?: string } = {}) =>
     req<{ sessionId: string; batchId: string | null; items: { yandexId: string; title: string; artist: string; trackId: string | null }[] }>(
       'POST',
@@ -821,6 +874,16 @@ export const api = {
   installStemGpu: (acceptBytes: number) => req<StemGpu>('POST', '/api/stems/gpu', { acceptBytes }),
   removeStemGpu: () => req<StemGpu>('DELETE', '/api/stems/gpu'),
 };
+
+export interface SpotifyStatus {
+  connected: boolean; pending: boolean; error: string | null; clientId: string; redirect: string;
+}
+export interface SpotifyTrack {
+  id: string; uri: string; title: string; artist: string; duration: number; cover: string | null;
+  playable: boolean; position?: number; entryId?: number;
+}
+export interface SpotifyPlaylist { id: string; title: string; cover: string | null }
+interface SpotifyPage<T> { items: T[]; more: boolean }
 
 /** Uploads one file into the managed library (raw body, streamed). */
 export function uploadFile(file: File, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<{ trackId: string; duplicate: boolean; title: string }> {

@@ -12,6 +12,9 @@
 | Fastify, @fastify/static, music-metadata и их зависимости | MIT / ISC / BSD | `resources/backend/tauri-backend.mjs.LEGAL.txt` |
 | node-taglib-sharp 6.0.3 ([исходники](https://github.com/benrr101/node-taglib-sharp)) | LGPL-2.1-or-later | `resources/backend/node_modules/node-taglib-sharp` — заменяемый Node-модуль с исходниками и лицензией |
 | React, zustand, three.js, Phosphor Icons | MIT | интерфейс |
+| React Bits | MIT + Commons Clause | `resources/web/REACT-BITS-LICENSE.md` |
+| Motion | MIT | `resources/web/MOTION-LICENSE.md` |
+| GSAP и @gsap/react | [Standard License](https://gsap.com/standard-license/) | анимации интерфейса |
 | Шрифты Onest, Unbounded (@fontsource-variable) | SIL OFL 1.1 | интерфейс |
 
 FFmpeg вызывается как отдельный процесс и подключает свои DLL динамически; его можно заменить своей сборкой той же версии API, положив файлы в `resources/ffmpeg`.

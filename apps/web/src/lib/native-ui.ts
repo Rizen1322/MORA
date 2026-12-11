@@ -317,8 +317,7 @@ export function startNativeUi(): void {
       if (!launchRequested) {
         launchRequested = true;
         if (launchSplash && splashEnabled()) {
-          const start = () => { pendingIntro = false; playSplash({ ready: () => useApp.getState().loaded || !useApp.getState().serverOnline,
-            target: () => document.querySelector('.wave-hero-title span') }); };
+          const start = () => { pendingIntro = false; playSplash({ ready: () => useApp.getState().loaded || !useApp.getState().serverOnline }); };
           if (!document.hidden) start();
           else {
             pendingIntro = true;

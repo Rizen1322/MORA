@@ -26,7 +26,7 @@ import {
   VinylRecord,
   Waveform,
 } from '@phosphor-icons/react';
-import { desktop } from '../lib/desktop.ts';
+import { desktop, OPEN_DESKTOP_ONBOARDING } from '../lib/desktop.ts';
 import { HOTKEY_ACTIONS, comboLabel, comboOf, hotkeys, reservedCombo, resetHotkeys, setHotkey, type HotkeyAction } from '../lib/hotkeys.ts';
 import { setSplashEnabled, splashEnabled } from '../lib/splash.ts';
 import { api, type DjProfileInfo, type DjStyleInfo, type LanInfo, type StemGpu, type StemHealth, type UiTheme, type WatchFolder } from '../lib/api.ts';
@@ -738,6 +738,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   const save = useApp((st) => st.saveSettings);
   const toast = useApp((st) => st.toast);
   const [section, setSection] = useState<GeneralSection>('playback');
+  const appearanceOpen = tab === 'general' && section === 'appearance';
   const [mixSection, setMixSection] = useState<MixSection>('transitions');
   const [integrationSection, setIntegrationSection] = useState<IntegrationsSection>('scrobble');
   const player = useApp(useShallow((st) => ({
@@ -1052,7 +1053,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
           {vocalModel && (a.stemMixing ?? true) && <VocalPreparation stems={health?.stems} offline={healthOffline} loading={!health} onChange={() => void api.health().then(setHealth, () => {})} />}
         </Group>}
 
-        {tab === 'general' && section === 'appearance' && (
+        {appearanceOpen && (
           <Group title={tr('Оформление', 'Appearance')} id="prefs-appearance">
             <Row title={t('language.label')} desc={language === 'en' ? 'Interface language (Russian / English).' : 'Язык интерфейса (Русский / English).'}>
               <LanguageSwitch />
@@ -1084,7 +1085,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
                 );
               })}
             </div>
-            <Row title={tr('Своё оформление', 'Custom theme')} desc={tr('Шрифты, скругления, порядок блоков на главной и в плеере, свой CSS или JSON.', 'Fonts, corner radius, Home and player block order, custom CSS or JSON.')}>
+            <Row title={tr('Своё оформление', 'Custom theme')} desc={tr('Шрифты, скругления, блоки главной, Моей волны и плеера, боковое меню, свой CSS или JSON.', 'Fonts, corner radius, blocks on Home, My Wave and the player, sidebar, custom CSS or JSON.')}>
               <button type="button" className="btn btn-secondary btn-sm" onClick={openAppearanceEditor}>{tr('Настроить', 'Customize')}</button>
             </Row>
             <Row wide title={tr('Анимации', 'Motion')} desc={tr('«Минимум движения» заменяет визуализации статичным оформлением.', 'Reduced motion replaces live visualizers with static surfaces.')}>
@@ -1100,8 +1101,28 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
             </Row>
           </Group>
         )}
+        {appearanceOpen && (
+          <Group title={tr('Списки треков', 'Track lists')} id="prefs-track-lists">
+            <Row title={tr('Компактные строки', 'Compact rows')}>
+              <Switch label={tr('Компактные строки', 'Compact rows')} checked={s.ui.compactTrackRows === true} onChange={(v) => void save({ ui: { ...s.ui, compactTrackRows: v } })} />
+            </Row>
+            <Row title={tr('Обложки в списках', 'Artwork in lists')}>
+              <Switch label={tr('Обложки в списках', 'Artwork in lists')} checked={s.ui.showTrackArtwork !== false} onChange={(v) => void save({ ui: { ...s.ui, showTrackArtwork: v } })} />
+            </Row>
+            <Row title={tr('Длительность треков', 'Track duration')}>
+              <Switch label={tr('Длительность треков', 'Track duration')} checked={s.ui.showTrackDuration !== false} onChange={(v) => void save({ ui: { ...s.ui, showTrackDuration: v } })} />
+            </Row>
+          </Group>
+        )}
 
-        {tab === 'general' && section === 'app' && desktop && <DesktopSettings />}
+        {tab === 'general' && section === 'app' && desktop && <>
+          <DesktopSettings />
+          <Group title={tr('Знакомство с MORA', 'Getting started with MORA')}>
+            <Row title={tr('Обучение', 'Setup guide')} desc={tr('Подключение источника, AutoMix и первые лайки.', 'Connect a source, explore AutoMix, and pick your first favorites.')}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.dispatchEvent(new Event(OPEN_DESKTOP_ONBOARDING))}>{tr('Открыть обучение', 'Open setup guide')}</button>
+            </Row>
+          </Group>
+        </>}
 
         {tab === 'general' && section === 'system' && (
           <>

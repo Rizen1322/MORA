@@ -26,7 +26,7 @@ describe('playback decoder headroom', () => {
       wav.writeFloatLE(v, 44 + i * 8); wav.writeFloatLE(-v, 48 + i * 8);
     }
     fs.writeFileSync(source, wav);
-    app = await createApp({ dataDir: path.join(dir, 'data'), analysisWorkers: 1, stemsPython: null, port: 0 });
+    app = await createApp({ dataDir: path.join(dir, 'data'), analysisWorkers: 1, stemsPython: null, port: 0, desktopPlaybackToken: 'headroom-test' });
     const imported = await app.app.inject({ method: 'POST', url: '/api/import/upload?name=hot.wav',
       headers: { 'content-type': 'application/octet-stream' }, payload: wav });
     expect(imported.statusCode, imported.body).toBe(200);

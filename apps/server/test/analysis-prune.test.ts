@@ -28,3 +28,26 @@ it('keeps the current and the newest other finished analysis per track, and drop
     expect((db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count).toBe(0);
   } finally { await service.stop(); db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+it('prunes only the completed track and retains its latest finished older version', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'automix-analysis-prune-'));
+  const db = openDb(dir);
+  try {
+    const put = db.prepare('INSERT INTO analysis(content_hash, version, status, updated_at) VALUES (?, ?, ?, ?)');
+    for (const hash of ['h1', 'h2']) {
+      put.run(hash, 'old-a', 'done', 1);
+      put.run(hash, 'old-b', 'done', 2);
+      put.run(hash, 'old-c', 'error', 3);
+      put.run(hash, ANALYZER_VERSION, 'done', 4);
+    }
+    const service = new AnalysisService(db, loadConfig({ dataDir: dir }), {} as Library, new EventHub());
+    service['prune']('h1');
+    const rows = db.prepare('SELECT version FROM analysis WHERE content_hash = ? ORDER BY version');
+    const versions = (hash: string) => rows.all(hash).map(row => row.version);
+    expect(versions('h1')).toEqual([ANALYZER_VERSION, 'old-b'].sort());
+    expect(versions('h2')).toEqual([ANALYZER_VERSION, 'old-a', 'old-b', 'old-c'].sort());
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

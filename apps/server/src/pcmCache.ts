@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import type { ChildProcess } from 'node:child_process';
 import type { AppConfig } from './config.ts';
 import type { FfmpegTools } from './ffmpeg.ts';
 import type { Readable } from 'node:stream';
@@ -41,7 +42,7 @@ interface Entry {
   bytes: number;
   done: boolean;
   error: string | null;
-  proc: ReturnType<FfmpegTools['decode']> | null;
+  proc: ChildProcess | null;
   waiters: Set<() => void>;
   lastUse: number;
   estimatedFrames: number;
@@ -192,6 +193,10 @@ export class PcmCache {
     if (e.cancelled || this.stopped) { if (typeof src !== 'string') src.destroy(); return; }
     if (typeof src === 'string' && this.ff.decoder) await this.ff.probe(src, e.abort.signal).catch(() => {});
     if (e.cancelled || this.stopped) { if (typeof src !== 'string') src.destroy(); return; }
+    if (typeof src === 'string' && !this.s16 && this.cfg.desktopPlaybackToken && process.platform === 'win32') {
+      await this.decodeToFile(e, src);
+      return;
+    }
     const out = fs.createWriteStream(part);
     const proc = this.ff.decode(src, { sampleRate: e.sampleRate, channels: 2, format: 'f32le' });
     e.proc = proc;
@@ -230,6 +235,56 @@ export class PcmCache {
     });
   }
 
+  private async decodeToFile(e: Entry, src: string): Promise<void> {
+    const output = await fsp.open(e.part, 'wx');
+    let published = false;
+    try {
+      try {
+        if (e.cancelled || this.stopped) return;
+        const proc = this.ff.decodeToFile(src, { sampleRate: e.sampleRate, channels: 2, format: 'f32le' }, output.fd);
+        e.proc = proc;
+        let stderr = '';
+        proc.stderr.on('data', (data: Buffer) => { stderr = (stderr + data.toString()).slice(-2000); });
+        let running = true;
+        let poll: NodeJS.Timeout | undefined;
+        const observe = async () => {
+          try {
+            const { size } = await output.stat();
+            if (!running || e.cancelled || e.error) return;
+            // The producer can be between samples. Readers only get complete stereo frames.
+            const bytes = size - size % this.width;
+            if (bytes > e.bytes) { e.bytes = bytes; this.wake(e); }
+            poll = setTimeout(() => { void observe(); }, 12);
+          } catch (error) {
+            if (!running || e.cancelled || e.error) return;
+            this.fail(e, `Не удалось прочитать размер PCM: ${(error as Error).message}`);
+            proc.kill('SIGKILL');
+          }
+        };
+        const code = await new Promise<number | null>(resolve => {
+          proc.once('error', error => this.fail(e, `ffmpeg: ${error.message}`));
+          proc.once('close', resolve);
+          void observe();
+        }).finally(() => { running = false; clearTimeout(poll); e.proc = null; });
+        if (e.error) return;
+        if (code !== 0) throw new Error(code === null ? 'декодирование отменено' : `не удалось декодировать файл: ${stderr.trim().split('\n').pop() || 'код ' + code}`);
+        const { size } = await output.stat();
+        if (size === 0 || size % this.width !== 0) throw new Error('некорректная длина декодированного файла');
+        e.bytes = size;
+      } finally { await output.close(); }
+      if (e.cancelled || this.stopped) return;
+      // No new generation can open the same key between the cancellation check and publication.
+      fs.renameSync(e.part, e.file);
+      published = true;
+      e.done = true;
+      e.estimatedFrames = e.bytes / this.width;
+      this.wake(e);
+      void this.evict().catch(() => {});
+    } finally {
+      if (!published) await fsp.rm(e.part, { force: true }).catch(() => {});
+    }
+  }
+
   private fail(e: Entry, msg: string): void {
     e.error = msg;
     e.done = true;
@@ -263,6 +318,11 @@ export class PcmCache {
       });
     }
     if (e.error) throw new Error(e.error);
+  }
+
+  findSource(sourceId: string, sampleRate: number): Entry | undefined {
+    const entry = this.entries.get(sourceId);
+    if (entry?.sampleRate === sampleRate && !entry.error && !entry.cancelled) return entry;
   }
 
   /** Host-only source metadata, without copying decoded PCM through JavaScript. */

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
 import { useT } from './i18n/index.ts';
@@ -8,7 +8,9 @@ import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard }
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
-import { OPEN_APPEARANCE_EDITOR } from './lib/player-custom.ts';
+import { SpotifyPlayer } from './components/SpotifyPlayer.tsx';
+import { spotifyCommand, useSpotifyPlayback } from './lib/spotify-player.ts';
+import { OPEN_APPEARANCE_EDITOR, type LayoutArea } from './lib/player-custom.ts';
 import { OPEN_COMMAND_PALETTE } from './lib/command-palette.ts';
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { react } from './components/TrackList.tsx';
@@ -21,6 +23,7 @@ import { RoomReactionStage } from './components/RoomReactionStage.tsx';
 import { PluginRuntimeHost } from './components/PluginRuntime.tsx';
 
 const PlayerCustomizerModal = lazy(() => import('./components/PlayerCustomizerModal.tsx').then(m => ({ default: m.PlayerCustomizerModal })));
+const LayoutEditMode = lazy(() => import('./components/LayoutEditMode.tsx').then(m => ({ default: m.LayoutEditMode })));
 const CommandPalette = lazy(() => import('./components/CommandPalette.tsx').then(m => ({ default: m.CommandPalette })));
 const VersionPanel = lazy(() => import('./components/VersionPanel.tsx').then(m => ({ default: m.VersionPanel })));
 const SoundPanel = lazy(() => import('./components/SoundPanel.tsx').then(m => ({ default: m.SoundPanel })));
@@ -30,6 +33,7 @@ const WavePage = lazy(() => import('./pages/Wave.tsx').then(m => ({ default: m.W
 const HistoryPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.HistoryPage })));
 const LikedPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.LikedPage })));
 const PlaylistPage = lazy(() => import('./pages/Collections.tsx').then(m => ({ default: m.PlaylistPage })));
+const SpotifyPage = lazy(() => import('./pages/Spotify.tsx').then(module => ({ default: module.SpotifyPage })));
 const SourcesPage = lazy(() => import('./pages/Sources.tsx').then(m => ({ default: m.SourcesPage })));
 const MorePage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.MorePage })));
 const SettingsPage = lazy(() => import('./pages/Settings.tsx').then(m => ({ default: m.SettingsPage })));
@@ -54,10 +58,10 @@ const loadingPage = <LoadingPage />;
 function useShowMiniPlayer(): boolean {
   const [show, setShow] = useState(() => {
     if (typeof window === 'undefined') return false;
-    return window.matchMedia('(max-width: 900px)').matches || document.documentElement.classList.contains('compact');
+    return window.matchMedia('(max-width: 767px)').matches || document.documentElement.classList.contains('compact');
   });
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 900px)');
+    const mq = window.matchMedia('(max-width: 767px)');
     const update = () => setShow(mq.matches || document.documentElement.classList.contains('compact'));
     update();
     mq.addEventListener('change', update);
@@ -110,8 +114,10 @@ function PageContent() {
       return <LikedPage />;
     case 'history':
       return <HistoryPage />;
+    case 'spotify':
+      return <SpotifyPage />;
     case 'sources':
-      return <SourcesPage />;
+      return parts[1] === 'spotify' ? <SpotifyPage /> : <SourcesPage />;
     case 'settings':
       return <SettingsPage tab={parts[1] === 'automix' ? 'automix' : parts[1] === 'integrations' ? 'integrations' : 'general'} />;
     case 'stats':
@@ -145,7 +151,7 @@ function useShortcuts() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target;
       if (e.defaultPrevented || !(el instanceof Element)) return;
-      if (el.closest('input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
+      if (el.closest('.ob-shell, input, textarea, select, [contenteditable="true"]') || e.ctrlKey || e.metaKey) return;
       if (e.key === 'Escape') {
         if (el.closest('[role="menu"]') || document.querySelector('.queue-panel, .modal-back, dialog[open]')) return;
         if (useApp.getState().fullPlayer) {
@@ -172,6 +178,21 @@ function useShortcuts() {
       // the phone has no in-app volume control to unmute with
       if ((action === 'volumeUp' || action === 'volumeDown' || action === 'mute') && systemVolume) return;
       e.preventDefault();
+      const spotify = useSpotifyPlayback.getState();
+      if (spotify.active) {
+        switch (action) {
+          case 'toggle': case 'next': case 'prev': void spotifyCommand(action); return;
+          case 'seekForward': case 'seekBack':
+            void spotifyCommand('seek', Math.min(spotify.playback?.duration ?? 0,
+              Math.max(0, (spotify.playback?.position ?? 0) + (action === 'seekForward' ? 5000 : -5000))));
+            return;
+          case 'volumeUp': case 'volumeDown':
+            void spotifyCommand('volume', Math.min(1, Math.max(0, spotify.volume + (action === 'volumeUp' ? 0.05 : -0.05))));
+            return;
+          case 'mute': void spotifyCommand('volume', spotify.volume ? 0 : 0.7); return;
+          case 'like': case 'queue': case 'fullPlayer': return;
+        }
+      }
       const p = controller.state;
       switch (action) {
         case 'toggle': controller.toggle(); break;
@@ -227,11 +248,24 @@ function AppContent() {
   const { t, tr } = useT();
   const { path, query } = useRoute();
   const [customizing, setCustomizing] = useState(false);
+  const [editingLayout, setEditingLayout] = useState(false);
+  const closeLayout = useCallback(() => setEditingLayout(false), []);
+  const startLayout = (area: LayoutArea) => {
+    const state = useApp.getState();
+    const canOpenPlayer = !!trackOf(state.player.queue[state.player.index]?.trackId);
+    state.setFullPlayer(area === 'player' && canOpenPlayer);
+    if (area === 'home') location.hash = '#/';
+    if (area === 'wave') location.hash = '#/wave';
+    if (area === 'sidebar') state.setSidebarCollapsed(false);
+    setCustomizing(false);
+    setEditingLayout(true);
+  };
   const [commandOpen, setCommandOpen] = useState(false);
   useEffect(() => {
     const open = () => setCustomizing(true);
     const openCmd = () => setCommandOpen(true);
     const shortcut = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('.ob-shell')) return;
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === 'Comma') {
         event.preventDefault();
         open();
@@ -261,6 +295,7 @@ function AppContent() {
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const online = useApp((s) => s.serverOnline);
   const showMini = useShowMiniPlayer();
+  const spotifyActive = useSpotifyPlayback(s => s.active);
   useShortcuts();
   useEffect(() => {
     const st = useApp.getState();
@@ -269,9 +304,13 @@ function AppContent() {
     void st.loadProviders();
     return connectEvents();
   }, []);
+  const appearance = <Suspense fallback={null}>
+    {customizing && <PlayerCustomizerModal onClose={() => setCustomizing(false)} onEditLayout={startLayout} />}
+    {editingLayout && <LayoutEditMode onClose={closeLayout} />}
+  </Suspense>;
   if (path === '/year-in-review') {
     const from = query.get('from');
-    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{customizing && <Suspense fallback={null}><PlayerCustomizerModal onClose={() => setCustomizing(false)} /></Suspense>}</div>;
+    return <div className="app"><TitleBar /><Suspense fallback={loadingPage}><YearInReviewPage back={from === 'statistics' ? '/statistics' : from === 'more' ? '/more' : '/'} /></Suspense>{appearance}</div>;
   }
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
@@ -288,14 +327,13 @@ function AppContent() {
         <CatalogPlaybackNotice />
         <Page />
       </main>
-      {queueOpen && <QueuePanel />}
+      {queueOpen && !spotifyActive && <QueuePanel />}
       {panel === 'sound' && <Suspense fallback={null}><SoundPanel /></Suspense>}
       {panel === 'lyrics' && <Suspense fallback={null}><LyricsPanel /></Suspense>}
-      <PlayerBar />
-      {showMini && <MiniPlayer />}
+      {spotifyActive ? <SpotifyPlayer compact={showMini} /> : <><PlayerBar />{showMini && <MiniPlayer />}</>}
       <TabBar />
-      {full && <FullPlayer />}
-      {customizing && <Suspense fallback={null}><PlayerCustomizerModal onClose={() => setCustomizing(false)} /></Suspense>}
+      {full && !spotifyActive && <FullPlayer />}
+      {appearance}
       {commandOpen && <Suspense fallback={null}><CommandPalette onClose={() => setCommandOpen(false)} /></Suspense>}
       <Suspense fallback={null}><VersionPanel /></Suspense>
       <Toasts />

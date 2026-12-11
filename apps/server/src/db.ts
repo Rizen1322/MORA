@@ -246,15 +246,65 @@ const MIGRATIONS: Migration[] = [
     name: 'LAN playlist deletions',
     up: (db) => db.exec('CREATE TABLE IF NOT EXISTS playlist_deletions (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)'),
   },
+  {
+    version: 4,
+    name: 'linked audio path lookups',
+    up: (db) => db.exec("CREATE INDEX IF NOT EXISTS idx_sources_linked_path ON track_sources(path) WHERE kind = 'linked'"),
+  },
+  {
+    version: 5,
+    name: 'native library revisions',
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS native_library_revisions (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        tracks INTEGER NOT NULL DEFAULT 0,
+        playlists INTEGER NOT NULL DEFAULT 0,
+        history INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO native_library_revisions(id) VALUES (1);`);
+      // These revisions commit with the corresponding rows, including imports and foreign-key cascades.
+      const inputs = [
+        ['tracks', 'tracks', 'id title artist album album_artist track_no year genre duration cover_id provider status added_at play_count last_played_at saved pinned'],
+        ['track_sources', 'tracks', 'id track_id provider kind external_id meta'],
+        ['track_bindings', 'tracks', 'track_id asset_id'],
+        ['reactions', 'tracks', 'track_id value updated_at'],
+        ['playlists', 'playlists', 'id name created_at updated_at'],
+        ['playlist_tracks', 'playlists', 'id playlist_id track_id position'],
+        ['plays', 'history', 'id track_id started_at played_ms end_reason'],
+      ];
+      for (const [table, revision, fields] of inputs) {
+        const columns = fields.split(' ');
+        for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
+          const update = operation === 'UPDATE';
+          db.exec(`CREATE TRIGGER IF NOT EXISTS native_library_${table}_${operation.toLowerCase()}
+            AFTER ${operation}${update ? ` OF ${columns.join(', ')}` : ''} ON ${table}
+            ${update ? `WHEN ${columns.map(column => `OLD.${column} IS NOT NEW.${column}`).join(' OR ')}` : ''}
+            BEGIN UPDATE native_library_revisions SET ${revision} = ${revision} + 1 WHERE id = 1; END;`);
+        }
+      }
+    },
+  },
+  {
+    version: 6,
+    name: 'Spotify playlist references',
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS spotify_playlist_tracks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+      track_id TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_spotify_playlist_tracks ON spotify_playlist_tracks(playlist_id, id);`),
+  },
 ];
 
 /** Applies every pending migration; each migration, its version bump and meta.schema commit atomically. */
 function migrate(db: Db): void {
   const applied = (db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined)?.user_version ?? 0;
+  const fresh = applied === 0 && !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get();
   for (const migration of MIGRATIONS) {
     if (migration.version <= applied) continue;
     tx(db, () => {
       migration.up(db);
+      if (fresh && migration.version === 1) kvSet(db, 'desktopOnboardingPending', true);
       db.exec(`PRAGMA user_version = ${migration.version}`);
       // meta.schema predates PRAGMA user_version; keep it in sync for older readers.
       db.prepare("INSERT INTO meta(key, value) VALUES ('schema', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(migration.version));

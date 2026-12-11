@@ -7,11 +7,12 @@ import { useT } from '../i18n/index.ts';
 import { Cover } from '../components/common.tsx';
 import { openVersionPanel } from '../components/VersionPanel.tsx';
 import { VersionTags } from '../components/VersionTags.tsx';
+import { desktop } from '../lib/desktop.ts';
+import { SpotifyImportDestination } from '../components/SpotifyCollections.tsx';
 
 /**
  * Collection import: a link or an export file → metadata → matched recordings →
- * preview report → playlist. Only metadata comes from Spotify/Apple Music;
- * the sound plays from the matched public recording shown next to each row.
+ * preview report → playlist. Connected Spotify collections import directly.
  */
 export function ImportPage() {
   const { tr } = useT();
@@ -20,6 +21,7 @@ export function ImportPage() {
   const [url, setUrl] = useState('');
   const [jobs, setJobs] = useState<ImportJob[]>([]);
   const [job, setJob] = useState<ImportJob | null>(null);
+  const [spotify, setSpotify] = useState<{ title: string; cover: string | null; url: string }>();
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [page, setPage] = useState(0);
@@ -52,11 +54,18 @@ export function ImportPage() {
     };
   }, [job?.id, job?.state]);
 
-  const open = (next: ImportJob) => { setPage(0); setWithUncertain(false); setConfirmedPartialId(undefined); setJob(next); };
+  const open = (next: ImportJob) => { setSpotify(undefined); setPage(0); setWithUncertain(false); setConfirmedPartialId(undefined); setJob(next); };
 
   const start = async (body: Parameters<typeof api.startImport>[0]) => {
     setBusy(true); setReading(true); setError(null);
-    try { const j = await api.startImport(body); open(j); refreshList(); }
+    try {
+      if (desktop?.openSpotifyUrl && body.url && /^(?:spotify:|https:\/\/open\.spotify\.com\/)/i.test(body.url)) {
+        const preview = await api.spotifyImportPreview(body.url);
+        if (preview) { setJob(null); setSpotify({ ...preview, url: body.url }); return; }
+      }
+      const j = await api.startImport(body);
+      open(j); refreshList();
+    }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); setReading(false); }
   };
@@ -89,7 +98,7 @@ export function ImportPage() {
 
   return <div className="main-inner import-page">
     <h1 className="page-title">{tr('Импорт плейлиста', 'Import playlist')}</h1>
-    <p className="page-intro">{tr('Вставьте ссылку на плейлист Яндекс Музыки, Spotify, Apple Music, YouTube или SoundCloud. С подключённым Яндексом треки переносятся напрямую. Можно также загрузить CSV, JSON или M3U.', 'Paste a playlist link from Yandex Music, Spotify, Apple Music, YouTube, or SoundCloud. With Yandex connected, tracks import directly. You can also load CSV, JSON, or M3U.')}</p>
+    <p className="page-intro">{tr('Вставьте ссылку на плейлист Яндекс Музыки, Spotify, Apple Music, YouTube или SoundCloud. С подключённым Spotify или Яндексом треки переносятся напрямую. Можно также загрузить CSV, JSON или M3U.', 'Paste a playlist link from Yandex Music, Spotify, Apple Music, YouTube, or SoundCloud. With Spotify or Yandex connected, tracks import directly. You can also load CSV, JSON, or M3U.')}</p>
     <form className="search-bar import-bar" onSubmit={(e) => { e.preventDefault(); if (url.trim()) void start({ url: url.trim() }); }}>
       <Link size={20} aria-hidden="true" />
       <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={tr('Ссылка на плейлист', 'Playlist link')} aria-label={tr('Ссылка на плейлист', 'Playlist link')} />
@@ -100,9 +109,21 @@ export function ImportPage() {
       <input ref={file} type="file" hidden accept=".csv,.json,.m3u,.m3u8,.txt" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void start({ file: { name: f.name, text: await f.text() } }); }} />
       {error && <span className="small error-text" role="alert">{error}</span>}
     </div>
-    {reading && <p className="small muted" role="status">{tr('Читаем список треков из источника. Сопоставление начнётся после чтения.', 'Reading track list from source. Matching will start once loaded.')}</p>}
+    {reading && <p className="small muted" role="status">{tr('Читаем данные из источника…', 'Reading source data…')}</p>}
 
-    {!job && jobs.length > 0 && <section className="section"><h2 className="section-title">{tr('Недавние импорты', 'Recent imports')}</h2>
+    {spotify && <section className="section import-report">
+      <div className="import-head">
+        <Cover url={spotify.cover} seed={spotify.url} size={72} />
+        <div className="import-head-text">
+          <h2>{spotify.title}</h2>
+          <p className="small muted">{tr('Оригинальные треки Spotify', 'Original Spotify tracks')}</p>
+        </div>
+        <button className="icon-btn" aria-label={tr('Закрыть импорт', 'Close import')} onClick={() => setSpotify(undefined)}><X size={20} /></button>
+      </div>
+      <SpotifyImportDestination key={spotify.url} source={{ url: spotify.url }} suggested={spotify.title} />
+    </section>}
+
+    {!job && !spotify && jobs.length > 0 && <section className="section"><h2 className="section-title">{tr('Недавние импорты', 'Recent imports')}</h2>
       {jobs.map((j) => <div key={j.id} className="download-row">
         <button className="download-main" onClick={() => void api.importJob(j.id).then(open, e => setError(e.message))}>
           <Cover url={j.cover} seed={j.id} size={44} />

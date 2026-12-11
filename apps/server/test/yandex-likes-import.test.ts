@@ -44,6 +44,47 @@ describe('durable complete Yandex likes import', () => {
     expect(q(f.a.services.db, 'SELECT COUNT(*) AS n FROM yandex_reaction_sync').get()).toMatchObject({ n: 0 });
   });
 
+  it('appends liked tracks in source order without duplicating entries or changing reactions', async () => {
+    const f = await fixture(4);
+    const db = f.a.services.db;
+    const { id } = f.a.services.lib.addRemote({ provider: 'yandex', externalId: f.ids[1], title: 'Existing', artist: 'Fixture', duration: 180, meta: {} });
+    f.known.set(f.ids[1], id);
+    q(db, 'INSERT INTO playlists(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run('target', 'Test playlist', 0, 0);
+    q(db, 'INSERT INTO playlist_tracks(playlist_id, track_id, position, added_at) VALUES (?, ?, ?, ?)').run('target', id, 0, 0);
+    q(db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, ?, ?)').run(id, -1, 0);
+
+    const entries = () => q(db, 'SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position').all('target');
+    f.job.start({ playlistId: 'target' });
+    await f.job.settled();
+    expect(f.job.status()).toMatchObject({ state: 'done', done: 4, playlist: { id: 'target', name: 'Test playlist' } });
+    expect(entries()).toEqual([1, 0, 2, 3].map(i => ({ track_id: f.known.get(f.ids[i]) })));
+    expect(q(db, 'SELECT track_id, value FROM reactions').all()).toEqual([{ track_id: id, value: -1 }]);
+    f.job.start({ playlistId: 'target' });
+    await f.job.settled();
+    expect(entries()).toHaveLength(4);
+  });
+
+  it('creates a new playlist and preserves the destination through pause and resume', async () => {
+    const f = await fixture(4);
+    let release!: () => void;
+    f.gate(new Promise<void>(resolve => { release = resolve; }));
+    const first = f.job.start({ playlistName: 'Новый плейлист' })!;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    f.job.pause();
+    release();
+    await f.job.settled();
+    const id = first.playlist?.id;
+    const recovered = f.make();
+    f.gate(null);
+    recovered.resume();
+    await recovered.settled();
+
+    expect(recovered.status()).toMatchObject({ state: 'done', playlist: { id, name: 'Новый плейлист' } });
+    expect(q(f.a.services.db, 'SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position').all(id!))
+      .toEqual(f.ids.map(id => ({ track_id: f.known.get(id) })));
+    expect(q(f.a.services.db, 'SELECT COUNT(*) AS n FROM reactions').get()).toMatchObject({ n: 0 });
+  });
+
   it('finishes active tracks on pause, resumes after a restart and recovers claimed positions', async () => {
     const f = await fixture(); let release!: () => void;
     f.gate(new Promise<void>((r) => { release = r; })); f.job.start();

@@ -229,7 +229,13 @@ export function NextStylePicker({
   };
 
   return (
-    <div className="automix-status-wrap" ref={wrapRef}>
+    <div className="automix-status-wrap" ref={wrapRef} onKeyDown={(event) => {
+      if (!open || event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      wrapRef.current?.querySelector('button')?.focus();
+    }}>
       <button
         type="button"
         className="automix-pill automix-pill-btn"

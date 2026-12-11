@@ -2152,9 +2152,7 @@ struct NativeLanSyncView: View {
             let mergeRemote = try await lanRequest("POST", path: "/api/lan/sync-bundle", body: mobileBundle)
             try? await store.refreshLibraryAfterMutation()
             if let raw = try? await NativeServerApp.request("GET", "/api/settings") {
-                if let theme = (raw["ui"] as? [String: Any])?["theme"] as? String {
-                    MoraThemeManager.shared.applyServerTheme(theme)
-                }
+                MoraThemeManager.shared.applyServerAppearance(raw["ui"] as? [String: Any])
                 if let dl = raw["downloads"] as? [String: Any] {
                     NativeDownloadManager.shared.applySettings(dl)
                 }

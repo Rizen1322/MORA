@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect, waitForPage } from './scripts/cdp.mjs';
+import { readPlaybackRecovery } from './lib/recovery.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 fs.mkdirSync(path.join(here, 'probe-profile'), { recursive: true });
@@ -35,6 +36,10 @@ async function launch() {
     const page = await waitForPage(port, { timeoutMs: 45000 });
     const cdp = await connect(page.webSocketDebuggerUrl);
     await cdp.waitFor('!!window.automixDesktop?.nativeMix && !!document.querySelector("#root")?.textContent', { timeoutMs: 45000 });
+    if (await cdp.evaluate('!!document.querySelector(".ob-step-0 .ob-secondary")')) {
+      await cdp.evaluate("document.querySelector('.ob-step-0 .ob-secondary').click()");
+      await cdp.waitFor('!!document.querySelector(".titlebar")');
+    }
     return { child, cdp, kill, log: () => log };
   } catch (e) { kill(); throw Error(`${e.message}\n${log}`); }
 }
@@ -59,17 +64,21 @@ try {
   assert.ok(history.items.filter(item => item.startedAt >= start && item.startedAt <= end).length >= 8, 'history did not advance while frozen');
   const settings = await cdp.evaluate('window.automixDesktop.getSettings()');
   assert.equal(settings.audio.volume, .35); assert.equal(settings.audio.muted, true);
-  const checkpoint = JSON.parse(fs.readFileSync(path.join(profile, 'playback-recovery.json'), 'utf8'));
-  assert.equal(checkpoint.clean, false); assert.equal(checkpoint.snapshot.station.kind, 'own');
+  const checkpointFile = path.join(profile, 'playback-recovery.json');
+  const checkpoint = readPlaybackRecovery(checkpointFile);
+  assert.equal(checkpoint?.station?.kind, 'own');
   run.cdp.close(); run.kill(); await delay(1000);
-  fs.writeFileSync(path.join(profile, 'playback-recovery.json'), JSON.stringify(checkpoint));
+  // Replay the captured state as a self-contained fixture, including the journal position.
+  fs.writeFileSync(checkpointFile, JSON.stringify({ version: 1, clean: false, snapshot: checkpoint }));
   run = await launch();
   const pending = await run.cdp.evaluate("fetch('/api/desktop/recovery').then(r=>r.json())");
   assert.equal(pending.pending, true);
   await run.cdp.evaluate("fetch('/api/desktop/recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({restore:true})}).then(r=>{if(!r.ok)throw Error('recovery failed');return r.json()})");
   const restored = await run.cdp.waitFor("window.automixDesktop.nativeMix.state().then(s=>s.active&&s.playing&&s.station?.kind==='own'?s:null)", { timeoutMs: 60000 });
-  assert.ok(restored.index >= checkpoint.snapshot.index);
-  assert.deepEqual(restored.queue.slice(0, checkpoint.snapshot.queue.length).map(e => e.entryId), checkpoint.snapshot.queue.map(e => e.entryId));
+  assert.ok(restored.index >= checkpoint.index);
+  assert.deepEqual(restored.queue.slice(0, checkpoint.queue.length).map(e => e.entryId), checkpoint.queue.map(e => e.entryId));
+  if (restored.entryId === checkpoint.queue[checkpoint.index].entryId)
+    assert.ok(restored.position >= checkpoint.position - 0.5, 'Playback restarted before the captured position');
   await run.cdp.evaluate("window.automixDesktop.nativeMix.command('pause')");
   await run.cdp.evaluate('window.automixDesktop.restartBackend()');
   const restarted = await run.cdp.waitFor("window.automixDesktop.nativeMix.state().then(s=>s.active&&!s.playing?s:null)", { timeoutMs: 60000 });

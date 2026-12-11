@@ -48,6 +48,21 @@ test('a failed direct transfer does not restart bytes already exposed to the gro
   expect(run).toHaveBeenCalledTimes(1);
 });
 
+test('a direct HTTP rejection before any write falls back to the yt-dlp downloader', async () => {
+  const resolver = runner();
+  const file = path.join(dir, 'fixture.webm');
+  const run = vi.spyOn(resolver, 'run')
+    .mockResolvedValueOnce(JSON.stringify({ id: 'fixture', ext: 'webm', protocol: 'https', url: 'https://cf-media.sndcdn.com/audio' }))
+    .mockImplementationOnce(async () => {
+      await fs.writeFile(file, 'yt-dlp audio');
+      return `${JSON.stringify({ id: 'fixture', ext: 'webm' })}\n${file}\n`;
+    });
+  download.mockRejectedValueOnce(new Error('download HTTP status rejected'));
+  const result = await resolver.download('https://soundcloud.com/artist/track', dir, { priority: 0, preserveContainer: true });
+  expect(await fs.readFile(result.file, 'utf8')).toBe('yt-dlp audio');
+  expect(run.mock.calls[1]?.[0]).toContain('--no-part');
+});
+
 test('YouTube preserves the site downloader even when native networking is enabled', async () => {
   const resolver = runner(), file = path.join(dir, 'youtube.webm');
   await fs.writeFile(file, 'original container');

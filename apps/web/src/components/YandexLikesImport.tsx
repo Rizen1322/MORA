@@ -1,53 +1,109 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, Heart, Pause, Play } from '@phosphor-icons/react';
-import { api, type YandexLikesJob } from '../lib/api.ts';
+import { useT } from '../i18n/index.ts';
+import { api, type YandexLikesDestination, type YandexLikesJob } from '../lib/api.ts';
 import { useApp } from '../store/app.ts';
 
 export function YandexLikesImport() {
+  const { tr } = useT();
+  const playlists = useApp(s => s.playlists);
   const [job, setJob] = useState<YandexLikesJob | null>(null);
+  const [destination, setDestination] = useState('liked');
+  const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
   const alive = useRef(true);
+  const actionRevision = useRef(0);
+
   useEffect(() => {
-    alive.current = true; let disposed = false; let timer: ReturnType<typeof setTimeout>;
+    alive.current = true;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
-      try { const next = await api.yandexLikesJob(); if (!disposed) { setJob(next); setOffline(false); } }
-      catch { if (!disposed) setOffline(true); }
+      const revision = actionRevision.current;
+      try {
+        const next = await api.yandexLikesJob();
+        if (!disposed && revision === actionRevision.current && revision % 2 === 0) { setJob(next); setOffline(false); }
+      } catch {
+        if (!disposed) setOffline(true);
+      }
       if (!disposed) timer = setTimeout(refresh, 2000);
     };
     void refresh();
     return () => { disposed = true; alive.current = false; clearTimeout(timer); };
   }, []);
+
   const act = async (kind: 'start' | 'pause' | 'resume' | 'retry' | 'cancel') => {
-    setBusy(true); setError('');
+    setBusy(true);
+    setError('');
+    actionRevision.current++;
+    const target: YandexLikesDestination | undefined = destination === 'liked' ? undefined
+      : destination === 'new' ? { playlistName: name.trim() } : { playlistId: destination };
     try {
-      const next = await (kind === 'start' ? api.startYandexLikes() : kind === 'pause' ? api.pauseYandexLikes() : kind === 'cancel' ? api.cancelYandexLikes() : api.resumeYandexLikes(kind === 'retry'));
+      const next = await (kind === 'start' ? api.startYandexLikes(target) : kind === 'pause' ? api.pauseYandexLikes()
+        : kind === 'cancel' ? api.cancelYandexLikes() : api.resumeYandexLikes(kind === 'retry'));
       if (alive.current) setJob(next);
-      void useApp.getState().loadLibrary();
-    } catch (e) { if (alive.current) setError((e as Error).message); }
-    finally { if (alive.current) setBusy(false); }
+    } catch (e) {
+      if (alive.current) setError((e as Error).message);
+    } finally {
+      actionRevision.current++;
+      if (alive.current) setBusy(false);
+    }
   };
+
   const active = job?.state === 'running' || job?.state === 'listing';
+  const canStart = !job || job.state === 'done' || job.state === 'cancelled';
   const processed = job ? job.done + job.failed + job.skipped : 0;
-  return <section className="yandex-likes-import" aria-label="Импорт всех лайков Яндекса">
-    <div><Heart size={22} weight="duotone" /><h3>Вся любимая музыка</h3></div>
-    <p className="small muted">Перенесите всю коллекцию лайков в «Любимое» MORA. Треки готовятся по два, новые остаются сверху. Страницу можно закрыть; после выхода из приложения импорт можно продолжить.</p>
+  const labels = {
+    listing: tr('Получаем список…', 'Getting tracks…'),
+    running: tr('Подготавливаем треки', 'Preparing tracks'),
+    paused: tr('На паузе', 'Paused'),
+    done: tr('Готово', 'Complete'),
+    cancelled: tr('Остановлен', 'Stopped'),
+    error: tr('Нужен повтор', 'Retry needed'),
+  };
+
+  return <section className="yandex-likes-import" aria-labelledby="yandex-likes-title">
+    <div><Heart size={20} aria-hidden="true" /><h3 id="yandex-likes-title">{tr('Импорт любимых треков', 'Import liked tracks')}</h3></div>
+    <p className="small muted">{tr('Сохраните лайки Яндекса в «Любимое» или соберите из них плейлист MORA.', 'Save your Yandex likes to Liked Songs or turn them into a MORA playlist.')}</p>
+    {canStart && <form className="likes-import-form" onSubmit={event => { event.preventDefault(); void act('start'); }}>
+      <label className="field">{tr('Куда сохранить', 'Save to')}
+        <select className="select" value={destination} disabled={busy || job?.busy} onChange={event => setDestination(event.target.value)}>
+          <option value="liked">{tr('Любимое', 'Liked Songs')}</option>
+          <option value="new">{tr('Новый плейлист', 'New playlist')}</option>
+          {playlists.map(playlist => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
+        </select>
+      </label>
+      {destination === 'new' && <label className="field">{tr('Название плейлиста', 'Playlist name')}
+        <input className="input" value={name} onChange={event => setName(event.target.value)} placeholder={tr('Любимое из Яндекса', 'Yandex likes')} required maxLength={120} />
+      </label>}
+      <button className="btn btn-primary" type="submit"
+        disabled={busy || offline || job?.busy || (destination === 'new' && !name.trim())}>{tr('Начать импорт', 'Start import')}</button>
+    </form>}
     {job && <div className="likes-import-progress">
-      <div className="small" role="status">{job.state === 'listing' ? 'Получаем коллекцию…' : `${job.state === 'done' ? 'Готово' : job.state === 'cancelled' ? 'Остановлен' : job.state === 'paused' ? 'На паузе' : job.state === 'error' ? 'Нужен повтор' : 'Подготавливаем'} · ${processed} из ${job.total}`}</div>
-      {job.total > 0 && <progress aria-label="Прогресс импорта лайков" max={job.total} value={processed} />}
-      <p className="caption muted">В Любимом: {job.done}{job.failed ? ` · Не удалось: ${job.failed}` : ''}{job.skipped ? ` · Пропущено после изменения оценки: ${job.skipped}` : ''}</p>
+      <div className="likes-import-progress-head">
+        <span className="small" role="status">{labels[job.state]}{job.total > 0 && ' · ' + processed + ' / ' + job.total}</span>
+        <span className="small muted">{job.playlist?.name ?? tr('Любимое', 'Liked Songs')}</span>
+      </div>
+      {job.total > 0 && <progress aria-label={tr('Прогресс импорта лайков', 'Liked tracks import progress')} max={job.total} value={processed} />}
+      <p className="caption muted">
+        {tr('Готово: ', 'Ready: ')}{job.done}
+        {job.failed ? tr(' · Ошибок: ', ' · Failed: ') + job.failed : ''}
+        {job.skipped ? tr(' · Пропущено: ', ' · Skipped: ') + job.skipped : ''}
+      </p>
       {job.message && <p className="small muted">{job.message}</p>}
+      <div className="likes-import-actions">
+        {active && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void act('pause')}><Pause size={16} />{tr('Приостановить', 'Pause')}</button>}
+        {!active && !canStart && <button className="btn btn-secondary btn-sm" disabled={busy || job.busy || job.playlist?.exists === false} onClick={() => void act('resume')}><Play size={16} />{tr('Продолжить', 'Resume')}</button>}
+        {!active && job.state !== 'cancelled' && job.failed > 0 && <button className="btn btn-ghost btn-sm" disabled={busy || job.busy || job.playlist?.exists === false} onClick={() => void act('retry')}><ArrowClockwise size={16} />{tr('Повторить ошибки', 'Retry failed')}</button>}
+        {!canStart && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void act('cancel')}>{tr('Завершить импорт', 'Stop import')}</button>}
+        {job.done > 0 && job.playlist?.exists !== false && <a className="btn btn-ghost btn-sm" href={job.playlist ? '#/playlist/' + job.playlist.id : '#/liked'}>
+          {job.playlist ? tr('Открыть плейлист', 'Open playlist') : tr('Открыть Любимое', 'Open Liked Songs')}
+        </a>}
+      </div>
     </div>}
-    <div className="likes-import-actions">
-      {(!job || ['done', 'cancelled'].includes(job.state)) && <button className="btn btn-secondary btn-sm" disabled={busy || job?.busy} onClick={() => void act('start')}><Heart size={16} />{job ? 'Обновить коллекцию' : 'Добавить все лайки в Любимое'}</button>}
-      {active && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void act('pause')}><Pause size={16} />Приостановить</button>}
-      {job && !active && !['done', 'cancelled'].includes(job.state) && <button className="btn btn-secondary btn-sm" disabled={busy || job.busy} onClick={() => void act('resume')}><Play size={16} />Продолжить</button>}
-      {job && !active && job.state !== 'cancelled' && job.failed > 0 && <button className="btn btn-ghost btn-sm" disabled={busy || job.busy} onClick={() => void act('retry')}><ArrowClockwise size={16} />Повторить ошибки</button>}
-      {job && !['done', 'cancelled'].includes(job.state) && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void act('cancel')} title="Добавленные треки останутся">Завершить импорт</button>}
-      {job?.done ? <a className="btn btn-ghost btn-sm" href="#/liked">Открыть Любимое</a> : null}
-    </div>
     {error && <p className="small error-text" role="alert">{error}</p>}
-    {offline && <p className="small muted" role="status">Нет связи с приложением. Последний прогресс сохранён; обновим его после подключения.</p>}
+    {offline && <p className="small muted" role="status">{tr('Нет связи с MORA. Прогресс сохранён.', 'MORA is offline. Your progress is saved.')}</p>}
   </section>;
 }

@@ -13,6 +13,7 @@ export interface ProbeResult {
 }
 
 const nativeCodecs = new Set(['mp3', 'flac', 'opus', 'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le', 'pcm_u8']);
+type DecodeOptions = { sampleRate: number; channels: number; format: 's16le' | 'f32le' };
 
 export class FfmpegTools {
   private readonly nativeFiles = new Map<string, { size: number; mtimeMs: number }>();
@@ -93,18 +94,27 @@ export class FfmpegTools {
     });
   }
 
-  /** Decodes to raw interleaved PCM on stdout. */
-  decode(input: string | Readable, opts: { sampleRate: number; channels: number; format: 's16le' | 'f32le' }) {
-    if (typeof input === 'string' && this.decoder && existsSync(this.decoder) && opts.channels > 0 && opts.channels <= 2 && opts.sampleRate >= 8000 && opts.sampleRate <= 192000) {
+  private localDecodeCommand(input: string, opts: DecodeOptions) {
+    if (this.decoder && existsSync(this.decoder) && opts.channels > 0 && opts.channels <= 2 && opts.sampleRate >= 8000 && opts.sampleRate <= 192000) {
       const cached = this.nativeFiles.get(input);
       try {
         const stat = statSync(input);
         if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-          return spawn(this.decoder, [input, String(opts.sampleRate), String(opts.channels), opts.format],
-            { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          return { executable: this.decoder, args: [input, String(opts.sampleRate), String(opts.channels), opts.format] };
         }
       } catch {}
     }
+    return { executable: this.ffmpeg, args: ['-v', 'error', '-nostdin', '-i', input, '-vn', '-sn', '-dn', '-ac', String(opts.channels), '-ar', String(opts.sampleRate), '-f', opts.format, 'pipe:1'] };
+  }
+
+  /** Sends raw interleaved PCM straight to the cache file's open descriptor. */
+  decodeToFile(input: string, opts: DecodeOptions, output: number): ChildProcessByStdio<null, null, Readable> {
+    const { executable, args } = this.localDecodeCommand(input, opts);
+    return spawn(executable, args, { stdio: ['ignore', output, 'pipe'], windowsHide: true }) as ChildProcessByStdio<null, null, Readable>;
+  }
+
+  /** Decodes to raw interleaved PCM on stdout. */
+  decode(input: string | Readable, opts: DecodeOptions) {
     if (typeof input !== 'string') {
       const native = process.platform === 'win32' && this.decoder && existsSync(this.decoder) && opts.channels > 0 && opts.channels <= 2 && opts.sampleRate >= 8000 && opts.sampleRate <= 192000;
       const ffmpeg = () => spawn(this.ffmpeg, ['-v', 'error', '-nostdin', '-probesize', '65536', '-analyzeduration', '500000', '-i', 'pipe:0', '-vn', '-sn', '-dn', '-ac', String(opts.channels), '-ar', String(opts.sampleRate), '-f', opts.format, 'pipe:1'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -117,10 +127,7 @@ export class FfmpegTools {
       input.pipe(proc.stdin);
       return proc;
     }
-    return spawn(
-      this.ffmpeg,
-      ['-v', 'error', '-nostdin', '-i', input, '-vn', '-sn', '-dn', '-ac', String(opts.channels), '-ar', String(opts.sampleRate), '-f', opts.format, 'pipe:1'],
-      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
-    );
+    const { executable, args } = this.localDecodeCommand(input, opts);
+    return spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   }
 }

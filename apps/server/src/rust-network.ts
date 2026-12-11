@@ -51,7 +51,7 @@ export async function createRustNetwork(executable: string, proxies: { youtube?:
   return {
     get pid() { return current.pid; },
     get nativeDownloads() { return current.nativeDownloads; },
-    fetch: async (input, init, maxBytes) => (await available()).fetch(input, init, maxBytes),
+    fetch: async (input, init, maxBytes, priority) => (await available()).fetch(input, init, maxBytes, priority),
     download: async (url, file, options) => (await available()).download(url, file, options),
     close: async () => { closed = true; await restarting?.catch(() => {}); await current.close(); },
   };

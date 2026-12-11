@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
-import type { PublicTrack, Track } from './api.ts';
+import type { ExternalTrack, PublicTrack, Track } from './api.ts';
 import { trackArtists } from './artists.ts';
 
 export interface Route {
@@ -52,7 +52,9 @@ export const publicTrackArtistLinks = (track: PublicTrack) => trackArtists({ art
     : i === 0 && track.source === 'soundcloud' && /^\d{1,20}$/.test(track.artistId ?? '') ? soundCloudArtistHref(track.artistId!) : artistHref(artist.name),
 }));
 export const searchHref = (q = '', type = 'all') => `#/yandex${q ? `?${new URLSearchParams({ q, type })}` : ''}`;
-export const trackArtistLinks = (track: Track) => trackArtists(track).map((a, i) => ({
+export const yandexRecommendationArtists = (track: ExternalTrack) =>
+  trackArtistLinks({ artist: track.artist, provider: 'yandex', catalogArtists: track.artists });
+export const trackArtistLinks = (track: Pick<Track, 'artist' | 'provider' | 'catalogArtists' | 'origin'>) => trackArtists(track).map((a, i) => ({
   name: a.name,
   href: a.catalogId ? catalogArtistHref(a.catalogId) : track.provider === 'yandex' ? searchHref(a.name, 'artist')
     : i === 0 && track.origin?.metadataSource === 'ytmusic' && /^UC[\w-]{22}$/.test(track.origin.artistId ?? '') ? publicArtistHref(track.origin.artistId!)
@@ -62,3 +64,6 @@ export const trackArtistHref = (track: Track) => trackArtistLinks(track)[0]?.hre
 export const trackAlbumHref = (track: Track) => track.provider === 'yandex'
   ? track.catalogAlbumId ? catalogAlbumHref(track.catalogAlbumId) : searchHref(`${track.artist} ${track.album}`, 'album')
   : track.origin?.metadataSource === 'ytmusic' && /^MPRE[\w-]{6,80}$/.test(track.origin.albumId ?? '') ? publicAlbumHref(track.origin.albumId!) : albumHref(track.albumArtist || track.artist, track.album);
+export const trackDetailsHref = (track: Track) => track.album || track.provider === 'yandex' && track.catalogAlbumId ||
+  track.origin?.metadataSource === 'ytmusic' && /^MPRE[\w-]{6,80}$/.test(track.origin.albumId ?? '')
+  ? trackAlbumHref(track) : searchHref([track.title, track.artist].filter(Boolean).join(' '), 'track');

@@ -2,6 +2,96 @@ import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, planRequestedTransition, planTr
 import { expect, it, vi } from 'vitest';
 import { DesktopPlayback } from '../../desktop-tauri/lib/desktop-playback.ts';
 
+it('resumes a suspended wave at its previous position with the same upcoming track', async () => {
+  const first = { trackId: 'wave-first', entryId: 'wave-first-entry' };
+  const next = { trackId: 'wave-next', entryId: 'wave-next-entry' };
+  const other = { trackId: 'other', entryId: 'other-entry' };
+  const context = { type: 'yandex-wave' as const, label: 'Моя волна Яндекса' };
+  const config = { sampleRate: 48000, position: 0 };
+  const audio = {
+    process: {},
+    start: async () => ({ sampleRate: 48000, queueFrames: 2048 }),
+    stop: async () => {},
+    feedFile: async () => {},
+    command: async (value: any) => {
+      if (value.cmd !== 'start') return;
+      queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: value.paused, main: value.deck,
+        decks: [0, 1].map(deck => ({ token: deck === value.deck ? value.token : null, playing: deck === value.deck,
+          position: value.frame, totalFrames: 480000, starved: false, ratio: 1, bufferedAhead: 32768 })),
+        transition: null, limiterDb: 0, peak: 0 }));
+    },
+  };
+  const fetcher: typeof fetch = async (url, init) => {
+    const request = new URL(String(url)).pathname;
+    if (request === '/internal/desktop/station-next') return Response.json({ entries: [] });
+    if (request !== '/internal/desktop/pcm-source') return Response.json({});
+    const { trackId } = JSON.parse(String(init?.body));
+    return Response.json({ sourceId: trackId, path: 'stub', finalPath: 'stub', format: 's16h',
+      complete: true, totalFrames: 480000, availableFrames: 480000,
+      track: { trackId, title: 'Track', artist: '', duration: 10, mixingAllowed: false } });
+  };
+  const host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: '' }),
+    ready: () => {}, track: () => {}, fetch: fetcher });
+  try {
+    await host.startSource(first, { ...config, position: 2.5, paused: true });
+    await host.prepareQueue(1, [next], first.trackId);
+    await host.setStation({ kind: 'yandex', yandexSessionId: 'existing-session' }, context);
+    const alternate = await host.startSource(other, config);
+    expect(alternate.resumableStations).toEqual(['yandex']);
+    const resumed = await host.startStation({ kind: 'yandex', resume: true }, config);
+    expect(resumed).toMatchObject({ entryId: first.entryId, playing: true, position: 2.5, resumableStations: [],
+      queue: [first, next], context, station: { kind: 'yandex', yandexSessionId: 'existing-session' } });
+  } finally { await host.stop(); }
+});
+
+it('rejects a stale handoff while another source starts, even for the same entry', async () => {
+  const entry = { trackId: 'track', entryId: 'entry' };
+  const next = { trackId: 'old-next', entryId: 'old-next' };
+  let host: DesktopPlayback;
+  let release!: () => void;
+  let delayed = false;
+  const pcmGate = new Promise<void>(resolve => { release = resolve; });
+  const audio = {
+    process: {},
+    start: async () => ({ sampleRate: 48000, queueFrames: 2048 }),
+    stop: async () => {},
+    feedFile: async () => {},
+    command: async (value: any) => {
+      if (value.cmd !== 'start') return;
+      queueMicrotask(() => host.onEvent({ type: 'tick', clock: 0, paused: value.paused, main: value.deck,
+        decks: [0, 1].map(deck => ({ token: deck === value.deck ? value.token : null, playing: deck === value.deck,
+          position: value.frame, totalFrames: 480000, starved: false, ratio: 1, bufferedAhead: 32768 })),
+        transition: null, limiterDb: 0, peak: 0 }));
+    },
+  };
+  const fetcher: typeof fetch = async (url, init) => {
+    if (new URL(String(url)).pathname !== '/internal/desktop/pcm-source') return Response.json({});
+    if (delayed) await pcmGate;
+    return Response.json({ sourceId: 'pcm', path: 'stub', finalPath: 'stub', format: 's16h',
+      complete: true, totalFrames: 480000, availableFrames: 480000,
+      track: { trackId: JSON.parse(String(init?.body)).trackId, title: 'Track', artist: '', duration: 10, mixingAllowed: false } });
+  };
+  host = new DesktopPlayback(audio, { backend: () => ({ origin: 'http://127.0.0.1', accessToken: '', pcmToken: '' }),
+    ready: () => {}, track: () => {}, fetch: fetcher });
+  try {
+    const config = { sampleRate: 48000, position: 0, paused: true };
+    const before = await host.startSource(entry, config);
+    delayed = true;
+    const restarting = host.startSource(entry, config);
+    const stale = () => host.prepareQueue(1, [next], entry.trackId, [], true, [entry, next], before.queueToken);
+    expect((await stale()).queueAccepted).toBe(false);
+    release();
+    const after = await restarting;
+    expect(after.queueToken).not.toBe(before.queueToken);
+    expect(after.queue).toEqual([entry]);
+    expect((await stale()).queueAccepted).toBe(false);
+    const accepted = await host.prepareQueue(1, [], entry.trackId, [], true, [entry, next], after.queueToken);
+    expect(accepted.queue?.map(e => e.entryId)).toEqual([entry.entryId, next.entryId]);
+    await host.stop();
+    expect(host.state()).toMatchObject({ active: false, count: 0, queue: [] });
+  } finally { release(); await host.stop(); }
+});
+
 it('restarts playback at the selected PCM rate while preserving position and pause', async () => {
   let host: DesktopPlayback;
   let rate = 48000;
@@ -49,6 +139,7 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
   const total = (chunk + 2) * CHUNK_FRAMES + 123;
   let host: DesktopPlayback, loaded: any;
   let complete = false;
+  let finalPath = 'a.f32';
   const audio = { process: {}, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
     feedFile: vi.fn(async (_value: object) => {}), stop: vi.fn(async () => {}),
     command: vi.fn(async (value: any) => {
@@ -61,7 +152,7 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
   const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     if (new URL(String(url)).pathname !== '/internal/desktop/pcm-source') return Response.json({});
     const { start, frames } = JSON.parse(String(init?.body));
-    return Response.json({ sourceId: 'a', path: complete ? 'a.f32' : 'a.part', finalPath: 'a.f32', partPath: 'a.part',
+    return Response.json({ sourceId: 'a', path: complete ? finalPath : 'a.part', finalPath, partPath: 'a.part',
       format: 'f32le', totalFrames: complete ? total : estimate,
       availableFrames: complete ? total : start + frames, complete,
       track: { trackId: 'a', title: '', artist: '', duration: estimate / 48000, coverUrl: '', mixingAllowed: true } });
@@ -80,9 +171,18 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
     complete = true;
     need(chunk + 1);
     await vi.waitFor(() => expect(audio.command).toHaveBeenCalledWith({ cmd: 'length', deck: loaded.deck, token: loaded.token, totalFrames: total }));
+    const sourceRequests = () => fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/internal/desktop/pcm-source').length;
+    const before = sourceRequests();
     need(chunk + 2);
     await vi.waitFor(() => expect(audio.feedFile).toHaveBeenCalledWith(expect.objectContaining({ chunk: chunk + 2, frames: 123, path: 'a.f32' })));
+    expect(sourceRequests()).toBe(before);
     expect(host.state().duration * 48000).toBeCloseTo(total);
+
+    finalPath = 'replacement.f32';
+    audio.feedFile.mockRejectedValueOnce(new Error('PCM cache entry was removed'));
+    need(chunk);
+    await vi.waitFor(() => expect(audio.feedFile).toHaveBeenCalledWith(expect.objectContaining({ chunk, path: finalPath })));
+    expect(sourceRequests()).toBe(before + 1);
   } finally { await host.stop(); }
 });
 

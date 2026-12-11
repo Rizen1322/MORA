@@ -1,0 +1,44 @@
+.spotify-dock.player-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 1.4fr) minmax(0, 1fr);
+  align-items: center;
+}
+
+.spotify-dock .spotify-now,
+.spotify-dock .spotify-transport-buttons,
+.spotify-dock .spotify-position,
+.spotify-dock .spotify-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.spotify-dock .spotify-now-info {
+  display: grid;
+  min-width: 0;
+}
+
+.spotify-dock .spotify-transport {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.spotify-dock .spotify-transport-buttons { justify-content: center; }
+.spotify-dock .spotify-toggle { min-width: 42px; }
+.spotify-dock .spotify-position { font-size: .75rem; }
+.spotify-dock .spotify-position input { flex: 1; min-width: 0; width: 100%; }
+.spotify-dock .spotify-volume { justify-content: flex-end; }
+.spotify-dock .spotify-volume input { width: min(100%, 96px); }
+.spotify-dock input { accent-color: var(--accent); }
+
+.spotify-dock.mini-player {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+}
+.spotify-dock.mini-player .spotify-position,
+.spotify-dock.mini-player .spotify-volume,
+.spotify-dock.mini-player .spotify-dock-external { display: none; }

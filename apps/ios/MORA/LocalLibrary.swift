@@ -1,104 +1,114 @@
 import Foundation
-import AVFoundation
 import Combine
+
+@MainActor
+final class LocalImportProgress: ObservableObject {
+    struct State {
+        let total: Int
+        var completed = 0
+        var isCancelling = false
+    }
+
+    @Published fileprivate(set) var state: State?
+}
 
 @MainActor
 final class LocalLibrary: ObservableObject {
     @Published private(set) var tracks: [LocalTrack] = []
     @Published private(set) var importing = false
     @Published var error: String?
+    private(set) var likedTracks: [LocalTrack] = []
+    let importProgress = LocalImportProgress()
     let directory: URL
+    private let archive: LocalLibraryArchive
     private var storageAvailable = true
-    private struct Archive: Codable { let version: Int; let tracks: [LocalTrack] }
+    private var indices: [UUID: Int] = [:]
+    private var importTask: Task<Void, Never>?
 
-    init() {
-        directory = URL.applicationSupportDirectory.appendingPathComponent("MORA", isDirectory: true)
+    init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("MORA", isDirectory: true)) {
+        self.directory = directory
+        archive = LocalLibraryArchive(directory: directory)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let file = directory.appendingPathComponent("library.json")
-            if FileManager.default.fileExists(atPath: file.path) {
-                let archive = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: file))
-                guard archive.version == 1, archive.tracks.allSatisfy({
-                    $0.fileName.hasPrefix($0.id.uuidString + ".") && $0.fileName == URL(fileURLWithPath: $0.fileName).lastPathComponent && $0.duration.isFinite && $0.duration > 0 &&
-                    ($0.artworkName == nil || $0.artworkName == "\($0.id.uuidString)-cover.img")
-                }) else { throw CocoaError(.fileReadCorruptFile) }
-                tracks = archive.tracks
-            }
+            let loaded = try archive.load()
+            publish(loaded, rebuildIndex: true)
         } catch {
             storageAvailable = false
             self.error = "Не удалось открыть медиатеку. Существующие файлы сохранены. \(error.localizedDescription)"
+            return
         }
+        do { try LocalImportBatch.discardInterrupted(in: directory, tracks: tracks) }
+        catch { self.error = "Не удалось завершить очистку прерванного импорта: \(error.localizedDescription)" }
     }
 
     func url(for track: LocalTrack) -> URL { directory.appendingPathComponent(track.fileName) }
     func artworkURL(for track: LocalTrack) -> URL? { track.artworkName.map { directory.appendingPathComponent($0) } }
+    func track(id: UUID) -> LocalTrack? { indices[id].map { tracks[$0] } }
+    func isLiked(id: UUID) -> Bool { track(id: id)?.liked == true }
 
     func toggleLike(_ track: LocalTrack) {
-        guard let index = tracks.firstIndex(where: { $0.id == track.id }), storageAvailable else { return }
-        tracks[index].liked.toggle()
-        do { try save() } catch { tracks[index].liked.toggle(); self.error = error.localizedDescription }
+        guard let index = indices[track.id], storageAvailable else { return }
+        var updated = tracks
+        updated[index].liked.toggle()
+        do {
+            try archive.save(updated)
+            publish(updated)
+        } catch { self.error = error.localizedDescription }
     }
 
-    func importFiles(_ urls: [URL]) async {
-        guard !importing, storageAvailable else { return }
+    func startImport(_ urls: [URL]) {
+        guard !urls.isEmpty, !importing, storageAvailable else { return }
         importing = true
-        defer { importing = false }
+        importProgress.state = .init(total: urls.count)
+        importTask = Task { await runImport(urls) }
+    }
+
+    func cancelImport() {
+        importProgress.state?.isCancelling = true
+        importTask?.cancel()
+    }
+
+    private func runImport(_ urls: [URL]) async {
+        defer {
+            importTask = nil
+            importProgress.state = nil
+            importing = false
+        }
+        let batch: LocalImportBatch
+        do { batch = try LocalImportBatch(library: directory) }
+        catch {
+            self.error = "Не удалось начать импорт: \(error.localizedDescription)"
+            return
+        }
+        var prepared: [LocalTrack] = []
         var failures: [String] = []
         for url in urls {
-            do {
-                let track = try await Self.copyAudio(from: url, into: directory)
-                tracks.insert(track, at: 0)
-                do { try save() }
-                catch {
-                    tracks.removeAll { $0.id == track.id }
-                    try? FileManager.default.removeItem(at: self.url(for: track))
-                    if let artwork = artworkURL(for: track) { try? FileManager.default.removeItem(at: artwork) }
-                    throw error
-                }
-            } catch { failures.append("\(url.lastPathComponent): \(error.localizedDescription)") }
+            if Task.isCancelled { break }
+            do { prepared.append(try await LocalAudioImport.copy(from: url, into: batch.staging)) }
+            catch {
+                if Task.isCancelled || error is CancellationError { break }
+                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+            importProgress.state?.completed += 1
         }
+        if !prepared.isEmpty {
+            do {
+                let updated = try batch.commit(prepared, existing: tracks)
+                publish(updated, rebuildIndex: true)
+            } catch {
+                failures.append("Не удалось сохранить импорт: \(error.localizedDescription)")
+            }
+        }
+        do { try batch.discard(referenced: Set(tracks.flatMap(LocalImportBatch.fileNames))) }
+        catch { failures.append("Не удалось очистить временные файлы: \(error.localizedDescription)") }
         if !failures.isEmpty { error = failures.joined(separator: "\n") }
     }
 
-    private func save() throws {
-        let data = try JSONEncoder().encode(Archive(version: 1, tracks: tracks))
-        try data.write(to: directory.appendingPathComponent("library.json"), options: .atomic)
-    }
-
-    nonisolated private static func copyAudio(from url: URL, into directory: URL) async throws -> LocalTrack {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let id = UUID()
-        let ext = url.pathExtension.lowercased().filter { $0.isLetter || $0.isNumber }.prefix(10)
-        let name = "\(id.uuidString).\(ext.isEmpty ? "audio" : String(ext))"
-        let staging = directory.appendingPathComponent("incoming-\(name)")
-        let destination = directory.appendingPathComponent(name)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        try FileManager.default.copyItem(at: url, to: staging)
-        let audio = try AVAudioFile(forReading: staging)
-        let duration = Double(audio.length) / audio.processingFormat.sampleRate
-        guard duration.isFinite, duration > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        var title = url.deletingPathExtension().lastPathComponent
-        var artist = "Неизвестный исполнитель"
-        var artwork: Data?
-        let asset = AVURLAsset(url: staging)
-        if let metadata = try? await asset.load(.commonMetadata) {
-            for item in metadata {
-                if item.commonKey == .commonKeyTitle, let value = try? await item.load(.stringValue), !value.isEmpty { title = value }
-                if item.commonKey == .commonKeyArtist, let value = try? await item.load(.stringValue), !value.isEmpty { artist = value }
-                if item.commonKey == .commonKeyArtwork, let value = try? await item.load(.dataValue), value.count <= 3 * 1024 * 1024 { artwork = value }
-            }
+    private func publish(_ updated: [LocalTrack], rebuildIndex: Bool = false) {
+        if rebuildIndex {
+            indices = Dictionary(updated.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         }
-        let artworkName = artwork == nil ? nil : "\(id.uuidString)-cover.img"
-        do {
-            if let data = artwork, let name = artworkName { try data.write(to: directory.appendingPathComponent(name), options: .atomic) }
-            try FileManager.default.moveItem(at: staging, to: destination)
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: destination.path)
-        } catch {
-            try? FileManager.default.removeItem(at: destination)
-            if let name = artworkName { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
-            throw error
-        }
-        return LocalTrack(id: id, fileName: name, title: title, artist: artist, duration: duration, artworkName: artworkName, liked: false)
+        likedTracks = updated.filter(\.liked)
+        tracks = updated
     }
 }

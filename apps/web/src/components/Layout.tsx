@@ -1,14 +1,17 @@
 import { WindowControls } from './WindowControls.tsx';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { House, Waveform, Books, Heart, GearSix, Plus, MagnifyingGlass, DotsThreeCircle, X, CheckCircle, WarningCircle, Info, CaretLeft, CaretRight, DownloadSimple, ChartBar, SidebarSimple } from '@phosphor-icons/react';
 import { api } from '../lib/api.ts';
 import { filesFromDrop, importFiles } from '../lib/importer.ts';
 import { useRoute } from '../lib/router.ts';
 import { desktop } from '../lib/desktop.ts';
+import { blockFrameStyle } from '../lib/responsive-layout.ts';
+import { usePlayerCustom } from '../lib/player-custom.ts';
 import { useT } from '../i18n/index.ts';
 import { CompactToggle } from './Player.tsx';
 import { useApp } from '../store/app.ts';
 import { Cover, PromptModal } from './common.tsx';
+import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SETTINGS_PATHS } from './SettingsTabs.tsx';
 
 function active(path: string, prefix: string, exact = false): 'page' | undefined {
@@ -37,20 +40,11 @@ export function Sidebar() {
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const [creating, setCreating] = useState(false);
   const waveOn = contextType === 'wave' || contextType === 'yandex-wave';
-  return (
-    <nav className="sidebar" aria-label={t('nav.sections')}>
-      <div className="sidebar-brand-row">
-        <a className="brand" href="#/" aria-label={t('nav.brandHome')}>
-          <img className="brand-logo" src="/logo-mark.png" alt="" aria-hidden="true" />
-          <span>MORA</span>
-        </a>
-        {!desktop && (
-          <button type="button" className="icon-btn sidebar-collapse-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarCollapsed(true)}>
-            <SidebarSimple size={18} weight="fill" />
-          </button>
-        )}
-      </div>
-      <div className="nav nav-primary">
+  const custom = usePlayerCustom();
+  const hidden = new Set(custom.sidebar.hiddenItems);
+  const sections = {
+    primary: (
+      <div className="nav nav-primary" data-sidebar-block="primary" data-layout-item style={blockFrameStyle(custom.frames?.sidebar?.primary)}>
         <a href="#/" aria-current={active(path, '/', true)}>
           <House size={22} weight={path === '/' ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.home')}</span>
@@ -63,28 +57,32 @@ export function Sidebar() {
         }} aria-current={path.startsWith('/search') || path.startsWith('/catalog') || path.startsWith('/yandex') ? 'page' : undefined}>
           <MagnifyingGlass size={22} /><span className="label-text">{t('nav.search')}</span>
         </a>
-        <a href="#/wave" aria-current={active(path, '/wave')}>
+        {!hidden.has('wave') && <a href="#/wave" aria-current={active(path, '/wave')}>
           <Waveform size={22} weight={path === '/wave' ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.wave')}</span>
           {waveOn && <span className="wave-dot" aria-label={t('nav.wavePlaying')} />}
-        </a>
+        </a>}
       </div>
+    ),
+    library: (<>
       <div className="nav-group-label">{t('nav.yourMusic')}</div>
-      <div className="nav nav-library">
+      <div className="nav nav-library" data-sidebar-block="library" data-layout-item style={blockFrameStyle(custom.frames?.sidebar?.library)}>
         <a href="#/library" aria-current={active(path, '/library')}>
           <Books size={22} weight={path.startsWith('/library') ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.library')}</span>
         </a>
-        <a href="#/liked" aria-current={active(path, '/liked')}>
+        {!hidden.has('liked') && <a href="#/liked" aria-current={active(path, '/liked')}>
           <Heart size={22} weight={path === '/liked' ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.liked')}</span>
-        </a>
-        <a href="#/stats" aria-current={active(path, '/stats')}>
+        </a>}
+        {!hidden.has('stats') && <a href="#/stats" aria-current={active(path, '/stats')}>
           <ChartBar size={22} weight={path === '/stats' ? 'fill' : 'regular'} />
           <span className="label-text">{t('nav.stats')}</span>
-        </a>
+        </a>}
       </div>
-      <div className="side-section">
+    </>),
+    playlists: (
+      <div className="side-section" data-sidebar-block="playlists" data-layout-item style={blockFrameStyle(custom.frames?.sidebar?.playlists)}>
         <div className="side-head">
           <span>{t('playlists.title')}</span>
           <span style={{ display: 'flex' }}>
@@ -109,6 +107,26 @@ export function Sidebar() {
           ))}
         </div>
       </div>
+    ),
+  };
+  return (
+    <nav className="sidebar" data-layout-area="sidebar" aria-label={t('nav.sections')}>
+      <div className="sidebar-brand-row">
+        <a className="brand" href="#/" aria-label={t('nav.brandHome')}>
+          <img className="brand-logo" src="/logo-mark.png" alt="" aria-hidden="true" />
+          <span>MORA</span>
+        </a>
+        {!desktop && (
+          <button type="button" className="icon-btn sidebar-collapse-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarCollapsed(true)}>
+            <SidebarSimple size={18} weight="fill" />
+          </button>
+        )}
+      </div>
+      {custom.sidebar.order.filter(id => !custom.sidebar.hidden.includes(id)).map(id => {
+        if (id in sections) return <Fragment key={id}>{sections[id as keyof typeof sections]}</Fragment>;
+        const block = custom.blocks.find(entry => entry.id === id);
+        return block ? <CustomLayoutBlock key={id} block={block} style={blockFrameStyle(custom.frames?.sidebar?.[id])} /> : null;
+      })}
       <div className="nav nav-utility" aria-label={t('nav.app')}>
         <a href="#/settings" aria-current={SETTINGS_PATHS.some((p) => active(path, p)) ? 'page' : undefined}><GearSix size={20} weight={SETTINGS_PATHS.some((p) => active(path, p)) ? 'fill' : 'regular'} /><span className="label-text">{t('nav.settings')}</span></a>
       </div>
@@ -191,15 +209,26 @@ export function TabBar() {
 }
 
 export function Toasts() {
-  const { t } = useT();
+  const { t, tr } = useT();
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismissToast);
   return (
-    <div className="toasts" role="status" aria-live="polite">
-      {toasts.map((toast) => (
+    <div className="toasts">
+      {toasts.map((toast) => toast.kind === 'error' ? (
+        <div key={toast.id} className="toast error">
+          <span className="toast-error-icon" aria-hidden="true"><WarningCircle size={20} weight="duotone" /></span>
+          <div className="toast-error-content" role="alert">
+            <strong>{tr('Ошибка', 'Error')}</strong>
+            <span>{toast.text}</span>
+          </div>
+          <button type="button" className="toast-error-dismiss" aria-label={t('toast.dismiss')} onClick={() => dismiss(toast.id)}>
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      ) : (
         <div key={toast.id} className={`toast ${toast.kind}`}>
-          {toast.kind === 'error' ? <WarningCircle size={18} color="var(--danger)" /> : toast.kind === 'success' ? <CheckCircle size={18} color="var(--ok)" /> : <Info size={18} />}
-          <span style={{ flex: 1 }}>{toast.text}</span>
+          {toast.kind === 'success' ? <CheckCircle size={18} color="var(--ok)" /> : <Info size={18} />}
+          <span role="status" style={{ flex: 1 }}>{toast.text}</span>
           <button className="icon-btn" style={{ width: 24, height: 24 }} aria-label={t('toast.dismiss')} onClick={() => dismiss(toast.id)}>
             <X size={14} />
           </button>

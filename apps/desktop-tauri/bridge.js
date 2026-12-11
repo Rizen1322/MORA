@@ -83,11 +83,11 @@
   document.addEventListener('visibilitychange', updateWaveforms);
   const shell = (action, value) => window.__TAURI_INTERNALS__.invoke('desktop_action', { action, value });
   document.addEventListener('mousedown', event => {
-    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.titlebar, .fp-top, .mini-capsule-drag') ||
+    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.titlebar, .fp-top') ||
         event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
     event.preventDefault();
-    const isMiniDrag = !!event.target.closest('.mini-capsule-drag');
-    void shell(event.detail === 2 && !isMiniDrag ? 'window-maximize' : 'window-drag').catch(() => {});
+    const compact = document.documentElement.classList.contains('compact');
+    void shell(event.detail === 2 && !compact ? 'window-maximize' : 'window-drag').catch(() => {});
   });
   const subscribe = listeners => callback => {
     if (typeof callback !== 'function') return () => {};
@@ -128,7 +128,8 @@
     windowCommand: action => shell(`window-${action}`),
     nativeMix: {
       startStation: native('startStation'), setStation: native('setStation'), startSource: native('startSource'),
-      prepareQueue: (from, entries, previousId, loop, _signal, replaceFuture, manifest) => native('prepareQueue')(from, entries, previousId, loop, replaceFuture, manifest),
+      prepareQueue: (from, entries, previousId, loop, _signal, replaceFuture, manifest, queueToken) =>
+        native('prepareQueue')(from, entries, previousId, loop, replaceFuture, manifest, ...(queueToken === undefined ? [] : [queueToken])),
       settings: native('settings'), stop: native('stop'), state: revision => revision ? native('state')(revision) : native('state')(),
       command: (action, value) => value === undefined ? native('command')(action) : native('command')(action, value),
     },
@@ -147,6 +148,8 @@
     appUpdateStatus: () => invoke('/api/desktop/app-update'), appUpdateCheck: updateAction('check'), appUpdateDownload: updateAction('download'),
     appUpdateCancel: updateAction('cancel'), onAppUpdate: subscribe(updateListeners),
     openReleaseNotes: () => shell('open-release-notes'),
+    openYandexToken: () => shell('open-yandex-token'),
+    openSpotifyUrl: url => shell('open-spotify-url', url),
     appUpdateInstall: async () => {
       const status = await invoke('/api/desktop/app-update');
       if (status.phase !== 'downloaded') throw Error('Сначала скачайте обновление');

@@ -6,13 +6,17 @@ const h = vi.hoisted(() => ({
   app: { player: { context: null as { type: string } | null, status: 'playing', waveLoading: false, error: null }, order: [] as string[], providers: [] },
   radio: { active: false, loading: false },
 }));
-vi.mock('../src/store/app.ts', () => ({ controller: {}, trackOf: vi.fn(), useApp: (select: any) => select(h.app) }));
+vi.mock('../src/store/app.ts', () => ({ controller: {}, trackOf: vi.fn(), useApp: Object.assign((select: any) => select(h.app), { subscribe: vi.fn() }) }));
 vi.mock('../src/lib/radio.ts', () => ({ startRadio: vi.fn(), useRadio: () => h.radio }));
-vi.mock('../src/components/WaveSculpture.tsx', () => ({ WaveSculpture: () => null }));
+vi.mock('../src/components/HomeForYou.tsx', () => ({ HomeForYou: () => null }));
 vi.mock('../src/components/RadioTuning.tsx', () => ({ RadioTuning: () => null }));
 vi.mock('../src/components/YandexWaveTuning.tsx', () => ({ YandexWaveTuning: () => null }));
 vi.mock('../src/components/ImportActions.tsx', () => ({ ImportActions: () => null }));
-vi.mock('../src/components/common.tsx', () => ({ Cover: () => null, Swap: () => null }));
+vi.mock('../src/components/common.tsx', () => ({
+  Cover: () => null,
+  Swap: () => null,
+  useReducedMotion: () => false,
+}));
 import { WaveHero } from '../src/pages/Home.tsx';
 
 beforeEach(() => {
@@ -27,15 +31,16 @@ describe('home radio playback control', () => {
     h.app.player.status = status;
     const html = renderToStaticMarkup(createElement(WaveHero));
     expect(html).toContain(status === 'paused' ? 'Продолжить' : 'Пауза');
-    expect(html).not.toContain('Включить радио');
-    expect(html).toContain('aria-pressed="true" title="Радио YouTube Music без аккаунта"');
+    expect(html).not.toContain('Слушать волну');
+    expect(html).toContain('Онлайн-радио');
+    expect(html).toContain('class="icon-btn home-wave-settings" href="#/wave"');
   });
 
-  it('offers to start radio when another playback context is active', () => {
+  it('offers to start the selected Wave source when another playback context is active', () => {
     h.app.player.context = { type: 'playlist' };
-    h.app.order = [];
     const html = renderToStaticMarkup(createElement(WaveHero));
-    expect(html).toContain('Включить радио');
+    expect(html).toContain('Моя коллекция');
+    expect(html).toContain('Слушать волну');
     expect(html).not.toContain('Пауза');
   });
 });

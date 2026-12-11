@@ -28,6 +28,8 @@ export interface DesktopBridge {
   appUpdateCancel(): Promise<AppUpdateStatus>;
   appUpdateInstall(): Promise<AppUpdateStatus>;
   openReleaseNotes?(): Promise<void>;
+  openYandexToken?(): Promise<void>;
+  openSpotifyUrl?(url: string): Promise<void>;
   onAppUpdate(cb: (status: AppUpdateStatus) => void): () => void;
   resolverStatus(): Promise<ResolverStatus>;
   resolverCheck(): Promise<ResolverStatus>;
@@ -67,5 +69,9 @@ export interface DesktopBridge {
 declare global {
   interface Window { automixDesktop?: DesktopBridge }
 }
+
+export const YANDEX_TOKEN_URL = 'https://ym-token.marshal.dev/';
+
+export const OPEN_DESKTOP_ONBOARDING = 'mora:open-desktop-onboarding';
 
 export const desktop: DesktopBridge | null = typeof window === 'undefined' ? null : window.automixDesktop ?? null;

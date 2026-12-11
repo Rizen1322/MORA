@@ -2,7 +2,7 @@ import { WindowControls } from './WindowControls.tsx';
 import { TrackArtists } from './TrackArtists.tsx';
 import { Radio } from '@phosphor-icons/react';
 import { startSimilar } from '../lib/radio.ts';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { cloneElement, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   CaretDown,
@@ -44,12 +44,16 @@ import { trackAlbumHref, go } from '../lib/router.ts';
 import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
-import { PlayerBackdrop } from './PlayerBackdrop.tsx';
+import { LayeredBackdrop, PlayerBackdrop } from './PlayerBackdrop.tsx';
+import ShinyText from './react-bits/ShinyText.tsx';
+import { PatternBackdrop } from './PatternBackdrop.tsx';
 import { QueuePanel } from './QueuePanel.tsx';
 import { react } from './TrackList.tsx';
+import { blockFrameStyle, resolveBlockGrid } from '../lib/responsive-layout.ts';
 import { usePlayerLayout } from '../lib/player-layout.ts';
-import { openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
+import { isPatternBackdropStyle, openAppearanceEditor, usePlayerCustom } from '../lib/player-custom.ts';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
+import { ElasticSlider } from './ElasticSlider.tsx';
 import { SimpleSeekbar } from './SimpleSeekbar.tsx';
 import { WaveformSeekbar } from './WaveformSeekbar.tsx';
 import { NextStylePicker, TransitionMomentHud } from './TransitionHud.tsx';
@@ -316,15 +320,16 @@ function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'statu
 }
 
 /** Desktop mini-player: the same window, shrunk (one audio engine), optionally above other windows. */
-export function CompactToggle() {
+export function CompactToggle({ labeled = false }: { labeled?: boolean } = {}) {
   const { tr } = useT();
   const [on, setOn] = useState(document.documentElement.classList.contains('compact'));
   const [onTop, setOnTop] = useState(true);
   useEffect(() => { void desktop!.getSettings().then((s) => { setOn(s.compact); setOnTop(s.compactOnTop); }); return desktop!.onCompact(setOn); }, []);
   return <>
     {on && <button className={`icon-btn compact-only ${onTop ? 'on' : ''}`} aria-pressed={onTop} aria-label={tr('Поверх других окон', 'Always on top')} title={tr('Поверх других окон', 'Always on top')} onClick={() => void desktop!.setCompact(true, !onTop).then((r) => setOnTop(r.onTop))}><PushPin size={18} weight={onTop ? 'fill' : 'regular'} /></button>}
-    <button className="icon-btn" aria-label={on ? tr('Развернуть окно', 'Expand window') : tr('Мини-плеер', 'Mini player')} title={on ? tr('Развернуть', 'Expand') : tr('Мини-плеер', 'Mini player')} onClick={() => void desktop!.setCompact(!on, onTop)}>
+    <button className={labeled ? 'pb-action' : 'icon-btn'} data-dismiss={labeled || undefined} aria-label={on ? tr('Развернуть окно', 'Expand window') : tr('Мини-плеер', 'Mini player')} title={on ? tr('Развернуть', 'Expand') : tr('Мини-плеер', 'Mini player')} onClick={() => void desktop!.setCompact(!on, onTop)}>
       {on ? <ArrowsOut size={18} /> : <PictureInPicture size={18} />}
+      {labeled && (on ? tr('Развернуть окно', 'Expand window') : tr('Мини-плеер', 'Mini player'))}
     </button>
   </>;
 }
@@ -350,14 +355,14 @@ function SleepMenu() {
   const left = sleepLeft(mode);
   const [custom, setCustom] = useState(false);
   const close = (e: React.MouseEvent) => (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
-  return <details className="sleep-menu" ref={details} onToggle={(e) => setOpen(e.currentTarget.open)}
+  return <details className="sleep-menu pb-sleep" ref={details} onToggle={(e) => setOpen(e.currentTarget.open)}
     onKeyDown={(e) => {
       if (e.key !== 'Escape' || !e.currentTarget.open) return;
       e.stopPropagation();
       e.currentTarget.open = false;
       e.currentTarget.querySelector('summary')?.focus();
     }}>
-    <summary className={`icon-btn ${mode ? 'on' : ''}`} aria-label={mode ? tr('Таймер сна включён', 'Sleep timer active') : tr('Таймер сна', 'Sleep timer')} title={mode ? (left !== null ? `${tr('Сон через', 'Sleep in')} ${fmtTime(left)}` : tr('Сон в конце очереди', 'Sleep at end of queue')) : tr('Таймер сна', 'Sleep timer')}><MoonStars size={19} weight={mode ? 'fill' : 'regular'} /></summary>
+    <summary className={`pb-action ${mode ? 'on' : ''}`} aria-label={mode ? tr('Таймер сна включён', 'Sleep timer active') : tr('Таймер сна', 'Sleep timer')}><MoonStars size={19} weight={mode ? 'fill' : 'regular'} /> {tr('Таймер сна', 'Sleep timer')}</summary>
     <div role="menu">
       <p className="caption muted">{mode ? (left !== null ? `${tr('Музыка затихнет через', 'Playback fades out in')} ${fmtTime(left)}` : tr('Затихнет в конце очереди', 'Stops at end of queue')) : tr('Плавно остановить музыку', 'Fade out playback')}</p>
       {[15, 30, 60].map((m) => <button key={m} role="menuitem" onClick={(e) => { sleepMinutes(m); close(e); }}>{tr(`Через ${m} мин`, `In ${m} min`)}</button>)}
@@ -373,6 +378,7 @@ function SleepMenu() {
 
 export function PlayerBar() {
   const { tr } = useT();
+  const { dock, frames } = usePlayerCustom();
   const p = useApp(useShallow(({ player }) => ({
     queue: player.queue, index: player.index, status: player.status, repeat: player.repeat,
     shuffle: player.shuffle, context: player.context, transition: player.transition?.active ? player.transition : null,
@@ -385,115 +391,113 @@ export function PlayerBar() {
   const setPanel = useApp((s) => s.setPanel);
   const setFull = useApp((s) => s.setFullPlayer);
   const room = useRoomStore((s) => s.room);
-  const roomConnection = useRoomStore((s) => s.connectionState);
   const roomCtx = useOptionalListenRoom();
-  const [reactPopOpen, setReactPopOpen] = useState(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const t = trackOf(p.queue[p.index]?.trackId);
   const blend = useBlend(p);
   const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
+  const nextTitle = upcoming?.title ?? p.continuation;
   useArtColor(blend.from?.coverUrl ?? t?.coverUrl, blend.to?.coverUrl, blend.k);
-  return (
-    <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={tr('Плеер', 'Player')}>
-      <div className="pb-left">
+
+  const closeMore = () => {
+    if (!details.current) return;
+    details.current.open = false;
+    details.current.querySelector('summary')?.focus();
+  };
+  useEffect(() => {
+    if (!moreOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!details.current?.contains(event.target as Node) && details.current) details.current.open = false;
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMore();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [moreOpen]);
+
+  const visible = dock.order.filter(id => !dock.hidden.includes(id));
+  const blocks = {
+    track: <div key="track" className="pb-left" data-dock-block="track">
         {t ? (
           <>
             <button data-player-cover onClick={() => setFull(true)} aria-label={tr('Открыть полноэкранный плеер', 'Open fullscreen player')}>
               <Swap k={t.id}><Cover className="thumb" url={t.coverUrl} seed={t.album || t.id} /></Swap>
             </button>
             <div className="pb-track-info">
-              <div className="t-title ellipsis">
-                <Swap k={t.id}>{t.title}</Swap>
-              </div>
+              <div className="t-title ellipsis"><Swap k={t.id}>{t.title}</Swap></div>
               <div className="small muted ellipsis"><Swap k={t.id}><TrackArtists track={t} /></Swap></div>
             </div>
-            <MixActions p={p} compact />
           </>
-        ) : (
-          <span className="small dim">{tr('Ничего не играет', 'Nothing playing')}</span>
-        )}
-      </div>
-      <div className="pb-center">
-        <Controls p={p} />
-        <SeekSlot trackId={t?.id} />
-      </div>
-      <div className="pb-right">
-        <div className="pb-right-top">
-          <PluginWidgets slot="player-bar" />
-          {room && (
-            <div className="pb-room-wrap">
-              {reactPopOpen && roomCtx && (
-                <div className="pb-room-react-pop" role="group" aria-label={tr('Быстрые реакции комнаты', 'Quick room reactions')}>
+        ) : <span className="small dim pb-track-info">{tr('Ничего не играет', 'Nothing playing')}</span>}
+        <div className="pb-tools">
+          <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label={tr('Нравится', 'Like')} title={tr('Нравится', 'Like')} disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
+            <Heart size={20} weight={t?.reaction && t.reaction > 0 ? 'fill' : 'regular'} />
+          </button>
+          <details className="pb-more" ref={details} onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
+            <summary className="icon-btn" aria-label={tr('Действия плеера', 'Player actions')} title={tr('Действия плеера', 'Player actions')}><DotsThree size={22} weight="bold" /></summary>
+            {moreOpen && <div className="pb-more-panel" role="group" aria-label={tr('Действия плеера', 'Player actions')} onClick={(event) => {
+              if ((event.target as Element).closest('[data-dismiss]')) closeMore();
+            }}>
+              <button className="pb-action" data-dismiss aria-pressed={panel === 'lyrics'} disabled={!t} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')}><MicrophoneStage size={18} /> {tr('Текст песни', 'Lyrics')}</button>
+              <button className="pb-action" data-dismiss aria-pressed={panel === 'sound'} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}><SlidersHorizontal size={18} /> {tr('Звук', 'Sound')}</button>
+              <button className="pb-action" data-dismiss onClick={() => go('/diagnostics')}><ChartLine size={18} /> {tr('Диагностика AutoMix', 'AutoMix diagnostics')}</button>
+              {dock.showMixControls && t && <MixActions p={p} compact />}
+              {!desktop && <SleepMenu />}
+              <a className="pb-action" data-dismiss href="#/room"><UsersThree size={18} /> {room ? tr(`Комната ${room.code} · ${room.members.length}`, `Room ${room.code} · ${room.members.length}`) : tr('Совместное прослушивание', 'Listen Together')}</a>
+              {room && roomCtx && (
+                <div className="pb-room-reactions" role="group" aria-label={tr('Быстрые реакции комнаты', 'Quick room reactions')}>
                   {QUICK_ROOM_REACTIONS.map((emoji) => {
                     const [ru, en] = REACTION_LABELS[emoji] ?? [emoji, emoji];
-                    return (
-                      <button key={emoji} type="button" aria-label={tr(ru, en)} title={tr(ru, en)} onClick={() => void roomCtx.sendReaction(emoji)}>
-                        <RoomReactionIcon emoji={emoji} size={20} />
-                      </button>
-                    );
+                    return <button key={emoji} type="button" className="icon-btn" aria-label={tr(ru, en)} title={tr(ru, en)} onClick={() => void roomCtx.sendReaction(emoji)}><RoomReactionIcon emoji={emoji} size={19} /></button>;
                   })}
                 </div>
               )}
-              <button
-                type="button"
-                className="pb-room-react-btn"
-                aria-expanded={reactPopOpen}
-                aria-label={tr('Отправить реакцию в комнату', 'Send room reaction')}
-                title={tr('Быстрая реакция', 'Quick reaction')}
-                onClick={() => setReactPopOpen((v) => !v)}
-              >
-                <RoomReactionIcon emoji="🔥" size={16} />
-              </button>
-              <a
-                href="#/room"
-                className={`pb-room-pill ${roomConnection}`}
-                title={tr(`Комната ${room.code} · участников: ${room.members.length}`, `Room ${room.code} · members: ${room.members.length}`)}
-                aria-label={tr(`Комната ${room.code}`, `Room ${room.code}`)}
-              >
-                <span className="pb-room-dot" aria-hidden="true" />
-                <span>{room.code}</span>
-                <span className="pb-room-count">· {room.members.length}</span>
-              </a>
-            </div>
-          )}
-          <button className="pb-next-preview" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={upcoming ? `${tr('Дальше', 'Up next')}: ${upcoming.title}. ${tr('Открыть очередь', 'Open queue')}` : tr('Очередь', 'Queue')}>
-            {upcoming ? <><Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={30} /><span><span>{tr('Дальше', 'Up next')}</span><strong>{upcoming.title}</strong></span><Queue size={16} /></>
-              : p.continuation ? <><span><span>{tr('Дальше', 'Up next')}</span><strong>{p.continuation}</strong></span><Queue size={16} /></> : <span>{tr('Ваша очередь', 'Your queue')} <Queue size={16} /></span>}
-          </button>
+              {desktop && <CompactToggle labeled />}
+              <PluginWidgets slot="player-bar" />
+            </div>}
+          </details>
         </div>
-        <div className="pb-tools">
-        <button className={`icon-btn ${t?.reaction && t.reaction > 0 ? 'liked' : ''}`} aria-pressed={!!t?.reaction && t.reaction > 0} aria-label={tr('Нравится', 'Like')} title={tr('Нравится', 'Like')} disabled={!t} onClick={() => t && void react(t, t.reaction > 0 ? 0 : 1)}>
-          <Heart size={19} weight={t?.reaction && t.reaction > 0 ? 'fill' : 'regular'} />
-        </button>
-        <button className="icon-btn" aria-label={tr('Диагностика AutoMix', 'AutoMix diagnostics')} onClick={() => go('/diagnostics')}>
-          <ChartLine size={20} />
-        </button>
-        {!desktop && <SleepMenu />}
-        <button className="icon-btn" aria-pressed={panel === 'lyrics'} aria-label={tr('Текст песни', 'Lyrics')} title={tr('Текст', 'Lyrics')} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')} disabled={!t}>
-          <MicrophoneStage size={20} />
-        </button>
-        <button className="icon-btn" aria-pressed={panel === 'sound'} aria-label={tr('Звук', 'Sound')} title={tr('Звук', 'Sound')} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}>
-          <SlidersHorizontal size={20} />
-        </button>
-        {!room && (
-          <button
-            className="icon-btn"
-            aria-label={tr('Совместное прослушивание', 'Listen Together')}
-            title={tr('Совместное прослушивание', 'Listen Together')}
-            onClick={() => go('/room')}
-          >
-            <UsersThree size={20} />
+      </div>,
+    playback: <div key="playback" className="pb-center" data-dock-block="playback">
+        <Controls p={p} />
+        <SeekSlot trackId={t?.id} />
+      </div>,
+    tools: <div key="tools" className="pb-right" data-dock-block="tools">
+        {dock.showNextPreview && nextTitle && (
+          <button className="pb-next-preview" aria-pressed={queueOpen}
+            aria-label={`${tr('Дальше', 'Up next')}: ${nextTitle}. ${tr('Открыть очередь', 'Open queue')}`}
+            title={nextTitle} onClick={() => setQueueOpen(!queueOpen)}>
+            {upcoming && <Cover url={upcoming.coverUrl} seed={upcoming.album || upcoming.id} size={25} />}
+            <span>{tr('Дальше', 'Up next')}</span><strong>{nextTitle}</strong><Queue size={15} aria-hidden="true" />
           </button>
         )}
-        <Volume p={p} />
-        <button className="icon-btn" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}>
-          <ArrowsOutSimple size={18} />
-        </button>
-        {desktop && <CompactToggle />}
+        <div className="pb-right-controls">
+          <button className="icon-btn" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={tr('Очередь', 'Queue')}><Queue size={20} /></button>
+          {dock.showVolume && <Volume p={p} />}
+          <button className="icon-btn pb-fullscreen" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} title={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}><ArrowsOutSimple size={19} /></button>
         </div>
-      </div>
+      </div>,
+  };
+  return (
+    <footer className={`player-bar studio-dock ${p.transition?.active ? 'is-mixing' : ''}`} aria-label={tr('Плеер', 'Player')}
+      data-layout-area="dock" data-adjusted-dock={!!frames?.dock || undefined}
+      style={!frames?.dock && visible.join(',') === 'track,playback,tools' ? undefined : { '--dock-custom-columns': visible.map(id =>
+        `minmax(${id === 'playback' ? '195px' : '0'}, ${(frames?.dock?.[id]?.span ?? (id === 'playback' ? 14 : 12)) / 12}fr)`).join(' ') } as CSSProperties}>
+      {visible.map(id => blocks[id])}
+      {!visible.length && <button className="btn btn-ghost" onClick={openAppearanceEditor}>{tr('Настроить нижний плеер', 'Customize player bar')}</button>}
     </footer>
   );
 }
+
 
 function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string; compact?: boolean; mini?: boolean }) {
   const p = useApp(useShallow(({ player }) => ({
@@ -506,6 +510,31 @@ function SeekSlot({ trackId, compact = false, mini = false }: { trackId?: string
   return <WaveformSeekbar p={p} trackId={trackId} compact={compact} mini={mini} />;
 }
 
+function MiniElasticControls({ trackId }: { trackId: string }) {
+  const { tr } = useT();
+  const p = useApp(useShallow(({ player }) => ({
+    duration: player.duration, position: player.position, volume: player.volume, muted: player.muted,
+    marker: !player.transition?.active ? player.nextPlan?.aExit : undefined,
+  })));
+  const volume = p.muted ? 0 : Math.round(p.volume * 100);
+  return <div className="mini-elastic-controls">
+    <div className="mini-elastic-seek">
+      <span className="mini-elastic-time" aria-hidden="true">{fmtTime(p.position)}</span>
+      <ElasticSlider key={trackId} value={p.position} maxValue={p.duration} step={1} ariaLabel={tr('Позиция в треке', 'Seek track position')}
+        formatValue={fmtTime} onChangeEnd={value => controller.seek(value)}
+        marker={p.marker !== undefined ? { value: p.marker, title: `${tr('Переход AutoMix', 'AutoMix transition')} · ${fmtTime(p.marker)}` } : undefined} />
+      <span className="mini-elastic-time" aria-hidden="true">{fmtTime(p.duration)}</span>
+    </div>
+    {!systemVolume && <div className="mini-elastic-volume">
+      <button type="button" className="icon-btn" aria-pressed={p.muted} aria-label={p.muted ? tr('Включить звук', 'Unmute') : tr('Выключить звук', 'Mute')}
+        onClick={() => controller.toggleMute()}>{volume ? <SpeakerLow size={17} /> : <SpeakerSlash size={17} />}</button>
+      <ElasticSlider value={volume} maxValue={100} step={1} ariaLabel={tr('Громкость', 'Volume')} formatValue={value => `${value}%`}
+        onChange={value => { if (Math.round(controller.state.volume * 100) !== value || controller.state.muted) controller.setVolume(value / 100); }} />
+      <span className="mini-elastic-time mini-volume-value" aria-hidden="true">{volume}%</span>
+    </div>}
+  </div>;
+}
+
 export function MiniPlayer() {
   const { tr } = useT();
   const p = useApp(useShallow((s) => ({
@@ -513,6 +542,8 @@ export function MiniPlayer() {
     status: s.player.status,
     plan: s.player.transition?.active ? s.player.transition.plan : undefined,
   })));
+  const [compact, setCompact] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('compact'));
+  useEffect(() => desktop?.onCompact(setCompact), []);
   const setFull = useApp((s) => s.setFullPlayer);
   const automixEnabled = useApp((s) => s.settings?.automix.enabled ?? true);
   const t = useApp((s) => p.trackId ? s.tracks.get(p.trackId) : undefined);
@@ -522,18 +553,17 @@ export function MiniPlayer() {
   if (!t) return null;
   const playing = p.status === 'playing' || p.status === 'buffering';
   return (
-    <div className="mini-player" {...swipe}>
-      <div className="mini-capsule-drag" aria-hidden="true" />
+    <div className={`mini-player${compact ? ' mini-player-elastic' : ''}`} {...swipe}>
       <button data-player-cover onClick={open} aria-label={tr('Открыть плеер', 'Open player')}>
         <Swap k={t.id}><Cover url={t.coverUrl} seed={t.album || t.id} size={44} /></Swap>
       </button>
-      <button onClick={open} style={{ minWidth: 0, textAlign: 'left' }}>
+      <button className="mini-track-copy" onClick={open}>
         <div className="t-title ellipsis" style={{ fontSize: 14 }}>
           <Swap k={t.id}>{t.title}</Swap>
         </div>
         <div className="caption muted ellipsis"><Swap k={p.plan && automixEnabled ? 'mix' : t.id}>{p.plan && automixEnabled ? `AutoMix · ${methodShort(p.plan)}` : t.artist}</Swap></div>
       </button>
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+      <div className="mini-transport">
         <button className={`icon-btn ${t.reaction > 0 ? 'liked' : ''}`} aria-label={tr('Нравится', 'Like')} aria-pressed={t.reaction > 0} onClick={() => void react(t, t.reaction > 0 ? 0 : 1)}>
           <Heart size={20} weight={t.reaction > 0 ? 'fill' : 'regular'} />
         </button>
@@ -543,9 +573,9 @@ export function MiniPlayer() {
         </button>
         <button className="icon-btn compact-only" aria-label={tr('Следующий', 'Next')} onClick={() => void controller.nextTrack()}><SkipForward size={20} weight="fill" /></button>
       </div>
-      <div className="mini-wave-strip">
+      {compact ? <MiniElasticControls trackId={t.id} /> : <div className="mini-wave-strip" onTouchStart={event => event.stopPropagation()} onTouchEnd={event => event.stopPropagation()}>
         <SeekSlot trackId={t.id} compact mini />
-      </div>
+      </div>}
     </div>
   );
 }
@@ -589,6 +619,14 @@ export function FullPlayer() {
   const reduced = useReducedMotion();
   const [showQueue, setShowQueue] = useState(false);
   const [partyMode, setPartyMode] = useState(false);
+  const activeMixId = automixEnabled ? p.transition?.planId ?? null : null;
+  const previousMixId = useRef(activeMixId);
+  const [shinyMixId, setShinyMixId] = useState<string | null>(null);
+  useEffect(() => {
+    if (reduced || partyMode || !activeMixId) setShinyMixId(null);
+    else if (activeMixId !== previousMixId.current) setShinyMixId(activeMixId);
+    previousMixId.current = activeMixId;
+  }, [activeMixId, partyMode, reduced]);
   useDialogFocus(dialogRef, () => {
     if (showQueue) {
       setShowQueue(false);
@@ -610,14 +648,16 @@ export function FullPlayer() {
   const tilt = (e: React.PointerEvent<HTMLDivElement>) => {
     if (reduced || e.pointerType !== 'mouse') return;
     const r = e.currentTarget.getBoundingClientRect();
-    const x = (e.clientX - r.left) / r.width - 0.5;
-    const y = (e.clientY - r.top) / r.height - 0.5;
-    e.currentTarget.style.setProperty('--ry', `${x * 14}deg`);
-    e.currentTarget.style.setProperty('--rx', `${y * -14}deg`);
+    const x = Math.max(-.5, Math.min(.5, (e.clientX - r.left) / r.width - .5));
+    const y = Math.max(-.5, Math.min(.5, (e.clientY - r.top) / r.height - .5));
+    e.currentTarget.setAttribute('data-reflecting', '');
+    e.currentTarget.style.setProperty('--ry', `${x * 19}deg`);
+    e.currentTarget.style.setProperty('--rx', `${y * -19}deg`);
     e.currentTarget.style.setProperty('--px', String(x));
     e.currentTarget.style.setProperty('--py', String(y));
   };
   const untilt = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.removeAttribute('data-reflecting');
     e.currentTarget.style.removeProperty('--ry');
     e.currentTarget.style.removeProperty('--rx');
     e.currentTarget.style.removeProperty('--px');
@@ -690,10 +730,18 @@ export function FullPlayer() {
           </div>
         );
       case 'next':
-        return next ? <section key={id} className={`fp-up-next ${automixEnabled && p.transition?.active ? 'is-mixing' : ''}`} data-player-block={id} aria-label={automixEnabled && p.transition?.active ? tr('Идёт переход', 'Mixing now') : tr('Следующий трек', 'Next track')}>
+        return next ? <section key={id} className={`fp-up-next ${activeMixId ? 'is-mixing' : ''}`} data-player-block={id} aria-label={activeMixId ? tr('Идёт переход', 'Mixing now') : tr('Следующий трек', 'Next track')}>
           <button className="fp-next-track" onClick={() => setShowQueue(true)} aria-label={`${tr('Открыть очередь. Далее', 'Open queue. Up next')}: ${next.title}`}>
             <Swap k={next.id} className="fp-next-cover"><Cover url={next.coverUrl} seed={next.album || next.id} size={48} /></Swap>
-            <span><span className="fp-next-label">{automixEnabled && p.transition?.active ? tr('Уже входит в микс', 'Blending into mix') : tr('Далее', 'Up next')}</span><Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap></span>
+            <span>
+              <span className="fp-next-label">
+                {activeMixId && activeMixId === shinyMixId && !reduced && !partyMode
+                  ? <ShinyText key={activeMixId} text={tr('Уже входит в микс', 'Blending into mix')}
+                      color="#e9ceaa" shineColor="#fff5df" trigger="view" speed={0.85} respectSystemMotion={false} />
+                  : activeMixId ? tr('Уже входит в микс', 'Blending into mix') : tr('Далее', 'Up next')}
+              </span>
+              <Swap k={next.id} className="fp-next-copy"><span><strong className="ellipsis">{next.title}</strong><span className="caption muted ellipsis">{next.artist}</span></span></Swap>
+            </span>
             <CaretRight size={18} aria-hidden="true" />
           </button>
         </section> : p.continuation ? <section key={id} className="fp-up-next" data-player-block={id} aria-label={tr('Следующий трек', 'Next track')}>
@@ -704,15 +752,20 @@ export function FullPlayer() {
         </section> : null;
       default: {
         const block = custom.blocks.find((entry) => entry.id === id);
-        return block ? <CustomLayoutBlock key={id} block={block} onNavigate={close} /> : null;
+        return block ? <CustomLayoutBlock key={id} block={block} onNavigate={close} style={blockFrameStyle(custom.frames?.player?.[id])} /> : null;
       }
     }
   };
 
+  const controls = custom.layout.controlsOrder.flatMap(id => {
+    const element = renderBlock(id);
+    return element ? [{ id, element }] : [];
+  });
+  const positions = custom.frames?.player ? resolveBlockGrid('player', controls.map(({ id }) => id), custom.frames.player) : undefined;
   const backdropMode = !custom.layout.showBackdrop ? 'none' : (custom.layout.backdropStyle ?? 'shader');
   const backdropCover = blend.from ? blend.from.coverUrl : t.coverUrl;
   return (<>
-    <div className={`full-player${backdropMode === 'amoled' ? ' fp-backdrop-amoled' : ''}`} data-cover-pos={custom.layout.coverPosition} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label={tr('Сейчас играет', 'Now playing')} ref={dialogRef} tabIndex={-1}
+    <div className="full-player" data-backdrop-mode={backdropMode} data-cover-pos={custom.layout.coverPosition} data-cover-hidden={custom.layout.showCover === false || undefined} data-control-panel={custom.layout.showControlPanel ? 'glass' : 'plain'} role="dialog" aria-modal={partyMode ? undefined : true} inert={partyMode || undefined} aria-label={tr('Сейчас играет', 'Now playing')} ref={dialogRef} tabIndex={-1}
       onPointerDown={(event) => {
         if ((event.target as Element).closest('button, a, input, select, textarea, summary, [role="menu"], .queue-panel')) return;
         dialogRef.current?.focus({ preventScroll: true });
@@ -723,14 +776,10 @@ export function FullPlayer() {
         if (event.button === 3) history.back();
         else history.forward();
       }}>
-      {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} suspended={partyMode} />}
-      {backdropMode === 'cover' && (
-        <div
-          className="fp-cover-backdrop"
-          style={backdropCover ? { backgroundImage: `url("${backdropCover.replace(/"/g, '\\"')}")` } : undefined}
-          aria-hidden="true"
-        />
-      )}
+      {backdropMode === 'shader' && <PlayerBackdrop cover={backdropCover} next={blend.to?.coverUrl} k={blend.k} reaction={custom.layout.backdropReaction} suspended={partyMode} />}
+      {(backdropMode === 'cover' || backdropMode === 'amoled' || backdropMode === 'spectrum' || backdropMode === 'aurora') && <LayeredBackdrop mode={backdropMode} cover={backdropCover} next={blend.to?.coverUrl}
+        k={blend.k} reaction={custom.layout.backdropReaction ?? 65} suspended={partyMode} />}
+      {isPatternBackdropStyle(backdropMode) && <PatternBackdrop style={backdropMode} suspended={partyMode} />}
       <div className="fp-top" {...swipeTop}>
         {!partyMode && <WindowControls />}
         <button className="icon-btn" aria-label={tr('Свернуть', 'Collapse')} onClick={close}>
@@ -751,22 +800,29 @@ export function FullPlayer() {
       </div>
       {showQueue && <QueuePanel className="fp-queue" onClose={() => setShowQueue(false)} />}
       <div className="fp-body" ref={bodyRef}>
-        <div className="fp-art-stage">
-          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} {...swipeCover}>
+        {custom.layout.showCover !== false && <div className="fp-art-stage">
+          <div className={`fp-art ${p.transition?.active ? 'is-mixing' : ''} ${p.status === 'playing' ? 'is-playing' : ''}`} onPointerMove={tilt} onPointerLeave={untilt} onPointerCancel={untilt} {...swipeCover}>
             {custom.layout.showVinyl && <div className="fp-vinyl" aria-hidden="true" />}
             <div className="fp-cover-transition" data-player-cover>
               <CoverStack current={t} from={blend.from} to={blend.to} k={blend.k} />
+              <span className="fp-art-reflection" aria-hidden="true" />
             </div>
           </div>
-        </div>
-        <div className="fp-info">
-          {custom.layout.controlsOrder.map(renderBlock)}
+        </div>}
+        <div className="fp-info layout-responsive-grid" data-layout-area="player" data-custom-grid={!!custom.frames?.player || undefined}>
+          {controls.map(({ id, element }) => {
+            const position = positions?.[id];
+            return cloneElement(element, {
+              'data-layout-item': '', 'data-layout-row': position?.row, 'data-layout-column': position?.column, 'data-layout-span': position?.span,
+              style: blockFrameStyle(position),
+            } as { style?: CSSProperties });
+          })}
           <PluginWidgets slot="player" onNavigate={close} />
           {p.transition?.fallback && (desktop ? <div className="caption player-next-help">{tr('Звук продолжается с простым переходом.', 'Playback continues with a plain crossfade.')} <button className="link" onClick={() => setShowQueue(true)}>{tr('Проверить следующий трек', 'Check next track')}</button><details><summary>{tr('Подробнее', 'Details')}</summary>{p.transition.fallback}</details></div> : <div className="small" style={{ color: 'var(--danger)' }}>{p.transition.fallback}</div>)}
         </div>
       </div>
       {custom.layout.showRoomOverlay !== false && <RoomLiveOverlay variant="full" />}
     </div>
-    {partyMode && <PartyMode onClose={() => setPartyMode(false)} />}
+    {partyMode && <PartyMode onClose={() => setPartyMode(false)} onNavigate={() => setFull(false)} />}
   </>);
 }

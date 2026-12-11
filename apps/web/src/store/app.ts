@@ -289,6 +289,8 @@ export const useApp = create<AppState>((set, get) => ({
           if (playerTransition === transition) flushSync(() => set({ fullPlayer: v }));
         });
         playerTransition = transition;
+        // A window resize can skip the animation while still applying the player state.
+        void transition.ready.catch(() => {});
         void transition.finished.finally(() => {
           if (playerTransition === transition) playerTransition = undefined;
         }).catch(() => {});

@@ -13,11 +13,20 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri::{menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder}, tray::{TrayIconBuilder, TrayIconEvent, MouseButton, MouseButtonState}};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+const COMPACT_WIDTH: f64 = 420.0;
+const COMPACT_HEIGHT: f64 = 176.0;
+
+struct CompactRestore {
+    position: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    maximized: bool,
+}
+
 struct Session {
     child: Mutex<ManagedChild>,
     transport: mpsc::SyncSender<&'static str>,
     close_to_tray: Mutex<bool>,
-    compact: Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>>,
+    compact: Mutex<Option<CompactRestore>>,
     compact_snapping: AtomicBool,
     compact_bounds: Mutex<Option<(Instant, i32, i32)>>,
     hotkeys: hotkeys::HotkeyManager,
@@ -379,7 +388,7 @@ fn spawn_backend(profile: &Path, resources: &Path, token: &str, pcm: &str, port:
     let node = env::var_os("AUTOMIX_NODE_PATH").map(PathBuf::from).unwrap_or_else(|| resources.join("node/node.exe"));
     let entry = env::var_os("AUTOMIX_BACKEND_ENTRY").map(PathBuf::from).unwrap_or_else(|| resources.join("backend/tauri-backend.mjs"));
     let network = env::var_os("AUTOMIX_NETWORK_RUST").map(PathBuf::from).unwrap_or_else(|| resources.join("network/mora-network.exe"));
-    let old: Value = fs::read(profile.join("desktop.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let old = profile::read_settings(profile)?;
     let data = old["dataDir"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| profile.join("data"));
     recover_data_dir(&data)?;
     let key = secrets::secret_key(profile)?;
@@ -505,14 +514,13 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
         "window-drag" => { window.start_dragging().map_err(|e| e.to_string())?; Ok(Value::Null) }
         "window-minimize" => { window.minimize().map_err(|e| e.to_string())?; Ok(Value::Null) }
         "window-maximize" => {
+            if state.compact.lock().unwrap().is_some() { return Ok(Value::Null); }
             if window.is_maximized().map_err(|e| e.to_string())? { window.unmaximize() } else { window.maximize() }.map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "window-close" => { window.close().map_err(|e| e.to_string())?; Ok(Value::Null) }
         "window-focus" => {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+            show_window(window);
             Ok(Value::Null)
         }
         "close-to-tray" => {
@@ -549,9 +557,27 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             Command::new("explorer.exe").arg(&state.data_dir).spawn().map_err(|e| e.to_string())?;
             Ok(json!(""))
         }
-        "open-release-notes" => {
+        "open-release-notes" | "open-yandex-token" | "open-spotify-url" => {
             use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-            let url: Vec<u16> = "https://github.com/Rizen1322/MORA/releases\0".encode_utf16().collect();
+            let spotify_url;
+            let url = match action {
+                "open-yandex-token" => "https://ym-token.marshal.dev/",
+                "open-spotify-url" => {
+                    let input = value.as_ref().and_then(Value::as_str).ok_or("Некорректная ссылка Spotify")?;
+                    spotify_url = tauri::Url::parse(input).map_err(|_| "Некорректная ссылка Spotify")?;
+                    let allowed = match (spotify_url.host_str(), spotify_url.path()) {
+                        (Some("accounts.spotify.com"), "/authorize") | (Some("developer.spotify.com"), "/dashboard") => true,
+                        (Some("open.spotify.com"), path) => path.strip_prefix("/track/").or_else(|| path.strip_prefix("/playlist/"))
+                            .is_some_and(|id| id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())),
+                        _ => false,
+                    };
+                    if spotify_url.scheme() != "https" || spotify_url.port().is_some() || !spotify_url.username().is_empty()
+                        || spotify_url.password().is_some() || !allowed { return Err("Недопустимая ссылка Spotify".into()); }
+                    spotify_url.as_str()
+                }
+                _ => "https://github.com/Rizen1322/MORA/releases",
+            };
+            let url: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
             let result = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
             if result as isize <= 32 { return Err("Не удалось открыть браузер".into()); }
             Ok(Value::Null)
@@ -625,24 +651,29 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             let top = value["onTop"].as_bool()
                 .unwrap_or_else(|| state.prefs.lock().unwrap()["compactOnTop"].as_bool().unwrap_or(true));
             if on {
-                let enter = {
-                    let mut previous = state.compact.lock().unwrap();
-                    if previous.is_none() {
-                        if window.is_maximized().unwrap_or(false) { let _ = window.unmaximize(); }
-                        *previous = Some((window.outer_position().map_err(|e| e.to_string())?, window.outer_size().map_err(|e| e.to_string())?));
-                        true
-                    } else { false }
-                };
+                let enter = state.compact.lock().unwrap().is_none();
                 if enter {
-                    window.set_min_size(Some(tauri::LogicalSize::new(320.0, 150.0))).map_err(|e| e.to_string())?;
-                    window.set_size(tauri::LogicalSize::new(420.0, 176.0)).map_err(|e| e.to_string())?;
+                    // Unmaximizing can dispatch window events that also read compact state.
+                    let maximized = window.is_maximized().map_err(|e| e.to_string())?;
+                    if maximized { window.unmaximize().map_err(|e| e.to_string())?; }
+                    let previous = CompactRestore {
+                        position: window.outer_position().map_err(|e| e.to_string())?,
+                        size: window.inner_size().map_err(|e| e.to_string())?,
+                        maximized,
+                    };
+                    *state.compact.lock().unwrap() = Some(previous);
+                    let size = tauri::LogicalSize::new(COMPACT_WIDTH, COMPACT_HEIGHT);
+                    window.set_min_size(Some(size)).map_err(|e| e.to_string())?;
+                    window.set_max_size(Some(size)).map_err(|e| e.to_string())?;
+                    window.set_resizable(false).map_err(|e| e.to_string())?;
+                    window.set_size(size).map_err(|e| e.to_string())?;
                     let (saved_x, saved_y) = {
                         let prefs = state.prefs.lock().unwrap();
                         (prefs["compactX"].as_i64(), prefs["compactY"].as_i64())
                     };
                     if let (Some(x), Some(y)) = (saved_x, saved_y) {
                         if (-100000..=100000).contains(&x) && (-100000..=100000).contains(&y) {
-                            let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(420, 176));
+                            let size = window.outer_size().unwrap_or(tauri::PhysicalSize::new(COMPACT_WIDTH as u32, COMPACT_HEIGHT as u32));
                             let visible = window.available_monitors().unwrap_or_default().iter().any(|m| {
                                 let p = m.position(); let s = m.size();
                                 x < i64::from(p.x) + i64::from(s.width) && y < i64::from(p.y) + i64::from(s.height)
@@ -657,10 +688,13 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
             } else {
                 flush_window_bounds(&state, true);
                 let previous = state.compact.lock().unwrap().take();
-                if let Some((position, size)) = previous {
-                    window.set_size(size).map_err(|e| e.to_string())?;
-                    window.set_position(position).map_err(|e| e.to_string())?;
+                if let Some(previous) = previous {
+                    window.set_max_size(None::<tauri::LogicalSize<f64>>).map_err(|e| e.to_string())?;
+                    window.set_resizable(true).map_err(|e| e.to_string())?;
                     window.set_min_size(Some(tauri::LogicalSize::new(960.0, 680.0))).map_err(|e| e.to_string())?;
+                    window.set_size(previous.size).map_err(|e| e.to_string())?;
+                    window.set_position(previous.position).map_err(|e| e.to_string())?;
+                    if previous.maximized { window.maximize().map_err(|e| e.to_string())?; }
                 }
             }
             save_preferences(&state, "compactOnTop", json!(top))?;
@@ -749,6 +783,7 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
         Some(path) => PathBuf::from(path),
         None => env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("Не найдена папка MORA")?.join("resources"),
     };
+    let initial = profile::read_settings(&profile)?;
     let token = random_hex()?; let pcm = random_hex()?;
     // Keep the loopback origin stable between launches. WebView2 scopes localStorage
     // (player customisation, collapsed panels) by origin, so a new random port each
@@ -762,7 +797,6 @@ fn start_session() -> Result<(Session, Value, mpsc::Receiver<&'static str>), Str
     let (mut child, port, recovery) = started?;
     if preferred != Some(port) { let _ = fs::write(profile.join("backend-port"), port.to_string()); }
     offer_recovery(&mut child, recovery);
-    let initial: Value = fs::read(profile.join("desktop.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut saved: Value = fs::read(profile.join("tauri-window.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
     if !saved.is_object() { saved = json!({}); }
     if saved["window"].is_null() && initial["window"].is_object() { saved["window"] = initial["window"].clone(); }
@@ -787,7 +821,8 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     let origin = format!("http://127.0.0.1:{port}");
     let script = include_str!("../../bridge.js").replace("__MORA_ACCESS_TOKEN__", &token).replace("__MORA_PORT__", &port.to_string()).replace("__MORA_VERSION__", env!("CARGO_PKG_VERSION"));
     let trusted = origin.clone();
-    let hidden = env::var_os("AUTOMIX_TEST").is_some();
+    let testing = env::var_os("AUTOMIX_TEST").is_some();
+    let hidden = testing && env::var_os("AUTOMIX_TEST_VISIBLE").is_none();
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(format!("{origin}/").parse()?))
         .title("MORA").decorations(false).inner_size(1280.0, 820.0).min_inner_size(960.0, 680.0).visible(false)
         .background_color(tauri::window::Color(12, 13, 15, 255))
@@ -795,7 +830,7 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
         // Tauri's native file-drop handler swallows HTML5 drag-and-drop in WebView2 (queue, playlists).
         .disable_drag_drop_handler()
         .on_navigation(move |url| url.origin().ascii_serialization() == trusted);
-    if hidden {
+    if testing {
         if let Ok(args) = env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") { builder = builder.additional_browser_args(&args); }
     }
     let window = builder.build()?;
@@ -825,7 +860,7 @@ fn open_main(app: &tauri::AppHandle, session: Session, saved: Value, commands: m
     // The window is built hidden and only then placed: building it visible made
     // Windows show it at the default spot first and jump to the saved bounds later.
     if !hidden { show_window(&window); }
-    if !hidden {
+    if !testing {
         register_mora_protocol();
         let initial_state = app.state::<Session>().tray_state.lock().unwrap().clone();
         let menu = build_tray_menu(app, &initial_state)?;

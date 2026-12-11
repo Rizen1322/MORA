@@ -36,6 +36,9 @@ struct RootView: View {
         .tint(MORAStyle.accent)
         .toolbarBackground(MORAStyle.background, for: .tabBar, .navigationBar)
         .toolbarBackground(.visible, for: .tabBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            LocalImportStatus(progress: library.importProgress, cancel: library.cancelImport)
+        }
         .task { player.restore(from: library) }
         .onChange(of: phase) { _, phase in if phase != .active { player.checkpoint() } }
         .sheet(isPresented: $expanded) {
@@ -43,7 +46,7 @@ struct RootView: View {
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): Task { await library.importFiles(urls) }
+            case .success(let urls): library.startImport(urls)
             case .failure(let error): library.error = error.localizedDescription
             }
         }
@@ -57,7 +60,7 @@ struct RootView: View {
     @ToolbarContentBuilder private var importButton: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Button { importing = true } label: {
-                if library.importing { ProgressView() } else { Image(systemName: "plus").frame(minWidth: 44, minHeight: 44) }
+                Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
             }.disabled(library.importing).accessibilityLabel("Добавить аудиофайлы")
         }
     }
@@ -105,10 +108,6 @@ struct RootView: View {
                     collectionLink("Любимое", symbol: "heart", liked: true)
                 }
 
-                if library.importing {
-                    HStack(spacing: 12) { ProgressView(); Text("Добавляем музыку…").font(.subheadline) }
-                        .foregroundStyle(MORAStyle.secondary)
-                }
                 if !library.tracks.isEmpty {
                     HStack {
                         Text("Недавно добавлено").font(.title2.bold())
@@ -137,13 +136,42 @@ struct RootView: View {
     }
 }
 
+private struct LocalImportStatus: View {
+    @ObservedObject var progress: LocalImportProgress
+    let cancel: () -> Void
+
+    var body: some View {
+        if let state = progress.state {
+            HStack(spacing: 12) {
+                ProgressView(value: Double(state.completed), total: Double(state.total)) {
+                    Text(state.isCancelling ? "Завершаем импорт…" : "Импорт музыки")
+                } currentValueLabel: {
+                    Text("\(state.completed) из \(state.total)")
+                }
+                Button("Отменить", action: cancel)
+                    .frame(minHeight: 44)
+                    .disabled(state.isCancelling)
+            }
+            .font(.subheadline)
+            .foregroundStyle(MORAStyle.text)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 4)
+            .background(MORAStyle.surface)
+        }
+    }
+}
+
 // Observe playback here, so position ticks do not rebuild the home page and library.
 private struct PlaybackErrorAlert: ViewModifier {
     @ObservedObject var library: LocalLibrary
     @ObservedObject var player: NativePlayer
+    private var message: String? { library.error ?? player.error ?? player.checkpointError }
+
     func body(content: Content) -> some View {
-        content.alert("Не удалось завершить действие", isPresented: Binding(get: { library.error != nil || player.error != nil }, set: { if !$0 { library.error = nil; player.error = nil } })) {
-            Button("Понятно", role: .cancel) { library.error = nil; player.error = nil }
-        } message: { Text(library.error ?? player.error ?? "") }
+        content.alert("Не удалось завершить действие", isPresented: Binding(get: { message != nil }, set: {
+            if !$0 { library.error = nil; player.error = nil; player.checkpointError = nil }
+        })) {
+            Button("Понятно", role: .cancel) {}
+        } message: { Text(message ?? "") }
     }
 }

@@ -24,7 +24,7 @@
 
 <br />
 
-<img src="docs/screenshots/v0.4/home.png" alt="MORA — Главный экран и Моя волна" width="100%" />
+<img src="docs/screenshots/v0.5.6/home.png" alt="MORA 0.5.6 для Windows, главная с медиатекой и рекомендациями" width="100%" />
 
 </div>
 
@@ -34,7 +34,7 @@
 
 > [!TIP]
 > Готовый установщик для Windows (`MORA-Setup-<версия>.exe`) доступен в разделе **[GitHub Releases](https://github.com/Rizen1322/MORA/releases/latest)**.  
-> Внутри уже собраны **Node.js, Rust-аудиодвижок, декодеры и FFmpeg** — требуется только системный WebView2. Автообновление работает из приложения с проверкой SHA-256 и `.blockmap`.
+> Внутри уже собраны **Node.js, Rust-аудиодвижок, декодеры и FFmpeg** — требуется только системный WebView2. Приложение проверяет размер и SHA-512 пакета перед обновлением.
 
 ---
 
@@ -87,38 +87,34 @@
 
 ## 📸 Галерея
 
+На скриншотах MORA 0.5.6 для Windows с отдельной медиатекой из реальных записей.
+
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/v0.4/wave.png" alt="Моя волна" width="100%" />
-      <br /><sub><strong>Моя волна</strong> — адаптивный поток с тонкой настройкой энергии, характера и подбора для сведения</sub>
+      <img src="docs/screenshots/v0.5.6/wave.png" alt="Моя волна с настройками и очередью" width="100%" />
+      <br /><sub><strong>Моя волна</strong> — настройки подбора, текущий трек и очередь. Кнопка «Настроить волну» на Главной открывает этот экран.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/v0.4/sound.png" alt="10-полосный эквалайзер и DSP" width="100%" />
-      <br /><sub><strong>Звук и DSP</strong> — скорость, высота тона и 10-полосный эквалайзер с авто-запасом поверх AutoMix</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/v0.4/library.png" alt="Медиатека и альбомы" width="100%" />
-      <br /><sub><strong>Медиатека</strong> — альбомы, исполнители, жанры, анализ BPM/тональности и быстрый микс</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/v0.4/player.png" alt="Полноэкранный плеер MORA" width="100%" />
-      <br /><sub><strong>Полноэкранный плеер</strong> — обложка, очередь «Далее», тексты и управление переходом</sub>
+      <img src="docs/screenshots/v0.5.6/player.png" alt="Полный плеер с обложкой и следующим треком" width="100%" />
+      <br /><sub><strong>Полный плеер</strong> — обложка, управление воспроизведением и карточка следующего трека.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/v0.4/settings.png" alt="Настройки с категориями" width="100%" />
-      <br /><sub><strong>Настройки</strong> — категории в Общих, AutoMix и Интеграциях, выбор темы и языка (RU / EN)</sub>
+      <img src="docs/screenshots/v0.5.6/appearance.png" alt="Редактор оформления с пресетами фоновых эффектов" width="100%" />
+      <br /><sub><strong>Оформление</strong> — фон из цветов обложки, спектр, «Северное сияние» и другие пресеты.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/v0.4/customizer.png" alt="Редактор оформления приложения" width="100%" />
-      <br /><sub><strong>Редактор оформления</strong> — пресеты, шрифты, конструктор блоков, свой CSS и экспорт в JSON</sub>
+      <img src="docs/screenshots/v0.5.6/library.png" alt="Медиатека с реальными записями и результатами анализа" width="100%" />
+      <br /><sub><strong>Медиатека</strong> — поиск по трекам, альбомам и артистам, анализ темпа и тональности.</sub>
     </td>
   </tr>
 </table>
+
+Записи из Wikimedia Commons. [The Entertainer](https://commons.wikimedia.org/wiki/File:The_Entertainer_-_Scott_Joplin.ogg) · [Maple Leaf Rag](https://commons.wikimedia.org/wiki/File:Maple_Leaf_Rag.ogg) · [Gymnopédie No. 1](https://commons.wikimedia.org/wiki/File:Gymnopedie_No._1..ogg) · [Clair de lune](https://commons.wikimedia.org/wiki/File:Clair_de_Lune_by_Claude_Debussy_(1905,_piano_solo).opus)
+
+Иллюстрации для тестовой медиатеки. [Обложка The Entertainer](https://commons.wikimedia.org/wiki/File:EntertainerJoplinCover.JPEG) · [Обложка Maple Leaf Rag](https://commons.wikimedia.org/wiki/File:Maple_Leaf_Rag_1st_ed_b.jpg) · [Клод Моне, «Впечатление. Восход солнца»](https://commons.wikimedia.org/wiki/File:Claude_Monet,_Impression,_soleil_levant.jpg)
 
 ---
 
@@ -161,6 +157,14 @@
 
 ## 🚀 Быстрый старт и сборка
 
+### Spotify в MORA для Windows
+
+1. Откройте **Источники → Spotify** в MORA.
+2. Создайте приложение в [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) с доступом **Web API** и **Web Playback SDK**. В Redirect URIs добавьте адрес, который показывает MORA.
+3. Скопируйте Client ID из настроек приложения в MORA. Нажмите **Войти в Spotify** и подтвердите доступ к аккаунту Premium в браузере.
+
+В **Моей волне** выберите источник **Spotify**. Подборка показывает треки, которые Spotify вернул как ваши самые часто слушаемые за последние недели. На главной в **Для тебя** появятся плейлисты из библиотеки Spotify. Любимые треки и доступные плейлисты по ссылке можно импортировать в плейлист MORA целиком. Воспроизведение Spotify работает без AutoMix.
+
 ### Веб-сервер и режим разработки (Windows, macOS, Linux)
 
 Требуются **Node.js ≥ 22.13** и `ffmpeg` / `ffprobe` в `PATH` (или в `.env`):
@@ -190,7 +194,7 @@ npm test              # полный набор тестов
 ```bash
 npm run demo:tracks
 node apps/desktop/scripts/fetch-ytdlp.mjs
-node apps/desktop-tauri/scripts/unified-installer.mjs
+node apps/desktop-tauri/unified-installer.mjs
 ```
 
 ---

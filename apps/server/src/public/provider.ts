@@ -44,6 +44,12 @@ export const validExternalId = (p: AudioProvider, id: string): boolean => (p ===
 export const canonicalUrl = (p: AudioProvider, id: string): string =>
   p === 'youtube' ? `https://www.youtube.com/watch?v=${id}` : `https://api.soundcloud.com/tracks/${id}`;
 
+interface PublicTransfer extends GrowingAudio {
+  pcmKey: string;
+  finalHash?: string;
+  abort: AbortController;
+}
+
 /** Bounded LRU with expiry for search responses and recently seen results. */
 class Lru<V> {
   private map = new Map<string, { at: number; v: V }>();
@@ -67,15 +73,16 @@ export class PublicMusic {
   private preparations = new SharedPreparation<string>();
   private searchJobs = new SharedPreparation<PublicTrack[]>();
   /** Who still waits for each running transfer; aborts it once all have left. */
-  private transferListeners = new SharedPreparation<string>();
+  private transferListeners = new SharedPreparation<string, PublicTransfer>();
   private covers = new Map<string, Promise<string | null>>();
   private coverMisses = new Lru<boolean>(1000, 60_000);
-  private transfers = new Map<string, GrowingAudio & { pcmKey: string; finalHash?: string; abort: AbortController }>();
+  private transfers = new Map<string, PublicTransfer>();
+  private activeTransfers = new Set<PublicTransfer>();
   private stopped = false;
 
   async stop() {
     this.stopped = true;
-    const active = [...this.transfers.values()].filter((t) => !t.done);
+    const active = [...this.activeTransfers];
     for (const transfer of active) transfer.abort.abort();
     await Promise.allSettled([...active.map((t) => t.result), ...this.covers.values()]);
   }
@@ -224,6 +231,7 @@ export class PublicMusic {
   /** With a signal, the decode is one more listener of the transfer: when it leaves and nobody
    * else listens (offline download, analysis), the download stops too. */
   async playbackInput(trackId: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const src = this.lib.sources(trackId).find((s) => s.kind === 'remote' && ['youtube', 'soundcloud'].includes(s.provider));
     if (!src) return this.lib.resolveMediaPath(trackId, signal);
     const ready = this.cachedAudio(src);
@@ -282,10 +290,11 @@ export class PublicMusic {
   private async download(p: AudioProvider, externalId: string, priority: Priority, opts: { onProgress?: (f: number) => void; signal?: AbortSignal; preserveContainer?: boolean } = {}, staging = path.join(this.cfg.dataDir, 'remote', '.staging', crypto.randomUUID())) {
     try {
       const { file, info } = await this.ytdlp.download(canonicalUrl(p, externalId), staging, { priority, ...opts });
-      const probe = await this.ff.probe(file);
+      const probe = await this.ff.probe(file, opts.signal);
       opts.signal?.throwIfAborted();
       if (!probe.hasAudio || !(probe.duration > 1)) throw new ResolverError('Источник отдал файл без звука', 'failed');
       const { hash, size } = await sha256File(file);
+      opts.signal?.throwIfAborted();
       const ext = path.extname(file).toLowerCase() || '.audio';
       await fsp.mkdir(this.dir(p), { recursive: true });
       const target = path.join(this.dir(p), `${hash}${ext}`);
@@ -303,6 +312,7 @@ export class PublicMusic {
    */
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: Priority = 0): Promise<string> {
     if (this.stopped) throw new ResolverError('Приложение завершает работу', 'cancelled');
+    signal?.throwIfAborted();
     const p = src.provider as AudioProvider;
     const id = String(src.external_id ?? '');
     if (!validExternalId(p, id)) throw new Error('Некорректная ссылка на запись');
@@ -311,30 +321,42 @@ export class PublicMusic {
     const ready = this.cachedAudio(src);
     if (ready) return ready;
     const running = this.transfers.get(src.track_id);
-    if (running && !running.done) { this.ytdlp.prioritize(running.abort.signal, priority); return this.listen(src.track_id, running, signal); }
+    if (running && !running.done && !running.abort.signal.aborted) {
+      this.ytdlp.prioritize(running.abort.signal, priority);
+      return this.transferListeners.run(running, { signal }, () => running.result);
+    }
     const staging = path.join(this.cfg.dataDir, 'remote', '.staging', crypto.randomUUID());
-    const transfer: GrowingAudio & { pcmKey: string; finalHash?: string; abort: AbortController } = { staging, done: false, error: null, result: Promise.resolve(''), abort: new AbortController(), pcmKey: (track?.content_hash ?? `${p}_${id}`).replace(/[^a-zA-Z0-9]/g, '_') };
+    const transfer: PublicTransfer = { staging, done: false, error: null, result: Promise.resolve(''), abort: new AbortController(), pcmKey: (track?.content_hash ?? `${p}_${id}`).replace(/[^a-zA-Z0-9]/g, '_') };
     this.transfers.set(src.track_id, transfer);
+    this.activeTransfers.add(transfer);
     // Completed aliases are bounded; active transfers cannot be evicted.
     if (this.transfers.size > 256) for (const [key, value] of this.transfers) { if (this.transfers.size <= 256) break; if (value.done && key !== src.track_id) this.transfers.delete(key); }
-    transfer.result = this.download(p, id, priority, { signal: transfer.abort.signal, preserveContainer: true }, staging).then((fresh) => {
-    transfer.finalHash = fresh.hash;
-    if (track && fresh.hash !== track.content_hash) {
-      // A different file: the old analysis and stems belong to the old hash and stay unused.
-      this.lib.rebindContent(track.id, fresh.hash, fresh.size, fresh.probe);
-    }
-    q(this.db, 'UPDATE track_sources SET meta = ? WHERE id = ?').run(JSON.stringify({ ...meta, coverUrl: (meta as { coverUrl?: string }).coverUrl ?? fresh.info.thumbnail, audioHash: fresh.hash, ext: fresh.ext }), src.id);
-    return fresh.file;
-    }).catch((error) => { transfer.error = error as Error; throw error; }).finally(() => { transfer.done = true; });
-    transfer.result.catch(() => {});
-    return this.listen(src.track_id, transfer, signal);
-  }
-
-  private listen(trackId: string, transfer: { result: Promise<string>; abort: AbortController }, signal?: AbortSignal): Promise<string> {
-    return this.transferListeners.run(trackId, { signal }, (left) => {
-      left.addEventListener('abort', () => transfer.abort.abort(), { once: true });
-      return transfer.result;
+    const worker = transfer.abort.signal;
+    transfer.result = Promise.resolve().then(async () => {
+      worker.throwIfAborted();
+      const fresh = await this.download(p, id, priority, { signal: worker, preserveContainer: true }, staging);
+      worker.throwIfAborted();
+      transfer.finalHash = fresh.hash;
+      if (track && fresh.hash !== track.content_hash) {
+        // A different file: the old analysis and stems belong to the old hash and stay unused.
+        this.lib.rebindContent(track.id, fresh.hash, fresh.size, fresh.probe);
+      }
+      q(this.db, 'UPDATE track_sources SET meta = ? WHERE id = ?').run(JSON.stringify({ ...meta, coverUrl: (meta as { coverUrl?: string }).coverUrl ?? fresh.info.thumbnail, audioHash: fresh.hash, ext: fresh.ext }), src.id);
+      return fresh.file;
+    }).catch((error) => { transfer.error = error as Error; throw error; }).finally(() => {
+      transfer.done = true;
+      this.activeTransfers.delete(transfer);
     });
+    void transfer.result.catch(() => {});
+    return this.transferListeners.run(transfer, {
+      signal,
+      onJoin: (subscribers) => {
+        const abort = () => transfer.abort.abort();
+        subscribers.addEventListener('abort', abort, { once: true });
+        const clean = () => subscribers.removeEventListener('abort', abort);
+        void transfer.result.then(clean, clean);
+      },
+    }, () => transfer.result);
   }
 
   /** Repairs old/imported rows on demand; fetching an image never downloads the audio. */

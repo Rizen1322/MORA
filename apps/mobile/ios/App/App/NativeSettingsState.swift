@@ -1,9 +1,149 @@
 import Foundation
 import CoreFoundation
 
+enum NativeLayoutBlock: String, Hashable {
+    case greeting, wave, yearReview, stations, quickLinks, history, importHint, recent, artists, liked, playlists
+    case artwork, track, seek, transport, volume
+
+    var title: String {
+        switch self {
+        case .greeting: return "Приветствие и профиль"
+        case .wave: return "Моя волна"
+        case .yearReview: return "Итоги года"
+        case .stations: return "Станции для вас"
+        case .quickLinks: return "Быстрые ссылки"
+        case .history: return "Недавно слушали"
+        case .importHint: return "Добавление музыки"
+        case .recent: return "Недавно добавленные"
+        case .artists: return "Ваши исполнители"
+        case .liked: return "Любимое"
+        case .playlists: return "Плейлисты"
+        case .artwork: return "Обложка"
+        case .track: return "Название и исполнитель"
+        case .seek: return "Перемотка"
+        case .transport: return "Управление воспроизведением"
+        case .volume: return "Громкость"
+        }
+    }
+
+    var canHide: Bool { self != .track && self != .seek && self != .transport }
+}
+
+enum NativeLayoutScreen: String, CaseIterable {
+    case home, player
+
+    var title: String { self == .home ? "Главная" : "Полный плеер" }
+    var blocks: [NativeLayoutBlock] {
+        switch self {
+        case .home: return [.greeting, .wave, .yearReview, .stations, .quickLinks, .history, .importHint, .recent, .artists, .liked, .playlists]
+        case .player: return [.artwork, .track, .seek, .transport, .volume]
+        }
+    }
+}
+
+enum NativeLayoutAccent: String, CaseIterable {
+    case theme, mint, rose, amber, blue, violet
+
+    var title: String {
+        switch self {
+        case .theme: return "По теме"
+        case .mint: return "Мята"
+        case .rose: return "Роза"
+        case .amber: return "Янтарь"
+        case .blue: return "Небо"
+        case .violet: return "Сирень"
+        }
+    }
+}
+
+enum NativeLayoutFont: String, CaseIterable {
+    case system, rounded, serif, monospaced
+
+    var title: String {
+        switch self {
+        case .system: return "Системный"
+        case .rounded: return "Скруглённый"
+        case .serif: return "С засечками"
+        case .monospaced: return "Моноширинный"
+        }
+    }
+}
+
+struct NativeScreenAppearance: Equatable {
+    private(set) var order: [NativeLayoutBlock]
+    private(set) var hidden: Set<NativeLayoutBlock>
+    var accent: NativeLayoutAccent
+    var font: NativeLayoutFont
+
+    init(_ screen: NativeLayoutScreen, _ raw: [String: Any] = [:]) {
+        let allowed = screen.blocks
+        let inserted = (raw["order"] as? [String] ?? []).compactMap(NativeLayoutBlock.init(rawValue:))
+        var seen = Set<NativeLayoutBlock>()
+        order = (inserted + allowed).filter { allowed.contains($0) && seen.insert($0).inserted }
+        hidden = Set((raw["hidden"] as? [String] ?? []).compactMap(NativeLayoutBlock.init(rawValue:)).filter {
+            allowed.contains($0) && $0.canHide
+        })
+        accent = NativeLayoutAccent(rawValue: raw["accent"] as? String ?? "") ?? .theme
+        font = NativeLayoutFont(rawValue: raw["font"] as? String ?? "") ?? .system
+    }
+
+    var visible: [NativeLayoutBlock] { order.filter { !hidden.contains($0) } }
+    var wire: [String: Any] {
+        ["order": order.map(\.rawValue), "hidden": order.filter { hidden.contains($0) }.map(\.rawValue),
+         "accent": accent.rawValue, "font": font.rawValue]
+    }
+
+    mutating func move(_ block: NativeLayoutBlock, by offset: Int) {
+        guard offset == -1 || offset == 1, let index = order.firstIndex(of: block),
+              order.indices.contains(index + offset) else { return }
+        let item = order.remove(at: index)
+        order.insert(item, at: index + offset)
+    }
+
+    mutating func setVisible(_ block: NativeLayoutBlock, _ visible: Bool) {
+        guard order.contains(block), block.canHide else { return }
+        if visible { hidden.remove(block) } else { hidden.insert(block) }
+    }
+}
+
+struct NativeAppearance: Equatable {
+    private var home: NativeScreenAppearance
+    private var player: NativeScreenAppearance
+
+    init(_ raw: [String: Any] = [:]) {
+        home = NativeScreenAppearance(.home, raw["home"] as? [String: Any] ?? [:])
+        player = NativeScreenAppearance(.player, raw["player"] as? [String: Any] ?? [:])
+    }
+
+    subscript(screen: NativeLayoutScreen) -> NativeScreenAppearance {
+        get { screen == .home ? home : player }
+        set {
+            switch screen {
+            case .home: home = newValue
+            case .player: player = newValue
+            }
+        }
+    }
+
+    var wire: [String: Any] { ["home": home.wire, "player": player.wire] }
+}
+
+struct NativeTrackListAppearance: Equatable {
+    let compact: Bool
+    let artwork: Bool
+    let duration: Bool
+
+    init(_ ui: [String: Any] = [:]) {
+        compact = ui["compactTrackRows"] as? Bool ?? false
+        artwork = ui["showTrackArtwork"] as? Bool ?? true
+        duration = ui["showTrackDuration"] as? Bool ?? true
+    }
+}
+
 /// Keep the server's full settings object, including fields this screen does not edit.
 struct NativeSettingsState {
     let raw: [String: Any]
+    var nativeAppearance: NativeAppearance { NativeAppearance(value("ui", "nativeAppearance") as? [String: Any] ?? [:]) }
 
     init(_ raw: [String: Any]) throws {
         guard raw["automix"] is [String: Any], raw["wave"] is [String: Any], raw["ui"] is [String: Any] else {

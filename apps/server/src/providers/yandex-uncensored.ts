@@ -162,13 +162,13 @@ export class YandexUncensored {
   }
 
   /** Candidate URLs for a Yandex base track ID, in playback priority order. */
-  async candidates(id: string, signal?: AbortSignal): Promise<string[]> {
+  async candidates(id: string, signal?: AbortSignal, origin?: UncensoredOrigin): Promise<string[]> {
     if (!this.options.enabled() || !/^\d{1,24}$/.test(id)) return [];
     const snapshot = await this.load(signal).catch(() => null);
     if (!snapshot) return [];
     const current = this.now();
     return (snapshot.entries.get(id) ?? [])
-      .filter((item) => (this.failed.get(item.url) ?? 0) <= current)
+      .filter((item) => (!origin || item.origin === origin) && (this.failed.get(item.url) ?? 0) <= current)
       .map((item) => item.url);
   }
 

@@ -189,7 +189,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
 
   app.post('/api/library/verify', async () => lib.verifySources());
 
-  app.post<{ Params: { id: string }; Body: { value: number } }>('/api/tracks/:id/reaction', async (req, reply) => {
+  app.post<{ Params: { id: string }; Body: { value: number; localOnly?: boolean } }>('/api/tracks/:id/reaction', async (req, reply) => {
     const t = lib.get(req.params.id);
     if (!t) return reply.code(404).send({ error: 'трек не найден' });
     const raw = req.body?.value;
@@ -197,7 +197,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     const v = raw as ReactionValue;
     const queued = tx(db, () => {
       q(db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(track_id) DO UPDATE SET value = excluded.value, updated_at = MAX(excluded.updated_at, reactions.updated_at + 1)').run(t.id, v, Date.now());
-      return s.yandexReactions.enqueue(t.id, v);
+      return req.body.localOnly === true ? { status: 'local' as const } : s.yandexReactions.enqueue(t.id, v);
     });
     // Liking a played search result keeps it: it joins the collection.
     if (v === 1 && t.saved === 0) lib.setSaved(t.id, true);
@@ -214,7 +214,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
   app.get('/api/playlists', async () => {
     const rows = q(
       db,
-      `SELECT p.*, COUNT(pt.id) AS count, (SELECT t.cover_id FROM playlist_tracks x JOIN tracks t ON t.id = x.track_id WHERE x.playlist_id = p.id AND t.cover_id IS NOT NULL ORDER BY x.position LIMIT 1) AS cover,
+      `SELECT p.*, COUNT(pt.id) + (SELECT COUNT(*) FROM spotify_playlist_tracks sp WHERE sp.playlist_id = p.id) AS count, (SELECT t.cover_id FROM playlist_tracks x JOIN tracks t ON t.id = x.track_id WHERE x.playlist_id = p.id AND t.cover_id IS NOT NULL ORDER BY x.position LIMIT 1) AS cover,
        (SELECT t.id FROM playlist_tracks x JOIN tracks t ON t.id = x.track_id WHERE x.playlist_id = p.id AND t.provider IN ('youtube', 'soundcloud') ORDER BY x.position LIMIT 1) AS cover_track
        FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id GROUP BY p.id ORDER BY p.updated_at DESC`,
     ).all() as { id: string; name: string; description: string; created_at: number; updated_at: number; count: number; cover: string | null; cover_track: string | null }[];
@@ -249,6 +249,7 @@ export function registerLibraryRoutes(app: FastifyInstance, s: Services): void {
     }[];
     return { id: p.id, name: p.name, description: p.description, createdAt: p.created_at, updatedAt: p.updated_at,
       yandexLinked: !!s.imports.yandexSource(p.id),
+      spotifyCount: Number(q(db, 'SELECT COUNT(*) AS count FROM spotify_playlist_tracks WHERE playlist_id = ?').get(p.id)?.count ?? 0),
       entries: entries.map((e) => ({ entryId: e.id, trackId: e.track_id, addedAt: e.added_at })) };
   });
 

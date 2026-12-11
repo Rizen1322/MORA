@@ -1,10 +1,16 @@
 import { useSyncExternalStore } from 'react';
 import { desktop } from './desktop.ts';
+import { deriveDynamicAccent, relativeLuminance } from './color.ts';
+
+import { normaliseBlockFrame, type BlockFrames } from './responsive-layout.ts';
 
 export type PlayerPresetId = 'studio' | 'yandex-clean' | 'vinyl-club' | 'minimal' | 'neon-studio' | 'warm-analog' | 'custom';
 export type ScrubberStyle = 'bar' | 'waveform' | 'minimal';
-export type CoverPosition = 'left' | 'center' | 'ambient';
-export type BackdropStyle = 'shader' | 'cover' | 'amoled';
+export type CoverPosition = 'left' | 'right' | 'center' | 'ambient';
+const PATTERN_BACKDROPS = ['gradient-ascii', 'neon-glyphs', 'pattern-waves', 'micro-slats'] as const;
+export type PatternBackdropStyle = (typeof PATTERN_BACKDROPS)[number];
+export type BackdropStyle = 'shader' | 'cover' | 'amoled' | 'spectrum' | 'aurora' | PatternBackdropStyle;
+export const isPatternBackdropStyle = (value: unknown): value is PatternBackdropStyle => PATTERN_BACKDROPS.some((style) => style === value);
 export type PlayerFontFamily = 'inherit' | 'system' | 'grotesk' | 'mono' | 'serif';
 
 export const OPEN_APPEARANCE_EDITOR = 'mora:open-appearance-editor';
@@ -31,9 +37,12 @@ export const PLAYER_BLOCKS = {
 } as const;
 
 export const HOME_BLOCKS = {
-  featured: 'Волна и текущее прослушивание',
+  greeting: 'Приветствие и поиск',
+  featured: 'Продолжить прослушивание',
+  waveShortcut: 'Карточка Моей волны',
+  recent: 'Недавнее прослушивание',
+  forYou: 'Для тебя',
   shortcuts: 'Быстрые ссылки',
-  recent: 'Недавно добавленные',
   liked: 'Любимое',
   playlists: 'Плейлисты',
   albums: 'Альбомы',
@@ -41,13 +50,24 @@ export const HOME_BLOCKS = {
   import: 'Добавление музыки',
 } as const;
 
+export const WAVE_BLOCKS = { source: 'Источник', tuning: 'Настроить звучание', onAir: 'В эфире', upNext: 'На подходе', about: 'Как собирается подборка' } as const;
+export const SIDEBAR_BLOCKS = { primary: 'Главная, поиск и Волна', library: 'Медиатека, любимое и статистика', playlists: 'Список плейлистов' } as const;
+export const DOCK_BLOCKS = { track: 'Обложка и текущий трек', playback: 'Воспроизведение и прогресс', tools: 'Очередь и действия' } as const;
+export const AREA_BLOCKS = { player: PLAYER_BLOCKS, home: HOME_BLOCKS, wave: WAVE_BLOCKS, sidebar: SIDEBAR_BLOCKS, dock: DOCK_BLOCKS };
+export type LayoutArea = keyof typeof AREA_BLOCKS;
+export type BlockId = keyof typeof PLAYER_BLOCKS | keyof typeof HOME_BLOCKS | WaveBlockId | keyof typeof SIDEBAR_BLOCKS | keyof typeof DOCK_BLOCKS | CustomBlockId;
+type BlockPlacement<T extends BlockId = BlockId> = { order: T[]; hidden: T[] };
+
+export const SIDEBAR_OPTIONAL_ITEMS = ['wave', 'liked', 'stats'] as const;
+export type SidebarOptionalItemId = typeof SIDEBAR_OPTIONAL_ITEMS[number];
 export type PlayerBlockId = keyof typeof PLAYER_BLOCKS;
 export type HomeBlockId = keyof typeof HOME_BLOCKS;
+export type WaveBlockId = keyof typeof WAVE_BLOCKS;
 export type CustomBlockId = `custom-${string}`;
 
 export interface CustomBlock {
   id: CustomBlockId;
-  area: 'player' | 'home';
+  area: Exclude<LayoutArea, 'dock'>;
   title: string;
   text: string;
   href?: string;
@@ -58,22 +78,28 @@ export interface PlayerCustomLayout {
   coverRadius: number;
   controlsOrder: (PlayerBlockId | CustomBlockId)[];
   hiddenBlocks: (PlayerBlockId | CustomBlockId)[];
+  showCover?: boolean;
   showVinyl: boolean;
   showAutomixPill: boolean;
   showBackdrop: boolean;
   backdropStyle?: BackdropStyle;
+  backdropReaction?: number;
   showVolume: boolean;
   showControlPanel: boolean;
   showRoomOverlay?: boolean;
   fontFamily: PlayerFontFamily;
+  accent?: string | null;
 }
 
 export interface PlayerCustomConfig {
-  version: 1;
+  version: 2;
   preset: PlayerPresetId;
   scrubberStyle: ScrubberStyle;
   layout: PlayerCustomLayout;
-  home: { order: (HomeBlockId | CustomBlockId)[]; hidden: (HomeBlockId | CustomBlockId)[] };
+  home: BlockPlacement<HomeBlockId | CustomBlockId> & { fontFamily?: PlayerFontFamily; accent?: string | null };
+  wave: BlockPlacement<WaveBlockId | CustomBlockId>;
+  sidebar: BlockPlacement<keyof typeof SIDEBAR_BLOCKS | CustomBlockId> & { hiddenItems: SidebarOptionalItemId[] };
+  dock: BlockPlacement<keyof typeof DOCK_BLOCKS> & { showMixControls: boolean; showNextPreview: boolean; showVolume: boolean };
   app: {
     fontFamily: PlayerFontFamily;
     radius: number | null;
@@ -82,7 +108,9 @@ export interface PlayerCustomConfig {
     showRoomReactions?: boolean;
   };
   blocks: CustomBlock[];
+  frames?: BlockFrames;
   customCss: string;
+  cssEnabled: boolean;
   customVars: Record<string, string>;
 }
 
@@ -91,6 +119,8 @@ const PENDING_KEY = STORAGE_KEY + '.pending';
 const STYLE_EL_ID = 'mora-custom-player-css';
 const ALL_BLOCKS = Object.keys(PLAYER_BLOCKS) as PlayerBlockId[];
 const ALL_HOME_BLOCKS = Object.keys(HOME_BLOCKS) as HomeBlockId[];
+const ALL_WAVE_BLOCKS = Object.keys(WAVE_BLOCKS) as WaveBlockId[];
+const PREVIOUS_HOME_ORDER = ['greeting', 'featured', 'shortcuts', 'recent', 'liked', 'playlists', 'albums', 'forgotten', 'import'];
 
 export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
   label: string;
@@ -205,64 +235,46 @@ export const PLAYER_PRESETS: Record<Exclude<PlayerPresetId, 'custom'>, {
 };
 
 export const DEFAULT_PLAYER_CUSTOM: PlayerCustomConfig = {
-  version: 1,
+  version: 2,
   preset: 'studio',
   scrubberStyle: PLAYER_PRESETS.studio.scrubberStyle,
   layout: { ...PLAYER_PRESETS.studio.layout, controlsOrder: [...PLAYER_PRESETS.studio.layout.controlsOrder] },
   home: { order: ALL_HOME_BLOCKS, hidden: [] },
+  wave: { order: ALL_WAVE_BLOCKS, hidden: [] },
+  sidebar: { order: Object.keys(SIDEBAR_BLOCKS) as (keyof typeof SIDEBAR_BLOCKS)[], hidden: [], hiddenItems: [] },
+  dock: { order: Object.keys(DOCK_BLOCKS) as (keyof typeof DOCK_BLOCKS)[], hidden: [], showMixControls: true, showNextPreview: false, showVolume: true },
   app: { fontFamily: 'inherit', radius: null, glassBlur: null, ambientIntensity: null, showRoomReactions: true },
   blocks: [],
   customCss: '',
+  cssEnabled: true,
   customVars: {},
 };
 
-export const AI_STYLE_PROMPT_TEMPLATE = `Ты помогаешь оформить приложение MORA для Windows. Ниже — готовое задание для нейросети. Скопируй его целиком, допиши в конце свои пожелания и попроси вернуть CSS или JSON.
+export const AI_STYLE_PROMPT_TEMPLATE = `Ты дизайнер темы для десктопного музыкального приложения MORA, редактор оформления V2. Ниже пользователь опишет стиль. Верни один результат без Markdown и без объяснений.
 
-ЗАДАЧА
-Измени только внешний вид интерфейса. Не переписывай разметку, не удаляй кнопки, не добавляй скрипты, ссылки на сайты, картинки из интернета и шрифты по URL. Интерфейс должен остаться рабочим.
+ВЫБЕРИ ФОРМАТ
+• Если меняется внешний вид — верни CSS. Если дан текущий CSS, сохрани правила, к которым запрос не относится: применение заменяет предыдущую таблицу стилей.
+• Если меняются порядок, видимость или настройки фона — верни полный JSON V2 на основе приложенного снимка. Сохрани поля, существующие блоки и CSS, которых запрос не касается. Не придумывай компоненты и маршруты.
 
-ЧТО МОЖНО МЕНЯТЬ
-- Цвет акцента и фона: --accent, --accent-soft, --accent-wash, --on-accent, --bg, --surface-1, --surface-2, --text, --text-2, --glow.
-- Форму и стекло: --radius-card, --radius-panel, --fp-cover-radius, --fp-panel-radius, --mora-glass-blur; шрифты: --font-ui, --font-display, --fp-font.
-- Пластинку в полном плеере: --fp-vinyl-label (цвет пятачка), --fp-vinyl-outer и --fp-vinyl-groove (цвет и бороздки), --fp-vinyl-sheen (блик).
-- Стеклянную панель: --fp-panel-bg, --fp-panel-border, --fp-panel-shadow, --fp-panel-padding.
+CSS: ИСПОЛЬЗУЙ РЕАЛЬНЫЕ ТОКЕНЫ И СОСТОЯНИЯ
+• :root: --bg, --surface-1, --surface-2, --text, --text-2, --line, --accent, --accent-soft, --on-accent, --radius-card, --radius-panel, --font-ui, --font-display, --dock-bg и --menu-bg.
+• Плеер: --fp-cover-radius, --fp-panel-radius, --fp-panel-bg, --fp-panel-border, --fp-panel-shadow, --fp-vinyl-label, --fp-vinyl-outer, --fp-vinyl-groove.
+• Кнопки: --btn-primary-bg, --btn-primary-hover, --play-circle-bg. Если задаёшь свой цвет/градиент кнопки, проверь контраст --on-accent на всём фоне (4.5:1 для текста). Не трогай фокус и disabled; ограничивай hover через :hover:not(:disabled).
+• Селекторы: .app, .titlebar, .sidebar, .home-page, .wave-hero, .track-row, .card, .btn, .icon-btn, .menu, .player-bar, .mini-player, .full-player, .fp-info, .fp-art .cover, .play-circle, .simple-seek-fill, .wf-seekbar. Для точных блоков: [data-player-block], [data-home-block], [data-wave-block], [data-sidebar-block], [data-dock-block], [data-custom-block="custom-note"].
+• Используй обычные плоские правила. Допустимы цвет, фон, цвет и стиль рамки, радиус, тень, шрифт и декоративные свойства текста. Не меняй геометрию, display, opacity, position, transform, порядок и анимации. Никаких URL, внешних шрифтов, @import, JS, !important. Для select меняй background-color, не background: так сохранится стрелка.
+Пример: :root { --accent: #ff6b8b; --radius-card: 14px; } .full-player .fp-info { background-color: #111820; }
 
-ЧЕГО НЕЛЬЗЯ ДЕЛАТЬ
-- Не меняй display, position, inset, top/left/right/bottom, width/height, margin/padding, transform, overflow, pointer-events, z-index, grid/flex, order и content. Из-за них интерфейс разъезжается, кнопки пропадают и перестают нажиматься.
-- Не прячь кнопки и блоки через display: none или visibility: hidden. Для скрытия блоков есть hiddenBlocks/home.hidden в JSON.
-- Только цвета, фон, рамки, радиусы, тени, шрифты, прозрачность и переменные. Никаких сетевых ресурсов, @import и url().
+JSON V2: ИЗМЕНЯЙ ТОЛЬКО НУЖНОЕ
+• layout.controlsOrder / layout.hiddenBlocks: meta, automix, scrubber, transport, extras, next.
+• home.order / home.hidden: greeting, featured, waveShortcut, recent, forYou, shortcuts, liked, playlists, albums, forgotten, import.
+• sidebar.order / sidebar.hidden: primary, library, playlists. Ссылка на настройки закреплена.
+• dock.order / dock.hidden: track, playback, tools. Встроенный блок скрывай через hidden, не удаляй из order.
+• layout: coverPosition = left/right/center/ambient; showCover, showVinyl, showBackdrop — boolean; backdropStyle = shader/cover/amoled/spectrum/aurora/gradient-ascii/neon-glyphs/pattern-waves/micro-slats; backdropReaction = 0–100.
+• wave.order / wave.hidden: source, tuning, onAir, upNext, about.
+• frames — необязательные размеры по зонам и ID: {"home":{"featured":{"span":8,"column":3,"height":180}}}. span/column/row — ширина, колонка и ряд 12-колоночной сетки; height — минимальная высота, либо точная высота с fixedHeight: true. Узкие окна складывают блоки в колонку.
+• blocks: {"id":"custom-note","area":"player","title":"Заголовок","text":"Текст","href":"#/library"}. area: player/home/wave/sidebar; href необязателен. Добавь id в порядок той же зоны. Чтобы удалить свой блок, убери его из blocks и из порядка/скрытых. Оставь version: 2.
 
-СЕЛЕКТОРЫ
-- .app — всё приложение, .sidebar — меню, .main — содержимое, .titlebar — верхняя панель.
-- .home-page, .home-featured, .wave-hero, .home-session, .home-shortcuts, .section, .card, .cover — главная и карточки.
-- .room-shell, .room-masthead, .room-stage, .room-workspace, .room-chat-panel, .room-dock — комната совместного прослушивания и плавающий док.
-- .track-row, .btn, .icon-btn, .input, .select — строки и элементы управления.
-- .menu, .menu button — контекстное меню; его фон и скругления задают --menu-bg, --menu-hover и --menu-radius.
-- .player-bar, .mini-player — нижний и мини-плеер.
-- .full-player, .fp-backdrop, .fp-top, .fp-body, .fp-art .cover, .fp-vinyl, .fp-info, .fp-title, .fp-artist, .fp-controls, .play-circle, .fp-listening-tools, .volume, .fp-up-next — полный плеер.
-- .simple-seek, .simple-seek-fill — полоса прогресса; .wf-seekbar — волна.
-- [data-custom-block="custom-note"] — твой блок с id custom-note.
-
-ФОРМАТ ОТВЕТА
-Верни только один блок без Markdown и без пояснений.
-1) Если нужен новый вид без своих блоков — верни CSS. Пример:
-:root { --accent: #ff6b8b; --fp-vinyl-label: #ffd166; }
-.full-player .fp-info { background: transparent; }
-2) Если нужны новые блоки или другой порядок — верни JSON. Пример:
-{
-  "version": 1,
-  "preset": "custom",
-  "scrubberStyle": "bar",
-  "layout": { "showControlPanel": true, "controlsOrder": ["meta", "scrubber", "transport", "custom-note", "extras", "next"], "hiddenBlocks": [] },
-  "home": { "order": ["featured", "shortcuts", "recent", "liked", "playlists", "albums", "forgotten", "import"], "hidden": [] },
-  "blocks": [{ "id": "custom-note", "area": "player", "title": "Мой блок", "text": "Подпись", "href": "#/library" }],
-  "customVars": { "--accent": "#ff6b8b" },
-  "customCss": "[data-custom-block=custom-note] { border-radius: 0; }"
-}
-У блока area: "player" или "home"; href — необязательная ссылка вида "#/library". Порядок блоков задают controlsOrder и home.order, скрытие — hiddenBlocks и home.hidden.
-
-МОИ ПОЖЕЛАНИЯ (допиши здесь):
-Сделай стиль спокойным и аккуратным, сохрани читаемость текста.
+МОИ ПОЖЕЛАНИЯ: [замени этот текст своим описанием]
 `;
 
 const FONT_STACKS: Record<PlayerFontFamily, string> = {
@@ -273,7 +285,7 @@ const FONT_STACKS: Record<PlayerFontFamily, string> = {
   serif: 'Georgia, "Times New Roman", serif',
 };
 
-function sanitizeIds<T extends string>(raw: unknown, allowed: T[]): T[] {
+function sanitizeIds<T extends string>(raw: unknown, allowed: readonly T[]): T[] {
   return Array.isArray(raw)
     ? [...new Set(raw.filter((id): id is T => allowed.includes(id)))]
     : [];
@@ -286,7 +298,7 @@ function sanitizeBlocks(raw: unknown): CustomBlock[] {
     if (!item || typeof item !== 'object') continue;
     const { id, area, title, text, href } = item as Partial<CustomBlock>;
     if (typeof id !== 'string' || !/^custom-[a-z0-9-]{1,40}$/.test(id) || blocks.has(id)) continue;
-    if (area !== 'player' && area !== 'home') continue;
+    if (area !== 'player' && area !== 'home' && area !== 'wave' && area !== 'sidebar') continue;
     blocks.set(id, {
       id,
       area,
@@ -302,6 +314,10 @@ function fontChoice(value: unknown): PlayerFontFamily {
   return typeof value === 'string' && Object.hasOwn(FONT_STACKS, value) ? value as PlayerFontFamily : 'inherit';
 }
 
+function accentChoice(value: unknown): string | null {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
+}
+
 function radiusChoice(value: unknown, max: number): number | null {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.max(0, Math.min(max, Math.round(value)))
@@ -310,13 +326,13 @@ function radiusChoice(value: unknown, max: number): number | null {
 
 export function isLocalCssValue(value: string): boolean {
   // Escaped function names and resource-loading functions are excluded.
-  return !/\\|\/\*|(?:url|src|(?:-webkit-)?image-set|image)\s*\(/i.test(value);
+  return !/\\|\/\*|(?:url|src|(?:-webkit-)?image-set|image|attr|paint)\s*\(/i.test(value);
 }
 
 /** Cosmetic-only allowlist: layout, positioning and hit-testing are owned by the app. */
-const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-.+)?|box-shadow|text-shadow|font-(?:family|weight|style|variant.*)|letter-spacing|word-spacing|text-transform|text-decoration(?:-.+)?|opacity|backdrop-filter|accent-color|fill|stroke(?:-.+)?|outline(?:-.+)?|transition(?:-.+)?|animation(?:-.+)?|mix-blend-mode)$/i;
-/** Shell geometry must never come from an AI-generated theme. */
-const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|safe-)/i;
+const SAFE_CSS_PROPERTY = /^(?:color|background(?:-.+)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?-(?:color|style)|border-(?:radius|(?:top|bottom)-(?:left|right)-radius|(?:start|end)-(?:start|end)-radius)|box-shadow|text-shadow|font-(?:family|weight|style)|text-decoration(?:-.+)?|accent-color|fill|stroke|outline-(?:color|style)|caret-color)$/i;
+/** Shell geometry and runtime signals are owned by the app. */
+const LAYOUT_VAR = /^--(?:sidebar-w|queue-w|player-h|tab-h|mini-h|gutter|titlebar-h|app-height|app-width|track-list-row-height|safe-|layout-(?:span|column|row|height|min-height)|fp-panel-padding|dock-custom-|beat$|band$|backdrop-pulse$|crosshair-)/i;
 export const isSafeCssVar = (name: string) => !LAYOUT_VAR.test(name);
 const isSafeVar = isSafeCssVar;
 
@@ -334,34 +350,59 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       ? r.scrubberStyle
       : base.scrubberStyle;
   const lay = r.layout;
-  const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
+  const coverPosition = lay?.coverPosition === 'left' || lay?.coverPosition === 'right' || lay?.coverPosition === 'center' || lay?.coverPosition === 'ambient'
     ? lay.coverPosition
     : base.layout.coverPosition;
-  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader'
+  const backdropStyle: BackdropStyle = lay?.backdropStyle === 'cover' || lay?.backdropStyle === 'spectrum' || lay?.backdropStyle === 'amoled' || lay?.backdropStyle === 'shader' || lay?.backdropStyle === 'aurora' || isPatternBackdropStyle(lay?.backdropStyle)
     ? lay.backdropStyle
-    : 'shader';
+    : base.layout.backdropStyle ?? 'shader';
   const blocks = sanitizeBlocks(r.blocks);
   const controlIds = [...base.layout.controlsOrder, ...blocks.filter((block) => block.area === 'player').map((block) => block.id)];
   const homeIds = [...ALL_HOME_BLOCKS, ...blocks.filter((block) => block.area === 'home').map((block) => block.id)];
+  let homeOrder = sanitizeIds(r.home?.order, homeIds);
+  // The greeting used to sit outside the editor, always above the other sections.
+  if (!homeOrder.includes('greeting')) homeOrder.unshift('greeting');
+  const hadWaveShortcut = homeOrder.includes('waveShortcut');
+  const homeHidden = sanitizeIds(r.home?.hidden, homeIds);
+  if (homeOrder.length === PREVIOUS_HOME_ORDER.length && PREVIOUS_HOME_ORDER.every((id, index) => id === homeOrder[index])) {
+    homeOrder = ALL_HOME_BLOCKS;
+  }
+  if (!homeOrder.includes('waveShortcut')) homeOrder = homeOrder.includes('featured')
+    ? homeOrder.flatMap(id => id === 'featured' ? [id, 'waveShortcut'] : [id])
+    : [...homeOrder, 'waveShortcut'];
+  const place = <T extends BlockId>(raw: BlockPlacement<T> | undefined, ids: T[]): BlockPlacement<T> => ({
+    order: [...new Set([...sanitizeIds(raw?.order, ids), ...ids])],
+    hidden: sanitizeIds(raw?.hidden, ids),
+  });
+  const frames: BlockFrames = {};
+  for (const area of Object.keys(AREA_BLOCKS) as LayoutArea[]) {
+    for (const id of [...Object.keys(AREA_BLOCKS[area]), ...blocks.filter(block => block.area === area).map(block => block.id)] as BlockId[]) {
+      const frame = normaliseBlockFrame(area, r.frames?.[area]?.[id]);
+      if (frame) (frames[area] ??= {})[id] = frame;
+    }
+  }
   const customVars: Record<string, string> = {};
   if (r.customVars && typeof r.customVars === 'object') {
     for (const [k, v] of Object.entries(r.customVars)) {
-      if (/^--[a-zA-Z0-9_-]+$/.test(k) && isSafeVar(k) && typeof v === 'string' && v.length < 320 && isLocalCssValue(v) && !/[;{}<>]/.test(v)) {
+      if (/^--[a-zA-Z0-9_-]+$/.test(k) && isSafeVar(k) && typeof v === 'string' && v.length < 320 && isLocalCssValue(v) && !/[;{}<>]/.test(v) && (k !== '--accent' || typeof CSS === 'undefined' || CSS.supports('color', v))) {
         customVars[k] = v;
       }
     }
   }
   const customCss = typeof r.customCss === 'string' ? r.customCss.slice(0, 32000) : '';
   return {
-    version: 1,
+    version: 2,
     preset,
     scrubberStyle,
     layout: {
       coverPosition,
       coverRadius: radiusChoice(lay?.coverRadius, 36) ?? base.layout.coverRadius,
       fontFamily: fontChoice(lay?.fontFamily ?? base.layout.fontFamily),
+      accent: accentChoice(lay?.accent),
       controlsOrder: [...new Set([...sanitizeIds(lay?.controlsOrder, controlIds), ...controlIds])],
       hiddenBlocks: sanitizeIds(lay?.hiddenBlocks, controlIds),
+      showCover: boolChoice(lay?.showCover, true),
+      backdropReaction: radiusChoice(lay?.backdropReaction, 100) ?? 65,
       showVinyl: boolChoice(lay?.showVinyl, base.layout.showVinyl),
       showAutomixPill: boolChoice(lay?.showAutomixPill, base.layout.showAutomixPill),
       showBackdrop: boolChoice(lay?.showBackdrop, base.layout.showBackdrop),
@@ -370,10 +411,17 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showControlPanel: boolChoice(lay?.showControlPanel, base.layout.showControlPanel),
       showRoomOverlay: boolChoice(lay?.showRoomOverlay, true),
     },
-    home: {
-      order: [...new Set([...sanitizeIds(r.home?.order, homeIds), ...homeIds])],
-      hidden: sanitizeIds(r.home?.hidden, homeIds),
+    home: { ...place(r.home, homeIds), order: [...new Set([...homeOrder, ...homeIds])],
+      hidden: !hadWaveShortcut && homeHidden.includes('featured') && !homeHidden.includes('waveShortcut') ? [...homeHidden, 'waveShortcut'] : homeHidden,
+      fontFamily: fontChoice(r.home?.fontFamily), accent: accentChoice(r.home?.accent) },
+    wave: place(r.wave, [...ALL_WAVE_BLOCKS, ...blocks.filter(block => block.area === 'wave').map(block => block.id)]),
+    sidebar: {
+      ...place({ order: Array.isArray(r.sidebar?.order) ? r.sidebar.order.map(id => String(id) === 'listen' ? 'primary' : String(id) === 'collection' ? 'library' : id) : [], hidden: r.sidebar?.hidden ?? [] },
+        [...DEFAULT_PLAYER_CUSTOM.sidebar.order, ...blocks.filter(block => block.area === 'sidebar').map(block => block.id)]),
+      hiddenItems: sanitizeIds(r.sidebar?.hiddenItems ?? r.sidebar?.hidden, [...SIDEBAR_OPTIONAL_ITEMS]),
     },
+    dock: { ...place(r.dock, DEFAULT_PLAYER_CUSTOM.dock.order), showMixControls: boolChoice(r.dock?.showMixControls, true),
+      showNextPreview: boolChoice(r.dock?.showNextPreview, false), showVolume: boolChoice(r.dock?.showVolume, true) },
     app: {
       fontFamily: fontChoice(r.app?.fontFamily),
       radius: radiusChoice(r.app?.radius, 36),
@@ -382,7 +430,9 @@ export function sanitizePlayerCustom(raw: unknown): PlayerCustomConfig {
       showRoomReactions: boolChoice(r.app?.showRoomReactions, true),
     },
     blocks,
+    ...(Object.keys(frames).length ? { frames } : {}),
     customCss,
+    cssEnabled: boolChoice(r.cssEnabled, true),
     customVars,
   };
 }
@@ -459,18 +509,39 @@ export function getPlayerCustom(): PlayerCustomConfig {
   return currentConfig;
 }
 
+const accentInkCache = new Map<string, string>();
+function accentInk(value: string): string {
+  const cached = accentInkCache.get(value);
+  if (cached) return cached;
+  const ctx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+  if (!ctx) return '#090e0c';
+  ctx.fillStyle = value.replace(/\s*!important$/i, '');
+  const color = ctx.fillStyle;
+  let rgb: number[];
+  if (/^#[0-9a-f]{6}$/i.test(color)) rgb = color.slice(1).match(/../g)!.map(char => parseInt(char, 16));
+  else {
+    ctx.fillRect(0, 0, 1, 1);
+    rgb = Array.from(ctx.getImageData(0, 0, 1, 1).data);
+  }
+  const ink = relativeLuminance([rgb[0], rgb[1], rgb[2]]) > .179 ? '#090e0c' : '#ffffff';
+  if (accentInkCache.size >= 64) accentInkCache.clear();
+  accentInkCache.set(value, ink);
+  return ink;
+}
+
 function accentVars(vars: Record<string, string>): Record<string, string> {
   if (!vars['--accent']) return vars;
   return {
     '--mora-accent-override': 'var(--accent)',
     '--mora-accent-soft-override': 'var(--accent-soft)',
     '--mora-on-accent-override': 'var(--on-accent)',
+    '--on-accent': accentInk(vars['--accent']),
     '--accent-soft': 'color-mix(in srgb, var(--accent) 72%, white)',
     '--accent-wash': 'color-mix(in srgb, var(--accent) 18%, transparent)',
-    '--btn-primary-bg': 'linear-gradient(180deg, var(--accent-soft), var(--accent))',
-    '--btn-primary-hover': 'var(--accent-soft)',
+    '--btn-primary-bg': 'var(--accent)',
+    '--btn-primary-hover': 'color-mix(in srgb, var(--accent) 90%, var(--on-accent))',
     '--btn-primary-shadow': '0 10px 24px -10px var(--accent)',
-    '--play-circle-bg': 'linear-gradient(145deg, var(--accent-soft), var(--accent))',
+    '--play-circle-bg': 'var(--accent)',
     '--play-circle-shadow': '0 12px 26px -10px var(--accent)',
     '--tint-accent-line': 'var(--accent-soft)',
     ...vars,
@@ -481,66 +552,92 @@ function declarations(vars: Record<string, string>): string {
   return Object.entries(vars).map(([name, value]) => name + ': ' + value + ';').join('\n');
 }
 
-function localCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
-  if (!raw.trim() || typeof CSSStyleSheet === 'undefined') return { scoped: '', rootTokens: '', skipped: [] };
-  const sheet = new CSSStyleSheet();
-  const skipped: string[] = [];
-  const withoutComments = raw.replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const _ of withoutComments.matchAll(/(?:^|[;}])\s*@import\b/gi)) skipped.push('@import');
-  // Parsing in an unattached sheet keeps resource-loading rules inactive.
-  sheet.replaceSync(raw);
-  function clean(rule: CSSRule, tokensOnly: boolean): string {
-    if (rule instanceof CSSStyleRule || rule instanceof CSSKeyframeRule) {
-      const style = rule.style;
-      const authoredSelector = rule instanceof CSSStyleRule ? rule.selectorText : rule.keyText;
-      const documentSelector = /^(?::root|html|body)(?:,\s*(?::root|html|body))*$/.test(authoredSelector);
-      if (tokensOnly && !documentSelector) return '';
-      const properties = Object.fromEntries(Array.from(style).flatMap((name) => {
-        const value = style.getPropertyValue(name);
-        const custom = name.startsWith('--') && isSafeVar(name);
-        const allowed = (custom || SAFE_CSS_PROPERTY.test(name)) && isLocalCssValue(value);
-        if (!allowed && !tokensOnly) skipped.push(name);
-        if (!allowed || (tokensOnly ? !documentSelector || !custom : documentSelector && custom)) return [];
-        return [[name, style.getPropertyPriority(name) ? value + ' !important' : value]];
-      }));
-      const selector = documentSelector
-        ? tokensOnly ? ':root[data-mora-personalized]' : '.app'
-        : authoredSelector;
-      const nested = !tokensOnly && rule instanceof CSSStyleRule
-        ? Array.from(rule.cssRules ?? [], (child) => clean(child, false)).join('\n')
-        : '';
-      const body = [declarations(accentVars(properties)), nested].filter(Boolean).join('\n');
-      return body ? selector + ' {\n' + body + '\n}' : '';
-    }
-    const header = rule.cssText.slice(0, rule.cssText.indexOf('{')).trim();
-    if ((rule instanceof CSSGroupingRule && /^@(media|supports|container|layer)\b/i.test(header))
-      || (!tokensOnly && rule instanceof CSSKeyframesRule)) {
-      const body = Array.from(rule.cssRules, (child) => clean(child, tokensOnly)).filter(Boolean).join('\n');
-      return body ? header + ' {\n' + body + '\n}' : '';
-    }
-    if (!tokensOnly) skipped.push(header.split(/\s/)[0] || rule.cssText.split(/\s/)[0] || 'правило');
-    return '';
-  }
-  const rules = Array.from(sheet.cssRules);
+function scopedAccentVars(accent: string): Record<string, string> {
+  const rgb: [number, number, number] = [1, 3, 5].map((offset) => parseInt(accent.slice(offset, offset + 2), 16)) as [number, number, number];
+  const onAccent = relativeLuminance(rgb) > 0.179 ? '#000000' : '#ffffff';
   return {
-    scoped: rules.map((rule) => clean(rule, false)).filter(Boolean).join('\n'),
-    rootTokens: rules.map((rule) => clean(rule, true)).filter(Boolean).join('\n'),
-    skipped,
+    ...accentVars({ '--accent': accent, '--on-accent': onAccent, '--accent-soft': deriveDynamicAccent(rgb).accentSoft }),
+    // Keep the text legible on every point of the button background.
+    '--btn-primary-bg': 'var(--accent)',
+    '--btn-primary-hover': 'var(--accent)',
+    '--play-circle-bg': 'var(--accent)',
   };
 }
 
-export function sanitizeScopedCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
-  try {
-    return localCss(raw);
-  } catch {
-    return { scoped: '', rootTokens: '', skipped: ['syntax'] };
+// Split only top-level commas; :is(), attributes and quoted strings may contain commas.
+function splitSelectors(text: string): string[] {
+  const selectors: string[] = [];
+  let depth = 0, start = 0, quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') { i++; continue; }
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (c === ',' && !depth) { selectors.push(text.slice(start, i).trim()); start = i + 1; }
   }
+  return [...selectors, text.slice(start).trim()];
+}
+
+function localCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
+  if (!raw.trim() || typeof CSSStyleSheet === 'undefined') return { scoped: '', rootTokens: '', skipped: [] };
+  const sheet = new CSSStyleSheet();
+  const skipped = new Set<string>();
+  const source = raw.replace(/\/\*[\s\S]*?\*\//g, '');
+  if (/(?:^|[;{}])\s*@import\b/i.test(source)) skipped.add('@import');
+  sheet.replaceSync(source);
+  // CSSOM parses in a detached sheet; nothing is loaded or attached before filtering.
+  const rootSelector = /^(?::root|html|body)((?:\[[^\]]+\]|\.[\w-]+)*)$/i;
+  function clean(rules: CSSRuleList, tokensOnly: boolean): string {
+    return Array.from(rules, rule => {
+      if (rule instanceof CSSStyleRule) {
+        const selectors = splitSelectors(rule.selectorText);
+        const normal: Record<string, string> = {}, tokens: Record<string, string> = {};
+        for (const name of Array.from(rule.style)) {
+          const value = rule.style.getPropertyValue(name).trim();
+          const custom = name.startsWith('--') && isSafeVar(name);
+          if (!(custom || SAFE_CSS_PROPERTY.test(name)) || !isLocalCssValue(value)) { skipped.add(name); continue; }
+          if (name === '--accent' && !CSS.supports('color', value)) { skipped.add(name); continue; }
+          const cleanValue = value + (rule.style.getPropertyPriority(name) ? ' !important' : '');
+          (custom ? tokens : normal)[name] = cleanValue;
+        }
+        if (rule.cssRules?.length) skipped.add('nested CSS');
+        const declarationsFor = (selector: string) => {
+          const root = rootSelector.exec(selector);
+          if (tokensOnly) return root && Object.keys(tokens).length ? `:root[data-mora-personalized]${root[1]} { ${declarations(accentVars(tokens))} }` : '';
+          const body = declarations(root ? normal : { ...normal, ...accentVars(tokens) });
+          if (!body) return '';
+          if (root) return root[1] ? `${selector.startsWith('body') ? 'body' : ':root'}${root[1]} .app { ${body} }` : `.app, [data-mora-app-overlay] { ${body} }`;
+          return `${selector} { ${body} }`;
+        };
+        return selectors.map(declarationsFor).filter(Boolean).join('\n');
+      }
+      const header = rule.cssText.split('{', 1)[0].trim();
+      if (rule instanceof CSSGroupingRule && /^@(media|supports|container)\b/i.test(header)) {
+        const body = clean(rule.cssRules, tokensOnly);
+        return body ? `${header} {\n${body}\n}` : '';
+      }
+      skipped.add(header.split(/\s/)[0] || 'rule');
+      return '';
+    }).filter(Boolean).join('\n');
+  }
+  const scoped = clean(sheet.cssRules, false), rootTokens = clean(sheet.cssRules, true);
+  if (!scoped && !rootTokens && source.trim() && !skipped.size) skipped.add('syntax');
+  return { scoped, rootTokens, skipped: [...skipped] };
+}
+
+export function sanitizeScopedCss(raw: string): { scoped: string; rootTokens: string; skipped: string[] } {
+  try { return localCss(raw); }
+  catch { return { scoped: '', rootTokens: '', skipped: ['syntax'] }; }
 }
 
 export function inspectPlayerCss(raw: string) {
-  const { scoped, rootTokens, skipped } = localCss(raw);
+  const { scoped, rootTokens, skipped } = sanitizeScopedCss(raw);
   return { applied: !!(scoped || rootTokens), skipped };
 }
+
+let compiledCss: { source: string; result: ReturnType<typeof sanitizeScopedCss> } | undefined;
 
 export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
@@ -574,8 +671,24 @@ export function applyPlayerCustomCss(cfg: PlayerCustomConfig): void {
     document.head.appendChild(el);
   }
   // The editor is portalled outside #root so a theme can always be repaired.
-  const { scoped, rootTokens } = localCss(cfg.customCss);
+  const source = cfg.cssEnabled ? cfg.customCss : '';
+  if (compiledCss?.source !== source) compiledCss = { source, result: sanitizeScopedCss(source) };
+  const { scoped, rootTokens } = compiledCss.result;
+  const home = {
+    ...(cfg.home.accent ? scopedAccentVars(cfg.home.accent) : {}),
+    ...(cfg.home.fontFamily && cfg.home.fontFamily !== 'inherit' ? {
+      '--font-ui': FONT_STACKS[cfg.home.fontFamily],
+      '--font-display': FONT_STACKS[cfg.home.fontFamily],
+      'font-family': 'var(--font-ui)',
+    } : {}),
+  };
+  const lightHome = cfg.home.accent
+    ? '.home-page { --accent-soft: color-mix(in srgb, var(--accent) 45%, black); }'
+    : '';
   const combined = ':root[data-mora-personalized] {\n' + declarations(vars) + '\n}\n'
+    + (Object.keys(home).length ? '.home-page {\n' + declarations(home) + '\n}\n' : '')
+    + (lightHome ? ':root[data-theme="light"] ' + lightHome + '\n' : '')
+    + (cfg.layout.accent ? '.full-player {\n' + declarations(scopedAccentVars(cfg.layout.accent)) + '\n}\n' : '')
     + rootTokens
     + (scoped ? '\n@scope (#root, [data-mora-app-overlay]) {\n' + scoped + '\n}' : '');
   if (el.textContent !== combined) el.textContent = combined;
@@ -609,6 +722,7 @@ export function applyPlayerPreset(presetId: Exclude<PlayerPresetId, 'custom'>): 
     layout: {
       ...p.layout,
       showRoomOverlay: currentConfig.layout.showRoomOverlay,
+      accent: currentConfig.layout.accent,
       controlsOrder: [...p.layout.controlsOrder, ...currentConfig.layout.controlsOrder.filter((id) => id.startsWith('custom-'))],
       hiddenBlocks: currentConfig.layout.hiddenBlocks.filter((id) => id.startsWith('custom-')),
     },
@@ -628,8 +742,19 @@ export function exportPlayerCustomJson(cfg: PlayerCustomConfig): string {
 
 export function importPlayerCustomJson(raw: string): PlayerCustomConfig {
   const parsed = JSON.parse(raw);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('Expected a theme object');
-  return sanitizePlayerCustom({ ...parsed, preset: parsed?.preset ?? 'custom' });
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.keys(parsed).some(key => key in DEFAULT_PLAYER_CUSTOM)) throw new TypeError('Expected a theme object');
+  if (parsed.version !== undefined && parsed.version !== 1 && parsed.version !== 2) throw new TypeError('Unsupported theme version');
+  return sanitizePlayerCustom({ ...parsed, preset: parsed.preset ?? 'custom' });
+}
+
+export function getBlockPlacement(cfg: PlayerCustomConfig, area: LayoutArea): BlockPlacement {
+  return area === 'player' ? { order: cfg.layout.controlsOrder, hidden: cfg.layout.hiddenBlocks } : { order: cfg[area].order, hidden: cfg[area].hidden };
+}
+
+export function setBlockPlacement(cfg: PlayerCustomConfig, area: LayoutArea, placement: BlockPlacement): PlayerCustomConfig {
+  return sanitizePlayerCustom(area === 'player'
+    ? { ...cfg, preset: 'custom', layout: { ...cfg.layout, controlsOrder: placement.order, hiddenBlocks: placement.hidden } }
+    : { ...cfg, [area]: { ...cfg[area], ...placement } });
 }
 
 export function usePlayerCustom(): PlayerCustomConfig {

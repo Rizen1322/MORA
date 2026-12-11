@@ -36,10 +36,14 @@ export interface NativeMixState {
   /** Entry IDs whose sources were unavailable during this queue handoff. */
   dropped?: string[];
   queueRevision?: string;
+  /** Desktop identifies the audible instance, including repeated plays of the same queue entry. */
+  queueToken?: string;
+  queueAccepted?: boolean;
   queue?: NativeQueueEntry[];
   context?: import('./queue-types.ts').PlayContext | null;
   station?: NativeRadioConfig | null;
   listeningOwned?: boolean;
+  resumableStations?: NativeRadioConfig['kind'][];
   repeat?: 'off' | 'all' | 'one';
   lastTransition?: { plan: import('@automix/core').TransitionPlan; outcome: Record<string, unknown>; at: number; logId?: number };
   active: boolean;
@@ -72,11 +76,11 @@ export interface NativeMixState {
 }
 export interface NativeMix {
   startStation?(station: NativeRadioConfig, config: NativeSourceConfig): Promise<NativeMixState>;
-  setStation?(station: NativeRadioConfig | null, context?: import('./queue-types.ts').PlayContext | null): Promise<NativeMixState>;
+  setStation?(station: NativeRadioConfig | null, context?: import('./queue-types.ts').PlayContext | null, queueToken?: string): Promise<NativeMixState>;
   /** Native download/decode and playback of the first recording, without page-side PCM. */
   startSource?(entry: NativeQueueEntry, config: NativeSourceConfig, signal?: AbortSignal): Promise<NativeMixState>;
   prepareQueue?(from: number, entries: NativeQueueEntry[], previousId: string,
-    loopEntries?: NativeQueueEntry[], signal?: AbortSignal, replaceFuture?: boolean, manifest?: NativeQueueEntry[]): Promise<NativeMixState>;
+    loopEntries?: NativeQueueEntry[], signal?: AbortSignal, replaceFuture?: boolean, manifest?: NativeQueueEntry[], queueToken?: string): Promise<NativeMixState>;
   /** Isolates WebKit audio on first use, then appends PCM to a native file. */
   upload(file: number, offset: number, bytes: ArrayBuffer, signal?: AbortSignal): Promise<void>;
   /** (Re)starts native playback of uploaded files. */
@@ -106,6 +110,7 @@ export interface NativeQueueEntry {
 
 export interface NativeRadioConfig {
   kind: 'own' | 'yandex' | 'online';
+  resume?: boolean;
   offline?: boolean;
   seed?: { title: string; artist: string };
   anchor?: 'seed';

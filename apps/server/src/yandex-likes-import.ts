@@ -5,7 +5,9 @@ import type { Library } from './library.ts';
 import type { EventHub } from './events.ts';
 import type { YandexProvider } from './providers/yandex.ts';
 
-interface Job { id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
+export type LikesImportDestination = { playlistId: string } | { playlistName: string };
+type Playlist = { id: string; name: string };
+interface Job { playlist?: Playlist; id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
 type Item = { position: number; external_id: string; state: string; track_id: string | null };
 const KEY = 'yandex.likes-import';
 
@@ -30,24 +32,40 @@ export class YandexLikesImport {
     if (!this.job) return null;
     const rows = q(this.db, 'SELECT state, COUNT(*) AS n FROM yandex_likes_import_items WHERE job_id=? GROUP BY state').all(this.job.id) as { state: string; n: number }[];
     const counts = new Map(rows.map((r) => [r.state, r.n]));
-    return { id: this.job.id, state: this.job.state, busy: !!this.task, total: this.job.total, done: counts.get('done') ?? 0, failed: counts.get('failed') ?? 0,
+    const target = this.job.playlist;
+    const playlist = target && this.playlist(target.id);
+    return { id: this.job.id, playlist: target ? { ...(playlist ?? target), exists: !!playlist } : undefined, state: this.job.state, busy: !!this.task, total: this.job.total, done: counts.get('done') ?? 0, failed: counts.get('failed') ?? 0,
       skipped: counts.get('skipped') ?? 0, preparing: counts.get('preparing') ?? 0, message: this.job.message };
   }
-  start() {
+  private playlist(id: string) {
+    return q(this.db, 'SELECT id, name FROM playlists WHERE id = ?').get(id) as Playlist | undefined;
+  }
+  start(destination?: LikesImportDestination) {
     if (this.task || (this.job && ['paused', 'running', 'listing'].includes(this.job.state))) throw new Error('Продолжите или завершите текущий импорт');
     if (!getSettings(this.db).yandex.importLikes) throw new Error('Импорт лайков из Яндекса выключен в настройках источников');
     const session = this.provider.reactionSession();
     if (!session) throw new Error('Подключите Яндекс Музыку');
+    const now = Date.now();
+    const existing = destination && 'playlistId' in destination ? this.playlist(destination.playlistId) : undefined;
+    if (destination && 'playlistId' in destination && !existing) throw new Error('Плейлист MORA не найден');
+    const name = destination && 'playlistName' in destination ? destination.playlistName.trim() : undefined;
+    if (name !== undefined && (!name || name.length > 120)) throw new Error('Введите название плейлиста до 120 символов');
+    const created = name ? { id: crypto.randomUUID(), name } : undefined;
+    tx(this.db, () => {
+      if (created) q(this.db, 'INSERT INTO playlists(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').run(created.id, created.name, now, now);
+      this.job = { playlist: created ?? existing, id: crypto.randomUUID(), account: session.key, state: 'listing', total: 0, startedAt: now, message: '' };
+      this.save();
+    });
+    if (created) this.events.emit({ type: 'playlists' });
     this.stopped = false;
-    this.job = { id: crypto.randomUUID(), account: session.key, state: 'listing', total: 0, startedAt: Date.now(), message: '' };
-    this.save(); this.launch(); return this.status();
+    this.launch(); return this.status();
   }
   pause() {
     if (this.job && ['listing', 'running'].includes(this.job.state)) { this.job.state = 'paused'; this.job.message = 'Подготовка текущих треков завершится. Остальные ждут продолжения.'; this.save(); }
     return this.status();
   }
   cancel() {
-    if (this.job && this.job.state !== 'done') { this.job.state = 'cancelled'; this.job.message = 'Импорт завершён. Добавленные треки остаются в Любимом.'; this.save(); }
+    if (this.job && this.job.state !== 'done') { this.job.state = 'cancelled'; this.job.message = 'Импорт остановлен. Уже добавленные треки сохранены.'; this.save(); }
     return this.status();
   }
   resume(retryFailed = false) {
@@ -55,6 +73,7 @@ export class YandexLikesImport {
     if (this.job.state === 'cancelled') throw new Error('Этот импорт завершён. Начните новый.');
     if (!getSettings(this.db).yandex.importLikes) throw new Error('Импорт лайков из Яндекса выключен в настройках источников');
     if (this.provider.reactionSession()?.key !== this.job.account) throw new Error('Подключите тот аккаунт Яндекса, с которого начат импорт');
+    if (this.job.playlist && !this.playlist(this.job.playlist.id)) throw new Error('Плейлист удалён. Завершите этот импорт и выберите другой.');
     if (retryFailed) q(this.db, "UPDATE yandex_likes_import_items SET state='pending' WHERE job_id=? AND state='failed'").run(this.job.id);
     this.stopped = false; this.job.state = this.job.total ? 'running' : 'listing'; this.job.message = ''; this.save(); this.launch(); return this.status();
   }
@@ -63,9 +82,34 @@ export class YandexLikesImport {
   private launch() {
     const job = this.job!;
     this.task = this.run(job).catch(() => {
-      if (['listing', 'running'].includes(job.state)) { job.state = 'error'; job.message = 'Не удалось продолжить импорт. Проверьте подключение и повторите.'; }
+      if (job.state !== 'cancelled') { job.state = 'error'; job.message = 'Не удалось продолжить импорт. Проверьте подключение и повторите.'; }
       this.save();
     }).finally(() => { this.task = null; this.events.emit({ type: 'library', reason: 'yandex-likes-import' }); });
+  }
+  private appendToPlaylist(job: Job) {
+    const playlist = job.playlist;
+    if (!playlist) return;
+    if (!this.playlist(playlist.id)) {
+      if (job.state !== 'cancelled') { job.state = 'paused'; job.message = 'Плейлист удалён. Завершите этот импорт и выберите другой.'; this.save(); }
+      return;
+    }
+    const now = Date.now();
+    const added = tx(this.db, () => {
+      const result = q(this.db, `INSERT INTO playlist_tracks(playlist_id, track_id, position, added_at)
+        SELECT ?, imported.track_id,
+               COALESCE((SELECT MAX(position) FROM playlist_tracks WHERE playlist_id = ?), -1)
+               + ROW_NUMBER() OVER (ORDER BY imported.position), ?
+        FROM (
+          SELECT i.track_id, MIN(i.position) AS position FROM yandex_likes_import_items i
+          JOIN tracks t ON t.id = i.track_id
+          WHERE i.job_id = ? AND i.state = 'done'
+            AND NOT EXISTS (SELECT 1 FROM playlist_tracks p WHERE p.playlist_id = ? AND p.track_id = i.track_id)
+          GROUP BY i.track_id
+        ) imported`).run(playlist.id, playlist.id, now, job.id, playlist.id);
+      if (result.changes) q(this.db, 'UPDATE playlists SET updated_at = ? WHERE id = ?').run(now, playlist.id);
+      return result.changes;
+    });
+    if (added) this.events.emit({ type: 'playlists' });
   }
   private async run(job: Job) {
     const current = () => !this.stopped && ['running', 'listing'].includes(job.state) && this.provider.reactionSession()?.key === job.account;
@@ -93,12 +137,14 @@ export class YandexLikesImport {
           // Do not undo a user's dislike/unlike made while this job was downloading.
           const local = q(this.db, 'SELECT value, updated_at FROM reactions WHERE track_id=?').get(id) as { value: number; updated_at: number } | undefined;
           const sync = q(this.db, 'SELECT value, updated_at FROM yandex_reaction_sync WHERE external_id=?').get(item.external_id) as { value: number; updated_at: number } | undefined;
-          const newer = [local, sync].some((r) => r && r.updated_at > job.startedAt && r.value !== 1);
+          const newer = !job.playlist && [local, sync].some((r) => r && r.updated_at > job.startedAt && r.value !== 1);
           tx(this.db, () => {
             if (!newer) {
               // Original position wins over download completion time. Recent local likes stay recent.
-              const timestamp = local?.value === 1 && local.updated_at > job.startedAt ? local.updated_at : job.startedAt - item.position;
-              q(this.db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, 1, ?) ON CONFLICT(track_id) DO UPDATE SET value=1, updated_at=excluded.updated_at').run(id, timestamp);
+              if (!job.playlist) {
+                const timestamp = local?.value === 1 && local.updated_at > job.startedAt ? local.updated_at : job.startedAt - item.position;
+                q(this.db, 'INSERT INTO reactions(track_id, value, updated_at) VALUES (?, 1, ?) ON CONFLICT(track_id) DO UPDATE SET value=1, updated_at=excluded.updated_at').run(id, timestamp);
+              }
               this.lib.setSaved(id, true);
             }
             q(this.db, 'UPDATE yandex_likes_import_items SET state=?, track_id=? WHERE job_id=? AND position=?').run(newer ? 'skipped' : 'done', id, job.id, item.position);
@@ -112,6 +158,7 @@ export class YandexLikesImport {
       }
     };
     await Promise.all([worker(), worker()]);
+    this.appendToPlaylist(job);
     if (current()) { job.state = 'done'; job.message = ''; }
     else if (job.state === 'running') { job.state = 'paused'; job.message = 'Подключение Яндекса изменилось.'; }
     this.save();

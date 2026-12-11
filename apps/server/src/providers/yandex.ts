@@ -4,7 +4,7 @@ import type { AppConfig } from '../config.ts';
 import { FfmpegTools } from '../ffmpeg.ts';
 import type { Library, SourceRow, TrackRow } from '../library.ts';
 import type { YandexReactionSession } from '../yandex-reactions.ts';
-import { ProviderStore, StatusCache, makeInfo, type InfoParts } from './base.ts';
+import { ProviderStore, StatusCache, hasSecureProviderStorage, isNativeProviderStorage, isOpfsProviderStorage, makeInfo, yandexNativeStorageRequired, type InfoParts } from './base.ts';
 import { httpJson, normKey, type Capabilities, type ExternalTrack, type Provider, type ProviderInfo } from './types.ts';
 import { YandexAudio, isYandexTrackId, validateYandexMediaUrl, type PreparedYandexAudio, type YandexDownloadVariant } from './yandex-audio.ts';
 import { YandexCatalog } from './yandex-catalog.ts';
@@ -63,6 +63,13 @@ interface YTrack {
   r128?: { i?: number; tp?: number };
 }
 
+interface YandexAudioMeta extends Record<string, unknown> {
+  audioHash?: string;
+  bitrate?: number;
+  audioOrigin?: 'yandex' | 'uncensored';
+  restoredUrl?: string;
+}
+
 export interface YandexWaveItem {
   yandexId: string;
   title: string;
@@ -79,6 +86,7 @@ export class YandexProvider implements Provider {
   private audio: YandexAudio;
   private readonly progressivePlayback: boolean;
   private readonly uncensored: YandexUncensored;
+  private readonly uncensoredEnabled: () => boolean;
   private imports = new Map<string, Promise<string>>();
   private covers = new Map<string, Promise<string | null>>();
   private reactionGeneration = 0;
@@ -98,9 +106,10 @@ export class YandexProvider implements Provider {
     options: { uncensoredEnabled?: () => boolean } = {},
   ) {
     this.progressivePlayback = Boolean(cfg.desktopPlaybackToken);
-    this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: options.uncensoredEnabled ?? (() => false) });
+    this.uncensoredEnabled = () => !isOpfsProviderStorage() && options.uncensoredEnabled?.() === true;
+    this.uncensored = new YandexUncensored({ dataDir: cfg.dataDir, enabled: this.uncensoredEnabled });
     this.audio = new YandexAudio(cfg, ff, this.base, (id, signal) => this.call<YandexDownloadVariant[]>('GET', `/tracks/${encodeURIComponent(id)}/download-info`, undefined, undefined, false, signal), {
-      candidates: (id, signal) => this.uncensored.candidates(id, signal),
+      candidates: (id, signal, origin) => this.uncensored.candidates(id, signal, origin),
       failed: (url) => this.uncensored.failedUrl(url),
       succeeded: (url) => this.uncensored.succeeded(url),
     });
@@ -180,9 +189,9 @@ export class YandexProvider implements Provider {
     }
     return null;
   }
-  async nativeSource(src: SourceRow): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
-    const token = this.token();
-    if (!token) throw new Error('Подключите Яндекс Музыку');
+  async nativeSource(src: SourceRow, signal?: AbortSignal): Promise<import('@automix/core/native-preparation.ts').NativeMediaSource> {
+    signal?.throwIfAborted();
+    if (!this.token()) throw new Error('Подключите Яндекс Музыку');
     const baseId = String(src.external_id).split(':')[0];
     // A verified content hash means this recording is already fixed; the phone must not
     // silently swap it for another version when a cached file was evicted.
@@ -190,9 +199,11 @@ export class YandexProvider implements Provider {
       && /^[a-f\d]{64}$/.test(this.lib.get(src.track_id)?.content_hash ?? '');
     let substitutes: string[] = [];
     if (!verified) {
-      try { substitutes = await this.uncensored.nativeCandidates(baseId, AbortSignal.timeout(1800)); } catch { substitutes = []; }
+      const deadline = AbortSignal.timeout(1800);
+      try { substitutes = await this.uncensored.nativeCandidates(baseId, signal ? AbortSignal.any([signal, deadline]) : deadline); }
+      catch { signal?.throwIfAborted(); }
     }
-    return { kind: 'yandex', externalId: String(src.external_id), token, apiBase: this.base,
+    return { kind: 'yandex', externalId: String(src.external_id),
       ...(substitutes.length ? { substitutes } : {}) };
   }
 
@@ -347,6 +358,8 @@ export class YandexProvider implements Provider {
   }
 
   async info(force = false): Promise<ProviderInfo> {
+    if (isOpfsProviderStorage()) return makeInfo(PARTS, 'unavailable', yandexNativeStorageRequired);
+    if (isNativeProviderStorage() && !hasSecureProviderStorage) return makeInfo(PARTS, 'unavailable', 'Защищённое хранилище недоступно');
     return this.cache.get(force, async () => {
       const token = this.token();
       if (!token) return makeInfo(PARTS, 'needs_credentials', 'Подключите аккаунт: поиск, лайки и подготовка доступных полных треков для AutoMix');
@@ -363,6 +376,8 @@ export class YandexProvider implements Provider {
   }
 
   async connect(_c: Record<string, string>, secret: Record<string, string>): Promise<void> {
+    if (isOpfsProviderStorage()) throw new Error(yandexNativeStorageRequired);
+    if (isNativeProviderStorage() && !hasSecureProviderStorage) throw new Error('Защищённое хранилище недоступно');
     let token = (secret.token ?? '').trim().replace(/^OAuth\s+/i, '');
     if (/^https?:\/\//i.test(token)) {
       try {
@@ -570,6 +585,27 @@ export class YandexProvider implements Provider {
   }
 
   private waveSettingsCache?: { at: number; groups: YandexWaveSetting[] };
+
+  /** Browse recommendations without importing audio, touching the playback buffer, or sending feedback. */
+  async wavePreview(seeds: string[] = [], signal?: AbortSignal): Promise<ExternalTrack[]> {
+    const result = await this.call<{ sequence?: { track: YTrack }[] }>('POST', '/rotor/session/new', {
+      seeds: [...new Set(['user:onyourwave', ...seeds])],
+      includeTracksInResponse: true,
+      interactive: true,
+    }, undefined, false, signal);
+    const items: ExternalTrack[] = [];
+    const seen = new Set<string>();
+    for (const { track } of result.sequence ?? []) {
+      if (!track?.id) continue;
+      const item = this.external(track);
+      const id = item.externalId.split(':')[0];
+      if (!item.playable || seen.has(id) || this.localReactionFor?.(item.externalId) === -1 || this.localReactionFor?.(id) === -1) continue;
+      seen.add(id);
+      items.push(item);
+      if (items.length >= 5) break;
+    }
+    return items;
+  }
 
   /** Labels and serialized seeds belong to the provider, never approximate local moods. */
   async waveSettings(): Promise<{ groups: YandexWaveSetting[] }> {
@@ -786,7 +822,10 @@ export class YandexProvider implements Provider {
     const baseId = String(t.id).split(':')[0];
     const externalId = album?.id ? `${baseId}:${album.id}` : String(t.id);
     const coverUrl = this.coverUrlFromTrack(t, requestedAlbumId);
-    return { externalId, title: `${t.title}${t.version ? ` (${t.version})` : ''}`, artist: t.artists?.map((a) => a.name).join(', ') ?? '',
+    const artists = (t.artists ?? []).filter(a => a.name.trim()).map(a => ({
+      name: a.name, id: /^\d+$/.test(String(a.id ?? '')) ? String(a.id) : '',
+    }));
+    return { externalId, title: `${t.title}${t.version ? ` (${t.version})` : ''}`, artist: artists.map(a => a.name).join(', '), artists,
       album: `${album?.title ?? ''}${album?.version ? ` (${album.version})` : ''}`, duration: (t.durationMs ?? 0) / 1000, coverUrl,
       pageUrl: `https://music.yandex.ru/track/${String(t.id).split(':')[0]}`, license: null,
       playable: t.available !== false || t.availableForPremiumUsers === true };
@@ -912,6 +951,7 @@ export class YandexProvider implements Provider {
       coverId: null, saved,
       meta: { pageUrl: ext.pageUrl, coverUrl: ext.coverUrl, suffix: 'mp3', ...(media ? { audioHash: media.hash, bitrate: media.bitrate } : {}),
         ...(media?.origin ? { audioOrigin: media.origin } : {}),
+        ...(media?.restoredUrl ? { restoredUrl: media.restoredUrl } : {}),
         ...(track.lyricsInfo ? { lyricsInfo: track.lyricsInfo } : {}),
         ...(track.r128 && (Number.isFinite(track.r128.i) || Number.isFinite(track.r128.tp)) ? { r128: track.r128 } : {}),
         catalogArtists: (track.artists ?? []).filter((artist) => artist.id !== undefined && /^\d+$/.test(String(artist.id))).map((artist) => ({ id: String(artist.id), name: artist.name })),
@@ -1032,7 +1072,8 @@ export class YandexProvider implements Provider {
     }
   }
 
-  private readonly fallbackCoverCache = new Map<string, { data: Buffer; type: string } | null>();
+  private readonly fallbackCoverCache = new Map<string, { cover: { data: Buffer; type: string } | null; retryAt: number }>();
+  private fallbackCoverBytes = 0;
 
   async fallbackCover(artist: string, title: string, album = ''): Promise<{ data: Buffer; type: string } | null> {
     const primaryArtist = this.normalizeCoverSearch(artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0] ?? '');
@@ -1040,29 +1081,59 @@ export class YandexProvider implements Provider {
     if (!primaryArtist || !cleanTitle) return null;
     const cleanAlbum = this.normalizeCoverSearch(album);
     const cacheKey = `${primaryArtist}|${cleanTitle}|${cleanAlbum}`;
-    if (this.fallbackCoverCache.has(cacheKey)) {
-      return this.fallbackCoverCache.get(cacheKey) ?? null;
+    const cached = this.fallbackCoverCache.get(cacheKey);
+    if (cached && (cached.cover || Date.now() < cached.retryAt)) {
+      this.fallbackCoverCache.delete(cacheKey);
+      this.fallbackCoverCache.set(cacheKey, cached);
+      return cached.cover;
     }
     const found = (await this.fallbackCoverItunes(primaryArtist, cleanTitle, cleanAlbum))
       ?? (await this.fallbackCoverDeezer(primaryArtist, cleanTitle, cleanAlbum));
-    if (this.fallbackCoverCache.size >= 200) {
-      const first = this.fallbackCoverCache.keys().next().value;
-      if (first !== undefined) this.fallbackCoverCache.delete(first);
+    this.fallbackCoverBytes -= this.fallbackCoverCache.get(cacheKey)?.cover?.data.length ?? 0;
+    this.fallbackCoverCache.delete(cacheKey);
+    this.fallbackCoverCache.set(cacheKey, { cover: found, retryAt: Date.now() + 60_000 });
+    this.fallbackCoverBytes += found?.data.length ?? 0;
+    while (this.fallbackCoverCache.size > 200 || this.fallbackCoverBytes > 16 * 1024 * 1024) {
+      const oldest = this.fallbackCoverCache.entries().next().value!;
+      this.fallbackCoverBytes -= oldest[1].cover?.data.length ?? 0;
+      this.fallbackCoverCache.delete(oldest[0]);
     }
-    this.fallbackCoverCache.set(cacheKey, found);
     return found;
+  }
+
+  /** Upgrade the recording before choosing a decoder or analysis cache key. */
+  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false, caller?: AbortSignal): Promise<TrackRow> {
+    if (!this.uncensoredEnabled() || track.status !== 'ok' || (!hasNativeFile && !/^[a-f\d]{64}$/.test(track.content_hash))) return track;
+    const sources = this.lib.sources(track.id);
+    const source = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
+    if (!source || !isYandexTrackId(source.external_id ?? '') || sources.some(src => src.kind === 'managed' || src.kind === 'linked')) return track;
+    const meta = JSON.parse(source.meta || '{}') as YandexAudioMeta;
+    if (meta.audioOrigin === 'uncensored') return track;
+    const deadline = AbortSignal.timeout(12000);
+    const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+    const media = await this.audio.restoreSaved(String(source.external_id), track.duration, signal, priority).catch(() => null);
+    const current = this.lib.get(track.id);
+    if (!signal.aborted && media && current?.content_hash === track.content_hash && this.uncensoredEnabled()) {
+      const currentSource = this.lib.sources(track.id).find(src => src.id === source.id);
+      if (currentSource) {
+        const currentMeta = JSON.parse(currentSource.meta || '{}') as YandexAudioMeta;
+        if (currentMeta.audioOrigin !== 'uncensored') this.bindPrepared(current, currentSource, media, currentMeta);
+      }
+    }
+    return this.lib.get(track.id) ?? track;
   }
 
   async fetchAudio(src: SourceRow, signal?: AbortSignal, priority: 0 | 1 | 2 | 3 = 0): Promise<string> {
     const track = this.lib.get(src.track_id);
     if (!track) throw new Error('Трек не найден');
-    const meta = JSON.parse(src.meta || '{}') as { audioHash?: string; bitrate?: number };
+    const meta = JSON.parse(src.meta || '{}') as YandexAudioMeta;
     // A row imported without audio has no verified hash yet: download the recording and rebind the library to what arrived.
     const verified = /^[a-f\d]{64}$/.test(track.content_hash);
     if (verified && meta.audioHash && meta.audioHash !== track.content_hash) throw new Error('Версия аудио Яндекса не совпадает с сохранённым анализом');
     const media = verified
       ? await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, track.content_hash, { signal, priority,
-        expectedBitrate: Number.isFinite(meta.bitrate) && meta.bitrate! > 0 ? meta.bitrate : undefined })
+        expectedBitrate: Number.isFinite(meta.bitrate) && meta.bitrate! > 0 ? meta.bitrate : undefined,
+        restoredUrl: meta.audioOrigin === 'uncensored' ? meta.restoredUrl : undefined })
       : await this.audio.prepare(this.checkedId(String(src.external_id)), track.duration, undefined, { signal, priority });
     this.bindPrepared(track, src, media, meta);
     return media.file;
@@ -1076,10 +1147,12 @@ export class YandexProvider implements Provider {
     });
   }
 
-  private bindPrepared(track: TrackRow, source: SourceRow, media: PreparedYandexAudio, meta: Record<string, unknown>) {
-    if (media.hash !== track.content_hash && this.lib.get(track.id)?.content_hash === track.content_hash) {
+  private bindPrepared(track: TrackRow, source: SourceRow, media: PreparedYandexAudio, meta: YandexAudioMeta) {
+    if ((media.hash !== track.content_hash || (media.origin === 'uncensored' && meta.audioOrigin !== 'uncensored'))
+      && this.lib.get(track.id)?.content_hash === track.content_hash) {
       this.lib.rebindContent(track.id, media.hash, media.size, media.probe,
-        { id: source.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate, ...(media.origin ? { audioOrigin: media.origin } : {}) } });
+        { id: source.id, meta: { ...meta, audioHash: media.hash, bitrate: media.bitrate,
+          audioOrigin: media.origin, restoredUrl: media.restoredUrl } });
     }
   }
 }
