@@ -482,7 +482,7 @@ final class NativeMixHost {
                     while true {
                         do {
                             let (frames, owned) = try await NativeQueuePreparation.produce(attemptSource, loader: NativeMediaLoader(http: http),
-                                folder: folder, downloaded: downloaded, pcm: pcm, ticket: ticket, early: { frames in
+                                folder: folder, downloaded: downloaded, pcm: pcm, ticket: ticket, entryID: entryId, early: { frames in
                                     guard let self else { return false }
                                     return await withCheckedContinuation { continuation in
                                         self.work.async { continuation.resume(returning: begin(frames, true)) }

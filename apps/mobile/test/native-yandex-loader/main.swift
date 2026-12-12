@@ -1,0 +1,66 @@
+import Foundation
+
+// Compile with NativeMediaLoader.swift. Only the HTTP transport and platform services are fixtures.
+enum NativeServerApp {
+    static func request(_ method: String, _ path: String, timeout: Double) async throws -> [String: Any] {
+        precondition(method == "GET" && path == "/api/mobile/yandex-credentials")
+        return ["token": "fixture"]
+    }
+}
+enum NativeStationFiles {
+    static func localURL(_ name: String) throws -> URL { fatalError() }
+}
+enum NativePreparationFiles { static let attributes: [FileAttributeKey: Any] = [:] }
+final class NativePreparationTicket { var cancelled = false }
+final class NativeMediaHTTP {
+    enum Failure: Error { case cancelled, http(Int), transport(Int), network, tooLarge }
+    var missing = false
+    var requests = 0
+
+    func data(_ url: URL, headers: [String: String] = [:], limit: Int = 0, ticket: NativePreparationTicket,
+              timeout: Double = 0) async throws -> Data {
+        precondition(url.path == "/tracks/103:10/download-info")
+        precondition(headers["Authorization"] == "OAuth fixture")
+        requests += 1
+        let formats: [[String: Any]] = [("mp3", 128), ("mp3", 320), ("flac", 900)].map { codec, rate in
+            ["codec": codec, "bitrateInKbps": rate, "direct": true, "preview": false,
+             "downloadInfoUrl": "https://edge.storage.yandex.net/\(rate)"]
+        }
+        return try JSONSerialization.data(withJSONObject: ["result": formats])
+    }
+
+    func download(_ url: URL, to file: URL, headers: [String: String], limit: Int = 0, ticket: NativePreparationTicket,
+                  sink: ((Data) -> Void)? = nil) async throws {
+        precondition(headers.isEmpty)
+        if missing && url.host == "raw.githubusercontent.com" { throw Failure.http(404) }
+        try Data(url.lastPathComponent.utf8).write(to: file)
+    }
+}
+
+Task {
+    do {
+        let http = NativeMediaHTTP()
+        let loader = NativeMediaLoader(http: http)
+        let dir = FileManager.default.temporaryDirectory
+        let file = dir.appendingPathComponent(UUID().uuidString)
+        let mirror = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/103"
+        func check(_ substitutes: [String], _ quality: String, _ expected: String) async throws {
+            defer { try? FileManager.default.removeItem(at: file) }
+            let source: [String: Any] = ["kind": "yandex", "externalId": "103:10", "substitutes": substitutes, "quality": quality]
+            let media = try await loader.load(source, to: file, folder: dir, ticket: NativePreparationTicket())
+            let value = try String(contentsOf: media, encoding: .utf8)
+            precondition(value == expected)
+        }
+        try await check([mirror], "high", "103")
+        precondition(http.requests == 0)
+        http.missing = true
+        try await check([mirror], "high", "320")
+        try await check([], "high", "320")
+        try await check([], "economy", "128")
+        try await check([], "lossless", "900")
+        precondition(http.requests == 4)
+        print("Native loader: mirror, HTTP 404, missing substitute and quality selection passed")
+        exit(0)
+    } catch { fatalError(error.localizedDescription) }
+}
+dispatchMain()

@@ -102,15 +102,20 @@ final class NativeMediaLoader {
             "Accept": "application/json",
             "X-Yandex-Music-Client": "YandexMusicAndroid/24023621",
         ], ticket: ticket, timeout: 12)
-        let economy = (source["quality"] as? String) == "economy"
+        let quality = source["quality"] as? String ?? UserDefaults.standard.string(forKey: "mora.yandex.quality")
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let variants = object["result"] as? [[String: Any]],
-              let chosen = variants.filter({ ($0["codec"] as? String) == "mp3" && ($0["preview"] as? Bool) == false
+              let chosen = variants.filter({
+                  let codec = $0["codec"] as? String
+                  let lossless = quality == "lossless" && codec == "flac" && $0["direct"] as? Bool == true
+                      && ($0["downloadInfoUrl"] as? String).flatMap(URL.init(string:)).map { mediaURL($0, base: base) } == true
+                  return (codec == "mp3" || lossless) && ($0["preview"] as? Bool) == false
                   && (($0["transport"] as? String) == nil || ($0["transport"] as? String) == "raw") })
                 .sorted(by: {
+                    if ($0["codec"] as? String) != ($1["codec"] as? String) { return $0["codec"] as? String == "flac" }
                     let a = $0["bitrateInKbps"] as? Int ?? 0
                     let b = $1["bitrateInKbps"] as? Int ?? 0
-                    return economy ? a < b : a > b
+                    return quality == "economy" ? a < b : a > b
                 }).first,
               let value = chosen["downloadInfoUrl"] as? String, let info = URL(string: value), mediaURL(info, base: base) else { throw Failure.source }
         if chosen["direct"] as? Bool == true { return info }

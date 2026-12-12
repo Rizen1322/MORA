@@ -2,6 +2,41 @@ import AVFoundation
 import Foundation
 import CryptoKit
 
+/// Measure the file the decoder actually received, including user-bound versions.
+/// Entry IDs separate upcoming tracks from the one already on screen.
+enum NativeStreamInfo {
+    static let changed = Notification.Name("MoraStreamFormatChanged")
+    private static let labels: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 96
+        return cache
+    }()
+    static func label(_ entry: String) -> String? { labels.object(forKey: entry as NSString) as String? }
+
+    static func inspect(_ url: URL, entry: String) {
+        guard !entry.isEmpty, let file = try? AVAudioFile(forReading: url) else { return }
+        let sourceFormat = file.fileFormat
+        let format = sourceFormat.streamDescription.pointee
+        let codec: String
+        let lossless: Bool
+        switch format.mFormatID {
+        case kAudioFormatFLAC: codec = "FLAC"; lossless = true
+        case kAudioFormatAppleLossless: codec = "ALAC"; lossless = true
+        case kAudioFormatLinearPCM: codec = "PCM"; lossless = true
+        case kAudioFormatMPEGLayer3: codec = "MP3"; lossless = false
+        case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: codec = "AAC"; lossless = false
+        case kAudioFormatOpus: codec = "Opus"; lossless = false
+        default: return
+        }
+        let rate = format.mSampleRate
+        guard rate.isFinite, rate > 0 else { return }
+        let tier = lossless ? (rate > 48000 ? "Hi-Res Lossless" : "Lossless") : "с потерями"
+        let khz = String(format: "%g", rate / 1000)
+        labels.setObject("\(tier) · \(codec) · \(khz) кГц" as NSString, forKey: entry as NSString)
+        DispatchQueue.main.async { NotificationCenter.default.post(name: changed, object: entry) }
+    }
+}
+
 /// Failures that only the app's server can persist. The preparation and mix-host tests compile
 /// this file without NativeServerApp, so the app installs the real sender and the tests leave it unset.
 enum NativeServerReporting {
@@ -104,7 +139,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
     /// Downloads and decodes one song. A progressive source offers itself through early() once
     /// 4 s are decoded; when the host takes it (owned) it receives grow() up to the final length.
     static func produce(_ source: [String: Any], loader: NativeMediaLoader, folder: URL, downloaded: URL, pcm: URL,
-                        ticket: NativePreparationTicket, networkStartTimeout: TimeInterval? = nil,
+                        ticket: NativePreparationTicket, entryID: String = "", networkStartTimeout: TimeInterval? = nil,
                         early: @escaping (Int) async -> Bool,
                         grow: @escaping (Int, Bool) -> Void) async throws -> (frames: Int, owned: Bool) {
         let deadline = networkStartTimeout.flatMap { timeout -> Task<Void, Never>? in
@@ -133,6 +168,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
         do {
             let media = try await load.value
             guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
+            NativeStreamInfo.inspect(media, entry: entryID)
             if let stream, !stream.refused, let frames = try? stream.finish() { if owned { grow(frames, true) }; return (frames, owned) }
             guard !owned else { throw NativePCMDecoder.Failure.invalid }
             try? FileManager.default.removeItem(at: pcm) // a stream that failed after its first output
@@ -241,7 +277,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         decoded = (previousFrames, false)
                     } else {
                         decoded = try await Self.produce(source, loader: loader, folder: folder, downloaded: downloaded, pcm: pcm,
-                            ticket: itemTicket, networkStartTimeout: networkStartTimeout, early: { frames in
+                            ticket: itemTicket, entryID: item["entryId"] as? String ?? "", networkStartTimeout: networkStartTimeout, early: { frames in
                                 var track = describe(frames); track["growing"] = true
                                 track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
                                 return await early(index, track)
