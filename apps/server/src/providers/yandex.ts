@@ -419,6 +419,8 @@ export class YandexProvider implements Provider {
     const albumId = t.albums?.[0]?.id;
     const yandexId = albumId ? `${t.id}:${albumId}` : String(t.id);
     const remote = this.lib.tracksBySource(this.id, yandexId).find((r) => r.provider === this.id);
+    // Mobile resolves audio later. A title match must never select another provider.
+    if (this.metadataOnlyImport) return { yandexId, title: external.title, artist, trackId: remote?.id ?? null };
     const matched = m.get(this.matchKey(artist, external.title));
     const local = matched ? this.lib.get(matched) : null;
     const matchingDuration = local && external.duration > 0 && Math.abs(local.duration - external.duration) <= Math.max(1, external.duration * 0.02);

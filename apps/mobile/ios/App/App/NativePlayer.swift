@@ -2432,9 +2432,6 @@ private struct NativeQueueContent: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.title).font(.body.weight(.medium)).lineLimit(1)
                                 Text(row.artist).font(.subheadline).foregroundStyle(.white.opacity(0.58)).lineLimit(1)
-                                if let label = row.mixLabel {
-                                    Label(label, systemImage: "sparkles").font(.caption.weight(.medium)).foregroundStyle(Color.moraGold)
-                                }
                             }
                             Spacer(minLength: 0)
                         }

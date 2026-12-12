@@ -36,7 +36,12 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
     const provider = app.services.providers.yandex;
     expect((await provider.likeIds()).ids).toEqual(['102:10', '101:10']);
     provider.metadataOnlyImport = true;
+    const duplicate = app.services.lib.addRemote({ provider: 'youtube', externalId: 'video123456',
+      title: 'Mobile wave', artist: 'Artist', duration: 180, meta: {} });
     const wave = await provider.wave();
+    expect(wave.items[0].trackId).not.toBe(duplicate.id);
+    expect(app.services.lib.sources(wave.items[0].trackId!)).toContainEqual(
+      expect.objectContaining({ provider: 'yandex', external_id: '103:10' }));
     expect(wave.items[0].trackId).toBeTruthy();
     expect(app.services.lib.get(wave.items[0].trackId!)?.title).toBe('Mobile wave');
     expect(paths).not.toContain('/tracks');
