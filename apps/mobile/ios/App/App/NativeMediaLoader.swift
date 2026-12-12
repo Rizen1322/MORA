@@ -86,10 +86,14 @@ final class NativeMediaLoader {
         return destination
     }
     private func yandex(_ source: [String: Any], ticket: NativePreparationTicket) async throws -> URL {
+        guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
+        // Only the native client can request credentials. Never forward them to a mirror.
+        let credentials = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials", timeout: 8)
+        guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
         guard let id = source["externalId"] as? String,
               id.range(of: "^[A-Za-z0-9:-]+$", options: .regularExpression) != nil,
-              let token = source["token"] as? String, !token.isEmpty,
-              let base = URL(string: source["apiBase"] as? String ?? "https://api.music.yandex.net"),
+              let token = credentials["token"] as? String, !token.isEmpty,
+              let base = URL(string: credentials["apiBase"] as? String ?? "https://api.music.yandex.net"),
               (base.scheme == "https" && base.host == "api.music.yandex.net")
                 || (allowLoopback && ["127.0.0.1", "localhost"].contains(base.host ?? "")) else { throw Failure.source }
         let endpoint = base.appendingPathComponent("tracks").appendingPathComponent(id).appendingPathComponent("download-info")

@@ -1,5 +1,12 @@
 import Foundation
 
+enum NativeServerApp {
+    static func request(_ method: String, _ path: String, timeout: Double) async throws -> [String: Any] {
+        precondition(method == "GET" && path == "/api/mobile/yandex-credentials")
+        return ["token": "fixture", "apiBase": "https://api.music.yandex.net"]
+    }
+}
+
 actor PreparedQueueCheck {
     private var key = 700000
     private var entries: [String] = []
