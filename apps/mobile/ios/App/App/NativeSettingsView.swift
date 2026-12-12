@@ -41,6 +41,8 @@ struct NativeSettingsView: View {
     @State private var failure: String?
     @State private var message: String?
     @State private var advanced = false
+    @State private var section = "all"
+    @AppStorage("mora.yandex.quality") private var quality = "high"
     @State private var showDjStylesSheet = false
     @State private var genreEffect = "club-vinyl-brake"
     @State private var health: [String: Any]?
@@ -66,24 +68,32 @@ struct NativeSettingsView: View {
             }
             if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.moraSurface) }
             if settings != nil {
-                overview
                 Section {
-                    NavigationLink {
-                        autoMixSettings
-                    } label: {
-                        label("AutoMix", "Переходы, DJ-приёмы и кроссфейд")
-                    }
-                }.listRowBackground(Color.moraSurface)
-                playback
-                downloads
-                appearance
-                more
-                backups
-                Section {
-                    Toggle("Расширенные настройки", isOn: $advanced)
-                } footer: { Text("Служебные сведения и кэш звука.") }
-                    .listRowBackground(Color.moraSurface)
-                if advanced { services }
+                    MoraSwipePicker(choices: [("all", "Все"), ("sound", "Звук"), ("look", "Вид"), ("data", "Данные")], selection: $section)
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                if section == "all" { overview }
+                if section == "all" || section == "sound" {
+                    qualitySection
+                    playback
+                    Section {
+                        NavigationLink {
+                            autoMixSettings
+                        } label: {
+                            label("AutoMix", "Переходы, DJ-приёмы и кроссфейд")
+                        }
+                    }.listRowBackground(Color.moraSurface)
+                }
+                if section == "all" || section == "look" { appearance }
+                if section == "all" || section == "data" {
+                    downloads
+                    more
+                    backups
+                    Section {
+                        Toggle("Расширенные настройки", isOn: $advanced)
+                    } footer: { Text("Служебные сведения и кэш звука.") }
+                        .listRowBackground(Color.moraSurface)
+                    if advanced { services }
+                }
             } else if failure == nil { ProgressView("Загружаем настройки…").listRowBackground(Color.clear) }
         }
         .scrollContentBackground(.hidden)
@@ -122,6 +132,27 @@ struct NativeSettingsView: View {
         } message: { Text("Декодированный звук и сохранённые планы переходов будут созданы заново при воспроизведении. Медиатека, анализ и история сохранятся.") }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false, onCompletion: inspectBackup)
         .sheet(item: $share, onDismiss: discardShare) { NativeSettingsShareSheet(url: $0.url) }
+    }
+
+    private var qualitySection: some View {
+        Section {
+            Picker("Поток Яндекса", selection: $quality) {
+                Text("Экономия").tag("economy")
+                Text("Высокое").tag("high")
+                Text("Lossless, если доступно").tag("lossless")
+            }
+            if !store.player.entryId.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Сейчас играет").font(.caption).foregroundStyle(.secondary)
+                    StreamQualityLabel(entry: store.player.entryId)
+                }
+            }
+        } header: {
+            Text("Качество звука")
+        } footer: {
+            Text("Для новых потоков Яндекса выбираем прямой FLAC, если он доступен в режиме Lossless. Иначе — MP3. YouTube, YT Music и SoundCloud могут передавать звук с потерями. Для файлов FLAC и ALAC выше 48 кГц показываем Hi-Res. Частота микшера — 48 кГц.")
+        }
+        .listRowBackground(Color.moraSurface)
     }
 
     private var overview: some View {

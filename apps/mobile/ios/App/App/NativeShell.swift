@@ -2135,7 +2135,7 @@ final class NativeShellStore: ObservableObject {
     func next() {
         if nativePlaying, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            if MainActor.assumeIsolated({ NativeQueueController.shared.repeatsWaveTrack }) { run("next") }
+            if MainActor.assumeIsolated({ NativeQueueController.shared.handlesNext }) { run("next") }
             else { host.command("nexttrack", source: "player") { [weak self] _ in self?.refreshPlayer() } }
         } else { run("next") }
     }
@@ -2619,7 +2619,7 @@ struct NativeShellBar: View {
         HStack(spacing: 10) {
             Button { store.openPlayer() } label: {
                 HStack(spacing: 10) {
-                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 40, radius: 20, image: store.nativePlaying ? store.artwork : nil)
+                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 42, radius: 9, image: store.nativePlaying ? store.artwork : nil)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title.isEmpty ? "MORA" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
                         if !store.miniArtist.isEmpty {
@@ -2652,8 +2652,9 @@ struct NativeShellBar: View {
                 NativeMiniProgressBar(progress: store.playbackProgress)
             }
         }
-        .clipShape(Capsule())
-        .moraGlass(Capsule())
+        .background(store.ambientColor.opacity(0.13))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .moraGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .offset(x: dragOffset, y: verticalDrag)
         .highPriorityGesture(
             DragGesture(minimumDistance: 16, coordinateSpace: .global)

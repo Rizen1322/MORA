@@ -121,12 +121,13 @@ extension NativeShellStore {
         return trackId
     }
 
-    @MainActor private func playSearchTracks(_ rawTracks: [[String: Any]], startIndex: Int, defaultProvider: String,
+    @MainActor fileprivate func playSearchTracks(_ rawTracks: [[String: Any]], startIndex: Int, defaultProvider: String,
                                            context: NativeQueueController.Context) async throws {
         let playable = rawTracks.filter { $0["playable"] as? Bool != false }
         guard !playable.isEmpty else { return }
         searchPlayGeneration &+= 1
         let gen = searchPlayGeneration
+        let station = NativeQueueController.shared.waveRequestId
 
         let clamped = max(0, min(rawTracks.count - 1, startIndex))
         let tail = rawTracks[clamped...].filter { $0["playable"] as? Bool != false }
@@ -135,7 +136,7 @@ extension NativeShellStore {
         let first = ordered.removeFirst()
         let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? defaultProvider
         let firstId = try await ensureSearchTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
-        guard gen == searchPlayGeneration else { return }
+        guard gen == searchPlayGeneration, station == NativeQueueController.shared.waveRequestId else { return }
         try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
 
         guard !ordered.isEmpty else { return }
@@ -525,8 +526,8 @@ struct NativeAmbientGlow: View {
         GeometryReader { geo in
             RadialGradient(
                 colors: [
-                    color.opacity(playing ? 0.24 : 0.11),
-                    color.opacity(playing ? 0.08 : 0.03),
+                    color.opacity(playing ? 0.38 : 0.16),
+                    color.opacity(playing ? 0.14 : 0.05),
                     .clear,
                 ],
                 center: .top,
@@ -569,6 +570,178 @@ struct NativeBlurredCover: View {
 
 // MARK: Home
 
+struct MoraSwipePicker: View {
+    let choices: [(String, String)]
+    @Binding var selection: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var highlight
+
+    private func select(_ key: String) {
+        guard selection != key else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(reduceMotion ? nil : .spring(response: 0.39, dampingFraction: 0.83)) { selection = key }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            options.fixedSize(horizontal: true, vertical: false)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) { options }
+                    .onAppear { reader.scrollTo(selection, anchor: .center) }
+                    .onChange(of: selection) { _, key in
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.35)) { reader.scrollTo(key, anchor: .center) }
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            let dx = drag.translation.width
+            guard abs(dx) > max(38, abs(drag.translation.height) * 1.6),
+                  let i = choices.firstIndex(where: { $0.0 == selection }) else { return }
+            let next = i + (dx < 0 ? 1 : -1)
+            if choices.indices.contains(next) { select(choices[next].0) }
+        })
+    }
+
+    private var options: some View {
+        HStack(spacing: 3) {
+            ForEach(choices, id: \.0) { key, name in
+                Button { select(key) } label: {
+                    Text(name).font(.subheadline.weight(.semibold)).fixedSize()
+                        .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(key == selection ? Color.moraBackground : Color.moraTextSecondary)
+                        .background {
+                            if key == selection {
+                                Capsule().fill(Color.moraTextPrimary).matchedGeometryEffect(id: "selected", in: highlight)
+                            }
+                        }
+                }
+                .buttonStyle(MoraPressStyle())
+                .accessibilityAddTraits(key == selection ? .isSelected : [])
+                .id(key)
+            }
+        }
+    }
+}
+
+struct MoraOrigin: View {
+    let source: String
+    private var identity: (String, String, Color) {
+        switch source {
+        case "youtube": return ("YT", "play.rectangle.fill", .red)
+        case "ytmusic": return ("YT Music", "play.circle.fill", .pink)
+        case "soundcloud": return ("SC", "cloud.fill", .orange)
+        case "yandex": return ("Яндекс", "waveform", .yellow)
+        case "mixed": return ("Разные источники", "square.stack", .secondary)
+        case "local": return ("На устройстве", "internaldrive", .secondary)
+        default: return (source, "music.note", .secondary)
+        }
+    }
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: identity.1).foregroundStyle(identity.2)
+            Text(identity.0).lineLimit(1)
+        }.font(.caption2.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
+    }
+}
+
+/// Catalog selection is deliberately independent of the playing station.
+private struct MoraDiscovery: View {
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("mora.discovery.source") private var source = "ytmusic"
+    @State private var songs: [[String: Any]] = []
+    @State private var loaded = ""
+    @State private var error: String?
+    @State private var retry = 0
+    @State private var heading = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Подборки").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            MoraSwipePicker(choices: [("youtube", "YT"), ("ytmusic", "YT Music"), ("soundcloud", "SC"), ("yandex", "Яндекс")],
+                            selection: $source)
+            Group {
+                if loaded != source {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 170)
+                } else if let error {
+                    Text(error).font(.subheadline).foregroundStyle(Color.moraTextSecondary)
+                    if source == "yandex" && !store.ui.wave.yandex {
+                        Button("Подключить Яндекс") { store.go("/sources") }
+                    } else { Button("Повторить") { retry += 1 } }
+                } else {
+                    Text(heading).font(.headline).foregroundStyle(Color.moraTextSecondary).accessibilityAddTraits(.isHeader)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(Array(songs.enumerated()), id: \.offset) { i, item in song(item, at: i) }
+                        }
+                    }.scrollClipDisabled()
+                }
+            }
+            .id(source)
+            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(x: 18)))
+        }
+        .task(id: "\(source)-\(retry)-\(store.ui.wave.yandex)-\(store.offline)") { await reload(source) }
+    }
+
+    private func song(_ item: [String: Any], at i: Int) -> some View {
+        let title = item["title"] as? String ?? ""
+        let batch = songs
+        let catalog = source
+        return Button {
+            Task { @MainActor in
+                do {
+                    try await store.playSearchTracks(batch, startIndex: i, defaultProvider: catalog,
+                        context: .init(type: "search", id: catalog, label: heading))
+                } catch { store.show(error.localizedDescription) }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                NativeCover(url: item["coverUrl"] as? String ?? item["cover"] as? String, size: 158, radius: 16, monogram: title)
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(item["artist"] as? String ?? "").font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                MoraOrigin(source: catalog)
+            }.frame(width: 158, alignment: .leading)
+        }.buttonStyle(MoraPressStyle()).accessibilityElement(children: .combine)
+    }
+
+    @MainActor private func reload(_ key: String) async {
+        loaded = ""
+        error = nil
+        let artist = store.favoriteArtists.first?.name ?? store.recentlyPlayedTracks.first?.artist ?? ""
+        let query = artist.isEmpty ? "new music" : String(artist.prefix(180))
+        do {
+            try await Task.sleep(nanoseconds: 220_000_000)
+            guard !store.offline else { throw URLError(.notConnectedToInternet) }
+            let raw: [[String: Any]]
+            if key == "yandex" {
+                guard store.ui.wave.yandex, let catalog = store.catalog.yandex else {
+                    throw NativeLibraryActions.Failure(message: "Подключите Яндекс Музыку для персональных подборок.")
+                }
+                let home = try await catalog.home()
+                raw = home["tracks"] as? [[String: Any]] ?? []
+            } else {
+                let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                let result = try await NativeServerApp.request("GET", "/api/search/\(key)?q=\(encoded)", timeout: 15)
+                raw = result["items"] as? [[String: Any]] ?? []
+            }
+            guard !Task.isCancelled, source == key else { return }
+            let matches = raw.filter { $0["playable"] as? Bool != false && $0["externalId"] is String }
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.4)) {
+                songs = Array(matches.prefix(16))
+                heading = key == "yandex" ? "Для вас в Яндекс Музыке" : artist.isEmpty ? "Новая музыка" : "Больше от \(artist)"
+                if songs.isEmpty { error = "У источника пока нет доступных треков." }
+                loaded = key
+            }
+        } catch {
+            guard !Task.isCancelled, source == key else { return }
+            self.error = store.offline ? "Подборки появятся, когда вернётся сеть." : error.localizedDescription
+            loaded = key
+        }
+    }
+}
+
 struct NativeHomeView: View {
     private static let headerDateFormat: Date.FormatStyle = .dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "ru_RU"))
 
@@ -598,6 +771,7 @@ struct NativeHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 let blocks = appearance.visible.filter(isAvailable)
+                if !blocks.contains(.wave) { MoraDiscovery() }
                 if blocks.isEmpty {
                     if store.ui.loaded {
                         Button("Настроить главную") { store.go("/settings") }
@@ -612,8 +786,8 @@ struct NativeHomeView: View {
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.library.isEmpty)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.ui.loaded)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 16)
         }
         .scrollContentBackground(.hidden)
         .background {
@@ -645,7 +819,9 @@ struct NativeHomeView: View {
     @ViewBuilder private func homeBlock(_ block: NativeLayoutBlock) -> some View {
         switch block {
         case .greeting: header
-        case .wave: NativeWaveHero(wave: store.ui.wave, appearance: appearance)
+        case .wave:
+            NativeWaveHero(wave: store.ui.wave, appearance: appearance)
+            MoraDiscovery()
         case .yearReview: yearReview
         case .stations: stations
         case .quickLinks: tiles
@@ -838,6 +1014,7 @@ struct NativeHomeView: View {
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(active ? Color.moraMint : .white)
                                         .lineLimit(1)
+                                    MoraOrigin(source: track.provider)
                                     Text(track.artist)
                                         .font(.caption2)
                                         .foregroundStyle(.white.opacity(0.55))
@@ -922,7 +1099,8 @@ struct NativeHomeView: View {
                                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.75))
                                         .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                     Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                    Text(t.artist).font(.caption).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                                    Text(t.artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                                    MoraOrigin(source: t.provider)
                                 }
                                 .frame(width: 152, alignment: .leading)
                             }
@@ -959,7 +1137,9 @@ struct NativeHomeView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.75))
                                     .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                 Text(p.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text(NativeText.tracks(p.count)).font(.caption).foregroundStyle(.white.opacity(0.55))
+                                Text(NativeText.tracks(p.count)).font(.caption).foregroundStyle(Color.moraTextSecondary)
+                                let origins = Set((store.librarySnapshot?.entries[p.id] ?? []).compactMap { store.byId[$0.trackId]?.provider })
+                                MoraOrigin(source: origins.count > 1 ? "mixed" : origins.first ?? "Медиатека")
                             }
                             .frame(width: 152, alignment: .leading)
                         }
@@ -985,96 +1165,45 @@ struct NativeWaveHero: View {
         let button = wave.button(selected)
         let isThisWaveActive = wave.active == selected
         let isPlaying = isThisWaveActive && wave.playing
-        let isPaused = isThisWaveActive && !wave.playing
-        let accent = appearance.accent.color(light: false)
-        let accentTint = isThisWaveActive && appearance.accent == .theme ? store.ambientColor : accent
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    if isPlaying {
-                        Circle().fill(accent).frame(width: 7, height: 7)
-                        Image(systemName: "waveform")
-                            .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
-                        Text("Сейчас играет")
-                    } else if isPaused {
-                        Circle().fill(Color.moraGold).frame(width: 7, height: 7)
-                        Image(systemName: "pause.fill")
-                        Text("На паузе")
-                    } else if wave.loading {
-                        Image(systemName: "waveform")
-                            .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
-                        Text("Подбираем волну…")
-                    } else {
-                        Image(systemName: "waveform")
-                        Text("Персональный поток")
-                    }
+        let artists = Array(store.favoriteArtists.prefix(6))
+        let tint = store.ambientColor
+        VStack(spacing: 12) {
+            Text("Моя волна").font(.system(.largeTitle, design: appearance.font.design, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+            ZStack {
+                RadialGradient(colors: [tint.opacity(0.44), .clear], center: .center, startRadius: 2, endRadius: 150)
+                    .allowsHitTesting(false)
+                ForEach(artists.indices, id: \.self) { i in
+                    let artist = artists[i]
+                    let angle = Double(i) * .pi / 3
+                    NativeCover(url: store.artistPhotos[artist.name] ?? artist.cover, size: 48, radius: i.isMultiple(of: 2) ? 24 : 15, monogram: artist.name)
+                        .rotationEffect(.degrees(i.isMultiple(of: 2) ? 9 : -12))
+                        .offset(x: CGFloat(cos(angle)) * 112, y: CGFloat(sin(angle)) * 74)
+                        .scaleEffect(isPlaying ? 1 : 0.94)
+                        .accessibilityHidden(true)
                 }
-                .font(.caption.weight(.bold))
-                .foregroundStyle(isPaused ? Color.moraGold : accent)
-                .padding(.horizontal, isThisWaveActive ? 10 : 0)
-                .padding(.vertical, isThisWaveActive ? 4 : 0)
-                .background {
-                    if isThisWaveActive {
-                        Capsule().fill((isPaused ? Color.moraGold : accent).opacity(0.14))
-                    }
-                }
-                (Text("Моя волна") + Text(".").foregroundColor(accent))
-                    .font(.system(.largeTitle, design: appearance.font.design).bold())
-                    .accessibilityAddTraits(.isHeader)
-                Text("Знакомое, любимое и то, что ещё предстоит открыть.").font(.subheadline).foregroundStyle(.white.opacity(0.72))
-            }
-            Picker("Источник волны", selection: Binding(get: { selected }, set: { store.waveSource = $0 })) {
-                ForEach(wave.sources, id: \.self) { s in
-                    Text(s == .own ? "Коллекция" : s == .online ? "Радио" : "Яндекс").tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
-            HStack(spacing: 10) {
                 Button { store.run("wave", ["source": selected.rawValue]) } label: {
-                    Label(button.title, systemImage: button.symbol).font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(appearance.accent == .theme ? Color.moraBackground : .black)
-                        .background(
-                            LinearGradient(
-                                colors: [accent.opacity(button.enabled ? 1 : 0.4), accent.opacity(button.enabled ? 0.85 : 0.35)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ),
-                            in: Capsule()
-                        )
-                        .shadow(color: accent.opacity(button.enabled && isPlaying ? 0.28 : 0.12), radius: 12, y: 4)
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .contentTransition(.symbolEffect(.replace))
+                        .font(.system(size: 28, weight: .bold)).foregroundStyle(.black)
+                        .frame(width: 80, height: 80)
+                        .background(LinearGradient(colors: [Color(red: 1, green: 0.72, blue: 0.7),
+                            Color(red: 0.52, green: 0.82, blue: 1)], startPoint: .leading, endPoint: .trailing), in: Circle())
                 }
-                .buttonStyle(MoraPressStyle())
-                .disabled(!button.enabled)
+                .buttonStyle(MoraPressStyle(scale: 0.88)).disabled(!button.enabled || wave.loading)
+                .accessibilityLabel(button.title)
                 Button { store.waveSource = selected; store.go("/wave") } label: {
-                    Image(systemName: "slider.horizontal.3").font(.headline).frame(width: 54, height: 54)
-                        .background(Color.white.opacity(0.1), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.75))
-                }
-                .buttonStyle(MoraPressStyle())
+                    Image(systemName: "slider.horizontal.3").font(.footnote.bold()).foregroundStyle(.black)
+                        .frame(width: 31, height: 31).background(.white, in: Circle()).frame(width: 44, height: 44)
+                }.offset(x: 34, y: 33)
                 .accessibilityLabel("Настроить волну").accessibilityIdentifier("wave.settings")
-            }
-            if let error = wave.error, !error.isEmpty {
-                Text(error).font(.footnote).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.5))
-            }
+            }.frame(height: artists.isEmpty ? 124 : 190)
+            MoraSwipePicker(choices: wave.sources.map { ($0.rawValue, $0 == .own ? "Коллекция" : $0 == .online ? "Радио" : "Яндекс") },
+                selection: Binding(get: { selected.rawValue }, set: { store.waveSource = NativeWaveSource(rawValue: $0) }))
+            if wave.loading { ProgressView() }
+            if let error = wave.error, !error.isEmpty { Text(error).font(.footnote).foregroundStyle(Color.moraTextSecondary) }
         }
-        .padding(20)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-            ZStack(alignment: .topTrailing) {
-                shape.fill(LinearGradient(colors: [Color(red: 14 / 255, green: 45 / 255, blue: 32 / 255), Color(red: 6 / 255, green: 19 / 255, blue: 14 / 255)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                RadialGradient(colors: [accentTint.opacity(isPlaying ? 0.24 : 0.14), .clear], center: .topTrailing, startRadius: 10, endRadius: 250)
-                Image(systemName: "waveform").font(.system(size: 130, weight: .ultraLight))
-                    .foregroundStyle(accent.opacity(isPaused ? 0.06 : 0.1)).offset(x: 28, y: -6).accessibilityHidden(true)
-            }
-            .clipShape(shape)
-            .overlay(shape.stroke((isPaused ? Color.moraGold : accentTint).opacity(isThisWaveActive ? 0.34 : 0.22), lineWidth: 1))
-        }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: wave.active)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: wave.playing)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: selected)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: wave.error)
+        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.8), value: wave.playing)
         .onChange(of: wave.active) { _, active in if active != nil { store.waveSource = nil } } // follow what plays now
     }
 }
@@ -1353,7 +1482,8 @@ struct NativeTrackRow: View {
                                 .foregroundStyle(Color.moraMint)
                                 .accessibilityHidden(true)
                         }
-                        Text(track.artist).font(.subheadline).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                        Text(track.artist).font(.subheadline).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                        MoraOrigin(source: track.provider).fixedSize()
                     }
                 }
                 Spacer(minLength: 4)
@@ -1646,10 +1776,9 @@ struct NativeSearchView: View {
     private var filters: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
-                searchFilters(availableSourceChips.map { ($0, Self.shortTitle($0)) },
-                              selection: source, identifier: "search.source", label: "Источники поиска") { value in
-                    store.pickSearchSource(value)
-                }
+                MoraSwipePicker(choices: availableSourceChips.map { ($0, Self.shortTitle($0)) },
+                    selection: Binding(get: { source }, set: { store.pickSearchSource($0) }))
+                    .accessibilityIdentifier("search.source")
                 if source == "yandex" {
                     searchFilters([("all", "Всё"), ("track", "Треки"), ("artist", "Артисты"), ("album", "Альбомы"), ("playlist", "Плейлисты")],
                                   selection: scope, identifier: "search.scope", label: "Тип результатов", secondary: true) { value in
@@ -2118,6 +2247,7 @@ struct NativeSearchView: View {
                             }
                         }
                         Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        MoraOrigin(source: source)
                         if !hit.tags.isEmpty { Text(hit.tags).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
@@ -2354,7 +2484,19 @@ struct NativeLibraryView: View {
         let recentTracks = Array(store.recentLibraryTracks.prefix(12).enumerated())
         List {
             Section {
-                destination("Любимое", "heart.fill", "/liked", count: store.liked.count)
+                Button { store.go("/liked") } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Любимые треки").font(.title2.bold())
+                            Text(NativeText.tracks(store.liked.count)).font(.subheadline).foregroundStyle(Color.moraTextSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "heart.fill").font(.title).foregroundStyle(.white)
+                            .frame(width: 64, height: 64)
+                            .background(RadialGradient(colors: [store.ambientColor, .black], center: .center, startRadius: 2, endRadius: 50),
+                                        in: RoundedRectangle(cornerRadius: 18))
+                    }.padding(.vertical, 10)
+                }.buttonStyle(MoraPressStyle())
                 destination("Плейлисты", "music.note.list", "/library/playlists", count: store.playlists.count)
                 destination("Артисты", "music.mic", "/library/artists", count: store.artistCount)
                 destination("Альбомы", "square.stack.fill", "/library/albums", count: store.albumCount)
