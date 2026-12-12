@@ -108,7 +108,7 @@ struct NativeSourcesView: View {
     private func connection(_ account: NativeSourceAccount) -> some View {
         Section {
             VStack(alignment: .leading, spacing: 9) {
-                Image(systemName: "waveform").font(.title2.weight(.semibold)).foregroundStyle(.moraGold)
+                Image(systemName: "waveform").font(.title2.weight(.semibold)).foregroundStyle(Color.moraGold)
                 Text("Яндекс Музыка").font(.title2.weight(.semibold))
                 if let name = account.name, !name.isEmpty {
                     Text(name).font(.subheadline)
