@@ -1,0 +1,124 @@
+import Foundation
+
+// Standalone fixtures for NativeQueueController. No account, audio device or WebView.
+final class NativePreparationTicket {
+    var cancelled = false
+    func cancel() { cancelled = true }
+}
+enum NativePlaybackHooks { static func install(_ host: NativeMixHost) {} }
+enum NativeMediaLoader { static func sharedFile(_ path: String, root: URL) -> URL? { nil } }
+final class NativeDownloadManager {
+    static let shared = NativeDownloadManager()
+    struct Job { enum State { case done }; let state: State, trackId: String }
+    let jobs: [Job] = []
+    let keepLikes = 0
+    func localFile(_ id: String) -> URL? { nil }
+    func applySettings(_ raw: [String: Any]) {}
+    func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {}
+}
+final class NativeShellStore {
+    static let shared: NativeShellStore? = NativeShellStore()
+    static func isCancelled(_ error: Error) -> Bool { error is CancellationError }
+    struct Snapshot { let remoteIndex: [String: String] }
+    struct Catalog {
+        var yandex: Catalog? { nil }
+        func search(_ artist: String, page: Int, type: String) async throws -> [String: Any] { [:] }
+    }
+    let catalog = Catalog()
+    let librarySnapshot: Snapshot? = nil
+    var offline = false
+    var waveSource: NativeWaveSource?
+    struct UI { let wave = NativeWave() }
+    let ui = UI()
+    var byId: [String: NativeTrack] = [:]
+    var library: [NativeTrack] { Array(byId.values) }
+    var liked: [NativeTrack] { [] }
+    func reaction(_ id: String) -> Int { 0 }
+    func show(_ text: String) {}
+}
+final class NativeMixHost {
+    typealias Reply = (Result<[String: Any], Error>) -> Void
+    static let shared = NativeMixHost()
+    var active = true
+    var onRemoteNext: (@MainActor () async -> Bool)?
+    var onRemoteRetry: (@MainActor () async -> Void)?
+    var snapshot: [String: Any] = ["playing": true]
+    var starts: [String] = []
+    func begin(_ reply: Reply) { reply(.success(["id": "test"])) }
+    func stop(_ reply: Reply) { reply(.success([:])) }
+    func command(_ action: String, time: Double? = nil, source: String, completion: Reply) { completion(.success([:])) }
+    func settings(_ value: [String: Any], completion: Reply) { completion(.success([:])) }
+    func sourceFromDownload(id: String, file: URL, completion: Reply) { completion(.success([:])) }
+    func prepareStart(id: String, item: [String: Any], config: [String: Any], networkTimeout: Double, completion: Reply) {
+        starts.append(item["trackId"] as! String)
+        completion(.success(["index": 0]))
+    }
+    func prepareQueue(id: String, manifest: [String: Any], validity: NativePreparationTicket, completion: Reply) {
+        completion(.success([:]))
+    }
+}
+@MainActor enum NativeServerApp {
+    static let root = URL(fileURLWithPath: "/")
+    static var fail = false
+    static var seed: String?
+    static var failStart = false
+    static var delayed = false
+    static var allowRadio = false
+    static func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 30) async throws -> [String: Any] {
+        if path == "/api/providers/yandex/wave" {
+            if delayed { try await Task.sleep(nanoseconds: 120_000_000) }
+            if fail { throw URLError(.timedOut) }
+            seed = body?["seed"] as? String
+            return ["sessionId": "fixture", "items": (101...104).map { ["yandexId": "\($0):10", "trackId": "ya\($0)"] }]
+        }
+        if path == "/api/mobile/native-sources" {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            if failStart { throw URLError(.timedOut) }
+            return ["items": body!["entries"]!]
+        }
+        if allowRadio && path.hasPrefix("/api/search/ytmusic") { return ["items": [["externalId": "video"]]] }
+        if allowRadio && path == "/api/public/radio/video" { return ["items": [["libraryTrackId": "youtube"]]] }
+        precondition(!path.contains("youtube") && !path.contains("ytmusic"))
+        return [:]
+    }
+}
+
+Task { @MainActor in
+    do {
+        let queue = NativeQueueController.shared
+        try await queue.startWave(source: "yandex", offline: false)
+        NativeServerApp.fail = true
+        async let first: Void = queue.command("nexttrack")
+        async let second: Void = queue.command("nexttrack")
+        _ = try await (first, second)
+        precondition(NativeMixHost.shared.starts == ["ya101", "ya102", "ya103"])
+        precondition(queue.entries.count == 4 && queue.currentEntry?.yandexId == "103:10")
+        NativeServerApp.fail = false
+        NativeServerApp.failStart = true
+        do {
+            try await queue.startTrackWave("ya103", title: "Test")
+            fatalError("Expected failed start")
+        } catch { precondition(queue.currentEntry?.trackId == "ya103" && queue.entries.count == 4) }
+        NativeServerApp.failStart = false
+        try await queue.startTrackWave("ya103", title: "Test")
+        precondition(NativeServerApp.seed == "track:103")
+        let store = NativeShellStore.shared!
+        store.offline = true
+        for provider in ["youtube", "yandex"] {
+            store.byId[provider] = NativeTrack(["id": provider, "title": "Test", "provider": provider, "offline": true])
+        }
+        try await queue.startWave(source: "yandex", offline: true, offlineOnly: true)
+        precondition(queue.entries.map(\.trackId) == ["yandex"])
+        store.offline = false
+        NativeServerApp.delayed = true
+        let pending = Task { @MainActor in try await queue.startWave(source: "yandex", offline: false) }
+        try await Task.sleep(nanoseconds: 15_000_000)
+        NativeServerApp.allowRadio = true
+        try await queue.startWave(source: "online", offline: false)
+        try await pending.value
+        precondition(queue.currentEntry?.trackId == "youtube" && queue.waveSource == "online")
+        print("Native queue: double skip, timeout, rollback, seed, offline identity and late station response passed")
+        exit(0)
+    } catch { fatalError(error.localizedDescription) }
+}
+dispatchMain()

@@ -52,7 +52,7 @@ import Foundation
     private var hostIndex = 0
     private var waveOffline = false
     private var waveOfflineOnly = false
-    private var waveRequestId = 0 { didSet { invalidateQueueSnapshot() } }
+    private(set) var waveRequestId = 0 { didSet { invalidateQueueSnapshot() } }
     private var waveFallbackActive = false
     private var nextYandexAttemptAt: TimeInterval = 0
     private var activePlayRecord: Task<Int?, Never>?
@@ -86,7 +86,7 @@ import Foundation
         yandexSessionId = UserDefaults.standard.string(forKey: Self.yandexSessionKey)
         yandexBatchId = UserDefaults.standard.string(forKey: Self.yandexBatchKey)
         NativeMixHost.shared.onRemoteNext = { [weak self] in
-            guard let self, self.repeatsWaveTrack else { return false }
+            guard let self, self.handlesNext else { return false }
             try? await self.command("nexttrack")
             return true
         }
@@ -98,6 +98,7 @@ import Foundation
 
     var currentEntry: Entry? { entries.indices.contains(index) ? entries[index] : nil }
     var isWave: Bool { waveSource != nil || ["wave", "yandex-wave", "online-radio"].contains(context.type) }
+    var handlesNext: Bool { repeatsWaveTrack || waveSource == "yandex" }
     var repeatsWaveTrack: Bool { isWave && (repeatMode == "one" || (repeatMode == "all" && entries.count == 1)) }
 
     private var canRetryYandex: Bool {
@@ -281,7 +282,7 @@ import Foundation
         let previous = skipTail
         skipSequence &+= 1
         let sequence = skipSequence
-        let task = Task { @MainActor [self] in
+        let task = Task<Void, Error> { @MainActor [self] in
             _ = try? await previous?.value
             guard request == waveRequestId, let anchor = currentEntry?.entryId else { return }
             if !entries.indices.contains(index + 1) {
@@ -531,10 +532,44 @@ import Foundation
         }
     }
 
-    func startWave(source: String, offline: Bool, offlineOnly: Bool = false) async throws {
+    func startTrackWave(_ id: String, title: String) async throws {
+        guard let store = NativeShellStore.shared, currentEntry?.trackId == id else { return }
+        if store.byId[id]?.provider == "yandex" || currentEntry?.yandexId != nil {
+            let key = store.librarySnapshot?.remoteIndex.first { $0.value == id && $0.key.hasPrefix("yandex:") }?.key
+            let external = currentEntry?.yandexId ?? key.map { String($0.dropFirst(7)) }
+            guard !store.offline, let base = external?.split(separator: ":").first, UInt64(base) != nil else {
+                throw NSError(domain: "NativeWave", code: 4, userInfo: [NSLocalizedDescriptionKey: "Для волны нужен доступ к треку Яндекса"])
+            }
+            try await startWave(source: "yandex", offline: false, trackSeed: "track:\(base)", trackTitle: title)
+            return
+        }
+        waveRequestId &+= 1
+        let request = waveRequestId
+        waveLoading = true
+        waveError = nil
+        defer {
+            if request == waveRequestId { waveLoading = false; onStateChange?() }
+        }
+        let response = try await NativeServerApp.request("POST", "/api/wave/next",
+            body: ["currentId": id, "exclude": [id], "count": 6, "offline": store.offline])
+        guard request == waveRequestId, currentEntry?.trackId == id else { return }
+        let picks = (response["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.filter { $0 != id }
+        guard !picks.isEmpty else {
+            throw NSError(domain: "NativeWave", code: 5, userInfo: [NSLocalizedDescriptionKey: "В медиатеке нет похожих треков"])
+        }
+        waveSource = "own"
+        waveFallbackActive = false
+        waveOfflineOnly = false
+        waveOffline = store.offline
+        artistStationName = title
+        yandexStationSeed = nil
+        try await play(trackIds: picks, at: 0, context: Context(type: "wave", id: id, label: "Волна · \(title)"), keepWave: true)
+    }
+
+    func startWave(source: String, offline: Bool, offlineOnly: Bool = false, trackSeed: String? = nil, trackTitle: String? = nil) async throws {
         let chosen = (source == "yandex" || source == "online") ? source : "own"
         let useOffline = offlineOnly || offline
-        if waveSource == chosen, artistStationName == nil, waveOfflineOnly == offlineOnly, (NativeMixHost.shared.active || !entries.isEmpty) {
+        if !waveLoading, waveError == nil, trackSeed == nil, waveSource == chosen, artistStationName == nil, waveOfflineOnly == offlineOnly, (NativeMixHost.shared.active || !entries.isEmpty) {
             if offlineOnly {
                 if NativeMixHost.shared.snapshot["playing"] as? Bool != true { try await command("play") }
             } else { try await command("toggle") }
@@ -543,8 +578,6 @@ import Foundation
         waveRequestId &+= 1
         let reqId = waveRequestId
         nextYandexAttemptAt = 0
-        yandexStationSeed = nil
-        artistStationName = nil
         waveLoading = true
         waveError = nil
         onStateChange?()
@@ -560,6 +593,10 @@ import Foundation
             }
         }
 
+        if chosen != "yandex" || useOffline {
+            yandexStationSeed = nil
+            artistStationName = nil
+        }
         if useOffline {
             let picks = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
             guard reqId == waveRequestId else { return }
@@ -584,7 +621,13 @@ import Foundation
                     "queue": Array(yandexQueueIds.suffix(40)),
                     "fresh": yandexWaveNeedsFresh,
                 ]
-                if !yandexWaveNeedsFresh, let yandexSessionId, !yandexSessionId.isEmpty {
+                if let trackSeed {
+                    startBody["seed"] = trackSeed
+                    startBody["fresh"] = true
+                    startBody["queue"] = [String]()
+                } else if yandexStationSeed != nil {
+                    startBody["fresh"] = true
+                } else if !yandexWaveNeedsFresh, let yandexSessionId, !yandexSessionId.isEmpty {
                     startBody["session"] = yandexSessionId
                     if let yandexBatchId, !yandexBatchId.isEmpty { startBody["batchId"] = yandexBatchId }
                 }
@@ -597,24 +640,39 @@ import Foundation
                 guard !waveEntries.isEmpty else {
                     throw NSError(domain: "NativeWave", code: 1, userInfo: [NSLocalizedDescriptionKey: "Яндекс Музыка не вернула треки"])
                 }
+                let previous = (entries, index, context, originalOrder, restoredPosition)
+                let station = (waveSource, waveOfflineOnly, waveFallbackActive, waveOffline, yandexStationSeed, artistStationName)
+                yandexStationSeed = trackSeed
+                artistStationName = trackTitle
+                waveSource = "yandex"
+                waveOfflineOnly = false
+                waveFallbackActive = false
+                waveOffline = false
+                do {
+                    try await playEntries(waveEntries, at: 0, context: waveContext(for: "yandex", offlineFallback: false), keepWave: true)
+                } catch {
+                    guard reqId == waveRequestId else { return }
+                    (entries, index, context, originalOrder, restoredPosition) = previous
+                    (waveSource, waveOfflineOnly, waveFallbackActive, waveOffline, yandexStationSeed, artistStationName) = station
+                    scheduleSync()
+                    throw error
+                }
+                guard reqId == waveRequestId else { return }
                 yandexWaveNeedsFresh = false
                 if let sid {
                     sendYandexFeedback(sessionId: sid, batchId: nil, event: ["type": "radioStarted", "from": "mobile-radio-user-onyourwave"])
                 }
                 yandexSessionId = sid
                 yandexBatchId = batchId
-                UserDefaults.standard.set(sid, forKey: Self.yandexSessionKey)
-                UserDefaults.standard.set(batchId, forKey: Self.yandexBatchKey)
+                if trackSeed == nil {
+                    UserDefaults.standard.set(sid, forKey: Self.yandexSessionKey)
+                    UserDefaults.standard.set(batchId, forKey: Self.yandexBatchKey)
+                }
                 rememberYandexEntries(waveEntries)
-                waveSource = "yandex"
-                waveOfflineOnly = false
-                waveFallbackActive = false
-                waveOffline = false
-                try await playEntries(waveEntries, at: 0, context: waveContext(for: "yandex", offlineFallback: false), keepWave: true)
                 return
             } catch {
                 guard reqId == waveRequestId, !NativeShellStore.isCancelled(error) else { return }
-                guard NativeShellStore.shared?.offline == true else {
+                guard trackSeed == nil, NativeShellStore.shared?.offline == true else {
                     waveError = error.localizedDescription
                     throw error
                 }
@@ -630,8 +688,6 @@ import Foundation
                     try await playYandexDownloads(fallback)
                     return
                 }
-                waveSource = nil
-                waveFallbackActive = false
                 waveError = error.localizedDescription
                 throw error
             }
@@ -649,7 +705,7 @@ import Foundation
                 return
             } catch {
                 guard reqId == waveRequestId else { return }
-                let fallback = await fetchOfflineWaveTrackIds(count: 4)
+                let fallback = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
                 guard reqId == waveRequestId else { return }
                 if !fallback.isEmpty {
                     waveSource = "online"
@@ -721,7 +777,7 @@ import Foundation
 
     private func switchYandexToDownloads() {
         guard waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline) else {
-            if index + 1 >= entries.count {
+            if index + 1 >= entries.count && waveError == nil {
                 waveError = "Яндекс временно недоступен. Повторите попытку."
                 onStateChange?()
             }
@@ -818,13 +874,13 @@ import Foundation
 
         if isOffline {
             let offlineMatches = tracks.filter {
-                $0.ok && $0.reaction >= 0 && ($0.offline || isDownloaded($0.id)) && NativeSearchText.normalize($0.artist).contains(needle)
+                (chosen != "yandex" || $0.provider == "yandex") && $0.ok && $0.reaction >= 0 && ($0.offline || isDownloaded($0.id)) && NativeSearchText.normalize($0.artist).contains(needle)
             }
             let picks: [String]
             if !offlineMatches.isEmpty {
                 picks = Array(offlineMatches.shuffled().prefix(6).map(\.id))
             } else {
-                picks = await fetchOfflineWaveTrackIds(count: 4)
+                picks = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
             }
             guard request == waveRequestId else { return }
             guard !picks.isEmpty else {
@@ -868,6 +924,7 @@ import Foundation
                 }
             }
             guard request == waveRequestId else { return }
+            throw NSError(domain: "NativeWave", code: 3, userInfo: [NSLocalizedDescriptionKey: "Яндекс не вернул треки исполнителя"])
         }
 
         if chosen == "online" {
@@ -1424,6 +1481,9 @@ import Foundation
             guard isCurrent() else { return }
             if !fallback.isEmpty {
                 append(fallback.map { Entry(entryId: UUID().uuidString, trackId: $0) })
+            } else if index + 1 >= entries.count && waveError == nil {
+                waveError = "Нет доступных загрузок Яндекса"
+                onStateChange?()
             }
             return
         }

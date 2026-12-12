@@ -3,6 +3,12 @@ import Foundation
 import UIKit
 import MediaPlayer
 
+enum NativeServerApp {
+    static func request(_ method: String, _ path: String, timeout: Double) async throws -> [String: Any] {
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
 // Fixture-only app: deliberately has no WebView, Capacitor or page timers.
 enum MoraPlaybackJournal {
     private static let lock = NSLock()
