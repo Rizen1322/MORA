@@ -297,8 +297,7 @@ extension NativeLibraryStore.Snapshot {
             if let cover { hero["cover"] = cover }
             let controls: [Row] = [
                 button(pending ? "Лайкнуть все" : "Всё в любимом", "likeAll", ["ids": ids], ["symbol": "heart", "disabled": !pending]),
-                button("Радио по исполнителю", "artistRadio", ["artist": name], ["symbol": "dot.radiowaves.left.and.right"]),
-                link("Найти в каталоге Яндекса", "/search?q=\(encode(name))&type=artist", "magnifyingglass"),
+                button("Волна по артисту", "artistRadio", ["artist": name], ["symbol": "dot.radiowaves.left.and.right"]),
             ]
             let releases = albums(all)
             var sections: [Row] = [

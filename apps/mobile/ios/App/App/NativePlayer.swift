@@ -378,7 +378,10 @@ final class NativePlayerModel: ObservableObject {
                    let automix = settings["automix"] as? [String: Any] {
                     let enabled = automix["enabled"] as? Bool ?? true
                     let style = automix["style"] as? String ?? "auto"
-                    self.automixStyle = enabled ? style : "off"
+                    if !self.changingMode {
+                        self.automixStyle = style
+                        self.modes.automix = enabled
+                    }
                 }
             }
         }
@@ -700,7 +703,7 @@ final class NativePlayerModel: ObservableObject {
                     modes = NativePlaybackModes([
                         "shuffle": qc.shuffle,
                         "repeat": qc.repeatMode,
-                        "automix": mode == "automix" ? !modes.automix : modes.automix,
+                        "automix": qc.automixEnabled,
                         "canShuffle": qc.entries.count > 1,
                     ])
                 } else {
@@ -728,7 +731,7 @@ final class NativePlayerModel: ObservableObject {
                 } else {
                     _ = try await NativeServerApp.request("PUT", "/api/settings", body: body)
                 }
-                automixStyle = style
+                if style != "off" { automixStyle = style }
                 modes.automix = style != "off"
                 store.show("Переходы · \(label)")
             } catch {
@@ -1482,25 +1485,9 @@ struct NativePlayerView: View {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
                         .buttonStyle(MoraPressStyle(scale: 0.88))
                     Spacer()
-                    VStack(spacing: 3) {
-                        Text(model.offline ? "Нет сети" : "Сейчас играет").font(.footnote.weight(.semibold)).foregroundStyle(primaryInk.opacity(0.6))
-                            .accessibilityHidden(true)
-                        if let badge = sourceBadge(for: s.trackId) {
-                            Button { model.versions() } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
-                                    Text(badge.text).font(.caption2.weight(.semibold))
-                                }
-                                .foregroundStyle(accent.opacity(0.92))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(accent.opacity(0.14), in: Capsule())
-                                .overlay(Capsule().stroke(accent.opacity(0.24), lineWidth: 0.6))
-                            }
-                            .buttonStyle(MoraPressStyle(scale: 0.94))
-                            .accessibilityLabel("Источник: \(badge.text). Выбрать другую версию")
-                        }
-                    }
+                    Text(model.offline ? "Нет сети" : "Сейчас играет")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(primaryInk.opacity(0.65))
                     Spacer()
                     Menu {
                         trackMenuItems(s)
@@ -1581,19 +1568,9 @@ struct NativePlayerView: View {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
                         .buttonStyle(MoraPressStyle(scale: 0.88))
                     Spacer()
-                    if let badge = sourceBadge(for: s.trackId) {
-                        Button { model.versions() } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
-                                Text(badge.text).font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(accent.opacity(0.14), in: Capsule())
-                        }
-                        .buttonStyle(MoraPressStyle(scale: 0.94))
-                    }
+                    Text(model.offline ? "Нет сети" : "Сейчас играет")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(primaryInk.opacity(0.65))
                     Spacer()
                     Menu {
                         trackMenuItems(s)
@@ -1629,12 +1606,20 @@ struct NativePlayerView: View {
 
     private var bottomActionsBar: some View {
         HStack {
-            IconButton(symbol: showLyrics ? "quote.bubble.fill" : "quote.bubble", label: showLyrics ? "Скрыть текст песни" : "Текст песни") {
-                panel = (panel == .lyrics) ? .cover : .lyrics
+            Button {
+                panel = showLyrics ? .cover : .lyrics
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble")
+                        .font(.system(size: 19, weight: .semibold))
+                    Text("Текст").font(.caption2.weight(.medium))
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .foregroundStyle(showLyrics ? primaryInk : primaryInk.opacity(0.72))
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
-            .foregroundStyle(showLyrics ? primaryInk : primaryInk.opacity(0.7))
-            .background(Circle().fill(primaryInk.opacity(showLyrics ? 0.16 : 0)).frame(width: 42, height: 42))
+            .buttonStyle(MoraPressStyle(scale: 0.9))
+            .accessibilityLabel(showLyrics ? "Скрыть текст" : "Текст песни")
+            .accessibilityAddTraits(showLyrics ? .isSelected : [])
             Spacer()
             sleepMenu
             Spacer()
@@ -1653,46 +1638,12 @@ struct NativePlayerView: View {
         }
     }
 
-    private func sourceBadge(for trackId: String) -> (text: String, icon: String)? {
-        guard !trackId.isEmpty, let track = NativeShellStore.shared?.byId[trackId] else { return nil }
-        let isOfflineCopy = track.offline || NativeDownloadManager.shared.localFile(trackId) != nil
-        switch track.provider {
-        case "yandex":
-            return (isOfflineCopy ? "Яндекс · Офлайн" : "Яндекс", isOfflineCopy ? "arrow.down.circle.fill" : "music.note")
-        case "youtube", "ytmusic":
-            let name = track.provider == "ytmusic" ? "YT Music" : "YouTube"
-            return (isOfflineCopy ? name + " · Офлайн" : name, isOfflineCopy ? "arrow.down.circle.fill" : "play.circle")
-        case "soundcloud":
-            return (isOfflineCopy ? "SoundCloud · Офлайн" : "SoundCloud", isOfflineCopy ? "arrow.down.circle.fill" : "cloud")
-        default:
-            return ("Медиатека", "internaldrive")
-        }
-    }
-
     @ViewBuilder private func trackMenuItems(_ s: NativePlayerState) -> some View {
         Button("Волна по треку", systemImage: "dot.radiowaves.left.and.right") { model.trackWave() }.disabled(s.trackId.isEmpty)
         Button("Добавить в плейлист", systemImage: "text.badge.plus") { model.addToPlaylist() }.disabled(s.trackId.isEmpty)
         Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions() }.disabled(s.trackId.isEmpty)
         if showLyrics {
             Button("Обновить текст", systemImage: "arrow.clockwise") { lyricsRefreshToken &+= 1 }
-        }
-        Menu("Стиль перехода", systemImage: "waveform.path") {
-            ForEach([
-                ("auto", "Авто"),
-                ("smooth", "Длинные и плавные"),
-                ("tight", "Короткие, по фразе"),
-                ("off", "Выключен")
-            ], id: \.0) { value, label in
-                Button {
-                    model.setAutomixStyle(value)
-                } label: {
-                    if model.automixStyle == value {
-                        Label(label, systemImage: "checkmark")
-                    } else {
-                        Text(label)
-                    }
-                }
-            }
         }
         Button("Перейти к исполнителю", systemImage: "music.mic") { model.open("artist") }
         Button("Перейти к альбому", systemImage: "square.stack") { model.open("album") }.disabled(model.albumPath == nil)
@@ -1726,7 +1677,7 @@ struct NativePlayerView: View {
             Button { model.react(1) } label: {
                 Image(systemName: model.reaction > 0 ? "heart.fill" : "heart")
                     .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: model.reaction > 0)
+                    .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(model.reaction > 0 ? accent : primaryInk.opacity(0.85))
                     .frame(width: 40, height: 40)
@@ -1782,17 +1733,15 @@ struct NativePlayerView: View {
                 }.buttonStyle(.plain).disabled(model.albumPath == nil)
                     .accessibilityHint("Открыть альбом").accessibilityIdentifier("player.album")
                 artistLine
-                StreamQualityLabel(entry: model.state.entryId)
-                    .foregroundStyle(primaryInk.opacity(0.78))
             }.frame(maxWidth: .infinity, alignment: .leading)
             IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
-                .symbolEffect(.bounce, value: model.reaction > 0)
+                .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
                 .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
                 .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
-            IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: "Не нравится") { model.react(-1) }
+            IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: model.reaction < 0 ? "Убрать дизлайк" : "Не нравится") { model.react(-1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
-                .symbolEffect(.bounce, value: model.reaction < 0)
+                .symbolEffect(.bounce, value: !reduceMotion && model.reaction < 0)
                 .foregroundStyle(model.reaction < 0 ? Color.moraGold : primaryInk.opacity(0.7))
                 .accessibilityValue(model.reaction < 0 ? "Включено" : "Выключено")
         }
@@ -2534,10 +2483,43 @@ private struct NativeQueueModes: View {
     @ObservedObject var model: NativePlayerModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 10) {
-            mode("shuffle", symbol: "shuffle", label: "Перемешать", on: model.modes.shuffle, disabled: !model.modes.canShuffle)
-            mode("repeat", symbol: model.modes.repeatMode == "one" ? "repeat.1" : "repeat", label: model.modes.repeatLabel, on: model.modes.repeatMode != "off")
-            mode("automix", symbol: "waveform", label: "AutoMix", on: model.modes.automix)
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Toggle("Плавные переходы", isOn: Binding(
+                    get: { model.modes.automix },
+                    set: { enabled in
+                        if enabled != model.modes.automix { model.playbackMode("automix") }
+                    }
+                ))
+                .font(.subheadline.weight(.semibold))
+                .tint(.moraMint)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("queue.automix")
+                if model.modes.automix {
+                    Menu {
+                        ForEach([
+                            ("auto", "Авто"),
+                            ("smooth", "Длинные и плавные"),
+                            ("tight", "Короткие, по фразе"),
+                        ], id: \.0) { value, label in
+                            Button {
+                                model.setAutomixStyle(value)
+                            } label: {
+                                Label(label, systemImage: model.automixStyle == value ? "checkmark" : "circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Стиль переходов")
+                }
+            }
+            HStack(spacing: 10) {
+                mode("shuffle", symbol: "shuffle", label: "Перемешать", on: model.modes.shuffle, disabled: !model.modes.canShuffle)
+                mode("repeat", symbol: model.modes.repeatMode == "one" ? "repeat.1" : "repeat", label: model.modes.repeatLabel, on: model.modes.repeatMode != "off")
+            }
         }
         .disabled(model.changingMode)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: model.modes)
@@ -2546,7 +2528,7 @@ private struct NativeQueueModes: View {
         Button {
             model.playbackMode(mode)
         } label: {
-            modeLabel(mode: mode, symbol: symbol, on: on, disabled: disabled)
+            modeLabel(symbol: symbol, on: on, disabled: disabled)
         }
         .buttonStyle(MoraPressStyle(scale: 0.94)).disabled(disabled)
         .accessibilityLabel(label).accessibilityValue(on ? "Включено" : "Выключено")
@@ -2555,29 +2537,18 @@ private struct NativeQueueModes: View {
         .accessibilityIdentifier("queue." + mode)
     }
 
-    @ViewBuilder
-    private func modeLabel(mode: String, symbol: String, on: Bool, disabled: Bool) -> some View {
+    private func modeLabel(symbol: String, on: Bool, disabled: Bool) -> some View {
         let tint: Color = on ? .moraMint : Color.moraTextPrimary.opacity(0.72)
         let fill: Color = on ? Color.moraMint.opacity(0.20) : Color.white.opacity(0.08)
         let border: Color = on ? Color.moraMint.opacity(0.40) : Color.white.opacity(0.10)
-        Group {
-            if mode == "automix" {
-                HStack(spacing: -7) {
-                    Circle().stroke(lineWidth: 2.2)
-                    Circle().fill().overlay(Circle().fill(on ? Color.moraMint : Color.moraBackground).frame(width: 3.5, height: 3.5))
-                }
-                .frame(width: 26, height: 17)
-            } else {
-                Image(systemName: symbol)
-                    .font(.callout.weight(.semibold))
-                    .contentTransition(.symbolEffect(.replace))
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 40)
-        .foregroundStyle(tint)
-        .background { Capsule().fill(fill) }
-        .overlay { Capsule().stroke(border, lineWidth: 0.5) }
-        .opacity(disabled ? 0.35 : 1)
+        return Image(systemName: symbol)
+            .font(.callout.weight(.semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(tint)
+            .background { Capsule().fill(fill) }
+            .overlay { Capsule().stroke(border, lineWidth: 0.5) }
+            .opacity(disabled ? 0.35 : 1)
     }
 }
 

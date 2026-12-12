@@ -69,6 +69,7 @@ struct NativePageView: View {
     @State private var documentPicker: NativeDocumentPicker?
     @State private var importingFile: String?
     @State private var importPick: NativeImportPick?
+    @State private var expandedSection: Int?
     @State private var heroVisible = true
     @State private var albumTransitions: Bool?
 
@@ -171,7 +172,11 @@ struct NativePageView: View {
                        (section.rows.count >= 6 || !query.isEmpty) {
                         pageSearchField(prompt)
                     }
-                    sectionView(section, catalog: catalog, pageTitle: current.title, transparent: isProfile && hero && index == 0)
+                    sectionView(section, catalog: catalog, pageTitle: current.title, transparent: isProfile && hero && index == 0,
+                                preview: isProfile && hero && query.isEmpty && section.reorder == nil ? index : nil)
+                }
+                if case .hero("artist", let name, _, _, _, _, _) = current.sections.first?.rows.first {
+                    serviceCards(name)
                 }
             } else if let failure {
                 ContentUnavailableView("Не удалось открыть", systemImage: "exclamationmark.triangle", description: Text(failure))
@@ -196,6 +201,41 @@ struct NativePageView: View {
         .navigationBarTitleDisplayMode(waveSource == nil && !hero && !isProfile ? .automatic : .inline)
         .toolbarBackground(isProfile && heroVisible ? .hidden : .automatic, for: .navigationBar)
         .toolbar { toolbar(current) }
+        .navigationDestination(isPresented: Binding(get: { expandedSection != nil }, set: { if !$0 { expandedSection = nil } })) {
+            if let current, let index = expandedSection, current.sections.indices.contains(index) {
+                let section = current.sections[index]
+                List {
+                    sectionView(section, catalog: catalog, pageTitle: current.title, transparent: false, expanded: true)
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden).background(Color.moraBackground)
+                .navigationTitle(section.title ?? "Все треки")
+            }
+        }
+    }
+
+    private func serviceCards(_ name: String) -> some View {
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return VStack(alignment: .leading, spacing: 14) {
+            Text("Сервисы").font(.title3.bold())
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(MoraFeed.choices(linked: store.ui.wave.yandex), id: \.rawValue) { feed in
+                        Button {
+                            store.go("/search?q=\(encoded)&src=\(feed.rawValue)" + (feed == .yandex ? "&type=artist" : ""))
+                        } label: {
+                            VStack(alignment: .leading) {
+                                HStack { Image(systemName: feed.symbol); Spacer(); Image(systemName: "arrow.up.right") }
+                                Spacer()
+                                Text(feed.title).font(.headline).multilineTextAlignment(.leading).lineLimit(2).minimumScaleFactor(0.82)
+                            }
+                            .padding(14).frame(width: 158, height: 116).foregroundStyle(.white)
+                            .background(LinearGradient(colors: feed.colors.map { $0.opacity(0.62) } + [.black.opacity(0.8)],
+                                startPoint: .topTrailing, endPoint: .bottomLeading), in: RoundedRectangle(cornerRadius: 22))
+                        }.buttonStyle(MoraPressStyle())
+                    }
+                }
+            }
+        }.padding(.vertical, 16).listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
 
     private func waveHeader(_ source: Binding<NativeWaveSource>) -> some View {
@@ -410,7 +450,7 @@ struct NativePageView: View {
 
     // MARK: rows
 
-    @ViewBuilder private func sectionView(_ section: NativePageSection, catalog: Bool, pageTitle: String, transparent: Bool) -> some View {
+    @ViewBuilder private func sectionView(_ section: NativePageSection, catalog: Bool, pageTitle: String, transparent: Bool, preview: Int? = nil, expanded: Bool = false) -> some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows: [(offset: Int, element: NativePageRow)] = {
             if trimmed.isEmpty { return Array(section.rows.enumerated()) }
@@ -428,15 +468,56 @@ struct NativePageView: View {
         let keyedRows: [(id: String, row: NativePageRow)] = rows.map { pair in
             (Self.rowIdentity(pair.element, offset: pair.offset), pair.element)
         }
+        let contentCount = keyedRows.reduce(0) { count, entry in
+            switch entry.row {
+            case .track, .item: return count + 1
+            case .shelf(let items): return count + items.count
+            default: return count
+            }
+        }
+        let previewRows = keyedRows.filter { entry in
+            if case .button(_, _, let action, _, _, _, _) = entry.row {
+                return !NativeCatalogState.supports(action.name)
+            }
+            return true
+        }
+        let limited = preview != nil && (contentCount > 6 || previewRows.count != keyedRows.count)
+        let visible = limited ? Array(previewRows.prefix(6)) : keyedRows
         if !rows.isEmpty || section.footer != nil {
             Section {
-                ForEach(keyedRows, id: \.id) { entry in rowView(entry.row, section: section, tracks: tracks, catalog: catalog, pageTitle: pageTitle) }
+                ForEach(visible, id: \.id) { entry in
+                    if case .shelf(let items) = entry.row, expanded {
+                        ForEach(items) { item in
+                            Button {
+                                store.openCatalog(item.path, title: item.title, detail: item.subtitle ?? "", cover: item.cover, isArtist: item.round)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    NativeCover(url: item.cover, size: 54, radius: item.round ? 27 : 11, monogram: item.title)
+                                    VStack(alignment: .leading) {
+                                        Text(item.title).font(.headline)
+                                        if let subtitle = item.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                }
+                            }.buttonStyle(MoraPressStyle())
+                        }
+                    } else if case .shelf(let items) = entry.row, limited {
+                        rowView(.shelf(items: Array(items.prefix(6))), section: section, tracks: tracks, catalog: catalog, pageTitle: pageTitle)
+                    } else {
+                        rowView(entry.row, section: section, tracks: tracks, catalog: catalog, pageTitle: pageTitle)
+                    }
+                }
                     .onMove(perform: section.reorder.flatMap { act -> ((IndexSet, Int) -> Void)? in
                         guard query.isEmpty else { return nil }
                         return { from, to in if let first = from.first { run(act, ["from": first, "to": to]) } }
                     })
                     .listRowBackground(transparent ? Color.clear : catalog ? Color.moraBackground : Color.moraSurface)
                     .listRowSeparatorTint(Color.white.opacity(0.08))
+                if limited, let preview {
+                    Button { expandedSection = preview } label: {
+                        HStack { Text("Показать ещё"); Spacer(); Image(systemName: "chevron.right") }
+                            .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }.listRowBackground(Color.clear)
+                }
             } header: {
                 if let title = section.title {
                     if catalog { Text(title).textCase(nil).font(.title3.bold()).foregroundStyle(.white) }
@@ -446,6 +527,43 @@ struct NativePageView: View {
                 if let footer = section.footer { Text(footer) }
             }
         }
+    }
+
+    private var artistOrigin: String {
+        if activePath.hasPrefix("/catalog/") { return "yandex" }
+        if activePath.hasPrefix("/public/") { return "ytmusic" }
+        if activePath.hasPrefix("/soundcloud/") { return "soundcloud" }
+        return "local"
+    }
+
+    private func artistHero(_ name: String, subtitle: String?, cover: String?, play: NativePageAct?, shuffle: NativePageAct?) -> some View {
+        let portrait = store.artistPhotos[name] ?? cover ?? store.catalogPreview.flatMap { $0.path == activePath ? $0.cover : nil }
+        return VStack(alignment: .leading, spacing: 14) {
+            ZStack(alignment: .bottomLeading) {
+                GeometryReader { geo in
+                    NativeCover(url: portrait, size: max(geo.size.width, geo.size.height), radius: 0, monogram: name)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .center).clipped()
+                }
+                LinearGradient(colors: [.black.opacity(0.28), .clear, Color.moraBackground], startPoint: .top, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name).font(.system(size: 36, weight: .semibold)).tracking(-1.3).lineLimit(2).minimumScaleFactor(0.68)
+                        .onAppear { setHeroVisible(true) }.onDisappear { setHeroVisible(false) }
+                    MoraOrigin(source: artistOrigin)
+                    if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
+                }.padding(.horizontal, 22)
+            }.frame(height: 352)
+            if artistOrigin == "ytmusic" || artistOrigin == "yandex" {
+                Button {
+                    store.run("artistRadio", ["artist": name, "source": artistOrigin == "yandex" ? "yandex" : "online"])
+                } label: {
+                    Label("Волна по артисту", systemImage: "waveform").font(.subheadline.bold()).foregroundStyle(.black)
+                        .padding(.horizontal, 21).frame(minHeight: 48)
+                        .background(LinearGradient(colors: MoraFeed.duo.colors, startPoint: .leading, endPoint: .trailing), in: Capsule())
+                }.buttonStyle(MoraPressStyle()).padding(.horizontal, 22)
+            }
+            heroButtons(play: play, shuffle: shuffle, capsule: false).padding(.horizontal, 22)
+        }
+        .padding(.bottom, 14).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
 
     private func heroButtons(play: NativePageAct?, shuffle: NativePageAct?, capsule: Bool) -> some View {
@@ -676,34 +794,7 @@ struct NativePageView: View {
 
         case .hero(let style, let title, let subtitle, let detail, let cover, let play, let shuffle):
             if style == "artist" {
-                VStack(spacing: 8) {
-                    NativeCover(url: cover, size: 132, radius: 66, monogram: title)
-                        .overlay(Circle().stroke(Color.moraMint.opacity(0.32), lineWidth: 1.25))
-                        .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75).padding(2))
-                        .shadow(color: .black.opacity(0.55), radius: 22, y: 10)
-                    Text(title)
-                        .font(.system(size: 32, weight: .bold))
-                        .tracking(-0.5)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.65)
-                        .onAppear { setHeroVisible(true) }
-                        .onDisappear { setHeroVisible(false) }
-                    if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.66))
-                            .lineLimit(2)
-                    }
-                    heroButtons(play: play, shuffle: shuffle, capsule: false).padding(.top, 4)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 18)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
-                .listRowBackground(isProfile ? Color.clear : Color.moraBackground)
+                artistHero(title, subtitle: subtitle, cover: cover, play: play, shuffle: shuffle)
             } else {
                 let playlistId = currentPlaylistId
                 let collage = playlistId.map { store.playlistCovers(for: $0) } ?? []

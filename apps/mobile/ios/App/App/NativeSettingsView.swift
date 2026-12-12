@@ -79,7 +79,7 @@ struct NativeSettingsView: View {
                         NavigationLink {
                             autoMixSettings
                         } label: {
-                            label("AutoMix", "Переходы, DJ-приёмы и кроссфейд")
+                            label("Расширенные настройки звука", "DJ-приёмы и кроссфейд")
                         }
                     }.listRowBackground(Color.moraSurface)
                 }
@@ -159,9 +159,9 @@ struct NativeSettingsView: View {
         let yandexLinked = store.ui.wave.sources.contains(.yandex)
         return Section {
             HStack(spacing: 10) {
-                statPill("AutoMix", off ? "Выкл" : "Вкл", tint: off ? .secondary : .moraMint)
                 statPill("Яндекс", yandexLinked ? "Активен" : "Отключён", tint: yandexLinked ? .moraMint : .moraGold)
-                statPill("Треков", "\(store.library.count)", tint: .moraTextPrimary)
+                statPill("Треки", "\(store.library.count)", tint: .moraTextPrimary)
+                statPill("Офлайн", "\(store.offlineTrackCount)", tint: .moraTextPrimary)
             }
             .padding(.vertical, 4)
             .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
@@ -171,7 +171,7 @@ struct NativeSettingsView: View {
 
     private func statPill(_ label: String, _ value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(Color.moraTextSecondary).textCase(.uppercase)
+            Text(label).font(.caption.weight(.medium)).foregroundStyle(Color.moraTextSecondary)
             Text(value)
                 .font(.subheadline.monospacedDigit().weight(.bold))
                 .foregroundStyle(tint)
@@ -197,7 +197,7 @@ struct NativeSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(Color.moraBackground)
         .tint(Color.moraMint)
-        .navigationTitle("AutoMix")
+        .navigationTitle("Расширенный звук")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showDjStylesSheet) { djStylesSheet }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: off)
@@ -211,11 +211,9 @@ struct NativeSettingsView: View {
         let selectedProfile = settings?.string("automix", "djProfile", fallback: "balanced") ?? "balanced"
         let profileDetail = NativeSettingsState.djProfiles.first(where: { $0.id == selectedProfile })?.subtitle ?? ""
         return Section {
-            toggle("AutoMix", "automix", "enabled", true, "Плавные переходы между треками")
             toggle("Кроссфейд без AutoMix", "automix", "crossfadeEnabled", true, "Смешивать конец текущего и начало следующего трека, когда AutoMix выключен")
             slider("Длительность кроссфейда", "fallbackSeconds", 6, 1...12, 1, "с", "Для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ")
             toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
-            picker("Характер", "automix", "style", "auto", [("auto", "Авто"), ("smooth", "Длинные и плавные"), ("tight", "Короткие, по фразе")], "В режиме «Авто» зависит от музыки", disabled: off)
             VStack(alignment: .leading, spacing: 6) {
                 Text("DJ-профиль").foregroundStyle(Color.moraTextPrimary)
                 Picker("DJ-профиль", selection: Binding(

@@ -53,13 +53,13 @@ struct NativeSourcesView: View {
                 }
             } else if failure == nil { ProgressView("Проверяем подключение…").listRowBackground(Color.clear) }
             Section {
-                Text("SoundCloud и YouTube Music доступны через поиск без подключения аккаунта.").foregroundStyle(.secondary)
+                Text("SoundCloud, YouTube и YouTube Music доступны через поиск без подключения аккаунта.").foregroundStyle(.secondary)
             }.listRowBackground(Color.moraSurface)
         }
         .scrollContentBackground(.hidden)
         .background(Color.moraBackground)
         .tint(Color.moraMint)
-        .navigationTitle("Источники")
+        .navigationTitle("Подключения")
         .accessibilityIdentifier("native-sources-screen")
         .toolbar {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
@@ -94,7 +94,7 @@ struct NativeSourcesView: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 NativeIconBadge(symbol: symbol, size: 28, tint: tint)
-                Text(title).foregroundStyle(.white)
+                Text(title).foregroundStyle(Color.moraTextPrimary)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
@@ -107,10 +107,31 @@ struct NativeSourcesView: View {
 
     private func connection(_ account: NativeSourceAccount) -> some View {
         Section {
-            Label(account.label, systemImage: account.connected ? "checkmark.circle.fill" : "person.crop.circle.badge.exclamationmark")
-                .foregroundStyle(account.connected ? Color.moraMint : Color.moraGold)
-            if let name = account.name { Text(name) }
-            if !account.detail.isEmpty { Text(account.detail).font(.footnote).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 9) {
+                Image(systemName: "waveform").font(.title2.weight(.semibold)).foregroundStyle(.moraGold)
+                Text("Яндекс Музыка").font(.title2.weight(.semibold))
+                if let name = account.name, !name.isEmpty {
+                    Text(name).font(.subheadline)
+                }
+                Label(account.label, systemImage: account.connected ? "checkmark.circle" : "person.crop.circle")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.82))
+                if !account.detail.isEmpty {
+                    Text(account.detail).font(.footnote).foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .background {
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(LinearGradient(
+                        colors: [Color(red: 0.41, green: 0.22, blue: 0.08), Color(red: 0.16, green: 0.12, blue: 0.16)],
+                        startPoint: .topTrailing, endPoint: .bottomLeading
+                    ))
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
             if !account.connected {
                 ForEach(account.fields) { field in
                     VStack(alignment: .leading, spacing: 6) {
@@ -132,7 +153,7 @@ struct NativeSourcesView: View {
                 }
                 ForEach(account.docs, id: \.absoluteString) { url in Link(url.host ?? "Помощь со входом", destination: url) }
             }
-        } header: { Text("Яндекс Музыка") } footer: { Text("Аккаунт нужен для вашей волны, лайков и плейлистов Яндекса.") }
+        } footer: { Text("Аккаунт нужен для вашей волны, лайков и плейлистов Яндекса.") }
             .listRowBackground(Color.moraSurface)
     }
 
@@ -165,15 +186,15 @@ struct NativeSourcesView: View {
                 set: { save("uncensored", $0) }
             )) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Восстановленные треки")
-                    Text("Сначала неофициальный каталог, затем обычный поток").font(.caption).foregroundStyle(.secondary)
+                    Text("Без цензуры")
+                    Text("Восстановленные версии из каталога UnCensored").font(.caption).foregroundStyle(.secondary)
                 }
             }.disabled(busy)
             if settings?.bool("yandex", "uncensored", fallback: false) == true {
                 Text(catalogSummary).font(.caption).foregroundStyle(.secondary)
             }
         } header: { Text("Воспроизведение") } footer: {
-            Text("Принимается только полный декодируемый файл с совпадающей длительностью; иначе играет обычный трек аккаунта.")
+            Text("Если замена недоступна или длительность отличается, играет оригинал того же трека.")
         }
             .listRowBackground(Color.moraSurface)
     }

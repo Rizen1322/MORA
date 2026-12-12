@@ -1843,7 +1843,7 @@ final class NativeShellStore: ObservableObject {
         let url = URLComponents(string: path)
         if let query = url?.queryItems?.first(where: { $0.name == "q" })?.value { searchQuery = String(query.prefix(200)) }
         if path.hasPrefix("/yandex") { searchSource = "yandex" }
-        else if let source = url?.queryItems?.first(where: { $0.name == "src" })?.value, ["all", "local", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
+        else if let source = url?.queryItems?.first(where: { $0.name == "src" })?.value, ["all", "local", "duo", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
         if let scope = url?.queryItems?.first(where: { $0.name == "type" })?.value, ["all", "track", "artist", "album", "playlist"].contains(scope) { searchScope = scope }
         let next = path.components(separatedBy: "?")[0]
         if next != catalogPreview?.path { catalogPreview = nil }

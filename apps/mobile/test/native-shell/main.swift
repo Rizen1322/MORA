@@ -167,3 +167,20 @@ let parsedMenuPage = NativePage(["title": "Playlist", "style": "catalog",
              ["kind": "link", "title": "Mix", "symbol": "wand.and.stars", "path": "/playlist/1/mix"]],
     "sections": []])!
 precondition(parsedMenuPage.style == "catalog" && parsedMenuPage.menu.count == 2)
+
+print("MORA discovery: catalog, audio provider, routes and account state")
+precondition(MoraFeed.resolve("yandex", linked: false) == .duo)
+precondition(MoraFeed.resolve("ytmusic", linked: false) == .duo)
+precondition(MoraFeed.choices(linked: true) == [.duo, .soundcloud, .yandex])
+let arcTracks = MoraFeed.duo.combine([
+    "ytmusic": [["externalId":"a"], ["externalId":"b"]],
+    "youtube": [["externalId":"x","playable":false], ["externalId":"c"], ["externalId":"a"]]
+])
+precondition(arcTracks.compactMap { $0["externalId"] as? String } == ["a","c","b"])
+precondition(arcTracks.compactMap { $0["catalogOrigin"] as? String } == ["ytmusic","youtube","ytmusic"])
+precondition(arcTracks.allSatisfy { $0["audioProvider"] as? String == "youtube" })
+precondition(MoraFeed.duo.combine(["youtube":[["externalId":"c"]]]).count == 1)
+precondition(MoraFeed.artistPath(["artistId":"../"], catalog:"youtube") == nil)
+precondition(MoraFeed.artistPath(["artists":[["id":123]]], catalog:"yandex") == "/catalog/artist/123")
+precondition(MoraFeed.artistPath(["artist_id":"55"], catalog:"soundcloud") == "/soundcloud/artist/55")
+precondition(MoraFeed.artistPath(["artistId":"UCabcdefghijklmnopqrstuv"], catalog:"ytmusic") == "/public/artist/UCabcdefghijklmnopqrstuv")

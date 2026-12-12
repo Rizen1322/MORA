@@ -338,11 +338,16 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                     "previous": ["trackId": "cover-track", "duration": 3.0, "mixingAllowed": false]], completion: $0) }
             } else { try await startSeed() }
             _ = try await request("release")
-            for _ in 0..<40 {
+            // Cold simulator ImageIO initialisation may take longer than the old
+            // 800 ms poll window. Match NativeQueueArtwork's HTTP budget for
+            // the positive assertion. Keep observing the entire stale window.
+            let deadline = ProcessInfo.processInfo.systemUptime + (keepPrefix ? 8.0 : 0.8)
+            repeat {
                 try await Task.sleep(nanoseconds: 20_000_000)
                 last = try await call { host.state($0) }
                 if keepPrefix && last["artworkReady"] as? Bool == true { break }
-            }
+                if !keepPrefix { try require(last["artworkReady"] as? Bool == false, "A stale cover overwrote the new session") }
+            } while ProcessInfo.processInfo.systemUptime < deadline
             try require(last["artworkReady"] as? Bool == keepPrefix,
                 keepPrefix ? "Manifest replacement lost a retained cover lease" : "A stale cover overwrote the new session")
         }

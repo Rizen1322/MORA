@@ -218,7 +218,7 @@ struct NativeUiState: Equatable {
         let search = value["search"] as? [String: Any] ?? [:]
         if let query = search["q"] as? String { searchQuery = String(query.prefix(200)) }
         if let scope = search["type"] as? String, ["all", "track", "artist", "album", "playlist"].contains(scope) { searchScope = scope }
-        if let source = search["source"] as? String, ["all", "local", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
+        if let source = search["source"] as? String, ["all", "local", "duo", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
     }
 }
 
@@ -509,4 +509,58 @@ struct NativeSearchResults {
         more = value["more"] as? Bool == true
     }
     var isEmpty: Bool { tracks.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty }
+}
+
+/// The recommendation catalog is independent of the current playback queue.
+enum MoraFeed: String, CaseIterable {
+    case duo, soundcloud, yandex
+
+    static func choices(linked: Bool) -> [Self] {
+        linked ? [.duo, .soundcloud, .yandex] : [.duo, .soundcloud]
+    }
+
+    static func resolve(_ key: String, linked: Bool) -> Self {
+        choices(linked: linked).first { $0.rawValue == key } ?? .duo
+    }
+
+    var catalogs: [String] {
+        self == .duo ? ["ytmusic", "youtube"] : [rawValue]
+    }
+
+    static func artistPath(_ item: [String: Any], catalog: String) -> String? {
+        let first = (item["artists"] as? [[String: Any]])?.first
+        let raw = item["artistId"] ?? item["artist_id"] ?? first?["id"]
+        guard let id = (raw as? String) ?? (raw as? NSNumber)?.stringValue else { return nil }
+        switch catalog {
+        case "ytmusic", "youtube":
+            guard id.range(of: "^UC[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil else { return nil }
+            return "/public/artist/" + id
+        case "soundcloud", "yandex":
+            guard id.range(of: "^[0-9]{1,20}$", options: .regularExpression) != nil else { return nil }
+            return (catalog == "yandex" ? "/catalog/artist/" : "/soundcloud/artist/") + id
+        default: return nil
+        }
+    }
+
+    /// Interleave before trimming so a full first page cannot hide the second catalog.
+    func combine(_ batches: [String: [[String: Any]]]) -> [[String: Any]] {
+        var seen = Set<String>()
+        var result: [[String: Any]] = []
+        let pages = catalogs.map { key in
+            (key, (batches[key] ?? []).filter { $0["playable"] as? Bool != false })
+        }
+        for index in 0..<(pages.map { $0.1.count }.max() ?? 0) {
+            for (key, items) in pages where items.indices.contains(index) {
+                var item = items[index]
+                guard let id = item["externalId"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+                item["catalogOrigin"] = key
+                if item["audioProvider"] == nil {
+                    item["audioProvider"] = self == .duo ? "youtube" : key
+                }
+                result.append(item)
+                if result.count == 16 { return result }
+            }
+        }
+        return result
+    }
 }
