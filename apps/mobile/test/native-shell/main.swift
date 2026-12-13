@@ -47,6 +47,7 @@ precondition(NativeRoute.screen("/playlist/7/mix") == .web && NativeRoute.screen
 precondition(NativeRoute.screen("/yandex") == .search && NativeRoute.screen("/library/tracks") == .library)
 precondition(NativeRoute.tab("/wave") == .home && NativeRoute.tab("/playlist/1") == .library && NativeRoute.tab("/libraryx") == .home)
 precondition(NativeRoute.tab("/catalog/artist/1") == .search && NativeRoute.tab("/library/albums") == .library && NativeRoute.tab("/liked") == .library)
+precondition(NativeTab.allCases == [.home, .search, .library, .settings])
 precondition(NativeTab.allCases.allSatisfy { NativeRoute.tab(NativeRoute.root($0)) == $0 && NativeRoute.screen(NativeRoute.root($0)) != .web })
 print("Native shell: routes")
 

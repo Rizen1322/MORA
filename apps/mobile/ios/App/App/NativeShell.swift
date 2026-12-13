@@ -91,12 +91,31 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
             let page = UIViewController()
             page.view.backgroundColor = .clear
             page.view.isOpaque = false
-            page.tabBarItem = UITabBarItem(title: tab.item.0, image: UIImage(systemName: tab.item.1), tag: index)
+            let symbol = tab.item.1
+            let config = UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)
+            let icon = UIImage(systemName: symbol, withConfiguration: config)
+            let selected = UIImage(systemName: symbol + ".fill", withConfiguration: config) ?? icon
+            let item = UITabBarItem(title: nil, image: icon, selectedImage: selected)
+            item.accessibilityLabel = tab.item.0
+            item.tag = index
+            item.imageInsets = UIEdgeInsets(top: 5, left: 0, bottom: -5, right: 0)
+            page.tabBarItem = item
             return page
         }
         tabs.view.backgroundColor = .clear
         tabs.view.isOpaque = false
-        tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        tabs.tabBar.tintColor = UIColor(Color.moraTextPrimary)
+        let dock = UITabBarAppearance()
+        dock.configureWithOpaqueBackground()
+        dock.backgroundColor = UIColor { traits in
+            UIColor(white: traits.userInterfaceStyle == .light ? 0.97 : 0.065, alpha: 1)
+        }
+        dock.shadowColor = .clear
+        tabs.tabBar.standardAppearance = dock
+        tabs.tabBar.scrollEdgeAppearance = dock
+        tabs.tabBar.layer.cornerRadius = 26
+        tabs.tabBar.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        tabs.tabBar.clipsToBounds = true
         view.addSubview(bottomFade)
         bottomFade.isHidden = true
         tabsOverlay.backgroundColor = .clear
@@ -126,7 +145,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         content?.view.backgroundColor = UIColor(Color.moraBackground)
         bar?.overrideUserInterfaceStyle = style
         tabs.tabBar.overrideUserInterfaceStyle = style
-        tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        tabs.tabBar.tintColor = UIColor(Color.moraTextPrimary)
         bottomFade.updateColors()
         presentedViewController?.overrideUserInterfaceStyle = style
     }
@@ -756,7 +775,7 @@ final class NativeShellStore: ObservableObject {
     /// The route on screen: the page's, or the one native just asked for (until the page confirms it).
     @Published private(set) var path = "/"
     @Published var activeTab: NativeTab = .home
-    @Published var tabPaths: [NativeTab: [String]] = [.home: [], .library: [], .search: []]
+    @Published var tabPaths: [NativeTab: [String]] = [.home: [], .library: [], .search: [], .settings: []]
     @Published private(set) var onlineEpoch = 0
     @Published private(set) var shown = UserDefaults.standard.object(forKey: "mora.nativeShell") as? Bool ?? true
     @Published private(set) var player = NativePlayerState()
@@ -1813,6 +1832,11 @@ final class NativeShellStore: ObservableObject {
             tabPaths[.home] = []
             return
         }
+        if next == "/settings" {
+            activeTab = .settings
+            tabPaths[.settings] = []
+            return
+        }
         if next == "/library" {
             activeTab = .library
             tabPaths[.library] = []
@@ -2543,6 +2567,8 @@ struct NativeShellContent: View {
                             }
                     }
                     .opacity(active ? 1 : 0)
+                    .offset(y: active || reduceMotion ? 0 : 9)
+                    .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.89), value: active)
                     .allowsHitTesting(active)
                     .accessibilityHidden(!active)
                     .zIndex(active ? 1 : 0)
@@ -2555,6 +2581,11 @@ struct NativeShellContent: View {
         case .home: NativeHomeView()
         case .library: NativeLibraryView()
         case .search: NativeSearchView()
+        case .settings:
+            if store.activeTab == .settings || store.tabPaths[.settings]?.isEmpty == false {
+                if store.sharedLibrary { MoraSettingsHome() }
+                else { NativePageView(routePath: "/settings") }
+            }
         }
     }
     @ViewBuilder private func destinationView(for route: String) -> some View {
@@ -2569,7 +2600,7 @@ struct NativeShellContent: View {
         case .page:
             if store.sharedLibrary && NativeShellStore.ownScreens.contains(route) {
                 switch route {
-                case "/settings": NativeSettingsView()
+                case "/settings": MoraSettingsHome()
                 case "/sources": NativeSourcesView()
                 case "/downloads": NativeDownloadsView()
                 case "/sound": NativeSoundView()
@@ -2592,6 +2623,7 @@ extension NativeTab {
         case .home: return ("Главная", "house")
         case .library: return ("Медиатека", "books.vertical")
         case .search: return ("Поиск", "magnifyingglass")
+        case .settings: return ("Настройки", "gearshape")
         }
     }
 }
@@ -2652,7 +2684,8 @@ struct NativeShellBar: View {
                 NativeMiniProgressBar(progress: store.playbackProgress)
             }
         }
-        .background(store.ambientColor.opacity(0.13))
+        .background(LinearGradient(colors: [store.ambientColor.opacity(0.32), Color.moraSurface.opacity(0.95)], startPoint: .leading, endPoint: .trailing))
+        .background(Color.moraBackground)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .moraGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .offset(x: dragOffset, y: verticalDrag)

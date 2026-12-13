@@ -29,6 +29,78 @@ extension NativeLayoutFont {
 }
 
 /// Settings are fetched and saved in the app-process server; no page description or page command.
+enum MoraPreference: String {
+    case quality = "Качество звука"
+    case playback = "Воспроизведение"
+    case downloads = "Загрузки"
+    case appearance = "Внешний вид"
+    case data = "Данные и копии"
+}
+
+struct MoraSettingsHome: View {
+    @EnvironmentObject private var store: NativeShellStore
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                MoraPageTitle(title: "Настройки", isSettings: true)
+                group("Музыка") {
+                    preference(.quality, "waveform", "Поток, Lossless и Hi-Res")
+                    route("Звук", "slider.horizontal.3", "Эквалайзер и пресеты", "/sound")
+                    preference(.playback, "play.circle", "Громкость, радио и сведение")
+                    preference(.downloads, "arrow.down.to.line", "Офлайн и кэш")
+                }
+                group("Подключения") {
+                    route("Яндекс Музыка", "record.circle", store.ui.wave.yandex ? "Синхронизация и UnCensored" : "Подключить аккаунт", "/sources")
+                    route("Связь с ПК", "laptopcomputer", "Синхронизация по Wi-Fi", "/lan-sync")
+                }
+                group("Приложение") {
+                    preference(.appearance, "paintpalette", "Тема, главная и плеер")
+                    preference(.data, "externaldrive", "Медиатека и резервные копии")
+                }
+            }
+            .padding(.horizontal, 22).padding(.bottom, 24)
+        }
+        .background(Color.moraBackground.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .accessibilityIdentifier("native-settings-screen")
+    }
+
+    private func group<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.title3.weight(.semibold)).tracking(-0.45).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { rows() }
+                .padding(.horizontal, 16).padding(.vertical, 4)
+                .background(Color.primary.opacity(0.038), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+    }
+
+    private func preference(_ value: MoraPreference, _ icon: String, _ detail: String) -> some View {
+        NavigationLink { NativeSettingsView(section: value) } label: { row(value.rawValue, icon, detail) }
+            .buttonStyle(MoraRowPressStyle())
+    }
+
+    private func route(_ title: String, _ icon: String, _ detail: String, _ path: String) -> some View {
+        Button { store.go(path) } label: { row(title, icon, detail) }
+            .buttonStyle(MoraRowPressStyle())
+    }
+
+    private func row(_ title: String, _ icon: String, _ detail: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.title3).frame(width: 26)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium))
+                Text(detail).font(.footnote).foregroundStyle(Color.moraTextSecondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
+        }
+        .foregroundStyle(Color.moraTextPrimary)
+        .padding(.vertical, 14).frame(minHeight: 68)
+        .contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+}
+
 struct NativeSettingsView: View {
     @EnvironmentObject private var store: NativeShellStore
     @ObservedObject private var themeManager = MoraThemeManager.shared
@@ -41,7 +113,9 @@ struct NativeSettingsView: View {
     @State private var failure: String?
     @State private var message: String?
     @State private var advanced = false
-    @State private var section = "all"
+    let section: MoraPreference
+
+    init(section: MoraPreference) { self.section = section }
     @AppStorage("mora.yandex.quality") private var quality = "high"
     @State private var showDjStylesSheet = false
     @State private var genreEffect = "club-vinyl-brake"
@@ -68,12 +142,8 @@ struct NativeSettingsView: View {
             }
             if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.moraSurface) }
             if settings != nil {
-                Section {
-                    MoraSwipePicker(choices: [("all", "Все"), ("sound", "Звук"), ("look", "Вид"), ("data", "Данные")], selection: $section)
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                if section == "all" { overview }
-                if section == "all" || section == "sound" {
-                    qualitySection
+                if section == .quality { qualitySection }
+                if section == .playback {
                     playback
                     Section {
                         NavigationLink {
@@ -83,9 +153,9 @@ struct NativeSettingsView: View {
                         }
                     }.listRowBackground(Color.moraSurface)
                 }
-                if section == "all" || section == "look" { appearance }
-                if section == "all" || section == "data" {
-                    downloads
+                if section == .appearance { appearance }
+                if section == .downloads { downloads }
+                if section == .data {
                     more
                     backups
                     Section {
@@ -99,7 +169,9 @@ struct NativeSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(Color.moraBackground)
         .tint(Color.moraMint)
-        .navigationTitle("Настройки")
+        .navigationTitle(section.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
         .accessibilityIdentifier("native-settings-screen")
         .toolbar {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
@@ -153,37 +225,6 @@ struct NativeSettingsView: View {
             Text("Для новых потоков Яндекса выбираем прямой FLAC, если он доступен в режиме Lossless. Иначе — MP3. YouTube, YT Music и SoundCloud могут передавать звук с потерями. Для файлов FLAC и ALAC выше 48 кГц показываем Hi-Res. Частота микшера — 48 кГц.")
         }
         .listRowBackground(Color.moraSurface)
-    }
-
-    private var overview: some View {
-        let yandexLinked = store.ui.wave.sources.contains(.yandex)
-        return Section {
-            HStack(spacing: 10) {
-                statPill("Яндекс", yandexLinked ? "Активен" : "Отключён", tint: yandexLinked ? .moraMint : .moraGold)
-                statPill("Треки", "\(store.library.count)", tint: .moraTextPrimary)
-                statPill("Офлайн", "\(store.offlineTrackCount)", tint: .moraTextPrimary)
-            }
-            .padding(.vertical, 4)
-            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-            .listRowBackground(Color.moraSurface)
-        }
-    }
-
-    private func statPill(_ label: String, _ value: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption.weight(.medium)).foregroundStyle(Color.moraTextSecondary)
-            Text(value)
-                .font(.subheadline.monospacedDigit().weight(.bold))
-                .foregroundStyle(tint)
-                .contentTransition(.numericText())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color.moraSurfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
     }
 
     private var autoMixSettings: some View {
@@ -320,10 +361,7 @@ struct NativeSettingsView: View {
         )
     }
     private var more: some View {
-        Section("Ещё") {
-            link("Синхронизация с ПК по Wi-Fi", "/lan-sync", "wifi", detail: "Handoff, пульт и обмен по локальной сети")
-            link("Звук", "/sound", "slider.vertical.3", detail: "Эквалайзер и пресеты")
-            link("Яндекс Музыка", "/sources", "person.crop.circle.fill", detail: "Аккаунт и синхронизация", tint: .moraGold)
+        Section("Медиатека") {
             Button { verifyLibrary() } label: {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: "checkmark.circle.fill", size: 28, tint: .moraMint)

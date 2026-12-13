@@ -223,7 +223,7 @@ struct NativeUiState: Equatable {
 }
 
 enum NativeScreen: Equatable { case home, more, liked, library, search, page, web }
-enum NativeTab: String, CaseIterable { case home, library, search }
+enum NativeTab: String, CaseIterable { case home, search, library, settings }
 
 /// The page's hash route decides what is on screen: ported routes are native, the rest stay web.
 enum NativeRoute {
@@ -250,6 +250,7 @@ enum NativeRoute {
     /// The highlighted tab, as in the web TabBar (apps/web/src/components/Layout.tsx).
     static func tab(_ path: String) -> NativeTab {
         func under(_ p: String) -> Bool { path == p || path.hasPrefix(p + "/") }
+        if path == "/settings" { return .settings }
         if path == "/liked" || path == "/downloads" { return .library }
         if path == "/search" || ["/catalog", "/yandex", "/public", "/soundcloud"].contains(where: under) { return .search }
         if under("/library") || under("/playlist") || under("/album") || under("/artist") { return .library }
@@ -260,6 +261,7 @@ enum NativeRoute {
         case .home: return "/"
         case .library: return "/library"
         case .search: return "/search"
+        case .settings: return "/settings"
         }
     }
 }

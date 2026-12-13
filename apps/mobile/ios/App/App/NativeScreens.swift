@@ -612,6 +612,7 @@ struct MoraSwipePicker: View {
                         .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
                         .foregroundStyle(key == selection ? Color.moraBackground : Color.moraTextSecondary)
                         .background {
+                            if key != selection { Capsule().fill(Color.primary.opacity(0.055)) }
                             if key == selection {
                                 Capsule().fill(Color.moraTextPrimary).matchedGeometryEffect(id: "selected", in: highlight)
                             }
@@ -852,6 +853,59 @@ private struct MoraDiscovery: View {
     }
 }
 
+struct MoraMasthead: View {
+    @EnvironmentObject private var store: NativeShellStore
+    var create: (() -> Void)? = nil
+    var settings = false
+
+    var body: some View {
+            HStack {
+                Button { store.go("/more") } label: {
+                    Image(systemName: "person.fill")
+                        .foregroundStyle(Color.black.opacity(0.82))
+                        .frame(width: 36, height: 36)
+                        .background(LinearGradient(colors: [Color.white, Color(red: 0.72, green: 0.81, blue: 1)], startPoint: .top, endPoint: .bottom), in: Circle())
+                        .frame(width: 44, height: 44)
+                }.accessibilityLabel("Профиль")
+                Spacer()
+                HStack(spacing: 8) {
+                    Path { p in
+                        p.move(to: CGPoint(x: 2, y: 17))
+                        p.addLine(to: CGPoint(x: 2, y: 7))
+                        p.addCurve(to: CGPoint(x: 12, y: 7), control1: CGPoint(x: 2, y: 0), control2: CGPoint(x: 12, y: 0))
+                        p.addLine(to: CGPoint(x: 12, y: 14))
+                        p.addCurve(to: CGPoint(x: 18, y: 14), control1: CGPoint(x: 12, y: 19), control2: CGPoint(x: 18, y: 19))
+                        p.addCurve(to: CGPoint(x: 26, y: 11), control1: CGPoint(x: 18, y: 4), control2: CGPoint(x: 26, y: 4))
+                        p.addLine(to: CGPoint(x: 26, y: 16))
+                    }.stroke(style: StrokeStyle(lineWidth: 4.7, lineCap: .round)).frame(width: 28, height: 20)
+                    Text("MORA").font(.subheadline.bold()).tracking(1.6)
+                }.opacity(0.76)
+                Spacer()
+                Button { if let create { create() } else { store.select(settings ? .home : .settings) } } label: {
+                    Image(systemName: settings ? "house" : create == nil ? "slider.horizontal.3" : "plus").frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
+                }.accessibilityLabel(settings ? "Главная" : create == nil ? "Настройки" : "Новый плейлист")
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.92))
+            .foregroundStyle(Color.moraTextPrimary)
+    }
+}
+
+struct MoraPageTitle: View {
+    let title: String
+    var create: (() -> Void)? = nil
+    var isSettings = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MoraMasthead(create: create, settings: isSettings)
+            Text(title).font(.largeTitle.weight(.semibold)).tracking(-1.25)
+                .foregroundStyle(Color.moraTextPrimary).accessibilityAddTraits(.isHeader)
+        }
+        .padding(.top, 12)
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    }
+}
+
 struct NativeHomeView: View {
     @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
     private var feed: MoraFeed { MoraFeed.resolve(savedCatalog, linked: store.ui.wave.yandex) }
@@ -985,28 +1039,7 @@ struct NativeHomeView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                Button { store.go("/more") } label: {
-                    Image(systemName: "person.fill").frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
-                }.accessibilityLabel("Профиль")
-                Spacer()
-                HStack(spacing: 8) {
-                    Path { p in
-                        p.move(to: CGPoint(x: 2, y: 17))
-                        p.addLine(to: CGPoint(x: 2, y: 7))
-                        p.addCurve(to: CGPoint(x: 12, y: 7), control1: CGPoint(x: 2, y: 0), control2: CGPoint(x: 12, y: 0))
-                        p.addLine(to: CGPoint(x: 12, y: 14))
-                        p.addCurve(to: CGPoint(x: 18, y: 14), control1: CGPoint(x: 12, y: 19), control2: CGPoint(x: 18, y: 19))
-                        p.addCurve(to: CGPoint(x: 26, y: 11), control1: CGPoint(x: 18, y: 4), control2: CGPoint(x: 26, y: 4))
-                        p.addLine(to: CGPoint(x: 26, y: 16))
-                    }.stroke(style: StrokeStyle(lineWidth: 4.7, lineCap: .round)).frame(width: 28, height: 20)
-                    Text("MORA").font(.subheadline.bold()).tracking(1.6)
-                }.opacity(0.76)
-                Spacer()
-                Button { store.go("/settings") } label: {
-                    Image(systemName: "gearshape").frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
-                }.accessibilityLabel("Настройки")
-            }
+            MoraMasthead()
             Text(greetingText).font(.system(.title3, design: appearance.font.design, weight: .medium))
         }.foregroundStyle(Color.moraTextPrimary)
     }
@@ -1082,7 +1115,7 @@ struct NativeHomeView: View {
                 let tint = item.3 ? Color.moraGold : accent
                 Button { store.go(item.0) } label: {
                     HStack(spacing: 12) {
-                        NativeIconBadge(symbol: item.2, size: 38, tint: tint)
+                        Image(systemName: item.2).font(.title3).foregroundStyle(tint).frame(width: 26)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.1).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             if let detail = item.4 { Text(detail).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1) }
@@ -1091,8 +1124,7 @@ struct NativeHomeView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
-                    .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
+                    .background(LinearGradient(colors: [tint.opacity(0.13), Color.primary.opacity(0.035)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(MoraPressStyle())
@@ -1242,15 +1274,20 @@ struct NativeHomeView: View {
         }
     }
 
-    private var playlists: some View {
+    private var playlists: some View { MoraPlaylistRail() }
+}
+
+private struct MoraPlaylistRail: View {
+    @EnvironmentObject private var store: NativeShellStore
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Плейлисты").font(titleFont(.title3)).accessibilityAddTraits(.isHeader)
+                Text("Плейлисты").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if store.playlists.count > 6 {
                     Button { store.go("/library/playlists") } label: {
                         HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraTextSecondary).frame(minHeight: 44)
                     }
                     .buttonStyle(MoraPressStyle())
                     .accessibilityLabel("Все плейлисты")
@@ -1704,8 +1741,8 @@ struct NativeTrackRow: View {
                                 .accessibilityHidden(true)
                         }
                         Text(track.artist).font(.subheadline).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
-                        MoraOrigin(source: track.provider).fixedSize()
                     }
+                    MoraOrigin(source: track.provider)
                 }
                 Spacer(minLength: 4)
                 if track.liked {
@@ -1936,6 +1973,22 @@ struct NativeSearchView: View {
 
     var body: some View {
         List {
+            MoraPageTitle(title: "Поиск")
+            HStack(spacing: 12) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Color.moraTextSecondary)
+                TextField("Трек, исполнитель или ссылка", text: $store.searchQuery)
+                    .accessibilityLabel("Поиск музыки")
+                    .submitLabel(.search).onSubmit { remember() }
+                if !store.searchQuery.isEmpty {
+                    Button { store.searchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("Очистить поиск")
+                }
+            }
+            .padding(.leading, 17).padding(.trailing, 4)
+            .frame(minHeight: 52)
+            .background(Color.primary.opacity(0.075), in: Capsule())
+            .listRowSeparator(.hidden).listRowBackground(Color.clear)
             filters
             if let title = store.ui.preparing {
                 HStack(spacing: 10) {
@@ -1985,15 +2038,13 @@ struct NativeSearchView: View {
                 ForEach(sources, id: \.self) { value in
                     if !query.isEmpty || source == "yandex" { remoteSection(value) }
                 }
-                if query.isEmpty && source != "yandex" { browseGrid }
+                if query.isEmpty && source != "yandex" { searchSuggestions }
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).background(Color.moraBackground)
         .scrollDismissesKeyboard(.interactively)
-        .searchable(text: $store.searchQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Трек, исполнитель, альбом или ссылка")
-        .autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
-        .onSubmit(of: .search) { remember() }
-        .navigationTitle(source == "yandex" ? "Яндекс Музыка" : "Поиск")
+        .autocorrectionDisabled().textInputAutocapitalization(.never)
+        .toolbar(.hidden, for: .navigationBar)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: loadingTrackId)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: searching.count)
         .task(id: "\(key)|\(store.offline)") {
@@ -2170,44 +2221,63 @@ struct NativeSearchView: View {
             }
         }
     }
-    private var browseGrid: some View {
-        let cards: [(title: String, symbol: String, path: String, gold: Bool)] = [
-            ("Любимое", "heart.fill", "/liked", false),
-            ("Плейлисты", "music.note.list", "/library/playlists", false),
-            ("Артисты", "music.mic", "/library/artists", true),
-            ("Альбомы", "square.stack", "/library/albums", true),
-        ]
-        return Section {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(cards, id: \.path) { card in
-                    let accent = card.gold ? Color.moraGold : Color.moraMint
-                    Button { store.go(card.path) } label: {
-                        ZStack(alignment: .bottomLeading) {
-                            LinearGradient(colors: [accent.opacity(0.2), Color.moraSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
-                            Image(systemName: card.symbol)
-                                .font(.system(size: 32, weight: .semibold))
-                                .foregroundStyle(accent.opacity(0.28))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                                .padding(12)
-                            Text(card.title)
-                                .font(.headline.bold())
-                                .foregroundStyle(.white)
-                                .padding(12)
+    @ViewBuilder private var searchSuggestions: some View {
+        let artists = store.favoriteArtists
+        let tracks = store.recentlyPlayedTracks
+        if !artists.isEmpty {
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(artists.prefix(6), id: \.name) { item in
+                            Button {
+                                let key = item.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                                store.openCatalog("/artist/" + key, title: item.name, cover: item.cover, isArtist: true)
+                            } label: {
+                                VStack(spacing: 8) {
+                                    NativeCover(url: store.artistPhotos[item.name] ?? item.cover, size: 78, radius: 39, monogram: item.name)
+                                    Text(item.name).font(.caption.weight(.medium)).lineLimit(1)
+                                }.frame(width: 84)
+                            }.buttonStyle(MoraPressStyle())
                         }
-                        .frame(height: 76)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75))
                     }
-                    .buttonStyle(MoraPressStyle())
-                }
+                }.scrollClipDisabled()
+            } header: {
+                HStack {
+                    Text("Артисты").font(.title3.weight(.semibold))
+                    Spacer()
+                    if artists.count > 6 {
+                        Button("Показать ещё") { store.go("/library/artists") }.font(.footnote).frame(minHeight: 44)
+                    }
+                }.textCase(nil).foregroundStyle(Color.moraTextPrimary)
             }
-            .padding(.top, 4)
-        } header: {
-            Text("Обзор")
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
         }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        if !tracks.isEmpty {
+            Section {
+                ForEach(Array(tracks.prefix(6).enumerated()), id: \.element.id) { index, track in
+                    NativeTrackRow(track: track) { store.play(tracks, at: index, type: "library", label: "Недавно слушали") }
+                }
+            } header: {
+                HStack {
+                    Text("Недавно слушали").font(.title3.weight(.semibold))
+                    Spacer()
+                    if tracks.count > 6 {
+                        Button("Показать ещё") { store.go("/history") }.font(.footnote).frame(minHeight: 44)
+                    }
+                }.textCase(nil).foregroundStyle(Color.moraTextPrimary)
+            }.listRowBackground(Color.clear).listRowSeparator(.hidden)
+        } else if artists.isEmpty && recent.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "waveform").font(.largeTitle).accessibilityHidden(true)
+                Text("Что послушаем?").font(.title2.weight(.semibold))
+                Text("Введите название или вставьте ссылку").font(.subheadline)
+                    .foregroundStyle(Color.moraTextSecondary).multilineTextAlignment(.center)
+            }
+            .padding(.vertical, 60).frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
     }
+
     private var localSection: some View {
         let matches = localMatches
         return Section("Моя музыка") {
@@ -2765,6 +2835,10 @@ struct NativeMoreView: View {
 
 
 struct NativeLibraryView: View {
+    @State private var filter = "all"
+    @State private var creating = false
+    @State private var playlistName = ""
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var store: NativeShellStore
 
     private static func encoded(_ value: String) -> String {
@@ -2790,8 +2864,13 @@ struct NativeLibraryView: View {
 
     var body: some View {
         let recentTracks = Array(store.recentLibraryTracks.prefix(6).enumerated())
+        let all = filter == "all"
         List {
-            Section {
+            MoraPageTitle(title: "Медиатека", create: { playlistName = ""; creating = true })
+            MoraSwipePicker(choices: [("all", "Всё"), ("lists", "Плейлисты"), ("artists", "Артисты"), ("tracks", "Треки"), ("albums", "Альбомы")], selection: $filter)
+                .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+            if all {
                 HStack(spacing: 12) {
                     collectionShortcut("Любимое", count: store.liked.count, path: "/liked",
                                        symbol: "heart.fill", color: Color(red: 0.60, green: 0.22, blue: 0.34))
@@ -2800,14 +2879,23 @@ struct NativeLibraryView: View {
                 }
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-                destination("Плейлисты", "music.note.list", "/library/playlists", count: store.playlists.count)
-                destination("Артисты", "music.mic", "/library/artists", count: store.artistCount)
-                destination("Альбомы", "square.stack.fill", "/library/albums", count: store.albumCount)
-                destination("Песни", "music.note", "/library/tracks", count: store.library.count)
             }
-            .listSectionSeparator(.hidden)
-
-            if !likedArtists.isEmpty {
+            if all || filter == "lists" {
+                if !store.playlists.isEmpty {
+                    MoraPlaylistRail().listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                destination("Управление плейлистами", "music.note.list", "/library/playlists", count: store.playlists.count)
+            }
+            if all {
+                destination("Яндекс Музыка", "waveform", "/sources", count: 0)
+            }
+            if all || filter == "albums" {
+                destination("Альбомы", "square.stack", "/library/albums", count: store.albumCount)
+            }
+            if all || filter == "artists" {
+                destination("Все артисты", "music.mic", "/library/artists", count: store.artistCount)
+            }
+            if (all || filter == "artists") && !likedArtists.isEmpty {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
@@ -2849,7 +2937,10 @@ struct NativeLibraryView: View {
                 }
             }
 
-            if !recentTracks.isEmpty {
+            if all || filter == "tracks" {
+                destination("Все треки", "music.note", "/library/tracks", count: store.library.count)
+            }
+            if (all || filter == "tracks") && !recentTracks.isEmpty {
                 Section {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 18) {
                         ForEach(recentTracks, id: \.element.id) { index, track in
@@ -2903,14 +2994,15 @@ struct NativeLibraryView: View {
             }
             .ignoresSafeArea()
         }
-        .navigationTitle("Медиатека")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { store.go("/more") } label: {
-                    Image(systemName: "ellipsis.circle").foregroundStyle(Color.moraTextPrimary.opacity(0.85))
-                }
-                .accessibilityLabel("Ещё и настройки")
-            }
+        .toolbar(.hidden, for: .navigationBar)
+        .animation(reduced ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: filter)
+        .alert("Новый плейлист", isPresented: $creating) {
+            TextField("Название", text: $playlistName)
+            Button("Отмена", role: .cancel) {}
+            Button("Создать") {
+                let name = playlistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                store.run("act", ["name": "createPlaylist", "args": ["value": name]])
+            }.disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -2934,7 +3026,7 @@ struct NativeLibraryView: View {
     private func destination(_ title: String, _ symbol: String, _ path: String, count: Int) -> some View {
         Button { store.go(path) } label: {
             HStack(spacing: 14) {
-                NativeIconBadge(symbol: symbol, size: 30, tint: .moraMint)
+                Image(systemName: symbol).frame(width: 26).foregroundStyle(Color.moraTextPrimary)
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Color.moraTextPrimary)
                 Spacer()
                 if count > 0 {
@@ -2949,6 +3041,6 @@ struct NativeLibraryView: View {
         }
         .buttonStyle(MoraRowPressStyle())
         .listRowBackground(Color.clear)
-        .listRowSeparatorTint(Color.moraBorder)
+        .listRowSeparator(.hidden)
     }
 }

@@ -1485,9 +1485,7 @@ struct NativePlayerView: View {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
                         .buttonStyle(MoraPressStyle(scale: 0.88))
                     Spacer()
-                    Text(model.offline ? "Нет сети" : "Сейчас играет")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(primaryInk.opacity(0.65))
+                    queueHeading
                     Spacer()
                     Menu {
                         trackMenuItems(s)
@@ -1568,9 +1566,7 @@ struct NativePlayerView: View {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
                         .buttonStyle(MoraPressStyle(scale: 0.88))
                     Spacer()
-                    Text(model.offline ? "Нет сети" : "Сейчас играет")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(primaryInk.opacity(0.65))
+                    queueHeading
                     Spacer()
                     Menu {
                         trackMenuItems(s)
@@ -1604,6 +1600,24 @@ struct NativePlayerView: View {
         }
     }
 
+    private var queueHeading: some View {
+        let context = NativeQueueController.shared.context.label
+        let title = model.offline ? "Нет сети" : context.isEmpty ? "Сейчас играет" : context
+        return Button {
+            panel = queueOpen ? .cover : .queue
+        } label: {
+            HStack(spacing: 6) {
+                Text(queueOpen ? "Очередь" : title).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                    .rotationEffect(.degrees(queueOpen ? 180 : 0))
+            }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(primaryInk.opacity(0.87))
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityHint(queueOpen ? "Вернуться к обложке" : "Открыть очередь")
+    }
+
     private var bottomActionsBar: some View {
         HStack {
             Button {
@@ -1621,15 +1635,25 @@ struct NativePlayerView: View {
             .accessibilityLabel(showLyrics ? "Скрыть текст" : "Текст песни")
             .accessibilityAddTraits(showLyrics ? .isSelected : [])
             Spacer()
-            sleepMenu
-            Spacer()
-            IconButton(symbol: "dot.radiowaves.left.and.right", label: "Волна по треку") { model.trackWave() }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
+            if queueOpen {
+                sleepMenu
+                Spacer()
+                RoutePicker().frame(width: 44, height: 44)
+            } else {
+                Button { model.trackWave() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform").font(.headline)
+                        Text("Волна по треку").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.78)
+                    }
+                    .padding(.horizontal, 16).frame(minHeight: 44)
+                    .background(primaryInk.opacity(0.11), in: Capsule())
+                }
+                .buttonStyle(MoraPressStyle(scale: 0.94))
+                .disabled(model.state.trackId.isEmpty)
                 .accessibilityIdentifier("player.trackWave")
+            }
             Spacer()
-            RoutePicker().frame(width: 44, height: 44)
-            Spacer()
-            IconButton(symbol: "list.bullet", label: queueOpen ? "Показать обложку" : "Очередь") {
+            IconButton(symbol: "music.note.list", label: queueOpen ? "Показать обложку" : "Очередь") {
                 panel = (panel == .queue) ? .cover : .queue
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
@@ -1734,16 +1758,16 @@ struct NativePlayerView: View {
                     .accessibilityHint("Открыть альбом").accessibilityIdentifier("player.album")
                 artistLine
             }.frame(maxWidth: .infinity, alignment: .leading)
-            IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
-                .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
-                .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
-                .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
             IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: model.reaction < 0 ? "Убрать дизлайк" : "Не нравится") { model.react(-1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
                 .symbolEffect(.bounce, value: !reduceMotion && model.reaction < 0)
                 .foregroundStyle(model.reaction < 0 ? Color.moraGold : primaryInk.opacity(0.7))
                 .accessibilityValue(model.reaction < 0 ? "Включено" : "Выключено")
+            IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
+                .buttonStyle(MoraPressStyle(scale: 0.88))
+                .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
+                .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
+                .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.state.entryId)
     }
@@ -1954,26 +1978,40 @@ struct NativePlayerView: View {
             .layoutPriority(-1)
     }
 
+    private func modeButton(_ mode: String, icon: String, label: String, selected: Bool) -> some View {
+        Button { model.playbackMode(mode) } label: {
+            Image(systemName: icon).font(.body.weight(.semibold))
+                .foregroundStyle(selected ? accent : primaryInk.opacity(0.58))
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(MoraPressStyle(scale: 0.88))
+        .disabled(model.changingMode)
+        .accessibilityLabel(label)
+        .accessibilityValue(selected ? "Включено" : "Выключено")
+    }
+
     private func transport(playing: Bool, compact: Bool = false) -> some View {
-        let sideSize: CGFloat = compact ? 26 : 34
+        let sideSize: CGFloat = compact ? 23 : 28
         let playSize: CGFloat = compact ? 24 : 30
-        let sideFrame: CGFloat = compact ? 48 : 64
+        let sideFrame: CGFloat = compact ? 44 : 52
         let playFrame: CGFloat = compact ? 56 : 68
-        return HStack {
-            Spacer()
+        return HStack(spacing: 0) {
+            modeButton("shuffle", icon: "shuffle", label: "Перемешать", selected: model.modes.shuffle)
+                .disabled(!model.modes.canShuffle)
+            Spacer(minLength: 0)
             Button {
                 swipeDirection = -1
                 prevTapCount &+= 1
                 model.transport("previoustrack")
             } label: {
-                Image(systemName: "backward.fill")
+                Image(systemName: "backward.end.fill")
                     .symbolEffect(.bounce, value: prevTapCount)
                     .font(.system(size: sideSize))
                     .frame(width: sideFrame, height: sideFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel("Предыдущий")
-            Spacer()
+            Spacer(minLength: 0)
             Button { model.transport(playing ? "pause" : "play") } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.system(size: playSize, weight: .semibold))
                     .frame(width: playFrame, height: playFrame)
@@ -1982,20 +2020,22 @@ struct NativePlayerView: View {
             .foregroundStyle(Color.black)
             .background(.white, in: RoundedRectangle(cornerRadius: playFrame * 0.34, style: .continuous))
             .accessibilityLabel(playing ? "Пауза" : "Играть")
-            Spacer()
+            Spacer(minLength: 0)
             Button {
                 swipeDirection = 1
                 nextTapCount &+= 1
                 model.transport("nexttrack")
             } label: {
-                Image(systemName: "forward.fill")
+                Image(systemName: "forward.end.fill")
                     .symbolEffect(.bounce, value: nextTapCount)
                     .font(.system(size: sideSize))
                     .frame(width: sideFrame, height: sideFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel("Следующий")
-            Spacer()
+            Spacer(minLength: 0)
+            modeButton("repeat", icon: model.modes.repeatMode == "one" ? "repeat.1" : "repeat",
+                       label: model.modes.repeatLabel, selected: model.modes.repeatMode != "off")
         }
     }
 }
