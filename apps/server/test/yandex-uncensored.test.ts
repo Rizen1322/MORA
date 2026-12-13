@@ -4,21 +4,11 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { YandexUncensored, validateUncensoredMediaUrl } from '../src/providers/yandex-uncensored.ts';
 
-const OWN_URL = 'https://raw.githubusercontent.com/Iakovyt/Yandex-Music-UnCensored-Data/refs/heads/main/catalog.json';
 const FCK_URL = 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json';
-const FK_URL = 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json';
 const ownTrack = (id: number) => `https://raw.githubusercontent.com/Iakovyt/Yandex-Music-UnCensored-Data/refs/heads/main/tracks/${id}`;
 const fckTrack = (id: number) => `https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/${id}`;
 const fkTrack = (id: number) => `https://raw.githubusercontent.com/fcensor-data/FkCensorData_02/refs/heads/main/tracks/${id}`;
 
-const ownDoc = JSON.stringify({
-  version: '0.2.0',
-  tracks: [
-    { id: 111, status: 'verified', url: ownTrack(111), durationMs: 3000 },
-    { id: 222, status: 'pending_review', url: ownTrack(222) },
-    { id: 666, status: 'verified', url: 'https://evil.example/tracks/666' },
-  ],
-});
 const fckDoc = JSON.stringify({
   sources: [{
     supportedVersions: '>=2.0.0',
@@ -29,16 +19,6 @@ const fckDoc = JSON.stringify({
     }],
   }],
 });
-const fkDoc = JSON.stringify({
-  sources: [{
-    tracks: {},
-    tracksStorages: [
-      { urlTemplate: 'raw.githubusercontent.com/fcensor-data/FkCensorData_02/refs/heads/main/tracks/%%', trackIds: [444, { id: 777 }] },
-      { urlTemplate: 'evil.example/tracks/%%', trackIds: [999] },
-    ],
-  }],
-});
-
 describe('restored-audio catalog', () => {
   const dirs: string[] = [];
   const makeDir = () => {
@@ -48,17 +28,16 @@ describe('restored-audio catalog', () => {
   };
   afterAll(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
 
-  const documents = (): Record<string, string> => ({ [OWN_URL]: ownDoc, [FCK_URL]: fckDoc, [FK_URL]: fkDoc });
   const fetchText = async (url: string) => {
-    const text = documents()[url];
+    const text = url === FCK_URL ? fckDoc : null;
     if (!text) throw new Error('unexpected fixture URL');
     return text;
   };
 
   it('accepts only the audited repositories and exact numeric IDs', () => {
-    expect(validateUncensoredMediaUrl(ownTrack(111), '111').hostname).toBe('raw.githubusercontent.com');
+    expect(() => validateUncensoredMediaUrl(ownTrack(111), '111')).toThrow();
     expect(validateUncensoredMediaUrl(fckTrack(111), '111').pathname).toContain('/tracks/111');
-    expect(validateUncensoredMediaUrl(fkTrack(111), '111').pathname).toContain('/tracks/111');
+    expect(() => validateUncensoredMediaUrl(fkTrack(111), '111')).toThrow();
     for (const bad of [
       `https://evil.example/tracks/111`,
       `https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/111?x=1`,
@@ -66,23 +45,23 @@ describe('restored-audio catalog', () => {
       `http://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/111`,
       `https://raw.githubusercontent.com/fcensor-data/FkCensorData_999/refs/heads/main/tracks/111`,
     ]) expect(() => validateUncensoredMediaUrl(bad, '111')).toThrow();
-    expect(() => validateUncensoredMediaUrl(ownTrack(111), '112')).toThrow();
+    expect(() => validateUncensoredMediaUrl(fckTrack(111), '112')).toThrow();
   });
 
-  it('orders candidates own → FckCensor → FkCensor and ignores unverified or foreign URLs', async () => {
+  it('requests only FckCensorData and ignores removed mirrors', async () => {
     let now = Date.now();
     const catalog = new YandexUncensored({ dataDir: makeDir(), enabled: () => true, now: () => now, fetchText });
     const first = await catalog.candidates('111');
-    expect(first[0]).toBe(ownTrack(111));
+    expect(first).toEqual([fckTrack(111)]);
     expect(first).toContain(fckTrack(111));
     expect(first).not.toContain(fkTrack(111));
     expect(await catalog.candidates('222')).toEqual([]);
     expect(await catalog.candidates('333')).toEqual([fckTrack(333)]);
-    expect(await catalog.candidates('444')).toEqual([fkTrack(444)]);
+    expect(await catalog.candidates('444')).toEqual([]);
     expect(await catalog.candidates('666')).toEqual([fckTrack(666)]);
     expect(await catalog.candidates('999')).toEqual([]);
     expect(await catalog.candidates('not-a-track')).toEqual([]);
-    expect(catalog.status()).toMatchObject({ ready: true, entries: 5, counts: { own: 1, fck: 3, fk: 2 }, error: null });
+    expect(catalog.status()).toMatchObject({ ready: true, entries: 3, counts: { own: 0, fck: 3, fk: 0 }, error: null });
     expect(now).toBeGreaterThan(0);
   });
 
@@ -105,24 +84,26 @@ describe('restored-audio catalog', () => {
     expect(await catalog.candidates('111')).toContain(own);
   });
 
-  it('verifies the first native candidate and keeps the rest as an unchecked fallback', async () => {
-    const heads: Record<string, boolean> = { [ownTrack(111)]: true, [fckTrack(111)]: false };
+  it('never probes another repository when the recording is missing', async () => {
+    const calls: string[] = [];
     const catalog = new YandexUncensored({
-      dataDir: makeDir(), enabled: () => true, fetchText,
-      head: async (url) => heads[url] === true,
+      dataDir: makeDir(), enabled: () => true,
+      fetchText: async url => { calls.push(url); return fetchText(url); },
+      head: async url => { calls.push(url); return false; },
     });
-    expect(await catalog.nativeCandidates('111')).toEqual([ownTrack(111), fckTrack(111)]);
+    expect(await catalog.nativeCandidates('111')).toEqual([]);
+    expect(calls).toEqual([FCK_URL, fckTrack(111)]);
   });
 
   it('reuses a valid disk cache when the network is unavailable', async () => {
     const dataDir = makeDir();
     const first = new YandexUncensored({ dataDir, enabled: () => true, fetchText });
-    expect(await first.candidates('444')).toEqual([fkTrack(444)]);
+    expect(await first.candidates('333')).toEqual([fckTrack(333)]);
     const second = new YandexUncensored({
       dataDir, enabled: () => true,
       fetchText: async () => { throw new Error('offline'); },
     });
-    expect(await second.candidates('444')).toEqual([fkTrack(444)]);
+    expect(await second.candidates('333')).toEqual([fckTrack(333)]);
     expect(second.status().error).toBeNull();
   });
 
@@ -136,7 +117,7 @@ describe('restored-audio catalog', () => {
       dataDir, enabled: () => true, now: () => now,
       fetchText: async () => { throw new Error('offline'); },
     });
-    expect(await second.candidates('111')).toContain(ownTrack(111));
+    expect(await second.candidates('111')).toContain(fckTrack(111));
     expect(second.status().error).toBe('offline');
   });
 
