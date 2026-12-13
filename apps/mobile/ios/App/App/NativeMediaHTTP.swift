@@ -49,6 +49,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         }
     }
     private final class Representation: @unchecked Sendable {
+        var initial: Data?
         var etag: String?
         var url: URL?
     }
@@ -72,6 +73,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     private final class MemoryTransfer {
         let limit: Int, ticket: NativePreparationTicket
         let completion: (Result<Data, Error>) -> Void
+        var capture: Representation?
         var buffer = Data()
         init(limit: Int, ticket: NativePreparationTicket, completion: @escaping (Result<Data, Error>) -> Void) {
             self.limit = limit; self.ticket = ticket; self.completion = completion
@@ -106,8 +108,25 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     }
     /// sink receives the bytes as they arrive (progressive decoding); the whole file is still written.
     /// Automatically retries transient connection losses up to 2 times using HTTP Range resume.
+    struct Prefix {
+        let bytes: Data
+        let etag: String
+        let url: URL
+    }
+
+    /// Keep a small, strongly validated beginning only. Never splice a new rendition into it.
+    func prefix(_ url: URL, ticket: NativePreparationTicket) async throws -> Prefix? {
+        guard valid(url), !ticket.cancelled else { return nil }
+        let length = 65536
+        let info = Representation()
+        let bytes = try await dataAttempt(url, headers: ["Range": "bytes=0-65535", "Accept-Encoding": "identity"],
+                                          limit: length, ticket: ticket, timeout: 3, capture: info)
+        guard bytes.count == length, let tag = info.etag, let final = info.url else { return nil }
+        return Prefix(bytes: bytes, etag: tag, url: final)
+    }
+
     func download(_ url: URL, to destination: URL, headers: [String: String] = [:], limit: Int = 128 * 1024 * 1024,
-                  ticket: NativePreparationTicket, sink: ((Data) -> Void)? = nil) async throws {
+                  ticket: NativePreparationTicket, sink: ((Data) -> Void)? = nil, prefix: Prefix? = nil) async throws {
         guard valid(url), limit > 0 else { throw Failure.invalidURL }
         if ticket.cancelled { throw Failure.cancelled }
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw Failure.network }
@@ -122,6 +141,14 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         if let header = headers.first(where: { $0.key.caseInsensitiveCompare("Range") == .orderedSame })?.value {
             guard header.hasPrefix("bytes="), let range = Self.byteRange(header.dropFirst(6)), sink == nil else { throw Failure.invalidRange }
             requestedRange = range
+        }
+        if let prefix, requestedRange == nil, prefix.bytes.count < limit {
+            representation.initial = prefix.bytes
+            representation.url = prefix.url
+            representation.etag = prefix.etag
+            let handle = try FileHandle(forWritingTo: partial)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: prefix.bytes)
         }
         var lastError: Error?
         for attempt in 0..<3 {
@@ -204,7 +231,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     }
 
     private func dataAttempt(_ url: URL, headers: [String: String], limit: Int,
-                             ticket: NativePreparationTicket, timeout: TimeInterval?) async throws -> Data {
+                             ticket: NativePreparationTicket, timeout: TimeInterval?, capture: Representation? = nil) async throws -> Data {
         try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
                 delegateQueue.addOperation {
@@ -216,6 +243,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                     let task = self.session.dataTask(with: request)
                     task.priority = URLSessionTask.highPriority
                     self.memoryTransfers[task.taskIdentifier] = MemoryTransfer(limit: limit, ticket: ticket, completion: { continuation.resume(with: $0) })
+                    self.memoryTransfers[task.taskIdentifier]?.capture = capture
                     ticket.add(task); task.resume()
                 }
             }
@@ -253,6 +281,14 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                 finishMemory(dataTask, .failure(Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0)))
                 completionHandler(.cancel); return
             }
+            if let capture = transfer.capture {
+                guard let partial = Self.contentRange(response), partial.range == 0...65535, partial.total > 65536,
+                      let tag = response.value(forHTTPHeaderField: "ETag"), tag.hasPrefix("\""), tag.hasSuffix("\"") else {
+                    finishMemory(dataTask, .failure(Failure.invalidRange)); completionHandler(.cancel); return
+                }
+                capture.etag = tag
+                capture.url = response.url
+            }
             guard response.expectedContentLength <= Int64(transfer.limit) else {
                 finishMemory(dataTask, .failure(Failure.tooLarge)); completionHandler(.cancel); return
             }
@@ -276,7 +312,8 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                 transfer.endOffset = partial.total
             } else {
                 if transfer.resumeOffset > 0 {
-                    guard transfer.sink == nil else { throw Failure.invalidRange }
+                    guard transfer.sink == nil || transfer.representation.initial != nil else { throw Failure.invalidRange }
+                    transfer.representation.initial = nil
                     try transfer.file.truncate(atOffset: 0)
                     try transfer.file.seek(toOffset: 0)
                     transfer.bytes = 0
@@ -286,6 +323,10 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             }
             guard (transfer.endOffset ?? 0) <= transfer.limit,
                   response.expectedContentLength <= Int64(transfer.limit - transfer.bytes) else { throw Failure.tooLarge }
+            if let initial = transfer.representation.initial {
+                transfer.representation.initial = nil
+                transfer.sink?(initial)
+            }
             completionHandler(.allow)
         } catch {
             finish(dataTask, .failure(error)); completionHandler(.cancel)

@@ -1175,6 +1175,17 @@ struct NativePageView: View {
             else { value = try await store.call(waveSource == nil ? "page" : "waveSettings", waveSource.map { ["source": $0.wrappedValue.rawValue] } ?? [:]) }
             guard !Task.isCancelled else { return }
             page = NativePage(value)
+            if activePath.hasPrefix("/catalog/"), let page {
+                outer: for section in page.sections {
+                    for row in section.rows {
+                        if case .item(_, _, _, _, _, _, let act, _, _) = row,
+                           act?.name == "catalogPlay", let tracks = act?.args["tracks"] as? [[String: Any]] {
+                            store.primeYandex(tracks)
+                            break outer
+                        }
+                    }
+                }
+            }
             await loadAlbumTransitions(page)
             pendingToggles.removeAll()
             pendingChoices.removeAll()

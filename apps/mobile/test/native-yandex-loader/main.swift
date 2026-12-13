@@ -14,6 +14,10 @@ enum NativePreparationFiles { static let attributes: [FileAttributeKey: Any] = [
 final class NativePreparationTicket { var cancelled = false }
 final class NativeMediaHTTP {
     enum Failure: Error { case cancelled, http(Int), transport(Int), network, tooLarge }
+    struct Prefix {}
+    func prefix(_ url: URL, ticket: NativePreparationTicket) async throws -> Prefix? { Prefix() }
+    var reused = false
+    var stale = false
     var missing = false
     var requests = 0
 
@@ -30,7 +34,8 @@ final class NativeMediaHTTP {
     }
 
     func download(_ url: URL, to file: URL, headers: [String: String], limit: Int = 0, ticket: NativePreparationTicket,
-                  sink: ((Data) -> Void)? = nil) async throws {
+                  sink: ((Data) -> Void)? = nil, prefix: Prefix? = nil) async throws {
+        if prefix != nil { reused = true; if stale { throw Failure.http(403) } }
         precondition(headers.isEmpty)
         if missing && url.host == "raw.githubusercontent.com" { throw Failure.http(404) }
         try Data(url.lastPathComponent.utf8).write(to: file)
@@ -62,6 +67,17 @@ Task {
         try await check([], "economy", "128")
         try await check([], "lossless", "900")
         precondition(http.requests == 6)
+        UserDefaults.standard.set("high", forKey: "mora.yandex.quality")
+        await loader.warmYandex("103:10", ticket: NativePreparationTicket())
+        await loader.warmYandex("103:10", ticket: NativePreparationTicket())
+        try await check([], "economy", "128")
+        precondition(!http.reused && http.requests == 8)
+        try await check([], "high", "320")
+        precondition(http.reused && http.requests == 8)
+        http.stale = true
+        await loader.warmYandex("103:10", ticket: NativePreparationTicket())
+        try await check([], "high", "320")
+        precondition(http.requests == 10)
         print("Native loader: mirror, HTTP 404, missing substitute and quality selection passed")
         exit(0)
     } catch { fatalError(error.localizedDescription) }

@@ -135,6 +135,7 @@ extension NativeShellStore {
 
         let first = ordered.removeFirst()
         let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? defaultProvider
+        if firstProvider == "yandex" { primeYandex([first], tapped: true) }
         let firstId = try await ensureSearchTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
         guard gen == searchPlayGeneration, station == NativeQueueController.shared.waveRequestId else { return }
         try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
@@ -829,6 +830,13 @@ private struct MoraDiscovery: View {
         .onChange(of: store.homeFilters) { _, _ in
             if feed != .yandex { cache.removeAll(); retry += 1 }
         }
+        .task(id: "\(feed.rawValue)-\(store.offline)-\(store.homeFilters.seeds)") {
+            guard showWave, feed == .yandex, !store.offline else { return }
+            do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+            if let id = await NativeQueueController.shared.previewYandexStart(), !Task.isCancelled {
+                store.primeYandex([["externalId": id]], tapped: true, probe: false)
+            }
+        }
         .task(id: "\(feed.rawValue)-\(retry)-\(store.offline)-\(seed)") { await reload(feed) }
     }
 
@@ -905,6 +913,7 @@ private struct MoraDiscovery: View {
         } catch { failure = error.localizedDescription }
         guard !Task.isCancelled, feed == key else { return }
         let combined = key.combine(batches)
+        if key == .yandex { store.primeYandex(combined) }
         let items = key == .yandex ? combined : NativeWaveState.ranked(combined, filters: filters, library: store.byId)
         if items.isEmpty {
             error = failure ?? "Сейчас нет доступных треков."
@@ -3059,6 +3068,9 @@ struct NativeSearchView: View {
             }
             guard key == requested, !Task.isCancelled else { return }
             guard let found = NativeSearchResults(value) else { throw NativeShellError.page }
+            if source == "yandex", !more, let session = store.catalog.searchSession(found.session) {
+                store.primeYandex(session.items)
+            }
             if reduceMotion { results[source] = found }
             else { withAnimation(.easeOut(duration: 0.18)) { results[source] = found } }
         } catch { if key == requested && !Task.isCancelled { errors[source] = Self.message(error) } }
@@ -3604,5 +3616,42 @@ struct MoraGlowWaveSheet: View {
             if own && store.ui.wave.active != .own { store.run("wave", ["source": "own"]) }
             dismiss()
         } catch { self.error = "Не удалось сохранить настройки. Попробуйте ещё раз." }
+    }
+}
+
+
+extension NativeShellStore {
+    @MainActor func primeYandex(_ items: [[String: Any]], tapped: Bool = false, probe: Bool = true) {
+        guard !offline, ui.wave.yandex else { return }
+        let ids = items.prefix(2).compactMap { item -> String? in
+            guard item["playable"] as? Bool != false,
+                  let id = (item["externalId"] ?? item["id"]) as? String,
+                  id.range(of: "^[0-9]{1,24}(:[0-9]{1,24})?$", options: .regularExpression) != nil else { return nil }
+            return id
+        }
+        guard !ids.isEmpty else { return }
+        let generation = catalog.yandexGeneration
+        if !tapped { pendingYandexWarm?.cancel() }
+        let job = Task { @MainActor [weak self] in
+            if !tapped {
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            }
+            guard let self, !self.offline, self.ui.wave.yandex, self.catalog.yandexGeneration == generation,
+                  UIApplication.shared.applicationState == .active else { return }
+            await withTaskGroup(of: Void.self) { group in
+                if probe {
+                    group.addTask {
+                        _ = try? await NativeServerApp.request("POST", "/api/providers/yandex/warm", body: ["ids": ids], timeout: 3)
+                    }
+                }
+                for id in ids {
+                    group.addTask {
+                        guard !Task.isCancelled else { return }
+                        await NativeMediaLoader(http: .sharedHTTPS).warmYandex(id, ticket: NativePreparationTicket())
+                    }
+                }
+            }
+        }
+        if !tapped { pendingYandexWarm = job }
     }
 }

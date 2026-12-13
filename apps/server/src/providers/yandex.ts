@@ -462,7 +462,47 @@ export class YandexProvider implements Provider {
   private waveBuffer = new Map<string, { at: number; batchId: string | null; sequence: { track: YTrack }[] }>();
   private playIds = new Map<string, string>();
 
+  // A speculative rotor response is single-use. Do not register playback,
+  // import library rows or advance the active buffer before Play.
+  private pendingRotor?: { key: string; at: number; response: Promise<{
+    radioSessionId: string; batchId?: string; sequence: { track: YTrack }[]; unknownSession?: boolean;
+  }> };
+
+  private async openRotor(seeds: string[], queue: string[], warm: boolean, signal?: AbortSignal, sid?: string, batchId?: string | null) {
+    const key = JSON.stringify([seeds, queue, sid, batchId]);
+    const generation = this.reactionGeneration;
+    const pending = this.pendingRotor;
+    if (pending?.key === key && Date.now() - pending.at < 45000) {
+      if (!warm) this.pendingRotor = undefined;
+      try {
+        const result = await pending.response;
+        if (generation !== this.reactionGeneration) throw new Error("Аккаунт Яндекса изменился");
+        signal?.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (warm || signal?.aborted || generation !== this.reactionGeneration) throw error;
+      }
+    }
+    const response = this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[]; unknownSession?: boolean }>(
+      'POST', sid ? `/rotor/session/${encodeURIComponent(sid)}/tracks` : '/rotor/session/new',
+      sid ? { queue, ...(batchId ? { batchId } : {}) }
+        : { seeds, includeTracksInResponse: true, interactive: true, ...(queue.length ? { queue } : {}) },
+      undefined, false, warm ? AbortSignal.timeout(3000) : signal);
+    if (warm) {
+      this.pendingRotor = { key, at: Date.now(), response };
+      void response.catch(() => { if (this.pendingRotor?.response === response) this.pendingRotor = undefined; });
+    }
+    return response;
+  }
+
+  async warmCandidates(ids: string[]) {
+    if (!this.uncensoredEnabled()) return;
+    await Promise.all(ids.slice(0, 3).map(id =>
+      this.uncensored.nativeCandidates(id.split(':')[0], AbortSignal.timeout(1800)).catch(() => [])));
+  }
+
   resetWaveSession(): void {
+    this.pendingRotor = undefined;
     this.waveBuffer.clear();
     for (const sid of this.waveActiveSessions) {
       this.waveInvalidatedSessions.add(sid);
@@ -475,7 +515,7 @@ export class YandexProvider implements Provider {
   }
 
   /** «Моя волна» Яндекса, сопоставленная с вашей медиатекой. */
-  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
+  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; warmOnly?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
     const signal = options?.signal;
     signal?.throwIfAborted();
     const m = this.matcher();
@@ -547,6 +587,16 @@ export class YandexProvider implements Provider {
       return { sequence, batchId };
     };
 
+    if (options?.warmOnly) {
+      const existing = !options.fresh && sessionId && !this.waveInvalidatedSessions.has(sessionId) ? sessionId : null;
+      const buffer = existing ? this.waveBuffer.get(existing) : undefined;
+      const sequence = buffer && Date.now() - buffer.at < 600_000 && filterSequence(buffer.sequence).length
+        ? buffer.sequence
+        : (await this.openRotor(seeds, queue, true, signal, existing ?? undefined, existing ? options.batchId : undefined)).sequence;
+      const items = filterSequence(sequence ?? []).slice(0, 1);
+      void this.warmCandidates(items.map(item => item.yandexId));
+      return { sessionId: '', batchId: null, items };
+    }
     if (options?.fresh && sessionId) this.waveBuffer.delete(sessionId);
     const activeSessionId = !options?.fresh && sessionId && !this.waveInvalidatedSessions.has(sessionId) ? sessionId : null;
     const activeBatchId = options?.batchId ?? null;
@@ -559,14 +609,7 @@ export class YandexProvider implements Provider {
         const usedBatchId = buffered.batchId ?? activeBatchId;
         return { sessionId: activeSessionId, batchId: usedBatchId, items: await prepare(activeSessionId, usedBatchId, buffered.sequence) };
       }
-      const r = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>(
-        'POST',
-        `/rotor/session/${encodeURIComponent(activeSessionId)}/tracks`,
-        { queue, ...(activeBatchId ? { batchId: activeBatchId } : {}) },
-        undefined,
-        false,
-        signal,
-      );
+      const r = await this.openRotor(seeds, queue, false, signal, activeSessionId, activeBatchId);
       if (!r.unknownSession) {
         const combined = [...(buffered?.sequence ?? []), ...(r.sequence ?? [])];
         const resolved = await fetchMoreTracks(activeSessionId, combined, r.batchId ?? buffered?.batchId ?? activeBatchId, queue, 2);
@@ -575,12 +618,7 @@ export class YandexProvider implements Provider {
       this.waveBuffer.delete(activeSessionId);
       // Sessions expire server-side; preserve exclusions when opening a replacement.
     }
-    const r = await this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[] }>('POST', '/rotor/session/new', {
-      seeds,
-      includeTracksInResponse: true,
-      interactive: true,
-      ...(queue.length ? { queue } : {}),
-    }, undefined, false, signal);
+    const r = await this.openRotor(seeds, queue, false, signal);
     if (r.radioSessionId) this.waveInvalidatedSessions.delete(r.radioSessionId);
     const resolved = r.radioSessionId
       ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)

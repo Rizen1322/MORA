@@ -631,6 +631,35 @@ import Foundation
         try await play(trackIds: picks, at: 0, context: Context(type: "wave", id: id, label: "Волна · \(title)"), keepWave: true)
     }
 
+    private func yandexStartBody(_ trackSeed: String?) -> [String: Any] {
+        var startBody: [String: Any] = [
+            "count": 4,
+            "queue": Array(yandexQueueIds.suffix(40)),
+            "fresh": yandexWaveNeedsFresh,
+        ]
+        if let trackSeed {
+            startBody["seed"] = trackSeed
+            startBody["fresh"] = true
+            startBody["queue"] = [String]()
+        } else if yandexStationSeed != nil {
+            startBody["fresh"] = true
+        } else if !yandexWaveNeedsFresh, let yandexSessionId, !yandexSessionId.isEmpty {
+            startBody["session"] = yandexSessionId
+            if let yandexBatchId, !yandexBatchId.isEmpty { startBody["batchId"] = yandexBatchId }
+        }
+        return startBody
+    }
+
+    func previewYandexStart() async -> String? {
+        guard !waveLoading, waveSource != "yandex" else { return nil }
+        var body = yandexStartBody(nil)
+        body["warmOnly"] = true
+        let request = waveRequestId
+        let result = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: body, timeout: 4)
+        guard !Task.isCancelled, request == waveRequestId else { return nil }
+        return (result?["items"] as? [[String: Any]])?.first?["yandexId"] as? String
+    }
+
     func startWave(source: String, offline: Bool, offlineOnly: Bool = false, trackSeed: String? = nil, trackTitle: String? = nil) async throws {
         let chosen = (source == "yandex" || source == "online") ? source : "own"
         let useOffline = offlineOnly || offline
@@ -681,21 +710,7 @@ import Foundation
 
         if chosen == "yandex" {
             do {
-                var startBody: [String: Any] = [
-                    "count": 4,
-                    "queue": Array(yandexQueueIds.suffix(40)),
-                    "fresh": yandexWaveNeedsFresh,
-                ]
-                if let trackSeed {
-                    startBody["seed"] = trackSeed
-                    startBody["fresh"] = true
-                    startBody["queue"] = [String]()
-                } else if yandexStationSeed != nil {
-                    startBody["fresh"] = true
-                } else if !yandexWaveNeedsFresh, let yandexSessionId, !yandexSessionId.isEmpty {
-                    startBody["session"] = yandexSessionId
-                    if let yandexBatchId, !yandexBatchId.isEmpty { startBody["batchId"] = yandexBatchId }
-                }
+                let startBody = yandexStartBody(trackSeed)
                 let res = try await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: startBody, timeout: 7)
                 guard reqId == waveRequestId else { return }
                 let sid = (res["sessionId"] as? String) ?? (res["session"] as? String)

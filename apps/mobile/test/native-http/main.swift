@@ -118,6 +118,19 @@ Task.detached {
         let expected = Data((0..<1024).map { UInt8($0 % 256) })
         let actual = try Data(contentsOf: first)
         precondition(actual == expected)
+        for path in ["prefix", "changed"] {
+            let url = base.appendingPathComponent(path)
+            let prefix = try await client.prefix(url, ticket: NativePreparationTicket())
+            precondition(prefix?.bytes.count == 65536)
+            let destination = root.appendingPathComponent("warm.bin")
+            var received = Data()
+            try await client.download(url, to: destination, ticket: NativePreparationTicket(),
+                                      sink: { received.append($0) }, prefix: prefix)
+            let bytes = try Data(contentsOf: destination)
+            let head = path == "changed" ? Data() : Data(repeating: 1, count: 65536)
+            precondition(received == bytes && bytes == head + Data(repeating: 2, count: 4))
+            try FileManager.default.removeItem(at: destination)
+        }
         let rangeFile = root.appendingPathComponent("range.bin")
         try await client.download(base.appendingPathComponent("range"), to: rangeFile,
             headers: ["Range": "bytes=8-15"], limit: 8, ticket: NativePreparationTicket())

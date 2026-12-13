@@ -137,9 +137,9 @@ final class NativeQueuePreparation: @unchecked Sendable {
         return current
     }
     /// Downloads and decodes one song. A progressive source offers itself through early() once
-    /// 4 s are decoded; when the host takes it (owned) it receives grow() up to the final length.
+    /// the startup buffer is decoded; when the host takes it (owned) it receives grow() up to the final length.
     static func produce(_ source: [String: Any], loader: NativeMediaLoader, folder: URL, downloaded: URL, pcm: URL,
-                        ticket: NativePreparationTicket, entryID: String = "", networkStartTimeout: TimeInterval? = nil,
+                        ticket: NativePreparationTicket, entryID: String = "", networkStartTimeout: TimeInterval? = nil, immediate: Bool = false,
                         early: @escaping (Int) async -> Bool,
                         grow: @escaping (Int, Bool) -> Void) async throws -> (frames: Int, owned: Bool) {
         let deadline = networkStartTimeout.flatMap { timeout -> Task<Void, Never>? in
@@ -155,12 +155,14 @@ final class NativeQueuePreparation: @unchecked Sendable {
             defer { stream?.endInput() }
             return try await loader.load(source, to: downloaded, folder: folder, ticket: ticket, sink: stream?.feed)
         }
+        let fastStart = immediate && source["kind"] as? String == "yandex"
+        let threshold = fastStart ? 24_000 : NativeMixTimeline.progressiveStartFrames
         var owned = false, reported = 0
         while let stream, stream.receiving, !ticket.cancelled {
-            do { try await Task.sleep(nanoseconds: 40_000_000) } catch { ticket.cancel(); break }
+            do { try await Task.sleep(nanoseconds: fastStart && !owned ? 16_000_000 : 40_000_000) } catch { ticket.cancel(); break }
             guard let frames = stream.growingFrames, !ticket.cancelled else { break }
             if owned { if frames - reported >= 12000 { grow(frames, false); reported = frames } }
-            else if frames >= NativeMixTimeline.progressiveStartFrames, await early(frames) {
+            else if frames >= threshold, await early(frames) {
                 deadline?.cancel()
                 owned = true; reported = frames
             }

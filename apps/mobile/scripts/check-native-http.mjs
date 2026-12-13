@@ -39,6 +39,17 @@ const server = createServer((req, res) => {
   } else if (req.url === '/body') {
     assert.equal(req.headers.authorization, undefined);
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': payload.length }); res.end(payload);
+  } else if (req.url === '/prefix' || req.url === '/changed') {
+    if (req.headers.range === 'bytes=0-65535') {
+      res.writeHead(206, { 'Content-Range': 'bytes 0-65535/65540', 'Content-Length': 65536, ETag: '"v1"' });
+      res.end(Buffer.alloc(65536, 1));
+    } else {
+      assert.equal(req.headers.range, 'bytes=65536-');
+      assert.equal(req.headers['if-range'], '"v1"');
+      if (req.url === '/changed') res.writeHead(200, { 'Content-Length': 4, ETag: '"v2"' });
+      else res.writeHead(206, { 'Content-Range': 'bytes 65536-65539/65540', 'Content-Length': 4, ETag: '"v1"' });
+      res.end(Buffer.alloc(4, 2));
+    }
   } else if (req.url === '/range') {
     assert.equal(req.headers.range, 'bytes=8-15');
     res.writeHead(206, { 'Content-Range': 'bytes 8-15/1024', 'Content-Length': 8 });

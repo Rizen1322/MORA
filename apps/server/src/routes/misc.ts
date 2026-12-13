@@ -303,7 +303,16 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
+  app.post<{ Body: { ids: string[] } }>('/api/providers/yandex/warm', async (req, reply) => {
+    const ids = req.body?.ids;
+    if (!Array.isArray(ids) || ids.length > 3 || !ids.every(id => typeof id === 'string' && isYandexTrackId(id))) {
+      return reply.code(400).send({ error: 'Некорректный трек' });
+    }
+    if (getSettings(db).yandex?.uncensored) await providers.yandex.warmCandidates(ids);
+    return { ok: true };
+  });
+
+  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean; warmOnly?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
     const body = req.body;
     const validSeed = body?.seed === undefined || (typeof body.seed === 'string' && /^(?:(?:artist|track|album):\d{1,24}|playlist:\d{1,24}:\d{1,24}|genre:[a-z0-9_-]{1,40})$/.test(body.seed));
     const validBatch = body?.batchId === undefined || body?.batchId === null || (typeof body.batchId === 'string' && body.batchId.length > 0 && body.batchId.length <= 256);
@@ -334,7 +343,9 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         primarySeed: body.seed,
         batchId: body.batchId ?? null,
         fresh: body.fresh === true,
+        ...(body.warmOnly === true ? { warmOnly: true } : {}),
       });
+      if (body.warmOnly === true) return { items: wave.items.map(({ yandexId }) => ({ yandexId })) };
       const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
       analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
       return wave;

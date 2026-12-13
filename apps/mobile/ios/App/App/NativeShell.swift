@@ -808,6 +808,7 @@ final class NativeShellStore: ObservableObject {
     let nowPlaying = NativeNowPlayingBadgeState()
     let imports = NativeImportState()
     let smart = NativeSmartState()
+    var pendingYandexWarm: Task<Void, Never>?
     let wave = NativeWaveState()
     let catalog = NativeCatalogState()
     let diagnostics = NativeDiagnosticsState()
