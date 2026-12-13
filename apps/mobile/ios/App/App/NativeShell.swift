@@ -319,9 +319,15 @@ extension MoraRootViewController {
         }
         func descendants(_ v: UIView) -> [UIView] { [v] + v.subviews.flatMap(descendants) }
         func capture(_ name: String) throws {
-            let window = view.window!
+            // Full-screen presentation can detach the presenting controller's view.
+            var visible: UIViewController = self
+            while let next = visible.presentedViewController { visible = next }
+            guard let window = visible.viewIfLoaded?.window ?? viewIfLoaded?.window else {
+                throw NSError(domain: "NativeUI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing window for " + name])
+            }
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-            try image.pngData()!.write(to: folder.appendingPathComponent(name + ".png"))
+            guard let data = image.pngData() else { throw NativeShellError.page }
+            try data.write(to: folder.appendingPathComponent(name + ".png"))
         }
         var report: [String: Any] = [:]
         do {
@@ -494,6 +500,10 @@ extension MoraRootViewController {
             try await Task.sleep(for: .seconds(1))
             try require(shell.nativeContentVisible && shell.screen == .page, "Artist fell back to a web page")
             try capture("native-catalog-artist")
+            let fixtureURL = "https://example.invalid/fixture-portrait.jpg"
+            shell.rememberPortrait(fixtureURL, name: "Fixture Artist", feed: .yandex, path: "/catalog/artist/77")
+            try require(shell.portrait("fixture artist", feed: .yandex) == fixtureURL, "Profile photo missing in home cache")
+            try require(shell.portrait("fixture artist", feed: .duo) == nil, "Profile photo leaked across catalogs")
             shell.go("/catalog/album/88")
             try await wait { self.shell.ui.path == "/catalog/album/88" }
             try await Task.sleep(for: .seconds(1))
