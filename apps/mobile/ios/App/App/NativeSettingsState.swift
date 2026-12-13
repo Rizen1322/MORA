@@ -3,7 +3,7 @@ import CoreFoundation
 
 enum NativeLayoutBlock: String, Hashable {
     case greeting, wave, yearReview, stations, quickLinks, history, importHint, recent, artists, liked, playlists
-    case artwork, track, seek, transport, volume
+    case artwork, track, seek, transport
 
     var title: String {
         switch self {
@@ -22,7 +22,6 @@ enum NativeLayoutBlock: String, Hashable {
         case .track: return "Название и исполнитель"
         case .seek: return "Перемотка"
         case .transport: return "Управление воспроизведением"
-        case .volume: return "Громкость"
         }
     }
 
@@ -36,7 +35,7 @@ enum NativeLayoutScreen: String, CaseIterable {
     var blocks: [NativeLayoutBlock] {
         switch self {
         case .home: return [.greeting, .wave, .yearReview, .stations, .quickLinks, .history, .importHint, .recent, .artists, .liked, .playlists]
-        case .player: return [.artwork, .track, .seek, .transport, .volume]
+        case .player: return [.artwork, .track, .seek, .transport]
         }
     }
 }

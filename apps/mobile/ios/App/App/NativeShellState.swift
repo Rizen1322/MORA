@@ -593,3 +593,30 @@ struct MoraFeedSwipe: Equatable {
         return feed == target ? progress : 0
     }
 }
+
+struct MoraArtistProfile: Equatable {
+    let path: String
+    let portrait: String?
+
+    static func key(_ name: String) -> String {
+        NativeSearchText.normalize(name).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The uploader owns the SoundCloud ID. Publisher credits can refer to a different person.
+    static func match(_ name: String, feed: MoraFeed, rows: [[String: Any]]) -> Self? {
+        let target = key(name)
+        guard !target.isEmpty else { return nil }
+        var matches: [String: MoraArtistProfile] = [:]
+        for row in rows {
+            let field = feed == .yandex ? "name" : feed == .soundcloud ? "uploader" : "artist"
+            guard let candidate = row[field] as? String, key(candidate) == target else { continue }
+            var item = row
+            if feed == .yandex { item["artistId"] = row["id"] }
+            guard let path = MoraFeed.artistPath(item, catalog: feed.catalogs[0]) else { continue }
+            let image = feed == .yandex ? row["imageUrl"] as? String : nil
+            matches[path] = Self(path: path, portrait: image)
+        }
+        // Ambiguous artist names should lead to the selected catalog's search.
+        return matches.count == 1 ? matches.values.first : nil
+    }
+}

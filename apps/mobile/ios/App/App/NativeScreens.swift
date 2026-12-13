@@ -759,7 +759,6 @@ private struct MoraDiscovery: View {
                 NativeWaveHero(feed: feed, playing: current && store.miniPlaying,
                     busy: starting || store.ui.wave.loading || (station == nil && !current && loaded != feed),
                     play: launch, select: select)
-                if store.ui.wave.loading || starting { ProgressView() }
                 if let message = store.ui.wave.error, !message.isEmpty {
                     Text(message).font(.footnote).foregroundStyle(Color.moraTextSecondary)
                 }
@@ -840,8 +839,7 @@ private struct MoraDiscovery: View {
                         if let path = MoraFeed.artistPath(item, catalog: catalog) {
                             store.openCatalog(path, title: artist, isArtist: true)
                         } else {
-                            let query = artist.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-                            store.go("/search?q=\(query)&src=\(catalog)")
+                            store.openArtist(artist, feed: feed)
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1003,18 +1001,25 @@ struct NativeHomeView: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.ui.loaded)
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
-        }
-        .scrollContentBackground(.hidden)
-        .backgroundPreferenceValue(MoraSwipePreviewKey.self) { preview in
-            MoraFeedGlow(feed: feed, preview: preview)
-        }
-        .background {
-            ZStack {
-                Color.moraBackground
-                NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
+            .backgroundPreferenceValue(MoraSwipePreviewKey.self) { preview in
+                ZStack(alignment: .top) {
+                    NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
+                    MoraFeedGlow(feed: feed, preview: preview)
+                }
+                .frame(height: 660)
+                .offset(y: -88)
+                .visualEffect { effect, geometry in
+                    let y = geometry.frame(in: .scrollView(axis: .vertical)).minY
+                    let t = min(1.0, max(0.0, Double(-y) / 420.0))
+                    return effect.opacity(1 - t * t * (3 - 2 * t))
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
             }
-            .ignoresSafeArea()
         }
+        .background(Color.moraBackground.ignoresSafeArea())
+        .onChange(of: feed, initial: true) { _, _ in store.prefetchArtistPhotosIfNeeded() }
+        .onChange(of: store.offline) { _, _ in store.prefetchArtistPhotosIfNeeded() }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.7), value: store.ambientColor)
         .onAppear { refreshHeaderClock() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshHeaderClock() }
@@ -1095,15 +1100,21 @@ struct NativeHomeView: View {
 
     @ViewBuilder private var stations: some View {
         let items = store.artistStations
-        let selectedSource = (store.waveSource ?? store.ui.wave.preferred).rawValue
+        let selectedSource = store.offline ? "own" : feed == .yandex ? "yandex" : "online"
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Станции для вас").font(titleFont(.title2)).accessibilityAddTraits(.isHeader)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(items) { station in
-                            let portrait = store.artistPhotos[station.artist] ?? station.cover
-                            Button { store.run("artistRadio", ["artist": station.artist, "source": selectedSource]) } label: {
+                            let portrait = store.portrait(station.artist, feed: feed)
+                            Button {
+                                if feed == .soundcloud && !store.offline {
+                                    store.openArtist(station.artist, feed: feed)
+                                } else {
+                                    store.run("artistRadio", ["artist": station.artist, "source": selectedSource])
+                                }
+                            } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -1135,15 +1146,15 @@ struct NativeHomeView: View {
                                     .frame(width: 172, height: 172)
                                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.1), lineWidth: 1))
-                                    Text(station.artist + " и похожие").font(.subheadline.weight(.semibold)).lineLimit(2)
-                                    Text("Радиостанция").font(.caption).foregroundStyle(.white.opacity(0.55))
+                                    Text(feed == .soundcloud ? station.artist : station.artist + " и похожие").font(.subheadline.weight(.semibold)).lineLimit(2)
+                                    MoraOrigin(source: feed == .duo ? "ytmusic" : feed.rawValue)
                                 }
                                 .frame(width: 172, alignment: .leading)
                             }
                             .buttonStyle(MoraPressStyle())
                             .disabled(store.offline || store.ui.wave.loading)
                             .accessibilityElement(children: .combine)
-                            .accessibilityHint(store.offline ? "Для станции нужен интернет" : "Слушать артиста и похожую музыку")
+                            .accessibilityHint(store.offline ? "Для станции нужен интернет" : feed == .soundcloud ? "Открыть профиль SoundCloud" : "Слушать артиста и похожую музыку")
                         }
                     }
                 }
@@ -1262,9 +1273,9 @@ struct NativeHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(artists.prefix(6), id: \.name) { item in
-                            Button { store.go("/artist/\(Self.encoded(item.name))") } label: {
+                            Button { store.openArtist(item.name, feed: feed) } label: {
                                 VStack(spacing: 8) {
-                                    NativeCover(url: store.artistPhotos[item.name] ?? item.cover, size: 92, radius: 46, monogram: item.name)
+                                    NativeCover(url: store.portrait(item.name), size: 92, radius: 46, monogram: item.name)
                                         .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
                                         .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
                                     Text(item.name)
@@ -1495,7 +1506,10 @@ private struct NativeWaveHero: View {
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(MoraPressStyle(scale: 0.92)).disabled(busy)
-            .accessibilityLabel(playing ? "Пауза" : "Слушать")
+            .scaleEffect(busy && !reduced ? 0.93 : 1)
+            .opacity(busy ? 0.76 : 1)
+            .animation(reduced ? nil : (busy ? .easeInOut(duration: 0.74).repeatForever(autoreverses: true) : .spring(duration: 0.32)), value: busy)
+            .accessibilityLabel(busy ? "Подготовка воспроизведения" : playing ? "Пауза" : "Слушать")
             Button {
                 store.waveSource = feed == .yandex ? .yandex : store.offline ? .own : .online
                 store.go("/wave")
@@ -1541,10 +1555,9 @@ private struct NativeWaveHero: View {
                           width w: CGFloat, height h: CGFloat) -> some View {
         let p = Self.arc[i * 8 / max(count, 1)]
         let size = max(44, min(76, p.2 * w / 342))
-        let photo = store.artistPhotos[artist.name] ?? artist.cover
+        let photo = store.portrait(artist.name, feed: feed)
         return Button {
-            let name = artist.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            store.openCatalog("/artist/" + name, title: artist.name, cover: photo, isArtist: true)
+            store.openArtist(artist.name, feed: feed)
         } label: {
             NativeCover(url: photo, size: size, radius: 0, monogram: artist.name)
                 .id(artist.name)
@@ -2430,11 +2443,15 @@ struct NativeSearchView: View {
                     LazyHStack(alignment: .top, spacing: 16) {
                         ForEach(artists.prefix(6), id: \.name) { item in
                             Button {
-                                let key = item.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-                                store.openCatalog("/artist/" + key, title: item.name, cover: item.cover, isArtist: true)
+                                if source == "local" {
+                                    let key = item.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                                    store.go("/artist/" + key)
+                                } else {
+                                    store.openArtist(item.name, feed: MoraFeed(rawValue: source))
+                                }
                             } label: {
                                 VStack(spacing: 8) {
-                                    NativeCover(url: store.artistPhotos[item.name] ?? item.cover, size: 78, radius: 39, monogram: item.name)
+                                    NativeCover(url: store.portrait(item.name), size: 78, radius: 39, monogram: item.name)
                                     Text(item.name).font(.caption.weight(.medium)).lineLimit(1)
                                 }.frame(width: 84)
                             }.buttonStyle(MoraPressStyle())
@@ -3100,9 +3117,9 @@ struct NativeLibraryView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(likedArtists.prefix(6), id: \.name) { item in
-                                Button { store.go("/artist/\(Self.encoded(Self.primaryArtist(item.name)))") } label: {
+                                Button { store.openArtist(Self.primaryArtist(item.name)) } label: {
                                     VStack(spacing: 8) {
-                                        NativeCover(url: store.artistPhotos[item.name] ?? item.cover, size: 78, radius: 39, monogram: item.name)
+                                        NativeCover(url: store.portrait(item.name), size: 78, radius: 39, monogram: item.name)
                                             .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
                                             .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                         Text(item.name)

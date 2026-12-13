@@ -208,7 +208,8 @@ export const commands: Record<string, (a: Args) => unknown> = {
     else if (a.mode === 'automix') {
       const settings = useApp.getState().settings;
       if (!settings) throw Error('Настройки ещё загружаются');
-      await useApp.getState().saveSettings({ automix: { ...settings.automix, enabled: !settings.automix.enabled } });
+      const enabled = !settings.automix.enabled;
+      await useApp.getState().saveSettings({ automix: { ...settings.automix, enabled, ...(!enabled && { crossfadeEnabled: true }) } });
     } else throw Error('Неизвестный режим воспроизведения');
     return uiState().playback;
   },

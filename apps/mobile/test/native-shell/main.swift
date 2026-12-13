@@ -196,3 +196,18 @@ let wrap = MoraFeedSwipe(from: .soundcloud, linked: false, dx: -480, dy: 0, proj
 precondition(wrap.commits && wrap.target == .duo && wrap.progress == 1)
 precondition(MoraFeedSwipe(from: .yandex, linked: false, dx: 75, dy: 0, projected: 100, width: 390) == nil)
 print("MORA swipe: drag preview, cancellation, flick, wrap and account disconnect passed")
+
+let yandexProfiles: [[String: Any]] = [
+    ["name": "Soda Luv Tribute", "id": "30", "imageUrl": "wrong"],
+    ["name": "SODA LUV", "id": "51", "imageUrl": "portrait"]
+]
+let exactArtist = MoraArtistProfile.match(" Soda   luv ", feed: .yandex, rows: yandexProfiles)
+precondition(exactArtist?.path == "/catalog/artist/51" && exactArtist?.portrait == "portrait")
+precondition(MoraArtistProfile.match("SODA LUV", feed: .yandex, rows: yandexProfiles + [["name": "SODA LUV", "id": "66"]]) == nil)
+let channelID = "UC" + String(repeating: "A", count: 22)
+let ytProfile = MoraArtistProfile.match("SODA LUV", feed: .duo, rows: [["artist": "SODA LUV", "artistId": channelID, "coverUrl": "album"]])
+precondition(ytProfile?.path == "/public/artist/" + channelID && ytProfile?.portrait == nil)
+let scRows: [[String: Any]] = [["artist": "SODA LUV", "uploader": "Other", "artist_id": "45"]]
+precondition(MoraArtistProfile.match("SODA LUV", feed: .soundcloud, rows: scRows) == nil)
+precondition(MoraArtistProfile.match("Other", feed: .soundcloud, rows: scRows)?.path == "/soundcloud/artist/45")
+print("Artist routing: exact names, images, ambiguous results and provider identities passed")

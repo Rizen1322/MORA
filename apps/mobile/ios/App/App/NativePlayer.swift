@@ -719,7 +719,7 @@ final class NativePlayerModel: ObservableObject {
         changingMode = true
         UISelectionFeedbackGenerator().selectionChanged()
         var automix: [String: Any] = ["enabled": style != "off"]
-        if style != "off" { automix["style"] = style }
+        if style != "off" { automix["style"] = style } else { automix["crossfadeEnabled"] = true }
         let body: [String: Any] = ["automix": automix]
         let labels = ["auto": "Авто", "smooth": "Плавное сведение", "tight": "Короткое сведение", "off": "Выключен"]
         let label = labels[style] ?? style
@@ -733,7 +733,7 @@ final class NativePlayerModel: ObservableObject {
                 }
                 if style != "off" { automixStyle = style }
                 modes.automix = style != "off"
-                store.show("Переходы · \(label)")
+                store.show("AutoMix · \(label)")
             } catch {
                 if !NativeShellStore.isCancelled(error) { actionError = error.localizedDescription }
             }
@@ -773,7 +773,14 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func navigate(_ path: String) {
-        controller?.presentingViewController?.dismiss(animated: true) { NativeShellStore.shared?.go(path) }
+        controller?.presentingViewController?.dismiss(animated: true) {
+            guard let store = NativeShellStore.shared else { return }
+            if path.hasPrefix("/artist/"), let name = String(path.dropFirst(8)).removingPercentEncoding {
+                store.openArtist(name)
+            } else {
+                store.go(path)
+            }
+        }
     }
 
     func open(_ destination: String) {
@@ -1519,15 +1526,12 @@ struct NativePlayerView: View {
                 ForEach(appearance.visible, id: \.rawValue) { block in
                     portraitBlock(block, state: s)
                 }
-                if appearance.hidden.contains(.volume) { Spacer(minLength: 6) }
+                Spacer(minLength: 6)
             }
             if showLyrics || queueOpen {
                 scrubber(s).padding(.top, showLyrics ? 8 : 16)
                 transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
                 if !showLyrics { Spacer(minLength: 6) }
-                if !appearance.hidden.contains(.volume) {
-                    NativeSystemVolume().frame(height: 30).padding(.top, showLyrics ? 4 : 8)
-                }
             }
             bottomActionsBar
                 .padding(.top, 8)
@@ -1546,9 +1550,6 @@ struct NativePlayerView: View {
             scrubber(state).padding(.top, 16)
         case .transport:
             transport(playing: state.playing).padding(.vertical, 10)
-        case .volume:
-            Spacer(minLength: 6)
-            NativeSystemVolume().frame(height: 30).padding(.top, 8)
         default:
             EmptyView()
         }
@@ -2527,7 +2528,7 @@ private struct NativeQueueModes: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Toggle("Плавные переходы", isOn: Binding(
+                Toggle("AutoMix", isOn: Binding(
                     get: { model.modes.automix },
                     set: { enabled in
                         if enabled != model.modes.automix { model.playbackMode("automix") }
@@ -2537,6 +2538,7 @@ private struct NativeQueueModes: View {
                 .tint(.moraMint)
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("queue.automix")
+                .accessibilityHint("Если выключить AutoMix, треки сменяются с обычным кроссфейдом")
                 if model.modes.automix {
                     Menu {
                         ForEach([
@@ -2563,18 +2565,6 @@ private struct NativeQueueModes: View {
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: model.modes)
     }
 }
-
-private struct NativeSystemVolume: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView()
-        view.showsRouteButton = false
-        view.tintColor = UIColor.white.withAlphaComponent(0.65)
-        view.accessibilityLabel = "Громкость"
-        return view
-    }
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
-}
-
 
 private struct NativeScrubber: View {
     let state: NativePlayerState

@@ -408,16 +408,18 @@ import Foundation
         guard ["auto", "smooth", "tight", "off"].contains(style) else {
             throw NSError(domain: "NativeQueue", code: 6, userInfo: [NSLocalizedDescriptionKey: "Неизвестный стиль AutoMix"])
         }
-        let settings = try await NativeServerApp.request("GET", "/api/settings", body: nil)
-        var automix = settings["automix"] as? [String: Any] ?? [:]
-        let enabled = style != "off"
-        automix["enabled"] = enabled
-        if enabled { automix["style"] = style }
+        try await saveMixMode(enabled: style != "off", style: style == "off" ? nil : style)
+    }
+
+    private func saveMixMode(enabled: Bool, style: String? = nil) async throws {
+        // Only patch these keys. A simultaneous settings edit must retain its duration and profile.
+        var patch: [String: Any] = ["enabled": enabled]
+        if let style { patch["style"] = style }
+        if !enabled { patch["crossfadeEnabled"] = true }
+        _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": patch])
         automixEnabled = enabled
-        _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": automix])
-        if NativeMixHost.shared.active {
-            _ = try? await hostReply { NativeMixHost.shared.settings(["automix": automix], completion: $0) }
-        }
+        // The live renderer accepts EQ and volume, but transitions are compiled into the queue.
+        refreshUpcomingTransitions()
         onStateChange?()
     }
 
@@ -518,15 +520,8 @@ import Foundation
             scheduleSync()
         case "automix":
             let settings = try await NativeServerApp.request("GET", "/api/settings", body: nil)
-            var automix = settings["automix"] as? [String: Any] ?? [:]
-            let enabled = !(automix["enabled"] as? Bool ?? true)
-            automix["enabled"] = enabled
-            automixEnabled = enabled
-            _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": automix])
-            if NativeMixHost.shared.active {
-                _ = try? await hostReply { NativeMixHost.shared.settings(["automix": automix], completion: $0) }
-            }
-            onStateChange?()
+            let automix = settings["automix"] as? [String: Any]
+            try await saveMixMode(enabled: !(automix?["enabled"] as? Bool ?? true))
         default:
             throw NSError(domain: "NativeQueue", code: 4, userInfo: [NSLocalizedDescriptionKey: "Неизвестный режим воспроизведения"])
         }

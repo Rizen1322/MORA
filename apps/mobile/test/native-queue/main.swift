@@ -64,7 +64,16 @@ final class NativeMixHost {
     static var failStart = false
     static var delayed = false
     static var allowRadio = false
+    static var mix: [String: Any] = ["enabled": true, "style": "tight", "fallbackSeconds": 9, "crossfadeEnabled": false]
+    static var rejectMix = false
     static func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 30) async throws -> [String: Any] {
+        if path == "/api/settings" {
+            if method == "PUT" {
+                if rejectMix { throw URLError(.timedOut) }
+                mix.merge(body!["automix"] as! [String: Any]) { _, new in new }
+            }
+            return ["automix": mix]
+        }
         if path == "/api/providers/yandex/wave" {
             if delayed { try await Task.sleep(nanoseconds: 120_000_000) }
             if fail { throw URLError(.timedOut) }
@@ -86,6 +95,18 @@ final class NativeMixHost {
 Task { @MainActor in
     do {
         let queue = NativeQueueController.shared
+        try await queue.setMode("automix")
+        precondition(!queue.automixEnabled && NativeServerApp.mix["crossfadeEnabled"] as? Bool == true)
+        precondition(NativeServerApp.mix["fallbackSeconds"] as? Int == 9)
+        NativeServerApp.rejectMix = true
+        do {
+            try await queue.setMode("automix")
+            preconditionFailure("An unsuccessful write changed the queue mode")
+        } catch { precondition(!queue.automixEnabled) }
+        NativeServerApp.rejectMix = false
+        try await queue.setMode("automix")
+        precondition(queue.automixEnabled && NativeServerApp.mix["style"] as? String == "tight")
+        print("Native queue: AutoMix, ordinary crossfade, saved duration and failed PUT passed")
         try await queue.startWave(source: "yandex", offline: false)
         NativeServerApp.fail = true
         async let first: Void = queue.command("nexttrack")

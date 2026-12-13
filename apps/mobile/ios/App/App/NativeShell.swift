@@ -553,6 +553,10 @@ extension MoraRootViewController {
             player.playbackMode("automix")
             try await wait { !player.changingMode }
             try require(player.actionError == nil && !player.modes.automix, "AutoMix did not save settings")
+            let mixSettings = try await NativeServerApp.request("GET", "/api/settings")
+            let savedMix = mixSettings["automix"] as? [String: Any]
+            try require(savedMix?["enabled"] as? Bool == false && savedMix?["crossfadeEnabled"] as? Bool == true,
+                        "Turning AutoMix off must activate ordinary crossfade")
             try capture("native-player-modes")
             NativeLyricsService.shared.installFixture("visual-a", NativeLyricsResult(
                 status: "synced",
@@ -791,7 +795,7 @@ final class NativeShellStore: ObservableObject {
     @Published private(set) var player = NativePlayerState()
     @Published private(set) var artwork: UIImage?
     @Published private(set) var ambientColor: Color = .moraMint
-    @Published private(set) var artistPhotos: [String: String] = [:]
+    @Published private var profiles: [String: MoraArtistProfile] = [:]
     @Published var banner: String?
     @Published var catalogPreview: NativeCatalogPreview?
     weak var webView: WKWebView?
@@ -802,7 +806,11 @@ final class NativeShellStore: ObservableObject {
     private var userPickedSearchSource = false
     private var artworkKey = ""
     private var ambientKey = ""
-    private var fetchingArtistPhotos = false
+    private var libraryArtistPaths: [String: String] = [:]
+    private var artistRequests: [String: Task<MoraArtistProfile?, Never>] = [:]
+    private var artistNavigation: Task<Void, Never>?
+    private var artistPrefetch: Task<Void, Never>?
+    private var artistMisses: [String: Date] = [:]
     private var bannerTask: DispatchWorkItem?
     private var reactions = NativeReactionOutbox()
     private var sendingReactions = false
@@ -955,6 +963,16 @@ final class NativeShellStore: ObservableObject {
             if artists.count >= 10 { break }
         }
         favoriteArtists = artists
+        var paths: [String: String] = [:]
+        for track in library where !track.catalogArtists.isEmpty {
+            let feed: MoraFeed = track.provider == "yandex" ? .yandex : track.provider == "soundcloud" ? .soundcloud : .duo
+            for link in track.catalogArtists {
+                let key = profileKey(link.title, feed: feed)
+                if let path = paths[key], path != link.path { paths[key] = "" }
+                else { paths[key] = link.path }
+            }
+        }
+        libraryArtistPaths = paths
         artistStations = NativeArtistStation.build(Array(byId.values))
         var coversMap: [String: [String]] = [:]
         for p in playlists {
@@ -972,37 +990,107 @@ final class NativeShellStore: ObservableObject {
         prefetchArtistPhotosIfNeeded()
     }
 
-    private func prefetchArtistPhotosIfNeeded() {
-        guard ui.wave.yandex, !offline, !fetchingArtistPhotos, let yandex = catalog.yandex else { return }
-        var candidates: [String] = []
-        var seen = Set<String>()
-        for name in artistStations.map(\.artist) + favoriteArtists.map(\.name) {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, artistPhotos[trimmed] == nil, seen.insert(trimmed.lowercased()).inserted else { continue }
-            candidates.append(trimmed)
-            if candidates.count >= 8 { break }
+    var discoveryFeed: MoraFeed {
+        MoraFeed.resolve(UserDefaults.standard.string(forKey: "mora.discovery.source") ?? "duo", linked: ui.wave.yandex)
+    }
+
+    private func profileKey(_ name: String, feed: MoraFeed) -> String {
+        feed.rawValue + ":" + MoraArtistProfile.key(name)
+    }
+
+    func portrait(_ name: String, feed: MoraFeed? = nil) -> String? {
+        profiles[profileKey(name, feed: feed ?? discoveryFeed)]?.portrait
+    }
+
+    func prefetchArtistPhotosIfNeeded() {
+        artistPrefetch?.cancel()
+        guard !offline else { return }
+        let feed = discoveryFeed
+        let names = artistStations.prefix(8).map(\.artist) + favoriteArtists.prefix(10).map(\.name)
+        artistPrefetch = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            for name in names {
+                guard !Task.isCancelled, let self, self.discoveryFeed == feed, !self.offline else { return }
+                _ = await self.profile(name, feed: feed)
+            }
         }
-        guard !candidates.isEmpty else { return }
-        fetchingArtistPhotos = true
-        Task { @MainActor [weak self] in
-            defer { self?.fetchingArtistPhotos = false }
-            var found: [String: String] = [:]
-            for name in candidates {
-                guard let self, self.ui.wave.yandex, !self.offline else { break }
-                if let res = try? await yandex.search(name, page: 0, type: "artist"),
-                   let first = (res["artists"] as? [[String: Any]])?.first,
-                   let img = first["imageUrl"] as? String, !img.isEmpty {
-                    found[name] = img
+    }
+
+    @MainActor private func profile(_ name: String, feed: MoraFeed) async -> MoraArtistProfile? {
+        let key = profileKey(name, feed: feed)
+        if let hit = profiles[key] { return hit }
+        if let running = artistRequests[key] { return await running.value }
+        if let date = artistMisses[key], Date().timeIntervalSince(date) < 60 { return nil }
+        let request = Task<MoraArtistProfile?, Never> { @MainActor [weak self] in
+            guard let self, !self.offline else { return nil }
+            do {
+                switch feed {
+                case .yandex:
+                    guard self.ui.wave.yandex, let client = self.catalog.yandex else { return nil }
+                    let data = try await client.search(name, page: 0, type: "artist")
+                    return MoraArtistProfile.match(name, feed: feed, rows: data["artists"] as? [[String: Any]] ?? [])
+                case .duo, .soundcloud:
+                    let rows: [[String: Any]]
+                    if feed == .soundcloud {
+                        guard let client = self.catalog.soundcloud else { return nil }
+                        rows = try await client.search(name)
+                    } else {
+                        guard let client = self.catalog.publicCatalog else { return nil }
+                        rows = try await client.search(name, kind: "song")
+                    }
+                    guard let match = MoraArtistProfile.match(name, feed: feed, rows: rows),
+                          let id = match.path.split(separator: "/").last else { return nil }
+                    let page: [String: Any]
+                    if feed == .soundcloud, let client = self.catalog.soundcloud {
+                        page = try await client.artist(String(id))
+                    } else if feed == .duo, let client = self.catalog.publicCatalog {
+                        page = try await client.artist(String(id))
+                    } else { return nil }
+                    guard let title = page["title"] as? String,
+                          MoraArtistProfile.key(title) == MoraArtistProfile.key(name) else { return nil }
+                    return MoraArtistProfile(path: match.path, portrait: page["coverUrl"] as? String)
                 }
+            } catch { return nil }
+        }
+        artistRequests[key] = request
+        let result = await request.value
+        artistRequests[key] = nil
+        if let result {
+            if profiles.count >= 72, let victim = profiles.keys.first { profiles[victim] = nil }
+            profiles[key] = result
+        } else {
+            if artistMisses.count >= 72 { artistMisses.removeAll() }
+            artistMisses[key] = Date()
+        }
+        return result
+    }
+
+    func openArtist(_ name: String, feed: MoraFeed? = nil) {
+        let selected = feed ?? discoveryFeed
+        let initial = discoveryFeed
+        let encoded = Self.catalogPathComponent(name)
+        artistNavigation?.cancel()
+        if offline {
+            go("/artist/" + encoded)
+            return
+        }
+        let key = profileKey(name, feed: selected)
+        if let route = libraryArtistPaths[key], !route.isEmpty {
+            openCatalog(route, title: name, cover: profiles[key]?.path == route ? profiles[key]?.portrait : nil, isArtist: true)
+            return
+        }
+        let origin = path
+        artistNavigation = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.profile(name, feed: selected)
+            guard !Task.isCancelled, self.path == origin, self.discoveryFeed == initial,
+                  selected != .yandex || self.ui.wave.yandex else { return }
+            if let result {
+                self.openCatalog(result.path, title: name, cover: result.portrait, isArtist: true)
+            } else {
+                self.pickSearchSource(selected.rawValue)
+                self.go("/search?q=\(encoded)&src=\(selected.rawValue)&type=artist")
             }
-            guard let self, !found.isEmpty else { return }
-            var updated = self.artistPhotos
-            var changed = false
-            for (k, v) in found where updated[k] != v {
-                updated[k] = v
-                changed = true
-            }
-            if changed { self.artistPhotos = updated }
         }
     }
 
@@ -1261,7 +1349,7 @@ final class NativeShellStore: ObservableObject {
         syncDefaultSearchSource(yandexLinked: linked)
         if !linked && waveSource == .yandex { waveSource = nil }
         catalog.clearYandex()
-        if linked { prefetchArtistPhotosIfNeeded() }
+        prefetchArtistPhotosIfNeeded()
     }
 
     private func refreshYandexLink() {
@@ -1888,6 +1976,7 @@ final class NativeShellStore: ObservableObject {
     }
 
     func go(_ path: String) {
+        artistNavigation?.cancel()
         presenter?.view.endEditing(true)
         if path == "/wave" { waveSettingsOpen = true; return }
         let url = URLComponents(string: path)

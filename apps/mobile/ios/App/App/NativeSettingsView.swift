@@ -135,7 +135,6 @@ struct NativeSettingsView: View {
     @State private var shareCleanup: URL?
 
     private var off: Bool { settings?.bool("automix", "enabled", fallback: true) == false }
-    private var crossfade: Bool { settings?.bool("automix", "crossfadeEnabled", fallback: true) != false }
     private var stems: Bool { settings?.bool("automix", "stemMixing", fallback: true) != false }
     private var handoff: Bool { settings?.bool("automix", "eqHandoff", fallback: true) != false }
 
@@ -151,12 +150,16 @@ struct NativeSettingsView: View {
             if settings != nil {
                 if section == .quality { qualitySection }
                 if section == .playback {
+                    Section("Кроссфейд") {
+                        slider("Длительность", "fallbackSeconds", 6, 1...15, 1, "с",
+                               "Когда AutoMix выключен в очереди, следующий трек плавно сменяет текущий. На коротких треках переход может быть короче.")
+                    }.listRowBackground(Color.moraSurface)
                     playback
                     Section {
                         NavigationLink {
                             autoMixSettings
                         } label: {
-                            label("Расширенные настройки звука", "DJ-приёмы и кроссфейд")
+                            label("Расширенные настройки звука", "Стили AutoMix и переходы в альбомах")
                         }
                     }.listRowBackground(Color.moraSurface)
                 }
@@ -249,7 +252,6 @@ struct NativeSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showDjStylesSheet) { djStylesSheet }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: off)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: crossfade)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: settings?.string("automix", "entryMode", fallback: "smart"))
     }
 
@@ -259,8 +261,6 @@ struct NativeSettingsView: View {
         let selectedProfile = settings?.string("automix", "djProfile", fallback: "balanced") ?? "balanced"
         let profileDetail = NativeSettingsState.djProfiles.first(where: { $0.id == selectedProfile })?.subtitle ?? ""
         return Section {
-            toggle("Кроссфейд без AutoMix", "automix", "crossfadeEnabled", true, "Смешивать конец текущего и начало следующего трека, когда AutoMix выключен")
-            slider("Длительность кроссфейда", "fallbackSeconds", 6, 1...12, 1, "с", "Для обычного кроссфейда и простого перехода, пока AutoMix ждёт анализ")
             toggle("Альбомы без наложения", "automix", "respectAlbums", true, "Треки одного альбома идут подряд, как задумал автор")
             VStack(alignment: .leading, spacing: 6) {
                 Text("DJ-профиль").foregroundStyle(Color.moraTextPrimary)
@@ -505,7 +505,7 @@ struct NativeSettingsView: View {
         .opacity(disabled ? 0.48 : 1)
     }
     private func slider(_ title: String, _ key: String, _ fallback: Double, _ range: ClosedRange<Double>, _ step: Double, _ unit: String, _ detail: String) -> some View {
-        let disabled = off && (key != "fallbackSeconds" || !crossfade)
+        let disabled = off && key != "fallbackSeconds"
         return VStack(alignment: .leading, spacing: 8) {
             HStack { Text(title); Spacer(); Text("\((settings?.number("automix", key, fallback: fallback) ?? fallback).formatted(.number.precision(.fractionLength(0...1)))) \(unit)").monospacedDigit().foregroundStyle(.secondary) }
             Slider(value: Binding(get: { settings?.number("automix", key, fallback: fallback) ?? fallback }, set: { settings = try? settings?.replacing("automix", key, with: $0) }), in: range, step: step, onEditingChanged: { editing in
@@ -554,10 +554,16 @@ struct NativeSettingsView: View {
         Task { @MainActor in
             defer { busy = false }
             do {
-                let raw = try await NativeServerApp.request("PUT", "/api/settings", body: NativeSettingsState.patch(group, key, value))
+                let patch: [String: Any]
+                if group == "automix", key == "fallbackSeconds" {
+                    patch = ["automix": [key: value, "crossfadeEnabled": true]]
+                } else {
+                    patch = NativeSettingsState.patch(group, key, value)
+                }
+                let raw = try await NativeServerApp.request("PUT", "/api/settings", body: patch)
                 let saved = try NativeSettingsState(raw)
                 settings = saved; confirmed = saved
-                if group == "automix", key == "respectAlbums" { NativeQueueController.shared.refreshUpcomingTransitions() }
+                if group == "automix", ["respectAlbums", "fallbackSeconds"].contains(key) { NativeQueueController.shared.refreshUpcomingTransitions() }
                 MoraThemeManager.shared.applyServerAppearance(saved.raw["ui"] as? [String: Any])
                 NativeDownloadManager.shared.applySettings(saved.raw["downloads"] as? [String: Any] ?? [:])
             } catch { settings = confirmed; failure = "Настройки не сохранены: \(error.localizedDescription)" }
