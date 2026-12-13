@@ -339,6 +339,12 @@ extension MoraRootViewController {
             try await wait { self.shell.sharedLibrary }
             try await Task.sleep(for: .seconds(1))
             try capture("native-home")
+            shell.select(.library)
+            try await wait { self.shell.ui.path == "/library" && self.shell.activeTab == .library }
+            try await Task.sleep(for: .seconds(1))
+            try capture("native-library")
+            shell.select(.home)
+            try await wait { self.shell.ui.path == "/" }
             _ = try await web.evaluateJavaScript("window.__nativePagesOriginal=window.moraNativeUi;window.__nativePageCalls=[];window.moraNativeUi=async(n,a)=>{if(n==='backup'||n==='page'&&/^#\\/(settings|downloads|sound|backups|sources|import|yandex-playlists|smart-playlists|smart-playlist|duplicates|statistics|diagnostics|wave)(?:[?]|$)/.test(location.hash)){window.__nativePageCalls.push(n+':'+location.hash+':'+JSON.stringify(a||{}));throw Error('Native screen requested the page');}return window.__nativePagesOriginal(n,a);};0")
             let originalSettings = try await NativeServerApp.request("GET", "/api/settings")
             let originalAutomix = (originalSettings["automix"] as? [String: Any])?["enabled"] as? Bool ?? true
@@ -458,6 +464,8 @@ extension MoraRootViewController {
             report["search"] = "typed MORA through UIKit into SwiftUI and bridge; no automatic focus"
             try capture("native-search")
             view.endEditing(true)
+            shell.catalogFixtureLinked = true
+            defer { shell.catalogFixtureLinked = false }
             shell.catalog.installSearchFixture("yandex", [
                 "session": "native-yandex-fixture",
                 "tracks": [["id": "fixture", "title": "Native Song", "artist": "Native Artist", "album": "Native Album", "duration": 180.0, "explicit": true, "ok": true]],
@@ -466,6 +474,7 @@ extension MoraRootViewController {
                 "more": false,
             ])
             _ = shell.receive(["path": "/search", "loaded": true, "wave": ["yandex": true]])
+            try require(shell.ui.wave.yandex, "Catalog fixture missing native Yandex connection")
             shell.searchSource = "yandex"; shell.searchQuery = "Каталог"
             try await wait { self.shell.catalog.recordedSearchQueries.contains("Каталог") }
             let yandexPageCalls = try await web.evaluateJavaScript("window.__yandexSearchPageCalls || 0") as? Int ?? -1
@@ -499,6 +508,7 @@ extension MoraRootViewController {
             try capture("native-versions")
             presentedViewController?.dismiss(animated: false)
             try await wait { self.presentedViewController == nil }
+            shell.catalogFixtureLinked = false
             report["catalog"] = "native Yandex search, artist, album and version sheet rendered with fixtures"
             shell.go("/")
             try await wait { self.shell.ui.path == "/" }
@@ -901,6 +911,11 @@ final class NativeShellStore: ObservableObject {
     /// No usable network path: online searches and streams fail, downloads still play.
     @Published private(set) var offline = false
     private let network = NWPathMonitor()
+    #if DEBUG
+    // A simulator fixture has no credentials. Keep the override in memory and
+    // scoped to the catalog test, independently of native account polling.
+    fileprivate var catalogFixtureLinked = false
+    #endif
     private var nativeYandexLinked: Bool?
     private var nativeYandexLinkChecked = false
     private var yandexLinkChecking = false
@@ -1234,6 +1249,9 @@ final class NativeShellStore: ObservableObject {
     }
 
     func updateYandexConnection(_ linked: Bool) {
+        #if DEBUG
+        guard !catalogFixtureLinked else { return }
+        #endif
         yandexLinkVersion &+= 1
         nativeYandexLinkChecked = true
         nativeYandexLinked = linked
@@ -1627,6 +1645,9 @@ final class NativeShellStore: ObservableObject {
         }
         var next = NativeUiState(value)
         if sharedLibrary, let nativeYandexLinked { next.wave.yandex = nativeYandexLinked }
+        #if DEBUG
+        if catalogFixtureLinked { next.wave.yandex = true }
+        #endif
         if next.loaded && !ui.loaded && (!sharedLibrary || librarySnapshot != nil) { offerBackupRestore() }
         let widgetChanged = value["library"] != nil || value["playlists"] != nil || Self.trackChanged(ui.now, next.now)
         if next.loaded && !ui.loaded && offline { sendNetwork() } // a page that (re)loaded without a network

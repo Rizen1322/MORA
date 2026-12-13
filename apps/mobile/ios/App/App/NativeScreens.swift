@@ -767,32 +767,33 @@ private struct MoraDiscovery: View {
                 MoraSwipePicker(choices: MoraFeed.choices(linked: store.ui.wave.yandex).map { ($0.rawValue, $0.title) },
                     selection: Binding(get: { feed.rawValue }, set: { select(MoraFeed(rawValue: $0) ?? .duo) }))
             }
+            HStack {
+                Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if loaded == feed && error == nil && songs.count > 6 {
+                    Button("Показать ещё") { allTracks = true }.font(.footnote).frame(minHeight: 44)
+                }
+            }
+            .frame(minHeight: 44)
             if loaded != feed {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(title).font(.title3.bold())
                     HStack(spacing: 14) {
                         ForEach(0..<2, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(LinearGradient(colors: [feed.colors[0].opacity(0.18), feed.colors[1].opacity(0.08)],
                                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .aspectRatio(1, contentMode: .fit)
+                                .frame(width: 150, height: 150)
                         }
                     }
-                    ProgressView().controlSize(.small).frame(height: 32)
+                    Color.clear.frame(height: 54)
                 }
-                .transition(reduced ? .identity : .opacity)
+                .frame(maxWidth: .infinity, alignment: .leading).clipped()
+                .transition(.opacity)
                 .accessibilityElement(children: .ignore).accessibilityLabel("Загружаем подборку")
             } else if let error {
                 Text(error).font(.subheadline).foregroundStyle(Color.moraTextSecondary)
                 if !store.offline { Button("Повторить") { retry += 1 } }
             } else {
-                HStack {
-                    Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if songs.count > 6 {
-                        Button("Показать ещё") { allTracks = true }.font(.footnote).frame(minHeight: 44)
-                    }
-                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(Array(songs.prefix(6).indices), id: \.self) { i in song(songs[i], at: i, compact: false) }
@@ -1427,6 +1428,28 @@ private struct MoraPortraitMask: Shape {
     }
 }
 
+private struct MoraWaveLine: Shape {
+    var bend: CGFloat
+    let phase: CGFloat
+    var animatableData: CGFloat {
+        get { bend }
+        set { bend = newValue }
+    }
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        let tilt = bend * 0.18
+        var line = Path()
+        line.move(to: CGPoint(x: 0, y: h * (0.62 + phase * 0.17)))
+        line.addCurve(to: CGPoint(x: w * 0.52, y: h * (0.52 - tilt)),
+                      control1: CGPoint(x: w * 0.24, y: h * (0.48 - phase * 0.46)),
+                      control2: CGPoint(x: w * 0.31, y: h * (1.32 - phase * 0.47)))
+        line.addCurve(to: CGPoint(x: w, y: h * (0.29 + phase * 0.15)),
+                      control1: CGPoint(x: w * 0.69, y: h * (phase * 0.54 - 0.49)),
+                      control2: CGPoint(x: w * 0.84, y: h * (1.1 - phase * 0.53)))
+        return line
+    }
+}
+
 private struct NativeWaveHero: View {
     let feed: MoraFeed
     let playing: Bool
@@ -1483,6 +1506,20 @@ private struct NativeWaveHero: View {
             .accessibilityLabel("Настроить волну").accessibilityIdentifier("wave.settings")
         }
     }
+    // No fabricated artist portraits on a new install. The lines respond to
+    // the same drag as the title and disappear once the library supplies faces.
+    private var emptyWave: some View {
+        ZStack {
+            ForEach(0..<9, id: \.self) { i in
+                MoraWaveLine(bend: displacement, phase: CGFloat(i) / 8)
+                    .stroke(gradient, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                    .opacity(0.26 + Double(i) * 0.065)
+            }
+        }
+        .scaleEffect(playing && !reduced ? 1.09 : 1)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+
     private var sourceMenu: some View {
         Menu {
             ForEach(choices, id: \.rawValue) { option in
@@ -1540,6 +1577,10 @@ private struct NativeWaveHero: View {
                     .offset(y: artists.isEmpty ? 0 : h * 0.20)
                     .offset(x: displacement * 15)
                     controls.offset(x: displacement * 9, y: artists.isEmpty ? h - 70 : h * 0.59 - 34)
+                    if artists.isEmpty {
+                        emptyWave.frame(width: w * 0.42, height: h * 0.81)
+                            .position(x: w * 0.79, y: h * 0.46)
+                    }
                     ForEach(artists.indices, id: \.self) { i in
                         portrait(artists[i], index: i, count: artists.count, width: w, height: h)
                     }
