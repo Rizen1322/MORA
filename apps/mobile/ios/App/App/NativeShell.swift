@@ -2740,8 +2740,8 @@ struct NativeShellContent: View {
                             }
                     }
                     .opacity(active ? 1 : 0)
-                    .offset(y: active || reduceMotion ? 0 : 9)
-                    .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.89), value: active)
+                    .offset(y: active || reduceMotion ? 0 : 6)
+                    .animation(reduceMotion ? nil : (active ? .smooth(duration: 0.26).delay(0.085) : .easeOut(duration: 0.095)), value: active)
                     .allowsHitTesting(active)
                     .accessibilityHidden(!active)
                     .zIndex(active ? 1 : 0)
@@ -2755,10 +2755,8 @@ struct NativeShellContent: View {
         case .library: NativeLibraryView()
         case .search: NativeSearchView()
         case .settings:
-            if store.activeTab == .settings || store.tabPaths[.settings]?.isEmpty == false {
-                if store.sharedLibrary { MoraSettingsHome() }
-                else { NativePageView(routePath: "/settings") }
-            }
+            if store.sharedLibrary { MoraSettingsHome() }
+            else if store.activeTab == .settings { NativePageView(routePath: "/settings") }
         }
     }
     @ViewBuilder private func destinationView(for route: String) -> some View {

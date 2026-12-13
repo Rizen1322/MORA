@@ -411,13 +411,14 @@ import Foundation
         try await saveMixMode(enabled: style != "off", style: style == "off" ? nil : style)
     }
 
-    private func saveMixMode(enabled: Bool, style: String? = nil) async throws {
+    func saveMixMode(enabled: Bool, style: String? = nil) async throws {
         // Only patch these keys. A simultaneous settings edit must retain its duration and profile.
         var patch: [String: Any] = ["enabled": enabled]
         if let style { patch["style"] = style }
         if !enabled { patch["crossfadeEnabled"] = true }
         _ = try await NativeServerApp.request("PUT", "/api/settings", body: ["automix": patch])
         automixEnabled = enabled
+        NotificationCenter.default.post(name: Notification.Name("MoraMixModeChanged"), object: enabled)
         // The live renderer accepts EQ and volume, but transitions are compiled into the queue.
         refreshUpcomingTransitions()
         onStateChange?()

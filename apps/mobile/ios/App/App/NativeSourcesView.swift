@@ -27,36 +27,36 @@ struct NativeSourcesView: View {
     private var importLikes: Bool { settings?.bool("yandex", "importLikes", fallback: true) != false }
 
     var body: some View {
-        Form {
+        MoraPreferenceScroll {
             if let failure {
-                Section {
+                MoraPreferenceGroup {
                     Text(failure).foregroundStyle(.red)
                     Button("Повторить") { Task { await load(force: true) } }.disabled(busy)
-                }.listRowBackground(Color.primary.opacity(0.046))
+                }
             }
-            if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.primary.opacity(0.046)) }
+            if let message { MoraPreferenceGroup { Text(message).foregroundStyle(.secondary) } }
             if let account {
                 connection(account)
                 if account.linked {
                     if settings != nil { synchronization; restored }
                     if importLikes { likesImport }
-                    Section {
+                    MoraPreferenceGroup {
                         sourceNavRow("Поиск в Яндексе", symbol: "magnifyingglass", tint: .moraMint) { store.go("/search?src=yandex") }
                         sourceNavRow("Мои плейлисты Яндекса", symbol: "music.note.list", tint: .moraMint) { store.go("/yandex-playlists") }
                         sourceNavRow("Моя волна Яндекса", symbol: "waveform", tint: .moraGold) { store.waveSource = .yandex; store.go("/wave") }
-                    }.listRowBackground(Color.primary.opacity(0.046))
+                    }
                 }
                 if account.hasSecret || account.connected {
-                    Section {
+                    MoraPreferenceGroup {
                         Button("Отключить аккаунт", role: .destructive) { disconnecting = true }.disabled(busy)
-                    }.listRowBackground(Color.primary.opacity(0.046))
+                    }
                 }
-            } else if failure == nil { ProgressView("Проверяем подключение…").listRowBackground(Color.clear) }
-            Section {
+            } else if failure == nil { ProgressView("Проверяем подключение…") }
+            MoraPreferenceGroup {
                 Text("SoundCloud, YouTube и YouTube Music доступны через поиск без подключения аккаунта.").foregroundStyle(.secondary)
-            }.listRowBackground(Color.primary.opacity(0.046))
+            }
         }
-        .scrollContentBackground(.hidden)
+
         .moraPreferences(.moraGold)
         .tint(Color.moraMint)
         .navigationTitle("Подключения")
@@ -106,7 +106,7 @@ struct NativeSourcesView: View {
     }
 
     private func connection(_ account: NativeSourceAccount) -> some View {
-        Section {
+        MoraPreferenceGroup {
             VStack(alignment: .leading, spacing: 9) {
                 Image(systemName: "waveform").font(.title2.weight(.semibold)).foregroundStyle(Color.moraGold)
                 Text("Яндекс Музыка").font(.title2.weight(.semibold))
@@ -130,7 +130,7 @@ struct NativeSourcesView: View {
                         startPoint: .topTrailing, endPoint: .bottomLeading
                     ))
             }
-            .listRowBackground(Color.clear)
+
             .listRowSeparator(.hidden)
             if !account.connected {
                 ForEach(account.fields) { field in
@@ -154,7 +154,7 @@ struct NativeSourcesView: View {
                 ForEach(account.docs, id: \.absoluteString) { url in Link(url.host ?? "Помощь со входом", destination: url) }
             }
         } footer: { Text("Аккаунт нужен для вашей волны, лайков и плейлистов Яндекса.") }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     private func credential(_ field: NativeSourceAccount.Field, _ account: NativeSourceAccount) -> some View {
@@ -169,18 +169,18 @@ struct NativeSourcesView: View {
     }
 
     private var synchronization: some View {
-        Section {
+        MoraPreferenceGroup {
             sync("Лайки", "syncLikes", "Нравится в MORA ставит лайк в Яндексе")
             sync("Дизлайки", "syncDislikes", "Не нравится в MORA ставит дизлайк в Яндексе")
             sync("Импорт лайков в медиатеку", "importLikes", "Коллекция Яндекса попадает в «Любимое»")
             sync("Обучение «Моей волны»", "waveFeedback", "Яндекс узнаёт, что прозвучало и что пропущено")
         } header: { Text("Синхронизация") }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     /// Restored recordings are tried before the account stream; any failure falls back silently.
     private var restored: some View {
-        Section {
+        MoraPreferenceGroup {
             Toggle(isOn: Binding(
                 get: { settings?.bool("yandex", "uncensored", fallback: false) == true },
                 set: { save("uncensored", $0) }
@@ -196,7 +196,7 @@ struct NativeSourcesView: View {
         } header: { Text("Воспроизведение") } footer: {
             Text("Если замена недоступна или длительность отличается, играет оригинал того же трека.")
         }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     private func sync(_ title: String, _ key: String, _ detail: String) -> some View {
@@ -214,7 +214,7 @@ struct NativeSourcesView: View {
     }
 
     private var likesImport: some View {
-        Section {
+        MoraPreferenceGroup {
             if let likesFailure {
                 Text(likesFailure).foregroundStyle(.red)
                 Button("Обновить состояние") { Task { await loadLikes() } }.disabled(busy)
@@ -239,7 +239,7 @@ struct NativeSourcesView: View {
                 }
             }
         } header: { Text("Любимое из Яндекса") } footer: { Text("Перенесите коллекцию лайков в MORA. Подготовка треков продолжится после закрытия этой страницы.") }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     @MainActor private func load(force: Bool = false) async {

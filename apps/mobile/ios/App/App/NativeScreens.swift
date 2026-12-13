@@ -796,9 +796,10 @@ private struct MoraDiscovery: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(Array(songs.prefix(6).indices), id: \.self) { i in song(songs[i], at: i, compact: false) }
-                    }
+                    }.scrollTargetLayout()
                 }
                 .id(feed)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
                 .transition(reduced ? .identity : .asymmetric(
                     insertion: .opacity.combined(with: .offset(x: slideDirection * 24)),
@@ -1156,8 +1157,9 @@ struct NativeHomeView: View {
                             .accessibilityElement(children: .combine)
                             .accessibilityHint(store.offline ? "Для станции нужен интернет" : feed == .soundcloud ? "Открыть профиль SoundCloud" : "Слушать артиста и похожую музыку")
                         }
-                    }
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
             }
         }
@@ -1286,8 +1288,9 @@ struct NativeHomeView: View {
                             }
                             .buttonStyle(MoraPressStyle())
                         }
-                    }
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
             }
         }
@@ -1327,8 +1330,9 @@ struct NativeHomeView: View {
                             .accessibilityHint("Играть")
                             .contextMenu { NativeTrackActions(track: t, play: { store.play(tracks, at: i, type: type, label: title) }) }
                         }
-                    }
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
             }
         }
@@ -1372,8 +1376,9 @@ private struct MoraPlaylistRail: View {
                         .buttonStyle(MoraPressStyle())
                         .accessibilityElement(children: .combine)
                     }
-                }
+                }.scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
             .scrollClipDisabled()
         }
     }

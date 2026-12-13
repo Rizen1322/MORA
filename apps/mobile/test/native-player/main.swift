@@ -63,3 +63,8 @@ sleepState.playing = false
 precondition(NativeSleepStep.evaluate(remaining: 1, entryId: "b", state: sleepState).gain == 1)
 precondition(NativeSleepStep.fade(seconds: .infinity) == 1 && NativeSleepStep.fade(seconds: -1) == 0)
 print("Native sleep: fade, pause, transition and track count")
+
+precondition(NativePlayerState.plannedStyle(["transition": ["method": "gapless"]]) == nil)
+precondition(NativePlayerState.plannedStyle(["transition": ["method": "fallback_crossfade"]]) == nil)
+precondition(NativePlayerState.plannedStyle([:]) == nil)
+precondition(NativePlayerState.plannedStyle(["transition": ["method": "beatmatch_blend"], "plan": ["debug": ["djLab": ["style": "beat-gate-cut"]]]]) == "Бит-гейт")

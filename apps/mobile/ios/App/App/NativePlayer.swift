@@ -424,8 +424,14 @@ final class NativePlayerModel: ObservableObject {
             if let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
                 let planned = Dictionary(next.upcoming.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 let known = Set(store.queue.dropFirst(at + 1).map(\.entryId))
+                let predecessors = Dictionary(zip(next.upcoming.map(\.id), [next.entryId] + next.upcoming.map(\.id)), uniquingKeysWith: { first, _ in first })
+                var previous = next.entryId
                 next.upcoming = store.queue.dropFirst(at + 1).compactMap { entry in
-                    if let row = planned[entry.entryId] { return row }
+                    defer { previous = entry.entryId }
+                    if var row = planned[entry.entryId] {
+                        if predecessors[entry.entryId] != previous { row.plannedStyle = nil }
+                        return row
+                    }
                     guard let track = store.byId[entry.trackId] else { return nil }
                     return NativePlayerRow(id: entry.entryId, trackId: track.id, title: track.title, artist: track.artist, automix: false, cover: track.cover, artwork: nil)
                 } + next.upcoming.filter { !known.contains($0.id) }
@@ -1912,8 +1918,8 @@ struct NativePlayerView: View {
                 }
                 .id(artId)
                 .transition(coverTransition)
-                .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.85), value: artId)
             }
+            .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.88), value: artId)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .shadow(color: .black.opacity(isLight ? 0.22 : 0.6), radius: playing ? 30 : 14, y: playing ? 20 : 10)
@@ -1925,7 +1931,7 @@ struct NativePlayerView: View {
                         enabled: !queueOpen && !showLyrics,
                         onDrag: { dx in
                             guard !reduceMotion else { return }
-                            coverDragOffset = max(-48, min(48, dx * 0.45))
+                            coverDragOffset = dx * 0.72 / (1 + abs(dx) / 160)
                         },
                         onEnd: { dx, vx in
                             if dx < -60 || vx < -420 {
@@ -1939,7 +1945,7 @@ struct NativePlayerView: View {
                                 prevTapCount &+= 1
                                 model.transport("previoustrack")
                             }
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.43, dampingFraction: 0.86)) {
                                 coverDragOffset = 0
                             }
                         },
@@ -2454,8 +2460,14 @@ private struct NativeQueueContent: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.title).font(.body.weight(.medium)).lineLimit(1)
                                 Text(row.artist).font(.subheadline).foregroundStyle(.white.opacity(0.68)).lineLimit(1)
-                                if let provider = NativeShellStore.shared?.byId[row.trackId]?.provider {
-                                    MoraOrigin(source: provider)
+                                HStack(spacing: 7) {
+                                    let provider = NativeShellStore.shared?.byId[row.trackId]?.provider
+                                    if let provider { MoraOrigin(source: provider) }
+                                    if model.modes.automix, let style = row.plannedStyle {
+                                        if provider != nil { Text("|").foregroundStyle(.tertiary) }
+                                        Text(style).font(.caption.weight(.medium)).lineLimit(2)
+                                            .foregroundStyle(.white.opacity(0.8))
+                                    }
                                 }
                             }
                             Spacer(minLength: 0)

@@ -8,6 +8,7 @@ struct NativePlayerRow: Equatable, Identifiable {
     let artist: String
     let automix: Bool
     var mixLabel: String? = nil
+    var plannedStyle: String? = nil
     /// HTTPS, or a library cover (/api/...) that the page serves.
     let cover: String?
     /// Embedded cover from the native queue manifest (local files).
@@ -141,6 +142,14 @@ struct NativePlayerState: Equatable {
         return names[method] ?? (method.isEmpty ? "Плавный переход" : method.replacingOccurrences(of: "_", with: " ").capitalized)
     }
 
+    static func plannedStyle(_ item: [String: Any]) -> String? {
+        guard item["transition"] is [String: Any] else { return nil }
+        let method = mixMethod(item) ?? ""
+        guard !["gapless", "fallback_crossfade", "crossfade", "skip_fade", "none"].contains(method),
+              djStyleId(item) != nil || ["beatmatch_blend", "tempo_bridge", "drop_mix", "phrase_cut", "echo_out"].contains(method) else { return nil }
+        return styleDisplayName(item)
+    }
+
     static func mixLabel(_ item: [String: Any]) -> String {
         "AutoMix · " + styleDisplayName(item)
     }
@@ -165,7 +174,7 @@ struct NativePlayerState: Equatable {
         func add(_ item: [String: Any], automix: Bool) {
             guard let id = item["entryId"] as? String, !id.isEmpty, seen.insert(id).inserted else { return }
             rows.append(NativePlayerRow(id: id, trackId: item["trackId"] as? String ?? "", title: item["title"] as? String ?? "", artist: item["artist"] as? String ?? "",
-                                        automix: automix, mixLabel: automix ? Self.mixLabel(item) : nil, cover: covers[id], artwork: artworks[id]))
+                                        automix: automix, mixLabel: automix ? Self.mixLabel(item) : nil, plannedStyle: Self.plannedStyle(item), cover: covers[id], artwork: artworks[id]))
         }
         for track in prepared { add(track, automix: track["transition"] != nil) }
         // The manifest can still list tracks that were played since it was sent.

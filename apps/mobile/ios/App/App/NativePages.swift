@@ -113,7 +113,7 @@ struct NativePageView: View {
     }
 
     @ViewBuilder private func profileBackdrop(_ current: NativePage?) -> some View {
-        if isProfile && heroVisible {
+        if isProfile && !isArtistProfile && heroVisible {
             let preview = store.catalogPreview?.path == activePath ? store.catalogPreview : nil
             let art: (String, String?) = {
                 if case .hero(_, let title, _, _, let cover, _, _) = current?.sections.first?.rows.first {
@@ -546,83 +546,88 @@ struct NativePageView: View {
         let preview = store.catalogPreview.flatMap { $0.path == activePath ? $0.cover : nil }
         let portrait = artistOrigin == "local" ? store.portrait(name) : cover ?? preview
         let feed = MoraFeed.resolve(artistOrigin, linked: store.ui.wave.yandex)
-        return VStack(alignment: .leading, spacing: 14) {
-            ZStack(alignment: .bottomLeading) {
-                GeometryReader { geo in
-                    if let portrait {
-                        NativeCover(url: portrait, size: geo.size.width, radius: 0, monogram: name, topAligned: true)
-                            .padding(.top, 62)
-                            .id(portrait)
-                            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
-                            .clipped()
-                            .mask(LinearGradient(stops: [
-                                .init(color: .clear, location: 0.155), .init(color: .white, location: 0.21),
-                                .init(color: .white, location: 0.73), .init(color: .clear, location: 1)
-                            ], startPoint: .top, endPoint: .bottom))
-                    } else {
-                        RadialGradient(colors: [feed.colors[0].opacity(0.45), feed.colors[1].opacity(0.20), .clear],
-                                       center: .center, startRadius: 8, endRadius: 245)
-                        Text(String(name.prefix(1)).uppercased())
-                            .font(.system(size: 132, weight: .bold, design: .rounded))
-                            .foregroundStyle(LinearGradient(colors: feed.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: geo.size.width, height: geo.size.height * 0.9)
-                            .accessibilityHidden(true)
+        return VStack(spacing: 0) {
+            Color.clear.aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    GeometryReader { geo in
+                        ZStack {
+                            if let portrait {
+                                NativeCover(url: portrait, size: geo.size.width, radius: 0, monogram: name, topAligned: true)
+                                    .id(portrait).transition(.opacity)
+                            } else {
+                                RadialGradient(colors: [feed.colors[0].opacity(0.45), feed.colors[1].opacity(0.20), .clear],
+                                               center: .center, startRadius: 8, endRadius: 270)
+                                Text(String(name.prefix(1)).uppercased())
+                                    .font(.system(size: 132, weight: .bold, design: .rounded))
+                                    .foregroundStyle(LinearGradient(colors: feed.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .visualEffect { view, proxy in
+                            let pull = max(0, proxy.frame(in: .scrollView).minY)
+                            return view.scaleEffect(reduceMotion ? 1 : 1 + pull / max(proxy.size.width, 1), anchor: .bottom)
+                        }
                     }
                 }
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0.43),
-                    .init(color: Color.moraBackground.opacity(0.72), location: 0.80),
-                    .init(color: Color.moraBackground, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(name).font(.system(size: 38, weight: .semibold)).tracking(-1.3).lineLimit(2).minimumScaleFactor(0.65)
-                        .accessibilityAddTraits(.isHeader)
-                        .onAppear { setHeroVisible(true) }.onDisappear { setHeroVisible(false) }
-                    MoraOrigin(source: artistOrigin)
-                    if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
-                }.padding(.horizontal, 22)
-            }.frame(height: 400)
-            .task(id: activePath + "|" + (cover ?? "")) {
-                if let cover, artistOrigin != "local" {
-                    store.rememberPortrait(cover, name: name, feed: feed, path: activePath)
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.27), location: 0),
+                        .init(color: .clear, location: 0.22),
+                        .init(color: .clear, location: 0.60),
+                        .init(color: Color.moraBackground, location: 1)
+                    ], startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
                 }
-            }
-            artistControls(name, feed: feed, play: play, shuffle: shuffle)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: portrait)
+            VStack(spacing: 12) {
+                Text(name).font(.system(size: 32, weight: .semibold)).tracking(-1.1)
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.68)
+                    .accessibilityAddTraits(.isHeader)
+                    .onAppear { setHeroVisible(true) }.onDisappear { setHeroVisible(false) }
+                HStack(spacing: 8) {
+                    MoraOrigin(source: artistOrigin)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text("·").foregroundStyle(.secondary)
+                        Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                artistControls(name, feed: feed, play: play, shuffle: shuffle).padding(.top, 8)
+            }.padding(.horizontal, 20).padding(.top, -58)
         }
-        .padding(.bottom, 14).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+        .task(id: activePath + "|" + (cover ?? "")) {
+            if let cover, artistOrigin != "local" {
+                store.rememberPortrait(cover, name: name, feed: feed, path: activePath)
+            }
+        }
+        .padding(.bottom, 24).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
 
     private func artistControls(_ name: String, feed: MoraFeed, play: NativePageAct?, shuffle: NativePageAct?) -> some View {
         let radio = artistOrigin == "ytmusic" || artistOrigin == "yandex"
-        return HStack(spacing: 12) {
-            if radio {
-                Button {
-                    store.run("artistRadio", ["artist": name, "source": artistOrigin == "yandex" ? "yandex" : "online"])
-                } label: {
-                    Label("Волна по артисту", systemImage: "waveform")
-                        .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.75)
-                        .foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 50)
-                        .background(LinearGradient(colors: feed.colors, startPoint: .leading, endPoint: .trailing), in: Capsule())
-                }
-            }
-            if let play {
-                Button { run(play) } label: {
-                    HStack {
-                        Image(systemName: "play.fill")
-                        if !radio { Text("Слушать").font(.headline) }
-                    }
-                    .frame(minWidth: 50, maxWidth: radio ? 50 : .infinity, minHeight: 50)
-                    .foregroundStyle(Color.moraBackground).background(Color.moraTextPrimary, in: Capsule())
-                }.accessibilityLabel("Слушать")
-            }
+        return HStack(spacing: 22) {
             if let shuffle {
                 Button { run(shuffle) } label: {
                     Image(systemName: "shuffle").frame(width: 50, height: 50)
                         .background(Color.primary.opacity(0.09), in: Circle())
                 }.accessibilityLabel("Перемешать")
             }
+            if let play {
+                Button { run(play) } label: {
+                    Image(systemName: "play.fill").font(.title2).offset(x: 2)
+                        .frame(width: 68, height: 68)
+                        .foregroundStyle(Color.moraBackground).background(Color.moraTextPrimary, in: Circle())
+                }.accessibilityLabel("Слушать")
+            }
+            if radio {
+                Button {
+                    store.run("artistRadio", ["artist": name, "source": artistOrigin == "yandex" ? "yandex" : "online"])
+                } label: {
+                    Image(systemName: "waveform").font(.title3.weight(.medium))
+                        .foregroundStyle(LinearGradient(colors: feed.colors, startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 50, height: 50).background(Color.primary.opacity(0.09), in: Circle())
+                }.accessibilityLabel("Волна по артисту")
+            }
         }
-        .buttonStyle(MoraPressStyle(scale: 0.92)).disabled(running).padding(.horizontal, 22)
+        .buttonStyle(MoraPressStyle(scale: 0.92)).disabled(running)
     }
 
     private func heroButtons(play: NativePageAct?, shuffle: NativePageAct?, capsule: Bool) -> some View {
@@ -1888,14 +1893,14 @@ struct NativeLanSyncView: View {
     }()
 
     var body: some View {
-        Form {
+        MoraPreferenceScroll {
             if let errorMessage {
-                Section { Text(errorMessage).foregroundStyle(.red) }
-                    .listRowBackground(Color.primary.opacity(0.046))
+                MoraPreferenceGroup { Text(errorMessage).foregroundStyle(.red) }
+
             }
             if let statusMessage {
-                Section { Text(statusMessage).foregroundStyle(Color.moraMint) }
-                    .listRowBackground(Color.primary.opacity(0.046))
+                MoraPreferenceGroup { Text(statusMessage).foregroundStyle(Color.moraMint) }
+
             }
 
             pairingSection
@@ -1905,7 +1910,7 @@ struct NativeLanSyncView: View {
                 remoteSection
             }
         }
-        .scrollContentBackground(.hidden)
+
         .moraPreferences(.blue)
         .foregroundStyle(Color.moraTextPrimary)
         .tint(.moraMint)
@@ -1932,7 +1937,7 @@ struct NativeLanSyncView: View {
     }
 
     private var pairingSection: some View {
-        Section {
+        MoraPreferenceGroup {
             if !pairedBaseUrl.isEmpty {
                 HStack(spacing: 12) {
                     NativeIconBadge(symbol: connected ? "desktopcomputer" : "wifi.exclamationmark", size: 32, tint: connected ? .moraMint : .moraGold)
@@ -1989,11 +1994,11 @@ struct NativeLanSyncView: View {
         } footer: {
             Text("Откройте на ПК настройки LAN-синхронизации, отсканируйте QR-код или вставьте ссылку подключения.")
         }
-        .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     private var syncSection: some View {
-        Section {
+        MoraPreferenceGroup {
             Button {
                 Task { await runOneTapSync() }
             } label: {
@@ -2013,11 +2018,11 @@ struct NativeLanSyncView: View {
             }
             .disabled(busy)
         } header: { Text("Библиотека и анализ") }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     private var handoffSection: some View {
-        Section {
+        MoraPreferenceGroup {
             Button {
                 Task { await pullHandoffFromDesktop() }
             } label: {
@@ -2032,11 +2037,11 @@ struct NativeLanSyncView: View {
             }
             .disabled(busy)
         } header: { Text("Handoff") }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     private var remoteSection: some View {
-        Section {
+        MoraPreferenceGroup {
             VStack(alignment: .leading, spacing: 10) {
                 if !remoteState.title.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
@@ -2079,7 +2084,7 @@ struct NativeLanSyncView: View {
             }
             .padding(.vertical, 4)
         } header: { Text("Пульт для ПК") }
-            .listRowBackground(Color.primary.opacity(0.046))
+
     }
 
     private func remoteBtn(_ symbol: String, label: String, accent: Bool = false, action: @escaping () async -> Void) -> some View {
