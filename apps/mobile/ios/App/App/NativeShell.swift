@@ -345,6 +345,18 @@ extension MoraRootViewController {
             try await wait { self.shell.sharedLibrary }
             try await Task.sleep(for: .seconds(1))
             try capture("native-home")
+            let vertical = descendants(content!.view).compactMap { $0 as? UIScrollView }
+                .filter { $0.window != nil && !$0.isHidden && $0.bounds.height > 300 && $0.contentSize.height > $0.bounds.height }
+                .max { $0.bounds.height < $1.bounds.height }
+            guard let scroll = vertical else { throw NativeShellError.page }
+            let rest = scroll.contentOffset
+            for (name, distance) in [("native-home-scroll", 180.0), ("native-home-pull", -210.0)] {
+                scroll.setContentOffset(CGPoint(x: rest.x, y: rest.y + CGFloat(distance)), animated: false)
+                try await Task.sleep(for: .milliseconds(180))
+                try capture(name)
+                report[name] = scroll.contentOffset.y - rest.y
+            }
+            scroll.setContentOffset(rest, animated: false)
             shell.select(.library)
             try await wait { self.shell.ui.path == "/library" && self.shell.activeTab == .library }
             try await Task.sleep(for: .seconds(1))

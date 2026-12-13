@@ -648,10 +648,17 @@ struct MoraOrigin: View {
 }
 
 /// Catalog selection never changes the playback queue until the listener presses play.
-private struct MoraSwipePreviewKey: PreferenceKey {
-    static var defaultValue: MoraFeedSwipe? { nil }
-    static func reduce(value: inout MoraFeedSwipe?, nextValue: () -> MoraFeedSwipe?) {
-        value = nextValue() ?? value
+private struct MoraHomeGlowKey: PreferenceKey {
+    struct Value {
+        var preview: MoraFeedSwipe?
+        var scroll: CGFloat = 0
+    }
+
+    static var defaultValue: Value { Value() }
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.preview = next.preview ?? value.preview
+        value.scroll = max(value.scroll, next.scroll)
     }
 }
 
@@ -1031,42 +1038,54 @@ struct NativeHomeView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                let blocks = appearance.visible.filter(isAvailable)
-                if !blocks.contains(.greeting) { MoraWaveContext(feed: feed) }
-                if !blocks.contains(.wave) { MoraDiscovery(saved: $savedCatalog) }
-                if blocks.isEmpty {
-                    if store.ui.loaded {
-                        Button("Настроить главную") { store.go("/settings") }
-                            .frame(minHeight: 44)
-                            .foregroundStyle(accent)
+        VStack(spacing: 0) {
+            MoraMasthead()
+                .padding(.horizontal, 22)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    let blocks = appearance.visible.filter(isAvailable)
+                    if !blocks.contains(.greeting) { MoraWaveContext(feed: feed) }
+                    if !blocks.contains(.wave) { MoraDiscovery(saved: $savedCatalog) }
+                    if blocks.isEmpty {
+                        if store.ui.loaded {
+                            Button("Настроить главную") { store.go("/settings") }
+                                .frame(minHeight: 44)
+                                .foregroundStyle(accent)
+                        }
+                    } else {
+                        ForEach(blocks, id: \.rawValue) { block in
+                            homeBlock(block)
+                        }
                     }
-                } else {
-                    ForEach(blocks, id: \.rawValue) { block in
-                        homeBlock(block)
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.library.isEmpty)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.ui.loaded)
+                .padding(.horizontal, 22)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .background {
+                    GeometryReader { proxy in
+                        let y = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                        Color.clear.preference(key: MoraHomeGlowKey.self, value: .init(scroll: max(0, -y)))
                     }
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.library.isEmpty)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.ui.loaded)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 16)
-            .backgroundPreferenceValue(MoraSwipePreviewKey.self) { preview in
-                ZStack(alignment: .top) {
-                    NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
-                    MoraFeedGlow(feed: feed, preview: preview)
-                }
-                .frame(height: 660)
-                .offset(y: -88)
-                .visualEffect { effect, geometry in
-                    let y = geometry.frame(in: .scrollView(axis: .vertical)).minY
-                    let t = min(1.0, max(0.0, Double(-y) / 420.0))
-                    return effect.opacity(1 - t * t * (3 - 2 * t))
-                }
-                .frame(maxHeight: .infinity, alignment: .top)
-                .allowsHitTesting(false)
+        }
+        // Keep the entire glow in the viewport. Pulling past the top leaves its origin fixed.
+        .backgroundPreferenceValue(MoraHomeGlowKey.self) { state in
+            let t = min(1.0, Double(state.scroll) / 420.0)
+            ZStack(alignment: .top) {
+                NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
+                MoraFeedGlow(feed: feed, preview: state.preview)
             }
+            .frame(height: 660)
+            .offset(y: -min(state.scroll, 420))
+            .opacity(1 - t * t * (3 - 2 * t))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
         }
         .background(Color.moraBackground.ignoresSafeArea())
         .onChange(of: feed, initial: true) { _, _ in store.prefetchArtistPhotosIfNeeded() }
@@ -1152,12 +1171,9 @@ struct NativeHomeView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            MoraMasthead()
-            VStack(alignment: .leading, spacing: 10) {
-                Text(greetingText).font(.system(.title3, design: appearance.font.design, weight: .medium))
-                MoraWaveContext(feed: feed)
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(greetingText).font(.system(.title3, design: appearance.font.design, weight: .medium))
+            MoraWaveContext(feed: feed)
         }.foregroundStyle(Color.moraTextPrimary)
     }
 
@@ -1695,7 +1711,7 @@ private struct NativeWaveHero: View {
                     .onChange(of: geo.size.width) { _, value in heroWidth = value }
             }
         }
-        .preference(key: MoraSwipePreviewKey.self, value: preview)
+        .preference(key: MoraHomeGlowKey.self, value: .init(preview: preview))
         .simultaneousGesture(DragGesture(minimumDistance: 14)
             .updating($preview) { drag, state, transaction in
                 transaction.animation = nil
