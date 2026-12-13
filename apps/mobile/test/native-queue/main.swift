@@ -5,6 +5,11 @@ final class NativePreparationTicket {
     var cancelled = false
     func cancel() { cancelled = true }
 }
+enum NativeMediaHTTP {
+    enum Failure {
+        static func isConnectionLoss(_ error: Error) -> Bool { (error as? URLError)?.code == .timedOut }
+    }
+}
 enum NativePlaybackHooks { static func install(_ host: NativeMixHost) {} }
 enum NativeMediaLoader { static func sharedFile(_ path: String, root: URL) -> URL? { nil } }
 final class NativeDownloadManager {
@@ -44,12 +49,22 @@ final class NativeMixHost {
     var onRemoteRetry: (@MainActor () async -> Void)?
     var snapshot: [String: Any] = ["playing": true]
     var starts: [String] = []
+    var timedOut = false
     func begin(_ reply: Reply) { reply(.success(["id": "test"])) }
     func stop(_ reply: Reply) { reply(.success([:])) }
     func command(_ action: String, time: Double? = nil, source: String, completion: Reply) { completion(.success([:])) }
     func settings(_ value: [String: Any], completion: Reply) { completion(.success([:])) }
     func sourceFromDownload(id: String, file: URL, completion: Reply) { completion(.success([:])) }
     func prepareStart(id: String, item: [String: Any], config: [String: Any], networkTimeout: Double, completion: Reply) {
+        if let source = item["source"] as? [String: Any], source["kind"] as? String == "yandex" {
+            precondition(item["trackId"] as? String == "ya101")
+            if !timedOut {
+                timedOut = true
+                completion(.failure(URLError(.timedOut)))
+                return
+            }
+            precondition(source["substitutes"] == nil && source["quality"] as? String == "high" && networkTimeout > 10)
+        }
         starts.append(item["trackId"] as! String)
         completion(.success(["index": 0]))
     }
@@ -83,7 +98,11 @@ final class NativeMixHost {
         if path == "/api/mobile/native-sources" {
             try await Task.sleep(nanoseconds: 20_000_000)
             if failStart { throw URLError(.timedOut) }
-            return ["items": body!["entries"]!]
+            var items = body!["entries"] as! [[String: Any]]
+            if !NativeMixHost.shared.timedOut && !items.isEmpty {
+                items[0]["source"] = ["kind": "yandex", "quality": "lossless", "substitutes": ["fixture"]]
+            }
+            return ["items": items]
         }
         if allowRadio && path.hasPrefix("/api/search/ytmusic") { return ["items": [["externalId": "video"]]] }
         if allowRadio && path == "/api/public/radio/video" { return ["items": [["libraryTrackId": "youtube"]]] }
@@ -108,6 +127,7 @@ Task { @MainActor in
         precondition(queue.automixEnabled && NativeServerApp.mix["style"] as? String == "tight")
         print("Native queue: AutoMix, ordinary crossfade, saved duration and failed PUT passed")
         try await queue.startWave(source: "yandex", offline: false)
+        precondition(NativeMixHost.shared.timedOut)
         NativeServerApp.fail = true
         async let first: Void = queue.command("nexttrack")
         async let second: Void = queue.command("nexttrack")

@@ -470,12 +470,12 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                 progress = (index, position)
                 stallDeadline = ProcessInfo.processInfo.systemUptime + 30
             }
-            seen.insert(index)
+            let advanced = seen.insert(index).inserted
             if index == 7 && (last["position"] as? Double ?? 0) > 0.1 { break }
             if skip && count > index + 1 {
                 _ = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
             }
-            write("running")
+            if advanced { write("running") }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         try require(seen.contains(7), "Native refill stopped after index \(seen.max() ?? -1)")

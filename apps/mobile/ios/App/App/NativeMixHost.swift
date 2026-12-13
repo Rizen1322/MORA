@@ -420,6 +420,7 @@ final class NativeMixHost {
                     guard let self, self.initialTicket === ticket else { return }
                     ticket.cancel()
                     self.initialTicket = nil; self.initialConfig = [:]
+                    MoraPlaybackJournal.record("native.start.timeout", ["seconds": networkTimeout, "source": source["kind"] as? String ?? "unknown", "substitute": !((source["substitutes"] as? [String]) ?? []).isEmpty])
                     self.reply(replyOnce, .failure(NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue)))
                 }
             }

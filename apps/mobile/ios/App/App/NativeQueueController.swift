@@ -1158,7 +1158,33 @@ import Foundation
             config["tone"] = sound["tone"]
             config["playback"] = sound["playback"]
         }
-        let state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: yandexTimeout ?? 25, completion: $0) }
+        let state: [String: Any]
+        do {
+            do {
+                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: yandexTimeout ?? 25, completion: $0) }
+            } catch {
+                guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
+                guard !offlineOnly, !NativeShellStore.isCancelled(error),
+                      var source = preparedItem["source"] as? [String: Any],
+                      source["kind"] as? String == "yandex",
+                      NativeMediaHTTP.Failure.isConnectionLoss(error) else { throw error }
+                // Retry the same queue entry with fresh download info. The first deadline can
+                // expire before a substitute finishes decoding or a FLAC download starts.
+                source.removeValue(forKey: "substitutes")
+                if source["quality"] as? String != "economy" { source["quality"] = "high" }
+                var original = preparedItem
+                original["source"] = source
+                state = try await hostReply { host.prepareStart(id: sid, item: original, config: config, networkTimeout: 25, completion: $0) }
+            }
+        } catch {
+            guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
+            if host.snapshot["preparing"] as? Bool == true, host.snapshot["count"] as? Int == 0 {
+                sessionId = nil
+                _ = try? await hostReply { host.stop($0) }
+                guard rev == revision, station == waveRequestId else { return false }
+            }
+            throw error
+        }
         guard rev == revision, station == waveRequestId else { return false }
         startingRevision = nil
         hostIndex = state["index"] as? Int ?? 0

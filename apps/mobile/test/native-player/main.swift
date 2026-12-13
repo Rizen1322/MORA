@@ -24,6 +24,7 @@ precondition(NativePlayerState.queue(current: "x", prepared: [], manifest: manif
 precondition(NativePlayerState.queue(current: "a", prepared: [], manifest: []).isEmpty)
 print("Native player: queue rows")
 
+precondition(!NativePlayerState(["active": true, "preparing": true, "entryId": ""]).active)
 var state = NativePlayerState(["active": true, "playing": true, "position": 300.0, "duration": 200.0, "entryId": "a",
     "currentTrack": ["title": "A", "artist": "X", "trackId": "track-a"], "blend": NSNull(), "upcoming": prepared, "manifestItems": manifest])
 precondition(state.active && state.playing && !state.blending && state.title == "A" && state.position == 200)

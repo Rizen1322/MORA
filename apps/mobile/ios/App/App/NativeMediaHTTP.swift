@@ -37,6 +37,9 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         }
 
         var errorDescription: String? {
+            if case .transport(let code) = self, code == URLError.timedOut.rawValue {
+                return "Не дождались аудио. Нажмите ▶, чтобы повторить."
+            }
             if Self.isConnectionLoss(self) { return "Не удалось загрузить трек. Проверьте подключение к интернету." }
             switch self {
             case .invalidURL, .http, .transport, .network, .invalidRange: return "Не удалось загрузить трек из этого источника."

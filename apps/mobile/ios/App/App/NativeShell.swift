@@ -1946,7 +1946,10 @@ final class NativeShellStore: ObservableObject {
                 _ = try await call(name, args, timeout: 60)
             } catch {
                 if Self.isCancelled(error) { return }
-                MoraPlaybackJournal.record("native.page.failure", ["command": name])
+                var fields: [String: Any] = ["command": name]
+                if case NativeMediaHTTP.Failure.transport(let code) = error { fields["transportCode"] = code }
+                if case NativeMediaHTTP.Failure.http(let status) = error { fields["httpStatus"] = status }
+                MoraPlaybackJournal.record("native.page.failure", fields)
                 show(error.localizedDescription)
             }
         }
@@ -2753,13 +2756,13 @@ struct NativeShellContent: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             screen
-                .overlay(alignment: .bottom) {
+                .overlay(alignment: .top) {
                     if let text = store.banner {
                         Text(text).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
                             .padding(.horizontal, 16).padding(.vertical, 10)
                             .moraGlass(Capsule())
-                            .padding(.horizontal, 20).padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .padding(.horizontal, 20).padding(.top, 12)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                             .allowsHitTesting(false)
                             .accessibilityHidden(true) // announced when it appears
                     }

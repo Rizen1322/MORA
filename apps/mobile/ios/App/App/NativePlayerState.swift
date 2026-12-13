@@ -34,7 +34,7 @@ struct NativePlayerState: Equatable {
     init() {}
     init(_ value: [String: Any]) {
         let current = value["currentTrack"] as? [String: Any] ?? [:]
-        active = value["active"] as? Bool == true
+        active = value["active"] as? Bool == true && !(value["preparing"] as? Bool == true && current.isEmpty && (value["entryId"] as? String ?? "").isEmpty)
         playing = value["playing"] as? Bool == true
         let blendDict = value["blend"] as? [String: Any]
         blending = blendDict != nil
