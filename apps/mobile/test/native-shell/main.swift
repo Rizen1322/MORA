@@ -185,3 +185,14 @@ precondition(MoraFeed.artistPath(["artistId":"../"], catalog:"youtube") == nil)
 precondition(MoraFeed.artistPath(["artists":[["id":123]]], catalog:"yandex") == "/catalog/artist/123")
 precondition(MoraFeed.artistPath(["artist_id":"55"], catalog:"soundcloud") == "/soundcloud/artist/55")
 precondition(MoraFeed.artistPath(["artistId":"UCabcdefghijklmnopqrstuv"], catalog:"ytmusic") == "/public/artist/UCabcdefghijklmnopqrstuv")
+
+let shortDrag = MoraFeedSwipe(from: .duo, linked: false, dx: -25, dy: 1, projected: -30, width: 360)!
+precondition(!shortDrag.commits && shortDrag.target == .soundcloud)
+precondition(shortDrag.weight(of: .yandex) == 0 && shortDrag.weight(of: .duo) + shortDrag.weight(of: .soundcloud) == 1)
+precondition(MoraFeedSwipe(from: .duo, linked: true, dx: 55, dy: 90, projected: 190, width: 390) == nil)
+let flick = MoraFeedSwipe(from: .duo, linked: true, dx: 35, dy: 0, projected: 220, width: 390)!
+precondition(flick.commits && flick.target == .yandex)
+let wrap = MoraFeedSwipe(from: .soundcloud, linked: false, dx: -480, dy: 0, projected: -500, width: 320)!
+precondition(wrap.commits && wrap.target == .duo && wrap.progress == 1)
+precondition(MoraFeedSwipe(from: .yandex, linked: false, dx: 75, dy: 0, projected: 100, width: 390) == nil)
+print("MORA swipe: drag preview, cancellation, flick, wrap and account disconnect passed")

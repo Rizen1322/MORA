@@ -566,3 +566,30 @@ enum MoraFeed: String, CaseIterable {
         return result
     }
 }
+
+/// Live preview is transient. Only a completed horizontal swipe may change a catalog.
+struct MoraFeedSwipe: Equatable {
+    let source: MoraFeed
+    let target: MoraFeed
+    let progress: Double
+    let direction: Double
+    let commits: Bool
+
+    init?(from source: MoraFeed, linked: Bool, dx: Double, dy: Double, projected: Double, width: Double) {
+        let options = MoraFeed.choices(linked: linked)
+        guard let index = options.firstIndex(of: source), width > 0,
+              abs(dx) > max(8, abs(dy) * 1.4) else { return nil }
+        let step = dx < 0 ? 1 : -1
+        self.source = source
+        target = options[(index + step + options.count) % options.count]
+        direction = Double(-step)
+        progress = min(1, abs(dx) / (width * 0.54))
+        commits = abs(dx) >= min(76, width * 0.2) ||
+            (abs(dx) >= 24 && projected * direction >= width * 0.34)
+    }
+
+    func weight(of feed: MoraFeed) -> Double {
+        if feed == source { return 1 - progress }
+        return feed == target ? progress : 0
+    }
+}

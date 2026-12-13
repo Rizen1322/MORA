@@ -34,8 +34,8 @@ struct NativeDownloadsView: View {
     private var own: [NativeTrack] { NativeDownloadsState.own(in: store.library) }
 
     var body: some View {
-        let saved = pinned
-        let files = own
+        let saved = section == "music" ? pinned : []
+        let files = section == "music" ? own : []
         List {
             MoraSwipePicker(choices: [("music", "Музыка"), ("jobs", "Очередь"), ("space", "Хранилище")], selection: $section)
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -179,7 +179,7 @@ struct NativeDownloadsView: View {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: downloads.active.count)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: pinned.count)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: saved.count)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: downloads.usage != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: error)
         .accessibilityIdentifier("native-downloads-screen")

@@ -917,7 +917,7 @@ final class NativeShellStore: ObservableObject {
             library
                 .filter { $0.lastPlayedAt > 0 && $0.ok }
                 .sorted { $0.lastPlayedAt == $1.lastPlayedAt ? $0.id < $1.id : $0.lastPlayedAt > $1.lastPlayedAt }
-                .prefix(4)
+                .prefix(24)
         )
         recentLibraryTracks = Array(library.suffix(24).reversed())
         likedArtists = Array(Set(cachedLiked.map { NativeArtistStation.primaryArtist($0.artist).lowercased() }.filter { !$0.isEmpty }))
@@ -1808,6 +1808,11 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
+    private func bridgeDestination(_ stack: [String], tab: NativeTab) -> String {
+        guard let last = stack.last else { return NativeRoute.root(tab) }
+        return MoraPreference.resolve(last) == nil ? last : "/settings"
+    }
+
     func navigationBinding(for tab: NativeTab) -> Binding<[String]> {
         Binding(
             get: { self.tabPaths[tab] ?? [] },
@@ -1815,7 +1820,7 @@ final class NativeShellStore: ObservableObject {
                 guard self.tabPaths[tab] != newStack else { return }
                 self.tabPaths[tab] = newStack
                 guard self.activeTab == tab else { return }
-                let next = newStack.last ?? NativeRoute.root(tab)
+                let next = self.bridgeDestination(newStack, tab: tab)
                 if self.path != next {
                     self.catalogPreview = nil
                     self.path = next
@@ -1885,10 +1890,18 @@ final class NativeShellStore: ObservableObject {
     func select(_ tab: NativeTab) {
         UIAccessibility.post(notification: .screenChanged, argument: nil)
         catalogPreview = nil
+        let resume = tab != activeTab && tab == .settings && tabPaths[tab]?.isEmpty == false
         activeTab = tab
-        tabPaths[tab] = []
         navHistory.removeAll()
-        go(NativeRoute.root(tab))
+        if resume {
+            presenter?.view.endEditing(true)
+            path = bridgeDestination(tabPaths[tab] ?? [], tab: tab)
+            pending = (path, Date())
+            run("go", ["path": path])
+        } else {
+            tabPaths[tab] = []
+            go(NativeRoute.root(tab))
+        }
     }
 
     func play(_ list: [NativeTrack], at index: Int, type: String, label: String, id: String? = nil) {
@@ -1918,7 +1931,7 @@ final class NativeShellStore: ObservableObject {
         if var stack = tabPaths[activeTab], !stack.isEmpty {
             stack.removeLast()
             tabPaths[activeTab] = stack
-            let previous = stack.last ?? NativeRoute.root(activeTab)
+            let previous = bridgeDestination(stack, tab: activeTab)
             if navHistory.last == self.path || !navHistory.isEmpty { navHistory.removeLast() }
             self.path = previous
             pending = (previous, Date())
@@ -2563,7 +2576,11 @@ struct NativeShellContent: View {
                     NavigationStack(path: store.navigationBinding(for: tab)) {
                         tabRootView(for: tab)
                             .navigationDestination(for: String.self) { destination in
-                                destinationView(for: destination)
+                                if let section = MoraPreference.resolve(destination) {
+                                    NativeSettingsView(section: section)
+                                } else {
+                                    destinationView(for: destination)
+                                }
                             }
                     }
                     .opacity(active ? 1 : 0)

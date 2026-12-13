@@ -1988,6 +1988,8 @@ struct NativePlayerView: View {
         .disabled(model.changingMode)
         .accessibilityLabel(label)
         .accessibilityValue(selected ? "Включено" : "Выключено")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("queue." + mode)
     }
 
     private func transport(playing: Bool, compact: Bool = false) -> some View {
@@ -2556,39 +2558,9 @@ private struct NativeQueueModes: View {
                     .accessibilityLabel("Стиль переходов")
                 }
             }
-            HStack(spacing: 10) {
-                mode("shuffle", symbol: "shuffle", label: "Перемешать", on: model.modes.shuffle, disabled: !model.modes.canShuffle)
-                mode("repeat", symbol: model.modes.repeatMode == "one" ? "repeat.1" : "repeat", label: model.modes.repeatLabel, on: model.modes.repeatMode != "off")
-            }
         }
         .disabled(model.changingMode)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: model.modes)
-    }
-    private func mode(_ mode: String, symbol: String, label: String, on: Bool, disabled: Bool = false) -> some View {
-        Button {
-            model.playbackMode(mode)
-        } label: {
-            modeLabel(symbol: symbol, on: on, disabled: disabled)
-        }
-        .buttonStyle(MoraPressStyle(scale: 0.94)).disabled(disabled)
-        .accessibilityLabel(label).accessibilityValue(on ? "Включено" : "Выключено")
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityHint(disabled ? "В волне порядок подбирается автоматически" : "Изменить режим воспроизведения")
-        .accessibilityIdentifier("queue." + mode)
-    }
-
-    private func modeLabel(symbol: String, on: Bool, disabled: Bool) -> some View {
-        let tint: Color = on ? .moraMint : Color.moraTextPrimary.opacity(0.72)
-        let fill: Color = on ? Color.moraMint.opacity(0.20) : Color.white.opacity(0.08)
-        let border: Color = on ? Color.moraMint.opacity(0.40) : Color.white.opacity(0.10)
-        return Image(systemName: symbol)
-            .font(.callout.weight(.semibold))
-            .contentTransition(.symbolEffect(.replace))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(tint)
-            .background { Capsule().fill(fill) }
-            .overlay { Capsule().stroke(border, lineWidth: 0.5) }
-            .opacity(disabled ? 0.35 : 1)
     }
 }
 

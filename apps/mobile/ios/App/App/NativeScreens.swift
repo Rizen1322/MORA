@@ -648,11 +648,50 @@ struct MoraOrigin: View {
 }
 
 /// Catalog selection never changes the playback queue until the listener presses play.
+private struct MoraSwipePreviewKey: PreferenceKey {
+    static var defaultValue: MoraFeedSwipe? { nil }
+    static func reduce(value: inout MoraFeedSwipe?, nextValue: () -> MoraFeedSwipe?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// The drag travels up as a render preference. It never writes to the library,
+/// starts a search, or invalidates other tabs until the finger lifts.
+private struct MoraFeedGlow: View {
+    let feed: MoraFeed
+    let preview: MoraFeedSwipe?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shift = CGFloat((preview?.direction ?? 0) * (preview?.progress ?? 0))
+        let colors = feed.blend(preview)
+        let strength = scheme == .dark ? 0.39 : 0.21
+        ZStack {
+            RadialGradient(colors: [colors[0].opacity(strength), .clear],
+                center: UnitPoint(x: 0.88 + shift * 0.42, y: 0.12 + abs(shift) * 0.18), startRadius: 0, endRadius: 405)
+            RadialGradient(colors: [colors[1].opacity(strength * 0.88), .clear],
+                center: UnitPoint(x: 0.06 + shift * 0.32, y: 0.48 - abs(shift) * 0.19), startRadius: 0, endRadius: 360)
+        }
+        .frame(height: 620)
+        .mask(LinearGradient(colors: [.white, .white, .clear], startPoint: .top, endPoint: .bottom))
+        .frame(maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea().allowsHitTesting(false)
+        .animation(reduced || preview != nil ? nil : .spring(response: 0.61, dampingFraction: 0.89), value: preview == nil)
+        .animation(reduced ? nil : .easeInOut(duration: 0.46), value: feed)
+    }
+}
+
 private struct MoraDiscovery: View {
     var showWave = false
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @AppStorage("mora.discovery.source") private var saved = "duo"
+    @Binding var saved: String
+
+    init(showWave: Bool = false, saved: Binding<String>) {
+        self.showWave = showWave
+        _saved = saved
+    }
     @State private var songs: [[String: Any]] = []
     @State private var loaded: MoraFeed?
     @State private var error: String?
@@ -729,7 +768,20 @@ private struct MoraDiscovery: View {
                     selection: Binding(get: { feed.rawValue }, set: { select(MoraFeed(rawValue: $0) ?? .duo) }))
             }
             if loaded != feed {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 140)
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(title).font(.title3.bold())
+                    HStack(spacing: 14) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(LinearGradient(colors: [feed.colors[0].opacity(0.18), feed.colors[1].opacity(0.08)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .aspectRatio(1, contentMode: .fit)
+                        }
+                    }
+                    ProgressView().controlSize(.small).frame(height: 32)
+                }
+                .transition(reduced ? .identity : .opacity)
+                .accessibilityElement(children: .ignore).accessibilityLabel("Загружаем подборку")
             } else if let error {
                 Text(error).font(.subheadline).foregroundStyle(Color.moraTextSecondary)
                 if !store.offline { Button("Повторить") { retry += 1 } }
@@ -933,7 +985,7 @@ struct NativeHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 let blocks = appearance.visible.filter(isAvailable)
-                if !blocks.contains(.wave) { MoraDiscovery() }
+                if !blocks.contains(.wave) { MoraDiscovery(saved: $savedCatalog) }
                 if blocks.isEmpty {
                     if store.ui.loaded {
                         Button("Настроить главную") { store.go("/settings") }
@@ -952,17 +1004,13 @@ struct NativeHomeView: View {
             .padding(.vertical, 16)
         }
         .scrollContentBackground(.hidden)
+        .backgroundPreferenceValue(MoraSwipePreviewKey.self) { preview in
+            MoraFeedGlow(feed: feed, preview: preview)
+        }
         .background {
             ZStack {
                 Color.moraBackground
                 NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
-                VStack(spacing: 0) {
-                    ZStack {
-                        RadialGradient(colors: [feed.colors[0].opacity(0.28), .clear], center: .topTrailing, startRadius: 0, endRadius: 390)
-                        RadialGradient(colors: [feed.colors[1].opacity(0.28), .clear], center: .leading, startRadius: 0, endRadius: 340)
-                    }.frame(height: 590).mask(LinearGradient(colors: [.white, .white, .clear], startPoint: .top, endPoint: .bottom))
-                    Spacer(minLength: 0)
-                }.animation(reduceMotion ? nil : .easeInOut(duration: 0.56), value: feed)
             }
             .ignoresSafeArea()
         }
@@ -989,7 +1037,7 @@ struct NativeHomeView: View {
         switch block {
         case .greeting: header
         case .wave:
-            MoraDiscovery(showWave: true)
+            MoraDiscovery(showWave: true, saved: $savedCatalog)
         case .yearReview: yearReview
         case .stations: stations
         case .quickLinks: tiles
@@ -1274,15 +1322,16 @@ struct NativeHomeView: View {
         }
     }
 
-    private var playlists: some View { MoraPlaylistRail() }
+    private var playlists: some View { MoraPlaylistRail(headingFont: titleFont(.title3)) }
 }
 
 private struct MoraPlaylistRail: View {
+    var headingFont: Font = .title3.weight(.semibold)
     @EnvironmentObject private var store: NativeShellStore
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Плейлисты").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("Плейлисты").font(headingFont).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if store.playlists.count > 6 {
                     Button { store.go("/library/playlists") } label: {
@@ -1326,11 +1375,22 @@ extension MoraFeed {
         case .yandex: return "Яндекс Музыка"
         }
     }
-    var colors: [Color] {
+    private var palette: [(Double, Double, Double)] {
         switch self {
-        case .duo: return [Color(red: 0.96, green: 0.68, blue: 0.69), Color(red: 0.52, green: 0.78, blue: 0.97)]
-        case .soundcloud: return [.orange, .pink]
-        case .yandex: return [.yellow, .orange]
+        case .duo: return [(0.99, 0.53, 0.64), (0.41, 0.68, 1)]
+        case .soundcloud: return [(1, 0.43, 0.12), (0.98, 0.23, 0.48)]
+        case .yandex: return [(1, 0.83, 0.16), (0.98, 0.38, 0.17)]
+        }
+    }
+
+    var colors: [Color] { blend(nil) }
+    func blend(_ swipe: MoraFeedSwipe?) -> [Color] {
+        let amount = swipe?.progress ?? 0
+        let destination = swipe?.target ?? self
+        return zip(palette, destination.palette).map { a, b in
+            Color(red: a.0 + (b.0 - a.0) * amount,
+                  green: a.1 + (b.1 - a.1) * amount,
+                  blue: a.2 + (b.2 - a.2) * amount)
         }
     }
     var symbol: String {
@@ -1344,16 +1404,26 @@ extension MoraFeed {
 
 private struct MoraPortraitMask: Shape {
     let petals: Bool
-    func path(in rect: CGRect) -> Path {
+    // Two reusable unit outlines avoid hundreds of trig calls per drag frame.
+    private static let clover = outline(4)
+    private static let rounded = outline(3)
+
+    private static func outline(_ lobes: Double) -> Path {
         var path = Path()
         for i in 0..<96 {
             let angle = Double(i) * .pi / 48
-            let radius = rect.width * CGFloat(0.45 + 0.047 * cos(angle * (petals ? 4 : 3)))
-            let point = CGPoint(x: rect.midX + radius * CGFloat(cos(angle)), y: rect.midY + radius * CGFloat(sin(angle)))
+            let radius = 0.45 + 0.047 * cos(angle * lobes)
+            let point = CGPoint(x: 0.5 + radius * cos(angle), y: 0.5 + radius * sin(angle))
             if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
         }
         path.closeSubpath()
         return path
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width, y: rect.height)
+        return (petals ? Self.clover : Self.rounded).applying(transform)
     }
 }
 
@@ -1365,6 +1435,18 @@ private struct NativeWaveHero: View {
     let select: (MoraFeed) -> Void
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @GestureState private var preview: MoraFeedSwipe?
+    @State private var heroWidth: CGFloat = 340
+    private var displacement: CGFloat {
+        CGFloat((preview?.progress ?? 0) * (preview?.direction ?? 0))
+    }
+
+    private func swipe(_ drag: DragGesture.Value) -> MoraFeedSwipe? {
+        MoraFeedSwipe(from: feed, linked: store.ui.wave.yandex,
+            dx: Double(drag.translation.width), dy: Double(drag.translation.height),
+            projected: Double(drag.predictedEndTranslation.width), width: Double(heroWidth))
+    }
+
     @ScaledMetric(relativeTo: .largeTitle) private var headingSize: CGFloat = 48
     private static let arc: [(CGFloat, CGFloat, CGFloat, Double)] = [
         (0.52,0.14,54,-7), (0.77,0.22,66,2), (0.87,0.44,47,5), (0.71,0.57,58,-6),
@@ -1379,7 +1461,7 @@ private struct NativeWaveHero: View {
     }
     private var choices: [MoraFeed] { MoraFeed.choices(linked: store.ui.wave.yandex) }
     private var gradient: LinearGradient {
-        LinearGradient(colors: feed.colors, startPoint: .leading, endPoint: .trailing)
+        LinearGradient(colors: feed.blend(preview), startPoint: .leading, endPoint: .trailing)
     }
     private var controls: some View {
         HStack(spacing: 14) {
@@ -1401,6 +1483,45 @@ private struct NativeWaveHero: View {
             .accessibilityLabel("Настроить волну").accessibilityIdentifier("wave.settings")
         }
     }
+    private var sourceMenu: some View {
+        Menu {
+            ForEach(choices, id: \.rawValue) { option in
+                Button { select(option) } label: {
+                    Label(option.title, systemImage: option == feed ? "checkmark" : option.symbol)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: feed.symbol).foregroundStyle(gradient)
+                    .contentTransition(.symbolEffect(.replace))
+                Text(feed.title).id(feed).transition(reduced ? .identity : .opacity.combined(with: .offset(y: 6)))
+                Image(systemName: "chevron.down").font(.caption2)
+            }.font(.footnote.weight(.medium)).frame(minHeight: 44)
+        }.accessibilityLabel("Источник подборок").accessibilityValue(feed.title)
+    }
+
+    private func portrait(_ artist: (name: String, cover: String?), index i: Int, count: Int,
+                          width w: CGFloat, height h: CGFloat) -> some View {
+        let p = Self.arc[i * 8 / max(count, 1)]
+        let size = max(44, min(76, p.2 * w / 342))
+        let photo = store.artistPhotos[artist.name] ?? artist.cover
+        return Button {
+            let name = artist.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+            store.openCatalog("/artist/" + name, title: artist.name, cover: photo, isArtist: true)
+        } label: {
+            NativeCover(url: photo, size: size, radius: 0, monogram: artist.name)
+                .id(artist.name)
+                .clipShape(MoraPortraitMask(petals: i.isMultiple(of: 2)))
+                .rotationEffect(.degrees(p.3))
+                .scaleEffect(playing && !reduced ? 1.04 : 1)
+        }
+        .buttonStyle(MoraPressStyle()).accessibilityLabel(artist.name)
+        .position(x: (w + 44) * p.0 - 22, y: h * p.1)
+        .offset(x: displacement * (12 + p.2 * 0.25), y: displacement * (p.0 - 0.5) * 26)
+        .rotationEffect(.degrees(Double(displacement) * p.3 * 0.75))
+        .animation(reduced || preview != nil ? nil : .spring(response: 0.38 + Double(i) * 0.024, dampingFraction: 0.79), value: preview == nil)
+    }
+
     var body: some View {
         let artists = portraits
         VStack(alignment: .leading, spacing: 4) {
@@ -1417,51 +1538,48 @@ private struct NativeWaveHero: View {
                     .frame(width: w * 0.56, alignment: .leading)
                     .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                     .offset(y: artists.isEmpty ? 0 : h * 0.20)
-                    controls.offset(y: artists.isEmpty ? h - 70 : h * 0.59 - 34)
+                    .offset(x: displacement * 15)
+                    controls.offset(x: displacement * 9, y: artists.isEmpty ? h - 70 : h * 0.59 - 34)
                     ForEach(artists.indices, id: \.self) { i in
-                        let artist = artists[i]
-                        let p = Self.arc[i * 8 / max(artists.count, 1)]
-                        let size = max(44, min(76, p.2 * w / 342))
-                        let photo = store.artistPhotos[artist.name] ?? artist.cover
-                        Button {
-                            let name = artist.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-                            store.openCatalog("/artist/" + name, title: artist.name, cover: photo, isArtist: true)
-                        } label: {
-                            NativeCover(url: photo, size: size, radius: 0, monogram: artist.name)
-                                .id(artist.name)
-                                .clipShape(MoraPortraitMask(petals: i.isMultiple(of: 2)))
-                                .rotationEffect(.degrees(p.3))
-                                .scaleEffect(playing && !reduced ? 1.04 : 1)
-                        }
-                        .buttonStyle(MoraPressStyle()).accessibilityLabel(artist.name)
-                        .position(x: (w + 44) * p.0 - 22, y: h * p.1)
+                        portrait(artists[i], index: i, count: artists.count, width: w, height: h)
                     }
                 }.frame(width: w, height: h, alignment: .topLeading)
             }
             .frame(height: artists.isEmpty ? 205 : nil)
             .aspectRatio(artists.isEmpty ? nil : 0.86, contentMode: .fit)
             .frame(maxHeight: 470)
-            Menu {
-                ForEach(choices, id: \.rawValue) { option in
-                    Button { select(option) } label: {
-                        Label(option.title, systemImage: option == feed ? "checkmark" : option.symbol)
-                    }
+            HStack(spacing: 6) {
+                sourceMenu
+                Spacer(minLength: 0)
+                ForEach(choices, id: \.rawValue) { choice in
+                    let weight = preview?.weight(of: choice) ?? (choice == feed ? 1.0 : 0.0)
+                    Capsule()
+                        .fill(LinearGradient(colors: choice.colors, startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 6 + 16 * CGFloat(weight), height: 5)
+                        .opacity(0.35 + weight * 0.65)
+                        .accessibilityHidden(true)
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: feed.symbol).foregroundStyle(feed.colors[0])
-                    Text(feed.title)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }.font(.footnote.weight(.medium)).frame(minHeight: 44)
-            }.accessibilityLabel("Источник подборок").accessibilityValue(feed.title)
+            }
+
         }
         .contentShape(Rectangle())
-        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
-            let dx = drag.translation.width
-            guard abs(dx) > max(38, abs(drag.translation.height) * 1.5),
-                  let index = choices.firstIndex(of: feed) else { return }
-            select(choices[(index + (dx < 0 ? 1 : -1) + choices.count) % choices.count])
-        })
+        .background {
+            GeometryReader { geo in
+                Color.clear.onAppear { heroWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, value in heroWidth = value }
+            }
+        }
+        .preference(key: MoraSwipePreviewKey.self, value: preview)
+        .simultaneousGesture(DragGesture(minimumDistance: 14)
+            .updating($preview) { drag, state, transaction in
+                transaction.animation = nil
+                state = reduced ? nil : swipe(drag)
+            }
+            .onEnded { drag in
+                guard let change = swipe(drag), change.commits else { return }
+                select(change.target)
+            })
+        .animation(reduced || preview != nil ? nil : .spring(response: 0.42, dampingFraction: 0.83), value: preview == nil)
         .animation(reduced ? nil : .spring(response: 0.44, dampingFraction: 0.84), value: playing)
     }
 }
@@ -1741,8 +1859,9 @@ struct NativeTrackRow: View {
                                 .accessibilityHidden(true)
                         }
                         Text(track.artist).font(.subheadline).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                        if list.compact { MoraOrigin(source: track.provider).fixedSize() }
                     }
-                    MoraOrigin(source: track.provider)
+                    if !list.compact { MoraOrigin(source: track.provider) }
                 }
                 Spacer(minLength: 4)
                 if track.liked {
@@ -1895,6 +2014,56 @@ struct NativePlaylistPicker: View {
 
 // MARK: Search
 
+/// Retain UIKit search semantics, hardware-keyboard submit, and the system clear button
+/// while placing the field inside the scrollable Arc header.
+private struct MoraSearchInput: UIViewRepresentable {
+    @Binding var text: String
+    let submit: () -> Void
+
+    @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
+        var input: MoraSearchInput
+        init(_ input: MoraSearchInput) { self.input = input }
+
+        @objc func changed(_ field: UISearchTextField) {
+            guard field.markedTextRange == nil else { return }
+            input.text = field.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            input.submit()
+            textField.resignFirstResponder()
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UISearchTextField {
+        let field = UISearchTextField(frame: .zero)
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        field.accessibilityIdentifier = "search.query"
+        field.accessibilityLabel = "Поиск музыки"
+        field.placeholder = "Трек, исполнитель или ссылка"
+        field.borderStyle = .none
+        field.backgroundColor = .clear
+        field.clearButtonMode = .whileEditing
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.returnKeyType = .search
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: UISearchTextField, context: Context) {
+        context.coordinator.input = self
+        if field.markedTextRange == nil && field.text != text { field.text = text }
+    }
+}
+
+
 /// Catalog search: the collection, YouTube Music, SoundCloud and Yandex Music.
 struct NativeSearchView: View {
     private static let publicSources = ["ytmusic", "youtube", "soundcloud"]
@@ -1974,18 +2143,8 @@ struct NativeSearchView: View {
     var body: some View {
         List {
             MoraPageTitle(title: "Поиск")
-            HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color.moraTextSecondary)
-                TextField("Трек, исполнитель или ссылка", text: $store.searchQuery)
-                    .accessibilityLabel("Поиск музыки")
-                    .submitLabel(.search).onSubmit { remember() }
-                if !store.searchQuery.isEmpty {
-                    Button { store.searchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
-                    }.buttonStyle(.plain).accessibilityLabel("Очистить поиск")
-                }
-            }
-            .padding(.leading, 17).padding(.trailing, 4)
+            MoraSearchInput(text: $store.searchQuery) { remember() }
+            .padding(.horizontal, 14)
             .frame(minHeight: 52)
             .background(Color.primary.opacity(0.075), in: Capsule())
             .listRowSeparator(.hidden).listRowBackground(Color.clear)

@@ -29,12 +29,19 @@ extension NativeLayoutFont {
 }
 
 /// Settings are fetched and saved in the app-process server; no page description or page command.
-enum MoraPreference: String {
+enum MoraPreference: String, CaseIterable {
     case quality = "Качество звука"
     case playback = "Воспроизведение"
     case downloads = "Загрузки"
     case appearance = "Внешний вид"
     case data = "Данные и копии"
+
+    // Native-only destinations stay in the tab stack without creating web routes.
+    var route: String { "preference:" + String(describing: self) }
+    static func resolve(_ route: String) -> Self? {
+        guard route.hasPrefix("preference:") else { return nil }
+        return allCases.first { $0.route == route }
+    }
 }
 
 struct MoraSettingsHome: View {
@@ -76,7 +83,7 @@ struct MoraSettingsHome: View {
     }
 
     private func preference(_ value: MoraPreference, _ icon: String, _ detail: String) -> some View {
-        NavigationLink { NativeSettingsView(section: value) } label: { row(value.rawValue, icon, detail) }
+        NavigationLink(value: value.route) { row(value.rawValue, icon, detail) }
             .buttonStyle(MoraRowPressStyle())
     }
 
