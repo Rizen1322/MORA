@@ -70,6 +70,9 @@ struct NativePageView: View {
     @State private var importingFile: String?
     @State private var importPick: NativeImportPick?
     @State private var expandedSection: Int?
+    @State private var expandedLoading = false
+    @State private var expandedError: String?
+    @State private var expandedRetry = 0
     @State private var heroVisible = true
     @State private var albumTransitions: Bool?
 
@@ -213,9 +216,14 @@ struct NativePageView: View {
                 let section = current.sections[index]
                 List {
                     sectionView(section, catalog: catalog, pageTitle: current.title, transparent: false, expanded: true)
+                    if expandedLoading { ProgressView("Загружаем продолжение…").listRowBackground(Color.clear) }
+                    if let expandedError {
+                        Button { expandedRetry += 1 } label: { Label(expandedError + " Повторить", systemImage: "arrow.clockwise") }
+                    }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden).background(Color.moraBackground)
-                .navigationTitle(section.title ?? "Все треки")
+                .navigationTitle(section.title == "Популярные треки" ? "Все треки" : section.title ?? "Все треки")
+                .task(id: expandedRetry) { await completeSection(section, index: index) }
             }
         }
     }
@@ -267,6 +275,11 @@ struct NativePageView: View {
                 .buttonStyle(MoraPressStyle())
                 .disabled(!action.enabled || running)
                 .accessibilityIdentifier("wave.play")
+                Button("Сбросить всё") {
+                    store.resetWave(selected.rawValue, basis: true, filters: true)
+                }
+                .buttonStyle(MoraPressStyle()).frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(running || store.waveResetBusy || wave.loading)
             }.padding(.vertical, 6)
         } footer: { Text("Изменения сохраняются автоматически.") }
             .listRowBackground(Color.moraSurface)
@@ -364,8 +377,29 @@ struct NativePageView: View {
         }
     }
 
-    private func dialogs(_ list: some View, refresh: Double?) -> some View {
-        list
+    @MainActor private func completeSection(_ section: NativePageSection, index: Int) async {
+        expandedError = nil
+        guard store.sharedLibrary, isArtistProfile else { return }
+        let path = activePath
+        for row in section.rows {
+            guard case .button(_, _, let act, _, _, _, _) = row, NativeCatalogState.supports(act.name) else { continue }
+            expandedLoading = true
+            defer { expandedLoading = false }
+            do {
+                try await store.catalog.completeArtistSection(act.name, args: act.args, request: {
+                    try await NativeServerApp.request($0, $1, body: $2)
+                })
+                try Task.checkCancellation()
+                guard expandedSection == index, activePath == path else { return }
+                await load()
+            } catch {
+                if !Task.isCancelled { expandedError = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder private func refreshablePage(_ list: some View) -> some View {
+        if isArtistProfile { list.scrollIndicators(.hidden) } else { list
             .refreshable {
                 if ["/catalog/", "/public/", "/soundcloud/"].contains(where: { activePath.hasPrefix($0) }) {
                     if store.sharedLibrary { store.catalog.invalidate() }
@@ -373,6 +407,11 @@ struct NativePageView: View {
                 }
                 await load()
             }
+        }
+    }
+
+    private func dialogs(_ list: some View, refresh: Double?) -> some View {
+        refreshablePage(list)
             .task(id: "\(activePath)|\(nativeImport || nativeSmart || nativeDiagnostics ? 0 : store.revision)|\(reload)|\(waveSource?.wrappedValue.rawValue ?? "")") { await load() }
             .task(id: refresh) {
                 guard let seconds = refresh else { return }
@@ -488,7 +527,7 @@ struct NativePageView: View {
             return true
         }
         let limited = preview != nil && (contentCount > 6 || previewRows.count != keyedRows.count)
-        let visible = limited ? Array(previewRows.prefix(6)) : keyedRows
+        let visible = limited ? Array(previewRows.prefix(6)) : (expanded && store.sharedLibrary && isArtistProfile ? previewRows : keyedRows)
         if !rows.isEmpty || section.footer != nil {
             Section {
                 ForEach(visible, id: \.id) { entry in
@@ -563,19 +602,19 @@ struct NativePageView: View {
                                     .accessibilityHidden(true)
                             }
                         }
+                        .overlay {
+                            LinearGradient(stops: [
+                                .init(color: .black.opacity(0.27), location: 0),
+                                .init(color: .clear, location: 0.22),
+                                .init(color: .clear, location: 0.60),
+                                .init(color: Color.moraBackground, location: 1)
+                            ], startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
+                        }
                         .visualEffect { view, proxy in
                             let pull = max(0, proxy.frame(in: .scrollView).minY)
                             return view.scaleEffect(reduceMotion ? 1 : 1 + pull / max(proxy.size.width, 1), anchor: .bottom)
                         }
                     }
-                }
-                .overlay {
-                    LinearGradient(stops: [
-                        .init(color: .black.opacity(0.27), location: 0),
-                        .init(color: .clear, location: 0.22),
-                        .init(color: .clear, location: 0.60),
-                        .init(color: Color.moraBackground, location: 1)
-                    ], startPoint: .top, endPoint: .bottom).allowsHitTesting(false)
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: portrait)
             VStack(spacing: 12) {

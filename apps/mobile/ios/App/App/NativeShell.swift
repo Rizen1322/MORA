@@ -924,6 +924,13 @@ final class NativeShellStore: ObservableObject {
     @Published var searchScope = "all"
     @Published var waveSource: NativeWaveSource?
     @Published var waveSettingsOpen = false
+    @Published private(set) var homeBasis: NativeQueueController.WaveBasis?
+    @Published private(set) var homeFilters = NativeWaveState.Filters()
+    @Published private(set) var waveResetBusy = false
+    @Published private(set) var canUndoWave = false
+    private var undoWaveTask: Task<Void, Never>?
+    private var priorWave: (source: String, request: Int, basis: NativeQueueController.WaveBasis?, filters: NativeWaveState.Filters?, resetBasis: Bool)?
+    private var filterRead = 0
     /// «Добавить в плейлист» from a track menu or a selection: the sheet picks a playlist for these tracks.
     @Published var playlistTarget: [NativeTrack] = []
     /// No usable network path: online searches and streams fail, downloads still play.
@@ -1278,6 +1285,7 @@ final class NativeShellStore: ObservableObject {
 
     @MainActor private func syncQueueControllerState() {
         let qc = NativeQueueController.shared
+        if homeBasis != qc.waveBasis { homeBasis = qc.waveBasis }
         let playing = qc.isWave && player.playing && qc.currentEntry?.entryId == player.entryId
         // The page's snapshot knows nothing about the Swift queue: only override what the controller owns.
         if !qc.entries.isEmpty {
@@ -1361,18 +1369,77 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    /// The wave sheet closed: a tuning change means the next wave must be built from scratch.
-    @MainActor func waveSettingsDismissed() {
-        guard wave.consumeChange() else { return }
-        if NativeQueueController.shared.resetForNewSettings() {
-            queue = []
-            ui.now = nil
+    @MainActor func refreshWaveFilters() async {
+        filterRead &+= 1
+        let read = filterRead
+        if let result = try? await NativeServerApp.request("GET", "/api/settings"),
+           let value = result["wave"] as? [String: Any], read == filterRead {
+            let filters = NativeWaveState.Filters(value)
+            if homeFilters != filters { homeFilters = filters }
         }
-        ui.wave.active = nil
-        ui.wave.playing = false
-        ui.wave.loading = false
-        ui.wave.error = nil
-        show("Новая волна соберётся с этими настройками")
+    }
+
+    @MainActor func waveSettingsDismissed() {
+        let sources = wave.changedSources
+        guard wave.consumeChange() else { return }
+        let qc = NativeQueueController.shared
+        if let source = qc.waveSource, sources.contains(source) {
+            qc.retuneWave(source: source, basis: qc.waveBasis)
+        }
+        canUndoWave = false
+        Task { await refreshWaveFilters() }
+    }
+
+    @MainActor func resetWave(_ source: String, basis: Bool, filters: Bool, undo: Bool = false) {
+        let qc = NativeQueueController.shared
+        guard !waveResetBusy, !qc.waveLoading else { return }
+        let old = priorWave
+        if undo && (old?.request != qc.waveRequestId || old?.source != source) {
+            canUndoWave = false
+            return
+        }
+        let resetBasis = undo ? old?.resetBasis == true : basis
+        let resetFilters = undo ? old?.filters != nil : filters
+        let initialBasis = qc.waveSource == source ? qc.waveBasis : nil
+        let request = qc.waveRequestId
+        waveResetBusy = true
+        Task { @MainActor in
+            defer { waveResetBusy = false }
+            do {
+                var previous: NativeWaveState.Filters?
+                if resetFilters {
+                    await refreshWaveFilters()
+                    previous = homeFilters
+                    let target: NativeWaveState.Filters = undo ? (old?.filters ?? .init()) : .init()
+                    let patch = target.patch(yandex: source == "yandex")
+                    let raw = try await NativeServerApp.request("PUT", "/api/settings", body: ["wave": patch])
+                    filterRead &+= 1
+                    if let updated = raw["wave"] as? [String: Any] { homeFilters = .init(updated) }
+                    else { await refreshWaveFilters() }
+                }
+                guard qc.waveRequestId == request else { return }
+                let nextBasis = resetBasis ? (undo ? old?.basis : nil) : initialBasis
+                qc.retuneWave(source: source, basis: nextBasis)
+                if waveSettingsOpen {
+                    _ = wave.consumeChange()
+                    waveSettingsOpen = false
+                }
+                undoWaveTask?.cancel()
+                canUndoWave = !undo
+                priorWave = undo ? nil : (source, qc.waveRequestId, initialBasis, previous, resetBasis)
+                if !undo {
+                    undoWaveTask = Task { @MainActor in
+                        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                        canUndoWave = false
+                        priorWave = nil
+                    }
+                }
+            } catch { show("Не удалось сбросить настройки волны") }
+        }
+    }
+
+    @MainActor func undoWaveReset() {
+        if let source = priorWave?.source { resetWave(source, basis: false, filters: false, undo: true) }
     }
 
     /// A snapshot from the page (main thread). Returns whether the shell is on screen.
@@ -1890,7 +1957,11 @@ final class NativeShellStore: ObservableObject {
         switch name {
         case "wave":
             let source = args["source"] as? String ?? "own"
-            try await qc.startWave(source: source, offline: offline)
+            if qc.waveSource == source, qc.waveBasis != nil, !qc.waveLoading, qc.waveError == nil {
+                try await qc.command("toggle")
+            } else {
+                try await qc.startWave(source: source, offline: offline)
+            }
             return true
         case "artistRadio":
             let artist = (args["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2224,7 +2295,7 @@ final class NativeShellStore: ObservableObject {
             }
             return
         }
-        host.playerState { [weak self] result in
+        host.playerState(includeQueue: false) { [weak self] result in
             guard let self, case .success(let value) = result else { return }
             Task { @MainActor in NativeQueueController.shared.syncFromHost(value) }
             let next = NativePlayerState(value)

@@ -111,3 +111,16 @@ it('keeps consecutive album tracks gapless even when a DJ style is preferred', (
   expect(JSON.parse(planJSON(input)).plan.method).toBe('gapless');
   expect(JSON.parse(mixNowJSON(input)).plan.debug.djLab).toBeUndefined();
 });
+
+it('uses only measured loudness for plain crossfade without changing gain or timing', () => {
+  const { from, to, settings } = creativePair('echo-adaptive');
+  const run = (partial: boolean, enabled: boolean) => {
+    const track = (item: typeof from) => partial ? { ...item, analysis: { loudness: item.analysis!.loudness } } : item;
+    return JSON.parse(planJSON(JSON.stringify({ a: track(from), b: track(to), sampleRate: 48000,
+      settings: { ...settings, enabled: false, crossfadeEnabled: enabled, fallbackSeconds: 6, loudnessTarget: -16 } }))).plan;
+  };
+  for (const enabled of [true, false]) {
+    const full = run(false, enabled);
+    expect(run(true, enabled)).toMatchObject({ method: enabled ? 'crossfade' : 'gapless', gainA: full.gainA, gainB: full.gainB, duration: full.duration });
+  }
+});

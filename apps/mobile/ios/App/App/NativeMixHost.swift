@@ -841,12 +841,14 @@ final class NativeMixHost {
     }
     func state(_ completion: @escaping Reply) { work.async { self.updatePosition(); self.save(); self.reply(completion, .success(self.viewState())) } }
     /// Native player sheet (Swift only): the view state with the queue and the current artwork.
-    func playerState(_ completion: @escaping Reply) {
+    func playerState(includeQueue: Bool = true, _ completion: @escaping Reply) {
         work.async {
             self.updatePosition(); self.save()
             var value = self.viewState()
-            value["upcoming"] = Array(self.tracks.dropFirst(self.index + 1))
-            value["manifestItems"] = self.knownManifest?["items"] as? [[String: Any]] ?? []
+            if includeQueue {
+                value["upcoming"] = Array(self.tracks.dropFirst(self.index + 1))
+                value["manifestItems"] = self.knownManifest?["items"] as? [[String: Any]] ?? []
+            }
             if let artwork = self.artworks[self.index] { value["artwork"] = artwork }
             self.reply(completion, .success(value))
         }

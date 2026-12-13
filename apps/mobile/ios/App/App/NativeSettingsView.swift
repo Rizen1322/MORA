@@ -289,12 +289,15 @@ struct NativeSettingsView: View {
             await load()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                guard store.activeTab == .settings else { continue }
                 await load(silent: true) // The player and backup restore can change settings while this screen remains open.
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in Task { await load(silent: true) } }
-        .task(id: advanced) {
-            guard advanced else { return }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if store.activeTab == .settings { Task { await load(silent: true) } }
+        }
+        .task(id: advanced && store.activeTab == .settings) {
+            guard advanced && store.activeTab == .settings else { return }
             while !Task.isCancelled {
                 await loadHealth()
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
@@ -308,24 +311,49 @@ struct NativeSettingsView: View {
     }
 
     private var qualitySection: some View {
-        MoraPreferenceGroup {
-            Picker("Поток Яндекса", selection: $quality) {
-                Text("Экономия").tag("economy")
-                Text("Высокое").tag("high")
-                Text("Lossless, если доступно").tag("lossless")
+        VStack(alignment: .leading, spacing: 24) {
+            MoraPreferenceGroup {
+                HStack(spacing: 10) {
+                    Image("YandexMusic").resizable().frame(width: 26, height: 26).clipShape(RoundedRectangle(cornerRadius: 7))
+                    Text("Яндекс Музыка").font(.headline)
+                }
+                qualityOption("economy", "Экономия", "Меньше мобильного трафика")
+                qualityOption("high", "Высокое", "Сжатый поток")
+                qualityOption("lossless", "Lossless", "FLAC при наличии, иначе MP3")
+            } footer: {
+                Text("Выбор действует со следующего запроса потока. Для других сервисов формат зависит от источника.")
             }
             if !store.player.entryId.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Сейчас играет").font(.caption).foregroundStyle(.secondary)
-                    StreamQualityLabel(entry: store.player.entryId)
+                MoraPreferenceGroup("Сейчас играет") {
+                    HStack(spacing: 12) {
+                        NativeCover(url: store.byId[store.player.trackId]?.cover, size: 52, radius: 11, image: store.artwork, monogram: store.player.title)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(store.player.title).font(.headline).lineLimit(1)
+                            StreamQualityLabel(entry: store.player.entryId).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
-        } header: {
-            Text("Качество звука")
-        } footer: {
-            Text("Для новых потоков Яндекса выбираем прямой FLAC, если он доступен в режиме Lossless. Иначе — MP3. YouTube, YT Music и SoundCloud могут передавать звук с потерями. Для файлов FLAC и ALAC выше 48 кГц показываем Hi-Res. Частота микшера — 48 кГц.")
+            DisclosureGroup("Что означает Hi-Res") {
+                Text("Пометка относится к файлам FLAC и ALAC выше 48 кГц. Микшер работает на 48 кГц.")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+            }.padding(.horizontal, 8)
         }
+    }
 
+    private func qualityOption(_ value: String, _ title: String, _ detail: String) -> some View {
+        Button {
+            quality = value
+        } label: {
+            HStack(spacing: 12) {
+                label(title, detail)
+                Spacer()
+                Image(systemName: quality == value ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(quality == value ? Color.moraMint : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(MoraRowPressStyle()).accessibilityAddTraits(quality == value ? .isSelected : [])
     }
 
     private var autoMixSettings: some View {
@@ -431,7 +459,7 @@ struct NativeSettingsView: View {
 
     }
     private var playback: some View {
-        MoraPreferenceGroup("Воспроизведение") {
+        MoraPreferenceGroup("Радио и громкость") {
             toggle("Радио после очереди", "wave", "continueRadio", true, "Когда альбом или плейлист закончился, играет похожая музыка")
             picker("Громкость", "automix", "loudnessTarget", "-16", [("off", "Выключено"), ("-14", "Громче (−14 LUFS)"), ("-16", "Обычно (−16 LUFS)"), ("-18", "Тише, больше запаса (−18 LUFS)")], "Выравнивает громкость разных треков", numeric: true)
         }
@@ -449,31 +477,13 @@ struct NativeSettingsView: View {
         }
     }
     @ViewBuilder private var appearance: some View {
-        MoraPreferenceGroup("Внешний вид") {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Тема").foregroundStyle(Color.moraTextPrimary).lineLimit(1)
-                    Spacer(minLength: 8)
-                    Picker("Тема", selection: Binding(
-                        get: { settings?.string("ui", "theme", fallback: themeManager.theme.rawValue) ?? themeManager.theme.rawValue },
-                        set: { value in
-                            MoraThemeManager.shared.applyServerTheme(value)
-                            save("ui", "theme", value)
-                        }
-                    )) {
-                        ForEach(MoraTheme.allCases, id: \.rawValue) { theme in
-                            Text(theme.title).tag(theme.rawValue)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 150, alignment: .trailing)
-                    .tint(Color.moraTextPrimary)
-                }
-                Text("Изумруд, чистый AMOLED, динамическая из обложки или светлая").font(.caption).foregroundStyle(.secondary)
+        MoraPreferenceGroup {
+            choiceMenu("Тема", value: themeManager.theme.rawValue, options: MoraTheme.allCases.map { ($0.rawValue, $0.title) }) { value in
+                save("ui", "theme", value)
             }
-            .disabled(busy)
-            picker("Анимации", "ui", "motion", "system", [("system", "Как в системе"), ("full", "Полные"), ("reduced", "Минимум движения")], "Минимум заменяет визуализации статичным видом")
+            picker("Анимации", "ui", "motion", "system", [("system", "Как в системе"), ("full", "Полные"), ("reduced", "Минимум движения")], "")
+        }
+        MoraPreferenceGroup("Настройка экранов") {
             ForEach(NativeLayoutScreen.allCases, id: \.rawValue) { screen in
                 NavigationLink {
                     layoutSettings(screen)
@@ -614,31 +624,51 @@ struct NativeSettingsView: View {
     }
 
     private func label(_ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) { Text(title); Text(detail).font(.caption).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 4) { Text(title); Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
     }
     private func toggle(_ title: String, _ group: String, _ key: String, _ fallback: Bool, _ detail: String, disabled: Bool = false) -> some View {
         Toggle(isOn: Binding(get: { settings?.bool(group, key, fallback: fallback) ?? fallback }, set: { save(group, key, $0) })) { label(title, detail) }
             .disabled(busy || disabled)
             .opacity(disabled ? 0.48 : 1)
     }
-    private func picker(_ title: String, _ group: String, _ key: String, _ fallback: String, _ options: [(String, String)], _ detail: String, disabled: Bool = false, numeric: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text(title).foregroundStyle(Color.moraTextPrimary).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Picker(title, selection: Binding(get: { settings?.picker(group, key, fallback: fallback) ?? fallback }, set: { value in
-                    do { save(group, key, try NativeSettingsState.pickerValue(value, numeric: numeric)) }
-                    catch { failure = error.localizedDescription }
-                })) { ForEach(options.indices, id: \.self) { Text(options[$0].1).tag(options[$0].0) } }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 150, alignment: .trailing)
-                    .tint(Color.moraTextPrimary)
+    private func choiceMenu(_ title: String, value: String, options: [(String, String)], choose: @escaping (String) -> Void) -> some View {
+        let selection = options.first(where: { $0.0 == value })?.1 ?? value
+        return Menu {
+            ForEach(options.indices, id: \.self) { i in
+                Button { choose(options[i].0) } label: {
+                    if options[i].0 == value { Label(options[i].1, systemImage: "checkmark") }
+                    else { Text(options[i].1) }
+                }
             }
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+        } label: {
+            HStack(spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        Text(title).fixedSize()
+                        Spacer(minLength: 0)
+                        Text(selection).foregroundStyle(.secondary).fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(title)
+                        Text(selection).font(.subheadline).foregroundStyle(.secondary)
+                    }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Image(systemName: "chevron.down").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
+            .foregroundStyle(Color.moraTextPrimary).multilineTextAlignment(.leading)
+            .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .disabled(busy || disabled)
-        .opacity(disabled ? 0.48 : 1)
+        .disabled(busy)
+    }
+
+    private func picker(_ title: String, _ group: String, _ key: String, _ fallback: String, _ options: [(String, String)], _ detail: String, disabled: Bool = false, numeric: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            choiceMenu(title, value: settings?.picker(group, key, fallback: fallback) ?? fallback, options: options) { value in
+                do { save(group, key, try NativeSettingsState.pickerValue(value, numeric: numeric)) }
+                catch { failure = error.localizedDescription }
+            }
+            if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }.disabled(disabled).opacity(disabled ? 0.56 : 1)
     }
     private func slider(_ title: String, _ key: String, _ fallback: Double, _ range: ClosedRange<Double>, _ step: Double, _ unit: String, _ detail: String) -> some View {
         let disabled = off && key != "fallbackSeconds"
@@ -659,7 +689,7 @@ struct NativeSettingsView: View {
                 NativeIconBadge(symbol: symbol, size: 28, tint: tint)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).foregroundStyle(Color.moraTextPrimary)
-                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                    if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer()
                 Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)

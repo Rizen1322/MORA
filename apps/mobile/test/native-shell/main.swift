@@ -211,3 +211,5 @@ let scRows: [[String: Any]] = [["artist": "SODA LUV", "uploader": "Other", "arti
 precondition(MoraArtistProfile.match("SODA LUV", feed: .soundcloud, rows: scRows) == nil)
 precondition(MoraArtistProfile.match("Other", feed: .soundcloud, rows: scRows)?.path == "/soundcloud/artist/45")
 print("Artist routing: exact names, images, ambiguous results and provider identities passed")
+
+precondition(NativeShelfItem(["title": "Album", "path": "/catalog/album/1", "detail": "2024"])?.subtitle == "2024")

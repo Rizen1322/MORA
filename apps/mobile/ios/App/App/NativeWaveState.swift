@@ -6,9 +6,43 @@ import Foundation
 final class NativeWaveState {
     typealias Request = (_ method: String, _ path: String, _ body: [String: Any]?) async throws -> [String: Any]
 
+    struct Filters: Equatable {
+        var seeds: [String] = []
+        var mood = "normal"
+        var diversity = "balanced"
+        var mode = "normal"
+        init(_ value: [String: Any] = [:]) {
+            seeds = value["yandexSeeds"] as? [String] ?? []
+            mood = value["mood"] as? String ?? "normal"
+            diversity = value["diversity"] as? String ?? "balanced"
+            mode = value["mode"] as? String ?? "normal"
+        }
+        func patch(yandex: Bool) -> [String: Any] {
+            if yandex { return ["yandexSeeds": seeds] }
+            return ["mood": mood, "diversity": diversity, "mode": mode]
+        }
+    }
+
+    func labels(_ filters: Filters, yandex: Bool) -> [String] {
+        if yandex {
+            let options = (cachedYandexGroups ?? []).flatMap { $0["values"] as? [[String: Any]] ?? [] }
+            return filters.seeds.map { seed in
+                options.first(where: { $0["seed"] as? String == seed })?["name"] as? String ?? "Фильтр"
+            }
+        }
+        var labels: [String] = []
+        if filters.mood == "calm" { labels.append("Спокойнее") }
+        if filters.mood == "energetic" { labels.append("Бодрее") }
+        if filters.diversity == "discover" { labels.append("Открытия") }
+        if filters.diversity == "familiar" { labels.append("Любимое") }
+        if filters.mode == "mix" { labels.append("Для микса") }
+        return labels
+    }
+
     private var cachedYandexGroups: [[String: Any]]?
     /// A tuning write happened: the next dismissal must rebuild the wave with these values.
     private var changed = false
+    private(set) var changedSources = Set<String>()
 
     static func handles(_ path: String) -> Bool {
         path == "/wave"
@@ -142,7 +176,7 @@ final class NativeWaveState {
         return page
     }
 
-    func consumeChange() -> Bool { defer { changed = false }; return changed }
+    func consumeChange() -> Bool { defer { changed = false; changedSources.removeAll() }; return changed }
 
     func execute(_ name: String, _ args: [String: Any], request: Request) async throws -> String? {
         if name == "set" {
@@ -155,6 +189,7 @@ final class NativeWaveState {
                 value = mapped
             }
             _ = try await request("PUT", "/api/settings", ["wave": [key: value]])
+            changedSources.formUnion(name == "yandexSeed" ? ["yandex"] : ["own", "online"])
             changed = true
             return nil
         }
@@ -166,6 +201,7 @@ final class NativeWaveState {
             var seeds = (wave["yandexSeeds"] as? [String] ?? []).filter { !group.contains($0) }
             if !picked.isEmpty { seeds.append(picked) }
             _ = try await request("PUT", "/api/settings", ["wave": ["yandexSeeds": seeds]])
+            changedSources.formUnion(name == "yandexSeed" ? ["yandex"] : ["own", "online"])
             changed = true
             return nil
         }

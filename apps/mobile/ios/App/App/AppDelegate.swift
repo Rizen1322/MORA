@@ -11,6 +11,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // The audio session is activated on first playback (MoraAudioPlugin.setPlaybackState):
         // activating it here silenced other apps' music at launch.
         NativeMixAnalysis.compiled = (NativeRustAnalysis.version, NativeRustAnalysis.analyzePCM)
+        NativeMixAnalysis.levels = NativeRustAnalysis.levelsPCM
         NativePreparationCore.compiledPlan = NativeRustAnalysis.plan
         NativePlaybackHooks.install(NativeMixHost.shared)
         _ = NativeDownloadManager.shared

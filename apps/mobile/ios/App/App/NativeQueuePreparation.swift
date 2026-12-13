@@ -393,6 +393,10 @@ final class NativeMixAnalysis: @unchecked Sendable {
     static var compiled: (version: String,
         analyze: (Int, @escaping () -> Bool, ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]?)?
 
+    static var levels: ((Int, @escaping () -> Bool, ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]?)?
+    // Serial executor only. Partial measurements must never enter the DJ analysis cache.
+    private static var levelsCache: [PcmIdentity: [String: Any]] = [:]
+
     private struct PcmIdentity: Hashable {
         let device: UInt64, inode: UInt64, bytes: UInt64
         let modified: Date, created: Date
@@ -470,6 +474,8 @@ final class NativeMixAnalysis: @unchecked Sendable {
     func enqueue(folder: URL, before: [String: Any], previousPCM: [String: Any], next: [String: Any], pcm: [String: Any],
                  index: Int, script: String, settings: [String: Any],
                  upgrade: @escaping @Sendable (Int, [String: Any]) -> Void, event: @escaping @Sendable (String, String) -> Void) {
+        if settings["enabled"] as? Bool == false,
+           settings["loudnessTarget"] is NSNull || settings["loudnessTarget"] as? String == "off" { return }
         // MIR hashes and reads the whole file: never a song that is still decoding.
         guard previousPCM["growing"] as? Bool != true, pcm["growing"] as? Bool != true else { return }
         do {
@@ -524,11 +530,11 @@ final class NativeMixAnalysis: @unchecked Sendable {
                     }
                 }
                 a["analysis"] = try analysis(request.a, role: "seed")
-                if let aid = a["id"] as? String, !aid.isEmpty, let dict = a["analysis"] as? [String: Any] {
+                if let aid = a["id"] as? String, !aid.isEmpty, let dict = a["analysis"] as? [String: Any], dict["version"] != nil {
                     Self.rememberTrackAnalysis(aid, dict)
                 }
                 b["analysis"] = try analysis(request.b, role: "candidate")
-                if let bid = b["id"] as? String, !bid.isEmpty, let dict = b["analysis"] as? [String: Any] {
+                if let bid = b["id"] as? String, !bid.isEmpty, let dict = b["analysis"] as? [String: Any], dict["version"] != nil {
                     Self.rememberTrackAnalysis(bid, dict)
                 }
                 if request.ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
@@ -568,6 +574,21 @@ final class NativeMixAnalysis: @unchecked Sendable {
         if let ready = source.value["analysis"] as? [String: Any], ready["version"] as? String == core.analyzerVersion { return ready }
         pace(request)
         let identity = PcmIdentity(source.url)
+        if request.settings["enabled"] as? Bool == false, let levels = Self.levels {
+            if let identity, let cached = Self.levelsCache[identity] { return cached }
+            guard ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return NSNull() }
+            stage("metering", request, role: role)
+            let measured = try levels(source.frames, { request.ticket.cancelled }) { consume in
+                _ = try NativePCMDecoder.resample(source.url, from: 48000, sampleRate: 44100,
+                    cancelled: { request.ticket.cancelled }, consume: consume)
+            }
+            guard let measured, !request.ticket.cancelled else { return NSNull() }
+            if let identity {
+                if Self.levelsCache.count >= 64 { Self.levelsCache.removeAll(keepingCapacity: true) }
+                Self.levelsCache[identity] = measured
+            }
+            return measured
+        }
         let hash: String
         if let identity, let saved = Self.fingerprints[identity] {
             hash = saved

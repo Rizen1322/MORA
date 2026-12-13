@@ -114,6 +114,16 @@ pub extern "C" fn mora_analysis_new(expected_frames: usize) -> *mut c_void {
     })).cast()
 }
 
+/// Same ownership and PCM format as mora_analysis_new, measuring only loudness and peaks.
+#[unsafe(no_mangle)]
+pub extern "C" fn mora_levels_new() -> *mut c_void {
+    Box::into_raw(Box::new(PcmAnalysis {
+        accumulator: Some(AnalysisAccumulator::for_levels()),
+        channels: (Vec::new(), Vec::new()),
+        frames: 0,
+    })).cast()
+}
+
 /// Adds a block of interleaved stereo f32 PCM at 44100 Hz.
 ///
 /// # Safety

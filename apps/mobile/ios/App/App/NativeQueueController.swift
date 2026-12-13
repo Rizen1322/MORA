@@ -52,7 +52,7 @@ import Foundation
     private var hostIndex = 0
     private var waveOffline = false
     private var waveOfflineOnly = false
-    private(set) var waveRequestId = 0 { didSet { invalidateQueueSnapshot() } }
+    private(set) var waveRequestId = 0 { didSet { replaceWaveTail = false; invalidateQueueSnapshot() } }
     private var waveFallbackActive = false
     private var nextYandexAttemptAt: TimeInterval = 0
     private var activePlayRecord: Task<Int?, Never>?
@@ -62,6 +62,52 @@ import Foundation
     private var yandexBatchId: String?
     private var yandexWaveNeedsFresh = false
     private var yandexStationSeed: String?
+    struct WaveBasis: Equatable, Codable {
+        let title: String
+        let seed: String?
+        let track: Bool
+        let source: String
+        let contextID: String?
+    }
+    private static let basisKey = "mora.wave.activeBasis.v1"
+    private var replaceWaveTail = false
+    var waveBasis: WaveBasis? {
+        guard let source = waveSource, let name = artistStationName, !name.isEmpty else { return nil }
+        let track = yandexStationSeed?.hasPrefix("track:") == true || (source == "own" && context.id != name)
+        return WaveBasis(title: name, seed: yandexStationSeed, track: track, source: source, contextID: context.id)
+    }
+
+    /// Retain the audible item and the old tail until the provider returns a replacement.
+    func retuneWave(source: String, basis: WaveBasis?) {
+        guard source == waveSource, !waveLoading, currentEntry != nil, basis == nil || basis?.source == source else { return }
+        waveRequestId &+= 1
+        artistStationName = basis?.title
+        yandexStationSeed = basis?.seed
+        if source == "yandex" {
+            yandexSessionId = nil
+            yandexBatchId = nil
+            yandexQueueIds = []
+            yandexWaveNeedsFresh = true
+            nextYandexAttemptAt = 0
+            UserDefaults.standard.removeObject(forKey: Self.yandexSessionKey)
+            UserDefaults.standard.removeObject(forKey: Self.yandexBatchKey)
+        }
+        if let basis, basis.track && source == "own" {
+            context = Context(type: "wave", id: basis.contextID, label: "Волна · " + basis.title)
+        } else {
+            context = waveContext(for: source, offlineFallback: waveFallbackActive)
+        }
+        replaceWaveTail = true
+        waveError = nil
+        saveQueueState()
+        onStateChange?()
+        let request = waveRequestId
+        Task { @MainActor in
+            guard request == waveRequestId else { return }
+            await topUpWaveIfNeeded(force: true)
+        }
+    }
+
     private var artistStationName: String?
     private var yandexQueueIds: [String] = []
     private var toppingUpWave: Int?
@@ -469,6 +515,16 @@ import Foundation
         if ctxType == "yandex-wave" { waveSource = "yandex" }
         else if ctxType == "online-radio" { waveSource = "online" }
         else if ctxType == "wave" { waveSource = "own" }
+        if let source = waveSource, let id = ctxId, id != source {
+            if let raw = UserDefaults.standard.data(forKey: Self.basisKey),
+               let basis = try? JSONDecoder().decode(WaveBasis.self, from: raw),
+               basis.source == source, basis.contextID == id {
+                artistStationName = basis.title
+                yandexStationSeed = basis.seed
+            } else if ctxLabel.contains(id) {
+                artistStationName = id
+            }
+        }
         waveFallbackActive = (ctxType == "yandex-wave" || ctxType == "online-radio") && ctxLabel.hasSuffix("(офлайн)")
         onStateChange?()
     }
@@ -1401,7 +1457,13 @@ import Foundation
         func isCurrent() -> Bool { request == waveRequestId && source == waveSource }
         func append(_ additions: [Entry]) {
             guard !additions.isEmpty else { return }
+            if replaceWaveTail {
+                entries = Array(entries.prefix(index + 1))
+                originalOrder = nil
+                replaceWaveTail = false
+            }
             entries.append(contentsOf: additions)
+            saveQueueState()
             onStateChange?()
             let snap = NativeMixHost.shared.snapshot
             if snap["ended"] as? Bool == true && snap["canContinueWave"] as? Bool == true && index + 1 < entries.count {
@@ -1521,6 +1583,7 @@ import Foundation
             "offline": false,
         ]
         if let currentId = currentEntry?.trackId { nextBody["currentId"] = currentId }
+        if let basis = waveBasis, basis.track, let id = basis.contextID { nextBody["currentId"] = id }
         guard let res = try? await NativeServerApp.request("POST", "/api/wave/next", body: nextBody), isCurrent() else { return }
         let picks = (res["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.filter { !existing.contains($0) }
         append(picks.map { Entry(entryId: UUID().uuidString, trackId: $0) })
@@ -1692,6 +1755,13 @@ import Foundation
             "trackId": $0.trackId,
             "origin": isWave ? "wave" : "user",
         ] }
+        if let basis = waveBasis, let raw = try? JSONEncoder().encode(basis) {
+            if UserDefaults.standard.data(forKey: Self.basisKey) != raw {
+                UserDefaults.standard.set(raw, forKey: Self.basisKey)
+            }
+        } else if UserDefaults.standard.object(forKey: Self.basisKey) != nil {
+            UserDefaults.standard.removeObject(forKey: Self.basisKey)
+        }
         var ctx: [String: Any] = ["type": context.type, "label": context.label]
         if let cid = context.id { ctx["id"] = cid }
         let currentPos = position ?? (NativeMixHost.shared.active

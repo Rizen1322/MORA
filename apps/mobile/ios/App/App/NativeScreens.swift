@@ -958,6 +958,55 @@ struct MoraPageTitle: View {
     }
 }
 
+private struct MoraWaveContext: View {
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let feed: MoraFeed
+
+    var body: some View {
+        let basis = store.homeBasis
+        let source = basis?.source ?? (feed == .yandex ? "yandex" : store.offline ? "own" : "online")
+        let labels = store.wave.labels(store.homeFilters, yandex: source == "yandex")
+        HStack(spacing: 8) {
+            if let basis {
+                chip(basis.title, caption: basis.track ? "Волна по треку" : "Волна по артисту",
+                     symbol: basis.track ? "music.note" : "waveform", source: source, seed: true)
+            }
+            if !labels.isEmpty {
+                let showNames = basis == nil && !labels.contains("Фильтр")
+                chip(showNames ? labels.joined(separator: " · ") : "Фильтры  \(labels.count)",
+                     caption: nil, symbol: nil, source: source, seed: false)
+            }
+        }
+        .disabled(store.waveResetBusy || store.ui.wave.loading)
+        .animation(reduced ? nil : .spring(duration: 0.4), value: basis)
+        .animation(reduced ? nil : .spring(duration: 0.4), value: labels)
+    }
+
+    private func chip(_ title: String, caption: String?, symbol: String?, source: String, seed: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                store.waveSource = NativeWaveSource(rawValue: source)
+                store.go("/wave")
+            } label: {
+                HStack(spacing: 8) {
+                    if let symbol { Image(systemName: symbol).foregroundStyle(feed.colors[0]) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let caption { Text(caption).font(.caption2).foregroundStyle(.secondary) }
+                        Text(title).font(.subheadline.weight(.semibold))
+                    }.lineLimit(1).minimumScaleFactor(0.82)
+                }.padding(.leading, 14).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            Button { store.resetWave(source, basis: seed, filters: !seed) } label: {
+                Image(systemName: "xmark").font(.caption.weight(.medium)).frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel(seed ? "Снять привязку волны" : "Сбросить фильтры")
+        }
+        .buttonStyle(MoraPressStyle()).foregroundStyle(Color.moraTextPrimary)
+        .background(Color.primary.opacity(0.12), in: Capsule())
+        .transition(.scale(scale: 0.94).combined(with: .opacity))
+    }
+}
+
 struct NativeHomeView: View {
     @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
     private var feed: MoraFeed { MoraFeed.resolve(savedCatalog, linked: store.ui.wave.yandex) }
@@ -985,6 +1034,7 @@ struct NativeHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 let blocks = appearance.visible.filter(isAvailable)
+                if !blocks.contains(.greeting) { MoraWaveContext(feed: feed) }
                 if !blocks.contains(.wave) { MoraDiscovery(saved: $savedCatalog) }
                 if blocks.isEmpty {
                     if store.ui.loaded {
@@ -1022,6 +1072,15 @@ struct NativeHomeView: View {
         .onChange(of: feed, initial: true) { _, _ in store.prefetchArtistPhotosIfNeeded() }
         .onChange(of: store.offline) { _, _ in store.prefetchArtistPhotosIfNeeded() }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.7), value: store.ambientColor)
+        .task(id: store.ui.loaded) { if store.ui.loaded { await store.refreshWaveFilters() } }
+        .overlay(alignment: .bottom) {
+            if store.canUndoWave {
+                Button { store.undoWaveReset() } label: {
+                    HStack { Text("Волна обновлена"); Spacer(); Text("Отменить").bold() }
+                        .padding(.horizontal, 18).frame(height: 50).background(.regularMaterial, in: Capsule())
+                }.buttonStyle(MoraPressStyle()).padding(.horizontal, 18).padding(.bottom, 8)
+            }
+        }
         .onAppear { refreshHeaderClock() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshHeaderClock() }
         .toolbar(.hidden, for: .navigationBar)
@@ -1095,7 +1154,10 @@ struct NativeHomeView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 20) {
             MoraMasthead()
-            Text(greetingText).font(.system(.title3, design: appearance.font.design, weight: .medium))
+            VStack(alignment: .leading, spacing: 10) {
+                Text(greetingText).font(.system(.title3, design: appearance.font.design, weight: .medium))
+                MoraWaveContext(feed: feed)
+            }
         }.foregroundStyle(Color.moraTextPrimary)
     }
 
@@ -1548,8 +1610,13 @@ private struct NativeWaveHero: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: feed.symbol).foregroundStyle(gradient)
-                    .contentTransition(.symbolEffect(.replace))
+                if feed == .yandex {
+                    Image("YandexMusic").resizable().scaledToFit().frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)).accessibilityHidden(true)
+                } else {
+                    Image(systemName: feed.symbol).foregroundStyle(gradient)
+                        .contentTransition(.symbolEffect(.replace))
+                }
                 Text(feed.title).id(feed).transition(reduced ? .identity : .opacity.combined(with: .offset(y: 6)))
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.footnote.weight(.medium)).frame(minHeight: 44)

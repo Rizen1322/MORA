@@ -4,6 +4,7 @@ import CryptoKit
 enum NativeStationFiles {
     private static let lock = NSRecursiveLock()
     private static let playbackIO = DispatchQueue(label: "ru.mora.station-position")
+    private static var lastPositionAttempt: (entry: String, time: Double)?
     private static var lastPositionWrite = 0.0 // playbackIO only
     private static var cachedSnapshot: NativeStationSnapshot?
     static var root: URL? {
@@ -64,6 +65,8 @@ enum NativeStationFiles {
         playbackIO.async {
             let now = ProcessInfo.processInfo.systemUptime
             guard now - lastPositionWrite >= 20 else { return }
+            if let last = lastPositionAttempt, last.entry == entryId, now - last.time < 10 { return }
+            lastPositionAttempt = (entryId, now)
             lock.lock(); defer { lock.unlock() }
             guard var snapshot = try? load(), let at = snapshot.indexOfPlayingEntry(entryId, trackId: trackId),
                   let root else { return }

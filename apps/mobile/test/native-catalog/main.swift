@@ -282,7 +282,7 @@ let withPending = try await nativeState.page("/catalog/artist/42", request: fail
 let unsavedAfterReact = (rows(sections(withPending)[1])[1]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
 check(yandexFetchCount == fetchesAfterArtist && unsavedAfterReact.contains("Убрать лайк"), "external reaction applies from cache without refetch")
 
-try await nativeState.execute("catalogMore", ["id": "42"], request: failRequest)
+try await nativeState.completeArtistSection("catalogMore", args: ["id": "42"], request: failRequest)
 let afterMore = try await nativeState.page("/catalog/artist/42", request: failRequest, localLookup: lookup)
 let afterMoreAlbumRows = rows(sections(afterMore)[2])
 check(afterMoreAlbumRows.count == 1 && (afterMoreAlbumRows[0]["items"] as? [[String: Any]])?.count == 2, "native yandex catalogMore merges without duplicates")

@@ -381,7 +381,10 @@ struct NativeShelfItem: Identifiable {
     init?(_ v: [String: Any]) {
         guard let title = v["title"] as? String, let path = v["path"] as? String else { return nil }
         self.title = title; self.path = path
-        subtitle = v["subtitle"] as? String; cover = v["cover"] as? String; round = v["round"] as? Bool == true
+        let subtitleText = v["subtitle"] as? String ?? ""
+        let detail = v["detail"] as? String ?? ""
+        subtitle = subtitleText.isEmpty ? (detail.isEmpty ? nil : detail) : subtitleText
+        cover = v["cover"] as? String; round = v["round"] as? Bool == true
     }
 }
 

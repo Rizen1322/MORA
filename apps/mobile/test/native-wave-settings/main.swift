@@ -126,3 +126,9 @@ do { try await state.execute("unknown", [:], request: request); fail("unknown ac
 check(!changeState.consumeChange(), "a rejected write is not a change")
 
 print("Native wave: settings sheet, page from the queue slice, inactive and empty states, tuning writes passed")
+
+let tuning = NativeWaveState.Filters(["yandexSeeds": ["genre:rock"], "mood": "calm", "diversity": "discover"])
+precondition(tuning.patch(yandex: true)["mood"] == nil)
+precondition(tuning.patch(yandex: false)["yandexSeeds"] == nil)
+precondition(NativeWaveState().labels(tuning, yandex: false) == ["Спокойнее", "Открытия"])
+precondition(NativeWaveState().labels(.init(), yandex: true).isEmpty)

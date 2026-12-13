@@ -168,6 +168,36 @@ final class NativeCatalogState {
         if pageGen == pageGeneration { store(key, data: data) }
     }
 
+    /// One user action drains the provider cursor. Only materialize the SwiftUI rows once.
+    func completeArtistSection(_ name: String, args: [String: Any], request: Request) async throws {
+        guard Self.supports(name), let id = args["id"] as? String, !id.isEmpty else { return }
+        let key = "yandex/artist/" + id
+        let tracks = name == "catalogMoreTracks"
+        let flag = tracks ? "hasMoreTracks" : "hasMoreAlbums"
+        let generation = pageGeneration
+        let account = yandexGeneration
+        if cached(key) == nil {
+            _ = try await page("/catalog/artist/" + Self.enc(id), request: request)
+        }
+        var previousPage: Set<String>?
+        while let data = cached(key), data[flag] as? Bool != false {
+            try Task.checkCancellation()
+            guard generation == pageGeneration, account == yandexGeneration else { throw CancellationError() }
+            if tracks && yandex == nil { throw CancellationError() }
+            let cursor = tracks ? "trackPage" : "page"
+            let before = data[cursor] as? Int ?? (tracks ? -1 : 0)
+            try await execute(name, args, request: request)
+            guard generation == pageGeneration, account == yandexGeneration, let latest = cached(key) else { throw CancellationError() }
+            if latest[flag] as? Bool != true { break }
+            let items = latest[tracks ? "allTracks" : "albums"] as? [[String: Any]] ?? []
+            let tail = Set(items.suffix(10).compactMap { ($0["externalId"] ?? $0["id"]) as? String })
+            guard (latest[cursor] as? Int ?? before) > before, tail != previousPage else {
+                throw NSError(domain: "NativeCatalogState", code: 4, userInfo: [NSLocalizedDescriptionKey: "Сервис повторил страницу. Попробуйте загрузить продолжение позже."])
+            }
+            previousPage = tail
+        }
+    }
+
     func page(_ path: String, request: Request, localLookup: LocalTrackLookup? = nil) async throws -> [String: Any] {
         if let fixture = fixtures[path] { return fixture }
         let parts = path.split(separator: "/").map(String.init)
@@ -348,7 +378,8 @@ final class NativeCatalogState {
                 var card: [String: Any] = [
                     "id": aid,
                     "title": atitle,
-                    "detail": album["artist"] as? String ?? "",
+                    "detail": [album["artist"] as? String, (album["year"] as? NSNumber)?.stringValue ?? album["year"] as? String]
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
                     "path": "/public/album/\(Self.enc(aid))",
                 ]
                 if let cover = album["coverUrl"] as? String { card["cover"] = cover }
@@ -715,7 +746,7 @@ final class NativeCatalogState {
     private static func albumLink(_ raw: [String: Any]) -> [String: Any] {
         let id = raw["id"] as? String ?? ""
         let title = raw["title"] as? String ?? ""
-        let year = (raw["year"] as? NSNumber).map { String($0.intValue) } ?? ""
+        let year = (raw["year"] as? NSNumber)?.stringValue ?? raw["year"] as? String ?? ""
         var card: [String: Any] = [
             "id": id,
             "title": title,
