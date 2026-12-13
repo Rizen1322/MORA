@@ -33,9 +33,140 @@ struct NativeDownloadsView: View {
     private var pinned: [NativeTrack] { downloads.downloaded(in: store.library, byId: store.byId) }
     private var own: [NativeTrack] { NativeDownloadsState.own(in: store.library) }
 
-    var body: some View {
-        let saved = section == "music" ? pinned : []
-        let files = section == "music" ? own : []
+    @ViewBuilder private var musicSections: some View {
+        let saved = pinned
+        let files = own
+        if !downloads.active.isEmpty {
+            Button { section = "jobs" } label: {
+                Label("В очереди · \(downloads.active.count)", systemImage: "arrow.down.circle")
+            }.listRowBackground(Color.clear)
+        }
+        Section {
+            Button { perform { try await downloadLiked() } } label: {
+                Label("Скачать всё любимое", systemImage: "heart.fill")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("native-downloads-liked")
+            Button { perform { try await downloadWaveForTrip() } } label: {
+                Label("Волна в дорогу · 20 треков", systemImage: "waveform.badge.plus")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("native-downloads-wave")
+        } footer: { Text("Скачанные треки играют без интернета. Настройка Wi-Fi применяется к системным фоновым загрузкам.") }
+            .listRowBackground(Color.moraSurface)
+        Section {
+            if saved.isEmpty {
+                Text(files.isEmpty ? "Пока пусто. В меню трека или результата поиска выберите «Скачать»." : "Скачанных из сети пока нет — свои файлы ниже.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(saved.enumerated()), id: \.element.id) { index, track in
+                HStack {
+                    NativeTrackRow(track: track) { store.play(saved, at: index, type: "library", label: "Загрузки") }
+                    Button(role: .destructive) { confirmation = .remove(track) } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    .accessibilityLabel("Удалить загрузку: " + track.title)
+                }
+            }
+        } header: { Text("Скачано · \(saved.count)") }
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        if !files.isEmpty {
+            Section {
+                ForEach(Array(files.enumerated()), id: \.element.id) { index, track in
+                    NativeTrackRow(track: track) { store.play(files, at: index, type: "library", label: "Свои файлы") }
+                }
+            } header: { Text("Свои файлы · \(files.count)") }
+            footer: { Text("Файлы из «Файлов» и импорта сохранены внутри приложения. Убрать трек из медиатеки можно в его меню.") }
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder private var jobSections: some View {
+        if downloads.active.isEmpty {
+            ContentUnavailableView("Очередь пуста", systemImage: "arrow.down.to.line")
+                .listRowBackground(Color.clear)
+        }
+        if !downloads.active.isEmpty {
+            Section("Скачивается") {
+                ForEach(downloads.active, id: \.identity) { job in jobRow(job) }
+            }.listRowBackground(Color.moraSurface)
+        }
+    }
+
+    @ViewBuilder private var storageSection: some View {
+        if let usage = downloads.usage {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Скачанное", value: NativeDownloadsState.space(usage.pinnedBytes + downloads.nativeBytes))
+                    Text("Не удаляется автоматически").font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Кэш прослушанного", value: NativeDownloadsState.space(usage.cacheBytes))
+                    Text("Старое удаляется само, когда превышен предел. Текущий и следующий трек защищены.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Предел кэша", selection: Binding(
+                    get: { Int((usage.limitBytes / (1024 * 1024)).rounded()) },
+                    set: { value in perform { _ = try await NativeServerApp.request("PUT", "/api/downloads/settings", body: ["cacheLimitMb": value]) } })) {
+                    ForEach(cacheLimits(usage), id: \.self) { value in Text(NativeDownloadsState.space(Double(value) * 1024 * 1024)).tag(value) }
+                }.disabled(busy)
+                Button("Очистить кэш", role: .destructive) { confirmation = .clear }
+                    .disabled(busy)
+                    .accessibilityIdentifier("native-downloads-clear-cache")
+            } header: { Text("Место на диске") }
+            footer: { if let free = usage.freeBytes { Text("Свободно на диске: " + NativeDownloadsState.space(free)) } }
+                .listRowBackground(Color.moraSurface)
+        } else if error == nil { ProgressView("Загрузка сведений о месте на диске…").listRowBackground(Color.clear) }
+    }
+
+    @ViewBuilder private var analysisSection: some View {
+        if let analysis, analysis.total > 0 {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Анализ аудио и BPM", systemImage: "waveform.and.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.moraTextPrimary)
+                        Spacer()
+                        Text("\(analysis.done) / \(analysis.total)")
+                            .font(.caption.monospacedDigit().weight(.bold))
+                            .foregroundStyle(Color.moraMint)
+                    }
+                    ProgressView(value: Double(min(analysis.done, analysis.total)), total: Double(max(1, analysis.total)))
+                        .tint(.moraMint)
+                    HStack(spacing: 10) {
+                        Text(analysis.isWorking
+                             ? "Анализируется… В работе: \(analysis.running + analysis.queued)"
+                             : (analysis.done >= analysis.total ? "Все треки проанализированы" : "Осталось проанализировать: \(max(0, analysis.total - analysis.done))"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if analysis.done < analysis.total || analysis.isWorking {
+                            Button {
+                                Task { await startBatchAnalysis() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if analyzingBatch { ProgressView().controlSize(.mini) }
+                                    Text("Проанализировать всё")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.moraMint)
+                            .foregroundStyle(Color.moraOnMint)
+                            .disabled(analyzingBatch || busy)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: { Text("Анализ для AutoMix") }
+                .listRowBackground(Color.moraSurface)
+        }
+    }
+
+    private var downloadList: some View {
         List {
             MoraSwipePicker(choices: [("music", "Музыка"), ("jobs", "Очередь"), ("space", "Хранилище")], selection: $section)
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -46,128 +177,12 @@ struct NativeDownloadsView: View {
                     Button("Повторить") { actionError = nil; Task { await refresh() } }
                 }.listRowBackground(Color.moraSurface)
             }
-            if section == "music" {
-                if !downloads.active.isEmpty {
-                    Button { section = "jobs" } label: {
-                        Label("В очереди · \(downloads.active.count)", systemImage: "arrow.down.circle")
-                    }.listRowBackground(Color.clear)
-                }
-                Section {
-                    Button { perform { try await downloadLiked() } } label: {
-                        Label("Скачать всё любимое", systemImage: "heart.fill")
-                    }
-                    .disabled(busy)
-                    .accessibilityIdentifier("native-downloads-liked")
-                    Button { perform { try await downloadWaveForTrip() } } label: {
-                        Label("Волна в дорогу · 20 треков", systemImage: "waveform.badge.plus")
-                    }
-                    .disabled(busy)
-                    .accessibilityIdentifier("native-downloads-wave")
-                } footer: { Text("Скачанные треки играют без интернета. Настройка Wi-Fi применяется к системным фоновым загрузкам.") }
-                    .listRowBackground(Color.moraSurface)
-                Section {
-                    if saved.isEmpty {
-                        Text(files.isEmpty ? "Пока пусто. В меню трека или результата поиска выберите «Скачать»." : "Скачанных из сети пока нет — свои файлы ниже.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(saved.enumerated()), id: \.element.id) { index, track in
-                        HStack {
-                            NativeTrackRow(track: track) { store.play(saved, at: index, type: "library", label: "Загрузки") }
-                            Button(role: .destructive) { confirmation = .remove(track) } label: {
-                                Image(systemName: "trash").frame(width: 44, height: 44)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(busy)
-                            .accessibilityLabel("Удалить загрузку: " + track.title)
-                        }
-                    }
-                } header: { Text("Скачано · \(saved.count)") }
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                if !files.isEmpty {
-                    Section {
-                        ForEach(Array(files.enumerated()), id: \.element.id) { index, track in
-                            NativeTrackRow(track: track) { store.play(files, at: index, type: "library", label: "Свои файлы") }
-                        }
-                    } header: { Text("Свои файлы · \(files.count)") }
-                    footer: { Text("Файлы из «Файлов» и импорта сохранены внутри приложения. Убрать трек из медиатеки можно в его меню.") }
-                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                }
-            } else if section == "jobs" {
-                if downloads.active.isEmpty {
-                    ContentUnavailableView("Очередь пуста", systemImage: "arrow.down.to.line")
-                        .listRowBackground(Color.clear)
-                }
-                if !downloads.active.isEmpty {
-                    Section("Скачивается") {
-                        ForEach(downloads.active, id: \.identity) { job in jobRow(job) }
-                    }.listRowBackground(Color.moraSurface)
-                }
-            } else {
-                if let usage = downloads.usage {
-                    Section {
-                        VStack(alignment: .leading, spacing: 4) {
-                            LabeledContent("Скачанное", value: NativeDownloadsState.space(usage.pinnedBytes + downloads.nativeBytes))
-                            Text("Не удаляется автоматически").font(.caption).foregroundStyle(.secondary)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            LabeledContent("Кэш прослушанного", value: NativeDownloadsState.space(usage.cacheBytes))
-                            Text("Старое удаляется само, когда превышен предел. Текущий и следующий трек защищены.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Picker("Предел кэша", selection: Binding(
-                            get: { Int((usage.limitBytes / (1024 * 1024)).rounded()) },
-                            set: { value in perform { _ = try await NativeServerApp.request("PUT", "/api/downloads/settings", body: ["cacheLimitMb": value]) } })) {
-                            ForEach(cacheLimits(usage), id: \.self) { value in Text(NativeDownloadsState.space(Double(value) * 1024 * 1024)).tag(value) }
-                        }.disabled(busy)
-                        Button("Очистить кэш", role: .destructive) { confirmation = .clear }
-                            .disabled(busy)
-                            .accessibilityIdentifier("native-downloads-clear-cache")
-                    } header: { Text("Место на диске") }
-                    footer: { if let free = usage.freeBytes { Text("Свободно на диске: " + NativeDownloadsState.space(free)) } }
-                        .listRowBackground(Color.moraSurface)
-                } else if error == nil { ProgressView("Загрузка сведений о месте на диске…").listRowBackground(Color.clear) }
-                if let analysis, analysis.total > 0 {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Label("Анализ аудио и BPM", systemImage: "waveform.and.magnifyingglass")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.moraTextPrimary)
-                                Spacer()
-                                Text("\(analysis.done) / \(analysis.total)")
-                                    .font(.caption.monospacedDigit().weight(.bold))
-                                    .foregroundStyle(Color.moraMint)
-                            }
-                            ProgressView(value: Double(min(analysis.done, analysis.total)), total: Double(max(1, analysis.total)))
-                                .tint(.moraMint)
-                            HStack(spacing: 10) {
-                                Text(analysis.isWorking
-                                     ? "Анализируется… В работе: \(analysis.running + analysis.queued)"
-                                     : (analysis.done >= analysis.total ? "Все треки проанализированы" : "Осталось проанализировать: \(max(0, analysis.total - analysis.done))"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if analysis.done < analysis.total || analysis.isWorking {
-                                    Button {
-                                        Task { await startBatchAnalysis() }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            if analyzingBatch { ProgressView().controlSize(.mini) }
-                                            Text("Проанализировать всё")
-                                                .font(.caption.weight(.semibold))
-                                        }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.moraMint)
-                                    .foregroundStyle(Color.moraOnMint)
-                                    .disabled(analyzingBatch || busy)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: { Text("Анализ для AutoMix") }
-                        .listRowBackground(Color.moraSurface)
-                }
+            switch section {
+            case "music": musicSections
+            case "jobs": jobSections
+            default:
+                storageSection
+                analysisSection
             }
         }
         .scrollContentBackground(.hidden)
@@ -179,10 +194,13 @@ struct NativeDownloadsView: View {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: downloads.active.count)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: saved.count)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: downloads.usage != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: error)
         .accessibilityIdentifier("native-downloads-screen")
+    }
+
+    var body: some View {
+        downloadList
         .refreshable { await refresh() }
         .task(id: "\(pollEpoch)|\(scenePhase == .active)") {
             guard scenePhase == .active else { return }
