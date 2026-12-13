@@ -344,6 +344,19 @@ import Foundation
                     "Нет следующего трека Яндекса. Повторите попытку."])
             }
             let state = NativeMixHost.shared.snapshot
+            let target = entries[index + 1].entryId
+            let rev = revision
+            if startingRevision == nil, state["playing"] as? Bool == true, state["entryId"] as? String == anchor {
+                let ready = try? await hostReply {
+                    NativeMixHost.shared.skipPrepared(from: anchor, to: target, completion: $0)
+                }
+                guard request == waveRequestId, rev == revision, currentEntry?.entryId == anchor,
+                      entries.indices.contains(index + 1), entries[index + 1].entryId == target else { return }
+                if let ready, ready["entryId"] as? String == target {
+                    syncFromHost(ready)
+                    return
+                }
+            }
             try await startAt(index + 1, paused: state["playing"] as? Bool != true && state["ended"] as? Bool != true)
         }
         skipTail = task
@@ -1128,6 +1141,7 @@ import Foundation
         defer { if startingRevision == rev { startingRevision = nil } }
         let yandexTimeout = waveSource == "yandex" ? Self.yandexTrackTimeout : nil
         let offlineOnly = waveSource == "yandex" && waveFallbackActive
+        let started = ProcessInfo.processInfo.systemUptime
         let nativeFiles = downloadedIds(for: [entry.trackId])
         let manifest = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
             "entries": [["entryId": entry.entryId, "trackId": entry.trackId, "file": 0]],
@@ -1135,6 +1149,7 @@ import Foundation
             "nativeFiles": nativeFiles,
             "offlineOnly": offlineOnly,
         ], timeout: yandexTimeout ?? 30)
+        let resolvedAt = ProcessInfo.processInfo.systemUptime
         guard rev == revision, station == waveRequestId else { return false }
         guard let item = (manifest["items"] as? [[String: Any]])?.first else {
             throw NSError(domain: "NativeQueue", code: 5, userInfo: [NSLocalizedDescriptionKey: "Источник трека недоступен"])
@@ -1187,6 +1202,12 @@ import Foundation
         }
         guard rev == revision, station == waveRequestId else { return false }
         startingRevision = nil
+        if yandexTimeout != nil {
+            MoraPlaybackJournal.record("native.yandex.prepared", [
+                "resolveMs": Int((resolvedAt - started) * 1000),
+                "prepareMs": Int((ProcessInfo.processInfo.systemUptime - resolvedAt) * 1000)
+            ])
+        }
         hostIndex = state["index"] as? Int ?? 0
         if let confirmedIndex = entries.firstIndex(where: { $0.entryId == entry.entryId }) { index = confirmedIndex }
         restoredPosition = 0

@@ -224,6 +224,8 @@ export class YandexProvider implements Provider {
   }
 
   private resetReactionConnection(): void {
+    this.waveSettingsCache = undefined;
+    this.resetWaveSession();
     this.reactionGeneration++;
     this.reactionAccounts.clear();
     this.invalidateReactionSnapshot();
@@ -612,6 +614,7 @@ export class YandexProvider implements Provider {
   /** Labels and serialized seeds belong to the provider, never approximate local moods. */
   async waveSettings(): Promise<{ groups: YandexWaveSetting[] }> {
     if (this.waveSettingsCache && Date.now() - this.waveSettingsCache.at < 300_000) return { groups: this.waveSettingsCache.groups };
+    const generation = this.reactionGeneration;
     const r = await this.call<{ settingRestrictions?: Record<string, { name?: string; possibleValues?: { name?: string; serializedSeed?: string; unspecified?: boolean }[] }> }>(
       'GET', '/rotor/wave/settings?seeds=user%3Aonyourwave');
     const groups = Object.entries(r.settingRestrictions ?? {}).flatMap(([id, group]) => {
@@ -620,6 +623,7 @@ export class YandexProvider implements Provider {
           ? [{ name: v.name.slice(0, 120), seed: v.serializedSeed }] : []);
       return values.length ? [{ id, name: group.name || id, values }] : [];
     });
+    if (generation !== this.reactionGeneration) throw new Error("Аккаунт Яндекса изменился");
     this.waveSettingsCache = { at: Date.now(), groups };
     return { groups };
   }

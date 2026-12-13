@@ -132,3 +132,19 @@ precondition(tuning.patch(yandex: true)["mood"] == nil)
 precondition(tuning.patch(yandex: false)["yandexSeeds"] == nil)
 precondition(NativeWaveState().labels(tuning, yandex: false) == ["Спокойнее", "Открытия"])
 precondition(NativeWaveState().labels(.init(), yandex: true).isEmpty)
+
+let fresh = NativeWaveState()
+let (initial, groups) = try await fresh.tuning(yandex: true) { _, path, _ in
+    if path == "/api/settings" { return ["wave": ["yandexSeeds": ["a","c"]]] }
+    return ["groups": [["id":"energy","values":[["seed":"a","name":"A"],["seed":"b","name":"B"]]]]]
+}
+var updated = initial
+groups[0].choose("b", in: &updated)
+check(updated.seeds == ["c","b"], "other restrictions preserved")
+try await fresh.save(updated, yandex: true, request: request)
+check(fresh.changedSources == ["yandex"] && fresh.consumeChange(), "only Yandex retunes")
+groups[0].choose("", in: &updated)
+check(updated.seeds == ["c"], "automatic choice clears one restriction")
+let known = NativeTrack(["id":"old","playCount":3])!
+let ordered = NativeWaveState.ranked([["libraryTrackId":"old"],["title":"new"]], filters: tuning, library:["old":known])
+check(ordered.first?["title"] as? String == "new", "discovery ranking")

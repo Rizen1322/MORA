@@ -23,6 +23,69 @@ final class NativeWaveState {
         }
     }
 
+    struct Group: Identifiable {
+        let id: String
+        let title: String
+        let options: [[String]]
+        init?(_ raw: [String: Any]) {
+            guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
+            self.id = id
+            title = raw["name"] as? String ?? id
+            let values = raw["values"] as? [[String: Any]] ?? []
+            var seen = Set<String>()
+            let pairs: [[String]] = values.compactMap {
+                guard let key = $0["seed"] as? String, !key.isEmpty, seen.insert(key).inserted,
+                      let name = $0["name"] as? String else { return nil }
+                return [key, name]
+            }
+            guard !pairs.isEmpty else { return nil }
+            options = [["", "Авто"]] + pairs
+        }
+        func selected(_ filters: Filters) -> String {
+            options.first { filters.seeds.contains($0[0]) }?[0] ?? ""
+        }
+        func choose(_ seed: String, in filters: inout Filters) {
+            let keys = Set(options.map { $0[0] })
+            guard keys.contains(seed) else { return }
+            filters.seeds.removeAll { keys.contains($0) }
+            if !seed.isEmpty { filters.seeds.append(seed) }
+        }
+    }
+
+    func tuning(yandex: Bool, request: Request) async throws -> (Filters, [Group]) {
+        let result = try await request("GET", "/api/settings", nil)
+        guard let raw = result["wave"] as? [String: Any] else { throw URLError(.cannotParseResponse) }
+        guard yandex else { return (Filters(raw), []) }
+        let response = try await request("GET", "/api/providers/yandex/wave/settings", nil)
+        try Task.checkCancellation()
+        let rows = response["groups"] as? [[String: Any]] ?? []
+        let groups = rows.compactMap(Group.init)
+        cachedYandexGroups = rows
+        guard !groups.isEmpty else { throw URLError(.resourceUnavailable) }
+        return (Filters(raw), groups)
+    }
+
+    func save(_ draft: Filters, yandex: Bool, request: Request) async throws {
+        _ = try await request("PUT", "/api/settings", ["wave": draft.patch(yandex: yandex)])
+        changedSources.formUnion(yandex ? ["yandex"] : ["own", "online"])
+        changed = true
+    }
+
+    // Public catalog search returns no reliable BPM. Prefer explicit mixes and
+    // use listening history for familiarity without discarding unknown songs.
+    static func ranked(_ items: [[String: Any]], filters: Filters, library: [String: NativeTrack]) -> [[String: Any]] {
+        let scored = items.enumerated().compactMap { i, item -> (Int, Int, [String: Any])? in
+            let track = library[item["libraryTrackId"] as? String ?? ""]
+            guard (track?.reaction ?? 0) >= 0 else { return nil }
+            let known = track?.liked == true || (track?.playCount ?? 0) > 0
+            var score = known ? (filters.diversity == "discover" ? -2 : filters.diversity == "familiar" ? 2 : 0) : 0
+            let name = (item["title"] as? String ?? "").lowercased()
+            if filters.mode == "mix" && name.contains("mix") { score += 1 }
+            return (score, i, item)
+        }
+        return scored.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map { $0.2 }
+    }
+
     func labels(_ filters: Filters, yandex: Bool) -> [String] {
         if yandex {
             let options = (cachedYandexGroups ?? []).flatMap { $0["values"] as? [[String: Any]] ?? [] }

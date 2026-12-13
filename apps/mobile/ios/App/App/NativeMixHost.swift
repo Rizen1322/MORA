@@ -1147,8 +1147,12 @@ final class NativeMixHost {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
+    func skipPrepared(from current: String, to next: String, completion: @escaping Reply) {
+        command("nexttrack", source: "native", expectedPair: (current, next), completion: completion)
+    }
+
     func command(_ action: String, time: Double? = nil, style: String? = nil, source: String, id commandId: String? = nil,
-                 owner: Int? = nil, completion: @escaping Reply) {
+                 owner: Int? = nil, expectedPair: (String, String)? = nil, completion: @escaping Reply) {
         work.async {
             let id = commandId ?? UUID().uuidString
             MoraPlaybackJournal.record("native.mix.command", ["id": id, "action": action, "source": source])
@@ -1161,8 +1165,18 @@ final class NativeMixHost {
                 }
                 guard !self.preparing else { throw Failure.invalid }
                 if source == "interruption" && self.mediaResetPending { throw Failure.invalid }
-                if action != "like" && action != "dislike" { self.controlRevision += 1 }
                 self.updatePosition()
+                if let pair = expectedPair {
+                    guard action == "nexttrack", self.initialTicket == nil, self.pendingSkips == 0,
+                          self.wantsPlaying, self.tracks.indices.contains(self.index),
+                          self.available(self.index + 1),
+                          self.tracks[self.index]["entryId"] as? String == pair.0,
+                          self.tracks[self.index + 1]["entryId"] as? String == pair.1 else {
+                        self.reply(completion, .success([:]))
+                        return
+                    }
+                }
+                if action != "like" && action != "dislike" { self.controlRevision += 1 }
                 if source != "interruption" { self.resumeAfterInterruption = false }
                 switch action {
                 case "mixnow":

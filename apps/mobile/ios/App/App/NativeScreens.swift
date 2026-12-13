@@ -826,6 +826,9 @@ private struct MoraDiscovery: View {
             .navigationTitle("Все треки")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .onChange(of: store.homeFilters) { _, _ in
+            if feed != .yandex { cache.removeAll(); retry += 1 }
+        }
         .task(id: "\(feed.rawValue)-\(retry)-\(store.offline)-\(seed)") { await reload(feed) }
     }
 
@@ -861,7 +864,13 @@ private struct MoraDiscovery: View {
     }
 
     @MainActor private func reload(_ key: MoraFeed) async {
-        let query = seed.isEmpty ? "new music" : String(seed.prefix(180))
+        let filters = store.homeFilters
+        var query = seed.isEmpty ? "new music" : String(seed.prefix(180))
+        if key != .yandex {
+            if filters.mood == "calm" { query += " chill" }
+            if filters.mood == "energetic" { query += " energetic" }
+            if filters.mode == "mix" { query += " remix" }
+        }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         error = nil
         if store.offline {
@@ -895,7 +904,8 @@ private struct MoraDiscovery: View {
             }
         } catch { failure = error.localizedDescription }
         guard !Task.isCancelled, feed == key else { return }
-        let items = key.combine(batches)
+        let combined = key.combine(batches)
+        let items = key == .yandex ? combined : NativeWaveState.ranked(combined, filters: filters, library: store.byId)
         if items.isEmpty {
             error = failure ?? "Сейчас нет доступных треков."
         } else if key != .yandex {
@@ -3347,5 +3357,252 @@ struct NativeLibraryView: View {
         .buttonStyle(MoraRowPressStyle())
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+    }
+}
+
+
+// Only the light field ticks. The sheet, controls and catalog stay outside the timeline.
+private struct MoraAurora: View {
+    let colors: [Color]
+    let strength: Double
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduced || phase != .active)) { frame in
+            Canvas { context, size in
+                let t = frame.date.timeIntervalSinceReferenceDate * 1.35
+                let w = size.width, h = size.height
+                let palette = colors + [.indigo, .cyan, .pink]
+                context.blendMode = .plusLighter
+                for i in palette.indices {
+                    let a = t + Double(i) * 1.26
+                    let y = h * 0.5
+                    let crest = w * (0.50 + 0.16 * sin(a))
+                    let height = h * (0.23 + 0.12 * cos(a * 1.5))
+                    let left = CGPoint(x: 0, y: y)
+                    let right = CGPoint(x: w, y: y)
+                    var ribbon = Path()
+                    ribbon.move(to: left)
+                    for pass in [CGFloat(1), CGFloat(-1)] {
+                        let x = pass > 0 ? 0.0 : w
+                        let peak = y + pass * height + 0.14 * h * sin(a)
+                        ribbon.addCurve(to: CGPoint(x: crest, y: peak),
+                            control1: CGPoint(x: x + pass * w * 0.28, y: y),
+                            control2: CGPoint(x: crest - pass * w * 0.12, y: peak))
+                        ribbon.addCurve(to: pass > 0 ? right : left,
+                            control1: CGPoint(x: crest + pass * w * 0.12, y: peak),
+                            control2: CGPoint(x: w - x - pass * w * 0.28, y: y))
+                    }
+                    var light = context
+                    light.addFilter(.blur(radius: i < 2 ? 14 : 6))
+                    let gradient = Gradient(colors: [.clear, palette[i].opacity(i < 2 ? 0.72 : 0.38), .clear])
+                    light.fill(ribbon, with: .linearGradient(gradient, startPoint: left, endPoint: right))
+                }
+            }
+        }
+        .scaleEffect(x: 1, y: strength)
+        .animation(reduced ? nil : .spring(duration: 0.55), value: strength)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct MoraWaveSegments: View {
+    let options: [[String]]
+    let value: String
+    let choose: (String) -> Void
+    @Namespace private var motion
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private func strip(expand: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                let active = option[0] == value
+                Button {
+                    if !active { UISelectionFeedbackGenerator().selectionChanged(); choose(option[0]) }
+                } label: {
+                    Text(option[1]).font(.subheadline.weight(active ? .semibold : .regular))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12).frame(maxWidth: expand ? .infinity : nil, minHeight: 46)
+                        .foregroundStyle(.white.opacity(active ? 1 : 0.68))
+                        .background {
+                            if active { Capsule().fill(.white.opacity(0.13)).matchedGeometryEffect(id: "highlight", in: motion) }
+                        }.contentShape(Capsule())
+                }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).id(option[0])
+            }
+        }.padding(3).background(.white.opacity(0.065), in: Capsule())
+        .animation(reduced ? nil : .spring(duration: 0.36), value: value)
+    }
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            strip(expand: true)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    strip(expand: false)
+                }.onAppear { reader.scrollTo(value, anchor: .center) }
+            }
+        }
+    }
+}
+
+struct MoraGlowWaveSheet: View {
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("mora.discovery.source") private var saved = "duo"
+    @State private var catalog = ""
+    @State private var groups: [NativeWaveState.Group] = []
+    @State private var original = NativeWaveState.Filters()
+    @State private var draft = NativeWaveState.Filters()
+    @State private var drafts: [Bool: NativeWaveState.Filters] = [:]
+    @State private var ready = false
+    @State private var saving = false
+    @State private var error: String?
+    @State private var retry = 0
+    @State private var detent = PresentationDetent.fraction(0.84)
+
+    private var own: Bool { catalog == "own" }
+    private var ya: Bool { catalog == "yandex" }
+    private var source: NativeWaveSource { own ? .own : ya ? .yandex : .online }
+    private var feeds: [[String]] {
+        if store.offline { return [["own", "Моя коллекция"]] }
+        return MoraFeed.choices(linked: store.ui.wave.yandex).map {
+            [$0.rawValue, $0 == .duo ? "YouTube" : $0 == .yandex ? "Яндекс" : $0.title]
+        } + [["own", "Коллекция"]]
+    }
+    private var headline: String {
+        if ya {
+            for group in groups {
+                let key = group.selected(draft)
+                if !key.isEmpty, let choice = group.options.first(where: { $0[0] == key }) { return choice[1] }
+            }
+            return "Моя волна"
+        }
+        return draft.diversity == "discover" ? "Открытия" : draft.diversity == "familiar" ? "Знакомое" : "Баланс"
+    }
+    private var caption: String {
+        if ya { return store.homeBasis?.source == "yandex" ? "По мотивам · " + (store.homeBasis?.title ?? "") : "Яндекс Музыка" }
+        return draft.diversity == "discover" ? "Больше новых треков" : draft.diversity == "familiar" ? "Ближе к любимому" : "Любимое и новые находки"
+    }
+    private var spectrum: some View {
+        let colors = MoraFeed(rawValue: catalog)?.colors ?? [.mint, .blue]
+        let intensity = ya ? min(1.2, 0.8 + Double(draft.seeds.count) * 0.12) :
+            (draft.diversity == "familiar" ? 0.65 : draft.diversity == "discover" ? 1.18 : 0.92)
+        return ZStack {
+            MoraAurora(colors: colors, strength: intensity)
+            VStack(spacing: 6) {
+                Text(headline).font(.system(size: 36, weight: .semibold, design: .rounded))
+                    .minimumScaleFactor(0.58).lineLimit(2)
+                Text(caption).font(.subheadline).foregroundStyle(.white.opacity(0.9))
+            }.multilineTextAlignment(.center).shadow(color: .black.opacity(0.85), radius: 8)
+                .padding(.horizontal, 16).contentTransition(.opacity).animation(.easeInOut(duration: 0.24), value: headline)
+        }.frame(minHeight: 176)
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var controls: some View {
+        if ya {
+            ForEach(groups) { group in
+                VStack(spacing: 8) {
+                    title(group.title)
+                    MoraWaveSegments(options: group.options, value: group.selected(draft)) { key in
+                        group.choose(key, in: &draft)
+                    }
+                }
+            }
+        } else {
+            MoraWaveSegments(options: [["familiar","Знакомое"],["balanced","Баланс"],["discover","Открытия"]],
+                             value: draft.diversity) { draft.diversity = $0 }
+            VStack(spacing: 8) {
+                title("Энергия")
+                MoraWaveSegments(options: [["calm","Спокойнее"],["normal","В моём ритме"],["energetic","Бодрее"]],
+                                 value: draft.mood) { draft.mood = $0 }
+            }
+            Toggle(isOn: Binding(get: { draft.mode == "mix" }, set: { draft.mode = $0 ? "mix" : "normal" })) {
+                Text("Для микса").font(.body.weight(.medium))
+                Text(own ? "Ближе по темпу и тональности" : "Больше ремиксов в подборке").font(.footnote).foregroundStyle(.secondary)
+            }.padding(.horizontal, 8).tint(.moraMint)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Настроить волну").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Сбросить") {
+                    if ya { draft.seeds = [] }
+                    else { draft.mood = "normal"; draft.mode = "normal"; draft.diversity = "balanced" }
+                }.font(.subheadline).foregroundStyle(.secondary).disabled(!ready).frame(minHeight: 44)
+            }.padding(.top, 22)
+            ScrollView {
+                VStack(spacing: 20) {
+                    VStack(spacing: 8) {
+                        title(MoraFeed(rawValue: catalog)?.title ?? "Моя коллекция")
+                        MoraWaveSegments(options: feeds, value: catalog) { choice in
+                            if ready { drafts[ya] = draft }
+                            ready = false
+                            catalog = choice
+                        }
+                    }
+                    if ready {
+                        spectrum
+                        controls
+                    } else if error == nil { ProgressView().frame(height: 180) }
+                    if let error {
+                        Text(error).font(.subheadline).foregroundStyle(.secondary)
+                        if !ready { Button("Повторить") { retry += 1 } }
+                    }
+                }.padding(.bottom, 14)
+            }.scrollIndicators(.hidden)
+            Button { Task { await save() } } label: {
+                ZStack {
+                    Text("Применить").font(.headline).opacity(saving ? 0 : 1)
+                    if saving { ProgressView().tint(.black) }
+                }.foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 54)
+                    .background(.white.opacity(ready ? 1 : 0.4), in: Capsule())
+            }.disabled(!ready || store.ui.wave.loading).padding(.bottom, 10)
+        }.disabled(saving).interactiveDismissDisabled(saving)
+        .padding(.horizontal, 18).tint(.white)
+        .presentationDetents([.fraction(0.84), .large], selection: $detent)
+        .onAppear {
+            let initial = store.waveSource ?? store.ui.wave.preferred
+            catalog = store.offline || initial == .own ? "own" : initial == .yandex && store.ui.wave.yandex ? "yandex" : saved == "soundcloud" ? saved : "duo"
+        }
+        .onChange(of: store.ui.wave.yandex) { _, linked in if !linked && ya { catalog = "duo" } }
+        .onChange(of: store.offline) { _, offline in if offline { catalog = "own" } }
+        .task(id: "\(catalog)-\(retry)") {
+            guard !catalog.isEmpty else { return }
+            error = nil
+            ready = false
+            do {
+                let result = try await store.wave.tuning(yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
+                try Task.checkCancellation()
+                original = result.0
+                draft = drafts[ya] ?? original
+                groups = result.1
+                ready = true
+            } catch {
+                if !Task.isCancelled { self.error = "Не удалось загрузить настройки волны." }
+            }
+        }
+    }
+
+    @MainActor private func save() async {
+        guard ready, !saving, !ya || store.ui.wave.yandex else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            if draft != original {
+                try await store.wave.save(draft, yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
+                store.waveSettingsDismissed()
+            }
+            if !own { saved = catalog }
+            store.waveSource = source
+            if own && store.ui.wave.active != .own { store.run("wave", ["source": "own"]) }
+            dismiss()
+        } catch { self.error = "Не удалось сохранить настройки. Попробуйте ещё раз." }
     }
 }

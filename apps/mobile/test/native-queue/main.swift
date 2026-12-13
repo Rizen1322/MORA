@@ -1,3 +1,4 @@
+enum MoraPlaybackJournal { static func record(_ key: String, _ values: [String: Any]) {} }
 import Foundation
 
 // Standalone fixtures for NativeQueueController. No account, audio device or WebView.
@@ -42,6 +43,11 @@ final class NativeShellStore {
     func show(_ text: String) {}
 }
 final class NativeMixHost {
+    func skipPrepared(from current: String, to next: String, completion: Reply) {
+        precondition(snapshot["entryId"] as? String == current)
+        snapshot = ["entryId": next, "active": true, "playing": true, "index": 1]
+        completion(.success(snapshot))
+    }
     typealias Reply = (Result<[String: Any], Error>) -> Void
     static let shared = NativeMixHost()
     var active = true
@@ -140,9 +146,12 @@ Task { @MainActor in
             try await queue.startTrackWave("ya103", title: "Test")
             fatalError("Expected failed start")
         } catch { precondition(queue.currentEntry?.trackId == "ya103" && queue.entries.count == 4) }
+        NativeMixHost.shared.snapshot = ["playing": true, "entryId": queue.currentEntry!.entryId]
+        try await queue.command("nexttrack")
+        precondition(queue.currentEntry?.yandexId == "104:10" && NativeMixHost.shared.starts.count == 3)
         NativeServerApp.failStart = false
-        try await queue.startTrackWave("ya103", title: "Test")
-        precondition(NativeServerApp.seed == "track:103")
+        try await queue.startTrackWave("ya104", title: "Test")
+        precondition(NativeServerApp.seed == "track:104")
         let store = NativeShellStore.shared!
         store.offline = true
         for provider in ["youtube", "yandex"] {

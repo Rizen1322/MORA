@@ -2804,16 +2804,12 @@ struct NativeShellContent: View {
         .preferredColorScheme(scheme)
         .environmentObject(store)
         .sheet(isPresented: $store.waveSettingsOpen) {
-            NavigationStack {
-                NativePageView(waveSource: Binding(get: { store.waveSource ?? store.ui.wave.preferred }, set: { store.waveSource = $0 }))
-                    .onDisappear { store.waveSettingsDismissed() }
-            }
-            .environmentObject(store)
-            .tint(.moraMint)
-            .presentationDetents([.fraction(0.72), .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(Color.moraBackground)
-            .preferredColorScheme(scheme)
+            MoraGlowWaveSheet()
+                .environmentObject(store)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.black)
+                .presentationCornerRadius(34)
+                .preferredColorScheme(.dark)
         }
     }
     @ViewBuilder private var screen: some View {
