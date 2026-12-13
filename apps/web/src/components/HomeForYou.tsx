@@ -2,10 +2,12 @@ import { ArrowUpRight, Play } from '@phosphor-icons/react';
 import { useEffect, useState } from 'react';
 import { useT } from '../i18n/index.ts';
 import { fetchHomeRecommendations, type HomeRecommendations } from '../lib/home-recommendations.ts';
+import { desktop } from '../lib/desktop.ts';
 import { asCatalog, SOURCE_LABEL } from '../lib/public-tracks.ts';
 import { publicTrackArtistLinks, trackArtistLinks, yandexRecommendationArtists } from '../lib/router.ts';
 import { useWaveSource, type MoraWaveSource } from '../lib/wave-source.ts';
 import { controller, useApp } from '../store/app.ts';
+import { isYandexConnected } from '../lib/yandex-connection.ts';
 import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
 import { Cover } from './common.tsx';
 import { ListeningSpotlight } from './ListeningSpotlight.tsx';
@@ -31,12 +33,14 @@ function MoraForYou({ source }: { source: MoraWaveSource }) {
   const online = useApp((s) => s.serverOnline);
   const savedTrackCount = useApp((s) => s.order.length);
   const wave = useApp((s) => s.settings?.wave);
-  const yandex = useApp((s) => s.providers.some((provider) => provider.id === 'yandex' && (provider.status === 'connected' || provider.hasSecret)));
+  const yandex = useApp(s => desktop ? isYandexConnected(s) : s.providers.some(provider =>
+    provider.id === 'yandex' && (provider.status === 'connected' || provider.hasSecret)));
+  const yandexAccount = useApp(s => source === 'yandex' ? s.providers.find(provider => provider.id === 'yandex')?.account : undefined);
   const [refresh, setRefresh] = useState(0);
   const [state, setState] = useState<RecommendationState | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const available = source !== 'yandex' || yandex;
-  const key = JSON.stringify([source, source === 'own' ? savedTrackCount : source === 'online' ? !!savedTrackCount : null,
+  const key = JSON.stringify([source, source === 'own' ? savedTrackCount : source === 'online' ? !!savedTrackCount : yandexAccount,
     source === 'yandex' ? null : wave?.mood, source === 'yandex' ? null : wave?.diversity, source === 'yandex' ? null : wave?.mode]);
 
   useEffect(() => {
@@ -59,7 +63,7 @@ function MoraForYou({ source }: { source: MoraWaveSource }) {
     : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
   const cached = recommendations.get(source);
   const current = state?.key === key ? state : cached?.key === key ? cached : null;
-  const result = available ? current?.result ?? cached?.result : null;
+  const result = available ? current?.result ?? (source !== 'yandex' ? cached?.result : null) : null;
   const loading = available && online && !current;
 
   const play = async (selection: HomeRecommendations, index: number, key: string) => {

@@ -3,13 +3,15 @@ import { SidebarSimple, WifiSlash } from '@phosphor-icons/react';
 import { useRoute } from './lib/router.ts';
 import { useT } from './i18n/index.ts';
 import { connectEvents, controller, trackOf, useApp } from './store/app.ts';
+import { isYandexConnected } from './lib/yandex-connection.ts';
 import { systemVolume } from './audio/controller.ts';
 import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard } from './components/Layout.tsx';
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
 import { SpotifyPlayer } from './components/SpotifyPlayer.tsx';
-import { spotifyCommand, useSpotifyPlayback } from './lib/spotify-player.ts';
+import { disconnectSpotify, spotifyCommand, useSpotifyPlayback } from './lib/spotify-player.ts';
+import { useSpotifyConnection, useWatchSpotifyConnection } from './lib/spotify-connection.ts';
 import { OPEN_APPEARANCE_EDITOR, type LayoutArea } from './lib/player-custom.ts';
 import { OPEN_COMMAND_PALETTE } from './lib/command-palette.ts';
 import { QueuePanel } from './components/QueuePanel.tsx';
@@ -91,13 +93,13 @@ function PageContent() {
     case 'search':
       return <SearchPage />;
     case 'yandex':
-      return <YandexSearchPage />;
+      return <YandexRoute />;
     case 'downloads':
       return <DownloadsPage />;
     case 'import':
       return <ImportPage />;
     case 'catalog':
-      return parts[1] === 'artist' ? <CatalogArtistPage /> : <CatalogAlbumPage />;
+      return <YandexRoute detail={parts[1] === 'artist' ? 'artist' : 'album'} />;
     case 'public':
       return <PublicCatalogPage />;
     case 'soundcloud':
@@ -132,6 +134,14 @@ function PageContent() {
     default:
       return <NotFoundPage />;
   }
+}
+
+function YandexRoute({ detail }: { detail?: 'artist' | 'album' }) {
+  const connected = useApp(isYandexConnected);
+  const ready = useApp(state => state.providersLoaded);
+  if (desktop && !ready) return loadingPage;
+  if (desktop && !connected) return <SearchPage />;
+  return detail === 'artist' ? <CatalogArtistPage /> : detail === 'album' ? <CatalogAlbumPage /> : <YandexSearchPage />;
 }
 
 function NotFoundPage() {
@@ -179,7 +189,7 @@ function useShortcuts() {
       if ((action === 'volumeUp' || action === 'volumeDown' || action === 'mute') && systemVolume) return;
       e.preventDefault();
       const spotify = useSpotifyPlayback.getState();
-      if (spotify.active) {
+      if (spotify.active && useSpotifyConnection.getState().status?.connected !== false) {
         switch (action) {
           case 'toggle': case 'next': case 'prev': void spotifyCommand(action); return;
           case 'seekForward': case 'seekBack':
@@ -295,7 +305,13 @@ function AppContent() {
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const online = useApp((s) => s.serverOnline);
   const showMini = useShowMiniPlayer();
-  const spotifyActive = useSpotifyPlayback(s => s.active);
+  const spotifyPlaybackActive = useSpotifyPlayback(s => s.active);
+  const spotifyDisconnected = useSpotifyConnection(s => s.status?.connected === false);
+  const spotifyActive = spotifyPlaybackActive && !spotifyDisconnected;
+  useWatchSpotifyConnection();
+  useEffect(() => {
+    if (spotifyDisconnected && spotifyPlaybackActive) disconnectSpotify();
+  }, [spotifyDisconnected, spotifyPlaybackActive]);
   useShortcuts();
   useEffect(() => {
     const st = useApp.getState();

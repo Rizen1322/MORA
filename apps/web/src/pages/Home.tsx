@@ -18,7 +18,7 @@ import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { useT } from '../i18n/index.ts';
-import { useWaveSource, type MoraWaveSource } from '../lib/wave-source.ts';
+import { useWaveSource, yandexWaveAvailable, type MoraWaveSource } from '../lib/wave-source.ts';
 
 function greeting(en: boolean): string {
   const h = new Date().getHours();
@@ -73,8 +73,7 @@ function MoraWaveHero({ source }: { source: MoraWaveSource }) {
   const radio = useRadio();
   const p = useApp(useShallow((s) => ({ context: s.player.context, status: s.player.status, waveLoading: s.player.waveLoading, error: s.player.error })));
   const tracks = useApp((s) => s.order.length);
-  const providers = useApp((s) => s.providers);
-  const connected = providers.some((v) => v.id === 'yandex' && (v.status === 'connected' || v.hasSecret && v.status === 'error'));
+  const connected = useApp(yandexWaveAvailable);
   const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio'
     : p.context?.type === (source === 'yandex' ? 'yandex-wave' : 'wave');

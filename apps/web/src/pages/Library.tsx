@@ -7,6 +7,8 @@ import { api, type AnalysisBatchStatus, type FuzzyDuplicateGroup, type SmartPlay
 import { fmtTotal, tracksWord } from '../lib/format.ts';
 import { albumHref, artistHref, go, searchHref, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
+import { isYandexConnected } from '../lib/yandex-connection.ts';
+import { desktop } from '../lib/desktop.ts';
 import { Cover, Modal, PromptModal, Switch } from '../components/common.tsx';
 import { SleeveScene } from '../components/SleeveScene.tsx';
 import { ImportActions } from '../components/ImportActions.tsx';
@@ -957,6 +959,7 @@ export function ArtistPage() {
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
   const hidden = useApp(s => s.hiddenTracks);
+  const yandex = useApp(isYandexConnected);
   const list = useMemo(() => sortTracks(order.map((id) => map.get(id)!).filter((t) => t && !hidden.has(t.id) && hasTrackArtist(t, artist)), 'album', 1),
     [order, map, artist, hidden]);
   const play = (i: number, shuffle = false) => {
@@ -970,7 +973,7 @@ export function ArtistPage() {
       <CollectionHeader kind={tr('Исполнитель', 'Artist')} title={artist} sub={tracksWord(list.length)} cover={t.coverUrl} seed={artist} round onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}>
         <button className="btn btn-ghost" onClick={() => void startArtistRadio(artist)}><Radio size={18} /> {tr('Радио по исполнителю', 'Artist radio')}</button>
         <LikeAllTracks tracks={list} />
-        <a className="btn btn-ghost" href={searchHref(artist, 'artist')}>{tr('Найти в каталоге Яндекса', 'Find on Yandex Music')}</a>
+        {(!desktop || yandex) && <a className="btn btn-ghost" href={searchHref(artist, 'artist')}>{tr('Найти в каталоге Яндекса', 'Find on Yandex Music')}</a>}
       </CollectionHeader>
       <TrackList tracks={list} onPlay={(i) => play(i)} />
     </div>

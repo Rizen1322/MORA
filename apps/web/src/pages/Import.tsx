@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, FileArrowUp, Link, MagnifyingGlass, Trash, X } from '@phosphor-icons/react';
-import { api, type ImportJob, type ImportRow } from '../lib/api.ts';
+import { api, ApiError, type ImportJob, type ImportRow } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
 import { useApp } from '../store/app.ts';
 import { useT } from '../i18n/index.ts';
@@ -8,6 +8,8 @@ import { Cover } from '../components/common.tsx';
 import { openVersionPanel } from '../components/VersionPanel.tsx';
 import { VersionTags } from '../components/VersionTags.tsx';
 import { desktop } from '../lib/desktop.ts';
+import { go, useRoute } from '../lib/router.ts';
+import { refreshSpotifyConnection } from '../lib/spotify-connection.ts';
 import { SpotifyImportDestination } from '../components/SpotifyCollections.tsx';
 
 /**
@@ -16,6 +18,9 @@ import { SpotifyImportDestination } from '../components/SpotifyCollections.tsx';
  */
 export function ImportPage() {
   const { tr } = useT();
+  const { parts, query } = useRoute();
+  const reportId = parts[1];
+  const retrySpotify = !!desktop?.openSpotifyUrl && query.get('spotify') === 'retry';
   const SOURCE: Record<string, string> = { spotify: 'Spotify', apple: 'Apple Music', youtube: 'YouTube', soundcloud: 'SoundCloud', yandex: tr('Яндекс Музыка', 'Yandex Music'), file: tr('Файл', 'File') };
   const STATUS: Record<ImportRow['status'], string> = { matched: tr('Найдено', 'Matched'), uncertain: tr('Проверьте', 'Check'), missing: tr('Не найдено', 'Missing'), pending: tr('Ищем…', 'Searching…') };
   const [url, setUrl] = useState('');
@@ -54,7 +59,42 @@ export function ImportPage() {
     };
   }, [job?.id, job?.state]);
 
-  const open = (next: ImportJob) => { setSpotify(undefined); setPage(0); setWithUncertain(false); setConfirmedPartialId(undefined); setJob(next); };
+  const open = useCallback((next: ImportJob) => {
+    setSpotify(undefined); setPage(0); setWithUncertain(false); setConfirmedPartialId(undefined); setJob(next);
+  }, []);
+
+  useEffect(() => {
+    if (!reportId) return;
+    let active = true;
+    setBusy(true); setReading(retrySpotify); setError(null);
+    async function loadReport(id: string) {
+      try {
+        const next = await api.importJob(id);
+        if (!active) return;
+        open(next);
+        if (!retrySpotify || !next.spotifyRetryUrl) return;
+        setUrl(next.spotifyRetryUrl);
+        const preview = await api.spotifyImportPreview(next.spotifyRetryUrl);
+        if (!active) return;
+        if (!preview) throw new Error(tr('Подключите Spotify, чтобы прочитать плейлист целиком.', 'Connect Spotify to read the full playlist.'));
+        setJob(null); setSpotify({ ...preview, url: next.spotifyRetryUrl });
+      } catch (e) {
+        if (active) {
+          if (retrySpotify && e instanceof ApiError && e.status === 401) void refreshSpotifyConnection();
+          setError((e as Error).message);
+        }
+      } finally {
+        if (active) { setBusy(false); setReading(false); }
+      }
+    }
+    void loadReport(reportId);
+    return () => { active = false; };
+  }, [reportId, retrySpotify, open, tr]);
+
+  const closeReport = () => {
+    if (reportId) go('/import');
+    else { setJob(null); setSpotify(undefined); }
+  };
 
   const start = async (body: Parameters<typeof api.startImport>[0]) => {
     setBusy(true); setReading(true); setError(null);
@@ -118,7 +158,7 @@ export function ImportPage() {
           <h2>{spotify.title}</h2>
           <p className="small muted">{tr('Оригинальные треки Spotify', 'Original Spotify tracks')}</p>
         </div>
-        <button className="icon-btn" aria-label={tr('Закрыть импорт', 'Close import')} onClick={() => setSpotify(undefined)}><X size={20} /></button>
+        <button className="icon-btn" aria-label={tr('Закрыть импорт', 'Close import')} onClick={closeReport}><X size={20} /></button>
       </div>
       <SpotifyImportDestination key={spotify.url} source={{ url: spotify.url }} suggested={spotify.title} />
     </section>}
@@ -138,11 +178,15 @@ export function ImportPage() {
         <Cover url={job.cover} seed={job.id} size={72} />
         <div className="import-head-text">
           <h2>{job.name}</h2>
-          <p className="small muted">{SOURCE[job.source] ?? job.source} · {tr('прочитано', 'read')} {job.rows.length}{job.total !== null ? ` ${tr('из', 'of')} ${job.total}` : ''}</p>
-          {!job.complete && <p className="small warn-text">{job.note ?? tr('Источник показал не весь список.', 'Source returned only part of the list.')} {tr('Остальное без входа недоступно — проверьте, прежде чем создавать.', 'The rest is unavailable without signing in — review before creating.')}</p>}
+          <p className="small muted">{SOURCE[job.source] ?? job.source} · {tr('прочитано', 'read')} {job.rows.length}{job.total !== null ? ` ${tr('из', 'of')} ${job.total}` : job.spotifyRetryUrl && tr(' · всего неизвестно', ' · total unknown')}</p>
+          {!job.complete && <p className="small warn-text">{job.spotifyRetryUrl
+            ? tr('Spotify показал только часть плейлиста.', 'Spotify returned only part of the playlist.')
+            : <>{job.note ?? tr('Источник показал не весь список.', 'Source returned only part of the list.')} {tr('Остальное без входа недоступно — проверьте, прежде чем создавать.', 'The rest is unavailable without signing in — review before creating.')}</>}</p>}
+          {desktop?.openSpotifyUrl && job.spotifyRetryUrl && !reading && <a className="btn btn-secondary btn-sm import-retry"
+            href={`#/sources/spotify?${new URLSearchParams({ retryImport: job.id })}`}>{tr('Подключить Spotify и повторить', 'Connect Spotify and retry')}</a>}
           <div className="import-counts"><span className="tag ok">{tr('Найдено', 'Matched')} {c.matched}</span><span className="tag warn">{tr('Проверьте', 'Check')} {c.uncertain}</span><span className="tag">{tr('Не найдено', 'Missing')} {c.missing}</span>{c.pending > 0 && <span className="tag">{tr('Ищем', 'Searching')} {c.pending}</span>}</div>
         </div>
-        <button className="icon-btn" aria-label={tr('Закрыть отчёт', 'Close report')} onClick={() => setJob(null)}><X size={20} /></button>
+        <button className="icon-btn" aria-label={tr('Закрыть отчёт', 'Close report')} onClick={closeReport}><X size={20} /></button>
       </div>
       {job.state === 'matching' && <div className="progress" aria-label={tr('Сопоставление', 'Matching')}><i style={{ width: `${Math.round(((job.rows.length - c.pending) / Math.max(1, job.rows.length)) * 100)}%` }} /></div>}
       <div className="import-rows">

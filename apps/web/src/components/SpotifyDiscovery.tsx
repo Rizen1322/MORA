@@ -1,7 +1,8 @@
 import { ArrowUpRight, Play } from '@phosphor-icons/react';
 import { useEffect, useState } from 'react';
 import { useT } from '../i18n/index.ts';
-import { api, type SpotifyPlaylist } from '../lib/api.ts';
+import { api, ApiError, type SpotifyPlaylist } from '../lib/api.ts';
+import { refreshSpotifyConnection } from '../lib/spotify-connection.ts';
 import { playSpotify, useSpotifyPlayback } from '../lib/spotify-player.ts';
 import { Cover } from './common.tsx';
 import { SpotifyLink, SpotifyTrackList } from './SpotifyCollections.tsx';
@@ -9,17 +10,15 @@ import { SpotifyLink, SpotifyTrackList } from './SpotifyCollections.tsx';
 const sourceHref = '#/sources/spotify';
 
 function useSpotifyDiscovery<T>(load: (signal: AbortSignal) => Promise<{ items: T[] }>) {
-  const [result, setResult] = useState<{ items?: T[]; error?: string; disconnected?: boolean }>();
+  const [result, setResult] = useState<{ items?: T[]; error?: string }>();
   useEffect(() => {
     const abort = new AbortController();
-    void api.spotifyStatus().then(async ({ connected }) => {
-      if (!connected) return { disconnected: true };
-      if (abort.signal.aborted) return {};
-      return await load(abort.signal);
-    }).then(data => {
+    void load(abort.signal).then(data => {
       if (!abort.signal.aborted) setResult(data);
     }).catch((error: Error) => {
-      if (!abort.signal.aborted) setResult({ error: error.message });
+      if (abort.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) void refreshSpotifyConnection();
+      setResult({ error: error.message });
     });
     return () => abort.abort();
   }, [load]);
@@ -27,13 +26,13 @@ function useSpotifyDiscovery<T>(load: (signal: AbortSignal) => Promise<{ items: 
 }
 
 function SpotifyDiscoveryStatus({ result, empty }: {
-  result: { error?: string; disconnected?: boolean } | undefined; empty: string;
+  result: { error?: string } | undefined; empty: string;
 }) {
   const { tr } = useT();
   return <div className="home-for-you-empty" role={result?.error ? 'alert' : 'status'}>
     <span>{!result ? tr('Загружаем Spotify…', 'Loading Spotify…')
-      : result.error ?? (result.disconnected ? tr('Подключите Spotify в источниках.', 'Connect Spotify in Sources.') : empty)}</span>
-    {result && (result.disconnected || result.error) && <a href={sourceHref}>{tr('Открыть Spotify', 'Open Spotify')}</a>}
+      : result.error ?? empty}</span>
+    {result?.error && <a href={sourceHref}>{tr('Открыть Spotify', 'Open Spotify')}</a>}
   </div>;
 }
 

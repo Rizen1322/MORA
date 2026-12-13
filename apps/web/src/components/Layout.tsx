@@ -10,6 +10,7 @@ import { usePlayerCustom } from '../lib/player-custom.ts';
 import { useT } from '../i18n/index.ts';
 import { CompactToggle } from './Player.tsx';
 import { useApp } from '../store/app.ts';
+import { isYandexConnected } from '../lib/yandex-connection.ts';
 import { Cover, PromptModal } from './common.tsx';
 import { CustomLayoutBlock } from './CustomLayoutBlock.tsx';
 import { SETTINGS_PATHS } from './SettingsTabs.tsx';
@@ -20,7 +21,7 @@ function active(path: string, prefix: string, exact = false): 'page' | undefined
 }
 
 const defaultSearchPath = (state: ReturnType<typeof useApp.getState>) =>
-  desktop && state.providers.some((provider) => provider.id === 'yandex' && provider.status === 'connected') ? '/yandex' : '/search';
+  desktop && isYandexConnected(state) ? '/yandex' : '/search';
 
 export function openSearch() {
   const path = location.hash.slice(1).split('?')[0];

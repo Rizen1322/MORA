@@ -13,8 +13,9 @@ import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
 import { startRadio, useRadio } from '../lib/radio.ts';
-import { useWaveSource, type MoraWaveSource, type WaveSource } from '../lib/wave-source.ts';
+import { useWaveSource, yandexWaveAvailable, type MoraWaveSource, type WaveSource } from '../lib/wave-source.ts';
 import { desktop } from '../lib/desktop.ts';
+import { useSpotifyConnected } from '../lib/spotify-connection.ts';
 import { SpotifyWave } from '../components/SpotifyDiscovery.tsx';
 import { react } from '../components/TrackList.tsx';
 import { fmtTime, methodShort, tracksWord } from '../lib/format.ts';
@@ -44,20 +45,21 @@ function WaveTrackProgress() {
 export function WavePage() {
   const [source, setSource] = useWaveSource();
   const { t } = useT();
-  const yandex = useApp(s => s.providers.some(p => p.id === 'yandex' && (p.status === 'connected' || p.hasSecret)));
   return source === 'spotify'
     ? <div className="main-inner wave-studio"><header className="ws-header"><h1>{t('nav.wave')}</h1></header>
-      <ListeningSpotlight as="section" className="ws-console"><WaveSources source={source} yandex={yandex} setSource={setSource} /><SpotifyWave /></ListeningSpotlight></div>
+      <ListeningSpotlight as="section" className="ws-console"><WaveSources source={source} setSource={setSource} /><SpotifyWave /></ListeningSpotlight></div>
     : <MoraWavePage source={source} setSource={setSource} />;
 }
 
-function WaveSources({ source, yandex, setSource }: { source: WaveSource; yandex: boolean; setSource: (source: WaveSource) => void }) {
+function WaveSources({ source, setSource }: { source: WaveSource; setSource: (source: WaveSource) => void }) {
   const { tr } = useT();
+  const yandex = useApp(yandexWaveAvailable);
+  const spotify = useSpotifyConnected();
   return <div className="ws-source" role="group" aria-label={tr('Источник музыки', 'Music source')}>
     <button aria-pressed={source === 'own'} onClick={() => setSource('own')}><MusicNotes size={16} /> {tr('Моя коллекция', 'My library')}</button>
     <button aria-pressed={source === 'online'} onClick={() => setSource('online')}><Waveform size={16} /> {tr('Онлайн-радио', 'Online radio')}</button>
-    <button aria-pressed={source === 'yandex'} disabled={!yandex} title={!yandex ? tr('Подключите Яндекс Музыку в источниках', 'Connect Yandex Music in Sources') : undefined} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')} <ArrowUpRight size={14} /></button>
-    {desktop?.openSpotifyUrl && <button aria-pressed={source === 'spotify'} onClick={() => setSource('spotify')}><SpotifyLogo size={16} /> Spotify</button>}
+    {(!desktop || yandex) && <button aria-pressed={source === 'yandex'} disabled={!yandex} title={!yandex ? tr('Подключите Яндекс Музыку в источниках', 'Connect Yandex Music in Sources') : undefined} onClick={() => setSource('yandex')}>{tr('Яндекс Музыка', 'Yandex Music')} <ArrowUpRight size={14} /></button>}
+    {spotify && <button aria-pressed={source === 'spotify'} onClick={() => setSource('spotify')}><SpotifyLogo size={16} /> Spotify</button>}
   </div>;
 }
 
@@ -72,14 +74,14 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
   })));
   const settings = useApp((s) => s.settings);
   const save = useApp((s) => s.saveSettings);
-  const providers = useApp((s) => s.providers);
+  const yandexConnected = useApp(yandexWaveAvailable);
   const order = useApp((s) => s.order);
   const count = order.length;
   const tracks = useApp((s) => s.tracks);
   const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const [saving, setSaving] = useState(false);
-  const yandexConnected = providers.some((x) => x.id === 'yandex' && (x.status === 'connected' || x.hasSecret && x.status === 'error'));
-  const activeSource = p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' ? 'yandex' : p.context?.type === 'wave' ? 'own' : null;
+  const unavailableYandexWave = !!desktop && !yandexConnected && p.context?.type === 'yandex-wave';
+  const activeSource = p.context?.type === 'online-radio' ? 'online' : p.context?.type === 'yandex-wave' && !unavailableYandexWave ? 'yandex' : p.context?.type === 'wave' ? 'own' : null;
   const waveOn = activeSource !== null;
   const selectedActive = waveOn && activeSource === source;
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
@@ -105,7 +107,7 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
     source: (
     <section className="ws-stage" aria-labelledby="wave-station">
       <h2 id="wave-station">{tr('Источник', 'Source')}</h2>
-      <WaveSources source={source} yandex={yandexConnected} setSource={setSource} />
+      <WaveSources source={source} setSource={setSource} />
       <div className="ws-launch-row">
         <button className="ws-launch" disabled={!selectedActive && (p.waveLoading || radio.loading || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
           {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}
@@ -114,7 +116,7 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
         {selectedActive && <button className="ws-skip" aria-label={tr('Другой трек', 'Skip track')} onClick={() => void controller.nextTrack()}><SkipForward size={22} weight="fill" /></button>}
       </div>
       {unavailable && !selectedActive && <p className="ws-help">{source === 'own' ? <>{tr('Добавьте музыку в ', 'Add music to ')}<a href="#/library">{tr('медиатеку', 'your library')}</a>{tr(', чтобы начать.', ' to start.')}</> : <>{tr('Подключите Яндекс Музыку в ', 'Connect Yandex Music in ')}<a href="#/sources">{tr('источниках', 'Sources')}</a>.</>}</p>}
-      {p.error && <p className="ws-error" role="alert">{p.error}</p>}
+      {!unavailableYandexWave && p.error && <p className="ws-error" role="alert">{p.error}</p>}
     </section>
     ),
     tuning: (
@@ -179,7 +181,7 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
     upNext: (
     <section className="ws-next" aria-labelledby="wave-next">
       <div className="ws-section-heading"><h2 id="wave-next">{tr('На подходе', 'Up next')}</h2><span aria-live="polite">{p.waveLoading ? tr('Готовим продолжение…', 'Preparing next tracks…') : upcomingCount > 0 ? tracksWord(upcomingCount) : null}</span></div>
-      {p.waveRefillError && <p className="ws-help" role="status">{p.waveRefillError}</p>}
+      {!unavailableYandexWave && p.waveRefillError && <p className="ws-help" role="status">{p.waveRefillError}</p>}
       {upcoming.length > 0 ? <div className="ws-queue">{upcoming.map((entry, index) => {
         const t = trackOf(entry.trackId);
         if (!t) return null;
@@ -189,7 +191,10 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
     </section>
     ),
     about: (
-    <details className="ws-about"><summary>{tr('Как собирается подборка?', 'How are tracks picked?')}</summary><p>{tr('Лайки, дослушивания и пропуски влияют на следующие треки. Яндекс Музыка использует рекомендации вашего аккаунта.', 'Likes, completions, and skips shape what comes next. Yandex Music uses recommendations from your account.')}</p></details>
+    <details className="ws-about"><summary>{tr('Как собирается подборка?', 'How are tracks picked?')}</summary><p>
+      {tr('Лайки, дослушивания и пропуски влияют на следующие треки.', 'Likes, completions, and skips shape what comes next.')}
+      {(!desktop || yandexConnected) && <> {tr('Яндекс Музыка использует рекомендации вашего аккаунта.', 'Yandex Music uses recommendations from your account.')}</>}
+    </p></details>
     ),
   };
   const visibleOrder = wave.order.filter(id => !wave.hidden.includes(id));

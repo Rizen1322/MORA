@@ -69,11 +69,12 @@ async function spotify(kind: 'playlist' | 'album', id: string): Promise<Collecti
   })).filter((t: CollectionItem) => t.title);
   // Full list (with pagination) when Spotify offers its web player query to this anonymous session.
   const token: string | undefined = props?.state?.settings?.session?.accessToken;
+  const declared = Number(entity.trackCount ?? entity.totalTracks ?? NaN);
+  let total = Number.isSafeInteger(declared) && declared >= 0 ? declared : null;
+  const all: CollectionItem[] = [];
   if (kind === 'playlist' && token) {
     try {
-      const all: CollectionItem[] = [];
-      let total = Infinity;
-      for (let offset = 0; offset < total && offset < 10000;) {
+      for (let offset = 0; offset < 10000;) {
         const r = await fetchText('https://api-partner.spotify.com/pathfinder/v1/query', {
           method: 'POST',
           headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', referer: 'https://open.spotify.com/' },
@@ -82,7 +83,7 @@ async function spotify(kind: 'playlist' | 'album', id: string): Promise<Collecti
         if (r.status !== 200) throw new Error(String(r.status));
         const content = JSON.parse(r.body)?.data?.playlistV2?.content;
         const items: Any[] = content?.items ?? [];
-        total = Number(content?.totalCount ?? items.length);
+        if (Number.isSafeInteger(content?.totalCount) && content.totalCount >= 0) total = content.totalCount;
         if (!items.length) break;
         for (const it of items) {
           const t = it?.itemV2?.data ?? it?.item?.data ?? {};
@@ -90,17 +91,18 @@ async function spotify(kind: 'playlist' | 'album', id: string): Promise<Collecti
           all.push({ position: all.length, title: String(t.name ?? '').trim(), artist: (t.artists?.items ?? t.albumOfTrack?.artists?.items ?? []).map((a: Any) => a?.profile?.name).filter(Boolean).join(', '), album: t.albumOfTrack?.name, duration: typeof ms === 'number' ? Math.round(ms / 1000) : undefined });
         }
         offset += items.length;
+        if (total === null || offset >= total) break;
       }
-      if (all.length) return { source: 'spotify', name, cover, total: Number.isFinite(total) ? total : all.length, items: all.filter((t) => t.title), complete: all.length >= total };
-    } catch { /* fall back to what the embed page lists */ }
+    } catch { /* Keep successfully read pages if a later request fails. */ }
   }
-  const declared = Number(entity.trackCount ?? entity.totalTracks ?? NaN);
-  if (!embedItems.length) throw new Error('Плейлист пуст или закрыт');
+  const readable = all.filter(t => t.title);
+  const items = readable.length && readable.length >= embedItems.length ? readable : embedItems;
+  if (!items.length) throw new Error('Плейлист пуст или закрыт');
   return {
-    source: 'spotify', name, cover, total: Number.isFinite(declared) ? declared : null, items: embedItems,
-    complete: Number.isFinite(declared) ? embedItems.length >= declared : kind === 'album',
-    note: Number.isFinite(declared) && embedItems.length < declared ? `Spotify показал без входа ${embedItems.length} из ${declared}`
-      : kind === 'playlist' && !Number.isFinite(declared) ? `Spotify без входа показал первые ${embedItems.length}; сколько всего треков, сервис не сообщил` : undefined,
+    source: 'spotify', name, cover, total, items,
+    complete: total === null ? kind === 'album' : items.length >= total,
+    note: total !== null && items.length < total ? `Spotify показал без входа ${items.length} из ${total}`
+      : kind === 'playlist' && total === null ? `Spotify без входа показал ${items.length} треков. Общее число неизвестно` : undefined,
   };
 }
 

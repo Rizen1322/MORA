@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.ts';
+import { kvSet } from '../src/db.ts';
 import { classify, parseCollectionFile } from '../src/public/collections.ts';
+import type { ImportJob } from '../src/public/imports.ts';
 import { versionLabels } from '../src/public/match.ts';
 import type { PublicTrack } from '../src/public/provider.ts';
 
@@ -119,5 +121,27 @@ describe('import jobs', () => {
       expect((await a.app.inject({ ...request, payload: {} })).statusCode).toBe(409);
       expect((await a.app.inject({ ...request, payload: { allowPartial: true } })).statusCode).toBe(200);
     } finally { stop(); }
+  });
+
+  it('recovers the original Spotify URL when reopening a saved partial report', async () => {
+    const config = { dataDir: path.join(dir, 'legacy'), analysisWorkers: 1, stemsPython: null, port: 0 };
+    const originalUrl = 'https://open.spotify.com/intl-en/playlist/37i9dQZF1DXcBWIGoYBM5M?si=shared';
+    const legacy: ImportJob = {
+      id: 'legacy', key: `url:${originalUrl}`, name: 'Saved report', source: 'spotify', cover: null,
+      total: 51, complete: false, state: 'ready', error: null, playlistId: null, createdAt: 1,
+      rows: [{ position: 0, title: 'Preview track', artist: 'Artist', status: 'missing', confidence: 0 }],
+    };
+    const first = await createApp(config, { startWorkers: false });
+    try { kvSet(first.services.db, 'imports.jobs', [legacy, { ...legacy, id: 'complete', total: 1, complete: true }]); }
+    finally { await first.close(); }
+
+    const reopened = await createApp(config, { startWorkers: false });
+    try {
+      const report = await reopened.app.inject('/api/imports/legacy');
+      expect(report.statusCode).toBe(200);
+      expect(report.json()).toMatchObject({ spotifyRetryUrl: originalUrl, total: 51, complete: false });
+      expect(report.json().rows).toHaveLength(1);
+      expect((await reopened.app.inject('/api/imports/complete')).json()).not.toHaveProperty('spotifyRetryUrl');
+    } finally { await reopened.close(); }
   });
 });

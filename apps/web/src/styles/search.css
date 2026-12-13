@@ -298,6 +298,7 @@
 .import-head-text { flex: 1; min-width: 0; }
 .import-head h2 { margin: 0 0 4px; font-size: 22px; }
 .import-head p { margin: 2px 0; }
+.import-retry { margin-top: 8px; }
 .import-counts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .warn-text { color: var(--glow); }
 .import-rows { display: flex; flex-direction: column; margin-top: 10px; }

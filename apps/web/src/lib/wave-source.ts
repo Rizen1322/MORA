@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { useApp } from '../store/app.ts';
 import { desktop } from './desktop.ts';
+import { useSpotifyConnected } from './spotify-connection.ts';
+import { isYandexConnected } from './yandex-connection.ts';
 
 export type MoraWaveSource = 'own' | 'yandex' | 'online';
 export type WaveSource = MoraWaveSource | 'spotify';
@@ -27,6 +29,11 @@ function sourceOf(context: string | undefined): WaveSource | null {
 
 const useWaveSelection = create(() => ({ source: savedSource() }));
 
+export function yandexWaveAvailable(state: ReturnType<typeof useApp.getState>): boolean {
+  return isYandexConnected(state) || !desktop && state.providers.some(provider =>
+    provider.id === 'yandex' && provider.hasSecret && provider.status === 'error');
+}
+
 function selectWaveSource(source: WaveSource): void {
   useWaveSelection.setState({ source });
   try { localStorage.setItem(STORAGE_KEY, source); } catch { /* selection still works in memory */ }
@@ -35,5 +42,9 @@ function selectWaveSource(source: WaveSource): void {
 export function useWaveSource(): [WaveSource, (source: WaveSource) => void] {
   const selected = useWaveSelection((s) => s.source);
   const active = useApp((s) => sourceOf(s.player.context?.type));
-  return [selected ?? active ?? 'own', selectWaveSource];
+  const yandex = useApp(isYandexConnected);
+  const spotify = useSpotifyConnected();
+  const available = (source: WaveSource | null): boolean =>
+    source === 'yandex' ? !desktop || yandex : source === 'spotify' ? spotify : source !== null;
+  return [selected && available(selected) ? selected : active && available(active) ? active : 'own', selectWaveSource];
 }

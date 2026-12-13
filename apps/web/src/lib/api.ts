@@ -81,7 +81,7 @@ export interface Track {
 export interface VersionLabel { tag: string; origin: 'source' | 'title' }
 export interface ImportCandidate { provider: 'youtube' | 'soundcloud'; externalId: string; title: string; artist: string; duration: number; coverUrl: string | null; labels: VersionLabel[] }
 export interface ImportRow { position: number; title: string; artist: string; album?: string; duration?: number; status: 'pending' | 'matched' | 'uncertain' | 'missing'; confidence: number; how?: 'auto' | 'source' | 'user'; candidate?: ImportCandidate; trackId?: string | null }
-export interface ImportJob { id: string; name: string; source: string; cover: string | null; total: number | null; complete: boolean; note?: string; state: 'matching' | 'ready' | 'creating' | 'done' | 'failed'; error: string | null; rows: ImportRow[]; playlistId: string | null; createdAt: number; counts?: { matched: number; uncertain: number; missing: number; pending: number } }
+export interface ImportJob { id: string; name: string; source: string; cover: string | null; total: number | null; complete: boolean; note?: string; spotifyRetryUrl?: string; state: 'matching' | 'ready' | 'creating' | 'done' | 'failed'; error: string | null; rows: ImportRow[]; playlistId: string | null; createdAt: number; counts?: { matched: number; uncertain: number; missing: number; pending: number } }
 export interface DownloadJob { id: string; key: string; title: string; state: 'queued' | 'downloading' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'; progress: number; error: string | null; trackId: string | null; bytes?: number; totalBytes?: number; eta?: number }
 export interface DownloadUsage { cacheBytes: number; pinnedBytes: number; limitBytes: number; freeBytes: number | null }
 export interface ListeningReadiness { trackId: string; state: 'loading' | 'ready' | 'unavailable'; analysis?: string; message: string; jobId?: string }
@@ -607,7 +607,7 @@ export const api = {
   translateLyrics: (text: string, target: string, source = 'auto', signal?: AbortSignal) =>
     req<{ translated: string; detectedSource?: string }>('POST', '/api/lyrics/translate', { text, target, source }, signal),
   imports: () => req<{ jobs: ImportJob[] }>('GET', '/api/imports'),
-  importJob: (id: string) => req<ImportJob>('GET', `/api/imports/${id}`),
+  importJob: (id: string) => req<ImportJob>('GET', `/api/imports/${encodeURIComponent(id)}`),
   startImport: (body: { url?: string; file?: { name: string; text: string } }) => req<ImportJob>('POST', '/api/imports', body),
   resolveImport: (id: string, position: number, choice: { trackId: string } | ImportCandidate | null) => req<ImportJob>('POST', `/api/imports/${id}/resolve`, { position, choice }),
   importPlaylist: (id: string, includeUncertain: boolean, allowPartial = false) => req<ImportJob>('POST', `/api/imports/${id}/playlist`, { includeUncertain, allowPartial }),

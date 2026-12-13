@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowUp, MagnifyingGlass, MusicNote, Play, Playlist, Plus, Shuffle, Trash } from '@phosphor-icons/react';
 import { useT } from '../i18n/index.ts';
 import { api, type ListenRoomNextTrack, type ListenRoomQueueItem, type PublicSource } from '../lib/api.ts';
+import { desktop } from '../lib/desktop.ts';
 import { normalizeRoomSearch, resolveLocalRoomCover, roomTrackFromLibrary, roomTrackFromPublic, roomTrackLink, type RoomTrack, type RoomTrackLink } from '../lib/room-client.ts';
 import { useApp } from '../store/app.ts';
+import { isYandexConnected } from '../lib/yandex-connection.ts';
 import { Cover } from './common.tsx';
 import '../styles/listen-room.css';
 
@@ -50,9 +52,11 @@ export function ListenRoomQueue({
   const { tr } = useT();
   const order = useApp((s) => s.order);
   const tracks = useApp((s) => s.tracks);
-  const yandex = useApp((s) => s.providers.some((p) => p.id === 'yandex' && p.status === 'connected'));
+  const yandex = useApp(isYandexConnected);
   const [query, setQuery] = useState('');
-  const [source, setSource] = useState<Source>('all');
+  const [selectedSource, setSource] = useState<Source>('all');
+  const showYandex = !desktop || yandex;
+  const source = selectedSource === 'yandex' && !showYandex ? 'all' : selectedSource;
   const [remote, setRemote] = useState<{ key: string; hits: SearchHit[]; error: boolean }>();
   const search = query.trim();
   const link = useMemo(() => roomTrackLink(search), [search]);
@@ -170,7 +174,7 @@ export function ListenRoomQueue({
           <div className="listen-room-sources" role="tablist" aria-label={tr('Источник поиска', 'Search source')}>
             <button type="button" className="room-source-tab" aria-pressed={source === 'all'} onClick={() => setSource('all')}>{tr('Везде', 'All')}</button>
             <button type="button" className="room-source-tab" aria-pressed={source === 'library'} onClick={() => setSource('library')}>{tr('Медиатека', 'Library')}</button>
-            <button type="button" className="room-source-tab" aria-pressed={source === 'yandex'} onClick={() => setSource('yandex')}>{tr('Яндекс', 'Yandex')}</button>
+            {showYandex && <button type="button" className="room-source-tab" aria-pressed={source === 'yandex'} onClick={() => setSource('yandex')}>{tr('Яндекс', 'Yandex')}</button>}
             {Object.entries(publicSources).map(([id, label]) => (
               <button key={id} type="button" className="room-source-tab" aria-pressed={source === id} onClick={() => setSource(id as PublicSource)}>{label}</button>
             ))}

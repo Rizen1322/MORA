@@ -9,6 +9,7 @@ import { api, type PublicSource, type PublicTrack, type Track } from '../lib/api
 import { fmtTime } from '../lib/format.ts';
 import { publicAlbumHref, publicTrackArtistLinks, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
+import { isYandexConnected } from '../lib/yandex-connection.ts';
 import { publicPlayer, usePublicPlayback } from '../store/catalog.ts';
 import { Cover, Menu } from '../components/common.tsx';
 import { react } from '../components/TrackList.tsx';
@@ -62,8 +63,7 @@ export function SearchPage() {
   const controllers = useRef(new Map<PublicSource, AbortController>());
   const input = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
-  const providers = useApp((s) => s.providers);
-  const yandex = providers.find((p) => p.id === 'yandex')?.status === 'connected';
+  const yandex = useApp(isYandexConnected);
   const tracks = useApp((s) => s.tracks), order = useApp((s) => s.order);
   const hidden = useApp(s => s.hiddenTracks);
 

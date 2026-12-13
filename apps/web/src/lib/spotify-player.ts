@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { controller, useApp } from '../store/app.ts';
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
+import { refreshSpotifyConnection } from './spotify-connection.ts';
 
 type Track = {
   id: string;
@@ -98,7 +99,10 @@ export function prepareSpotify(): Promise<string> {
       name: 'MORA', volume: useSpotifyPlayback.getState().volume,
       getOAuthToken: receive => void api.spotifyToken().then(({ token }) => {
         if (player === instance) receive(token);
-      }).catch((error: Error) => failed(error.message)),
+      }).catch((error: Error) => {
+        if (error instanceof ApiError && error.status === 401) void refreshSpotifyConnection();
+        failed(error.message);
+      }),
     });
     instance.addListener('ready', ({ device_id }) => {
       if (player !== instance) return;
@@ -166,6 +170,7 @@ export async function playSpotify(selection: Parameters<typeof api.spotifyPlay>[
     if (state && request === revision) store.setState({ playback: state });
   } catch (error) {
     if (request === revision) {
+      if (error instanceof ApiError && error.status === 401) void refreshSpotifyConnection();
       if (!store.getState().playback) store.setState({ active: false });
       report((error as Error).message);
     }

@@ -3,9 +3,10 @@ import { ArrowLeft, ArrowRight, ArrowSquareOut, CaretDown, Heart, MagnifyingGlas
 import { Cover } from '../components/common.tsx';
 import { SpotifyImportDestination, SpotifyLink, SpotifyTrackList } from '../components/SpotifyCollections.tsx';
 import { useT } from '../i18n/index.ts';
-import { api, ApiError, type SpotifyPlaylist, type SpotifyStatus, type SpotifyTrack } from '../lib/api.ts';
+import { api, ApiError, type SpotifyPlaylist, type SpotifyTrack } from '../lib/api.ts';
 import { desktop } from '../lib/desktop.ts';
 import { useRoute } from '../lib/router.ts';
+import { clearSpotifyConnection, refreshSpotifyConnection, useSpotifyConnection } from '../lib/spotify-connection.ts';
 import { disconnectSpotify, prepareSpotify, useSpotifyPlayback } from '../lib/spotify-player.ts';
 import '../styles/prefs.css';
 import './spotify.css';
@@ -22,7 +23,9 @@ function usePage<T>(load: Load<T>, offset: number, enabled = true) {
     void load(offset, request.signal).then(data => {
       if (!request.signal.aborted) setResult({ load, offset, ...data });
     }).catch((error: Error) => {
-      if (!request.signal.aborted) setResult({ load, offset, items: [], more: false, error });
+      if (request.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 401) void refreshSpotifyConnection();
+      setResult({ load, offset, items: [], more: false, error });
     });
     return () => request.abort();
   }, [load, offset, enabled, retry]);
@@ -35,32 +38,16 @@ function usePage<T>(load: Load<T>, offset: number, enabled = true) {
 export function SpotifyPage() {
   const { tr } = useT();
   const { parts, query } = useRoute();
+  const retryImport = query.get('retryImport');
+  const importReport = retryImport ? `#/import/${encodeURIComponent(retryImport)}` : undefined;
   const playlistId = parts[2];
   const playlist = playlistId && /^[A-Za-z0-9]{22}$/.test(playlistId) ? { id: playlistId, title: query.get('name') || tr('Плейлист Spotify', 'Spotify playlist'), cover: null } : undefined;
-  const [status, setStatus] = useState<SpotifyStatus>();
+  const { status, error: connectionError } = useSpotifyConnection();
   const [clientId, setClientId] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const open = desktop?.openSpotifyUrl;
-
-  const updateStatus = useCallback(async () => {
-    try { setStatus(await api.spotifyStatus()); }
-    catch (error) { setError((error as Error).message); }
-  }, []);
-
-  useEffect(() => { if (open) void updateStatus(); }, [open, updateStatus]);
-  useEffect(() => {
-    if (!status?.pending) return;
-    let active = true;
-    let timer: number;
-    const poll = async () => {
-      await updateStatus();
-      if (active) timer = window.setTimeout(poll, 1200);
-    };
-    timer = window.setTimeout(poll, 1200);
-    return () => { active = false; clearTimeout(timer); };
-  }, [status?.pending, updateStatus]);
 
   function openDashboard() {
     void open?.(DASHBOARD).catch((error: Error) => setError(error.message));
@@ -72,8 +59,8 @@ export function SpotifyPage() {
     setError('');
     try {
       const { url } = await api.spotifyLogin(clientId.trim() || status?.clientId || '');
+      void refreshSpotifyConnection();
       await open(url);
-      await updateStatus();
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
@@ -83,14 +70,20 @@ export function SpotifyPage() {
     setError('');
     try {
       await api.spotifyDisconnect();
+      clearSpotifyConnection();
       disconnectSpotify();
-      await updateStatus();
+      await refreshSpotifyConnection();
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
 
+  useEffect(() => {
+    if (open && status?.connected && importReport) window.location.replace(`${importReport}?spotify=retry`);
+  }, [open, status?.connected, importReport]);
+
   return <div className="main-inner spotify-page">
-    <a className="spotify-back" href="#/sources"><ArrowLeft size={16} aria-hidden="true" />{tr('Все источники', 'All sources')}</a>
+    <a className="spotify-back" href={importReport ?? '#/sources'}><ArrowLeft size={16} aria-hidden="true" />
+      {importReport ? tr('К отчёту об импорте', 'Back to import report') : tr('Все источники', 'All sources')}</a>
     <header className="src-card spotify-service-card">
       <div className="src-head">
         <div className="src-title source-service-title">
@@ -109,12 +102,14 @@ export function SpotifyPage() {
         </div>
       </details>}
     </header>
-    {(error || status?.error) && <p role="alert" className="spotify-feedback">{error || status?.error}</p>}
+    {(error || connectionError || status?.error) && <p role="alert" className="spotify-feedback">{error || connectionError || status?.error}</p>}
     {!open ? <p>{tr('Spotify доступен в MORA для Windows.', 'Spotify is available in MORA for Windows.')}</p>
-      : !status ? (error
-        ? <button className="btn btn-secondary" onClick={() => { setError(''); void updateStatus(); }}>{tr('Повторить', 'Retry')}</button>
+      : !status ? (connectionError
+        ? <button className="btn btn-secondary" onClick={() => void refreshSpotifyConnection()}>{tr('Повторить', 'Retry')}</button>
         : <p role="status">{tr('Проверяем подключение…', 'Checking connection…')}</p>)
-      : status.connected ? <SpotifyCatalog initialPlaylist={playlist} refreshConnection={updateStatus} openDashboard={openDashboard} />
+      : status.connected ? (importReport
+        ? <p role="status">{tr('Возвращаемся к импорту…', 'Returning to import…')}</p>
+        : <SpotifyCatalog initialPlaylist={playlist} refreshConnection={refreshSpotifyConnection} openDashboard={openDashboard} />)
       : <form className="src-card spotify-connect" onSubmit={event => { event.preventDefault(); void connect(); }}>
         <p className="page-intro">{tr('Войдите в Spotify Premium, чтобы слушать треки и свои плейлисты в MORA.', 'Sign in to Spotify Premium to listen to tracks and your playlists in MORA.')}</p>
         {(!status.clientId || editing) && <label className="spotify-field">Client ID

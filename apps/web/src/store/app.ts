@@ -55,6 +55,7 @@ interface AppState {
   loadError: string | null;
   playlists: PlaylistSummary[];
   providers: ProviderInfo[];
+  providersLoaded: boolean;
   settings: AppSettings | null;
   player: PlayerSnapshot;
   toasts: Toast[];
@@ -98,6 +99,7 @@ let toneTimer: ReturnType<typeof setTimeout> | null = null;
 let playbackTimer: ReturnType<typeof setTimeout> | null = null;
 let settingsRevision = 0;
 let settingsLoadRevision = 0;
+let providersLoadRevision = 0;
 let settingsSaves: Promise<unknown> = Promise.resolve();
 let libraryReads: Promise<void> | undefined;
 
@@ -117,6 +119,7 @@ export const useApp = create<AppState>((set, get) => ({
   loadError: null,
   playlists: [],
   providers: [],
+  providersLoaded: false,
   settings: null,
   player: null as unknown as PlayerSnapshot,
   toasts: [],
@@ -175,10 +178,12 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
   loadProviders: async (force = false) => {
+    const request = ++providersLoadRevision;
     try {
-      set({ providers: (await api.providers(force)).providers });
+      const { providers } = await api.providers(force);
+      if (request === providersLoadRevision) set({ providers, providersLoaded: true });
     } catch {
-      /* offline */
+      if (request === providersLoadRevision) set({ providersLoaded: true });
     }
   },
   loadSettings: async () => {

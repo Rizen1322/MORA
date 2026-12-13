@@ -5,6 +5,7 @@ import { api, type HistoryItem, type MixExportStatus, type PlaylistDetail, type 
 import { fmtDate, fmtTime, fmtTotal, tracksWord } from '../lib/format.ts';
 import { go, useRoute } from '../lib/router.ts';
 import { controller, useApp } from '../store/app.ts';
+import { isYandexConnected } from '../lib/yandex-connection.ts';
 import { ConfirmModal, Cover, Menu, Modal, PromptModal } from '../components/common.tsx';
 import { TrackList } from '../components/TrackList.tsx';
 import { CollectionHeader } from './Library.tsx';
@@ -12,6 +13,7 @@ import { PlaylistMix } from '../components/PlaylistMix.tsx';
 import { TransitionEditor } from '../components/TransitionEditor.tsx';
 import { LikeAllTracks } from '../components/LikeAll.tsx';
 import { desktop } from '../lib/desktop.ts';
+import { useSpotifyConnection } from '../lib/spotify-connection.ts';
 import { PlaylistPreparation } from '../components/PlaylistPreparation.tsx';
 import { YandexPlaylistRefresh } from '../components/YandexPlaylistRefresh.tsx';
 import { useT } from '../i18n/index.ts';
@@ -24,6 +26,9 @@ export function PlaylistPage() {
   const map = useApp((s) => s.tracks);
   const playlists = useApp((s) => s.playlists);
   const toast = useApp((s) => s.toast);
+  const yandex = useApp(isYandexConnected);
+  const { status: spotify, error: spotifyError } = useSpotifyConnection();
+  const canRefreshYandex = !desktop || yandex;
   const [pl, setPl] = useState<PlaylistDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [modal, setModal] = useState<'rename' | 'delete' | null>(null);
@@ -90,7 +95,8 @@ export function PlaylistPage() {
     void saveOrder(ids);
   };
   const cover = tracks.find((t) => t.coverUrl)?.coverUrl ?? null;
-  const spotifyCount = desktop?.openSpotifyUrl ? pl.spotifyCount ?? 0 : 0;
+  const spotifyCount = spotify?.connected ? pl.spotifyCount ?? 0 : 0;
+  const hasHiddenTracks = !!desktop?.openSpotifyUrl && !!pl.spotifyCount && !spotifyCount;
 
   return (
     <div className="main-inner collection-studio playlist-studio">
@@ -102,7 +108,7 @@ export function PlaylistPage() {
         <button ref={actionsTrigger} className="btn btn-ghost btn-sm" aria-label={tr('Действия с плейлистом', 'Playlist actions')} aria-expanded={!!actions} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setActions(actions ? null : { x: r.left, y: r.bottom + 4 }); }}><DotsThree size={22} /> {tr('Ещё', 'More')}</button>
       </CollectionHeader>
       {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
-        <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? tr('Проверить обновления из Яндекса', 'Check Yandex updates') : tr('Связать с плейлистом Яндекса', 'Link with Yandex playlist')}</button>
+        {canRefreshYandex && <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? tr('Проверить обновления из Яндекса', 'Check Yandex updates') : tr('Связать с плейлистом Яндекса', 'Link with Yandex playlist')}</button>}
         <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> {tr('Переименовать', 'Rename')}</button>
         <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> {tr('Изменить порядок', 'Reorder')}</button>
         <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> {tr('Экспорт DJ-микса', 'Export DJ mix')}</button>
@@ -111,7 +117,7 @@ export function PlaylistPage() {
         <hr />
         <button role="menuitem" onClick={() => setModal('delete')}><Trash size={18} /> {tr('Удалить плейлист', 'Delete playlist')}</button>
       </Menu>}
-      {yandexRefresh && <YandexPlaylistRefresh key={`yandex-refresh:${pl.id}`} playlistId={pl.id} linked={!!pl.yandexLinked}
+      {canRefreshYandex && yandexRefresh && <YandexPlaylistRefresh key={`yandex-refresh:${pl.id}`} playlistId={pl.id} linked={!!pl.yandexLinked}
         onClose={() => setYandexRefresh(false)} onDone={() => {
           setYandexRefresh(false);
           void load();
@@ -132,7 +138,12 @@ export function PlaylistPage() {
       )}
       {exportOpen && <MixExportModal playlistId={pl.id} name={pl.name} onClose={() => setExportOpen(false)} />}
       {transitionEntry !== null && (() => { const at = rows.findIndex(r => r.e.entryId === transitionEntry); const a = rows[at], b = rows[at + 1]; return a && b ? <TransitionEditor key={`${id}:${a.e.entryId}:${b.e.entryId}`} from={a.t} to={b.t} edge={{ playlistId: id, fromItemId: a.e.entryId, toItemId: b.e.entryId }} onClose={() => setTransitionEntry(null)} /> : null; })()}
-      {!tracks.length && !spotifyCount && <div className="studio-empty"><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></div>}
+      {!tracks.length && !spotifyCount && <div className="studio-empty">
+        {hasHiddenTracks ? !spotify && !spotifyError
+          ? <p role="status">{tr('Проверяем подключение…', 'Checking connection…')}</p>
+          : <><h2>{tr('Чтобы увидеть треки, подключите источник', 'Connect the source to see its tracks')}</h2><a className="btn btn-secondary" href="#/sources">{tr('Открыть источники', 'Open Sources')} <ArrowUpRight size={16} /></a></>
+          : <><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></>}
+      </div>}
       {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в плейлисте', 'Search playlist')}</span><input type="search" placeholder={tr('Найти в плейлисте', 'Find in playlist')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
       {reorder ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 8 }} aria-label={tr('Изменение порядка', 'Reorder tracks')}>
