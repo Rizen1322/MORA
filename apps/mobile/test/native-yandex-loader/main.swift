@@ -53,12 +53,15 @@ Task {
         }
         try await check([mirror], "high", "103")
         precondition(http.requests == 0)
+        for retired in ["Iakovyt/Yandex-Music-UnCensored-Data", "fcensor-data/FkCensorData_02"] {
+            try await check([mirror.replacingOccurrences(of: "Hazzz895/FckCensorData", with: retired)], "high", "320")
+        }
         http.missing = true
         try await check([mirror], "high", "320")
         try await check([], "high", "320")
         try await check([], "economy", "128")
         try await check([], "lossless", "900")
-        precondition(http.requests == 4)
+        precondition(http.requests == 6)
         print("Native loader: mirror, HTTP 404, missing substitute and quality selection passed")
         exit(0)
     } catch { fatalError(error.localizedDescription) }
