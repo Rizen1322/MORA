@@ -458,3 +458,21 @@ do {
 } catch {}
 
 print("Native catalog: yandex/public/soundcloud native & JSC pages, public search, search pagination, local lookup, fixtures and id encoding passed")
+
+let parallelCatalog = NativeCatalogState()
+let sessions = try await withThrowingTaskGroup(of: String.self) { group in
+    for i in 0..<128 {
+        group.addTask {
+            let result = try await parallelCatalog.searchPublic(source: "youtube", query: "q-\(i)", request: { _, _, _ in
+                await Task.yield()
+                return ["items": []]
+            })
+            return result["session"] as? String ?? ""
+        }
+    }
+    var ids = Set<String>()
+    for try await id in group { ids.insert(id) }
+    return ids
+}
+check(sessions.count == 128 && !sessions.contains(""), "concurrent searches get independent sessions")
+check(sessions.filter { parallelCatalog.searchSession($0) != nil }.count == 24, "concurrent eviction stays bounded")
