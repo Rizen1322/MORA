@@ -345,9 +345,17 @@ extension MoraRootViewController {
             try await wait { self.shell.sharedLibrary }
             try await Task.sleep(for: .seconds(1))
             try capture("native-home")
-            let vertical = descendants(content!.view).compactMap { $0 as? UIScrollView }
-                .filter { $0.window != nil && !$0.isHidden && $0.bounds.height > 300 && $0.contentSize.height > $0.bounds.height }
-                .max { $0.bounds.height < $1.bounds.height }
+            // Hidden tabs retain full-height scroll views. Follow the actual hit-test path.
+            let surface = content!.view!
+            var target = surface.hitTest(CGPoint(x: surface.bounds.midX, y: surface.bounds.midY), with: nil)
+            var vertical: UIScrollView?
+            while let current = target {
+                if let candidate = current as? UIScrollView, candidate.bounds.height > 300 {
+                    vertical = candidate
+                    break
+                }
+                target = current.superview
+            }
             guard let scroll = vertical else { throw NativeShellError.page }
             let rest = scroll.contentOffset
             for (name, distance) in [("native-home-scroll", 180.0), ("native-home-pull", -210.0)] {
