@@ -433,12 +433,20 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             }
             try require(analyzing, "Slow MIR fixture never entered its blocked analyzer")
         }
+        // A cold simulator can finish preparing the fixture before UIKit activates its window.
+        for _ in 0..<600 {
+            if UIApplication.shared.applicationState == .active { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try require(UIApplication.shared.applicationState == .active, "Fixture never became active")
         _ = try await call { host.command("play", source: "fixture", completion: $0) }
         write("ready")
-        // Public UIKit app switch; simctl launch of an already-running Settings
-        // process doesn't reliably activate it. No page exists in this app.
-        UIApplication.shared.open(URL(string: "https://example.invalid/mora-native-host-check")!, options: [:], completionHandler: nil)
-        for _ in 0..<600 {
+        // Prefer Settings to avoid Safari first-launch prompts. Still require real background state.
+        UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!, options: [:], completionHandler: nil)
+        for attempt in 0..<600 {
+            if attempt == 100 && UIApplication.shared.applicationState == .active {
+                UIApplication.shared.open(URL(string: "https://example.invalid/mora-native-host-check")!, options: [:], completionHandler: nil)
+            }
             if UIApplication.shared.applicationState == .background { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
