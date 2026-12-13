@@ -140,6 +140,8 @@ struct NativePageView: View {
             }
             .ignoresSafeArea(edges: .top)
             .accessibilityHidden(true)
+        } else if nativeImport {
+            MoraSettingsCanvas(tint: .indigo)
         } else {
             Color.moraBackground
         }
@@ -548,12 +550,13 @@ struct NativePageView: View {
             ZStack(alignment: .bottomLeading) {
                 GeometryReader { geo in
                     if let portrait {
-                        NativeCover(url: portrait, size: max(geo.size.width, geo.size.height), radius: 0, monogram: name)
+                        NativeCover(url: portrait, size: geo.size.width, radius: 0, monogram: name, topAligned: true)
+                            .padding(.top, 62)
                             .id(portrait)
                             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                             .clipped()
                             .mask(LinearGradient(stops: [
-                                .init(color: .clear, location: 0), .init(color: .white, location: 0.18),
+                                .init(color: .clear, location: 0.155), .init(color: .white, location: 0.21),
                                 .init(color: .white, location: 0.73), .init(color: .clear, location: 1)
                             ], startPoint: .top, endPoint: .bottom))
                     } else {
@@ -579,6 +582,11 @@ struct NativePageView: View {
                     if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
                 }.padding(.horizontal, 22)
             }.frame(height: 400)
+            .task(id: activePath + "|" + (cover ?? "")) {
+                if let cover, artistOrigin != "local" {
+                    store.rememberPortrait(cover, name: name, feed: feed, path: activePath)
+                }
+            }
             artistControls(name, feed: feed, play: play, shuffle: shuffle)
         }
         .padding(.bottom, 14).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -778,6 +786,7 @@ struct NativePageView: View {
                     btn.buttonStyle(MoraRowPressStyle())
                 }
             }
+            .disabled(act.name == "importUrl" && (form["url"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .listRowBackground(primary || catalogMore ? Color.clear : (catalog ? Color.moraBackground : Color.moraSurface))
             .listRowSeparator(catalogMore || primary ? .hidden : .automatic)
             .listRowInsets(primary ? EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0) : (catalogMore ? EdgeInsets(top: 2, leading: 16, bottom: 10, trailing: 16) : EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)))
@@ -808,6 +817,9 @@ struct NativePageView: View {
             }
 
         case .field(let key, let title, let value, let placeholder, let secure, let help):
+            if nativeImport && key == "url" {
+                MoraImportLink(text: Binding(get: { form[key] ?? value }, set: { form[key] = $0 }))
+            } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.footnote).foregroundStyle(.white.opacity(0.6))
                 let text = Binding(get: { form[key] ?? value }, set: { form[key] = $0 })
@@ -818,6 +830,7 @@ struct NativePageView: View {
                 .autocorrectionDisabled()
                 .frame(minHeight: 44)
                 if let help { Text(help).font(.caption).foregroundStyle(.white.opacity(0.5)) }
+            }
             }
 
         case .file(let title, let symbol, let types, let multiple, let act):
@@ -1878,11 +1891,11 @@ struct NativeLanSyncView: View {
         Form {
             if let errorMessage {
                 Section { Text(errorMessage).foregroundStyle(.red) }
-                    .listRowBackground(Color.moraSurface)
+                    .listRowBackground(Color.primary.opacity(0.046))
             }
             if let statusMessage {
                 Section { Text(statusMessage).foregroundStyle(Color.moraMint) }
-                    .listRowBackground(Color.moraSurface)
+                    .listRowBackground(Color.primary.opacity(0.046))
             }
 
             pairingSection
@@ -1893,7 +1906,7 @@ struct NativeLanSyncView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .moraPreferences(.blue)
         .foregroundStyle(Color.moraTextPrimary)
         .tint(.moraMint)
         .navigationTitle("Wi-Fi с ПК")
@@ -1976,7 +1989,7 @@ struct NativeLanSyncView: View {
         } footer: {
             Text("Откройте на ПК настройки LAN-синхронизации, отсканируйте QR-код или вставьте ссылку подключения.")
         }
-        .listRowBackground(Color.moraSurface)
+        .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private var syncSection: some View {
@@ -2000,7 +2013,7 @@ struct NativeLanSyncView: View {
             }
             .disabled(busy)
         } header: { Text("Библиотека и анализ") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private var handoffSection: some View {
@@ -2019,7 +2032,7 @@ struct NativeLanSyncView: View {
             }
             .disabled(busy)
         } header: { Text("Handoff") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private var remoteSection: some View {
@@ -2066,7 +2079,7 @@ struct NativeLanSyncView: View {
             }
             .padding(.vertical, 4)
         } header: { Text("Пульт для ПК") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private func remoteBtn(_ symbol: String, label: String, accent: Bool = false, action: @escaping () async -> Void) -> some View {
@@ -2574,5 +2587,69 @@ private struct NativeLanQRScannerSheet: View {
                 onCode?(value)
             }
         }
+    }
+}
+
+private struct MoraImportLink: View {
+    @Binding var text: String
+    @State private var choice = MoraImportService.spotify
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var service: MoraImportService { MoraImportService.detect(text) ?? choice }
+
+    private func hue(_ item: MoraImportService) -> Color {
+        switch item {
+        case .spotify: return .green
+        case .soundcloud: return .orange
+        case .yandex: return .yellow
+        case .youtube: return .red
+        case .apple: return .pink
+        }
+    }
+
+    private var hint: String {
+        switch service {
+        case .spotify: return "Скопируйте ссылку на открытый плейлист или альбом в Spotify."
+        case .soundcloud: return "Вставьте полную ссылку soundcloud.com на сет с /sets/ или список лайков."
+        case .yandex: return "Подключите Яндекс в настройках или откройте свои плейлисты ниже."
+        case .youtube: return "Скопируйте ссылку с параметром list из YouTube или YouTube Music."
+        case .apple: return "Вставьте ссылку music.apple.com на открытый плейлист или альбом."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(MoraImportService.allCases, id: \.self) { item in
+                            Button { choice = item } label: {
+                                Text(item.rawValue).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(item == service ? Color.black : Color.primary)
+                                    .padding(.horizontal, 15).frame(height: 44)
+                                    .background(item == service ? hue(item) : Color.primary.opacity(0.06), in: Capsule())
+                            }.buttonStyle(MoraPressStyle()).id(item)
+                                .disabled(MoraImportService.detect(text) != nil && item != service)
+                                .accessibilityAddTraits(item == service ? .isSelected : [])
+                        }
+                    }
+                }
+                .onChange(of: service, initial: true) { _, value in
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.38)) { reader.scrollTo(value, anchor: .center) }
+                }
+            }
+            Text(hint).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Image(systemName: "link").foregroundStyle(hue(service))
+                TextField("Ссылка на плейлист", text: $text)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !text.isEmpty {
+                    Button { text = "" } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }
+                        .buttonStyle(.plain).accessibilityLabel("Очистить ссылку")
+                }
+            }.padding(.horizontal, 12).frame(minHeight: 52)
+                .background(hue(service).opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+        }
+        .padding(.vertical, 12)
+        .animation(reduceMotion ? nil : .spring(duration: 0.35), value: service)
     }
 }

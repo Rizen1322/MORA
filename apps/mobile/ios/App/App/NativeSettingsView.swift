@@ -44,6 +44,44 @@ enum MoraPreference: String, CaseIterable {
     }
 }
 
+// Keep system form semantics, Dynamic Type and accessibility while sharing the Arc palette.
+struct MoraSettingsCanvas: View {
+    let tint: Color
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.moraBackground
+            RadialGradient(colors: [tint.opacity(0.23), tint.opacity(0.07), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 410)
+            RadialGradient(colors: [Color.indigo.opacity(0.16), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 310)
+        }.ignoresSafeArea().allowsHitTesting(false)
+    }
+}
+
+extension View {
+    func moraPreferences(_ tint: Color) -> some View {
+        self.background { MoraSettingsCanvas(tint: tint) }
+            .listSectionSpacing(22)
+            .environment(\.defaultMinListRowHeight, 52)
+            .environment(\.defaultMinListHeaderHeight, 28)
+            .headerProminence(.increased)
+            .listRowSeparatorTint(Color.primary.opacity(0.08))
+            .toolbarBackground(.hidden, for: .navigationBar)
+    }
+}
+
+extension MoraPreference {
+    var hue: Color {
+        switch self {
+        case .quality: return .cyan
+        case .playback: return .purple
+        case .downloads: return .blue
+        case .appearance: return .pink
+        case .data: return .moraGold
+        }
+    }
+}
+
 struct MoraSettingsHome: View {
     @EnvironmentObject private var store: NativeShellStore
 
@@ -58,6 +96,7 @@ struct MoraSettingsHome: View {
                     preference(.downloads, "arrow.down.to.line", "Офлайн и кэш")
                 }
                 group("Подключения") {
+                    route("Импорт плейлистов", "square.and.arrow.down", "Spotify, SoundCloud, Яндекс и другие", "/import")
                     route("Яндекс Музыка", "record.circle", store.ui.wave.yandex ? "Синхронизация и UnCensored" : "Подключить аккаунт", "/sources")
                     route("Связь с ПК", "laptopcomputer", "Синхронизация по Wi-Fi", "/lan-sync")
                 }
@@ -68,7 +107,7 @@ struct MoraSettingsHome: View {
             }
             .padding(.horizontal, 22).padding(.bottom, 24)
         }
-        .background(Color.moraBackground.ignoresSafeArea())
+        .background { MoraSettingsCanvas(tint: .purple) }
         .toolbar(.hidden, for: .navigationBar)
         .accessibilityIdentifier("native-settings-screen")
     }
@@ -83,7 +122,7 @@ struct MoraSettingsHome: View {
     }
 
     private func preference(_ value: MoraPreference, _ icon: String, _ detail: String) -> some View {
-        NavigationLink(value: value.route) { row(value.rawValue, icon, detail) }
+        NavigationLink(value: value.route) { row(value.rawValue, icon, detail, tint: value.hue) }
             .buttonStyle(MoraRowPressStyle())
     }
 
@@ -92,9 +131,11 @@ struct MoraSettingsHome: View {
             .buttonStyle(MoraRowPressStyle())
     }
 
-    private func row(_ title: String, _ icon: String, _ detail: String) -> some View {
+    private func row(_ title: String, _ icon: String, _ detail: String, tint: Color = .moraGold) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.title3).frame(width: 26)
+            Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                .foregroundStyle(tint).frame(width: 40, height: 40)
+                .background(tint.opacity(0.12), in: Circle())
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium))
                 Text(detail).font(.footnote).foregroundStyle(Color.moraTextSecondary)
@@ -144,16 +185,16 @@ struct NativeSettingsView: View {
                 Section {
                     Text(failure).foregroundStyle(.red)
                     Button("Повторить") { Task { await load() } }.disabled(busy)
-                }.listRowBackground(Color.moraSurface)
+                }.listRowBackground(Color.primary.opacity(0.046))
             }
-            if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.moraSurface) }
+            if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.primary.opacity(0.046)) }
             if settings != nil {
                 if section == .quality { qualitySection }
                 if section == .playback {
                     Section("Кроссфейд") {
                         slider("Длительность", "fallbackSeconds", 6, 1...15, 1, "с",
                                "Когда AutoMix выключен в очереди, следующий трек плавно сменяет текущий. На коротких треках переход может быть короче.")
-                    }.listRowBackground(Color.moraSurface)
+                    }.listRowBackground(Color.primary.opacity(0.046))
                     playback
                     Section {
                         NavigationLink {
@@ -161,7 +202,7 @@ struct NativeSettingsView: View {
                         } label: {
                             label("Расширенные настройки звука", "Стили AutoMix и переходы в альбомах")
                         }
-                    }.listRowBackground(Color.moraSurface)
+                    }.listRowBackground(Color.primary.opacity(0.046))
                 }
                 if section == .appearance { appearance }
                 if section == .downloads { downloads }
@@ -171,16 +212,16 @@ struct NativeSettingsView: View {
                     Section {
                         Toggle("Расширенные настройки", isOn: $advanced)
                     } footer: { Text("Служебные сведения и кэш звука.") }
-                        .listRowBackground(Color.moraSurface)
+                        .listRowBackground(Color.primary.opacity(0.046))
                     if advanced { services }
                 }
             } else if failure == nil { ProgressView("Загружаем настройки…").listRowBackground(Color.clear) }
         }
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .moraPreferences(section.hue)
         .tint(Color.moraMint)
         .navigationTitle(section.rawValue)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .toolbar(.visible, for: .navigationBar)
         .accessibilityIdentifier("native-settings-screen")
         .toolbar {
@@ -234,19 +275,19 @@ struct NativeSettingsView: View {
         } footer: {
             Text("Для новых потоков Яндекса выбираем прямой FLAC, если он доступен в режиме Lossless. Иначе — MP3. YouTube, YT Music и SoundCloud могут передавать звук с потерями. Для файлов FLAC и ALAC выше 48 кГц показываем Hi-Res. Частота микшера — 48 кГц.")
         }
-        .listRowBackground(Color.moraSurface)
+        .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private var autoMixSettings: some View {
         Form {
             if let failure {
-                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.moraSurface)
+                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.primary.opacity(0.046))
             }
             transitions
             advancedTransitions
         }
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .moraPreferences(.indigo)
         .tint(Color.moraMint)
         .navigationTitle("Расширенный звук")
         .navigationBarTitleDisplayMode(.inline)
@@ -296,13 +337,13 @@ struct NativeSettingsView: View {
             .opacity(off ? 0.48 : 1)
             toggle("Сводить по «Следующий»", "automix", "mixOnNext", true, "Первое нажатие — короткий переход, второе — сразу", disabled: off)
         } header: { Text("Переходы") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
     private var playback: some View {
         Section("Воспроизведение") {
             toggle("Радио после очереди", "wave", "continueRadio", true, "Когда альбом или плейлист закончился, играет похожая музыка")
             picker("Громкость", "automix", "loudnessTarget", "-16", [("off", "Выключено"), ("-14", "Громче (−14 LUFS)"), ("-16", "Обычно (−16 LUFS)"), ("-18", "Тише, больше запаса (−18 LUFS)")], "Выравнивает громкость разных треков", numeric: true)
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
     }
     private var downloads: some View {
         Section {
@@ -314,7 +355,7 @@ struct NativeSettingsView: View {
             link("Загрузки", "/downloads", "arrow.down.circle.fill")
         } header: { Text("Для дороги и офлайн") } footer: {
             Text(settings?.bool("downloads", "wifiOnly", fallback: false) == true ? "Фоновые загрузки ждут подключения к Wi-Fi." : "Загрузка идёт через любое подключение, в том числе мобильное.")
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
     }
     @ViewBuilder private var appearance: some View {
         Section("Внешний вид") {
@@ -349,12 +390,12 @@ struct NativeSettingsView: View {
                     label(screen.title, "Цвет, шрифт и расположение блоков")
                 }
             }
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
         Section("Списки треков") {
             toggle("Компактные строки", "ui", "compactTrackRows", false, "Больше треков на экране")
             toggle("Обложки в списках", "ui", "showTrackArtwork", true, "В медиатеке, плейлистах и поиске")
             toggle("Длительность треков", "ui", "showTrackDuration", true, "В строках списков")
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
     }
     private func layoutSettings(_ screen: NativeLayoutScreen) -> some View {
         NativeLayoutEditor(
@@ -379,7 +420,7 @@ struct NativeSettingsView: View {
             }
             .buttonStyle(MoraRowPressStyle())
             .disabled(busy)
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
     }
     private var backups: some View {
         Section {
@@ -423,19 +464,19 @@ struct NativeSettingsView: View {
                 Button("Отмена", role: .cancel) { self.backup = nil }.disabled(busy)
             }
         } header: { Text("Резервная копия") } footer: { Text("Медиатека: настройки, плейлисты, лайки и история. Копия плейлистов: названия и порядок песен. Аудиофайлы и аккаунты в копию не входят.") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
     @ViewBuilder private var advancedTransitions: some View {
         Section("Переходы подробно") {
             picker("Начало следующего трека", "automix", "entryMode", "smart", [("smart", "Умный вход"), ("preserve", "Сохранять начало")], "Умный вход может пропустить часть вступления", disabled: off)
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
         Section {
             toggle("Обмен басом", "automix", "eqHandoff", true, "Бас двух треков не звучит одновременно", disabled: off)
             toggle("DJ-подводки", "automix", "djPhrasing", true, "Фильтр и короткое эхо, не режущие вокал", disabled: off || !handoff || !stems)
             toggle("Стабильный темп вокала", "automix", "masterTempo", true, "Подстраивается следующий трек, а не текущий голос", disabled: off || !stems)
             toggle("Инструментальные петли", "automix", "loopBridges", true, "Затухающий финал держится повтором такта", disabled: off || !handoff || !stems)
         } header: { Text("DJ-приёмы") } footer: { if off { Text("Включите AutoMix, чтобы использовать DJ-приёмы.") } }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
         Section {
             if settings?.string("automix", "entryMode", fallback: "smart") != "preserve" {
                 slider("Пропуск вступления", "maxEntrySkipSeconds", 45, 0...75, 1, "с", "Насколько глубоко входить в следующий трек")
@@ -443,7 +484,7 @@ struct NativeSettingsView: View {
             slider("Изменение темпа", "maxStretchPercent", 12, 0...16, 0.5, "%", "Предел для трека, высота тона сохраняется")
             slider("Длина перехода", "maxBlendSeconds", 32, 8...48, 1, "с", "Сколько максимум звучат два трека вместе")
         } header: { Text("Пределы переходов") } footer: { Text("Точные точки и длину AutoMix выбирает по анализу музыки.") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
     @ViewBuilder private var services: some View {
         Section("Служебные сведения") {
@@ -472,9 +513,9 @@ struct NativeSettingsView: View {
             .buttonStyle(MoraRowPressStyle())
             .disabled(busy || !MoraPlaybackJournal.enabled)
             Button("Очистить кэш звука", role: .destructive) { clearCache = true }.disabled(busy)
-        }.listRowBackground(Color.moraSurface)
+        }.listRowBackground(Color.primary.opacity(0.046))
         Section { link("Как сводятся треки", "/diagnostics", "waveform.path.ecg", detail: "Диагностика AutoMix", tint: .moraGold) }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private func label(_ title: String, _ detail: String) -> some View {
@@ -646,7 +687,7 @@ struct NativeSettingsView: View {
                     }
                     .disabled(busy || disabledSet.isEmpty)
                 }
-                .listRowBackground(Color.moraSurface)
+                .listRowBackground(Color.primary.opacity(0.046))
 
                 djGenreSection(disabledSet)
 
@@ -682,10 +723,10 @@ struct NativeSettingsView: View {
                 } footer: {
                     Text("Отключённые стили не выбираются автоматически, но остаются доступны вручную.")
                 }
-                .listRowBackground(Color.moraSurface)
+                .listRowBackground(Color.primary.opacity(0.046))
             }
             .scrollContentBackground(.hidden)
-            .background(Color.moraBackground)
+            .moraPreferences(.purple)
             .tint(Color.moraMint)
             .navigationTitle("Стили DJ-переходов")
             .navigationBarTitleDisplayMode(.inline)
@@ -733,7 +774,7 @@ struct NativeSettingsView: View {
         } footer: {
             Text(disabledStyles.contains(genreEffect) ? "Эффект выключен в списке DJ-стилей." : "Правила действуют при автоматическом подборе по жанру следующего трека.")
         }
-        .listRowBackground(Color.moraSurface)
+        .listRowBackground(Color.primary.opacity(0.046))
     }
 }
 
@@ -782,7 +823,7 @@ private struct NativeLayoutEditor: View {
                 Text(screen == .home ? "Моя волна" : "Сейчас играет")
                     .font(.system(.title2, design: profile.font.design).bold())
                     .foregroundStyle(profile.accent.color(light: themeManager.theme == .light))
-            }.listRowBackground(Color.moraSurface)
+            }.listRowBackground(Color.primary.opacity(0.046))
             Section {
                 ForEach(profile.order, id: \.rawValue) { block in
                     let index = profile.order.firstIndex(of: block) ?? 0
@@ -821,20 +862,20 @@ private struct NativeLayoutEditor: View {
                      ? "Порядок применяется на экране обложки в портретной ориентации. Управление воспроизведением, перемотка и сведения о треке всегда доступны."
                      : "Некоторые блоки появляются, когда для них есть музыка или история.")
             }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
             if let failure {
-                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.moraSurface)
+                Section { Text(failure).foregroundStyle(.red) }.listRowBackground(Color.primary.opacity(0.046))
             }
             Section {
                 Button("Сбросить оформление") {
                     editLayout { $0 = NativeScreenAppearance(screen) }
                 }
                 .disabled(profile == NativeScreenAppearance(screen))
-            }.listRowBackground(Color.moraSurface)
+            }.listRowBackground(Color.primary.opacity(0.046))
         }
         .disabled(busy)
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .moraPreferences(.pink)
         .tint(Color.moraMint)
         .navigationTitle(screen.title)
     }

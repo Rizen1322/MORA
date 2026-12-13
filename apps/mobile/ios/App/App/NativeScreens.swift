@@ -2984,7 +2984,7 @@ struct NativeMoreView: View {
                 link("/duplicates", "Дубликаты", "Объединить одинаковые файлы", "square.on.square", tint: .moraMint)
                 link("/smart-playlists", "Умные плейлисты", "Подборки по вашим правилам", "sparkles", tint: .moraGold)
                 link("/downloads", "Загрузки", "Музыка на этом iPhone", "arrow.down.circle.fill", tint: .moraMint)
-                link("/import", "Импорт", "Плейлисты из Spotify, Apple Music, YouTube", "square.and.arrow.down.fill", tint: .moraGold)
+                link("/import", "Импорт", "Spotify, SoundCloud, Яндекс и другие", "square.and.arrow.down.fill", tint: .moraGold)
             }
             if !store.playlists.isEmpty {
                 Section("Плейлисты") {

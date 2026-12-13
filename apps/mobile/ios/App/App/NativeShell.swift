@@ -1002,6 +1002,17 @@ final class NativeShellStore: ObservableObject {
         profiles[profileKey(name, feed: feed ?? discoveryFeed)]?.portrait
     }
 
+    func rememberPortrait(_ url: String, name: String, feed: MoraFeed, path: String) {
+        guard !url.isEmpty, let id = path.split(separator: "/").last,
+              MoraFeed.artistPath(["artistId": String(id)], catalog: feed.catalogs[0]) == path else { return }
+        let key = profileKey(name, feed: feed)
+        if let known = libraryArtistPaths[key], known != path { return }
+        if let existing = profiles[key], existing.path != path || existing.portrait == url { return }
+        if profiles.count >= 72, let victim = profiles.keys.first { profiles[victim] = nil }
+        profiles[key] = MoraArtistProfile(path: path, portrait: url)
+        artistMisses[key] = nil
+    }
+
     func prefetchArtistPhotosIfNeeded() {
         artistPrefetch?.cancel()
         guard !offline else { return }
@@ -1009,36 +1020,57 @@ final class NativeShellStore: ObservableObject {
         let names = artistStations.prefix(8).map(\.artist) + favoriteArtists.prefix(10).map(\.name)
         artistPrefetch = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(320))
-            for name in names {
-                guard !Task.isCancelled, let self, self.discoveryFeed == feed, !self.offline else { return }
-                _ = await self.profile(name, feed: feed)
+            var seen = Set<String>()
+            let unique = names.filter { seen.insert(MoraArtistProfile.key($0)).inserted }
+            // Limit parallel lookups and avoid blocking the whole arc on one slow catalog call.
+            await withTaskGroup(of: Void.self) { group in
+                for (index, name) in unique.enumerated() {
+                    if index >= 3 { await group.next() }
+                    guard !Task.isCancelled else { break }
+                    group.addTask { @MainActor [weak self] in
+                        guard let self, !Task.isCancelled, self.discoveryFeed == feed, !self.offline else { return }
+                        _ = await self.profile(name, feed: feed)
+                    }
+                }
             }
         }
     }
 
     @MainActor private func profile(_ name: String, feed: MoraFeed) async -> MoraArtistProfile? {
         let key = profileKey(name, feed: feed)
-        if let hit = profiles[key] { return hit }
+        let known = libraryArtistPaths[key].flatMap { $0.isEmpty ? nil : $0 }
+        if let hit = profiles[key], hit.portrait != nil, known == nil || hit.path == known { return hit }
         if let running = artistRequests[key] { return await running.value }
-        if let date = artistMisses[key], Date().timeIntervalSince(date) < 60 { return nil }
+        if let date = artistMisses[key], Date().timeIntervalSince(date) < 60 { return profiles[key] }
         let request = Task<MoraArtistProfile?, Never> { @MainActor [weak self] in
             guard let self, !self.offline else { return nil }
             do {
                 switch feed {
                 case .yandex:
                     guard self.ui.wave.yandex, let client = self.catalog.yandex else { return nil }
+                    if let known, let id = known.split(separator: "/").last {
+                        let photos = await client.artistPhotos(ids: [String(id)])
+                        if let url = photos[String(id)] { return MoraArtistProfile(path: known, portrait: url) }
+                    }
                     let data = try await client.search(name, page: 0, type: "artist")
-                    return MoraArtistProfile.match(name, feed: feed, rows: data["artists"] as? [[String: Any]] ?? [])
+                    guard let match = MoraArtistProfile.match(name, feed: feed, rows: data["artists"] as? [[String: Any]] ?? []),
+                          known == nil || known == match.path else { return nil }
+                    if match.portrait == nil, let id = match.path.split(separator: "/").last {
+                        let photos = await client.artistPhotos(ids: [String(id)])
+                        if let url = photos[String(id)] { return MoraArtistProfile(path: match.path, portrait: url) }
+                    }
+                    return match
                 case .duo, .soundcloud:
                     let rows: [[String: Any]]
-                    if feed == .soundcloud {
+                    if known != nil { rows = [] }
+                    else if feed == .soundcloud {
                         guard let client = self.catalog.soundcloud else { return nil }
                         rows = try await client.search(name)
                     } else {
                         guard let client = self.catalog.publicCatalog else { return nil }
                         rows = try await client.search(name, kind: "song")
                     }
-                    guard let match = MoraArtistProfile.match(name, feed: feed, rows: rows),
+                    guard let match = known.map({ MoraArtistProfile(path: $0, portrait: nil) }) ?? MoraArtistProfile.match(name, feed: feed, rows: rows),
                           let id = match.path.split(separator: "/").last else { return nil }
                     let page: [String: Any]
                     if feed == .soundcloud, let client = self.catalog.soundcloud {
@@ -1055,10 +1087,13 @@ final class NativeShellStore: ObservableObject {
         artistRequests[key] = request
         let result = await request.value
         artistRequests[key] = nil
+        // A page opened during prefetch can already have supplied the canonical portrait.
+        if let hit = profiles[key], hit.portrait != nil, known == nil || hit.path == known { return hit }
         if let result {
             if profiles.count >= 72, let victim = profiles.keys.first { profiles[victim] = nil }
             profiles[key] = result
-        } else {
+        }
+        if result?.portrait == nil {
             if artistMisses.count >= 72 { artistMisses.removeAll() }
             artistMisses[key] = Date()
         }
@@ -2504,6 +2539,7 @@ struct NativeCover: View {
     var embedded: String? = nil
     var monogram: String? = nil
     var aspectSquare: Bool = false
+    var topAligned: Bool = false
     @State private var loaded: UIImage?
     @State private var retryTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2539,7 +2575,7 @@ struct NativeCover: View {
                 Color.clear.aspectRatio(1, contentMode: .fit)
                     .overlay { artwork }
             } else {
-                artwork.frame(width: size, height: size)
+                artwork.frame(width: size, height: size, alignment: topAligned ? .top : .center)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))

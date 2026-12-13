@@ -19,15 +19,15 @@ struct NativeBackupsView: View {
         List {
             if let failure {
                 Section { Text(failure).foregroundStyle(.red) }
-                    .listRowBackground(Color.moraSurface)
+                    .listRowBackground(Color.primary.opacity(0.046))
             }
             if let message {
                 Section { Text(message).foregroundStyle(.secondary) }
-                    .listRowBackground(Color.moraSurface)
+                    .listRowBackground(Color.primary.opacity(0.046))
             }
             if !listing.warnings.isEmpty {
                 Section { ForEach(listing.warnings, id: \.self) { Text($0).foregroundStyle(.secondary) } }
-                    .listRowBackground(Color.moraSurface)
+                    .listRowBackground(Color.primary.opacity(0.046))
             }
             Section {
                 if !loaded {
@@ -61,9 +61,9 @@ struct NativeBackupsView: View {
             } footer: {
                 Text("Последние пять копий в каждом хранилище. Локальные копии удаляются вместе с приложением — сохраните важную через «Поделиться».")
             }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
         }
-        .scrollContentBackground(.hidden).background(Color.moraBackground).tint(Color.moraMint)
+        .scrollContentBackground(.hidden).moraPreferences(.indigo).tint(Color.moraMint)
         .navigationTitle("Резервные копии")
         .toolbar {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
@@ -84,15 +84,15 @@ struct NativeBackupsView: View {
                         Text(selected.hasLibrary ? "Настройки, плейлисты, лайки и история будут восстановлены. Аудиофайлы и аккаунты в копию не входят." : "Будут восстановлены названия плейлистов и порядок песен. Аудиофайлы и аккаунты в копию не входят.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } header: { Text("Выбранная копия") }
-                        .listRowBackground(Color.moraSurface)
+                        .listRowBackground(Color.primary.opacity(0.046))
                     Section {
                         Button("Восстановить") { confirmation = selected }.disabled(busy)
                             .accessibilityIdentifier("native-backups-restore")
                         Button { share(selected) } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }.disabled(busy)
                     }
-                    .listRowBackground(Color.moraSurface)
+                    .listRowBackground(Color.primary.opacity(0.046))
                 }
-                .scrollContentBackground(.hidden).background(Color.moraBackground)
+                .scrollContentBackground(.hidden).moraPreferences(.indigo)
                 .navigationTitle("Резервная копия").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

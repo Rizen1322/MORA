@@ -32,9 +32,9 @@ struct NativeSourcesView: View {
                 Section {
                     Text(failure).foregroundStyle(.red)
                     Button("Повторить") { Task { await load(force: true) } }.disabled(busy)
-                }.listRowBackground(Color.moraSurface)
+                }.listRowBackground(Color.primary.opacity(0.046))
             }
-            if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.moraSurface) }
+            if let message { Section { Text(message).foregroundStyle(.secondary) }.listRowBackground(Color.primary.opacity(0.046)) }
             if let account {
                 connection(account)
                 if account.linked {
@@ -44,20 +44,20 @@ struct NativeSourcesView: View {
                         sourceNavRow("Поиск в Яндексе", symbol: "magnifyingglass", tint: .moraMint) { store.go("/search?src=yandex") }
                         sourceNavRow("Мои плейлисты Яндекса", symbol: "music.note.list", tint: .moraMint) { store.go("/yandex-playlists") }
                         sourceNavRow("Моя волна Яндекса", symbol: "waveform", tint: .moraGold) { store.waveSource = .yandex; store.go("/wave") }
-                    }.listRowBackground(Color.moraSurface)
+                    }.listRowBackground(Color.primary.opacity(0.046))
                 }
                 if account.hasSecret || account.connected {
                     Section {
                         Button("Отключить аккаунт", role: .destructive) { disconnecting = true }.disabled(busy)
-                    }.listRowBackground(Color.moraSurface)
+                    }.listRowBackground(Color.primary.opacity(0.046))
                 }
             } else if failure == nil { ProgressView("Проверяем подключение…").listRowBackground(Color.clear) }
             Section {
                 Text("SoundCloud, YouTube и YouTube Music доступны через поиск без подключения аккаунта.").foregroundStyle(.secondary)
-            }.listRowBackground(Color.moraSurface)
+            }.listRowBackground(Color.primary.opacity(0.046))
         }
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .moraPreferences(.moraGold)
         .tint(Color.moraMint)
         .navigationTitle("Подключения")
         .accessibilityIdentifier("native-sources-screen")
@@ -154,7 +154,7 @@ struct NativeSourcesView: View {
                 ForEach(account.docs, id: \.absoluteString) { url in Link(url.host ?? "Помощь со входом", destination: url) }
             }
         } footer: { Text("Аккаунт нужен для вашей волны, лайков и плейлистов Яндекса.") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private func credential(_ field: NativeSourceAccount.Field, _ account: NativeSourceAccount) -> some View {
@@ -175,7 +175,7 @@ struct NativeSourcesView: View {
             sync("Импорт лайков в медиатеку", "importLikes", "Коллекция Яндекса попадает в «Любимое»")
             sync("Обучение «Моей волны»", "waveFeedback", "Яндекс узнаёт, что прозвучало и что пропущено")
         } header: { Text("Синхронизация") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     /// Restored recordings are tried before the account stream; any failure falls back silently.
@@ -196,7 +196,7 @@ struct NativeSourcesView: View {
         } header: { Text("Воспроизведение") } footer: {
             Text("Если замена недоступна или длительность отличается, играет оригинал того же трека.")
         }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     private func sync(_ title: String, _ key: String, _ detail: String) -> some View {
@@ -239,7 +239,7 @@ struct NativeSourcesView: View {
                 }
             }
         } header: { Text("Любимое из Яндекса") } footer: { Text("Перенесите коллекцию лайков в MORA. Подготовка треков продолжится после закрытия этой страницы.") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
     }
 
     @MainActor private func load(force: Bool = false) async {

@@ -5,6 +5,26 @@ struct NativeImportPick: Identifiable {
     let job: String, position: Int, title: String, artist: String
 }
 
+enum MoraImportService: String, CaseIterable {
+    case spotify = "Spotify", soundcloud = "SoundCloud", yandex = "Яндекс Музыка"
+    case youtube = "YouTube / Music", apple = "Apple Music"
+
+    static func detect(_ input: String) -> Self? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("spotify:playlist:") || text.hasPrefix("spotify:album:") { return .spotify }
+        guard let url = URL(string: text), url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return nil }
+        switch host {
+        case "open.spotify.com": return .spotify
+        case "soundcloud.com", "www.soundcloud.com", "m.soundcloud.com": return .soundcloud
+        case "music.apple.com": return .apple
+        case "www.youtube.com", "youtube.com", "music.youtube.com", "m.youtube.com": return .youtube
+        case "music.yandex.ru", "music.yandex.com", "music.yandex.kz", "music.yandex.by": return .yandex
+        default: return nil
+        }
+    }
+}
+
 /// Uses the existing native row renderer; import data and actions no longer come from WebContent.
 final class NativeImportState {
     typealias Row = [String: Any]
@@ -172,10 +192,11 @@ final class NativeImportState {
             ["kind": "item", "title": value["name"] ?? "Импорт", "subtitle": value["state"] as? String == "matching" ? "Сопоставляется" : "Открыть отчёт", "act": act("openImport", ["id": value["id"] ?? ""]),
              "actions": [["title": "Удалить отчёт", "symbol": "trash", "destructive": true, "act": act("deleteImport", ["id": value["id"] ?? ""])]]]
         }
-        var page: Row = ["title": "Импорт", "sections": [audio, ["title": "Плейлист из сервиса", "footer": "Яндекс Музыка, Spotify, Apple Music, YouTube, SoundCloud или CSV, JSON, M3U. С подключённым Яндексом его треки переносятся напрямую.", "rows": [
-            ["kind": "field", "key": "url", "title": "Ссылка на плейлист", "placeholder": "https://open.spotify.com/playlist/…"], button("Прочитать", "importUrl"),
+        var page: Row = ["title": "Импорт", "sections": [["title": "Плейлист из сервиса", "footer": "Перед сохранением можно проверить совпадения и вручную выбрать версии треков.", "rows": [
+            ["kind": "field", "key": "url", "title": "Ссылка на плейлист", "placeholder": "https://open.spotify.com/playlist/…"], ["kind": "button", "title": "Проверить плейлист", "style": "primary", "act": act("importUrl")]]],
+            ["title": "Другие способы", "rows": [
             ["kind": "file", "title": "Файл плейлиста (CSV, M3U, JSON)", "types": ["csv", "json", "m3u", "m3u8", "txt"], "act": act("importFile")],
-            ["kind": "link", "title": "Плейлисты Яндекса", "path": "/yandex-playlists", "symbol": "music.note.list"]]], ["title": "Недавние импорты", "rows": recent]]]
+            ["kind": "link", "title": "Плейлисты Яндекса", "path": "/yandex-playlists", "symbol": "music.note.list"]]], audio, ["title": "Недавние импорты", "rows": recent]]]
         if jobs.contains(where: { $0["state"] as? String == "matching" }) { page["refresh"] = 2.0 }
         return page
     }

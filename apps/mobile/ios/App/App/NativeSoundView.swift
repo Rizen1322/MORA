@@ -25,7 +25,7 @@ struct NativeSoundView: View {
                 Section {
                     Text(failure).foregroundStyle(.red)
                     Button("Обновить настройки") { Task { await load() } }.disabled(busy || editing)
-                }.listRowBackground(Color.moraSurface)
+                }.listRowBackground(Color.primary.opacity(0.046))
             }
             if let sound {
                 let eqActive = pendingEnabled ?? sound.enabled
@@ -34,7 +34,7 @@ struct NativeSoundView: View {
                     sliderRow("Предусиление", detail: String(format: "%+.1f дБ", draftPreamp ?? sound.preamp),
                               draft: $draftPreamp, committed: sound.preamp, range: NativeSoundState.preampRange,
                               step: 0.5, identifier: "native-sound-preamp") { .preamp($0) }
-                }.listRowBackground(Color.moraSurface)
+                }.listRowBackground(Color.primary.opacity(0.046))
                 playbackSection(sound)
                 stageSection(sound)
                 Section("Полосы") {
@@ -42,11 +42,11 @@ struct NativeSoundView: View {
                         band(index, sound)
                             .opacity(eqActive ? 1 : 0.45)
                     }
-                }.listRowBackground(Color.moraSurface)
+                }.listRowBackground(Color.primary.opacity(0.046))
             } else if failure == nil { ProgressView("Загружаем настройки звука…").listRowBackground(Color.clear) }
         }
         .scrollContentBackground(.hidden)
-        .background(Color.moraBackground)
+        .moraPreferences(.cyan)
         .tint(Color.moraMint)
         .navigationTitle("Звук")
         .accessibilityIdentifier("native-sound-screen")
@@ -85,7 +85,7 @@ struct NativeSoundView: View {
             )
             .listRowSeparator(.hidden)
         } footer: { Text("Вывод звука (AirPlay, Bluetooth) выбирается кнопкой в плеере.") }
-            .listRowBackground(Color.moraSurface)
+            .listRowBackground(Color.primary.opacity(0.046))
             .disabled(busy || editing)
     }
     private func playbackSection(_ sound: NativeSoundState) -> some View {
@@ -119,7 +119,7 @@ struct NativeSoundView: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: dirty)
-        .listRowBackground(Color.moraSurface)
+        .listRowBackground(Color.primary.opacity(0.046))
     }
     private func stageSection(_ sound: NativeSoundState) -> some View {
         let balanceValue = draftBalance ?? sound.balance
@@ -161,7 +161,7 @@ struct NativeSoundView: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: dirty)
-        .listRowBackground(Color.moraSurface)
+        .listRowBackground(Color.primary.opacity(0.046))
     }
     private func displayedGains(_ sound: NativeSoundState) -> [Double] {
         let presetGains: [Double]? = pendingPreset.flatMap { index in
