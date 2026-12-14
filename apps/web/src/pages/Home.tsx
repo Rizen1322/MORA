@@ -71,14 +71,16 @@ export function WaveHero() {
 function MoraWaveHero({ source }: { source: MoraWaveSource }) {
   const { t, tr } = useT();
   const radio = useRadio();
-  const p = useApp(useShallow((s) => ({ context: s.player.context, status: s.player.status, waveLoading: s.player.waveLoading, error: s.player.error })));
+  const p = useApp(useShallow((s) => ({ context: s.player.context, status: s.player.status, waveLoading: s.player.waveLoading, waveLoadingSource: s.player.waveLoadingSource, error: s.player.error })));
   const tracks = useApp((s) => s.order.length);
   const connected = useApp(yandexWaveAvailable);
   const canResume = useApp(s => !!s.player.resumableWaveSources?.includes(source));
   const selectedActive = source === 'online' ? radio.active || p.context?.type === 'online-radio'
     : p.context?.type === (source === 'yandex' ? 'yandex-wave' : 'wave');
   const playing = selectedActive && (p.status === 'playing' || p.status === 'buffering');
-  const busy = source === 'online' ? radio.loading : p.waveLoading;
+  const busy = source === 'online'
+    ? (p.waveLoading && (!p.waveLoadingSource || p.waveLoadingSource === 'online')) || (!controller.autonomousRadio && radio.loading)
+    : p.waveLoading && (!p.waveLoadingSource || p.waveLoadingSource === source);
   const playLabel = busy ? tr('Подбираю…', 'Picking tracks…') : playing ? tr('Пауза', 'Pause') : selectedActive ? tr('Продолжить', 'Resume') : canResume ? tr('Продолжить волну', 'Resume My Wave') : tr('Слушать волну', 'Play My Wave');
   const sourceLabel = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : source === 'online' ? tr('Онлайн-радио', 'Online radio') : tr('Моя коллекция', 'My library');
   return (

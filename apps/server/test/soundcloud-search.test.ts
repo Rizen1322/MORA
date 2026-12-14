@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { getSoundCloudArtist, parseSoundCloudSearch, searchSoundCloud, setSoundCloudTransport } from '../src/public/soundcloud.ts';
+import { getSoundCloudArtist, parseSoundCloudSearch, relatedSoundCloud, searchSoundCloud, setSoundCloudTransport } from '../src/public/soundcloud.ts';
 
 const ID = 'a'.repeat(32);
 const entry = { id: 123, kind: 'track', title: 'Верить', duration: 208738, streamable: true,
@@ -128,4 +128,33 @@ it('loads a public artist shelf only when profile id and canonical permalink agr
   await expect(getSoundCloudArtist('123')).rejects.toThrow('не подтверждён');
   fetcher.mockImplementation(fakeApi());
   await expect(searchSoundCloud('Yanix')).resolves.toHaveLength(1);
+});
+
+it('loads SoundCloud related tracks, filters DRM/invalid tracks, and backs off on outages', async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn<typeof fetch>(async (url) => {
+    const u = String(url);
+    if (u === 'https://soundcloud.com/') return new Response('<script src="https://a-v2.sndcdn.com/assets/55-ab.js"></script>');
+    if (u.includes('/assets/')) return new Response(`client_id:"${ID}"`);
+    if (u.includes('/tracks/123/related?')) {
+      return Response.json({
+        collection: [
+          { ...entry, id: 777, title: 'Related Open', media: { transcodings: [{ format: { protocol: 'hls' } }] } },
+          { ...entry, id: 888, title: 'Related DRM', media: { transcodings: [{ format: { protocol: 'ctr-encrypted-hls' } }] } },
+        ],
+      });
+    }
+    throw new Error(`unexpected ${u}`);
+  });
+  setSoundCloudTransport(fetcher);
+  await expect(relatedSoundCloud('bad-id')).rejects.toThrow('Некорректный ID');
+  const items = await relatedSoundCloud('123');
+  expect(items.map((t) => t.id)).toEqual(['777']);
+
+  fetcher.mockResolvedValueOnce(new Response('', { status: 429 }));
+  await expect(relatedSoundCloud('123')).rejects.toThrow('429');
+  await expect(relatedSoundCloud('123')).rejects.toThrow('временно');
+  await vi.advanceTimersByTimeAsync(30_000);
+  const afterBackoff = await relatedSoundCloud('123');
+  expect(afterBackoff.map((t) => t.id)).toEqual(['777']);
 });

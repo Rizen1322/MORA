@@ -26,10 +26,11 @@ async function resolveSeed(seed: { title: string; artist: string }, signal: Abor
 /** Multi-seed service candidates, filtered/ranked locally with current reactions on every refill. */
 export async function startRadio(seed?: { title: string; artist: string }): Promise<void> {
   if (controller.autonomousRadio) {
+    const request = ++startRequest;
     useRadio.setState({ loading: true, error: null });
     try { await controller.startDesktopStation({ kind: 'online', ...(seed ? { seed } : { resume: true }) }); }
-    catch (e) { const error = (e as Error).message; useRadio.setState({ error }); useApp.getState().toast(error, 'error'); }
-    finally { useRadio.setState({ loading: false }); }
+    catch (e) { if (request === startRequest) { const error = (e as Error).message; useRadio.setState({ error }); useApp.getState().toast(error, 'error'); } }
+    finally { if (request === startRequest) useRadio.setState({ loading: false }); }
     return;
   }
   const request = ++startRequest, intent = controller.intentVersion;

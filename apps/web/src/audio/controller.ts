@@ -46,6 +46,7 @@ export interface PlayerSnapshot {
   /** logId arrives once the server stored the row; rating is the listener's verdict on it. */
   lastTransition: { plan: TransitionPlan; outcome: Record<string, unknown>; at: number; logId?: number; rating?: TransitionRating | null; ratingReason?: TransitionRatingReason | null } | null;
   waveLoading: boolean;
+  waveLoadingSource?: NativeRadioConfig['kind'] | null;
   waveRefillError?: string | null;
   resumableWaveSources?: NativeRadioConfig['kind'][];
   /** The finite queue ends: label of the station being chosen to continue it. */
@@ -215,6 +216,7 @@ export class PlayerController {
     nextPending: [],
     lastTransition: null,
     waveLoading: false,
+    waveLoadingSource: null,
     engineReady: false,
     sampleRate: 48000,
   };
@@ -346,16 +348,16 @@ export class PlayerController {
 
   async startDesktopStation(station: NativeRadioConfig, context?: PlayContext): Promise<void> {
     if (!desktop?.nativeMix?.startStation) return;
-    const intent = ++this.previewRevision;
+    ++this.previewRevision;
     const nativeRevision = ++this.nativeRevision;
     this.nativeAbort.abort(); this.nativeAbort = new AbortController(); this.nativePendingEntry = null;
     this.queueRevision++; this.resetWaveBuffer();
-    await this.hydrateDesktopAudio();
-    await this.ensureEngine();
-    if (intent !== this.previewRevision || nativeRevision !== this.nativeRevision) return;
     this.nativeStarting = true;
-    this.set({ waveLoading: true, waveRefillError: null, error: null });
+    this.set({ waveLoading: true, waveLoadingSource: station.kind, waveRefillError: null, error: null });
     try {
+      await this.hydrateDesktopAudio();
+      await this.ensureEngine();
+      if (nativeRevision !== this.nativeRevision) return;
       const state = await desktop.nativeMix.startStation({ ...station, offline: this.offlineOnly || undefined }, { sampleRate: NATIVE_SR, position: 0, ...this.nativeSettings() });
       // Pause, seek or a settings save also bump previewRevision; only a newer native start supersedes this one.
       if (nativeRevision !== this.nativeRevision) return;
@@ -371,7 +373,7 @@ export class PlayerController {
       this.onNativeState(state); this.nativePoll(state.sampleRate); this.scheduleSave();
     } catch (e) {
       if (nativeRevision === this.nativeRevision) { this.set({ error: (e as Error).message }); throw e; }
-    } finally { if (nativeRevision === this.nativeRevision) { this.nativeStarting = false; this.set({ waveLoading: false }); } }
+    } finally { if (nativeRevision === this.nativeRevision) { this.nativeStarting = false; this.set({ waveLoading: false, waveLoadingSource: null }); } }
   }
 
   async configureDesktopStation(station: NativeRadioConfig, context?: PlayContext): Promise<void> {
@@ -465,6 +467,7 @@ export class PlayerController {
     if (!desktopNative) { this.finishPlay(endReason); this.nativeAt = -1; this.nativeQueuePollRevision = undefined; }
     this.set({ ...(!desktopNative || this.nativeAt < 0 ? { index, position: seconds, duration: this.track(entry.trackId)?.duration ?? 0 } : {}),
       status: startPaused ? 'paused' : 'loading',
+      waveLoading: false, waveLoadingSource: null,
       transition: null, nextPlan: null, nextPending: [], error: null });
     this.focusAnalysis();
     try {
@@ -719,7 +722,7 @@ export class PlayerController {
       this.nativeFiles.clear();
       this.nativeTracks = [];
       this.finishPlay('error');
-      this.set({ status: 'idle' });
+      this.set({ status: 'idle', waveLoading: false, waveLoadingSource: null });
       if (s.failed) this.notify('Нативное воспроизведение остановилось с ошибкой. Нажмите Play, чтобы продолжить.', 'error');
       return;
     }
@@ -1348,7 +1351,7 @@ export class PlayerController {
     const epoch = this.waveEpoch;
     await this.ensureEngine();
     if (revision !== this.previewRevision) return;
-    this.set({ waveLoading: true, waveRefillError: null, error: null });
+    this.set({ waveLoading: true, waveLoadingSource: kind, waveRefillError: null, error: null });
     try {
       let entries: QueueEntry[] = [];
       if (kind === 'yandex') {
@@ -1380,7 +1383,7 @@ export class PlayerController {
       this.notify((e as Error).message, 'error');
     } finally {
       if (epoch === this.waveEpoch) {
-        this.set({ waveLoading: false });
+        this.set({ waveLoading: false, waveLoadingSource: null });
         if (this.isWave()) void this.topUpWave();
       }
     }

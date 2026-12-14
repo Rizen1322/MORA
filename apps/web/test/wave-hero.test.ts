@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const h = vi.hoisted(() => ({
-  app: { player: { context: null as { type: string } | null, status: 'playing', waveLoading: false, error: null }, order: [] as string[], providers: [] },
+  app: { player: { context: null as { type: string } | null, status: 'playing', waveLoading: false, waveLoadingSource: null as 'own' | 'yandex' | 'online' | null, error: null }, order: [] as string[], providers: [] },
   radio: { active: false, loading: false },
 }));
 vi.mock('../src/store/app.ts', () => ({ controller: {}, trackOf: vi.fn(), useApp: Object.assign((select: any) => select(h.app), { subscribe: vi.fn() }) }));
@@ -42,5 +42,14 @@ describe('home radio playback control', () => {
     expect(html).toContain('Моя коллекция');
     expect(html).toContain('Слушать волну');
     expect(html).not.toContain('Пауза');
+  });
+
+  it('does not mark Yandex wave busy while online radio is loading', () => {
+    h.app.player.context = null;
+    h.app.player.waveLoading = true;
+    h.app.player.waveLoadingSource = 'online';
+    h.app.providers = [{ id: 'yandex', status: 'connected' }] as any;
+    const html = renderToStaticMarkup(createElement(WaveHero));
+    expect(html).not.toContain('Подбираю…');
   });
 });

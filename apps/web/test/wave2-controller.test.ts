@@ -203,4 +203,54 @@ describe('Wave 2 controller mixNow and overrideNextStyle', () => {
       if (h.saveTimer) clearTimeout(h.saveTimer);
     }
   });
+
+  it('clears waveLoading when online startDesktopStation is superseded by Yandex wave', async () => {
+    let releaseOnline!: () => void;
+    const startStation = vi.fn(async (station: { kind: string }) => {
+      if (station.kind === 'online') {
+        await new Promise<void>((resolve) => { releaseOnline = resolve; });
+      }
+      return {
+        active: true,
+        playing: true,
+        index: 0,
+        position: 0,
+        duration: 180,
+        sampleRate: 48000,
+        queueToken: 'yandex-tok',
+        entryId: 'y-1',
+        queue: [{ entryId: 'y-1', trackId: 'a', origin: 'yandex' }],
+        context: { type: 'yandex-wave', label: 'Моя волна Яндекса' },
+        station: { kind: 'yandex' },
+        currentTrack: { entryId: 'y-1', trackId: 'a', title: 'a', artist: '', totalFrames: 180 * 48000, gainDb: 0 },
+      };
+    });
+    bridge.nativeMix = { startStation, state: vi.fn(async () => ({ active: true, playing: true, index: 0, position: 0, duration: 180, sampleRate: 48000 })) };
+    vi.stubGlobal('window', {
+      automixDesktop: bridge,
+      moraNativePlayback: { mix: bridge.nativeMix },
+    });
+    const tracks = new Map([['a', { id: 'a', title: 'a', duration: 180, status: 'ok', analysis: {} } as Track]]);
+    const controller = new PlayerController((id) => tracks.get(id), vi.fn());
+    const h = controller as unknown as { ensureEngine: () => Promise<void>; nativePoll: () => void; saveTimer: ReturnType<typeof setTimeout> | null };
+    h.ensureEngine = vi.fn(async () => {});
+    h.nativePoll = vi.fn();
+    try {
+      const online = controller.startDesktopStation({ kind: 'online' });
+      await vi.waitFor(() => expect(releaseOnline).toBeDefined());
+      expect(controller.state.waveLoading).toBe(true);
+      expect(controller.state.waveLoadingSource).toBe('online');
+
+      await controller.startDesktopStation({ kind: 'yandex' });
+      expect(controller.state.waveLoading).toBe(false);
+      expect(controller.state.waveLoadingSource).toBeNull();
+      expect(controller.state.context?.type).toBe('yandex-wave');
+
+      releaseOnline();
+      await online;
+      expect(controller.state.waveLoading).toBe(false);
+    } finally {
+      if (h.saveTimer) clearTimeout(h.saveTimer);
+    }
+  });
 });

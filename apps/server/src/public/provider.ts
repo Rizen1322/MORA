@@ -11,7 +11,7 @@ import { sha256File, type Library, type SourceRow } from '../library.ts';
 import { makeInfo } from '../providers/base.ts';
 import type { Capabilities, ExternalTrack, Provider, ProviderInfo } from '../providers/types.ts';
 import { rank, versionLabels, type VersionLabel } from './match.ts';
-import { searchSoundCloud } from './soundcloud.ts';
+import { relatedSoundCloud, searchSoundCloud } from './soundcloud.ts';
 import { radioCandidates } from './radio-candidates.ts';
 import { searchYtm, type YtmItem } from './ytmusic.ts';
 import { ResolverError, type Priority, type YtDlp } from './ytdlp.ts';
@@ -72,6 +72,8 @@ export class PublicMusic {
   private seen = new Lru<PublicTrack>(3000, 6 * 3600_000);
   private preparations = new SharedPreparation<string>();
   private searchJobs = new SharedPreparation<PublicTrack[]>();
+  private scRadio = new Lru<PublicTrack[]>(64, 5 * 60_000);
+  private scRadioJobs = new SharedPreparation<PublicTrack[]>();
   /** Who still waits for each running transfer; aborts it once all have left. */
   private transferListeners = new SharedPreparation<string, PublicTransfer>();
   private covers = new Map<string, Promise<string | null>>();
@@ -198,6 +200,21 @@ export class PublicMusic {
     const items = candidates.map((x) => this.fromYtm(x, x.kind === 'video' ? 'youtube' : 'ytmusic'));
     for (const t of items) this.seen.set(`youtube:${t.externalId}`, t);
     return items;
+  }
+
+  async radioSoundCloud(trackId: string, signal?: AbortSignal): Promise<PublicTrack[]> {
+    if (!validExternalId('soundcloud', trackId)) throw new Error('Некорректный ID');
+    const cached = this.scRadio.get(trackId);
+    if (cached) return cached;
+    return this.scRadioJobs.run(trackId, { signal }, async (workerSignal) => {
+      const found = await relatedSoundCloud(trackId, 20, workerSignal);
+      const items = found
+        .map((x) => this.fromYtdlp(x, 'soundcloud'))
+        .filter((x): x is PublicTrack => !!x && !(x.duration > 15 * 60));
+      for (const t of items) this.seen.set(`soundcloud:${t.externalId}`, t);
+      if (items.length) this.scRadio.set(trackId, items);
+      return items;
+    });
   }
 
   /** Library rows already bound to these recordings (provider + external id). */

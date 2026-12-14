@@ -10,6 +10,28 @@ import { hasNativeInternalAuth } from '../native-sources.ts';
 
 type Body = { kind: 'own' | 'yandex' | 'online'; offline?: boolean; session?: string[]; seed?: { title: string; artist: string }; anchor?: 'seed'; currentId?: string; exclude: string[]; count?: number; yandexSessionId?: string; yandexBatchId?: string | null };
 
+function interleave<T>(a: T[], b: T[]): T[] {
+  const out: T[] = [];
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (i < a.length) out.push(a[i]);
+    if (i < b.length) out.push(b[i]);
+  }
+  return out;
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Отменено'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Отменено'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
+
 export function registerNativeStationRoutes(app: FastifyInstance, s: Services): void {
   const advance = async (req: FastifyRequest<{ Body: Body }>, reply: FastifyReply, mobile: boolean) => {
     const b = req.body;
@@ -62,28 +84,53 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       const seeds = pinned ? [] : tasteSeeds(library, history.length ? history[0].started_at : 0);
       const primary = pinned ?? (initial && b.seed ? b.seed : (b.currentId ? byId.get(b.currentId) : undefined) ?? seeds.shift() ?? b.seed);
       if (!primary) return reply.code(mobile ? 422 : 502).send({ error: 'Поставьте лайк или выберите основу радио' });
-      const resolved = await Promise.allSettled([primary, ...seeds.slice(0, 2)].map(async seed => (await s.publicMusic.search('ytmusic', `${seed.artist} ${seed.title}`.trim(), abort.signal)).find(t => t.playable)));
+      const hasScRadio = typeof s.publicMusic.radioSoundCloud === 'function';
+      const [resolved, scResolved] = await Promise.all([
+        Promise.allSettled([primary, ...seeds.slice(0, 2)].map(async seed => (await s.publicMusic.search('ytmusic', `${seed.artist} ${seed.title}`.trim(), abort.signal)).find(t => t.playable))),
+        hasScRadio
+          ? Promise.allSettled([primary, ...seeds.slice(0, 1)].map(async seed => {
+              const seedId = 'id' in seed && typeof seed.id === 'string' ? seed.id : null;
+              const existing = seedId ? s.lib.sources(seedId).find(src => src.provider === 'soundcloud' && src.kind === 'remote' && src.external_id) : undefined;
+              if (existing?.external_id) return { id: existing.external_id, track: undefined as PublicTrack | undefined };
+              const hit = (await s.publicMusic.search('soundcloud', `${seed.artist} ${seed.title}`.trim(), abort.signal)).find(t => t.playable && t.audioProvider === 'soundcloud');
+              return hit ? { id: hit.externalId, track: hit } : undefined;
+            }))
+          : Promise.resolve([] as PromiseSettledResult<{ id: string; track: PublicTrack | undefined } | undefined>[]),
+      ]);
       abort.signal.throwIfAborted();
       const found = resolved.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : []);
-      const first = resolved[0].status === 'fulfilled' ? resolved[0].value : undefined;
+      const scHits = scResolved.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : []);
+      const scIds = scHits.map(h => h.id);
+      const scFound = scHits.flatMap(h => h.track ? [h.track] : []);
+      const first = (resolved[0].status === 'fulfilled' ? resolved[0].value : undefined) ?? (scResolved[0]?.status === 'fulfilled' ? scResolved[0].value?.track : undefined);
       if (initial && b.seed && !first) throw new Error('Не нашли начальную песню для радио');
-      if (!found.length) {
-        if (resolved.every(r => r.status === 'rejected')) throw new Error('YouTube Music не отвечает. Проверьте интернет или VPN и попробуйте снова.');
+      if (!found.length && !scIds.length) {
+        if (resolved.every(r => r.status === 'rejected') && scResolved.every(r => r.status === 'rejected'))
+          throw new Error('YouTube Music и SoundCloud не отвечают. Проверьте интернет или VPN и попробуйте снова.');
         return reply.code(mobile ? 422 : 502).send({ error: pinned ? 'Не нашли похожих песен. Попробуйте позже или другой трек.' : 'Не нашли основу радио' });
       }
-      const results = await Promise.allSettled([...new Set(found.map(t => t.externalId))].slice(0, 3).map(id => s.publicMusic.radio(id, abort.signal)));
+      const [results, scResults] = await Promise.all([
+        Promise.allSettled([...new Set(found.map(t => t.externalId))].slice(0, 3).map(id => s.publicMusic.radio(id, abort.signal))),
+        typeof s.publicMusic.radioSoundCloud === 'function'
+          ? Promise.allSettled([...new Set(scIds)].slice(0, 2).map(id => s.publicMusic.radioSoundCloud(id, abort.signal)))
+          : Promise.resolve([] as PromiseSettledResult<PublicTrack[]>[]),
+      ]);
       abort.signal.throwIfAborted();
-      const pool = results.flatMap(r => r.status === 'fulfilled' ? r.value.map(t => ({ ...t, libraryTrackId: t.libraryTrackId ?? null })) : []);
+      const ytmPool = results.flatMap(r => r.status === 'fulfilled' ? r.value.map(t => ({ ...t, libraryTrackId: t.libraryTrackId ?? null })) : []);
+      const scPool = scResults.flatMap(r => r.status === 'fulfilled' ? r.value.filter(t => !(t.duration > 15 * 60)).map(t => ({ ...t, libraryTrackId: t.libraryTrackId ?? null })) : []);
+      const pool = interleave(ytmPool, scPool);
+      const allFound = [...found, ...scFound];
       let picks: PublicTrack[];
       if (initial && b.seed && first) {
         if (!rankRadio([first], library, new Set(), [], settings, primary, Infinity).length) throw new Error('Эта песня отмечена дизлайком');
         seen.add(radioIdentity(first)); seen.add(`${first.audioProvider}:${first.externalId}`);
-        picks = [first, ...rankRadio([...found.slice(1), ...pool], library, seen, [first.artist], settings, primary)];
+        picks = [first, ...rankRadio([...allFound.filter(t => t !== first), ...pool], library, seen, [first.artist], settings, primary)];
       } else {
-        for (const t of found) { seen.add(radioIdentity(t)); seen.add(`${t.audioProvider}:${t.externalId}`); }
+        for (const t of allFound) { seen.add(radioIdentity(t)); seen.add(`${t.audioProvider}:${t.externalId}`); }
         picks = rankRadio(pool, library, seen, recentArtists, settings, primary);
       }
-      if (!picks.length && !results.every(r => r.status === 'rejected'))
+      const allRadioResults = [...results, ...scResults];
+      if (!picks.length && !allRadioResults.every(r => r.status === 'rejected'))
         return reply.code(mobile ? 422 : 502).send({ error: 'Пока нет свежих рекомендаций' });
       if (!picks.length) throw new Error('Сервис рекомендаций не ответил');
       const entries: { trackId: string; entryId: string; origin: 'wave' }[] = [];
@@ -91,7 +138,7 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       for (let at = 0; at < Math.min(picks.length, count + 3) && entries.length < count;) {
         const batch = picks.slice(at, Math.min(count + 3, at + count - entries.length));
         at += batch.length;
-        const prepared = await Promise.allSettled(batch.map(async t => ({ trackId: await s.publicMusic.prepareProgressive(t.audioProvider, t.externalId), entryId: randomUUID(), origin: 'wave' as const })));
+        const prepared = await Promise.allSettled(batch.map(async t => ({ trackId: await raceAbort(s.publicMusic.prepareProgressive(t.audioProvider, t.externalId), abort.signal), entryId: randomUUID(), origin: 'wave' as const })));
         abort.signal.throwIfAborted();
         for (const result of prepared) {
           if (result.status === 'fulfilled') entries.push(result.value);

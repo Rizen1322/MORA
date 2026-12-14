@@ -372,3 +372,31 @@ it('allows playing an explicitly requested disliked track once without blocking 
     expect(audio.command).toHaveBeenCalledWith(expect.objectContaining({ cmd: 'start', token: expect.stringContaining('next-ok#') }));
   } finally { await host.stop(); }
 });
+
+it('cancels an in-flight online radio start when switching to Yandex wave', async () => {
+  const { host, fetcher } = setup();
+  const original = fetcher.getMockImplementation()!;
+  let releaseOnlinePcm: (() => void) | undefined;
+  fetcher.mockImplementation(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/internal/desktop/pcm-source' && JSON.parse(String(init?.body)).trackId === 'radio-1') {
+      await new Promise<void>((resolve, reject) => {
+        releaseOnlinePcm = resolve;
+        init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+      });
+    }
+    return original(url, init);
+  });
+  try {
+    const online = host.startStation({ kind: 'online' }, { position: 0, sampleRate: 48000 });
+    await vi.waitFor(() => expect(releaseOnlinePcm).toBeDefined());
+    const yandex = await host.startStation({ kind: 'yandex' }, { position: 0, sampleRate: 48000 });
+    await expect(online).rejects.toThrow();
+    expect(yandex.station?.kind).toBe('yandex');
+    expect(host.state().station?.kind).toBe('yandex');
+    expect(host.state().currentTrack?.trackId).toBe('radio-2');
+  } finally {
+    releaseOnlinePcm?.();
+    await host.stop();
+  }
+});

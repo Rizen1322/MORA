@@ -156,3 +156,76 @@ it('rechecks committed local dislikes after a Yandex station request completes',
     expect(response.json().entries.map((e: { trackId: string }) => e.trackId)).toEqual(['safe']);
   } finally { await app.close(); }
 });
+
+it('interleaves SoundCloud related tracks into online wave and respects dislikes/spacing', async () => {
+  const app = Fastify();
+  const yt = (id: string, artist: string) => ({ externalId: id, title: id, artist, playable: true, audioProvider: 'youtube', duration: 180 });
+  const sc = (id: string, artist: string) => ({ externalId: id, title: id, artist, playable: true, audioProvider: 'soundcloud', duration: 180 });
+  const library = [
+    { id: 'liked-sc', title: 'seed', artist: 'Artist A', reaction: 1, status: 'ok', addedAt: 1, playCount: 5, lastPlayedAt: null },
+    { id: 'disliked-sc', title: 'sc-blocked', artist: 'Blocked Artist', reaction: -1, status: 'ok', addedAt: 1, playCount: 1, lastPlayedAt: null },
+  ];
+  const radio = vi.fn(async () => [yt('yt-1', 'Artist Y1'), yt('yt-2', 'Artist Y2')]);
+  const radioSoundCloud = vi.fn(async () => [sc('sc-blocked', 'Blocked Artist'), sc('sc-1', 'Artist S1')]);
+  const prepareProgressive = vi.fn(async (provider: string, id: string) => `${provider}-${id}`);
+  const services = {
+    cfg: { desktopPlaybackToken: 'secret' },
+    db: { prepare: () => ({ get: () => undefined, all: () => [] }) },
+    lib: {
+      listDTO: () => library,
+      sources: (id: string) => id === 'liked-sc' ? [{ provider: 'soundcloud', kind: 'remote', external_id: '9001' }] : [],
+    },
+    publicMusic: {
+      search: vi.fn(async (source: string) => source === 'ytmusic' ? [yt('yt-seed', 'Artist A')] : []),
+      radio,
+      radioSoundCloud,
+      prepareProgressive,
+    },
+  } as unknown as Services;
+  registerNativeStationRoutes(app, services);
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/internal/desktop/station-next',
+      headers: { 'x-mora-desktop-token': 'secret' },
+      payload: { kind: 'online', exclude: [], count: 3 },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(radioSoundCloud).toHaveBeenCalledWith('9001', expect.any(AbortSignal));
+    const ids = response.json().entries.map((e: { trackId: string }) => e.trackId);
+    expect(ids).toContain('youtube-yt-1');
+    expect(ids).toContain('soundcloud-sc-1');
+    expect(ids).not.toContain('soundcloud-sc-blocked');
+  } finally { await app.close(); }
+});
+
+it('falls back to SoundCloud recommendations in online wave when YouTube Music fails', async () => {
+  const app = Fastify();
+  const sc = (id: string, artist: string) => ({ externalId: id, title: id, artist, playable: true, audioProvider: 'soundcloud', duration: 200 });
+  const prepareProgressive = vi.fn(async (provider: string, id: string) => `${provider}-${id}`);
+  const services = {
+    cfg: { desktopPlaybackToken: 'secret' },
+    db: { prepare: () => ({ get: () => undefined, all: () => [] }) },
+    lib: { listDTO: () => [], sources: () => [] },
+    publicMusic: {
+      search: vi.fn(async (source: string) => {
+        if (source === 'ytmusic') throw new Error('YTM timeout');
+        return [sc('101', 'SC Seed')];
+      }),
+      radio: vi.fn(async () => []),
+      radioSoundCloud: vi.fn(async () => [sc('202', 'SC Next')]),
+      prepareProgressive,
+    },
+  } as unknown as Services;
+  registerNativeStationRoutes(app, services);
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/internal/desktop/station-next',
+      headers: { 'x-mora-desktop-token': 'secret' },
+      payload: { kind: 'online', seed: { title: 'track', artist: 'SC Seed' }, exclude: [], count: 2 },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().entries.map((e: { trackId: string }) => e.trackId)).toEqual(['soundcloud-101', 'soundcloud-202']);
+  } finally { await app.close(); }
+});

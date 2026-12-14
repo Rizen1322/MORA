@@ -70,7 +70,7 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
   const radio = useRadio();
   const p = useApp(useShallow((s) => ({
     context: s.player.context, error: s.player.error, index: s.player.index, nextPlan: s.player.nextPlan, queue: s.player.queue,
-    status: s.player.status, waveLoading: s.player.waveLoading, waveRefillError: s.player.waveRefillError,
+    status: s.player.status, waveLoading: s.player.waveLoading, waveLoadingSource: s.player.waveLoadingSource, waveRefillError: s.player.waveRefillError,
   })));
   const settings = useApp((s) => s.settings);
   const save = useApp((s) => s.saveSettings);
@@ -97,6 +97,9 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
   const mode = settings?.wave.mode ?? 'normal';
   const moodIndex = Math.max(0, MOODS.findIndex((m) => m.id === mood));
   const unavailable = source === 'own' ? !count : source === 'yandex' ? !yandexConnected : false;
+  const loadingSelected = source === 'online'
+    ? (p.waveLoading && (!p.waveLoadingSource || p.waveLoadingSource === 'online')) || (!controller.autonomousRadio && radio.loading)
+    : p.waveLoading && (!p.waveLoadingSource || p.waveLoadingSource === source);
   const update = async (patch: Partial<NonNullable<typeof settings>['wave']>) => {
     setSaving(true);
     try { await save({ wave: { mood, diversity, mode, ...patch } }); }
@@ -109,9 +112,9 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
       <h2 id="wave-station">{tr('Источник', 'Source')}</h2>
       <WaveSources source={source} setSource={setSource} />
       <div className="ws-launch-row">
-        <button className="ws-launch" disabled={!selectedActive && (p.waveLoading || radio.loading || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
+        <button className="ws-launch" disabled={!selectedActive && (loadingSelected || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
           {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}
-          {selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : p.waveLoading || radio.loading ? tr('Подбираю музыку…', 'Picking music…') : canResume ? tr('Продолжить волну', 'Resume My Wave') : source === 'online' ? tr('Включить радио', 'Start radio') : tr('Поймать волну', 'Start My Wave')}
+          {selectedActive ? playing ? tr('Пауза', 'Pause') : tr('Продолжить', 'Resume') : loadingSelected ? tr('Подбираю музыку…', 'Picking music…') : canResume ? tr('Продолжить волну', 'Resume My Wave') : source === 'online' ? tr('Включить радио', 'Start radio') : tr('Поймать волну', 'Start My Wave')}
         </button>
         {selectedActive && <button className="ws-skip" aria-label={tr('Другой трек', 'Skip track')} onClick={() => void controller.nextTrack()}><SkipForward size={22} weight="fill" /></button>}
       </div>

@@ -8,6 +8,7 @@ let client: { id: string; until: number } | null = null;
 let clientLookup = new SharedPreparation<string>();
 let retryAt = 0;
 let artistRetryAt = 0;
+let relatedRetryAt = 0;
 
 /** Desktop supplies Chromium networking, like YouTube Music. */
 export function setSoundCloudTransport(fetcher: typeof fetch): void {
@@ -16,6 +17,7 @@ export function setSoundCloudTransport(fetcher: typeof fetch): void {
   clientLookup = new SharedPreparation();
   retryAt = 0;
   artistRetryAt = 0;
+  relatedRetryAt = 0;
 }
 
 class SoundCloudStatusError extends Error {
@@ -169,6 +171,31 @@ export async function searchSoundCloud(query: string, limit = 15, signal?: Abort
     return result;
   } catch (e) {
     if (!signal?.aborted && hasOutage(e, ctl.signal)) retryAt = Date.now() + 30_000;
+    throw signal?.aborted ? new Error('Отменено') : e;
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+}
+
+/** Related tracks from SoundCloud's public track radio endpoint. */
+export async function relatedSoundCloud(id: string, limit = 20, signal?: AbortSignal): Promise<Json[]> {
+  if (!/^\d{1,20}$/.test(id)) throw new Error('Некорректный ID трека SoundCloud');
+  if (signal?.aborted) throw new Error('Отменено');
+  if (Date.now() < relatedRetryAt) throw new Error('SoundCloud: рекомендации временно недоступны');
+  const ctl = new AbortController();
+  const abort = () => ctl.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, 4000);
+  try {
+    const cid = await clientId(ctl.signal);
+    const count = Math.min(25, Math.max(1, Math.trunc(limit) || 20));
+    const params = new URLSearchParams({ client_id: cid, limit: String(count), linked_partitioning: '1' });
+    const result = parseSoundCloudSearch(
+      JSON.parse(await text(`https://api-v2.soundcloud.com/tracks/${id}/related?${params}`, ctl.signal, 2 << 20)),
+      count,
+    );
+    relatedRetryAt = 0;
+    return result;
+  } catch (e) {
+    if (!signal?.aborted && hasOutage(e, ctl.signal)) relatedRetryAt = Date.now() + 30_000;
     throw signal?.aborted ? new Error('Отменено') : e;
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }

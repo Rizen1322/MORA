@@ -318,6 +318,12 @@ export class DesktopPlayback {
     }
     this.rememberStation();
     this.resetStation();
+    if (this.starting) {
+      this.generation++;
+      this.abort.abort();
+      this.abort = new AbortController();
+      this.starting = false;
+    }
     this.stationStarts++;
     try {
       let revision = this.stationRevision;
