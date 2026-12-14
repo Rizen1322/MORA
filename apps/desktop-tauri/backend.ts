@@ -1,4 +1,4 @@
-import { backupBeforeUpgrade } from './profile-backup.mjs';
+import { backupBeforeUpgrade, pruneUpgradeBackups } from './profile-backup.mjs';
 // Standalone Node backend; the shell controls it through newline-delimited stdin.
 import { createInterface } from 'node:readline';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +10,7 @@ import { setYtmTransport } from '../server/src/public/ytmusic.ts';
 import { createPlaybackHost } from './playback.ts';
 import { ResolverUpdater } from './lib/resolver-update.mjs';
 import { AppUpdates } from './lib/app-update.mjs';
-import { GithubNsisUpdater } from './app-updater.mjs';
+import { GithubNsisUpdater, pruneInstallers } from './app-updater.mjs';
 import { startLanListener } from './lan.ts';
 import { registerLanAudioRoutes } from './lan-audio.ts';
 import { registerSpotify } from './spotify.ts';
@@ -74,7 +74,8 @@ try {
   const profile = process.env.AUTOMIX_PROFILE_DIR;
   const resources = process.env.AUTOMIX_ROOT;
   if (!profile || !resources) throw new Error('desktop profile or resources missing');
-  await backupBeforeUpgrade(profile, process.env.AUTOMIX_DATA_DIR || path.join(profile, 'data'), process.env.AUTOMIX_VERSION || 'unknown',
+  const dataDir = process.env.AUTOMIX_DATA_DIR || path.join(profile, 'data');
+  const snapshot = await backupBeforeUpgrade(profile, dataDir, process.env.AUTOMIX_VERSION || 'unknown',
     () => send({ type: 'backup' }));
   send({ type: 'starting' });
   const resolver = new ResolverUpdater({
@@ -179,6 +180,8 @@ try {
   }
   port = (created.app.server.address() as AddressInfo).port;
   send({ type: 'ready', port, ffmpeg: created.services.ffmpegVersion, recovery: playback.hasRecovery() });
+  void pruneUpgradeBackups(profile, dataDir, version, snapshot).catch(e => console.warn('backup cleanup', e));
+  void pruneInstallers(profile, version).catch(e => console.warn('installer cleanup', e));
   // The shell opens the window on "ready": verify local files afterwards so a large
   // library does not sit between the user and the first paint.
   void created.services.lib.verifySources().catch(error => console.error('verify sources', error));

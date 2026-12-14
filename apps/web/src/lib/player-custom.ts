@@ -51,7 +51,7 @@ export const HOME_BLOCKS = {
 } as const;
 
 export const WAVE_BLOCKS = { source: 'Источник', tuning: 'Настроить звучание', onAir: 'В эфире', upNext: 'На подходе', about: 'Как собирается подборка' } as const;
-export const SIDEBAR_BLOCKS = { primary: 'Главная, поиск и Волна', library: 'Медиатека, любимое и статистика', playlists: 'Список плейлистов' } as const;
+export const SIDEBAR_BLOCKS = { primary: 'Главная, поиск и Волна', library: 'Коллекция, любимое и статистика', playlists: 'Список плейлистов' } as const;
 export const DOCK_BLOCKS = { track: 'Обложка и текущий трек', playback: 'Воспроизведение и прогресс', tools: 'Очередь и действия' } as const;
 export const AREA_BLOCKS = { player: PLAYER_BLOCKS, home: HOME_BLOCKS, wave: WAVE_BLOCKS, sidebar: SIDEBAR_BLOCKS, dock: DOCK_BLOCKS };
 export type LayoutArea = keyof typeof AREA_BLOCKS;

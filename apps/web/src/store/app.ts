@@ -27,6 +27,17 @@ export interface UploadJob {
   active: boolean;
 }
 
+const pinsKey = 'mora.sidebarPlaylistIds';
+function readPins(): string[] | undefined {
+  try {
+    const ids = JSON.parse(localStorage.getItem(pinsKey) ?? 'null');
+    if (Array.isArray(ids) && ids.every(id => typeof id === 'string')) return ids;
+  } catch { /* Storage is optional. */ }
+}
+function savePins(ids: string[]) {
+  try { localStorage.setItem(pinsKey, JSON.stringify(ids)); } catch { /* Keep in memory. */ }
+}
+
 const SIDEBAR_STORAGE_KEY = 'mora.sidebarCollapsed';
 function readSidebarCollapsed(): boolean {
   try {
@@ -54,6 +65,8 @@ interface AppState {
   loaded: boolean;
   loadError: string | null;
   playlists: PlaylistSummary[];
+  sidebarPlaylistIds: string[] | undefined;
+  togglePlaylistPin: (id: string) => void;
   providers: ProviderInfo[];
   providersLoaded: boolean;
   settings: AppSettings | null;
@@ -118,6 +131,13 @@ export const useApp = create<AppState>((set, get) => ({
   loaded: false,
   loadError: null,
   playlists: [],
+  sidebarPlaylistIds: readPins(),
+  togglePlaylistPin: (id) => {
+    const ids = get().sidebarPlaylistIds ?? [];
+    const next = ids.includes(id) ? ids.filter(item => item !== id) : [...ids, id];
+    savePins(next);
+    set({ sidebarPlaylistIds: next });
+  },
   providers: [],
   providersLoaded: false,
   settings: null,
@@ -172,7 +192,12 @@ export const useApp = create<AppState>((set, get) => ({
   },
   loadPlaylists: async () => {
     try {
-      set({ playlists: (await api.playlists()).playlists });
+      const { playlists } = await api.playlists();
+      // Preserve the existing sidebar once. New playlists start in Collection.
+      const saved = get().sidebarPlaylistIds;
+      const sidebarPlaylistIds = saved ?? playlists.map(p => p.id);
+      if (!saved) savePins(sidebarPlaylistIds);
+      set({ playlists, sidebarPlaylistIds });
     } catch {
       /* offline */
     }

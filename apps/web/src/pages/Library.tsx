@@ -1,6 +1,6 @@
 import { hasTrackArtist, trackArtists } from '../lib/artists.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, Play, Shuffle, Plus, ArrowUpRight, Stack, Radio, Copy, Sparkle, Waveform, Trash, CheckCircle } from '@phosphor-icons/react';
+import { Heart, PushPin, MagnifyingGlass, Play, Shuffle, Plus, ArrowUpRight, Stack, Radio, Copy, Sparkle, Waveform, Trash, CheckCircle } from '@phosphor-icons/react';
 import { LikeAllTracks } from '../components/LikeAll.tsx';
 import { startArtistRadio } from '../lib/radio.ts';
 import { api, type AnalysisBatchStatus, type FuzzyDuplicateGroup, type SmartPlaylistPreset, type SmartRules, type Track } from '../lib/api.ts';
@@ -306,7 +306,7 @@ export function LibraryPage() {
   const { tr, language } = useT();
   const isEn = language === 'en';
   const { parts, query } = useRoute();
-  const tab = parts[1] ?? 'tracks';
+  const tab = parts[1] ?? 'playlists';
   const group = query.get('group') ?? '';
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -329,7 +329,10 @@ export function LibraryPage() {
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
   const loaded = useApp((s) => s.loaded);
-  const all = useMemo(() => order.map((id) => map.get(id)!).filter(Boolean), [order, map]);
+  const tracks = useMemo(() => order.map(id => map.get(id)!).filter(Boolean), [order, map]);
+  const all = useMemo(() => blacklist ? tracks : tracks.filter(t =>
+    t.sourceKind === 'linked' || t.sourceKind === 'managed' || t.pinned || t.reaction > 0), [tracks, blacklist]);
+  const likedCount = all.filter(t => t.reaction > 0).length;
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'added', dir: -1 });
   const [filters, setFilters] = useState<Set<Filter>>(new Set());
@@ -413,20 +416,20 @@ export function LibraryPage() {
   return (
     <div className="main-inner library-studio collection-studio">
       <header className="library-masthead">
-        <div className="library-masthead-copy"><h1 className="page-title">{isEn ? <>Your<br /><span>library.</span></> : <>Ваша<br /><span>медиатека.</span></>}</h1><p className="studio-lead">{tr('Всё, что звучит по-вашему.', 'Everything that sounds like you.')}</p><div className="stat-row">
-        <span>{tracksWord(all.length)}</span>
-        <span>{fmtTotal(all.reduce((a, t) => a + t.duration, 0))}</span>
+        <div className="library-masthead-copy"><h1 className="page-title">{isEn ? <>Your<br /><span>collection.</span></> : <>Ваша<br /><span>коллекция.</span></>}</h1><p className="studio-lead">{tr('Любимое и ваши плейлисты', 'Liked songs and your playlists')}</p><div className="stat-row">
+        <span>{tab === 'playlists' ? tr(`Плейлисты · ${playlists.length}`, `Playlists · ${playlists.length}`) : tracksWord(all.length)}</span>
+        <span>{tab === 'playlists' ? tr(`Любимое · ${likedCount}`, `Liked · ${likedCount}`) : fmtTotal(all.reduce((a, t) => a + t.duration, 0))}</span>
         </div></div>
         <SleeveScene tracks={all.filter(t => t.coverUrl).slice(0, 3)} />
       </header>
       <div className="tabs" style={{ marginTop: 16 }} role="tablist">
         {[
-          ['tracks', tr('Треки', 'Tracks')],
+          ['playlists', tr('Плейлисты', 'Playlists')],
+          ['tracks', tr('Сохранённые', 'Saved')],
           ['albums', tr('Альбомы', 'Albums')],
           ['artists', tr('Исполнители', 'Artists')],
           ['genres', tr('Жанры', 'Genres')],
           ['folders', tr('Папки', 'Folders')],
-          ['playlists', tr('Плейлисты', 'Playlists')],
           ['blacklist', tr('Скрытые', 'Hidden')],
         ].map(([id, label]) => (
           <a key={id} role="tab" aria-selected={tab === id || (id === 'tracks' && tab === 'search')} className={`chip ${tab === id || (id === 'tracks' && tab === 'search') ? 'on' : ''}`} href={`#/library/${id}`}>
@@ -434,9 +437,9 @@ export function LibraryPage() {
           </a>
         ))}
       </div>
-      {tab === 'playlists' ? <PlaylistShelf /> : loaded && all.length === 0 ? (
+      {tab === 'playlists' ? <PlaylistShelf likedCount={likedCount} /> : loaded && all.length === 0 ? (
         <div className="empty" style={{ marginTop: 24 }}>
-          <h2>{tr('Медиатека пуста', 'Library is empty')}</h2>
+          <h2>{tr('Нет сохранённых треков', 'No saved tracks')}</h2>
           <p>{tr('Перетащите сюда файлы или папку, либо выберите их кнопками ниже.', 'Drop audio files or a folder here, or pick them below.')}</p>
           <ImportActions />
         </div>
@@ -452,7 +455,7 @@ export function LibraryPage() {
           <div className="toolbar">
             <label className="search">
               <MagnifyingGlass size={18} />
-              <span className="sr-only">{tr('Поиск в медиатеке', 'Search library')}</span>
+              <span className="sr-only">{tr('Поиск в коллекции', 'Search collection')}</span>
               <input ref={searchRef} type="search" placeholder={tr('Название, исполнитель, альбом, жанр', 'Title, artist, album, genre')} value={q} onChange={(e) => setQ(e.target.value)} />
             </label>
             <select className="select" aria-label={tr('Сортировка', 'Sort by')} value={`${sort.key}:${sort.dir}`} onChange={(e) => {
@@ -470,7 +473,7 @@ export function LibraryPage() {
               <option value="plays:-1">{tr('Чаще слушаю', 'Most played')}</option>
               <option value="skipRate:-1">{tr('Чаще пропускаю', 'Most skipped')}</option>
             </select>
-            <button className="btn btn-primary btn-sm" disabled={!playable.length} onClick={() => void controller.playTracks(playable.map((t) => t.id), 0, { type: 'library', label: q ? `${tr('Поиск', 'Search')} «${q}»` : tr('Медиатека', 'Library') })}>
+            <button className="btn btn-primary btn-sm" disabled={!playable.length} onClick={() => void controller.playTracks(playable.map((t) => t.id), 0, { type: 'library', label: q ? `${tr('Поиск', 'Search')} «${q}»` : tr('Коллекция', 'Collection') })}>
               <Play size={16} weight="fill" /> {tr('Слушать', 'Play')}
             </button>
             <button
@@ -478,7 +481,7 @@ export function LibraryPage() {
               disabled={!playable.length}
               onClick={() => {
                 if (!controller.state.shuffle) controller.toggleShuffle();
-                void controller.playTracks(playable.map((t) => t.id), Math.floor(Math.random() * playable.length), { type: 'library', label: tr('Медиатека', 'Library') });
+                void controller.playTracks(playable.map((t) => t.id), Math.floor(Math.random() * playable.length), { type: 'library', label: tr('Коллекция', 'Collection') });
               }}
             >
               <Shuffle size={16} /> {tr('Вперемешку', 'Shuffle')}
@@ -618,7 +621,7 @@ export function LibraryPage() {
             onSort={onSort}
             numbered={false}
             emptyText={q ? tr(`По запросу «${q}» ничего не нашлось`, `No matches for "${q}"`) : tr('Нет треков с такими фильтрами', 'No tracks match these filters')}
-            onPlay={(i) => void controller.playTracks(filtered.map((t) => t.id), i, { type: 'library', label: q ? `${tr('Поиск', 'Search')} «${q}»` : tr('Медиатека', 'Library') })}
+            onPlay={(i) => void controller.playTracks(filtered.map((t) => t.id), i, { type: 'library', label: q ? `${tr('Поиск', 'Search')} «${q}»` : tr('Коллекция', 'Collection') })}
           />
         </>
       )}
@@ -760,7 +763,9 @@ export function CollectionHeader({ kind, title, sub, cover, seed, round, onPlay,
   );
 }
 
-function PlaylistShelf() {
+function PlaylistShelf({ likedCount }: { likedCount: number }) {
+  const pins = useApp(s => s.sidebarPlaylistIds);
+  const togglePin = useApp(s => s.togglePlaylistPin);
   const { tr } = useT();
   const playlists = useApp((s) => s.playlists);
   const toast = useApp((s) => s.toast);
@@ -817,15 +822,27 @@ function PlaylistShelf() {
       <div className="section-head">
         <div>
           <h2 className="section-title">{tr('Собрано вами', 'Curated by you')}</h2>
-          <p className="small muted">{tr('Свои истории из любимых треков.', 'Custom stories built from favorite tracks.')}</p>
+          <p className="small muted">{tr('Нажмите на булавку, чтобы закрепить плейлист на боковой панели.', 'Use the pin to keep a playlist in the sidebar.')}</p>
         </div>
         <button className="btn btn-primary" onClick={() => setCreating(true)}>
           <Plus size={18} /> {tr('Создать', 'Create')}
         </button>
       </div>
       <div className="studio-playlists">
-        {playlists.map((pl) => (
-          <a key={pl.id} className="studio-playlist-card" href={`#/playlist/${pl.id}`}>
+        <a className="studio-playlist-card" href="#/liked">
+          <div className="playlist-card-art">
+            <span className="playlist-card-layer" />
+            <div className="cover collection-heart"><Heart size="42%" weight="fill" /></div>
+            <span className="playlist-card-arrow"><ArrowUpRight size={22} /></span>
+          </div>
+          <h3>{tr('Любимое', 'Liked songs')}</h3>
+          <span>{tracksWord(likedCount)}</span>
+        </a>
+        {playlists.map(pl => {
+          const pinned = !!pins?.includes(pl.id);
+          const action = pinned ? tr('Открепить от боковой панели', 'Unpin from sidebar') : tr('Закрепить на боковой панели', 'Pin to sidebar');
+          return <div key={pl.id} className="collection-playlist">
+          <a className="studio-playlist-card" href={`#/playlist/${pl.id}`}>
             <div className="playlist-card-art">
               <span className="playlist-card-layer" />
               <Cover url={pl.coverUrl} seed={pl.id} />
@@ -834,10 +851,15 @@ function PlaylistShelf() {
             <h3>{pl.name}</h3>
             <span>{tracksWord(pl.count)}</span>
           </a>
-        ))}
+          <button className="icon-btn collection-pin" aria-label={action + ' · ' + pl.name} title={action}
+            aria-pressed={pinned} onClick={() => togglePin(pl.id)}>
+            <PushPin size={18} weight={pinned ? 'fill' : 'regular'} />
+          </button>
+          </div>;
+        })}
         <button className="playlist-create-card" onClick={() => setCreating(true)}>
           <span><Plus size={28} weight="light" /></span>
-          <strong>{tr('Новая история', 'New collection')}</strong>
+          <strong>{tr('Новый плейлист', 'New playlist')}</strong>
           <span>{tr('Создать плейлист', 'Create playlist')}</span>
         </button>
       </div>

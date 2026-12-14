@@ -12,6 +12,26 @@ const newer = (a, b) => {
   return false;
 };
 
+// A newer download may already be in progress when the shell becomes ready.
+export async function pruneInstallers(profile, version) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return;
+  const io = fs.promises;
+  for (const entry of await io.readdir(profile, { withFileTypes: true })) {
+    const staging = /^app-updates\.download-[a-zA-Z0-9]{6}$/.test(entry.name);
+    if (!entry.isDirectory() || (!staging && entry.name !== 'app-updates')) continue;
+    const dir = path.join(profile, entry.name);
+    const files = await io.readdir(dir, { withFileTypes: true });
+    for (const file of files) {
+      const match = /^MORA-Setup-(\d+\.\d+\.\d+)\.exe$/.exec(file.name);
+      if (!file.isFile() || !match || newer(match[1], version)) continue;
+      const installer = path.join(dir, file.name);
+      if (staging && Date.now() - (await io.stat(installer)).mtimeMs < 86400000) continue;
+      await io.unlink(installer);
+      if (staging && files.length === 1) await io.rmdir(dir);
+    }
+  }
+}
+
 class FatalUpdateError extends Error {
   constructor(message) {
     super(message);

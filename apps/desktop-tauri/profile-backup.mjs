@@ -62,7 +62,7 @@ export async function backupBeforeUpgrade(profile, dataDir, version, starting = 
   const alternate = `${version}~${key}`;
   const entries = await optionalRead(() => fs.readdir(root)) ?? [];
   for (const name of [version, ...entries.filter(name => name === alternate || name.startsWith(`${alternate}-`))]) {
-    if (await isComplete(path.join(root, name), version, dataDir)) return;
+    if (await isComplete(path.join(root, name), version, dataDir)) return name;
   }
 
   starting();
@@ -89,20 +89,68 @@ export async function backupBeforeUpgrade(profile, dataDir, version, starting = 
     for (const name of [version, alternate, `${alternate}-${randomUUID()}`]) {
       const target = path.join(root, name);
       if (await optionalRead(() => fs.lstat(target))) {
-        if (await isComplete(target, version, dataDir)) return;
+        if (await isComplete(target, version, dataDir)) return name;
         continue;
       }
       try {
         await fs.rename(staging, target);
-        return;
+        return name;
       } catch (error) {
         // A second process may have published a snapshot since lstat.
         if (!await optionalRead(() => fs.lstat(target))) throw error;
-        if (await isComplete(target, version, dataDir)) return;
+        if (await isComplete(target, version, dataDir)) return name;
       }
     }
     throw Error('Не удалось опубликовать резервную копию медиатеки');
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
+  }
+}
+
+const snapshotFiles = new Set([...profileFiles, 'complete.json', 'automix.sqlite',
+  'automix.sqlite-wal', 'automix.sqlite-shm', 'automix.sqlite-journal']);
+
+// Called only after the backend is ready. Keep the verified startup snapshot
+// and the most recent usable earlier snapshot of this same library.
+export async function pruneUpgradeBackups(profile, dataDir, version, current) {
+  if (!current || !/^\d+\.\d+\.\d+$/.test(version)) return;
+  const root = path.join(profile, 'upgrade-backups');
+  if (!(await fs.lstat(root)).isDirectory()) return;
+  const live = dataIdentity(await fs.realpath(dataDir));
+  const key = createHash('sha256').update(dataIdentity(dataDir)).digest('hex');
+  const candidates = [];
+  for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const match = /^(\d+\.\d+\.\d+)(?:~([a-f0-9]{64})(?:-[a-f0-9-]{36})?)?$/.exec(entry.name);
+    if (!match || (match[2] && match[2] !== key)) continue;
+    const dir = path.join(root, entry.name);
+    try {
+      if (live === dataIdentity(await fs.realpath(dir))) continue;
+      const files = await fs.readdir(dir, { withFileTypes: true });
+      if (files.some(f => !f.isFile() || !snapshotFiles.has(f.name)) ||
+          !files.some(f => f.name === 'automix.sqlite')) continue;
+      const marker = JSON.parse(await fs.readFile(path.join(dir, 'complete.json'), 'utf8'));
+      if (marker.version !== match[1] || !path.isAbsolute(marker.dataDir) ||
+          dataIdentity(marker.dataDir) !== dataIdentity(dataDir) || !Number.isFinite(Date.parse(marker.createdAt))) continue;
+      candidates.push({ dir, name: entry.name, version: marker.version, time: Date.parse(marker.createdAt), files });
+    } catch { /* Leave unreadable or incomplete snapshots alone. */ }
+  }
+  const active = candidates.find(c => c.name === current && c.version === version);
+  if (!active) return;
+  const older = candidates.filter(c => c.time < active.time && c.version.localeCompare(version, 'en', { numeric: true }) < 0)
+    .sort((a, b) => b.time - a.time);
+  if (older.length < 2) return;
+  let retained = false;
+  for (const copy of older) {
+    if (!retained) {
+      retained = await isComplete(copy.dir, copy.version, dataDir);
+      continue;
+    }
+    // Never recursively remove a directory that may contain user files.
+    for (const file of copy.files) {
+      if (file.name !== 'complete.json') await fs.unlink(path.join(copy.dir, file.name));
+    }
+    await fs.unlink(path.join(copy.dir, 'complete.json'));
+    await fs.rmdir(copy.dir);
   }
 }

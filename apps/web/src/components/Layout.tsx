@@ -36,7 +36,8 @@ export function Sidebar() {
   const { path } = useRoute();
   const { t } = useT();
   const searchPath = useApp(defaultSearchPath);
-  const playlists = useApp((s) => s.playlists);
+  const pinned = useApp(s => s.sidebarPlaylistIds);
+  const playlists = useApp(s => s.playlists).filter(p => pinned?.includes(p.id));
   const contextType = useApp((s) => s.player.context?.type);
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const [creating, setCreating] = useState(false);
@@ -94,7 +95,7 @@ export function Sidebar() {
           </span>
         </div>
         <div className="side-list">
-          {playlists.length === 0 && <p className="caption dim" style={{ padding: '0 6px' }}>{t('playlists.empty')}</p>}
+          {playlists.length === 0 && <a href="#/library" className="caption dim" style={{ padding: '0 6px' }}>{t('playlists.empty')}</a>}
           {playlists.map((p) => (
             <a key={p.id} className="side-item" href={`#/playlist/${p.id}`} title={p.name} aria-label={p.name} aria-current={path === `/playlist/${p.id}` ? 'page' : undefined}>
               <Cover url={p.coverUrl} seed={p.id} size={40} />

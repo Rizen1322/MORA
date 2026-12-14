@@ -1,6 +1,6 @@
 import { exportPlaylistBackup } from '../lib/playlist-export.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X, Export, DownloadSimple, FileText } from '@phosphor-icons/react';
+import { PushPin, MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X, Export, DownloadSimple, FileText } from '@phosphor-icons/react';
 import { api, type HistoryItem, type MixExportStatus, type PlaylistDetail, type Track } from '../lib/api.ts';
 import { fmtDate, fmtTime, fmtTotal, tracksWord } from '../lib/format.ts';
 import { go, useRoute } from '../lib/router.ts';
@@ -23,6 +23,8 @@ export function PlaylistPage() {
   const { tr } = useT();
   const { parts } = useRoute();
   const id = parts[1];
+  const pinned = useApp(s => s.sidebarPlaylistIds?.includes(id));
+  const togglePin = useApp(s => s.togglePlaylistPin);
   const map = useApp((s) => s.tracks);
   const playlists = useApp((s) => s.playlists);
   const toast = useApp((s) => s.toast);
@@ -109,6 +111,7 @@ export function PlaylistPage() {
       </CollectionHeader>
       {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
         {canRefreshYandex && <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? tr('Проверить обновления из Яндекса', 'Check Yandex updates') : tr('Связать с плейлистом Яндекса', 'Link with Yandex playlist')}</button>}
+        <button role="menuitem" onClick={() => togglePin(id)}><PushPin size={18} weight={pinned ? 'fill' : 'regular'} /> {pinned ? tr('Открепить от боковой панели', 'Unpin from sidebar') : tr('Закрепить на боковой панели', 'Pin to sidebar')}</button>
         <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> {tr('Переименовать', 'Rename')}</button>
         <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> {tr('Изменить порядок', 'Reorder')}</button>
         <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> {tr('Экспорт DJ-микса', 'Export DJ mix')}</button>
@@ -142,7 +145,7 @@ export function PlaylistPage() {
         {hasHiddenTracks ? !spotify && !spotifyError
           ? <p role="status">{tr('Проверяем подключение…', 'Checking connection…')}</p>
           : <><h2>{tr('Чтобы увидеть треки, подключите источник', 'Connect the source to see its tracks')}</h2><a className="btn btn-secondary" href="#/sources">{tr('Открыть источники', 'Open Sources')} <ArrowUpRight size={16} /></a></>
-          : <><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></>}
+          : <><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library/tracks">{tr('Выбрать из сохранённых', 'Choose from saved tracks')} <ArrowUpRight size={16} /></a></>}
       </div>}
       {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в плейлисте', 'Search playlist')}</span><input type="search" placeholder={tr('Найти в плейлисте', 'Find in playlist')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
       {reorder ? (
