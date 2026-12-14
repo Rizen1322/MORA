@@ -1,3 +1,4 @@
+import type { PcmCache } from '../pcmCache.ts';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -43,8 +44,12 @@ export class Downloads {
   private active = new Set<Promise<void>>();
   private eviction: Promise<number> | null = null;
   private evictionLimit = Infinity;
+  private playbackHashes = new Set<string>();
 
-  constructor(private readonly db: Db, private readonly lib: Library, private readonly music: PublicMusic, private readonly events: EventHub, private readonly cfg: AppConfig) {
+  focus(hashes: Set<string>): void { this.playbackHashes = hashes; }
+
+  constructor(private readonly db: Db, private readonly lib: Library, private readonly music: PublicMusic, private readonly events: EventHub, private readonly cfg: AppConfig, private readonly pcm?: PcmCache) {
+    if (pcm) cfg.pcmCacheBytes = this.cacheLimitBytes;
     for (const j of kvGet<DownloadJob[]>(db, 'downloads.jobs', [])) {
       if (!j?.id) continue;
       this.jobs.set(j.id, { ...j, state: j.state === 'downloading' ? 'queued' : j.state, progress: j.state === 'done' ? 1 : 0 });
@@ -54,7 +59,7 @@ export class Downloads {
   start(): void {
     this.stopped = false;
     this.timers.push(setInterval(() => this.pump(), 15_000));
-    this.timers.push(setInterval(() => void this.evict().catch(() => {}), 10 * 60_000));
+    this.timers.push(setInterval(() => void this.evict().catch(() => {}), 60_000));
     this.pump();
   }
 
@@ -65,11 +70,15 @@ export class Downloads {
     for (const j of this.jobs.values()) if (j.state === 'downloading') Object.assign(j, { state: 'queued', progress: 0 });
     this.save();
     for (const c of this.running.values()) c.abort();
-    await Promise.allSettled([...this.active]);
+    await Promise.allSettled([...this.active, this.eviction]);
   }
 
   get cacheLimitBytes(): number { return kvGet<number>(this.db, 'downloads.cacheLimitMb', 512) * 1024 * 1024; }
-  setCacheLimitMb(mb: number): void { kvSet(this.db, 'downloads.cacheLimitMb', Math.max(256, Math.min(1 << 20, Math.round(mb)))); void this.evict().catch(() => {}); }
+  setCacheLimitMb(mb: number): void {
+    kvSet(this.db, 'downloads.cacheLimitMb', Math.max(256, Math.min(1 << 20, Math.round(mb))));
+    if (this.pcm) this.cfg.pcmCacheBytes = this.cacheLimitBytes;
+    void this.evict().catch(() => {});
+  }
 
   list(): DownloadJob[] {
     return [...this.jobs.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -212,7 +221,7 @@ export class Downloads {
   }
 
   /** Bytes in the audio cache vs. pinned downloads, and free disk space. */
-  async usage(): Promise<{ cacheBytes: number; pinnedBytes: number; limitBytes: number; freeBytes: number | null }> {
+  async usage(): Promise<{ cacheBytes: number; pcmBytes: number; pinnedBytes: number; limitBytes: number; freeBytes: number | null }> {
     const pinned = this.protectedHashes(new Set());
     let cacheBytes = 0, pinnedBytes = 0;
     for (const f of await this.files()) {
@@ -220,7 +229,8 @@ export class Downloads {
     }
     let freeBytes: number | null = null;
     try { const st = await fsp.statfs(this.cfg.dataDir); freeBytes = st.bavail * st.bsize; } catch { /* not supported */ }
-    return { cacheBytes, pinnedBytes, limitBytes: this.cacheLimitBytes, freeBytes };
+    const pcmBytes = this.pcm?.totalBytes() ?? 0;
+    return { cacheBytes: cacheBytes + pcmBytes, pcmBytes, pinnedBytes, limitBytes: this.cacheLimitBytes, freeBytes };
   }
 
   private async files(): Promise<{ file: string; hash: string; size: number; mtime: number }[]> {
@@ -273,10 +283,19 @@ export class Downloads {
       UNION SELECT 1 FROM track_bindings b JOIN tracks t ON t.id = b.track_id
       JOIN tracks a ON a.id = b.asset_id WHERE t.pinned = 1 AND a.content_hash = ? LIMIT 1`);
     let total = files.filter(f => !offline.has(f.hash)).reduce((n, f) => n + f.size, 0), removed = 0;
+    // Reclaim disposable decodes first. Readers, focused tracks, pending
+    // decodes and transition pins keep their space even above the budget.
+    if (this.pcm) {
+      await this.pcm.evict(Math.max(0, limit - total));
+      limit = Math.max(0, limit - this.pcm.totalBytes());
+    }
     for (const f of candidates) {
       if (total <= limit) break;
       // A download may have been pinned while the previous unlink was pending.
-      if (pinnedNow.get(f.hash, f.hash)) continue;
+      // Playback may have moved on during the scan or PCM cleanup.
+      if (this.playbackHashes.has(f.hash) || pinnedNow.get(f.hash, f.hash)) continue;
+      const stat = await fsp.stat(f.file).catch(() => null);
+      if (!stat || stat.mtimeMs !== f.mtime || this.playbackHashes.has(f.hash) || pinnedNow.get(f.hash, f.hash)) continue;
       try { await fsp.rm(f.file, { force: true }); total -= f.size; removed++; } catch { /* in use: next time */ }
     }
     return removed;

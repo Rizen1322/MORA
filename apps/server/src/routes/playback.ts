@@ -175,6 +175,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
         ? growing.key : s.publicMusic.pcmKey(t.id, t.content_hash));
     }
     pcm.focus(playbackHashes);
+    s.downloads.focus(new Set([current?.content_hash, next?.content_hash].filter((h): h is string => !!h)));
     if(getSettings(db).automix.enabled){
       const localInputs=new Map<string,string>();
       const candidates=candidateIds.map(id=>lib.media(id)).filter((t):t is NonNullable<typeof t>=>!!t).filter(t=>{

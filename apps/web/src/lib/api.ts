@@ -83,7 +83,7 @@ export interface ImportCandidate { provider: 'youtube' | 'soundcloud'; externalI
 export interface ImportRow { position: number; title: string; artist: string; album?: string; duration?: number; status: 'pending' | 'matched' | 'uncertain' | 'missing'; confidence: number; how?: 'auto' | 'source' | 'user'; candidate?: ImportCandidate; trackId?: string | null }
 export interface ImportJob { id: string; name: string; source: string; cover: string | null; total: number | null; complete: boolean; note?: string; spotifyRetryUrl?: string; state: 'matching' | 'ready' | 'creating' | 'done' | 'failed'; error: string | null; rows: ImportRow[]; playlistId: string | null; createdAt: number; counts?: { matched: number; uncertain: number; missing: number; pending: number } }
 export interface DownloadJob { id: string; key: string; title: string; state: 'queued' | 'downloading' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled'; progress: number; error: string | null; trackId: string | null; bytes?: number; totalBytes?: number; eta?: number }
-export interface DownloadUsage { cacheBytes: number; pinnedBytes: number; limitBytes: number; freeBytes: number | null }
+export interface DownloadUsage { cacheBytes: number; pcmBytes?: number; pinnedBytes: number; limitBytes: number; freeBytes: number | null }
 export interface ListeningReadiness { trackId: string; state: 'loading' | 'ready' | 'unavailable'; analysis?: string; message: string; jobId?: string }
 export interface ListeningPreparation { total: number; ready: number; unavailable: number; cancelled: boolean; complete: boolean; tracks: ListeningReadiness[]; plansReady: number; plansTotal: number; plansFailed: number }
 export interface Lyrics {

@@ -62,3 +62,46 @@ it('resolves an existing track at background priority', async () => {
   downloads.cancel(job.id);
   await downloads.stop();
 });
+
+it('shares one budget across originals and PCM without evicting current, next or offline audio', async () => {
+  const { PcmCache } = await import('../src/pcmCache.ts');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-shared-cache-'));
+  const folder = path.join(dataDir, 'remote/youtube');
+  const pcmDir = path.join(dataDir, 'cache/pcm');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.mkdirSync(pcmDir, { recursive: true });
+  const [current, next, cold, offline] = ['a', 'b', 'c', 'd'].map(c => c.repeat(64));
+  const original = (hash: string) => path.join(folder, hash + '.mp3');
+  const decoded = (hash: string) => path.join(pcmDir, hash + '_48000.f32');
+  for (const hash of [current, next, cold, offline]) {
+    fs.writeFileSync(original(hash), Buffer.alloc(40));
+    fs.utimesSync(original(hash), 1, 1);
+    if (hash !== offline) fs.writeFileSync(decoded(hash), Buffer.alloc(80));
+  }
+  vi.mocked(q).mockReturnValue({ all: () => [{ content_hash: offline }], get: (hash: string) => hash === offline ? { pinned: 1 } : undefined } as unknown as ReturnType<typeof q>);
+  const cfg = { dataDir } as AppConfig;
+  const pcm = new PcmCache(cfg, {} as ConstructorParameters<typeof PcmCache>[1]);
+  const downloads = new Downloads({} as Db, {} as Library, {} as PublicMusic, {} as EventHub, cfg, pcm);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    expect(await downloads.usage()).toMatchObject({ cacheBytes: 360, pcmBytes: 240, pinnedBytes: 40, limitBytes: 512 * 1024 ** 2 });
+    const focus = new Set([current, next]);
+    pcm.focus(focus);
+    downloads.focus(focus);
+    await downloads.evict(240);
+    expect(await downloads.usage()).toMatchObject({ cacheBytes: 240, pcmBytes: 160, pinnedBytes: 40 });
+    expect(fs.existsSync(decoded(cold))).toBe(false);
+    expect(fs.existsSync(original(cold))).toBe(false);
+    await downloads.evict(1);
+    for (const hash of focus) {
+      expect(fs.existsSync(original(hash))).toBe(true);
+      const entry = pcm.open(hash, 48000, async () => { throw Error('must not decode twice'); }, 1);
+      expect((await pcm.read(entry, 0, 10)).data.length).toBe(80);
+    }
+    pcm.focus(new Set());
+    downloads.focus(new Set());
+    clock.mockReturnValue(Date.now() + 31_000);
+    await downloads.evict(1);
+    expect(await downloads.usage()).toMatchObject({ cacheBytes: 0, pinnedBytes: 40 });
+  } finally { clock.mockRestore(); pcm.shutdown(); fs.rmSync(dataDir, { recursive: true, force: true }); vi.mocked(q).mockReset(); }
+});

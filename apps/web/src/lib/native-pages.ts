@@ -570,7 +570,7 @@ async function settings(): Promise<Screen> {
     text('Декодер', health.ffmpeg ?? 'ffmpeg не найден', health.ffmpeg ? 'Готов' : 'Нет', health.ffmpeg ? 'ok' : 'warn'),
     button('Экспорт диагностики (ZIP)', 'exportDiagnostics', {}, { symbol: 'square.and.arrow.up', disabled: !playbackDiagnostics() }),
     text('Анализ звука', `Анализатор ${health.analyzer}, планировщик ${health.planner}, потоков ${health.analysis.workers}.`, `в работе ${health.analysis.running} · в очереди ${health.analysis.queued}`),
-    text('Кэш звука', `${mbRaw(health.pcmCacheBytes)} из ${mbRaw(health.pcmCacheLimit)}${health.pcmCacheProtectedBytes ? `, сейчас используется ${mbRaw(health.pcmCacheProtectedBytes)}` : ''}. Старое удаляется само; текущий и следующий трек сохраняются.`),
+    text('Звук для переходов (PCM)', `${mbRaw(health.pcmCacheBytes)} в общем кэше${health.pcmCacheProtectedBytes ? `, сейчас используется ${mbRaw(health.pcmCacheProtectedBytes)}` : ''}. Старое удаляется само; текущий и следующий трек сохраняются.`),
     button('Очистить кэш звука', 'clearCache', {}, { confirm: { title: 'Очистить кэш звука?', text: 'Декодированный звук и сохранённые планы переходов будут удалены и созданы заново при воспроизведении. Медиатека, анализ и история не затрагиваются.', button: 'Очистить' } }),
   ] });
   if (showAdvanced) sections.push({ rows: [{ kind: 'link', title: 'Как сводятся треки', detail: 'Диагностика AutoMix', symbol: 'waveform.path.ecg', path: '/diagnostics' }] });

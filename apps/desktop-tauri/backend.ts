@@ -1,3 +1,4 @@
+import { pruneCrashReports } from './crash-reports.mjs';
 import { backupBeforeUpgrade, pruneUpgradeBackups } from './profile-backup.mjs';
 // Standalone Node backend; the shell controls it through newline-delimited stdin.
 import { createInterface } from 'node:readline';
@@ -181,6 +182,7 @@ try {
   port = (created.app.server.address() as AddressInfo).port;
   send({ type: 'ready', port, ffmpeg: created.services.ffmpegVersion, recovery: playback.hasRecovery() });
   void pruneUpgradeBackups(profile, dataDir, version, snapshot).catch(e => console.warn('backup cleanup', e));
+  void pruneCrashReports(profile).catch(e => console.warn('crash report cleanup', e));
   void pruneInstallers(profile, version).catch(e => console.warn('installer cleanup', e));
   // The shell opens the window on "ready": verify local files afterwards so a large
   // library does not sit between the user and the first paint.

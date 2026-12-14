@@ -66,6 +66,7 @@ export class PcmCache {
   private pins = new Map<string, number>();
   private focused = new Set<string>();
   private eviction: Promise<void> | null = null;
+  private pendingLimit = Infinity;
   private stopped = false;
   private readonly s16: boolean;
   /** Stored bytes per stereo frame: 8 (f32le) or 4 (headroom s16le). */
@@ -189,7 +190,8 @@ export class PcmCache {
       return;
     }
     if (e.cancelled || this.stopped) { if (typeof src !== 'string') src.destroy(); return; }
-    await this.evict();
+    // Starting a track must never wait for disk cleanup or fail on a locked cache file.
+    void this.evict().catch(() => {});
     if (e.cancelled || this.stopped) { if (typeof src !== 'string') src.destroy(); return; }
     if (typeof src === 'string' && this.ff.decoder) await this.ff.probe(src, e.abort.signal).catch(() => {});
     if (e.cancelled || this.stopped) { if (typeof src !== 'string') src.destroy(); return; }
@@ -402,17 +404,26 @@ export class PcmCache {
     return bytes;
   }
 
-  evict(): Promise<void> {
-    if (!this.eviction) this.eviction = this.evictEntries().finally(() => { this.eviction = null; });
+  evict(limit = this.cfg.pcmCacheBytes): Promise<void> {
+    this.pendingLimit = Math.min(this.pendingLimit, limit);
+    if (!this.eviction) this.eviction = this.drainEviction().finally(() => { this.eviction = null; });
     return this.eviction;
   }
 
-  private async evictEntries(): Promise<void> {
+  private async drainEviction(): Promise<void> {
+    while (this.pendingLimit < Infinity) {
+      const limit = this.pendingLimit;
+      this.pendingLimit = Infinity;
+      await this.evictEntries(limit);
+    }
+  }
+
+  private async evictEntries(limit: number): Promise<void> {
     let total = this.totalBytes();
-    if (total <= this.cfg.pcmCacheBytes) return;
+    if (total <= limit) return;
     // Count the old format in the same disk budget while it is phased out.
     for (const [key, e] of this.legacy) {
-      if (total <= this.cfg.pcmCacheBytes * 0.85) break;
+      if (total <= limit) break;
       if (this.isPinned(key)) continue;
       await fsp.rm(e.file, { force: true });
       this.legacy.delete(key);
@@ -420,7 +431,7 @@ export class PcmCache {
     }
     const done = [...this.entries.values()].filter((e) => e.done && !e.proc && !this.isPinned(e.key)).sort((a, b) => a.lastUse - b.lastUse);
     for (const e of done) {
-      if (total <= this.cfg.pcmCacheBytes * 0.85) break;
+      if (total <= limit) break;
       if (this.isPinned(e.key) || e.proc || e.readers || this.entries.get(e.key) !== e) continue;
       // Commit the small directory mutation in this turn: no new reader can
       // acquire this entry between the reader check and unlink.

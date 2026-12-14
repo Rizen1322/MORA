@@ -55,3 +55,26 @@ it('removes installed releases and stale partial downloads but preserves pending
   await pruneInstallers(profile, '0.5.9');
   expect([old, installed, fresh, next, other].map(f => fs.existsSync(f))).toEqual([false,false,true,true,true]);
 });
+
+it('only removes Crashpad dumps older than a week without following directory junctions', async () => {
+  const { pruneCrashReports } = await import('../crash-reports.mjs');
+  await pruneCrashReports(profile);
+  const crashpad = path.join(profile, 'webview2/EBWebView/Crashpad');
+  const reports = path.join(crashpad, 'reports');
+  fs.mkdirSync(reports, { recursive: true });
+  const now = Date.now();
+  const old = '55938cbf-11d9-4a10-a5c4-c627e7d52f62.dmp';
+  const recent = 'aeb3f08e-3374-4191-9bae-58bad5d2f68d.dmp';
+  for (const name of [old, recent, 'manual.dmp', 'settings.json']) {
+    const file = path.join(reports, name);
+    fs.writeFileSync(file, 'test');
+    if (name !== recent) fs.utimesSync(file, 1, 1);
+  }
+  await pruneCrashReports(profile, now);
+  expect(fs.readdirSync(reports).sort()).toEqual([recent, 'manual.dmp', 'settings.json']);
+  const other = path.join(profile, 'other');
+  fs.renameSync(reports, other);
+  fs.symlinkSync(other, reports, 'junction');
+  await pruneCrashReports(profile, now + 10 * 86400000);
+  expect(fs.existsSync(path.join(other, recent))).toBe(true);
+});

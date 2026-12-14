@@ -90,9 +90,9 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   const publicMusic = new PublicMusic(db, lib, ff, cfg, ytdlp);
   const providers = new ProviderRegistry(db, cfg, lib, publicMusic);
   if (getSettings(db).yandex.uncensored) providers.yandex.warmUncensored();
-  const downloads = new Downloads(db, lib, publicMusic, events, cfg);
   const imports = new Imports(db, lib, publicMusic, ytdlp, events);
   const pcm = new PcmCache(cfg, ff);
+  const downloads = new Downloads(db, lib, publicMusic, events, cfg, pcm);
   const analysis = new AnalysisService(db, cfg, lib, events);
   const stems = new StemService(cfg,lib,events);
   const yandexReactions = new YandexReactionSync(db, lib, providers.yandex, events);

@@ -70,10 +70,10 @@ export function DownloadsPage() {
     {usage && <section className="section downloads-usage">
       <h2 className="section-title">{tr('Место на диске', 'Disk usage')}</h2>
       <div className="setting"><div><strong>{tr('Скачанное', 'Downloaded')}</strong><p className="small muted">{tr('Не удаляется автоматически', 'Never cleared automatically')}</p></div><span className="tnum">{mb(usage.pinnedBytes)}</span></div>
-      <div className="setting"><div><strong>{tr('Кэш прослушанного', 'Playback cache')}</strong><p className="small muted">{tr('Старое удаляется само, когда превышен предел. Текущий и следующий трек защищены.', 'Older items are evicted automatically when over the limit. Current and next tracks are protected.')}</p></div>
+      <div className="setting"><div><strong>{tr('Общий кэш звука', 'Shared audio cache')}</strong><p className="small muted">{tr('Старое удаляется само, когда превышен предел. Текущий и следующий трек защищены.', 'Older items are evicted automatically when over the limit. Current and next tracks are protected.')}</p></div>
         <span className="tnum">{mb(usage.cacheBytes)} {tr('из', 'of')}</span>
         <select className="select" aria-label={tr('Предел кэша', 'Cache limit')} value={String(Math.round(usage.limitBytes / MB))} onChange={(e) => void api.setCacheLimit(Number(e.target.value)).then((r) => setUsage(r.usage))}>
-          {[512, 1024, 2048, 5120, 10240, 20480].map((v) => <option key={v} value={v}>{mb(v * MB)}</option>)}
+          {[...new Set([512, 1024, 2048, 4096, 5120, 8192, 10240, 20480, Math.round(usage.limitBytes / MB)])].sort((a, b) => a - b).map((v) => <option key={v} value={v}>{mb(v * MB)}</option>)}
         </select>
         <button className="btn btn-ghost btn-sm" onClick={() => void api.clearAudioCache().then((r) => { setUsage(r.usage); toast(r.removed ? tr(`Удалено файлов: ${r.removed}`, `Removed files: ${r.removed}`) : tr('Нечего очищать', 'Nothing to clear')); })}>{tr('Очистить кэш', 'Clear cache')}</button></div>
       {usage.freeBytes !== null && <p className="small muted">{tr('Свободно на диске', 'Free disk space')}: {mb(usage.freeBytes)}</p>}
