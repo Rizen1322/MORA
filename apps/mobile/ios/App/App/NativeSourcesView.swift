@@ -307,6 +307,7 @@ struct NativeSourcesView: View {
             do {
                 settings = try NativeSettingsState(await request("PUT", "/api/settings", NativeSettingsState.patch("yandex", key, value)))
                 if key == "uncensored" {
+                    NativeQueueController.shared.refreshUpcomingRecordings()
                     if value { catalog = try? await request("GET", "/api/providers/yandex/uncensored", nil) }
                     else { catalog = nil }
                     if value {

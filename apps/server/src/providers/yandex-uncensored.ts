@@ -125,7 +125,7 @@ export class YandexUncensored {
   async candidates(id: string, signal?: AbortSignal, origin?: UncensoredOrigin): Promise<string[]> {
     if (!this.options.enabled() || !/^\d{1,24}$/.test(id)) return [];
     const snapshot = await this.load(signal).catch(() => null);
-    if (!snapshot) return [];
+    if (!snapshot || !this.options.enabled() || signal?.aborted) return [];
     const current = this.now();
     return (snapshot.entries.get(id) ?? [])
       .filter((item) => (!origin || item.origin === origin) && (this.failed.get(item.url) ?? 0) <= current)
@@ -138,10 +138,11 @@ export class YandexUncensored {
     if (!url) return [];
     const cached = this.probed.get(url);
     const ok = cached && this.now() - cached.at < PROBE_TTL_MS ? cached.ok : await this.reachable(url, signal);
-    return ok ? [url] : [];
+    return ok && this.options.enabled() && !signal?.aborted ? [url] : [];
   }
 
   failedUrl(url: string): void {
+    this.probed.delete(url);
     this.failed.set(url, this.now() + FAILURE_TTL_MS);
   }
 
@@ -230,7 +231,8 @@ export class YandexUncensored {
       const ok = await this.head(url, signal
         ? AbortSignal.any([signal, AbortSignal.timeout(2500)])
         : AbortSignal.timeout(2500));
-      this.probed.set(url, { ok, at: this.now() });
+      // HEAD can fail transiently (429, 5xx). Only a confirmed good response is reusable.
+      if (ok && !signal?.aborted) this.probed.set(url, { ok, at: this.now() });
       return ok;
     } catch {
       // A timeout or a cancelled handoff must not mark a working file as dead.

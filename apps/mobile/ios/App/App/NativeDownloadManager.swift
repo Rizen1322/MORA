@@ -276,6 +276,7 @@ import Network
             publish(force: true)
         }
     }
+    private var smartCachePending = Set<String>()
     func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {
         let waveTargets = keepWave > 0 ? Array(waveTrackIds.prefix(keepWave)) : []
         let likeTargets = keepLikes > 0 ? Array(likedTrackIds.prefix(keepLikes)) : []
@@ -288,10 +289,15 @@ import Network
         evictOldestIfNeeded(protecting: protected, reserveBytes: 0)
         guard !wifiOnly || wifi else { return }
         let store = NativeShellStore.shared
-        for tid in ordered.prefix(16) {
+        var attempts = 0
+        for tid in ordered {
+            guard attempts < 16 else { break }
             guard !Task.isCancelled else { return }
             if localFile(tid) != nil || store?.byId[tid]?.offline == true { continue }
             if jobs.contains(where: { $0.trackId == tid && tasks[$0.id] != nil }) { continue }
+            guard smartCachePending.insert(tid).inserted else { continue }
+            defer { smartCachePending.remove(tid) }
+            attempts += 1
             try? await enqueue(trackId: tid, album: store?.byId[tid]?.album ?? "")
         }
     }

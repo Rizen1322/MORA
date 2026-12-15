@@ -62,22 +62,26 @@ Task {
             try await check([mirror.replacingOccurrences(of: "Hazzz895/FckCensorData", with: retired)], "high", "320")
         }
         http.missing = true
-        try await check([mirror], "high", "320")
+        do {
+            try await check([mirror], "high", "320")
+            preconditionFailure("The host must be told to switch to progressive playback")
+        } catch NativeMediaHTTP.Failure.http(404) {}
+        precondition(http.requests == 2)
         try await check([], "high", "320")
         try await check([], "economy", "128")
         try await check([], "lossless", "900")
-        precondition(http.requests == 6)
+        precondition(http.requests == 5)
         UserDefaults.standard.set("high", forKey: "mora.yandex.quality")
         await loader.warmYandex("103:10", ticket: NativePreparationTicket())
         await loader.warmYandex("103:10", ticket: NativePreparationTicket())
         try await check([], "economy", "128")
-        precondition(!http.reused && http.requests == 8)
+        precondition(!http.reused && http.requests == 7)
         try await check([], "high", "320")
-        precondition(http.reused && http.requests == 8)
+        precondition(http.reused && http.requests == 7)
         http.stale = true
         await loader.warmYandex("103:10", ticket: NativePreparationTicket())
         try await check([], "high", "320")
-        precondition(http.requests == 10)
+        precondition(http.requests == 9)
         print("Native loader: mirror, HTTP 404, missing substitute and quality selection passed")
         exit(0)
     } catch { fatalError(error.localizedDescription) }

@@ -1146,16 +1146,20 @@ export class YandexProvider implements Provider {
   }
 
   /** Upgrade the recording before choosing a decoder or analysis cache key. */
-  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false, caller?: AbortSignal): Promise<TrackRow> {
+  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false, caller?: AbortSignal,
+                          missingCache = false): Promise<TrackRow> {
     if (!this.uncensoredEnabled() || track.status !== 'ok' || (!hasNativeFile && !/^[a-f\d]{64}$/.test(track.content_hash))) return track;
     const sources = this.lib.sources(track.id);
     const source = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
     if (!source || !isYandexTrackId(source.external_id ?? '') || sources.some(src => src.kind === 'managed' || src.kind === 'linked')) return track;
     const meta = JSON.parse(source.meta || '{}') as YandexAudioMeta;
-    if (meta.audioOrigin === 'uncensored') return track;
+    if (meta.audioOrigin === 'uncensored' && !missingCache) return track;
     const deadline = AbortSignal.timeout(12000);
     const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
     const media = await this.audio.restoreSaved(String(source.external_id), track.duration, signal, priority).catch(() => null);
+    // restoreSaved writes by SHA-256. Only the original hash can satisfy a cache
+    // lookup for this pinned recording. Never rebind it to a changed download.
+    if (meta.audioOrigin === 'uncensored') return this.lib.get(track.id) ?? track;
     const current = this.lib.get(track.id);
     if (!signal.aborted && media && current?.content_hash === track.content_hash && this.uncensoredEnabled()) {
       const currentSource = this.lib.sources(track.id).find(src => src.id === source.id);

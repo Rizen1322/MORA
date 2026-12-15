@@ -50,6 +50,9 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
   options.signal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(() => budget.abort(), RESOLVE_TIMEOUT_MS);
   const signal = budget.signal;
+  // Leave time for the rest of the manifest before the iOS wave's 10 s deadline.
+  const restoreSignal = settings.yandex?.uncensored && !offlineOnly
+    ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : undefined;
   let analysisBytes = 0;
   const items: NativePreparationItem[] = new Array(entries.length);
   let next = 0;
@@ -59,8 +62,9 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
       options.signal?.throwIfAborted();
       const index = next++, entry = entries[index], initial = s.lib.media(entry.trackId);
       if (!initial || !(initial.duration > 0)) continue;
-      const track = !offlineOnly && !signal.aborted && initial.provider === 'yandex' && settings.yandex?.uncensored
-        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id), signal)
+      const track = restoreSignal && !restoreSignal.aborted && initial.provider === 'yandex'
+        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id),
+            restoreSignal, !yandexCachedAudio(s, initial))
         : initial;
       options.signal?.throwIfAborted();
       const identity = s.lib.get(entry.trackId) ?? track;

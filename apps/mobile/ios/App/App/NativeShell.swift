@@ -1503,7 +1503,24 @@ final class NativeShellStore: ObservableObject {
         return (trackId, savedIds.contains(trackId), reaction(trackId))
     }
 
+    private var pendingCatalogTrack: (provider: String, external: String, id: String)?
+
+    func isCurrentCatalogRow(_ act: NativePageAct?) -> Bool {
+        guard let track = act?.catalogTrack else { return false }
+        if let local = track["libraryTrackId"] as? String, isCurrentTrack(local) { return true }
+        let provider = (track["audioProvider"] as? String) ?? (track["provider"] as? String) ?? "yandex"
+        guard let external = (track["externalId"] ?? track["id"]) as? String else { return false }
+        if let local = localCatalogTrack(provider: provider, externalId: external) {
+            return isCurrentTrack(local.trackId)
+        }
+        guard let pending = pendingCatalogTrack, pending.provider == provider, pending.external == external else { return false }
+        return isCurrentTrack(pending.id)
+    }
+
     @MainActor func registerOptimisticCatalogTrack(id: String, raw: [String: Any], provider: String) {
+        if let external = (raw["externalId"] ?? raw["id"]) as? String {
+            pendingCatalogTrack = (provider, external, id)
+        }
         guard byId[id] == nil else { return }
         var dict: [String: Any] = [
             "id": id,
@@ -1527,7 +1544,7 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    @MainActor func ensureCatalogTrack(_ track: [String: Any], provider: String, priority: Int = 0, awaitRefresh: Bool = true) async throws -> String {
+    @MainActor func ensureCatalogTrack(_ track: [String: Any], provider: String, priority: Int = 0, awaitRefresh: Bool = true, batch: Bool = false) async throws -> String {
         let externalId = (track["externalId"] as? String) ?? (track["id"] as? String) ?? ""
         if let known = track["libraryTrackId"] as? String, !known.isEmpty, byId[known]?.ok == true { return known }
         if !externalId.isEmpty, let local = localCatalogTrack(provider: provider, externalId: externalId), byId[local.trackId]?.ok == true {
@@ -1548,6 +1565,7 @@ final class NativeShellStore: ObservableObject {
             guard let id = res["trackId"] as? String, !id.isEmpty else { throw NativeLibraryActions.Failure(message: "Не удалось подготовить трек") }
             trackId = id
         }
+        if batch { return trackId }
         if awaitRefresh {
             try? await refreshLibraryAfterMutation()
         } else {
@@ -1587,6 +1605,7 @@ final class NativeShellStore: ObservableObject {
 
         let first = ordered.removeFirst()
         let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? "yandex"
+        if firstProvider == "yandex" { primeYandex([first], tapped: true) }
         let firstId = try await ensureCatalogTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
         guard gen == catalogPlayGeneration else { return }
         try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
@@ -1612,10 +1631,11 @@ final class NativeShellStore: ObservableObject {
                 for item in chunk {
                     guard gen == self.catalogPlayGeneration else { return }
                     let p = (item["audioProvider"] as? String) ?? (item["provider"] as? String) ?? "yandex"
-                    if let tid = try? await self.ensureCatalogTrack(item, provider: p, priority: 2) {
+                    if let tid = try? await self.ensureCatalogTrack(item, provider: p, priority: 2, batch: true) {
                         ids.append(tid)
                     }
                 }
+                if !ids.isEmpty { try? await self.refreshLibraryAfterMutation() }
                 if !ids.isEmpty,
                    gen == self.catalogPlayGeneration,
                    NativeQueueController.shared.context == context,

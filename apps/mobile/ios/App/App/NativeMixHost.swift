@@ -85,6 +85,7 @@ final class NativeMixHost {
     var onReaction: ((String, Int) -> Int)?
     var reactionState: ((String) -> Int)?
     var onTransitionCompleted: (@MainActor ([String: Any], String) -> Void)?
+    @MainActor var canRemoteNext: (@MainActor (String) -> Bool)?
     @MainActor var onRemoteNext: (@MainActor () async -> Bool)?
     @MainActor var onRemoteRetry: (@MainActor () async -> Void)?
     private var pendingMixNowStyle: String?
@@ -294,6 +295,22 @@ final class NativeMixHost {
             bytes.removeValue(forKey: key); growing.removeValue(forKey: key)?.cancel()
         }
     }
+    private func interruptedStream(key: Int) {
+        work.async { [weak self] in
+            guard let self, self.growing.removeValue(forKey: key) != nil else { return }
+            self.bytes.removeValue(forKey: key)
+            guard self.tracks.indices.contains(self.index),
+                  Self.key(self.tracks[self.index], self.index) == key else {
+                if let url = self.file(key) { try? FileManager.default.removeItem(at: url) }
+                return
+            }
+            self.updatePosition()
+            MoraPlaybackJournal.record("native.stream.interrupted", ["position": self.position])
+            self.fail()
+            if let url = self.file(key) { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
     /// More PCM of a song that started while decoding; final fixes its length (and duration).
     private func grow(key: Int, frames: Int, final: Bool) {
         work.async { [weak self] in
@@ -438,6 +455,7 @@ final class NativeMixHost {
                         }
                         return false
                     }
+                    if early && Double(frames) / 48000 < position + 0.5 { return false }
                     let estimate = early ? NativeMixTimeline.estimatedFrames(item, decoded: frames) : frames
                     guard frames > 0, estimate <= Int.max / 8,
                           self.bytes.values.reduce(0, +) + estimate * 8 <= 768 * 1024 * 1024 else {
@@ -504,7 +522,8 @@ final class NativeMixHost {
                             // The first restored recording failed before the host started it:
                             // retry once with the normal account stream.
                             if !((attemptSource["substitutes"] as? [String])?.isEmpty ?? true), !ticket.cancelled {
-                                if let bad = (attemptSource["substitutes"] as? [String])?.first {
+                                if (error is RestoredStartError || NativeMediaHTTP.Failure.invalidSubstitute(error)),
+                                   let bad = (attemptSource["substitutes"] as? [String])?.first {
                                     NativeServerReporting.report("/api/mobile/yandex-substitute-failed", body: ["url": bad])
                                 }
                                 attemptSource.removeValue(forKey: "substitutes")
@@ -515,6 +534,8 @@ final class NativeMixHost {
                             throw error
                         }
                     }
+                } catch is NativeQueuePreparation.InterruptedStream {
+                    self?.interruptedStream(key: key)
                 } catch {
                     try? FileManager.default.removeItem(at: pcm)
                     self?.work.async { [weak self] in
@@ -625,7 +646,8 @@ final class NativeMixHost {
                     requestedFrom: requestedFrom, currentIndex: self.index) else { throw Failure.invalid }
                 if consumed > 0 { previous = future[consumed - 1]; future.removeFirst(consumed) }
                 var from = self.index + 1
-                while !future.isEmpty, self.tracks.indices.contains(from),
+                let sameRecordings = manifest["recordingRevision"] as? Int == self.knownManifest?["recordingRevision"] as? Int
+                while sameRecordings, !future.isEmpty, self.tracks.indices.contains(from),
                       future[0]["entryId"] as? String == self.tracks[from]["entryId"] as? String {
                     previous = future.removeFirst(); from += 1
                 }
@@ -714,6 +736,8 @@ final class NativeMixHost {
                         }
                     }, grow: { [weak self] key, frames, final in
                         self?.grow(key: key, frames: frames, final: final)
+                    }, interrupted: { [weak self] key in
+                        self?.interruptedStream(key: key)
                     }, upgrade: { [weak self] at, track in
                         self?.applyAnalysis(analysis, at: at, track: track)
                     }, event: { [weak self] kind, reason in
@@ -1066,11 +1090,18 @@ final class NativeMixHost {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.active, self.snapshot["epoch"] as? Int == generation else { return }
                 self.refillLease(waiting: state["waitingForPreparation"] as? Bool == true)
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = publishedInfo
+                let queueCanAdvance = self.canRemoteNext?(publishedEntryId) == true
+                var remoteInfo = publishedInfo
+                if queueCanAdvance {
+                    // A dynamic station has no fixed end at the last decoded track.
+                    remoteInfo.removeValue(forKey: MPNowPlayingInfoPropertyPlaybackQueueCount)
+                    remoteInfo.removeValue(forKey: MPNowPlayingInfoPropertyPlaybackQueueIndex)
+                }
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = remoteInfo
                 let reaction = self.reactionState?(publishedTrackId) ?? 0
                 MPRemoteCommandCenter.shared().likeCommand.isActive = reaction > 0
                 MPRemoteCommandCenter.shared().dislikeCommand.isActive = reaction < 0
-                MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = canAdvance
+                MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = canAdvance || queueCanAdvance
                 MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled = canReverse
             }
         }

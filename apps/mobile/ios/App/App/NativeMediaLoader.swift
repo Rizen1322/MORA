@@ -104,20 +104,11 @@ final class NativeMediaLoader {
         }
         let headers = source["headers"] as? [String: String] ?? [:]
         if kind == "yandex" {
-            // The server already verified the exact path with HEAD. If the transfer
-            // fails before any bytes reach a progressive sink, the normal stream still wins.
-            var delivered = false
-            var wrappedSink: ((Data) -> Void)?
-            if let sink { wrappedSink = { data in delivered = true; sink(data) } }
-            for candidate in Self.substituteURLs(source) {
-                do {
-                    try await http.download(candidate, to: destination, headers: [:], ticket: ticket, sink: wrappedSink)
-                    return destination
-                } catch {
-                    if ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
-                    try? FileManager.default.removeItem(at: destination)
-                    if delivered { throw error }
-                }
+            // The host owns fallback so the original uses progressive decoding and
+            // never inherits the duration checks for a restored recording.
+            if let candidate = Self.substituteURLs(source).first {
+                try await http.download(candidate, to: destination, headers: [:], ticket: ticket, sink: sink)
+                return destination
             }
         }
         let url: URL

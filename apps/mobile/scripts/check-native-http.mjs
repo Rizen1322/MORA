@@ -11,6 +11,7 @@ import { runInNewContext } from 'node:vm';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const folder = await mkdtemp(join(tmpdir(), 'mora-native-http-'));
 const payload = Buffer.from(Array.from({ length: 1024 }, (_, i) => i % 256));
+const interrupted = new Set();
 const wave = Buffer.alloc(44 + 22050);
 wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8); wave.writeUInt32LE(16, 16);
 wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22); wave.writeUInt32LE(22050, 24); wave.writeUInt32LE(44100, 28);
@@ -54,6 +55,20 @@ const server = createServer((req, res) => {
     assert.equal(req.headers.range, 'bytes=8-15');
     res.writeHead(206, { 'Content-Range': 'bytes 8-15/1024', 'Content-Length': 8 });
     res.end(payload.subarray(8, 16));
+  } else if (['/no-tag', '/ignored-range', '/different-bytes'].includes(req.url)) {
+    const tagged = req.url === '/ignored-range';
+    res.writeHead(200, { 'Content-Length': payload.length, ...(tagged ? { ETag: '"v1"' } : {}) });
+    if (!interrupted.has(req.url)) {
+      interrupted.add(req.url);
+      res.write(payload.subarray(0, 512));
+      setTimeout(() => res.destroy(), 100);
+    } else {
+      assert.equal(req.headers.range, tagged ? 'bytes=512-' : undefined);
+      const body = Buffer.from(payload);
+      if (req.url === '/different-bytes') body[400] ^= 1;
+      res.write(body.subarray(0, 128));
+      setTimeout(() => res.end(body.subarray(128)), 50);
+    }
   } else if (req.url === '/resume') {
     const etag = '"audio-v1"';
     const received = 512;

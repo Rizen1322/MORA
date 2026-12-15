@@ -116,7 +116,8 @@ import Foundation
     private(set) var restoredPosition: Double = 0
     private var didRestoreQueue = false
     private var restoringQueue = false
-    private var prefetchedIds = Set<String>()
+    private var recordingRevision = 0
+    private var lastFailedJob: String?
     private var cachedKeepWave: (count: Int, at: Date)?
     private var rescuedEndedEntryId: String?
     private var yandexRecoveryTask: Task<Void, Never>?
@@ -131,6 +132,11 @@ import Foundation
         yandexQueueIds = Array((UserDefaults.standard.stringArray(forKey: Self.yandexQueueKey) ?? []).suffix(60))
         yandexSessionId = UserDefaults.standard.string(forKey: Self.yandexSessionKey)
         yandexBatchId = UserDefaults.standard.string(forKey: Self.yandexBatchKey)
+        // The rotor can advance even after the renderer exhausts its prepared window.
+        NativeMixHost.shared.canRemoteNext = { [weak self] entryId in
+            guard let self, self.currentEntry?.entryId == entryId else { return false }
+            return self.handlesNext && (self.repeatsWaveTrack || self.entries.indices.contains(self.index + 1) || self.canRetryYandex)
+        }
         NativeMixHost.shared.onRemoteNext = { [weak self] in
             guard let self, self.handlesNext else { return false }
             try? await self.command("nexttrack")
@@ -202,12 +208,21 @@ import Foundation
         if currentEntry?.trackId == trackId {
             try await startAt(index, paused: !playing)
         } else if entries.dropFirst(index + 1).contains(where: { $0.trackId == trackId }) {
-            scheduleSync()
+            refreshUpcomingRecordings()
         }
+    }
+
+    func refreshUpcomingRecordings() {
+        recordingRevision &+= 1
+        invalidateQueueSnapshot()
+        refreshUpcomingTransitions()
     }
 
     private func playEntries(_ items: [Entry], at startIndex: Int, context: Context, startPaused: Bool = false, keepWave: Bool = false, startPosition: Double = 0) async throws {
         guard !items.isEmpty else { return }
+        let previousQueue = (entries, index, self.context, originalOrder, restoredPosition, shuffle)
+        let previousWave = (waveSource, waveOfflineOnly, waveFallbackActive, yandexSessionId,
+                            yandexStationSeed, artistStationName, yandexQueueIds, waveError)
         if !keepWave {
             waveRequestId &+= 1
             waveSource = nil
@@ -237,7 +252,22 @@ import Foundation
         self.context = context
         self.restoredPosition = 0
         onStateChange?()
-        try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition))
+        let attempt = revision &+ 1
+        let request = waveRequestId
+        do {
+            try await startAt(targetIndex, paused: startPaused, startPosition: max(0, startPosition))
+        } catch {
+            // A failed album tap must not detach the still-playing station. A newer
+            // selection owns the state if another start happened during the await.
+            if !keepWave, revision == attempt, waveRequestId == request {
+                (entries, index, self.context, originalOrder, restoredPosition, shuffle) = previousQueue
+                (waveSource, waveOfflineOnly, waveFallbackActive, yandexSessionId,
+                 yandexStationSeed, artistStationName, yandexQueueIds, waveError) = previousWave
+                onStateChange?()
+                refreshUpcomingTransitions()
+            }
+            throw error
+        }
     }
 
     func enqueue(trackIds: [String], next: Bool) async throws {
@@ -370,6 +400,10 @@ import Foundation
         let wantsToPlay = action == "play" || (action == "toggle" && snapshot["playing"] as? Bool != true)
         if wantsToPlay, !host.active || snapshot["failed"] as? Bool == true || snapshot["preparing"] as? Bool == true {
             if startingRevision == nil, entries.indices.contains(index) {
+                if snapshot["failed"] as? Bool == true, snapshot["entryId"] as? String == currentEntry?.entryId,
+                   let position = snapshot["position"] as? Double, position.isFinite, position >= 0 {
+                    restoredPosition = position
+                }
                 try await resumeQueuedPlayback()
             }
             return
@@ -1089,10 +1123,23 @@ import Foundation
         if waveSource == "yandex", !waveFallbackActive, !waveOfflineOnly,
            let preparation = snapshot["preparation"] as? [String: Any],
            preparation["running"] as? Bool == false,
+           let job = preparation["jobId"] as? String, job != lastFailedJob,
            preparation["reason"] as? String == "connection" ||
                ((preparation["failedCount"] as? Int ?? 0) > 0 && snapshot["count"] as? Int == idx + 1) {
+            lastFailedJob = job
             deferYandexRetry()
             switchYandexToDownloads()
+            let rev = revision, request = waveRequestId
+            if !waveFallbackActive && entries.indices.contains(index + 1) {
+                Task { @MainActor [weak self] in
+                    do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
+                    guard let self, self.revision == rev, self.waveRequestId == request,
+                          self.currentEntry?.entryId == eid, self.canRetryYandex,
+                          let current = NativeMixHost.shared.snapshot["preparation"] as? [String: Any],
+                          current["jobId"] as? String == job else { return }
+                    self.refreshUpcomingTransitions()
+                }
+            }
         }
         if isWave && entries.count - 1 - index <= 2 {
             Task { @MainActor in await topUpWaveIfNeeded() }
@@ -1158,6 +1205,10 @@ import Foundation
         let offlineOnly = waveSource == "yandex" && waveFallbackActive
         let started = ProcessInfo.processInfo.systemUptime
         let nativeFiles = downloadedIds(for: [entry.trackId])
+        if !offlineOnly, nativeFiles.isEmpty, let external = entry.yandexId {
+            // Resolve the signed URL while the library builds the manifest.
+            NativeShellStore.shared?.primeYandex([["externalId": external]], tapped: true, probe: false)
+        }
         let manifest = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
             "entries": [["entryId": entry.entryId, "trackId": entry.trackId, "file": 0]],
             "previousId": entry.trackId,
@@ -1333,6 +1384,7 @@ import Foundation
         }
         var hostManifest: [String: Any] = [
             "from": from,
+            "recordingRevision": recordingRevision,
             "queueEntryId": current.entryId,
             "queueHasMore": hasMore,
             "queueWraps": wraps && !loopsCurrent,
@@ -1669,9 +1721,7 @@ import Foundation
         guard request == waveRequestId else { return }
         let waveIds = isWave && keepWave > 0 ? entries.dropFirst(index + 1).prefix(min(keepWave, 10)).map(\.trackId) : []
         let likeIds = store?.liked.prefix(NativeDownloadManager.shared.keepLikes).map(\.id) ?? []
-        let filteredWave = waveIds.filter { prefetchedIds.insert($0).inserted }
-        let filteredLikes = likeIds.filter { prefetchedIds.insert($0).inserted }
-        await NativeDownloadManager.shared.syncSmartCache(waveTrackIds: filteredWave, likedTrackIds: filteredLikes)
+        await NativeDownloadManager.shared.syncSmartCache(waveTrackIds: waveIds, likedTrackIds: likeIds)
     }
 
     private func collectYandexWaveEntries(from res: [String: Any], limit: Int, excluding: Set<String>) async -> [Entry] {

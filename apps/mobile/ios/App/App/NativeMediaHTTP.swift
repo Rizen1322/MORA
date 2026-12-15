@@ -22,6 +22,13 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     enum Failure: LocalizedError {
         case invalidURL, http(Int), transport(Int), network, invalidRange, cancelled, tooLarge
 
+        static func invalidSubstitute(_ error: Error) -> Bool {
+            switch error {
+            case Failure.http(404), Failure.http(410), Failure.tooLarge: return true
+            default: return false
+            }
+        }
+
         static func isConnectionLoss(_ error: Error) -> Bool {
             let code: Int
             switch error {
@@ -52,6 +59,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         var initial: Data?
         var etag: String?
         var url: URL?
+        var length: Int?
     }
     private final class Transfer {
         let partial: URL, file: FileHandle, limit: Int, resumeOffset: Int, ticket: NativePreparationTicket
@@ -61,6 +69,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         let requestedRange: ClosedRange<Int>?
         var bytes: Int
         var endOffset: Int?
+        var verifyRemaining = 0
         init(partial: URL, file: FileHandle, limit: Int, resumeOffset: Int, ticket: NativePreparationTicket,
              representation: Representation, requestedRange: ClosedRange<Int>?, sink: ((Data) -> Void)?,
              completion: @escaping (Result<Void, Error>) -> Void) {
@@ -80,6 +89,9 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         }
     }
     static let sharedHTTPS = NativeMediaHTTP()
+    // Audio decoding runs synchronously on the serial delegate queue. Keep lookahead
+    // downloads from blocking the first packets of a user-selected track.
+    static let queueHTTPS = NativeMediaHTTP()
     private let delegateQueue: OperationQueue = {
         let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1; queue.qualityOfService = .userInitiated; return queue
     }()
@@ -150,11 +162,9 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             defer { try? handle.close() }
             try handle.write(contentsOf: prefix.bytes)
         }
-        var lastError: Error?
         for attempt in 0..<3 {
             var resumeOffset = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int) ?? 0
-            if resumeOffset > 0, requestedRange != nil || representation.etag == nil {
-                guard sink == nil else { throw lastError ?? Failure.invalidRange }
+            if resumeOffset > 0, sink == nil, requestedRange != nil || representation.etag == nil {
                 let file = try FileHandle(forWritingTo: partial)
                 defer { try? file.close() }
                 try file.truncate(atOffset: 0)
@@ -170,7 +180,6 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                 try FileManager.default.moveItem(at: partial, to: destination)
                 return
             } catch {
-                lastError = error
                 guard attempt < 2, !ticket.cancelled, Failure.isConnectionLoss(error) else {
                     throw error
                 }
@@ -179,7 +188,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                 if ticket.cancelled { throw Failure.cancelled }
             }
         }
-        throw lastError ?? Failure.network
+        throw Failure.network
     }
 
     private func downloadAttempt(_ url: URL, partial: URL, resumeOffset: Int, headers: [String: String], limit: Int,
@@ -195,7 +204,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                         var request = URLRequest(url: url); request.cachePolicy = .reloadIgnoringLocalCacheData
                         request.allHTTPHeaderFields = headers
                         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-                        if resumeOffset > 0 {
+                        if resumeOffset > 0, representation.etag != nil {
                             request.setValue("bytes=\(resumeOffset)-", forHTTPHeaderField: "Range")
                             request.setValue(representation.etag, forHTTPHeaderField: "If-Range")
                         }
@@ -269,7 +278,9 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             if case .success = outcome {
                 guard !transfer.ticket.cancelled else { throw Failure.cancelled }
                 guard transfer.bytes > 0 else { throw Failure.network }
-                if let end = transfer.endOffset, transfer.bytes != end { throw Failure.invalidRange }
+                if transfer.verifyRemaining > 0 || transfer.endOffset.map({ transfer.bytes < $0 }) == true {
+                    throw Failure.transport(URLError.networkConnectionLost.rawValue)
+                }
             }
         } catch { outcome = .failure(error) }
         transfer.completion(outcome)
@@ -309,20 +320,32 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                       partial.range.lowerBound == transfer.resumeOffset, partial.range.upperBound == partial.total - 1,
                       etag != nil, etag == transfer.representation.etag,
                       response.url == transfer.representation.url else { throw Failure.invalidRange }
+                if let length = transfer.representation.length, length != partial.total { throw Failure.invalidRange }
                 transfer.endOffset = partial.total
+                transfer.representation.length = partial.total
             } else {
-                if transfer.resumeOffset > 0 {
-                    guard transfer.sink == nil || transfer.representation.initial != nil else { throw Failure.invalidRange }
+                let length = Int(exactly: response.expectedContentLength).flatMap { $0 >= 0 ? $0 : nil }
+                if transfer.resumeOffset > 0, transfer.sink != nil, transfer.representation.initial == nil {
+                    // No strong validator or the CDN ignored Range. Verify every byte
+                    // already delivered before feeding any new data to the live decoder.
+                    guard response.statusCode == 200 else { throw Failure.invalidRange }
+                    if let length, let old = transfer.representation.length, length != old { throw Failure.invalidRange }
+                    transfer.verifyRemaining = transfer.resumeOffset
+                    try transfer.file.seek(toOffset: 0)
+                } else if transfer.resumeOffset > 0 {
                     transfer.representation.initial = nil
                     try transfer.file.truncate(atOffset: 0)
                     try transfer.file.seek(toOffset: 0)
                     transfer.bytes = 0
+                    transfer.representation.length = nil
                 }
+                transfer.representation.length = length ?? transfer.representation.length
+                transfer.endOffset = transfer.representation.length
                 transfer.representation.etag = etag
                 transfer.representation.url = response.url
             }
             guard (transfer.endOffset ?? 0) <= transfer.limit,
-                  response.expectedContentLength <= Int64(transfer.limit - transfer.bytes) else { throw Failure.tooLarge }
+                  response.expectedContentLength <= Int64(transfer.limit - transfer.bytes + transfer.verifyRemaining) else { throw Failure.tooLarge }
             if let initial = transfer.representation.initial {
                 transfer.representation.initial = nil
                 transfer.sink?(initial)
@@ -357,6 +380,15 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
         guard let transfer = transfers[dataTask.taskIdentifier] else { return }
         do {
             guard !transfer.ticket.cancelled else { throw Failure.cancelled }
+            var data = data
+            if transfer.verifyRemaining > 0 {
+                let count = min(data.count, transfer.verifyRemaining)
+                guard let previous = try transfer.file.read(upToCount: count),
+                      previous.elementsEqual(data.prefix(count)) else { throw Failure.invalidRange }
+                transfer.verifyRemaining -= count
+                if count == data.count { return }
+                data = Data(data.dropFirst(count))
+            }
             guard data.count <= transfer.limit - transfer.bytes else { throw Failure.tooLarge }
             if let end = transfer.endOffset, data.count > end - transfer.bytes { throw Failure.invalidRange }
             try transfer.file.write(contentsOf: data); transfer.bytes += data.count
@@ -371,7 +403,14 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             return
         }
         if let transfer = transfers[task.taskIdentifier], transfer.ticket.cancelled { finish(task, .failure(Failure.cancelled)) }
-        else if let error { finish(task, .failure(Failure.transport((error as NSError).code))) }
+        else if let error {
+            let code = (error as NSError).code
+            // Some URLSession implementations report an incomplete HTTP body as .unknown.
+            if code == URLError.unknown.rawValue, let transfer = transfers[task.taskIdentifier],
+               let end = transfer.endOffset, transfer.bytes > 0, transfer.bytes < end {
+                finish(task, .failure(Failure.transport(URLError.networkConnectionLost.rawValue)))
+            } else { finish(task, .failure(Failure.transport(code))) }
+        }
         else { finish(task, .success(())) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

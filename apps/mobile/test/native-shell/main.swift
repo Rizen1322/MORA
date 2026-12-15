@@ -1,5 +1,13 @@
 import Foundation
 
+let albumRows = [["title": "Same", "externalId": "11"], ["title": "Same", "externalId": "12"]]
+func albumAct(_ index: Int) -> NativePageAct? {
+    NativePageAct(["name": "catalogPlay", "args": ["tracks": albumRows, "index": index] as [String: Any]])
+}
+precondition(albumAct(1)?.catalogTrack?["externalId"] as? String == "12")
+precondition(albumAct(-1)?.catalogTrack == nil && albumAct(2)?.catalogTrack == nil)
+
+
 let rows: [[String: Any]] = [
     ["id": "a", "title": "Ёлка", "artist": "Звери", "album": "Районы", "duration": 200.0, "reaction": 1, "cover": "/api/tracks/a/cover", "ok": true],
     ["id": "b", "title": "Night Call", "artist": "Kavinsky", "album": "OutRun", "duration": -4.0, "reaction": 0, "ok": false],

@@ -48,6 +48,7 @@ describe('YandexAudio restored-recording fallback', () => {
       if (req.url === '/tracks/good') { res.writeHead(200, { 'content-type': 'audio/mpeg' }); res.end(good); return; }
       if (req.url === '/tracks/long') { res.writeHead(200, { 'content-type': 'audio/mpeg' }); res.end(long); return; }
       if (req.url === '/tracks/missing') { res.writeHead(404); res.end(); return; }
+      if (req.url === '/tracks/busy') { res.writeHead(503); res.end(); return; }
       if (req.url?.startsWith('/normal/')) { res.writeHead(200, { 'content-type': 'audio/mpeg' }); res.end(good); return; }
       res.writeHead(404); res.end();
     });
@@ -73,6 +74,13 @@ describe('YandexAudio restored-recording fallback', () => {
       (value) => new URL(value),
     );
   };
+
+  it('falls back without banning a temporarily unavailable recording', async () => {
+    const failed: string[] = [];
+    const media = await audio('busy', [`${base}/tracks/busy`], failed).prepare('104:10', 3);
+    expect(media.origin).toBe('yandex');
+    expect(failed).toEqual([]);
+  });
 
   it('uses a restored recording when it decodes and matches the catalog duration', async () => {
     const normalBefore = requests.filter((url) => url.startsWith('/normal/')).length;
@@ -213,9 +221,13 @@ describe('YandexAudio restored-recording fallback', () => {
 
       const replacementFile = path.join(mediaDir, `${hash(good)}.mp3`);
       fs.unlinkSync(replacementFile);
+      const repaired = await nativeSources(app.services, entries, saved.id);
+      expect(repaired.items[0].source.kind).toBe('upload');
+      expect(fs.readFileSync(replacementFile)).toEqual(good);
+      fs.unlinkSync(replacementFile);
       expect(await lib.resolveMediaPath(saved.id)).toBe(replacementFile);
       expect(fs.readFileSync(replacementFile)).toEqual(good);
-      expect(downloads).toEqual([restoredUrl, rejectedUrl, mobileUrl, restoredUrl]);
+      expect(downloads).toEqual([restoredUrl, rejectedUrl, mobileUrl, mobileUrl, restoredUrl]);
     } finally {
       await app.close();
       configureRustNetwork(null);

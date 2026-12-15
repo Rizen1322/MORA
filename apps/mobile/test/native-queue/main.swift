@@ -40,6 +40,7 @@ final class NativeShellStore {
     var library: [NativeTrack] { Array(byId.values) }
     var liked: [NativeTrack] { [] }
     func reaction(_ id: String) -> Int { 0 }
+    func primeYandex(_ items: [[String: Any]], tapped: Bool, probe: Bool) {}
     func show(_ text: String) {}
 }
 final class NativeMixHost {
@@ -51,10 +52,12 @@ final class NativeMixHost {
     typealias Reply = (Result<[String: Any], Error>) -> Void
     static let shared = NativeMixHost()
     var active = true
+    var canRemoteNext: (@MainActor (String) -> Bool)?
     var onRemoteNext: (@MainActor () async -> Bool)?
     var onRemoteRetry: (@MainActor () async -> Void)?
     var snapshot: [String: Any] = ["playing": true]
     var starts: [String] = []
+    var lastStartPosition: Double?
     var timedOut = false
     func begin(_ reply: Reply) { reply(.success(["id": "test"])) }
     func stop(_ reply: Reply) { reply(.success([:])) }
@@ -71,10 +74,13 @@ final class NativeMixHost {
             }
             precondition(source["substitutes"] == nil && source["quality"] as? String == "high" && networkTimeout > 10)
         }
+        lastStartPosition = config["position"] as? Double
         starts.append(item["trackId"] as! String)
         completion(.success(["index": 0]))
     }
+    var recordingRevisions: [Int] = []
     func prepareQueue(id: String, manifest: [String: Any], validity: NativePreparationTicket, completion: Reply) {
+        recordingRevisions.append(manifest["recordingRevision"] as! Int)
         completion(.success([:]))
     }
 }
@@ -134,6 +140,33 @@ Task { @MainActor in
         print("Native queue: AutoMix, ordinary crossfade, saved duration and failed PUT passed")
         try await queue.startWave(source: "yandex", offline: false)
         precondition(NativeMixHost.shared.timedOut)
+        precondition(NativeMixHost.shared.canRemoteNext?(queue.currentEntry!.entryId) == true)
+        precondition(NativeMixHost.shared.canRemoteNext?("stale-entry") == false)
+        let prior = queue.currentEntry?.entryId
+        let stationContext = queue.context
+        let host = NativeMixHost.shared
+        func waitForRecordingRevision(_ expected: Int) async throws {
+            for _ in 0..<100 {
+                if host.recordingRevisions.last == expected { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            preconditionFailure("Missing updated recording manifest")
+        }
+        try await waitForRecordingRevision(0)
+        queue.refreshUpcomingRecordings()
+        try await waitForRecordingRevision(1)
+        try await queue.reloadRecording(for: "ya102", playing: true)
+        try await waitForRecordingRevision(2)
+        precondition(queue.currentEntry?.entryId == prior && host.starts == ["ya101"])
+        print("Native queue: refresh replacements and changed recording without restarting playback")
+        NativeServerApp.failStart = true
+        do {
+            try await queue.play(trackIds: ["album"], at: 0, context: .init(type: "album", id: "1", label: "Album"))
+            preconditionFailure("Expected failed album start")
+        } catch {
+            precondition(queue.currentEntry?.entryId == prior && queue.context == stationContext && queue.handlesNext)
+        }
+        NativeServerApp.failStart = false
         NativeServerApp.fail = true
         async let first: Void = queue.command("nexttrack")
         async let second: Void = queue.command("nexttrack")
@@ -152,6 +185,12 @@ Task { @MainActor in
         NativeServerApp.failStart = false
         try await queue.startTrackWave("ya104", title: "Test")
         precondition(NativeServerApp.seed == "track:104")
+        let interruptedEntry = queue.currentEntry!.entryId
+        host.snapshot = ["active": true, "failed": true, "entryId": interruptedEntry, "position": 67.25]
+        try await queue.command("play")
+        precondition(host.lastStartPosition == 67.25 && queue.currentEntry?.entryId == interruptedEntry)
+        host.snapshot = ["active": true, "playing": true]
+        print("Native queue: resume interrupted stream at the last playback position")
         let store = NativeShellStore.shared!
         store.offline = true
         for provider in ["youtube", "yandex"] {

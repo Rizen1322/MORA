@@ -136,6 +136,8 @@ final class NativeQueuePreparation: @unchecked Sendable {
         item = nil
         return current
     }
+    struct InterruptedStream: Error {}
+
     /// Downloads and decodes one song. A progressive source offers itself through early() once
     /// the startup buffer is decoded; when the host takes it (owned) it receives grow() up to the final length.
     static func produce(_ source: [String: Any], loader: NativeMediaLoader, folder: URL, downloaded: URL, pcm: URL,
@@ -176,14 +178,14 @@ final class NativeQueuePreparation: @unchecked Sendable {
             try? FileManager.default.removeItem(at: pcm) // a stream that failed after its first output
             return (try NativePCMDecoder.decode(media, to: pcm, sampleRate: 48000, cancelled: { ticket.cancelled }), false)
         } catch {
-            guard owned, let stream else {
+            guard owned else {
                 if deadline != nil, ticket.cancelled {
                     throw NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue)
                 }
                 throw error
             }
-            // The host already plays this file: the song ends where decoding stopped.
-            let frames = stream.frames; grow(frames, true); return (frames, true)
+            // The renderer owns the PCM. A partial input must never publish an EOF.
+            throw InterruptedStream()
         }
     }
     private func state(_ code: String, ready: Int, remaining: Int, reason: String = "none") {
@@ -195,6 +197,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
              accept: @escaping @Sendable (Int, [String: Any]) async -> Bool,
              early: @escaping @Sendable (Int, [String: Any]) async -> Bool = { _, _ in false },
              grow: @escaping @Sendable (Int, Int, Bool) -> Void = { _, _, _ in },
+             interrupted: @escaping @Sendable (Int) -> Void = { _ in },
              upgrade: @escaping @Sendable (Int, [String: Any]) -> Void = { _, _ in },
              event: @escaping @Sendable (String, String) -> Void) async {
         defer { finished(); event("finished", "none") }
@@ -206,7 +209,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                   let text = source["url"] as? String else { return nil }; return URL(string: text)?.host
         })
         let ownedHTTP = hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: hosts)
-        let http = ownedHTTP ?? NativeMediaHTTP.sharedHTTPS
+        let http = ownedHTTP ?? NativeMediaHTTP.queueHTTPS
         let loader = NativeMediaLoader(http: http)
         defer { ownedHTTP?.invalidate() }
         var produced = 0, processed = 0, retries = 0, wrapped = -1, at = from
@@ -282,7 +285,9 @@ final class NativeQueuePreparation: @unchecked Sendable {
                             ticket: itemTicket, entryID: item["entryId"] as? String ?? "", networkStartTimeout: networkStartTimeout, early: { frames in
                                 var track = describe(frames); track["growing"] = true
                                 track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
-                                return await early(index, track)
+                                let accepted = await early(index, track)
+                                if accepted { committed = true }
+                                return accepted
                             }, grow: { frames, final in grow(fileKey, frames, final) })
                     }
                     let (frames, owned) = decoded
@@ -314,12 +319,24 @@ final class NativeQueuePreparation: @unchecked Sendable {
                                          upgrade: upgrade, event: event)
                     }
                     before = next; previousPCM = track; at += 1; produced += 1; retries = 0
-                    // A progressive stream already owned by the host can end with only a partial decode.
                     reusePreviousPCM = !owned
                     state("ready", ready: produced, remaining: batch.count - cursor); event("ready", "none")
+                } catch is InterruptedStream {
+                    interrupted(fileKey)
+                    return
                 } catch {
                     if ticket.cancelled { break }
-                    if networkStartTimeout != nil, NativeMediaHTTP.Failure.isConnectionLoss(error) {
+                    if networkStartTimeout != nil, NativeMediaHTTP.Failure.isConnectionLoss(error), !hadRestored {
+                        // Each attempt gets a fresh ticket. Preserve queue order on transient loss.
+                        if retries < 2 {
+                            retries += 1
+                            cursor -= 1
+                            processed -= 1
+                            state("retrying", ready: produced, remaining: batch.count - cursor, reason: "connection")
+                            event("retry", "connection")
+                            try? await Task.sleep(nanoseconds: UInt64(retries) * 500_000_000)
+                            continue
+                        }
                         state("failed", ready: produced, remaining: 0, reason: "connection")
                         event("failed", "connection")
                         return
@@ -328,7 +345,8 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     // duration is replaced once by the normal account stream.
                     if let entry = item["entryId"] as? String, hadRestored, !restoredFallback.contains(entry) {
                         restoredFallback.insert(entry)
-                        if let bad = (source["substitutes"] as? [String])?.first {
+                        if (error is RestoredMismatch || NativeMediaHTTP.Failure.invalidSubstitute(error)),
+                           let bad = (source["substitutes"] as? [String])?.first {
                             NativeServerReporting.report("/api/mobile/yandex-substitute-failed", body: ["url": bad])
                         }
                         retries = 0

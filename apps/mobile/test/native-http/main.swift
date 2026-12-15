@@ -143,6 +143,19 @@ Task.detached {
         let resumed = try Data(contentsOf: resumeFile)
         precondition(resumed == expected)
         try FileManager.default.removeItem(at: resumeFile)
+        for path in ["no-tag", "ignored-range", "different-bytes"] {
+            var decoded = Data()
+            do {
+                try await client.download(base.appendingPathComponent(path), to: resumeFile,
+                    limit: expected.count, ticket: NativePreparationTicket(), sink: { decoded.append($0) })
+                let bytes = try Data(contentsOf: resumeFile)
+                precondition(path != "different-bytes" && decoded == expected && bytes == expected)
+                try FileManager.default.removeItem(at: resumeFile)
+            } catch NativeMediaHTTP.Failure.invalidRange {
+                precondition(path == "different-bytes" && decoded == expected.prefix(512))
+                precondition(!FileManager.default.fileExists(atPath: resumeFile.path))
+            }
+        }
         let redirect = try await client.data(base.appendingPathComponent("redirect"), headers: ["Authorization": "Bearer fixture"], ticket: NativePreparationTicket())
         precondition(redirect == expected)
         do { _ = try await client.data(base.appendingPathComponent("missing"), ticket: NativePreparationTicket()); fatalError("HTTP status ignored") }

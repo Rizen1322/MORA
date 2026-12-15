@@ -1008,6 +1008,7 @@ struct NativePageView: View {
         case .item(let title, let subtitle, let cover, let tag, let tone, let path, let act, let actions, let number):
             let isArtist = path?.hasPrefix("/artist/") == true || path?.hasPrefix("/catalog/artist/") == true || path?.hasPrefix("/public/artist/") == true || path?.hasPrefix("/soundcloud/artist/") == true
             let isAlbum = path?.hasPrefix("/album/") == true || path?.hasPrefix("/catalog/album/") == true || path?.hasPrefix("/public/album/") == true
+            let isCurrent = store.isCurrentCatalogRow(act)
             let isRowLoading = running && act != nil && loadingRowTitle == title
             let itemContent = HStack(spacing: 12) {
                 Button {
@@ -1038,6 +1039,13 @@ struct NativePageView: View {
                                         RoundedRectangle(cornerRadius: isArtist ? 26 : 8, style: .continuous)
                                             .fill(Color.black.opacity(0.55))
                                             .overlay { ProgressView().controlSize(.small).tint(.moraMint) }
+                                    } else if isCurrent {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(Color.black.opacity(0.55))
+                                            .overlay {
+                                                Image(systemName: store.player.playing ? "waveform" : "pause.fill")
+                                                    .foregroundStyle(Color.moraMint)
+                                            }
                                     }
                                 }
                                 .overlay(Group { if isArtist { Circle().stroke(Color.white.opacity(0.16), lineWidth: 1) } })
@@ -1046,7 +1054,7 @@ struct NativePageView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(title)
                                 .font(.body.weight(.medium))
-                                .foregroundStyle(isRowLoading ? Color.moraMint : .white)
+                                .foregroundStyle(isRowLoading || isCurrent ? Color.moraMint : .white)
                                 .lineLimit(2)
                             if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(color(tone) ?? .white.opacity(0.58)).lineLimit(3) }
                         }

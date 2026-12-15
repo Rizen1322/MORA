@@ -268,6 +268,12 @@ enum NativeRoute {
 
 /// A native page as the page describes it (apps/web/src/lib/native-pages.ts, `Screen`).
 struct NativePageAct {
+    var catalogTrack: [String: Any]? {
+        guard name == "catalogPlay", let tracks = args["tracks"] as? [[String: Any]],
+              let index = args["index"] as? Int, tracks.indices.contains(index) else { return nil }
+        return tracks[index]
+    }
+
     let name: String
     let args: [String: Any]
     init?(_ value: Any?) {
