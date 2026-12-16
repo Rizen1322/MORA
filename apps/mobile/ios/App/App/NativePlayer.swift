@@ -470,8 +470,12 @@ final class NativePlayerModel: ObservableObject {
             if next.trackId != self.peaksTrack { self.loadPeaksIfNeeded(next.trackId) }
             self.loadNextArtworkIfNeeded(next.upcoming.first)
             let libraryTrack = NativeShellStore.shared?.byId[next.trackId]
-            let waveEntry = libraryTrack == nil && NativeQueueController.shared.entries.contains {
-                $0.entryId == next.entryId && $0.trackId == next.trackId && $0.yandexId != nil
+            // NativeMixHost.reply always delivers playerState on DispatchQueue.main.
+            let entryID = next.entryId, trackID = next.trackId
+            let waveEntry = libraryTrack == nil && MainActor.assumeIsolated {
+                NativeQueueController.shared.entries.contains {
+                    $0.entryId == entryID && $0.trackId == trackID && $0.yandexId != nil
+                }
             }
             let covers = next.artworkSources(cover: restored?.cover ?? libraryTrack?.cover,
                                              yandex: waveEntry || libraryTrack?.provider == "yandex")
