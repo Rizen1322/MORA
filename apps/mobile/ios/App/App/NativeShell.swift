@@ -2912,6 +2912,9 @@ extension NativeTab {
 
 /// System tabs with the native mini player above them.
 struct NativeShellBar: View {
+    @ObservedObject private var station = StationSelection.shared
+    private var playing: Bool { station.playback?.playing ?? store.miniPlaying }
+    private var artist: String { station.changedTrack ? station.playback?.artist ?? "" : store.miniArtist }
     @ObservedObject var store: NativeShellStore
     @ObservedObject private var themeManager = MoraThemeManager.shared
     @State private var dragOffset: CGFloat = 0
@@ -2920,7 +2923,10 @@ struct NativeShellBar: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if let title = store.miniTitle { mini(title) }
+            if let title = store.miniTitle { mini(station.changedTrack ? station.playback?.title ?? title : title) }
+        }
+        .onChange(of: store.player.entryId) { _, id in
+            if station.device != nil && !id.isEmpty && station.entry != id { station.clear() }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // the bar keeps its height; screens scale fully
         .foregroundStyle(Color.moraTextPrimary)
@@ -2933,11 +2939,11 @@ struct NativeShellBar: View {
         HStack(spacing: 10) {
             Button { store.openPlayer() } label: {
                 HStack(spacing: 10) {
-                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 42, radius: 9, image: store.nativePlaying ? store.artwork : nil)
+                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 42, radius: 9, image: store.nativePlaying && !station.changedTrack ? store.artwork : nil)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title.isEmpty ? "MORA" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if !store.miniArtist.isEmpty {
-                            Text(store.miniArtist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                        if !artist.isEmpty {
+                            Text(artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
@@ -2946,14 +2952,14 @@ struct NativeShellBar: View {
             }
             .buttonStyle(MoraPressStyle())
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title), \(store.miniArtist)")
+            .accessibilityLabel("\(title), \(artist)")
             .accessibilityHint("Открыть плеер")
-            Button { store.togglePlayback() } label: {
-                Image(systemName: store.miniPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.title3).frame(width: 44, height: 44)
+            Button { if !station.route(playing ? "pause" : "play") { store.togglePlayback() } } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.title3).frame(width: 44, height: 44)
             }
             .buttonStyle(MoraPressStyle())
-            .accessibilityLabel(store.miniPlaying ? "Пауза" : "Играть")
-            Button { store.next() } label: {
+            .accessibilityLabel(playing ? "Пауза" : "Играть")
+            Button { if !station.route("nexttrack") { store.next() } } label: {
                 Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
             }
             .buttonStyle(MoraPressStyle())
@@ -2962,7 +2968,11 @@ struct NativeShellBar: View {
         .padding(.leading, 8).padding(.trailing, 6)
         .frame(minHeight: 56)
         .overlay(alignment: .bottom) {
-            if store.nativePlaying {
+            if let remote = station.playback {
+                if remote.duration > 0 {
+                    ProgressView(value: min(remote.duration, remote.position), total: remote.duration).tint(.moraMint)
+                }
+            } else if store.nativePlaying {
                 NativeMiniProgressBar(progress: store.playbackProgress)
             }
         }
@@ -2984,8 +2994,8 @@ struct NativeShellBar: View {
                 }
                 .onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) {
-                        if value.translation.width < -55 { store.next() }
-                        else if value.translation.width > 55 { store.previous() }
+                        if value.translation.width < -55 { if !station.route("nexttrack") { store.next() } }
+                        else if value.translation.width > 55 { if !station.route("previoustrack") { store.previous() } }
                     } else if value.translation.height < -24 {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         store.openPlayer()

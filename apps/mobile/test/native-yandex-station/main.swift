@@ -56,6 +56,38 @@ Task {
             _ = try await Station.transfer(track: "123", position: 0, returning: false) { _ in ["status": "SUCCESS"] }
             fatalError("An acknowledgement is not proof of playback")
         } catch Station.Failure.unconfirmed {}
+        let current = Station.Playback(frame("123:45", playing: true))!
+        commands.removeAll()
+        let paused = try await Station.control("pause", current: current) { payload in
+            commands.append(payload["command"] as! String)
+            return frame("123", playing: commands.count == 1)
+        }
+        precondition(commands == ["stop", "ping"] && !paused.playing)
+        let resumed = try await Station.control("play", current: paused) { payload in
+            if payload["command"] as? String == "play" { return ["status": "SUCCESS"] }
+            precondition(payload["command"] as? String == "ping")
+            return frame("123", playing: true)
+        }
+        precondition(resumed == current)
+        let frozen = try await Station.transfer(track: "123", position: 0, returning: true) { command in
+            precondition(command["command"] as? String == "ping")
+            return frame("123", playing: false)
+        }
+        precondition(frozen == 18.5)
+        for (action, expected) in [("nexttrack", "next"), ("previoustrack", "prev")] {
+            commands.removeAll()
+            let other = try await Station.control(action, current: current) { payload in
+                commands.append(payload["command"] as! String)
+                return frame(commands.count == 1 ? "123" : "456", playing: true)
+            }
+            precondition(commands == [expected, "ping"] && other.id == "456")
+        }
+        let sought = try await Station.control("seekto", current: paused, time: 18.5) { payload in
+            precondition(payload["command"] as? String == "rewind" && payload["position"] as? Double == 18.5)
+            return frame("123", playing: false)
+        }
+        precondition(sought == paused)
+        print("Station pause, resume, seek, skip and paused return passed")
         print("Station discovery, exact track, handoff, return and unconfirmed playback passed")
         exit(0)
     } catch { fatalError(String(describing: error)) }

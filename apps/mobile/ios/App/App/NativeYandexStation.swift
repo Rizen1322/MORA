@@ -64,12 +64,61 @@ struct NativeYandexStation: Identifiable {
         return external.components(separatedBy: ":").first
     }
 
+    struct Playback: Equatable {
+        let id: String, playing: Bool, position: Double, duration: Double
+        let title: String, artist: String
+
+        init?(_ frame: JSON) {
+            guard let state = frame["state"] as? JSON, let active = state["playing"] as? Bool,
+                  let player = state["playerState"] as? JSON,
+                  let raw = player["id"] as? String ?? (player["id"] as? NSNumber)?.stringValue,
+                  let key = NativeYandexStation.track(raw) else { return nil }
+            id = key
+            playing = active
+            position = max(0, (player["progress"] as? NSNumber)?.doubleValue ?? 0)
+            duration = max(0, (player["duration"] as? NSNumber)?.doubleValue ?? 0)
+            title = player["title"] as? String ?? ""
+            artist = player["subtitle"] as? String ?? ""
+        }
+    }
+
     static func progress(_ frame: JSON, track: String, playing: Bool) -> Double? {
-        guard let state = frame["state"] as? JSON, state["playing"] as? Bool == playing,
-              let player = state["playerState"] as? JSON,
-              let raw = player["id"] as? String ?? (player["id"] as? NSNumber)?.stringValue,
-              Self.track(raw) == track else { return nil }
-        return max(0, player["progress"] as? Double ?? 0)
+        guard let value = Playback(frame), value.id == track, value.playing == playing else { return nil }
+        return value.position
+    }
+
+    // Only retry state reads. A second next/prev could skip an extra track.
+    static func control(_ action: String, current: Playback, time: Double? = nil,
+                        send: (JSON) async throws -> JSON) async throws -> Playback {
+        var payload: JSON
+        switch action {
+        case "pause": payload = ["command": "stop"]
+        case "play": payload = ["command": "play"]
+        case "nexttrack": payload = ["command": "next"]
+        case "previoustrack": payload = ["command": "prev"]
+        case "seekto":
+            guard let time, time.isFinite, (0..<86400).contains(time) else { throw Failure.changed }
+            payload = ["command": "rewind", "position": time]
+        default: throw Failure.changed
+        }
+        var result = try await send(payload)
+        for attempt in 0...8 {
+            if let value = Playback(result) {
+                switch action {
+                case "pause", "play":
+                    if value.playing == (action == "play") { return value }
+                case "seekto":
+                    guard value.id == current.id else { throw Failure.changed }
+                    if let time, abs(value.position - time) <= 2 { return value }
+                default:
+                    if value.id != current.id || value.position + 1 < current.position { return value }
+                }
+            }
+            if attempt == 8 { break }
+            try await Task.sleep(nanoseconds: 250_000_000)
+            result = try await send(["command": "ping"])
+        }
+        throw Failure.unconfirmed
     }
 
     enum Failure: Error { case access, offline, changed, unconfirmed }
@@ -100,11 +149,11 @@ struct NativeYandexStation: Identifiable {
         guard Self.track(track) == track else { throw Failure.changed }
         let initial = try await send(["command": "ping"])
         if returning {
-            guard let seconds = progress(initial, track: track, playing: true) else { throw Failure.changed }
-            let stopped = try await send(["command": "stop"])
-            if progress(stopped, track: track, playing: false) != nil { return seconds }
-            guard progress(try await send(["command": "ping"]), track: track, playing: false) != nil else { throw Failure.unconfirmed }
-            return seconds
+            guard let current = Playback(initial), current.id == track else { throw Failure.changed }
+            if !current.playing { return current.position }
+            let stopped = try await control("pause", current: current, send: send)
+            guard stopped.id == track else { throw Failure.changed }
+            return stopped.position
         }
         var frame = try await send(["command": "playMusic", "type": "track", "id": track])
         for attempt in 0...8 {
@@ -124,42 +173,72 @@ struct NativeYandexStation: Identifiable {
         throw Failure.unconfirmed
     }
 
-    func handoff(oauth: String, track: String, position: Double, returning: Bool) async throws -> Double {
+    func connect(oauth: String) async throws -> Connection {
         guard let token = try await Self.api(self, oauth: oauth)["token"] as? String, !token.isEmpty,
               let url = URL(string: "wss://\(host):\(port)/") else { throw Failure.access }
-        let session = URLSession(configuration: .ephemeral, delegate: StationDelegate(self), delegateQueue: nil)
-        let socket = session.webSocketTask(with: url)
-        socket.maximumMessageSize = 1024 * 1024
-        let timeout = Task {
-            try await Task.sleep(nanoseconds: 12_000_000_000)
-            socket.cancel()
+        return Connection(self, url: url, token: token)
+    }
+
+    // StationSelection serializes exchanges on one pinned socket.
+    final class Connection {
+        private let session: URLSession
+        private let socket: URLSessionWebSocketTask
+        private let token: String
+        init(_ device: NativeYandexStation, url: URL, token: String) {
+            self.token = token
+            session = URLSession(configuration: .ephemeral, delegate: StationDelegate(device), delegateQueue: nil)
+            socket = session.webSocketTask(with: url)
+            socket.maximumMessageSize = 1024 * 1024
+            socket.resume()
         }
-        defer { timeout.cancel(); socket.cancel(with: .goingAway, reason: nil); session.invalidateAndCancel() }
-        try Task.checkCancellation()
-        socket.resume()
-        return try await withTaskCancellationHandler(operation: {
-            try await Self.transfer(track: track, position: position, returning: returning) { payload in
+        func close() { socket.cancel(with: .goingAway, reason: nil); session.invalidateAndCancel() }
+        deinit { close() }
+
+        private func write(_ payload: JSON) async throws -> String {
+            try Task.checkCancellation()
+            let id = UUID().uuidString
+            let envelope: JSON = ["id": id, "conversationToken": token, "payload": payload,
+                                  "sentTime": Int64(Date().timeIntervalSince1970 * 1000)]
+            let data = try JSONSerialization.data(withJSONObject: envelope)
+            try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+            return id
+        }
+
+        func send(_ payload: JSON) async throws -> JSON {
+            let timeout = Task { [socket] in
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                socket.cancel()
+            }
+            defer { timeout.cancel() }
+            let command = payload["command"] as? String
+            let id = try await write(payload)
+            // Play can omit its acknowledgement. Read through queued notifications
+            // to a fresh correlated ping, never trusting a stale command reply.
+            var probe = id
+            if command != "ping" {
+                try await Task.sleep(nanoseconds: 120_000_000)
+                probe = try await write(["command": "ping"])
+            }
+            while true {
                 try Task.checkCancellation()
-                let id = UUID().uuidString
-                let envelope: JSON = ["id": id, "conversationToken": token, "payload": payload,
-                                      "sentTime": Int64(Date().timeIntervalSince1970 * 1000)]
-                let data = try JSONSerialization.data(withJSONObject: envelope)
-                try await socket.send(.string(String(decoding: data, as: UTF8.self)))
-                while true {
-                    let bytes: Data
-                    switch try await socket.receive() {
-                    case .string(let value): bytes = Data(value.utf8)
-                    case .data(let value): bytes = value
-                    @unknown default: throw Failure.offline
-                    }
-                    guard let frame = try JSONSerialization.jsonObject(with: bytes) as? JSON,
-                          frame["requestId"] as? String == id else { continue }
-                    guard frame["status"] as? String == "SUCCESS" || payload["command"] as? String == "rewind" else { throw Failure.unconfirmed }
+                let bytes: Data
+                switch try await socket.receive() {
+                case .string(let value): bytes = Data(value.utf8)
+                case .data(let value): bytes = value
+                @unknown default: throw Failure.offline
+                }
+                guard let frame = try JSONSerialization.jsonObject(with: bytes) as? JSON,
+                      let key = frame["requestId"] as? String else { continue }
+                if key == id, command != "rewind", let status = frame["status"] as? String,
+                   status != "SUCCESS" { throw Failure.unconfirmed }
+                if key == probe {
+                    guard frame["status"] as? String == "SUCCESS" else { throw Failure.unconfirmed }
                     return frame
                 }
             }
-        }, onCancel: { socket.cancel() })
+        }
     }
+
 }
 
 private final class StationDelegate: NSObject, URLSessionTaskDelegate {

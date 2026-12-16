@@ -420,6 +420,7 @@ final class NativePlayerModel: ObservableObject {
                     "position": restored.position, "duration": restored.duration,
                     "currentTrack": ["trackId": restored.id, "title": restored.title, "artist": restored.artist]])
             }
+            MainActor.assumeIsolated { StationSelection.shared.apply(to: &next) }
             // Show the requested queue immediately, while native resolves/copies its sources in batches.
             if let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
                 let planned = Dictionary(next.upcoming.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -555,11 +556,13 @@ final class NativePlayerModel: ObservableObject {
         }
     }
     func transport(_ action: String) {
+        if MainActor.assumeIsolated({ StationSelection.shared.route(action) }) { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if action == "play" || action == "pause" { state.playing = action == "play" }
         send(action)
     }
     func mixNow(style: String? = nil) {
+        guard MainActor.assumeIsolated({ StationSelection.shared.device == nil }) else { return }
         guard !mixingNow, !state.blending, !state.upcoming.isEmpty else { return }
         mixingNow = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -594,6 +597,10 @@ final class NativePlayerModel: ObservableObject {
         }
     }
     func seek(to time: Double) {
+        if MainActor.assumeIsolated({ StationSelection.shared.route("seekto", time: time) }) {
+            scrub = nil
+            return
+        }
         scrub = time
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         send("seekto", time: time) { [weak self] in
@@ -881,6 +888,7 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func react(_ value: Int) {
+        guard MainActor.assumeIsolated({ !StationSelection.shared.changedTrack }) else { return }
         guard let store = NativeShellStore.shared else { return }
         reaction = reaction == value ? 0 : value
         store.react(id: state.trackId, value: reaction)
@@ -1295,10 +1303,127 @@ private struct IconButton: View {
 
 // Keep a confirmed handoff across closing and reopening the full player.
 // The speaker is queried again before any stop command.
-@MainActor private final class StationSelection: ObservableObject {
+@MainActor final class StationSelection: ObservableObject {
+    typealias Station = NativeYandexStation
     static let shared = StationSelection()
-    @Published var device: NativeYandexStation?
-    var entry = ""
+    @Published private(set) var device: Station?
+    @Published private(set) var playback: Station.Playback?
+    @Published var problem: String?
+    private(set) var entry = ""
+    private var original = ""
+    var changedTrack: Bool { playback.map { $0.id != original } ?? false }
+    private var connection: Station.Connection?
+    private var monitor: Task<Void, Never>?
+    private var pending: Task<Void, Never>?
+    private var generation = UUID()
+    private var returning = false
+
+    static func credentials() async throws -> String {
+        let data = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials", timeout: 5)
+        guard let token = data["token"] as? String, !token.isEmpty else { throw Station.Failure.access }
+        return token
+    }
+
+    func clear() {
+        generation = UUID()
+        monitor?.cancel(); monitor = nil
+        pending?.cancel(); pending = nil
+        connection?.close(); connection = nil
+        device = nil; playback = nil; problem = nil
+        entry = ""; original = ""; returning = false
+    }
+
+    func start(_ station: Station, socket: Station.Connection, entry: String, state: Station.Playback) {
+        clear()
+        self.entry = entry
+        original = state.id
+        connection = socket
+        device = station
+        playback = state
+        monitor = Task { @MainActor in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_250_000_000) } catch { return }
+                if UIApplication.shared.applicationState == .active, pending == nil, !returning, Date() >= nextPoll {
+                    enqueue(nil)
+                }
+            }
+        }
+    }
+
+    func apply(to state: inout NativePlayerState) {
+        guard let playback, entry == state.entryId else { return }
+        state.playing = playback.playing
+        state.position = playback.position
+        if playback.duration > 0 || changedTrack { state.duration = playback.duration }
+        if changedTrack {
+            state.title = playback.title.isEmpty ? "Яндекс Музыка" : playback.title
+            state.artist = playback.artist
+        }
+        state.blending = false
+        state.mixStart = nil
+    }
+
+    @discardableResult
+    func route(_ action: String, time: Double? = nil) -> Bool {
+        guard device != nil else { return false }
+        if !returning { enqueue(action, time: time) }
+        return true
+    }
+
+    private func enqueue(_ action: String?, time: Double? = nil) {
+        let prior = pending, session = generation
+        let ticket = UUID()
+        last = ticket
+        pending = Task { @MainActor in
+            await prior?.value
+            guard generation == session, let device else { return }
+            defer { if last == ticket { pending = nil } }
+            do {
+                if connection == nil {
+                    let socket = try await device.connect(oauth: Self.credentials())
+                    guard generation == session else { return }
+                    connection = socket
+                }
+                guard let socket = connection else { return }
+                let result: Station.Playback
+                if let action, let current = playback {
+                    result = try await Station.control(action, current: current, time: time, send: socket.send)
+                } else {
+                    guard let fresh = Station.Playback(try await socket.send(["command": "ping"])) else {
+                        throw Station.Failure.unconfirmed
+                    }
+                    result = fresh
+                }
+                guard generation == session else { return }
+                nextPoll = .distantPast
+                playback = result
+                problem = nil
+            } catch {
+                guard generation == session else { return }
+                if !(error is Station.Failure) { connection?.close(); connection = nil }
+                problem = "Станция не подтвердила состояние. Проверьте Wi-Fi или выберите iPhone."
+                if action == nil { nextPoll = Date().addingTimeInterval(5) }
+            }
+        }
+    }
+    private var nextPoll = Date.distantPast
+    private var last = UUID()
+
+    func takeBack(track: String) async throws -> (Double, Bool) {
+        let session = generation
+        returning = true
+        defer { if generation == session { returning = false } }
+        await pending?.value
+        guard generation == session, let socket = connection else { throw Station.Failure.offline }
+        var resume = false
+        let seconds = try await Station.transfer(track: track, position: 0, returning: true) { payload in
+            let frame = try await socket.send(payload)
+            if payload["command"] as? String == "ping", Station.Playback(frame)?.playing == true { resume = true }
+            return frame
+        }
+        guard generation == session else { throw CancellationError() }
+        return (seconds, resume)
+    }
 }
 
 private struct StationPicker: View {
@@ -1323,11 +1448,6 @@ private struct StationPicker: View {
         return NativeYandexStation.track(key.map { String($0.dropFirst(7)) })
     }
 
-    private func credentials() async throws -> String {
-        let data = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials", timeout: 5)
-        guard let token = data["token"] as? String, !token.isEmpty else { throw NativeYandexStation.Failure.access }
-        return token
-    }
 
     var body: some View {
         NavigationStack {
@@ -1337,6 +1457,13 @@ private struct StationPicker: View {
                         if let selected { connect(selected, returning: true) } else { dismiss() }
                     } label: {
                         row("Этот iPhone", symbol: "iphone", checked: selected == nil)
+                    }
+                    if selected != nil && (selection.problem != nil || selection.changedTrack || message != nil) {
+                        Button("Отключиться без остановки Станции") {
+                            selection.clear()
+                            model.refresh()
+                            dismiss()
+                        }
                     }
                     ForEach(devices) { device in
                         Button { connect(device, returning: false) } label: {
@@ -1368,7 +1495,7 @@ private struct StationPicker: View {
             defer { loading = false }
             guard track != nil else { message = "Для Станции выберите трек Яндекс Музыки."; return }
             do {
-                let found = try await NativeYandexStation.discover(oauth: credentials())
+                let found = try await NativeYandexStation.discover(oauth: StationSelection.credentials())
                 guard !Task.isCancelled else { return }
                 devices = found
                 if found.isEmpty { message = "Колонки не найдены. Проверьте сеть и аккаунт Яндекса." }
@@ -1393,22 +1520,26 @@ private struct StationPicker: View {
         operation = Task { @MainActor in
             defer { busy = false }
             do {
-                let oauth = try await credentials()
-                guard model.state.entryId == entry, self.track == track else { return }
-                let seconds = try await device.handoff(oauth: oauth, track: track, position: model.clock.position, returning: returning)
-                guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
                 if returning {
-                    selection.device = nil
-                    model.seek(to: min(model.state.duration, seconds))
-                    model.transport("play")
+                    let (seconds, resume) = try await selection.takeBack(track: track)
+                    guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                    selection.clear()
+                    model.seek(to: seconds)
+                    if resume { model.transport("play") }
                 } else {
-                    selection.entry = entry
-                    selection.device = device
+                    let socket = try await device.connect(oauth: StationSelection.credentials())
+                    guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                    _ = try await NativeYandexStation.transfer(track: track, position: model.clock.position,
+                                                               returning: false, send: socket.send)
+                    guard let current = NativeYandexStation.Playback(try await socket.send(["command": "ping"])),
+                          current.id == track, current.playing else { throw NativeYandexStation.Failure.unconfirmed }
+                    guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
                     if model.state.playing { model.transport("pause") }
+                    selection.start(device, socket: socket, entry: entry, state: current)
+                    model.refresh()
                 }
                 dismiss()
             } catch NativeYandexStation.Failure.changed {
-                selection.device = nil
                 message = "На Станции уже другой трек или воспроизведение остановлено."
             } catch NativeYandexStation.Failure.access {
                 message = "Яндекс не разрешил управление этой колонкой."
@@ -1562,7 +1693,7 @@ struct NativePlayerView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .background { backdrop.ignoresSafeArea() }
         .overlay(alignment: .top) {
-            if let text = model.banner {
+            if let text = station.problem ?? model.banner {
                 Text(text).font(.footnote).padding(12).background(.ultraThinMaterial, in: Capsule())
                     .padding(.horizontal, 20).allowsHitTesting(false)
                     .padding(.top, isLandscape ? 12 : 58)
@@ -1593,10 +1724,10 @@ struct NativePlayerView: View {
                 .presentationDragIndicator(.visible)
                 .tint(accent)
         }
-        .onChange(of: model.state.entryId, initial: true) { _, entry in
-            if !entry.isEmpty && (station.entry != entry || model.state.playing) { station.device = nil }
+        .onChange(of: station.playback, initial: true) { _, _ in model.refresh() }
+        .onChange(of: model.state.entryId) { _, entry in
+            if !entry.isEmpty && station.device != nil && station.entry != entry { station.clear() }
         }
-        .onChange(of: model.state.playing) { _, playing in if playing { station.device = nil } }
         .sheet(isPresented: Binding(get: { !model.playlistTarget.isEmpty }, set: { if !$0 { model.playlistTarget = [] } })) {
             if let store = NativeShellStore.shared {
                 NativePlaylistPicker(tracks: model.playlistTarget).environmentObject(store)
@@ -1673,7 +1804,7 @@ struct NativePlayerView: View {
             } else if queueOpen {
                 Spacer(minLength: 12)
                 HStack(spacing: 12) {
-                    NativeCover(url: nil, radius: 10, image: model.artwork, monogram: s.title, aspectSquare: true)
+                    NativeCover(url: nil, radius: 10, image: station.changedTrack ? nil : model.artwork, monogram: s.title, aspectSquare: true)
                         .frame(width: 64, height: 64)
                         .matchedGeometryEffect(id: "cover", in: playerLayout)
                     metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
@@ -1741,7 +1872,7 @@ struct NativePlayerView: View {
                     .buttonStyle(MoraPressStyle(scale: 0.88))
                 }
                 HStack(spacing: 12) {
-                    NativeCover(url: nil, radius: 12, image: model.artwork, monogram: s.title, aspectSquare: true)
+                    NativeCover(url: nil, radius: 12, image: station.changedTrack ? nil : model.artwork, monogram: s.title, aspectSquare: true)
                         .frame(width: 78, height: 78)
                         .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
                     metadata
@@ -1843,7 +1974,7 @@ struct NativePlayerView: View {
     private func compactLyricsHeader(_ s: NativePlayerState) -> some View {
         HStack(spacing: 12) {
             Button { panel = .cover } label: {
-                NativeCover(url: nil, radius: 10, image: model.artwork, monogram: s.title, aspectSquare: true)
+                NativeCover(url: nil, radius: 10, image: station.changedTrack ? nil : model.artwork, monogram: s.title, aspectSquare: true)
                     .frame(width: 56, height: 56)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(primaryInk.opacity(0.16), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
@@ -2064,7 +2195,7 @@ struct NativePlayerView: View {
         return Color.clear.aspectRatio(1, contentMode: .fit).frame(maxWidth: 430)
             .overlay {
                 ZStack {
-                    if let image = model.artwork {
+                    if !station.changedTrack, let image = model.artwork {
                         Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
                     } else {
                         ZStack {
@@ -2144,7 +2275,7 @@ struct NativePlayerView: View {
     }
 
     private func modeButton(_ mode: String, icon: String, label: String, selected: Bool) -> some View {
-        Button { model.playbackMode(mode) } label: {
+        Button { if station.device == nil { model.playbackMode(mode) } } label: {
             Image(systemName: icon).font(.body.weight(.semibold))
                 .foregroundStyle(selected ? accent : primaryInk.opacity(0.58))
                 .frame(width: 44, height: 44)
