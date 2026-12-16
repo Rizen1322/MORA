@@ -1415,14 +1415,9 @@ private struct IconButton: View {
         defer { if generation == session { returning = false } }
         await pending?.value
         guard generation == session, let socket = connection else { throw Station.Failure.offline }
-        var resume = false
-        let seconds = try await Station.transfer(track: track, position: 0, returning: true) { payload in
-            let frame = try await socket.send(payload)
-            if payload["command"] as? String == "ping", Station.Playback(frame)?.playing == true { resume = true }
-            return frame
-        }
+        let result = try await Station.takeBack(track: track, send: socket.send)
         guard generation == session else { throw CancellationError() }
-        return (seconds, resume)
+        return result
     }
 }
 
@@ -1529,22 +1524,25 @@ private struct StationPicker: View {
                 } else {
                     let socket = try await device.connect(oauth: StationSelection.credentials())
                     guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
-                    _ = try await NativeYandexStation.transfer(track: track, position: model.clock.position,
-                                                               returning: false, send: socket.send)
-                    guard let current = NativeYandexStation.Playback(try await socket.send(["command": "ping"])),
-                          current.id == track, current.playing else { throw NativeYandexStation.Failure.unconfirmed }
+                    let current = try await socket.launch(track: track)
                     guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                    let seek = NativeYandexStation.resumePosition(model.clock.position, on: current)
                     if model.state.playing { model.transport("pause") }
                     selection.start(device, socket: socket, entry: entry, state: current)
+                    if let seek { selection.route("seekto", time: seek) }
                     model.refresh()
                 }
                 dismiss()
+            } catch NativeYandexStation.LaunchError.local {
+                message = "Нет ответа по Wi-Fi. Проверьте общую сеть и разрешение «Локальная сеть» для MORA в настройках iPhone."
+            } catch NativeYandexStation.LaunchError.playback {
+                message = "Связь со Станцией установлена, но запуск трека не подтверждён. Попробуйте другой трек Яндекса."
             } catch NativeYandexStation.Failure.changed {
                 message = "На Станции уже другой трек или воспроизведение остановлено."
             } catch NativeYandexStation.Failure.access {
                 message = "Яндекс не разрешил управление этой колонкой."
             } catch {
-                message = "Станция не подтвердила переключение. Проверьте Wi-Fi и доступ MORA к локальной сети."
+                message = returning ? "Станция не подтвердила возврат на iPhone." : "Не удалось получить ключ подключения у Яндекса. Проверьте интернет."
             }
         }
     }

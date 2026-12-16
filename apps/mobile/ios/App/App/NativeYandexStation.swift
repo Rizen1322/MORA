@@ -143,34 +143,52 @@ struct NativeYandexStation: Identifiable {
         return result
     }
 
-    // Share the command/state checks with the scripted speaker tests.
-    static func transfer(track: String, position: Double, returning: Bool,
-                         send: (JSON) async throws -> JSON) async throws -> Double {
+    enum LaunchError: Error { case local, playback }
+    static let launchTimeout: UInt64 = 12_000_000_000
+
+    // The first ping opens the pinned socket and may trigger iOS local network consent.
+    // The first confirmed track is sufficient. Seeking and monitoring belong to the remote.
+    static func launch(track: String, send: (JSON) async throws -> JSON) async throws -> Playback {
+        guard Self.track(track) == track else { throw Failure.changed }
+        do { _ = try await send(["command": "ping"]) }
+        catch { throw LaunchError.local }
+        try Task.checkCancellation()
+        do {
+            var frame = try await send(["command": "playMusic", "type": "track", "id": track])
+            for attempt in 0...8 {
+                if let current = Playback(frame), current.id == track, current.playing { return current }
+                if attempt == 8 { break }
+                try await Task.sleep(nanoseconds: 350_000_000)
+                frame = try await send(["command": "ping"])
+            }
+        } catch { throw LaunchError.playback }
+        throw LaunchError.playback
+    }
+
+    static func resumePosition(_ position: Double, on current: Playback) -> Double? {
+        guard position.isFinite, position > 1, position < 86400,
+              current.duration == 0 || position < current.duration,
+              abs(current.position - position) > 1 else { return nil }
+        return position
+    }
+
+    static func takeBack(track: String, send: (JSON) async throws -> JSON) async throws -> (Double, Bool) {
         guard Self.track(track) == track else { throw Failure.changed }
         let initial = try await send(["command": "ping"])
-        if returning {
-            guard let current = Playback(initial), current.id == track else { throw Failure.changed }
-            if !current.playing { return current.position }
-            let stopped = try await control("pause", current: current, send: send)
-            guard stopped.id == track else { throw Failure.changed }
-            return stopped.position
-        }
-        var frame = try await send(["command": "playMusic", "type": "track", "id": track])
-        for attempt in 0...8 {
-            if let seconds = progress(frame, track: track, playing: true) {
-                if position.isFinite, position > 1, position < 86400, abs(seconds - position) > 1 {
-                    let result = try await send(["command": "rewind", "position": position])
-                    if let actual = progress(result, track: track, playing: true) { return actual }
-                    guard let actual = progress(try await send(["command": "ping"]), track: track, playing: true) else { throw Failure.unconfirmed }
-                    return actual
-                }
-                return seconds
-            }
-            if attempt == 8 { break }
-            try await Task.sleep(nanoseconds: 350_000_000)
-            frame = try await send(["command": "ping"])
-        }
-        throw Failure.unconfirmed
+        guard let current = Playback(initial), current.id == track else { throw Failure.changed }
+        if !current.playing { return (current.position, false) }
+        let stopped = try await control("pause", current: current, send: send)
+        guard stopped.id == track else { throw Failure.changed }
+        return (stopped.position, true)
+    }
+
+    static func accepts(_ frame: JSON, command: String?, id: String, probe: String, launching: Bool) throws -> Bool {
+        guard let key = frame["requestId"] as? String else { return false }
+        if key == id, command != "rewind", let status = frame["status"] as? String,
+           status != "SUCCESS" { throw Failure.unconfirmed }
+        guard key == probe || (launching && key == id) else { return false }
+        guard frame["status"] as? String == "SUCCESS" else { throw Failure.unconfirmed }
+        return true
     }
 
     func connect(oauth: String) async throws -> Connection {
@@ -194,14 +212,26 @@ struct NativeYandexStation: Identifiable {
         func close() { socket.cancel(with: .goingAway, reason: nil); session.invalidateAndCancel() }
         deinit { close() }
 
-        private func write(_ payload: JSON) async throws -> String {
+        private func write(_ payload: JSON, id: String = UUID().uuidString) async throws -> String {
             try Task.checkCancellation()
-            let id = UUID().uuidString
             let envelope: JSON = ["id": id, "conversationToken": token, "payload": payload,
                                   "sentTime": Int64(Date().timeIntervalSince1970 * 1000)]
             let data = try JSONSerialization.data(withJSONObject: envelope)
             try await socket.send(.string(String(decoding: data, as: UTF8.self)))
             return id
+        }
+
+        func launch(track: String) async throws -> Playback {
+            let timeout = Task { [socket] in
+                try await Task.sleep(nanoseconds: NativeYandexStation.launchTimeout)
+                socket.cancel()
+            }
+            defer { timeout.cancel() }
+            return try await withTaskCancellationHandler(operation: {
+                try await NativeYandexStation.launch(track: track) { payload in
+                    try await self.exchange(payload, launching: true)
+                }
+            }, onCancel: { [socket] in socket.cancel() })
         }
 
         func send(_ payload: JSON) async throws -> JSON {
@@ -210,15 +240,22 @@ struct NativeYandexStation: Identifiable {
                 socket.cancel()
             }
             defer { timeout.cancel() }
+            return try await exchange(payload, launching: false)
+        }
+
+        private func exchange(_ payload: JSON, launching: Bool) async throws -> JSON {
             let command = payload["command"] as? String
             let id = try await write(payload)
-            // Play can omit its acknowledgement. Read through queued notifications
-            // to a fresh correlated ping, never trusting a stale command reply.
-            var probe = id
-            if command != "ping" {
-                try await Task.sleep(nanoseconds: 120_000_000)
-                probe = try await write(["command": "ping"])
+            let probe = command == "ping" ? id : UUID().uuidString
+            // Accept the direct playMusic response as in build 77. Only probe if silent.
+            // For transport buttons read a fresh ping because the ack can be stale.
+            let fallback = Task {
+                if probe != id {
+                    try await Task.sleep(nanoseconds: launching ? 650_000_000 : 120_000_000)
+                    _ = try await self.write(["command": "ping"], id: probe)
+                }
             }
+            defer { fallback.cancel() }
             while true {
                 try Task.checkCancellation()
                 let bytes: Data
@@ -227,12 +264,8 @@ struct NativeYandexStation: Identifiable {
                 case .data(let value): bytes = value
                 @unknown default: throw Failure.offline
                 }
-                guard let frame = try JSONSerialization.jsonObject(with: bytes) as? JSON,
-                      let key = frame["requestId"] as? String else { continue }
-                if key == id, command != "rewind", let status = frame["status"] as? String,
-                   status != "SUCCESS" { throw Failure.unconfirmed }
-                if key == probe {
-                    guard frame["status"] as? String == "SUCCESS" else { throw Failure.unconfirmed }
+                guard let frame = try JSONSerialization.jsonObject(with: bytes) as? JSON else { continue }
+                if try NativeYandexStation.accepts(frame, command: command, id: id, probe: probe, launching: launching) {
                     return frame
                 }
             }
