@@ -211,6 +211,11 @@ final class NativeStreamDecoder: @unchecked Sendable {
         guard let converter = AVAudioConverter(from: format, to: output) else { fail(); return }
         input = format; self.converter = converter
     }
+    static func packetCapacity(bytes: Int, count: Int, largest: Int) -> Int? {
+        guard count > 0, count <= bytes, bytes <= 16 << 20, largest > 0, largest <= bytes else { return nil }
+        let capacity = max(largest, (bytes + count - 1) / count)
+        return capacity <= (16 << 20) / count ? capacity : nil
+    }
     private func packets(_ bytes: UInt32, _ count: UInt32, _ data: UnsafeRawPointer,
                          _ descriptions: UnsafeMutablePointer<AudioStreamPacketDescription>?) {
         guard !failed, let converter, let input, bytes > 0 else { return }
@@ -221,8 +226,20 @@ final class NativeStreamDecoder: @unchecked Sendable {
                   let target = pcm.mutableAudioBufferList.pointee.mBuffers.mData else { fail(); return }
             memcpy(target, data, Int(frames * size)); pcm.frameLength = frames; buffer = pcm
         } else {
-            guard let descriptions, count > 0 else { fail(); return }
-            let compressed = AVAudioCompressedBuffer(format: input, packetCapacity: count, maximumPacketSize: Int(bytes))
+            guard let descriptions, count > 0, count <= bytes else { fail(); return }
+            // Capacity is packetCount * maximumPacketSize. Using the entire HTTP
+            // chunk as the size of each packet can allocate hundreds of MB.
+            var largest = 0
+            for i in 0..<Int(count) {
+                let packet = descriptions[i]
+                guard packet.mStartOffset >= 0, packet.mDataByteSize > 0,
+                      packet.mStartOffset <= Int64(bytes) - Int64(packet.mDataByteSize) else { fail(); return }
+                largest = max(largest, Int(packet.mDataByteSize))
+            }
+            // Account for padding between packets without underallocating the memcpy.
+            guard let capacity = Self.packetCapacity(bytes: Int(bytes), count: Int(count), largest: largest) else { fail(); return }
+            let compressed = AVAudioCompressedBuffer(format: input, packetCapacity: count, maximumPacketSize: capacity)
+            guard compressed.byteCapacity >= bytes else { fail(); return }
             guard let target = compressed.packetDescriptions else { fail(); return }
             memcpy(compressed.data, data, Int(bytes))
             for i in 0..<Int(count) { target[i] = descriptions[i] }

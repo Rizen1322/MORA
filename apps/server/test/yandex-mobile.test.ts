@@ -21,8 +21,10 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
       { id: '101', albumId: '10', timestamp: '2025-01-01T00:00:00Z' },
       { id: '102', albumId: '10', timestamp: '2026-01-01T00:00:00Z' },
     ] } });
+    if (url.pathname === '/tracks') return send([{ id: 103, albums: [{ id: 10, coverUri: 'avatars.yandex.net/stale/%%' }],
+      coverUri: 'avatars.yandex.net/fresh/%%' }]);
     if (url.pathname === '/rotor/session/new') return send({ radioSessionId: 'fixture', sequence: [{ track: {
-      id: 103, title: 'Mobile wave', durationMs: 180000, available: true,
+      id: '103:10', title: 'Mobile wave', durationMs: 180000, available: true,
       artists: [{ name: 'Artist' }], albums: [{ id: 10, title: 'Album' }],
     } }] });
     res.statusCode = 404; send(null);
@@ -39,6 +41,7 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
     const duplicate = app.services.lib.addRemote({ provider: 'youtube', externalId: 'video123456',
       title: 'Mobile wave', artist: 'Artist', duration: 180, meta: {} });
     const wave = await provider.wave();
+    expect(wave.items[0].yandexId).toBe('103:10');
     expect(wave.items[0].trackId).not.toBe(duplicate.id);
     expect(app.services.lib.sources(wave.items[0].trackId!)).toContainEqual(
       expect.objectContaining({ provider: 'yandex', external_id: '103:10' }));
@@ -65,6 +68,27 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
     expect(web.headers['cache-control']).toBe('no-store');
     expect(web.json().items[0].source).toEqual(descriptor);
     expect(web.body).not.toContain('fixture-token');
+    const audio = (provider as unknown as { audio: { cover(url: string): Promise<{ data: Buffer; type: string } | null> } }).audio;
+    const cover = vi.spyOn(audio, 'cover').mockImplementation(async url => url.includes('/fresh/')
+      ? { data: Buffer.from('fixture'), type: 'image/jpeg' } : null);
+    expect((await app.app.inject('/api/tracks/' + trackId + '/cover')).statusCode).toBe(200);
+    expect(cover.mock.calls.map(([url]) => url)).toEqual(['https://avatars.yandex.net/stale/400x400', 'https://avatars.yandex.net/fresh/400x400']);
+    cover.mockRestore();
+    const likes = '/api/providers/yandex/likes/import';
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    const importTrack = vi.spyOn(provider, 'importTrack').mockImplementation(async track => {
+      if (track.externalId === '101:10') await pending;
+      return app.services.lib.addRemote({ provider: 'yandex', externalId: track.externalId,
+        title: track.externalId, artist: 'Fixture', duration: 180, meta: {} }).id;
+    });
+    try {
+      expect((await app.app.inject({ method: 'POST', url: likes })).statusCode).toBe(200);
+      await vi.waitFor(async () => {
+        expect((await app.app.inject(likes + '?envelope=1')).json().job).toMatchObject({ state: 'running', total: 2, done: 1 });
+      });
+    } finally { resume(); await app.services.yandexLikesImport.settled(); importTrack.mockRestore(); }
+    expect((await app.app.inject(likes + '?envelope=1')).json().job).toMatchObject({ state: 'done', done: 2 });
     const credentials = '/api/mobile/yandex-credentials';
     const rejected = await app.app.inject({ url: credentials, headers: { 'x-mora-native': 'from-the-page' } });
     expect(rejected.statusCode).toBe(403);

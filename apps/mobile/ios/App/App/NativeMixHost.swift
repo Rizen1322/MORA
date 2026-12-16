@@ -948,7 +948,7 @@ final class NativeMixHost {
         renderer = try NativeQueueRenderer(folder: folder, config: next)
         wantsPlaying = playing
         if engine != nil { try fill() }
-        if playing { try startEngine(); player?.play() }
+        if playing { try startPlayer() }
         let nextTr = tracks.indices.contains(index + 1) ? tracks[index + 1]["transition"] as? [String: Any] : nil
         MoraPlaybackJournal.record("native.mix.select", [
             "index": index,
@@ -1255,7 +1255,7 @@ final class NativeMixHost {
                             } else { try self.select(index: self.index, position: 0, playing: true) }
                         }
                         else if !wasPlaying { try self.select(index: self.index, position: self.position, playing: true) }
-                        else { self.wantsPlaying = true; try self.fill(); try self.startEngine(); self.player?.play() }
+                        else { self.wantsPlaying = true; try self.fill(); try self.startPlayer() }
                     }
                 case "nexttrack":
                     if self.pendingSkips == 0 && self.tracks.indices.contains(self.index + 1) {
@@ -1553,6 +1553,15 @@ final class NativeMixHost {
         engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self, weak engine] _ in
             guard let engine else { return }; self?.configurationChanged(engine)
         }
+    }
+    private func startPlayer() throws {
+        try startEngine()
+        // Route changes can stop the graph before the observer runs on work.
+        guard let engine, engine.isRunning, let player, player.engine === engine else {
+            MoraPlaybackJournal.record("native.mix.graphStopped", [:])
+            throw Failure.playback
+        }
+        player.play()
     }
     private func startEngine() throws {
         let session = AVAudioSession.sharedInstance()

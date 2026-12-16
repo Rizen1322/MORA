@@ -65,14 +65,16 @@ final class NativeMediaLoader {
     }
     /// Exact, audited GitHub paths only. The server validates them too; this is defence in depth.
     static func substituteURLs(_ source: [String: Any]) -> [URL] {
-        guard let list = source["substitutes"] as? [String] else { return [] }
+        guard let list = source["substitutes"] as? [String],
+              let external = source["externalId"] as? String,
+              let base = external.components(separatedBy: ":").first, !base.isEmpty else { return [] }
         return list.compactMap { text in
             guard let url = URL(string: text), url.scheme == "https", url.user == nil, url.password == nil,
                   url.host == "raw.githubusercontent.com", url.port == nil || url.port == 443,
                   url.query == nil, url.fragment == nil else { return nil }
             let path = url.path
             let allowed = path.range(of: "^/Hazzz895/FckCensorData/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
-            return allowed ? url : nil
+            return allowed && url.deletingPathExtension().lastPathComponent == base ? url : nil
         }
     }
     func backgroundRequest(_ source: [String: Any], ticket: NativePreparationTicket) async throws -> URLRequest {

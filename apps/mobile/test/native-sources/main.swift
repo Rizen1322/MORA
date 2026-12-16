@@ -77,6 +77,12 @@ for action in ["start", "pause", "cancel", "resume"] {
     try run { try await NativeSourcesState.changeLikes(action, request: api.request) }
     require(api.calls.last?.method == "POST" && api.calls.last?.body == nil, "Import controls retain the existing API contract")
 }
+for count in [0, 30, 150] {
+    api.response = ["job": ["state": "running", "total": 200, "done": count, "skipped": 3, "duplicates": 2, "unavailable": 1, "failed": 4]]
+    let progress = try run { try await NativeSourcesState.likes(request: api.request) }!
+    require(progress.active && progress.done == count && progress.progress == Double(count + 7) / 200 &&
+        progress.duplicates == 2 && progress.unavailable == 1, "Live progress without a pause")
+}
 let before = api.calls.count
 rejects { try run { try await NativeSourcesState.changeLikes("../../disconnect", request: api.request) } }
 require(api.calls.count == before, "Unknown actions never reach the server")

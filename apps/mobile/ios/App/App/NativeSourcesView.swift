@@ -16,7 +16,6 @@ struct NativeSourcesView: View {
     @State private var message: String?
     @State private var busy = false
     @State private var generation = 0
-    @State private var likesPollEpoch = 0
     @State private var readingLikes = false
     @State private var disconnecting = false
     @State private var cancellingImport = false
@@ -72,11 +71,11 @@ struct NativeSourcesView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: message)
         .refreshable { await load(force: true) }
         .task { await load() }
-        .task(id: "\(account?.linked == true)|\(importLikes)|\(likesPollEpoch)|\(scenePhase == .active)") {
-            guard account?.linked == true && importLikes && scenePhase == .active else { return }
+        .task(id: "\(account?.linked == true)|\(importLikes)|\(busy)|\(scenePhase == .active)") {
+            guard account?.linked == true && importLikes && scenePhase == .active && !busy else { return }
             while !Task.isCancelled {
                 await loadLikes()
-                if likes?.active != true { break }
+                if !readingLikes && likesFailure == nil && likes?.active != true && likes?.busy != true { break }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }
         }
@@ -137,6 +136,10 @@ struct NativeSourcesView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(field.title).font(.subheadline)
                         credential(field, account)
+                        if field.secret, let url = URL(string: "https://ym-token.marshal.dev/") {
+                            Link("Токен Яндекс Музыки", destination: url)
+                                .font(.caption).accessibilityHint("Откроется сторонний сайт")
+                        }
                         if !field.help.isEmpty { Text(field.help).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
@@ -151,7 +154,7 @@ struct NativeSourcesView: View {
                     .buttonStyle(MoraPressStyle())
                     .disabled(busy).accessibilityIdentifier("sources.connect")
                 }
-                ForEach(account.docs, id: \.absoluteString) { url in Link(url.host ?? "Помощь со входом", destination: url) }
+                ForEach(account.docs.filter { $0.host != "ym-token.marshal.dev" }, id: \.absoluteString) { url in Link(url.host ?? "Помощь со входом", destination: url) }
             }
         } footer: { Text("Аккаунт нужен для вашей волны, лайков и плейлистов Яндекса.") }
 
@@ -225,6 +228,10 @@ struct NativeSourcesView: View {
                         .font(.caption.monospacedDigit())
                         .contentTransition(.numericText())
                         .foregroundStyle(.secondary)
+                    if likes.duplicates + likes.unavailable > 0 {
+                        Text("Из пропущенных: повторы — \(likes.duplicates), недоступны — \(likes.unavailable)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if !likes.message.isEmpty { Text(likes.message).font(.caption).foregroundStyle(.secondary) }
                     if likes.active { Button("Приостановить") { changeLikes("pause") }.disabled(busy) }
                     else if !likes.finished { Button("Продолжить") { changeLikes("resume") }.disabled(busy || likes.busy) }
@@ -330,7 +337,6 @@ struct NativeSourcesView: View {
             do {
                 likes = try await NativeSourcesState.likes(request: request)
                 likesFailure = nil
-                if likes?.finished == false { likesPollEpoch &+= 1 }
             }
             catch { likesFailure = "Команда выполнена. Не удалось обновить состояние: \(error.localizedDescription)" }
             store.refreshLibrary()

@@ -469,11 +469,16 @@ final class NativePlayerModel: ObservableObject {
             if next.trackId != self.navigationTrack { self.loadNavigation(next.trackId) }
             if next.trackId != self.peaksTrack { self.loadPeaksIfNeeded(next.trackId) }
             self.loadNextArtworkIfNeeded(next.upcoming.first)
-            let key = "\(next.entryId)|\(next.artworkReady)"
+            let libraryTrack = NativeShellStore.shared?.byId[next.trackId]
+            let waveEntry = libraryTrack == nil && NativeQueueController.shared.entries.contains {
+                $0.entryId == next.entryId && $0.trackId == next.trackId && $0.yandexId != nil
+            }
+            let covers = next.artworkSources(cover: restored?.cover ?? libraryTrack?.cover,
+                                             yandex: waveEntry || libraryTrack?.provider == "yandex")
+            let key = "\(next.entryId)|\(next.trackId)|\(next.artworkReady)|\(covers)"
             if key != self.artworkKey {
                 self.artworkKey = key
                 let itemArtwork = value["artwork"] as? MPMediaItemArtwork
-                let fallbackCover = restored?.cover ?? NativeShellStore.shared?.byId[next.trackId]?.cover
                 Task.detached(priority: .userInitiated) { [weak self] in
                     let rendered = itemArtwork?.image(at: CGSize(width: 600, height: 600))
                     if let rendered {
@@ -487,7 +492,8 @@ final class NativePlayerModel: ObservableObject {
                         }
                         return
                     }
-                    if let fallbackCover, let img = await NativeCovers.image(fallbackCover) {
+                    for cover in covers {
+                        guard let img = await NativeCovers.image(cover) else { continue }
                         _ = NativeCoverPalette.colors(for: img)
                         let blurred = Self.makeBlurredArtwork(img)
                         await MainActor.run {
@@ -496,13 +502,13 @@ final class NativePlayerModel: ObservableObject {
                             self.blurredArtwork = blurred
                             MoraThemeManager.shared.updateDynamic(from: img)
                         }
-                    } else {
-                        await MainActor.run {
-                            guard let self, self.artworkKey == key else { return }
-                            self.artwork = nil
-                            self.blurredArtwork = nil
-                            MoraThemeManager.shared.updateDynamic(from: nil)
-                        }
+                        return
+                    }
+                    await MainActor.run {
+                        guard let self, self.artworkKey == key else { return }
+                        self.artwork = nil
+                        self.blurredArtwork = nil
+                        MoraThemeManager.shared.updateDynamic(from: nil)
                     }
                 }
             }

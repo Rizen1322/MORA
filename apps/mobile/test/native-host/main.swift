@@ -471,7 +471,10 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                 stallDeadline = ProcessInfo.processInfo.systemUptime + 30
             }
             let advanced = seen.insert(index).inserted
-            if index == 7 && (last["position"] as? Double ?? 0) > 0.1 { break }
+            // The audible deck changes before transitionEnd. Keep observing the
+            // last crossfade until it completes or the last track actually ends.
+            if index == 7 && position > 0.1 &&
+                (!slowAnalysisEOF || MoraPlaybackJournal.completedTransitions >= 7 || last["ended"] as? Bool == true) { break }
             if skip && count > index + 1 {
                 _ = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
             }

@@ -3,11 +3,11 @@ import { getSettings } from './automix.ts';
 import { kvGet, kvSet, q, tx, type Db } from './db.ts';
 import type { Library } from './library.ts';
 import type { EventHub } from './events.ts';
-import type { YandexProvider } from './providers/yandex.ts';
+import { UnavailableYandexTrack, type YandexProvider } from './providers/yandex.ts';
 
 export type LikesImportDestination = { playlistId: string } | { playlistName: string };
 type Playlist = { id: string; name: string };
-interface Job { playlist?: Playlist; id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
+interface Job { duplicates?: number; playlist?: Playlist; id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
 type Item = { position: number; external_id: string; state: string; track_id: string | null };
 const KEY = 'yandex.likes-import';
 
@@ -19,7 +19,8 @@ export class YandexLikesImport {
   constructor(private db: Db, private lib: Library, private provider: Pick<YandexProvider, 'reactionSession' | 'likeIds' | 'importTrack'>, private events: EventHub) {
     db.exec(`CREATE TABLE IF NOT EXISTS yandex_likes_import_items (
       job_id TEXT NOT NULL, position INTEGER NOT NULL, external_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', track_id TEXT,
-      PRIMARY KEY(job_id, position));`);
+      PRIMARY KEY(job_id, position));
+      CREATE INDEX IF NOT EXISTS yandex_import_done ON yandex_likes_import_items(job_id, track_id) WHERE state='done';`);
     this.job = kvGet<Job | null>(db, KEY, null);
     if (this.job && ['running', 'listing'].includes(this.job.state)) {
       this.job.state = 'paused'; this.job.message = 'Импорт приостановлен после перезапуска. Можно продолжить.';
@@ -32,10 +33,12 @@ export class YandexLikesImport {
     if (!this.job) return null;
     const rows = q(this.db, 'SELECT state, COUNT(*) AS n FROM yandex_likes_import_items WHERE job_id=? GROUP BY state').all(this.job.id) as { state: string; n: number }[];
     const counts = new Map(rows.map((r) => [r.state, r.n]));
+    const duplicates = (this.job.duplicates ?? 0) + (counts.get('duplicate') ?? 0);
+    const unavailable = counts.get('unavailable') ?? 0;
     const target = this.job.playlist;
     const playlist = target && this.playlist(target.id);
     return { id: this.job.id, playlist: target ? { ...(playlist ?? target), exists: !!playlist } : undefined, state: this.job.state, busy: !!this.task, total: this.job.total, done: counts.get('done') ?? 0, failed: counts.get('failed') ?? 0,
-      skipped: counts.get('skipped') ?? 0, preparing: counts.get('preparing') ?? 0, message: this.job.message };
+      duplicates, unavailable, skipped: (counts.get('skipped') ?? 0) + duplicates + unavailable, preparing: counts.get('preparing') ?? 0, message: this.job.message };
   }
   private playlist(id: string) {
     return q(this.db, 'SELECT id, name FROM playlists WHERE id = ?').get(id) as Playlist | undefined;
@@ -119,7 +122,8 @@ export class YandexLikesImport {
       tx(this.db, () => {
         q(this.db, 'DELETE FROM yandex_likes_import_items').run();
         snapshot.ids.forEach((id, i) => q(this.db, 'INSERT INTO yandex_likes_import_items(job_id, position, external_id) VALUES (?, ?, ?)').run(job.id, i, id));
-        job.total = snapshot.ids.length; job.state = 'running'; this.save();
+        job.duplicates = snapshot.duplicates ?? 0;
+        job.total = snapshot.ids.length + job.duplicates; job.state = 'running'; this.save();
       });
     }
     let consecutiveFailures = 0;
@@ -133,6 +137,12 @@ export class YandexLikesImport {
           if (this.provider.reactionSession()?.key !== job.account) {
             q(this.db, "UPDATE yandex_likes_import_items SET state='pending' WHERE job_id=? AND position=?").run(job.id, item.position);
             job.state = 'paused'; job.message = 'Подключение Яндекса изменилось.'; this.save(); return;
+          }
+          // Different album IDs can resolve to the same library recording.
+          if (q(this.db, "SELECT 1 FROM yandex_likes_import_items WHERE job_id=? AND track_id=? AND state='done'").get(job.id, id)) {
+            q(this.db, "UPDATE yandex_likes_import_items SET state='duplicate', track_id=? WHERE job_id=? AND position=?").run(id, job.id, item.position);
+            consecutiveFailures = 0;
+            continue;
           }
           // Do not undo a user's dislike/unlike made while this job was downloading.
           const local = q(this.db, 'SELECT value, updated_at FROM reactions WHERE track_id=?').get(id) as { value: number; updated_at: number } | undefined;
@@ -151,7 +161,12 @@ export class YandexLikesImport {
           });
           consecutiveFailures = 0;
           this.events.emit({ type: 'library', reason: 'yandex-likes-import', trackId: id });
-        } catch {
+        } catch (error) {
+          if (error instanceof UnavailableYandexTrack) {
+            q(this.db, "UPDATE yandex_likes_import_items SET state='unavailable' WHERE job_id=? AND position=?").run(job.id, item.position);
+            consecutiveFailures = 0;
+            continue;
+          }
           q(this.db, "UPDATE yandex_likes_import_items SET state='failed' WHERE job_id=? AND position=?").run(job.id, item.position);
           if (++consecutiveFailures >= 3 && current()) { job.state = 'paused'; job.message = 'Несколько треков подряд не загрузились. Проверьте сеть и продолжите; ошибки можно повторить.'; this.save(); }
         }

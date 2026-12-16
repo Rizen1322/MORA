@@ -124,7 +124,11 @@ export class YandexUncensored {
   /** Candidate URLs for a Yandex base track ID, in playback priority order. */
   async candidates(id: string, signal?: AbortSignal, origin?: UncensoredOrigin): Promise<string[]> {
     if (!this.options.enabled() || !/^\d{1,24}$/.test(id)) return [];
-    const snapshot = await this.load(signal).catch(() => null);
+    let snapshot = await this.load(signal).catch(() => null);
+    // A miss in an expired snapshot should see the already running refresh.
+    if (snapshot && !snapshot.entries.has(id) && this.loading && this.now() - snapshot.at >= this.cacheTtlMs) {
+      snapshot = await this.waitFor(this.loading, signal).catch(() => snapshot);
+    }
     if (!snapshot || !this.options.enabled() || signal?.aborted) return [];
     const current = this.now();
     return (snapshot.entries.get(id) ?? [])
@@ -138,7 +142,7 @@ export class YandexUncensored {
     if (!url) return [];
     const cached = this.probed.get(url);
     const ok = cached && this.now() - cached.at < PROBE_TTL_MS ? cached.ok : await this.reachable(url, signal);
-    return ok && this.options.enabled() && !signal?.aborted ? [url] : [];
+    return ok && this.options.enabled() && !signal?.aborted && (this.failed.get(url) ?? 0) <= this.now() ? [url] : [];
   }
 
   failedUrl(url: string): void {
@@ -162,7 +166,10 @@ export class YandexUncensored {
       if (this.now() - this.snapshot.at >= this.cacheTtlMs && !this.loading) void this.beginLoad().catch(() => {});
       return this.snapshot;
     }
-    const pending = this.beginLoad();
+    return this.waitFor(this.beginLoad(), signal);
+  }
+
+  private waitFor(pending: Promise<Snapshot>, signal?: AbortSignal): Promise<Snapshot> {
     if (!signal) return pending;
     if (signal.aborted) throw new Error('Отменено');
     return new Promise<Snapshot>((resolve, reject) => {

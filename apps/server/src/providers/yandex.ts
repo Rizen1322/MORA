@@ -44,7 +44,7 @@ const PARTS: InfoParts = {
     'Токен вы вставляете сами; он хранится только в локальной базе backend.',
     'Восстановленные треки — необязательный каталог: включается в настройках и подменяет аудио только после проверки формата и длительности.',
   ],
-  docs: ['https://github.com/MarshalX/yandex-music-api', 'https://ym.marshal.dev/'],
+  docs: ['https://github.com/MarshalX/yandex-music-api', 'https://ym-token.marshal.dev/'],
   fields: [{ key: 'token', label: 'OAuth-токен Яндекс Музыки', type: 'password', secret: true, help: 'Токен или ссылка после авторизации с access_token. Вставляйте только в это поле, не в чат.' }],
 };
 
@@ -77,6 +77,8 @@ export interface YandexWaveItem {
   trackId: string | null;
   error?: string;
 }
+
+export class UnavailableYandexTrack extends Error {}
 
 export class YandexProvider implements Provider {
   readonly id = 'yandex';
@@ -418,8 +420,7 @@ export class YandexProvider implements Provider {
   private item(t: YTrack, m: Map<string, string>): YandexWaveItem {
     const external = this.external(t);
     const artist = external.artist;
-    const albumId = t.albums?.[0]?.id;
-    const yandexId = albumId ? `${t.id}:${albumId}` : String(t.id);
+    const yandexId = external.externalId;
     const remote = this.lib.tracksBySource(this.id, yandexId).find((r) => r.provider === this.id);
     // Mobile resolves audio later. A title match must never select another provider.
     if (this.metadataOnlyImport) return { yandexId, title: external.title, artist, trackId: remote?.id ?? null };
@@ -553,6 +554,8 @@ export class YandexProvider implements Provider {
     };
     const prepare = async (sid: string, batchId: string | null, sequence: { track: YTrack }[]) => {
       const items = filterSequence(sequence);
+      // Start catalogue and file checks while the wave metadata is being saved.
+      if (this.metadataOnlyImport) void this.warmCandidates(items.slice(0, count).map(item => item.yandexId));
       const prepared = await this.prepareWave(items, count, sequence.map(s => s.track), signal);
       saveTail(sid, batchId, sequence, prepared);
       return prepared;
@@ -801,7 +804,7 @@ export class YandexProvider implements Provider {
   }
 
   /** The likes endpoint returns the library snapshot, not a 60-track recommendation page. */
-  async likeIds(): Promise<{ key: string; ids: string[] }> {
+  async likeIds(): Promise<{ key: string; ids: string[]; duplicates?: number }> {
     const session = this.reactionSession();
     if (!session) throw new Error('Подключите Яндекс Музыку');
     const uid = await session.account();
@@ -815,7 +818,8 @@ export class YandexProvider implements Provider {
       const time = typeof t.timestamp === 'string' ? Date.parse(t.timestamp) : NaN;
       return { id: this.checkedId(t.albumId ? `${t.id}:${t.albumId}` : String(t.id)), time: Number.isFinite(time) ? time : 0 };
     }).sort((a, b) => b.time - a.time).map((t) => t.id);
-    return { key: session.key, ids: [...new Set(ids)] };
+    const unique = [...new Set(ids)];
+    return { key: session.key, ids: unique, duplicates: ids.length - unique.length };
   }
 
   private checkedId(value: string): string {
@@ -845,6 +849,10 @@ export class YandexProvider implements Provider {
   }
 
   private coverUrlFromTrack(t: YTrack, requestedAlbumId?: string): string | null {
+    return this.coverUrlsFromTrack(t, requestedAlbumId)[0] ?? null;
+  }
+
+  private coverUrlsFromTrack(t: YTrack, requestedAlbumId?: string): string[] {
     const requestedAlbum = requestedAlbumId ? t.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : t.albums?.[0];
     const candidates: Array<string | undefined> = [
       requestedAlbum?.coverUri,
@@ -853,11 +861,7 @@ export class YandexProvider implements Provider {
       t.ogImage,
       ...(t.albums ?? []).flatMap((a) => [a.coverUri, a.ogImage]),
     ];
-    for (const candidate of candidates) {
-      const url = this.normalizeCoverUri(candidate);
-      if (url) return url;
-    }
-    return null;
+    return [...new Set(candidates.map(uri => this.normalizeCoverUri(uri)).filter((url): url is string => !!url))];
   }
 
   private external(t: YTrack, requestedAlbumId?: string): ExternalTrack {
@@ -976,14 +980,17 @@ export class YandexProvider implements Provider {
     if (found) return found.id;
     // Trust server-side metadata, not the title/duration/URLs supplied by a browser.
     const [track] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
-    if (!track) throw new Error('Трек Яндекса не найден');
+    if (!track) throw new UnavailableYandexTrack('Трек Яндекса не найден');
     return this.saveTrack(track, id.split(':')[1], metadataOnly);
   }
 
   private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport, saved = true): Promise<string> {
+    if (track.available === false && track.availableForPremiumUsers !== true) {
+      throw new UnavailableYandexTrack('Этот трек недоступен вашему аккаунту');
+    }
     const album = requestedAlbumId ? track.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : track.albums?.[0];
     const ext = this.external(track, requestedAlbumId);
-    if (!ext.playable || !(ext.duration > 0)) throw new Error('Этот трек недоступен вашему аккаунту');
+    if (!(ext.duration > 0)) throw new Error('Яндекс не вернул длительность трека');
     const canonicalId = this.checkedId(ext.externalId);
     const canonical = this.lib.tracksBySource(this.id, canonicalId).find((t) => t.provider === this.id);
     if (canonical) return canonical.id;
@@ -1024,10 +1031,11 @@ export class YandexProvider implements Provider {
       let cover = cachedUrl ? await this.audio.cover(cachedUrl) : null;
       if (!cover) {
         const [remote] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
-        if (remote) {
-          const freshUrl = this.coverUrlFromTrack(remote, id.split(':')[1]);
-          if (freshUrl && freshUrl !== cachedUrl) {
-            cover = await this.audio.cover(freshUrl);
+        if (remote && String(remote.id).split(':')[0] === id.split(':')[0]) {
+          const urls = this.coverUrlsFromTrack(remote, id.split(':')[1]).filter(url => url !== cachedUrl);
+          for (const url of urls.slice(0, 3)) {
+            cover = await this.audio.cover(url);
+            if (cover) break;
           }
         }
       }

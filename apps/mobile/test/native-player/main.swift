@@ -22,6 +22,10 @@ precondition(NativePlayerState.queue(current: "", prepared: [], manifest: [["ent
 // A stale manifest without known entries is shown whole; duplicates appear once.
 precondition(NativePlayerState.queue(current: "x", prepared: [], manifest: manifest + [["entryId": "e"]]).map(\.id) == ["a", "b", "c", "d", "e"])
 precondition(NativePlayerState.queue(current: "a", prepared: [], manifest: []).isEmpty)
+let waveTrack = NativePlayerState(["currentTrack": ["trackId": "wave-1"]])
+precondition(waveTrack.artworkSources(cover: "https://img/stale", yandex: true) == ["https://img/stale", "/api/tracks/wave-1/cover"])
+precondition(waveTrack.artworkSources(cover: nil, yandex: true) == ["/api/tracks/wave-1/cover"])
+precondition(waveTrack.artworkSources(cover: nil, yandex: false).isEmpty)
 print("Native player: queue rows")
 
 precondition(!NativePlayerState(["active": true, "preparing": true, "entryId": ""]).active)

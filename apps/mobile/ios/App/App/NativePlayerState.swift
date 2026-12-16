@@ -20,6 +20,14 @@ struct NativePlayerState: Equatable {
     var title = "", artist = "", entryId = "", trackId = ""
     var position = 0.0, duration = 0.0
     var upcoming: [NativePlayerRow] = []
+    func artworkSources(cover: String?, yandex: Bool) -> [String] {
+        var sources = cover.map { [$0] } ?? []
+        if yandex, !trackId.isEmpty, trackId.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil {
+            let path = "/api/tracks/\(trackId)/cover"
+            if !sources.contains(path) { sources.append(path) }
+        }
+        return sources
+    }
     /// Where the AutoMix transition into the next track starts and how long it lasts (seconds), if planned.
     var mixStart: Double?, mixLength = 0.0
     var mixBEntry: Double?

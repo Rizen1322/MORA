@@ -56,6 +56,7 @@ Task {
             let value = try String(contentsOf: media, encoding: .utf8)
             precondition(value == expected)
         }
+        precondition(NativeMediaLoader.substituteURLs(["externalId": "104:10", "substitutes": [mirror]]).isEmpty)
         try await check([mirror], "high", "103")
         precondition(http.requests == 0)
         for retired in ["Iakovyt/Yandex-Music-UnCensored-Data", "fcensor-data/FkCensorData_02"] {
