@@ -152,6 +152,11 @@ try {
     moraPreparationProgress: () => {},
   }, { timeout: seconds > 4 ? 300000 : 120000 }));
   console.log(`Node MIR reference: ${seconds}s audio, ${Math.round(performance.now() - referenceStart)}ms wall time`);
+  const station = join(folder, 'station-check');
+  const stationBuild = spawnSync('swiftc', [resolve(root, 'apps/mobile/ios/App/App/NativeYandexStation.swift'),
+    resolve(root, 'apps/mobile/test/native-yandex-station/main.swift'), '-o', station], { stdio: 'inherit' });
+  assert.equal(stationBuild.status, 0, 'Station transport did not compile');
+  assert.equal(spawnSync(station, [], { stdio: 'inherit', timeout: 30000 }).status, 0, 'Station handoff failed');
   const build = spawnSync('swiftc', [...(seconds > 4 ? ['-O'] : []), resolve(root, 'apps/mobile/ios/App/App/NativeMediaHTTP.swift'),
     resolve(root, 'apps/mobile/ios/App/App/NativeMediaLoader.swift'),
     resolve(root, 'apps/mobile/ios/App/App/NativeStationFiles.swift'),

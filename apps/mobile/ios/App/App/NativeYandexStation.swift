@@ -1,0 +1,184 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Security)
+import Security
+#endif
+
+/// Quasar lists account devices. Only a selected, certificate-pinned speaker
+/// receives a short-lived device token. Never persist or log the raw response.
+struct NativeYandexStation: Identifiable {
+    typealias JSON = [String: Any]
+    let id: String, name: String, platform: String, host: String
+    let port: Int, certificate: Data
+    static let knownModels: Set<String> = ["yandexstation", "yandexstation_2", "yandexmini", "yandexmini_2",
+        "bergamot", "yandexmicro", "plum", "yandexmidi", "cucumber", "chiron", "orion", "mango", "pickle"]
+
+    static func local(_ host: String) -> Bool {
+        let parts = host.components(separatedBy: ".").compactMap(UInt8.init)
+        guard parts.count == 4, parts.map({ String($0) }).joined(separator: ".") == host else { return false }
+        return parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 172 && (16...31).contains(parts[1]))
+    }
+
+    static func speakers(_ data: JSON) -> Set<String> {
+        let homes = data["households"] as? [JSON] ?? []
+        let devices = homes.flatMap { $0["all"] as? [JSON] ?? [] }
+        return Set(devices.compactMap { device -> String? in
+            guard let kind = device["type"] as? String,
+                  kind == "devices.types.smart_speaker" || kind.hasPrefix("devices.types.smart_speaker."),
+                  let info = device["quasar_info"] as? JSON else { return nil }
+            return info["device_id"] as? String
+        })
+    }
+
+    static func discover(oauth: String) async throws -> [Self] {
+        let result = try await api(oauth: oauth)
+        let devices = result["devices"] as? [JSON] ?? []
+        var ids = Set<String>()
+        // Ask for device classes only when an unfamiliar local model is present.
+        if devices.contains(where: { $0["networkInfo"] is JSON && !knownModels.contains($0["platform"] as? String ?? "") }) {
+            if let homes = try? await api(oauth: oauth, households: true) { ids = speakers(homes) }
+        }
+        try Task.checkCancellation()
+        var seen = Set<String>()
+        return devices.compactMap { Self($0, speakerIDs: ids) }.filter { seen.insert($0.id).inserted }
+    }
+
+    init?(_ raw: JSON, speakerIDs: Set<String> = []) {
+        guard let id = raw["id"] as? String, !id.isEmpty,
+              let platform = raw["platform"] as? String, !platform.isEmpty, Self.knownModels.contains(platform) || speakerIDs.contains(id),
+              let network = raw["networkInfo"] as? JSON,
+              let host = (network["ip_addresses"] as? [String])?.first(where: Self.local),
+              let port = network["external_port"] as? Int, (1...65535).contains(port),
+              let security = (raw["glagol"] as? JSON)?["security"] as? JSON,
+              let pem = security["server_certificate"] as? String,
+              let der = Data(base64Encoded: pem.components(separatedBy: .newlines)
+                .filter { !$0.hasPrefix("-----") }.joined()), !der.isEmpty else { return nil }
+        self.id = id; self.platform = platform; self.host = host; self.port = port; certificate = der
+        name = (raw["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Яндекс Станция"
+    }
+
+    static func track(_ external: String?) -> String? {
+        guard let external, external.range(of: #"^[0-9]{1,24}(:[0-9]{1,24})?$"#, options: .regularExpression) != nil else { return nil }
+        return external.components(separatedBy: ":").first
+    }
+
+    static func progress(_ frame: JSON, track: String, playing: Bool) -> Double? {
+        guard let state = frame["state"] as? JSON, state["playing"] as? Bool == playing,
+              let player = state["playerState"] as? JSON,
+              let raw = player["id"] as? String ?? (player["id"] as? NSNumber)?.stringValue,
+              Self.track(raw) == track else { return nil }
+        return max(0, player["progress"] as? Double ?? 0)
+    }
+
+    enum Failure: Error { case access, offline, changed, unconfirmed }
+
+    static func api(_ device: NativeYandexStation? = nil, oauth: String, households: Bool = false) async throws -> JSON {
+        var url = URLComponents()
+        url.scheme = "https"; url.host = households ? "iot.quasar.yandex.ru" : "quasar.yandex.net"
+        url.path = households ? "/m/v3/user/devices" : device == nil ? "/glagol/device_list" : "/glagol/token"
+        if let device {
+            url.queryItems = [URLQueryItem(name: "device_id", value: device.id), URLQueryItem(name: "platform", value: device.platform)]
+        }
+        guard let address = url.url, !oauth.isEmpty else { throw Failure.access }
+        var request = URLRequest(url: address, timeoutInterval: 8)
+        request.setValue("OAuth " + oauth, forHTTPHeaderField: "Authorization")
+        let session = URLSession(configuration: .ephemeral, delegate: StationDelegate(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw Failure.offline }
+        if [401, 403].contains(http.statusCode) { throw Failure.access }
+        guard http.statusCode == 200, let result = try JSONSerialization.jsonObject(with: bytes) as? JSON,
+              result["status"] as? String == "ok" else { throw Failure.offline }
+        return result
+    }
+
+    // Share the command/state checks with the scripted speaker tests.
+    static func transfer(track: String, position: Double, returning: Bool,
+                         send: (JSON) async throws -> JSON) async throws -> Double {
+        guard Self.track(track) == track else { throw Failure.changed }
+        let initial = try await send(["command": "ping"])
+        if returning {
+            guard let seconds = progress(initial, track: track, playing: true) else { throw Failure.changed }
+            let stopped = try await send(["command": "stop"])
+            if progress(stopped, track: track, playing: false) != nil { return seconds }
+            guard progress(try await send(["command": "ping"]), track: track, playing: false) != nil else { throw Failure.unconfirmed }
+            return seconds
+        }
+        var frame = try await send(["command": "playMusic", "type": "track", "id": track])
+        for attempt in 0...8 {
+            if let seconds = progress(frame, track: track, playing: true) {
+                if position.isFinite, position > 1, position < 86400, abs(seconds - position) > 1 {
+                    let result = try await send(["command": "rewind", "position": position])
+                    if let actual = progress(result, track: track, playing: true) { return actual }
+                    guard let actual = progress(try await send(["command": "ping"]), track: track, playing: true) else { throw Failure.unconfirmed }
+                    return actual
+                }
+                return seconds
+            }
+            if attempt == 8 { break }
+            try await Task.sleep(nanoseconds: 350_000_000)
+            frame = try await send(["command": "ping"])
+        }
+        throw Failure.unconfirmed
+    }
+
+    func handoff(oauth: String, track: String, position: Double, returning: Bool) async throws -> Double {
+        guard let token = try await Self.api(self, oauth: oauth)["token"] as? String, !token.isEmpty,
+              let url = URL(string: "wss://\(host):\(port)/") else { throw Failure.access }
+        let session = URLSession(configuration: .ephemeral, delegate: StationDelegate(self), delegateQueue: nil)
+        let socket = session.webSocketTask(with: url)
+        socket.maximumMessageSize = 1024 * 1024
+        let timeout = Task {
+            try await Task.sleep(nanoseconds: 12_000_000_000)
+            socket.cancel()
+        }
+        defer { timeout.cancel(); socket.cancel(with: .goingAway, reason: nil); session.invalidateAndCancel() }
+        try Task.checkCancellation()
+        socket.resume()
+        return try await withTaskCancellationHandler(operation: {
+            try await Self.transfer(track: track, position: position, returning: returning) { payload in
+                try Task.checkCancellation()
+                let id = UUID().uuidString
+                let envelope: JSON = ["id": id, "conversationToken": token, "payload": payload,
+                                      "sentTime": Int64(Date().timeIntervalSince1970 * 1000)]
+                let data = try JSONSerialization.data(withJSONObject: envelope)
+                try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+                while true {
+                    let bytes: Data
+                    switch try await socket.receive() {
+                    case .string(let value): bytes = Data(value.utf8)
+                    case .data(let value): bytes = value
+                    @unknown default: throw Failure.offline
+                    }
+                    guard let frame = try JSONSerialization.jsonObject(with: bytes) as? JSON,
+                          frame["requestId"] as? String == id else { continue }
+                    guard frame["status"] as? String == "SUCCESS" || payload["command"] as? String == "rewind" else { throw Failure.unconfirmed }
+                    return frame
+                }
+            }
+        }, onCancel: { socket.cancel() })
+    }
+}
+
+private final class StationDelegate: NSObject, URLSessionTaskDelegate {
+    let station: NativeYandexStation?
+    init(_ station: NativeYandexStation? = nil) { self.station = station }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    #if canImport(Security)
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let station else { completionHandler(.performDefaultHandling, nil); return }
+        let space = challenge.protectionSpace
+        guard space.host == station.host, space.port == station.port,
+              space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+              SecCertificateCopyData(leaf) as Data == station.certificate else {
+            completionHandler(.cancelAuthenticationChallenge, nil); return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+    #endif
+}

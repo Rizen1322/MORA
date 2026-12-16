@@ -60,6 +60,7 @@
 		D4F0C0DE2FF0000100000001 /* NativePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F0C0DE2FF0000100000002 /* NativePlayer.swift */; };
 		B2F0C0DE2FF00001000000F1 /* NativeLevelMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2F0C0DE2FF00001000000F2 /* NativeLevelMeter.swift */; };
 		D4F0C0DE2FF0000100000003 /* NativePlayerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F0C0DE2FF0000100000004 /* NativePlayerState.swift */; };
+		BDBF91238A5700423A919F03 /* NativeYandexStation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDBF91238A5700423A919F04 /* NativeYandexStation.swift */; };
 		E5F0C0DE2FF0000100000001 /* NativeShellState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F0C0DE2FF0000100000002 /* NativeShellState.swift */; };
 		E5F0C0DE2FF0000100000003 /* NativeShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F0C0DE2FF0000100000004 /* NativeShell.swift */; };
 		E5F0C0DE2FF0000100000005 /* NativeScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F0C0DE2FF0000100000006 /* NativeScreens.swift */; };
@@ -138,6 +139,7 @@
 		D4F0C0DE2FF0000100000002 /* NativePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayer.swift; sourceTree = "<group>"; };
 		B2F0C0DE2FF00001000000F2 /* NativeLevelMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLevelMeter.swift; sourceTree = "<group>"; };
 		D4F0C0DE2FF0000100000004 /* NativePlayerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayerState.swift; sourceTree = "<group>"; };
+		BDBF91238A5700423A919F04 /* NativeYandexStation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeYandexStation.swift; sourceTree = "<group>"; };
 		E5F0C0DE2FF0000100000002 /* NativeShellState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeShellState.swift; sourceTree = "<group>"; };
 		E5F0C0DE2FF0000100000004 /* NativeShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeShell.swift; sourceTree = "<group>"; };
 		E5F0C0DE2FF0000100000006 /* NativeScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeScreens.swift; sourceTree = "<group>"; };
@@ -351,6 +353,7 @@
 				D4F0C0DE2FF0000100000002 /* NativePlayer.swift */,
 				B2F0C0DE2FF00001000000F2 /* NativeLevelMeter.swift */,
 				D4F0C0DE2FF0000100000004 /* NativePlayerState.swift */,
+				BDBF91238A5700423A919F04 /* NativeYandexStation.swift */,
 				E5F0C0DE2FF0000100000002 /* NativeShellState.swift */,
 				E5F0C0DE2FF0000100000004 /* NativeShell.swift */,
 				E5F0C0DE2FF0000100000006 /* NativeScreens.swift */,
@@ -515,6 +518,7 @@
 				D4F0C0DE2FF0000100000001 /* NativePlayer.swift in Sources */,
 				B2F0C0DE2FF00001000000F1 /* NativeLevelMeter.swift in Sources */,
 				D4F0C0DE2FF0000100000003 /* NativePlayerState.swift in Sources */,
+				BDBF91238A5700423A919F03 /* NativeYandexStation.swift in Sources */,
 				E5F0C0DE2FF0000100000001 /* NativeShellState.swift in Sources */,
 				E5F0C0DE2FF0000100000003 /* NativeShell.swift in Sources */,
 				E5F0C0DE2FF0000100000005 /* NativeScreens.swift in Sources */,

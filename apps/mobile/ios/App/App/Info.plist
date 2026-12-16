@@ -90,7 +90,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MORA использует локальную сеть Wi-Fi для синхронизации библиотеки, передачи очереди (Handoff) и пульта управления с ПК.</string>
+	<string>MORA использует локальную сеть Wi-Fi для подключения к Яндекс Станции, синхронизации библиотеки, передачи очереди (Handoff) и пульта управления с ПК.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>MORA использует камеру для сканирования QR-кода подключения к MORA на ПК.</string>
 	<key>NSAppTransportSecurity</key>

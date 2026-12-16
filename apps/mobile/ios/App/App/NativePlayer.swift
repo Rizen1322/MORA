@@ -1289,6 +1289,132 @@ private struct IconButton: View {
     }
 }
 
+// Keep a confirmed handoff across closing and reopening the full player.
+// The speaker is queried again before any stop command.
+@MainActor private final class StationSelection: ObservableObject {
+    static let shared = StationSelection()
+    @Published var device: NativeYandexStation?
+    var entry = ""
+}
+
+private struct StationPicker: View {
+    @ObservedObject var model: NativePlayerModel
+    @ObservedObject var selection: StationSelection
+    private var selected: NativeYandexStation? { selection.device }
+    @Environment(\.dismiss) private var dismiss
+    @State private var devices: [NativeYandexStation] = []
+    @State private var loading = true
+    @State private var busy = false
+    @State private var message: String?
+    @State private var refresh = 0
+    @State private var operation: Task<Void, Never>?
+
+    private var track: String? {
+        let state = model.state
+        if let entry = NativeQueueController.shared.currentEntry, entry.trackId == state.trackId,
+           entry.entryId == state.entryId, let id = NativeYandexStation.track(entry.yandexId) { return id }
+        let key = NativeShellStore.shared?.librarySnapshot?.remoteIndex.first {
+            $0.key.hasPrefix("yandex:") && $0.value == state.trackId
+        }?.key
+        return NativeYandexStation.track(key.map { String($0.dropFirst(7)) })
+    }
+
+    private func credentials() async throws -> String {
+        let data = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials", timeout: 5)
+        guard let token = data["token"] as? String, !token.isEmpty else { throw NativeYandexStation.Failure.access }
+        return token
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        if let selected { connect(selected, returning: true) } else { dismiss() }
+                    } label: {
+                        row("Этот iPhone", symbol: "iphone", checked: selected == nil)
+                    }
+                    ForEach(devices) { device in
+                        Button { connect(device, returning: false) } label: {
+                            row(device.name, symbol: "hifispeaker.fill", checked: selected?.id == device.id)
+                        }.disabled(track == nil || selected != nil)
+                    }
+                    if loading || busy { ProgressView(busy ? "Подключаемся…" : "Ищем колонки…") }
+                    HStack {
+                        Label("AirPlay и Bluetooth", systemImage: "airplayaudio")
+                        Spacer()
+                        RoutePicker().frame(width: 44, height: 44)
+                    }
+                } footer: {
+                    Text("Станция воспроизводит один трек из Яндекса без AutoMix и замен MORA. Для подключения нужна общая сеть Wi-Fi. Чтобы вернуть звук, снова выберите iPhone.")
+                }
+                if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                if !loading { Button("Обновить список") { refresh += 1 } }
+            }
+            .disabled(busy)
+            .navigationTitle("Выберите устройство")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Закрыть") { dismiss() }.disabled(busy) } }
+        }
+        .interactiveDismissDisabled(busy)
+        .onDisappear { operation?.cancel() }
+        .onChange(of: model.state.entryId) { _, _ in operation?.cancel(); dismiss() }
+        .task(id: refresh) {
+            loading = true; message = nil
+            defer { loading = false }
+            guard track != nil else { message = "Для Станции выберите трек Яндекс Музыки."; return }
+            do {
+                let found = try await NativeYandexStation.discover(oauth: credentials())
+                guard !Task.isCancelled else { return }
+                devices = found
+                if found.isEmpty { message = "Колонки не найдены. Проверьте сеть и аккаунт Яндекса." }
+            } catch NativeYandexStation.Failure.access {
+                message = "Яндекс не разрешил доступ к колонкам. Проверьте подключение в «Источниках»."
+            } catch { message = "Не удалось получить устройства Яндекса. Проверьте подключение и повторите." }
+        }
+    }
+
+    private func row(_ title: String, symbol: String, checked: Bool) -> some View {
+        HStack {
+            Label(title, systemImage: symbol).foregroundStyle(.primary)
+            Spacer()
+            if checked { Image(systemName: "checkmark") }
+        }.contentShape(Rectangle())
+    }
+
+    private func connect(_ device: NativeYandexStation, returning: Bool) {
+        guard !busy, let track else { return }
+        let entry = model.state.entryId
+        busy = true; message = nil
+        operation = Task { @MainActor in
+            defer { busy = false }
+            do {
+                let oauth = try await credentials()
+                guard model.state.entryId == entry, self.track == track else { return }
+                let seconds = try await device.handoff(oauth: oauth, track: track, position: model.clock.position, returning: returning)
+                guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                if returning {
+                    selection.device = nil
+                    model.seek(to: min(model.state.duration, seconds))
+                    model.transport("play")
+                } else {
+                    selection.entry = entry
+                    selection.device = device
+                    if model.state.playing { model.transport("pause") }
+                }
+                dismiss()
+            } catch NativeYandexStation.Failure.changed {
+                selection.device = nil
+                message = "На Станции уже другой трек или воспроизведение остановлено."
+            } catch NativeYandexStation.Failure.access {
+                message = "Яндекс не разрешил управление этой колонкой."
+            } catch {
+                message = "Станция не подтвердила переключение. Проверьте Wi-Fi и доступ MORA к локальной сети."
+            }
+        }
+    }
+}
+
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
@@ -1396,6 +1522,8 @@ struct NativePlayerView: View {
     @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showDevices = false
+    @ObservedObject private var station = StationSelection.shared
     @State private var panel: PlayerPanel = .cover
     @State private var lyricsRefreshToken = 0
     @State private var coverDragOffset: CGFloat = 0
@@ -1455,6 +1583,16 @@ struct NativePlayerView: View {
         .preferredColorScheme(isLight ? .light : .dark)
         .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
         .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) { Button("Понятно", role: .cancel) {} } message: { Text(model.actionError ?? "") }
+        .sheet(isPresented: $showDevices) {
+            StationPicker(model: model, selection: station)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .tint(accent)
+        }
+        .onChange(of: model.state.entryId, initial: true) { _, entry in
+            if !entry.isEmpty && (station.entry != entry || model.state.playing) { station.device = nil }
+        }
+        .onChange(of: model.state.playing) { _, playing in if playing { station.device = nil } }
         .sheet(isPresented: Binding(get: { !model.playlistTarget.isEmpty }, set: { if !$0 { model.playlistTarget = [] } })) {
             if let store = NativeShellStore.shared {
                 NativePlaylistPicker(tracks: model.playlistTarget).environmentObject(store)
@@ -1506,6 +1644,11 @@ struct NativePlayerView: View {
                     Spacer()
                     queueHeading
                     Spacer()
+                    IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
+                        showDevices = true
+                    }
+                    .foregroundStyle(station.device == nil ? primaryInk : accent)
+                    .accessibilityIdentifier("player.devices")
                     Menu {
                         trackMenuItems(s)
                     } label: {
@@ -1581,6 +1724,11 @@ struct NativePlayerView: View {
                     Spacer()
                     queueHeading
                     Spacer()
+                    IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
+                        showDevices = true
+                    }
+                    .foregroundStyle(station.device == nil ? primaryInk : accent)
+                    .accessibilityIdentifier("player.devices")
                     Menu {
                         trackMenuItems(s)
                     } label: {
