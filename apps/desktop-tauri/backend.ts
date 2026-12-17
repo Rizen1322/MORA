@@ -18,6 +18,11 @@ import { registerSpotify } from './spotify.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 
+declare const __MORA_BUNDLE_VERSION__: string | undefined;
+const bundleVersion = typeof __MORA_BUNDLE_VERSION__ === 'string' && __MORA_BUNDLE_VERSION__
+  ? __MORA_BUNDLE_VERSION__
+  : (process.env.AUTOMIX_VERSION || '0.0.0');
+
 const token = process.env.AUTOMIX_LAUNCH_TOKEN ?? '';
 const desktopPlaybackToken = process.env.AUTOMIX_DESKTOP_PCM_TOKEN;
 delete process.env.AUTOMIX_LAUNCH_TOKEN;
@@ -76,7 +81,7 @@ try {
   const resources = process.env.AUTOMIX_ROOT;
   if (!profile || !resources) throw new Error('desktop profile or resources missing');
   const dataDir = process.env.AUTOMIX_DATA_DIR || path.join(profile, 'data');
-  const snapshot = await backupBeforeUpgrade(profile, dataDir, process.env.AUTOMIX_VERSION || 'unknown',
+  const snapshot = await backupBeforeUpgrade(profile, dataDir, bundleVersion,
     () => send({ type: 'backup' }));
   send({ type: 'starting' });
   const resolver = new ResolverUpdater({
@@ -147,8 +152,8 @@ try {
     if (request.params.action === 'rollback') return resolver.rollback();
     return reply.code(400).send({ error: 'Некорректная команда' });
   });
-  const version = process.env.AUTOMIX_VERSION || '0.0.0';
-  const updates = new AppUpdates({ currentVersion: version, enabled: !process.env.AUTOMIX_TEST && !!process.env.AUTOMIX_VERSION,
+  const version = bundleVersion;
+  const updates = new AppUpdates({ currentVersion: version, enabled: !process.env.AUTOMIX_TEST && version !== '0.0.0',
     updater: new GithubNsisUpdater({ directory: path.join(profile, 'app-updates'), currentVersion: version, fetcher: network.fetch, fallbackFetcher: globalThis.fetch }) });
   updates.start();
   created.app.get('/api/desktop/app-update', async () => updates.status());

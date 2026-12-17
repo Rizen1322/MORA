@@ -49,8 +49,10 @@ for (const pkg of ['@snazzah/davey', '@snazzah/davey-win32-x64-msvc', 'opusscrip
   const pkgSrc = fs.existsSync(serverSrc) ? serverSrc : rootSrc;
   if (fs.existsSync(pkgSrc)) copyDirectory(pkgSrc, path.join(output, 'backend/node_modules', pkg));
 }
+const appVersion = JSON.parse(fs.readFileSync(path.join(here, 'src-tauri/tauri.conf.json'), 'utf8')).version;
 await build({ entryPoints: [path.join(here, 'backend.ts')], outfile: path.join(output, 'backend/tauri-backend.mjs'),
   bundle: true,
+  define: { __MORA_BUNDLE_VERSION__: JSON.stringify(appVersion) },
   external: ['node-taglib-sharp', '@snazzah/davey', 'opusscript', 'prism-media', 'zlib-sync', 'bufferutil', 'utf-8-validate', 'erlpack', '@discordjs/opus', 'sodium-native', 'libsodium-wrappers', 'tweetnacl', 'mediaplex'],
   platform: 'node', target: 'node22', format: 'esm', banner: { js: banner }, legalComments: 'linked' });
 await build({ entryPoints: { migrate: path.join(here, 'migrate-wrapper.mjs'), import: path.join(here, 'import.mjs') },
