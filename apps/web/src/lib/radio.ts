@@ -131,8 +131,12 @@ async function station(seeds: Seed[], queue: QueueEntry[], anchor: Seed, signal:
   return { ranked: rankRadio(pool.filter(allow), library(), seen, recent, { ...tuning(), mode: 'mix', artist }, anchor), seen };
 }
 
-function followStation(found: Station, items: PublicTrack[], abort: AbortController, artist?: string): void {
-  if (controller.autonomousRadio) { void controller.configureDesktopStation({ kind: 'online' }); return; }
+function followStation(found: Station, items: PublicTrack[], abort: AbortController, artist?: string, seed?: Seed): void {
+  const stationSeed = seed ? { title: seed.title, artist: seed.artist } : artist ? { title: '', artist } : undefined;
+  if (controller.autonomousRadio) {
+    void controller.configureDesktopStation({ kind: 'online', ...(stationSeed ? { seed: stationSeed, anchor: 'seed' } : {}) });
+    return;
+  }
   session?.abort.abort();
   session = { seen: found.seen, loading: false, retryAt: 0, owner: publicPlayer.follow(items.map(asCatalog)), cursor: 0, abort, artist };
   useRadio.setState({ active: true, error: null });
@@ -163,17 +167,17 @@ function restoreStation(): void {
   void (async () => {
     const found = await station(artistSeeds(artist, library(), songs), state.queue, { title: current.title, artist: current.artist }, abort.signal, relevant, artist);
     if (!found?.ranked.length || !relevant()) return;
-    followStation(found, found.ranked, abort, artist);
+    followStation(found, found.ranked, abort, artist, { title: current.title, artist: current.artist });
   })().catch(() => { restoreRetryAt = Date.now() + 30_000; }).finally(() => { restoring = false; });
 }
 
 /** The station takes over from the next song, its first song already prepared: the playing one is not cut
  * and the next transition never waits for a download. */
-async function takeOver(context: PlayContext, found: Station, abort: AbortController, relevant: () => boolean): Promise<boolean> {
+async function takeOver(context: PlayContext, found: Station, abort: AbortController, relevant: () => boolean, seed?: Seed): Promise<boolean> {
   const first = await publicPlayer.ensure(asCatalog(found.ranked[0]));
   if (!relevant()) return false;
   controller.continueAs(context, [first], 'context', true);
-  followStation(found, found.ranked.slice(1), abort);
+  followStation(found, found.ranked.slice(1), abort, undefined, seed);
   return true;
 }
 
@@ -202,7 +206,7 @@ export async function continueQueue(entryId: string): Promise<void> {
     if (!relevant()) return;
     if (found?.ranked.length) {
       controller.continueAs({ type: 'online-radio', label });
-      followStation(found, found.ranked, abort);
+      followStation(found, found.ranked, abort, undefined, { title: anchor.title, artist: anchor.artist });
       continued = true;
       return;
     }
@@ -236,9 +240,10 @@ export async function returnOnline(): Promise<void> {
     const p = controller.state;
     const seeds = continuationSeeds(p.queue, p.index, controller.heard, libraryTrack);
     if (!seeds.length) return;
-    const found = await station(seeds, p.queue, seeds.find((t) => t.id === p.queue[p.index]?.trackId) ?? seeds[0], abort.signal, relevant);
+    const anchor = seeds.find((t) => t.id === p.queue[p.index]?.trackId) ?? seeds[0];
+    const found = await station(seeds, p.queue, anchor, abort.signal, relevant);
     if (!found?.ranked.length || !relevant()) return;
-    back = await takeOver({ type: 'online-radio', label: o.label }, found, abort, relevant);
+    back = await takeOver({ type: 'online-radio', label: o.label }, found, abort, relevant, { title: anchor.title, artist: anchor.artist });
     if (back) offline = null;
   } catch { /* still offline: the next try in RETRY_ONLINE_MS */ } finally {
     o.busy = false;

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { flushSync } from 'react-dom';
 import { PlayerController, type PlayerSnapshot } from '../audio/controller.ts';
-import { api, type AppSettings, type HandoffPayload, type MixExportStatus, type PlaylistSummary, type ProviderInfo, type RemoteStatePayload, type Track } from '../lib/api.ts';
+import { api, type AppSettings, type DiscordBotStatus, type HandoffPayload, type MixExportStatus, type PlaylistSummary, type ProviderInfo, type RemoteStatePayload, type Track } from '../lib/api.ts';
 import { methodShort } from '../lib/format.ts';
 import { sanitizePlayback, type PlaybackSettings, type ToneSettings } from '@automix/core';
 import { useDownloads } from './downloads.ts';
@@ -84,6 +84,7 @@ interface AppState {
   mixExports: Record<string, MixExportStatus>;
   analysisTick: number;
   remoteClients: number;
+  discordBot: DiscordBotStatus | null;
   loadLibrary: () => Promise<void>;
   setTracksHidden: (ids: string[], hidden: boolean) => Promise<void>;
   refreshTracks: (ids: string[]) => Promise<void>;
@@ -154,6 +155,7 @@ export const useApp = create<AppState>((set, get) => ({
   mixExports: {},
   analysisTick: 0,
   remoteClients: 0,
+  discordBot: null,
 
   loadLibrary: () => readLibrary(async () => {
     try {
@@ -392,13 +394,42 @@ export async function applyHandoff(h: HandoffPayload | null | undefined): Promis
   return true;
 }
 
+let autoMutedForDiscord = false;
+
+function syncDiscordLocalMute(status: DiscordBotStatus | null): void {
+  const shouldMute = !!(status?.connected && status?.muteLocalInDiscord);
+  if (shouldMute) {
+    if (!controller.state.muted) {
+      autoMutedForDiscord = true;
+      controller.toggleMute();
+    }
+  } else if (autoMutedForDiscord) {
+    autoMutedForDiscord = false;
+    if (controller.state.muted) {
+      controller.toggleMute();
+    }
+  }
+}
+
 function buildRemoteState(s: PlayerSnapshot): RemoteStatePayload {
   const cur = trackOf(s.queue[s.index]?.trackId);
   const nxt = trackOf(s.queue[s.index + 1]?.trackId);
+  const queueStart = Math.max(0, s.index);
+  const queue = s.queue.slice(queueStart, queueStart + 25).map((entry) => {
+    const tr = trackOf(entry.trackId);
+    return {
+      trackId: entry.trackId,
+      title: tr?.title ?? '',
+      artist: tr?.artist ?? '',
+      duration: tr?.duration ?? 0,
+    };
+  });
   return {
     playing: s.status === 'playing' || s.status === 'buffering',
     position: s.position,
+    positionSec: s.position,
     duration: s.duration,
+    durationSec: s.duration,
     trackId: cur?.id ?? null,
     title: cur?.title ?? '',
     artist: cur?.artist ?? '',
@@ -407,6 +438,11 @@ function buildRemoteState(s: PlayerSnapshot): RemoteStatePayload {
     muted: s.muted,
     shuffle: s.shuffle,
     repeat: s.repeat,
+    contextType: s.context?.type,
+    contextLabel: s.context?.label,
+    queue,
+    queueIndex: 0,
+    bpm: cur?.analysis?.bpm ?? null,
     nextTitle: nxt?.title ?? '',
     nextArtist: nxt?.artist ?? '',
     transitionActive: !!s.transition?.active,
@@ -436,22 +472,125 @@ function handleRemoteEvent(e: Record<string, unknown>): void {
     case 'pause': if (p.status === 'playing' || p.status === 'buffering') controller.pause(); break;
     case 'toggle': controller.toggle(); break;
     case 'next': void controller.nextTrack(); break;
-    case 'play-track': if (trackIds.length) void controller.playTracks(trackIds, 0, { type: 'queue', label: 'MCP' }); break;
-    case 'queue-add': if (trackIds.length) controller.addToQueue(trackIds); break;
+    case 'play-track':
+      if (trackIds.length) {
+        void useApp.getState().refreshTracks(trackIds).finally(() => {
+          void controller.playTracks(trackIds, 0, { type: 'queue', label: 'Discord' });
+        });
+      }
+      break;
+    case 'queue-add':
+      if (trackIds.length) {
+        void useApp.getState().refreshTracks(trackIds).finally(() => {
+          controller.addToQueue(trackIds);
+        });
+      }
+      break;
+    case 'queue-play-next':
+      if (trackIds.length) {
+        void useApp.getState().refreshTracks(trackIds).finally(() => {
+          controller.addToQueue(trackIds, true);
+        });
+      }
+      break;
+    case 'queue-remove': {
+      const idx = typeof e.value === 'number' ? e.value : -1;
+      if (idx >= 0 && idx < p.queue.length) controller.removeAt(idx);
+      break;
+    }
+    case 'queue-jump': {
+      const val = e.value as { index?: number; trackId?: string } | number | undefined;
+      const idx = typeof val === 'number' ? val
+        : val && typeof val === 'object' && typeof val.trackId === 'string'
+          ? p.queue.findIndex((item, i) => i >= p.index && item.trackId === val.trackId)
+          : val && typeof val === 'object' && typeof val.index === 'number'
+            ? p.index + val.index
+            : -1;
+      if (idx >= 0 && idx < p.queue.length) controller.jumpTo(idx);
+      break;
+    }
     case 'queue-clear': controller.clearUpcoming(); break;
     case 'prev': void controller.prevTrack(); break;
     case 'mixnow': void controller.mixNow(typeof e.style === 'string' ? e.style : undefined); break;
-    case 'seek': if (typeof e.position === 'number') controller.seek(e.position); break;
-    case 'volume': if (typeof e.volume === 'number') controller.setVolume(e.volume); break;
+    case 'seek': {
+      const pos = typeof e.position === 'number' ? e.position : typeof e.value === 'number' ? e.value : null;
+      if (pos !== null && Number.isFinite(pos)) controller.seek(pos);
+      break;
+    }
+    case 'volume': {
+      const vol = typeof e.volume === 'number' ? e.volume : typeof e.value === 'number' ? e.value : null;
+      if (vol !== null && Number.isFinite(vol)) controller.setVolume(vol);
+      break;
+    }
     case 'mute': controller.toggleMute(); break;
-    case 'shuffle': controller.toggleShuffle(); break;
-    case 'repeat': controller.cycleRepeat(); break;
+    case 'shuffle':
+      if (typeof e.value === 'boolean') {
+        if (p.shuffle !== e.value) controller.toggleShuffle();
+      } else {
+        controller.toggleShuffle();
+      }
+      break;
+    case 'repeat':
+      if (e.value === 'off' || e.value === 'all' || e.value === 'one') {
+        let guard = 0;
+        while (controller.state.repeat !== e.value && guard++ < 4) controller.cycleRepeat();
+      } else {
+        controller.cycleRepeat();
+      }
+      break;
     case 'like': {
       const t = trackOf(p.queue[p.index]?.trackId);
       if (t) void api.react(t.id, t.reaction > 0 ? 0 : 1).then((r) => {
         useApp.getState().patchTrack(t.id, { reaction: r.value });
         controller.sendYandexReactionFeedback(t.id, r.value);
       }).catch(() => {});
+      break;
+    }
+    case 'dislike': {
+      const t = trackOf(p.queue[p.index]?.trackId);
+      if (t) {
+        void api.react(t.id, -1).then((r) => {
+          useApp.getState().patchTrack(t.id, { reaction: r.value });
+          controller.sendYandexReactionFeedback(t.id, r.value);
+        }).catch(() => {});
+        void controller.nextTrack('dislike');
+      }
+      break;
+    }
+    case 'start-wave': {
+      const v = (e.value && typeof e.value === 'object' ? e.value : {}) as { source?: string; mood?: string; diversity?: string };
+      const src = v.source === 'yandex' ? 'yandex' : 'own';
+      if (v.mood || v.diversity) {
+        const curWave = useApp.getState().settings?.wave;
+        if (curWave) {
+          void useApp.getState().saveSettings({
+            wave: {
+              ...curWave,
+              ...(v.mood ? { mood: v.mood as typeof curWave.mood } : {}),
+              ...(v.diversity ? { diversity: v.diversity as typeof curWave.diversity } : {}),
+            },
+          }).finally(() => {
+            void controller.startWave(src);
+          });
+          break;
+        }
+      }
+      void controller.startWave(src);
+      break;
+    }
+    case 'play-playlist': {
+      const plId = (e.value && typeof e.value === 'object' ? (e.value as { playlistId?: string }).playlistId : undefined);
+      if (typeof plId === 'string' && plId) {
+        void api.playlist(plId).then((pl) => {
+          const ids = pl.entries.map((tr) => tr.trackId);
+          if (ids.length) void controller.playTracks(ids, 0, { type: 'playlist', id: pl.id, label: pl.name });
+        }).catch(() => {});
+      }
+      break;
+    }
+    case 'play-liked': {
+      const likedIds = [...useApp.getState().tracks.values()].filter((tr) => tr.reaction > 0).map((tr) => tr.id);
+      if (likedIds.length) void controller.playTracks(likedIds, 0, { type: 'liked', label: 'Любимые треки' });
       break;
     }
   }
@@ -468,7 +607,7 @@ export function connectEvents(): () => void {
 
   const pushRemote = (force = false) => {
     const s = controller.state;
-    const clients = useApp.getState().remoteClients;
+    const clients = useApp.getState().remoteClients + (useApp.getState().discordBot?.connected ? 1 : 0);
     const key = `${s.queue[s.index]?.trackId ?? ''}:${s.status}:${!!s.transition?.active}:${s.shuffle}:${s.repeat}:${s.muted}:${Math.round(s.volume * 20)}`;
     const structural = key !== lastPublishedKey;
     if (!force && !structural && clients <= 0) return;
@@ -520,6 +659,10 @@ export function connectEvents(): () => void {
       connectionLost = false;
       if (reconnect) void useApp.getState().loadSettings(); // Native screens may have saved while WebContent was suspended.
       useApp.setState({serverOnline:true});
+      void api.discordBotStatus().then((r) => {
+        useApp.setState({ discordBot: r.status });
+        syncDiscordLocalMute(r.status);
+      }).catch(() => {});
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('mora:events-connected'));
       if(reconnect)void useApp.getState().loadLibrary().then(()=>{
         const p=useApp.getState().player,ids=p.queue.slice(Math.max(0,p.index),p.index+2).map(e=>e.trackId);
@@ -568,6 +711,13 @@ export function connectEvents(): () => void {
             if (applied) useApp.getState().toast('Сессия перенесена с другого устройства', 'info');
           }).catch(() => {});
         }
+      }
+      else if (e.type === 'discord-bot' && e.status && typeof e.status === 'object') {
+        const prevConnected = useApp.getState().discordBot?.connected;
+        const nextStatus = e.status as DiscordBotStatus;
+        useApp.setState({ discordBot: nextStatus });
+        syncDiscordLocalMute(nextStatus);
+        if (!prevConnected && nextStatus.connected) pushRemote(true);
       }
       else if (e.type === 'remote') {
         handleRemoteEvent(e as Record<string, unknown>);

@@ -1,5 +1,6 @@
 import type { FastifyReply } from 'fastify';
 import type { ImportJob, ImportRow } from './public/imports.ts';
+import type { RemoteState } from './routes/lan-sync.ts';
 
 export interface HandoffSnapshot {
   trackId: string;
@@ -26,6 +27,8 @@ export type ServerEvent =
   | { type: 'handoff'; snapshot: HandoffSnapshot }
   | { type: 'room'; code: string }
   | { type: 'remote'; command: string; value?: unknown }
+  | { type: 'remote-state'; state: RemoteState }
+  | { type: 'discord-bot'; status: unknown }
   | { type: 'download'; job: { id: string; key: string; title: string; state: string; progress: number; error: string | null; trackId: string | null } };
 
 /** Server-sent events hub. */

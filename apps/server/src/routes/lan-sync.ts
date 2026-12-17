@@ -9,16 +9,34 @@ import { kvGet, kvSet, q, tx, type Db } from '../db.ts';
 import type { HandoffSnapshot } from '../events.ts';
 import { backupSettings } from '../library-backup.ts';
 
+export interface RemoteQueueItem {
+  trackId: string;
+  title: string;
+  artist: string;
+  duration: number;
+}
+
 export interface RemoteState {
   trackId: string | null;
   title?: string;
   artist?: string;
+  coverUrl?: string | null;
   playing: boolean;
   positionSec: number;
   durationSec: number;
   volume: number;
+  muted?: boolean;
   shuffle?: boolean;
   repeat?: string;
+  contextType?: string;
+  contextLabel?: string;
+  waveSource?: string;
+  queue?: RemoteQueueItem[];
+  queueIndex?: number;
+  bpm?: number | null;
+  transitionActive?: boolean;
+  transitionMethod?: string;
+  clientActive?: boolean;
   updatedAt: number;
 }
 
@@ -94,6 +112,7 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
     volume: 1,
     updatedAt: 0,
   };
+  s.getRemoteState = () => remoteState;
 
   app.get('/api/lan/info', async () => {
     const hosts = lanHosts();
@@ -338,26 +357,55 @@ export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {
     return { ok: true, snapshot };
   });
 
-  app.get('/api/remote/state', async () => ({ state: remoteState }));
+  app.get('/api/remote/state', async () => ({
+    state: remoteState,
+    clients: s.discordBot?.isConnectedToVoice() ? 1 : 0,
+  }));
 
-  app.post<{ Body: Partial<RemoteState> }>('/api/remote/state', async (req, reply) => {
+  app.post<{ Body: Partial<RemoteState> & { position?: number; duration?: number } }>('/api/remote/state', async (req, reply) => {
     const b = req.body;
     if (!b || typeof b !== 'object' || Array.isArray(b)) {
       return reply.code(400).send({ error: 'Некорректное состояние плеера' });
     }
+    const rawPos = typeof b.positionSec === 'number' ? b.positionSec : b.position;
+    const rawDur = typeof b.durationSec === 'number' ? b.durationSec : b.duration;
+    const queue = Array.isArray(b.queue)
+      ? b.queue
+          .filter((item): item is RemoteQueueItem =>
+            !!item && typeof item === 'object' && typeof (item as RemoteQueueItem).trackId === 'string' && (item as RemoteQueueItem).trackId.length > 0)
+          .slice(0, 50)
+          .map((item) => ({
+            trackId: item.trackId.slice(0, 160),
+            title: typeof item.title === 'string' ? item.title.slice(0, 200) : '',
+            artist: typeof item.artist === 'string' ? item.artist.slice(0, 200) : '',
+            duration: typeof item.duration === 'number' && Number.isFinite(item.duration) ? Math.max(0, item.duration) : 0,
+          }))
+      : remoteState.queue;
     remoteState = {
       trackId: b.trackId === null ? null : typeof b.trackId === 'string' ? b.trackId : remoteState.trackId,
       ...(typeof b.title === 'string' ? { title: b.title.slice(0, 300) } : remoteState.title !== undefined ? { title: remoteState.title } : {}),
       ...(typeof b.artist === 'string' ? { artist: b.artist.slice(0, 300) } : remoteState.artist !== undefined ? { artist: remoteState.artist } : {}),
+      ...(b.coverUrl === null || typeof b.coverUrl === 'string' ? { coverUrl: b.coverUrl } : remoteState.coverUrl !== undefined ? { coverUrl: remoteState.coverUrl } : {}),
       playing: typeof b.playing === 'boolean' ? b.playing : remoteState.playing,
-      positionSec: typeof b.positionSec === 'number' && Number.isFinite(b.positionSec) && b.positionSec >= 0 ? b.positionSec : remoteState.positionSec,
-      durationSec: typeof b.durationSec === 'number' && Number.isFinite(b.durationSec) && b.durationSec >= 0 ? b.durationSec : remoteState.durationSec,
+      positionSec: typeof rawPos === 'number' && Number.isFinite(rawPos) && rawPos >= 0 ? rawPos : remoteState.positionSec,
+      durationSec: typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : remoteState.durationSec,
       volume: typeof b.volume === 'number' && Number.isFinite(b.volume) ? Math.max(0, Math.min(1, b.volume)) : remoteState.volume,
+      ...(typeof b.muted === 'boolean' ? { muted: b.muted } : remoteState.muted !== undefined ? { muted: remoteState.muted } : {}),
       ...(typeof b.shuffle === 'boolean' ? { shuffle: b.shuffle } : remoteState.shuffle !== undefined ? { shuffle: remoteState.shuffle } : {}),
       ...(typeof b.repeat === 'string' ? { repeat: b.repeat.slice(0, 32) } : remoteState.repeat !== undefined ? { repeat: remoteState.repeat } : {}),
+      ...(typeof b.contextType === 'string' ? { contextType: b.contextType.slice(0, 64) } : remoteState.contextType !== undefined ? { contextType: remoteState.contextType } : {}),
+      ...(typeof b.contextLabel === 'string' ? { contextLabel: b.contextLabel.slice(0, 200) } : remoteState.contextLabel !== undefined ? { contextLabel: remoteState.contextLabel } : {}),
+      ...(typeof b.waveSource === 'string' ? { waveSource: b.waveSource.slice(0, 32) } : remoteState.waveSource !== undefined ? { waveSource: remoteState.waveSource } : {}),
+      ...(queue !== undefined ? { queue } : {}),
+      ...(typeof b.queueIndex === 'number' && Number.isInteger(b.queueIndex) && b.queueIndex >= 0 ? { queueIndex: b.queueIndex } : remoteState.queueIndex !== undefined ? { queueIndex: remoteState.queueIndex } : {}),
+      ...(b.bpm === null || (typeof b.bpm === 'number' && Number.isFinite(b.bpm)) ? { bpm: b.bpm } : remoteState.bpm !== undefined ? { bpm: remoteState.bpm } : {}),
+      ...(typeof b.transitionActive === 'boolean' ? { transitionActive: b.transitionActive } : remoteState.transitionActive !== undefined ? { transitionActive: remoteState.transitionActive } : {}),
+      ...(typeof b.transitionMethod === 'string' ? { transitionMethod: b.transitionMethod.slice(0, 64) } : remoteState.transitionMethod !== undefined ? { transitionMethod: remoteState.transitionMethod } : {}),
+      clientActive: true,
       updatedAt: Date.now(),
     };
-    return { ok: true, state: remoteState };
+    events.emit({ type: 'remote-state', state: remoteState });
+    return { ok: true, state: remoteState, clients: s.discordBot?.isConnectedToVoice() ? 1 : 0 };
   });
 
   app.post<{ Body: { command?: string; value?: unknown } }>('/api/remote/command', async (req, reply) => {

@@ -43,6 +43,7 @@ import { DiskManagement } from '../components/DiskManagement.tsx';
 import { DjGenreRules } from '../components/DjGenreRules.tsx';
 import { McpSettings } from '../components/McpSettings.tsx';
 import { ScrobbleSettings } from '../components/ScrobbleSettings.tsx';
+import { DiscordBotSettings } from '../components/DiscordBotSettings.tsx';
 import { ListenRoomGroup } from '../components/ListenRoomGroup.tsx';
 import { openAppearanceEditor } from '../lib/player-custom.ts';
 import { LanguageSwitch } from '../components/LanguageSwitch.tsx';
@@ -809,7 +810,7 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
   ];
   const integrationCategories: { id: IntegrationsSection; label: string; Icon: typeof SpeakerHigh }[] = [
     { id: 'scrobble', label: tr('Скробблинг', 'Scrobbling'), Icon: VinylRecord },
-    ...(desktop ? [{ id: 'discord' as const, label: 'Discord', Icon: DiscordLogo }] : []),
+    { id: 'discord', label: 'Discord', Icon: DiscordLogo },
     { id: 'mcp', label: tr('MCP-сервер', 'MCP Server'), Icon: Plugs },
     { id: 'lan', label: tr('Wi-Fi и Handoff', 'Wi-Fi & Handoff'), Icon: Broadcast },
     { id: 'room', label: tr('Совместная комната', 'Listen Together'), Icon: UsersThree },
@@ -1146,7 +1147,12 @@ export function SettingsPage({ tab = 'general' }: { tab?: SettingsTab }) {
             <ScrobbleSettings />
           </Group>
         )}
-        {integrations && integrationSection === 'discord' && desktop && <DiscordSettingsGroup />}
+        {integrations && integrationSection === 'discord' && (
+          <>
+            {desktop && <DiscordSettingsGroup />}
+            <DiscordBotSettings />
+          </>
+        )}
         {integrations && integrationSection === 'mcp' && (
           <Group title={tr('MCP-сервер', 'MCP Server')} id="prefs-mcp">
             <McpSettings />

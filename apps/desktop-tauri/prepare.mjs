@@ -43,8 +43,16 @@ const tagsManifest = JSON.parse(fs.readFileSync(tags, 'utf8'));
 fs.writeFileSync(path.join(tagsDest, 'package.json'), JSON.stringify({ ...tagsManifest, main: 'index.cjs' }, null, 2));
 await build({ entryPoints: [path.join(tagsSource, tagsManifest.main)], outfile: path.join(tagsDest, 'index.cjs'),
   bundle: true, platform: 'node', target: 'node22', format: 'cjs', legalComments: 'linked' });
+for (const pkg of ['@snazzah/davey', '@snazzah/davey-win32-x64-msvc', 'opusscript', 'prism-media']) {
+  const serverSrc = path.join(root, 'apps/server/node_modules', pkg);
+  const rootSrc = path.join(root, 'node_modules', pkg);
+  const pkgSrc = fs.existsSync(serverSrc) ? serverSrc : rootSrc;
+  if (fs.existsSync(pkgSrc)) copyDirectory(pkgSrc, path.join(output, 'backend/node_modules', pkg));
+}
 await build({ entryPoints: [path.join(here, 'backend.ts')], outfile: path.join(output, 'backend/tauri-backend.mjs'),
-  bundle: true, external: ['node-taglib-sharp'], platform: 'node', target: 'node22', format: 'esm', banner: { js: banner }, legalComments: 'linked' });
+  bundle: true,
+  external: ['node-taglib-sharp', '@snazzah/davey', 'opusscript', 'prism-media', 'zlib-sync', 'bufferutil', 'utf-8-validate', 'erlpack', '@discordjs/opus', 'sodium-native', 'libsodium-wrappers', 'tweetnacl', 'mediaplex'],
+  platform: 'node', target: 'node22', format: 'esm', banner: { js: banner }, legalComments: 'linked' });
 await build({ entryPoints: { migrate: path.join(here, 'migrate-wrapper.mjs'), import: path.join(here, 'import.mjs') },
   outdir: path.join(output, 'backend'), outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', target: 'node22',
   format: 'esm', banner: { js: banner }, legalComments: 'linked' });

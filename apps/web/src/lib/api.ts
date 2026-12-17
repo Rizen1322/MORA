@@ -451,7 +451,9 @@ export interface HandoffPayload {
 export interface RemoteStatePayload {
   playing?: boolean;
   position?: number;
+  positionSec?: number;
   duration?: number;
+  durationSec?: number;
   trackId?: string | null;
   title?: string;
   artist?: string;
@@ -460,12 +462,78 @@ export interface RemoteStatePayload {
   muted?: boolean;
   shuffle?: boolean;
   repeat?: 'off' | 'all' | 'one';
+  contextType?: string;
+  contextLabel?: string;
+  waveSource?: string;
+  queue?: { trackId: string; title: string; artist: string; duration: number }[];
+  queueIndex?: number;
+  bpm?: number | null;
   nextTitle?: string;
   nextArtist?: string;
   transitionActive?: boolean;
   transitionMethod?: string;
   clients?: number;
   updatedAt?: number;
+}
+
+export interface DiscordBotConfigView {
+  enabled: boolean;
+  clientId: string;
+  guildId: string;
+  syncWithMora: boolean;
+  muteLocalInDiscord: boolean;
+  stay247: boolean;
+  volume: number;
+  idleDisconnectMin: number;
+  hasToken: boolean;
+  tokenSource: 'saved' | 'env' | 'none';
+}
+
+export interface DiscordBotStatus {
+  enabled: boolean;
+  state: 'off' | 'starting' | 'ready' | 'error';
+  error: string | null;
+  botTag: string | null;
+  botId: string | null;
+  botAvatar: string | null;
+  inviteUrl: string | null;
+  connected: boolean;
+  guildId: string | null;
+  guildName: string | null;
+  channelId: string | null;
+  channelName: string | null;
+  listeners: number;
+  syncWithMora: boolean;
+  muteLocalInDiscord: boolean;
+  stay247: boolean;
+  volume: number;
+  mode: 'sync' | 'standalone';
+  nowPlaying: {
+    trackId: string;
+    title: string;
+    artist: string;
+    positionSec: number;
+    durationSec: number;
+    playing: boolean;
+    sourceLabel?: string;
+  } | null;
+  diagnostics?: {
+    voiceState: string;
+    playerState: string;
+    pcmChunks: number;
+    peakLevel: number;
+    daveVersion?: number;
+    daveReady?: boolean;
+    udpPing?: number | null;
+    lastEvent: string | null;
+  };
+}
+
+export interface DiscordGuildInfo {
+  id: string;
+  name: string;
+  iconUrl: string | null;
+  channels: { id: string; name: string; userCount: number; isStage: boolean }[];
 }
 
 export interface WavePick {
@@ -758,6 +826,21 @@ export const api = {
   lanInfo: () => req<LanInfo>('GET', '/api/lan/info'),
   desktopLanInfo: () => req<{ info: LanInfo | null }>('GET', '/api/desktop/lan'),
   discordStatus: () => req<{ state: 'off' | 'connecting' | 'connected' | 'error'; error: string | null }>('GET', '/api/desktop/discord-rpc'),
+  discordBotStatus: () => req<{ status: DiscordBotStatus; config: DiscordBotConfigView }>('GET', '/api/discord-bot/status'),
+  discordBotSaveConfig: (patch: Partial<DiscordBotConfigView> & { token?: string; clearToken?: boolean }) =>
+    req<{ ok: boolean; config: DiscordBotConfigView; status: DiscordBotStatus }>('POST', '/api/discord-bot/config', patch),
+  discordBotStart: () => req<{ ok: boolean; status: DiscordBotStatus }>('POST', '/api/discord-bot/start', {}),
+  discordBotStop: () => req<{ ok: boolean; status: DiscordBotStatus }>('POST', '/api/discord-bot/stop', {}),
+  discordBotGuilds: () => req<{ guilds: DiscordGuildInfo[] }>('GET', '/api/discord-bot/guilds'),
+  discordBotJoin: (guildId: string, channelId: string) =>
+    req<{ ok: boolean; status: DiscordBotStatus }>('POST', '/api/discord-bot/join', { guildId, channelId }),
+  discordBotLeave: () => req<{ ok: boolean; status: DiscordBotStatus }>('POST', '/api/discord-bot/leave', {}),
+  discordBotVolume: (volume: number) =>
+    req<{ ok: boolean; volume: number; status: DiscordBotStatus }>('POST', '/api/discord-bot/volume', { volume }),
+  discordBotOpenInvite: () =>
+    req<{ ok: boolean; url: string }>('POST', '/api/discord-bot/open-invite', {}),
+  discordBotTestTone: () =>
+    req<{ ok: boolean; status: DiscordBotStatus }>('POST', '/api/discord-bot/test-tone', {}),
   setDesktopLan: (enabled: boolean) => req<{ info: LanInfo | null }>('POST', '/api/desktop/lan', { enabled }),
   lanSyncBundle: () => req<Record<string, unknown>>('GET', '/api/lan/sync-bundle'),
   pushLanSyncBundle: (bundle: Record<string, unknown>) => req<{ ok: boolean; merged?: number }>('POST', '/api/lan/sync-bundle', bundle),

@@ -43,9 +43,11 @@ import { registerImportRoutes } from './routes/imports.ts';
 import { YandexLikesImport } from './yandex-likes-import.ts';
 import { registerYandexLikesImportRoutes } from './routes/yandex-likes-import.ts';
 import { registerMixExportRoutes } from './routes/mix-export.ts';
-import { getOrCreateLanToken, registerLanSyncRoutes } from './routes/lan-sync.ts';
+import { getOrCreateLanToken, registerLanSyncRoutes, type RemoteState } from './routes/lan-sync.ts';
 import { registerListenRoomRoutes } from './routes/listen-room.ts';
 import { WatchFolderService, registerWatchFolderRoutes } from './watch-folders.ts';
+import { DiscordBotService } from './discord-bot/service.ts';
+import { registerDiscordBotRoutes } from './discord-bot/routes.ts';
 
 export interface Services {
   cfg: AppConfig;
@@ -66,6 +68,8 @@ export interface Services {
   imports: Imports;
   yandexLikesImport: YandexLikesImport;
   watchFolders: WatchFolderService;
+  discordBot?: DiscordBotService;
+  getRemoteState?: () => RemoteState;
   onRemoteCommand?: (command: string, value?: unknown) => void | Promise<unknown>;
 }
 
@@ -118,6 +122,8 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
     if (now.automix?.stemMixing === false) kvSet(db, 'settings', { ...now, automix: { ...now.automix, stemMixing: true } });
   }
   const services: Services = { cfg, db, events, ff, lib, pcm, analysis, automix, wave, providers, stems, ffmpegVersion, yandexReactions, publicMusic, downloads, imports, yandexLikesImport, watchFolders };
+  const discordBot = new DiscordBotService(services);
+  services.discordBot = discordBot;
 
   const app = Fastify({
     logger: opts.logger
@@ -211,6 +217,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   registerWatchFolderRoutes(app, services);
   registerLanSyncRoutes(app, services);
   registerListenRoomRoutes(app, services);
+  registerDiscordBotRoutes(app, services);
 
   if (fs.existsSync(path.join(cfg.webDist, 'index.html'))) {
     await app.register(fastifyStatic, {
@@ -228,7 +235,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   }
 
   if (!opts.deferVerifySources) await lib.verifySources();
-  if (opts.startWorkers !== false) {analysis.start();stems.start();downloads.start();imports.start();watchFolders.start();startScrobbler(services);}
+  if (opts.startWorkers !== false) {analysis.start();stems.start();downloads.start();imports.start();watchFolders.start();startScrobbler(services);if (discordBot.shouldAutoStart()) void discordBot.start().catch(() => {});}
   yandexReactions.start();
 
   const timers = [
@@ -237,6 +244,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   ];
 
   const close = async () => {
+    await discordBot.dispose();
     stopRustCompute();
     await stopScrobbler(services);
     for (const t of timers) clearInterval(t);

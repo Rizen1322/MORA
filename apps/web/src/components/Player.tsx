@@ -22,6 +22,7 @@ import {
   SpeakerLow,
   SpeakerSlash,
   CircleNotch,
+  DiscordLogo,
   ArrowsOutSimple,
   SlidersHorizontal,
   MicrophoneStage,
@@ -43,6 +44,7 @@ import { fmtTime, methodShort } from '../lib/format.ts';
 import { trackAlbumHref, go } from '../lib/router.ts';
 import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
+import { api } from '../lib/api.ts';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { LayeredBackdrop, PlayerBackdrop } from './PlayerBackdrop.tsx';
 import ShinyText from './react-bits/ShinyText.tsx';
@@ -481,6 +483,7 @@ export function PlayerBar() {
           </button>
         )}
         <div className="pb-right-controls">
+          <DiscordVoicePill />
           <button className="icon-btn" onClick={() => setQueueOpen(!queueOpen)} aria-pressed={queueOpen} title={tr('Очередь', 'Queue')} aria-label={tr('Очередь', 'Queue')}><Queue size={20} /></button>
           {dock.showVolume && <Volume p={p} />}
           <button className="icon-btn pb-fullscreen" aria-label={tr('Полноэкранный плеер', 'Fullscreen player')} title={tr('Полноэкранный плеер', 'Fullscreen player')} onClick={() => setFull(true)} disabled={!t}><ArrowsOutSimple size={19} /></button>
@@ -825,4 +828,99 @@ export function FullPlayer() {
     </div>
     {partyMode && <PartyMode onClose={() => setPartyMode(false)} onNavigate={() => setFull(false)} />}
   </>);
+}
+
+function DiscordVoicePill() {
+  const { tr } = useT();
+  const bot = useApp((s) => s.discordBot);
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [open]);
+
+  if (!bot?.connected) return null;
+
+  return (
+    <div ref={wrapRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        aria-expanded={open}
+        title={tr(`Discord: ${bot.channelName ?? 'Голос'}`, `Discord: ${bot.channelName ?? 'Voice'}`)}
+        onClick={() => setOpen((v) => !v)}
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 9px', borderRadius: 999 }}
+      >
+        <DiscordLogo size={15} weight="fill" />
+        <span className="small ellipsis" style={{ maxWidth: 96 }}>{bot.channelName ?? 'Discord'}</span>
+      </button>
+      {open && (
+        <div
+          className="pb-more-panel"
+          role="dialog"
+          aria-label="Discord Voice"
+          style={{ right: 0, bottom: 'calc(100% + 10px)', minWidth: 250, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <strong className="small ellipsis">{bot.guildName ?? 'Discord'} · {bot.channelName}</strong>
+            <span className="caption muted">{bot.listeners} 🎧</span>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+            <span className="muted">{tr('Громкость', 'Volume')}</span>
+            <input
+              className="range"
+              type="range"
+              min={0}
+              max={150}
+              step={5}
+              value={bot.volume}
+              style={{ flex: 1, '--fill': `${(bot.volume / 150) * 100}%` } as CSSProperties}
+              onChange={(e) => {
+                const vol = Number(e.target.value);
+                useApp.setState({ discordBot: { ...bot, volume: vol } });
+                void api.discordBotVolume(vol).catch(() => {});
+              }}
+            />
+            <span className="tnum" style={{ minWidth: 34 }}>{bot.volume}%</span>
+          </label>
+          <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, cursor: 'pointer' }}>
+            <span>{tr('Только в Discord (без эха)', 'Mute local MORA')}</span>
+            <input
+              type="checkbox"
+              checked={bot.muteLocalInDiscord}
+              onChange={(e) => void api.discordBotSaveConfig({ muteLocalInDiscord: e.target.checked }).then((r) => {
+                useApp.setState({ discordBot: r.status });
+              }).catch(() => {})}
+            />
+          </label>
+          <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, cursor: 'pointer' }}>
+            <span>{tr('Синхронизация с MORA', 'Sync with MORA')}</span>
+            <input
+              type="checkbox"
+              checked={bot.syncWithMora}
+              onChange={(e) => void api.discordBotSaveConfig({ syncWithMora: e.target.checked }).then((r) => {
+                useApp.setState({ discordBot: r.status });
+              }).catch(() => {})}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              setOpen(false);
+              void api.discordBotLeave().then((r) => useApp.setState({ discordBot: r.status })).catch(() => {});
+            }}
+          >
+            {tr('Отключить бота', 'Disconnect bot')}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
