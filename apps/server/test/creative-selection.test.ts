@@ -55,6 +55,11 @@ it('uses the recipes in desktop planning and rechecks a cached unchecked recipe 
     expect(result!.plan.debug.creativeSelection).toBeDefined();
     expect(service.plan(from, 'B').cached).toBe(true);
     const read = vi.fn(async () => null);
+    // Album playback overrides a cached mix even for missing album tags, without poisoning the cache.
+    const album = await service.planChecked(from, 'B', read, undefined, true);
+    expect(album.plan.method).toBe('gapless');
+    expect(album.pending).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
     const checked = await service.planChecked(from, 'B', read);
     expect(read).toHaveBeenCalled(); expect(checked.plan.id).toBe(result!.plan.id);
     await service.preplan('A99', 'B');

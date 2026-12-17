@@ -186,9 +186,9 @@ it.each([0, CHUNK_FRAMES + 123, 9 * CHUNK_FRAMES + 123])('keeps decoding past an
   } finally { await host.stop(); }
 });
 
-it.each([false, true])('waits for the decoded end before arming AutoMix, even with a cached metadata plan (%s)', async cached => {
+it.each([[false, false], [true, false], [false, true], [true, true]])('waits for the decoded end before arming AutoMix (cached %s, album %s)', async (cached, album) => {
   const track = (id: string, duration: number) => ({ id, duration, mixingAllowed: true, analysis: null });
-  const early = planTransition(track('a', 20), track('b', 180), DEFAULT_AUTOMIX_SETTINGS);
+  const early = planTransition(track('a', 20), track('b', 180), album ? { ...DEFAULT_AUTOMIX_SETTINGS, enabled: false, crossfadeEnabled: false } : DEFAULT_AUTOMIX_SETTINGS);
   let complete = false, host: DesktopPlayback;
   const loads: any[] = [], arms: any[] = [];
   const audio = { process: {}, start: vi.fn(async () => ({ sampleRate: 48000, queueFrames: 2048 })),
@@ -216,14 +216,16 @@ it.each([false, true])('waits for the decoded end before arming AutoMix, even wi
     ready: vi.fn(), track: vi.fn(), fetch: fetcher as typeof fetch });
   try {
     await host.startSource({ trackId: 'a', entryId: 'entry-a' }, { sampleRate: 48000, position: 0 });
-    await host.prepareQueue(1, [{ trackId: 'b', entryId: 'entry-b' }], 'a');
+    await host.prepareQueue(1, [{ trackId: 'b', entryId: 'entry-b', ...(album ? { albumFrom: 'entry-a' } : {}) }], 'a');
     await vi.waitFor(() => expect(host.state().nextTrack?.plan).toBeDefined());
+    if (album) expect(host.state().nextTrack?.plan?.method).toBe('gapless');
     expect(arms).toEqual([]);
     complete = true;
     host.onEvent({ type: 'need', deck: loads[0].deck, token: loads[0].token, chunks: [6] });
     await vi.waitFor(() => expect(arms).toHaveLength(1));
     expect(host.state().nextTrack!.plan!.aExit).toBeGreaterThan(150);
     expect(arms[0].triggerFrame).toBeGreaterThan(150 * 48000);
+    if (album) expect(host.state().nextTrack?.plan).toMatchObject({ method: 'gapless', duration: 0, aExit: 180 });
   } finally { await host.stop(); }
 });
 

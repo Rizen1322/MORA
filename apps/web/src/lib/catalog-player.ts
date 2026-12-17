@@ -7,7 +7,7 @@ interface Transport {
   state: { queue: { trackId: string }[]; index: number };
   unlockAudio(): Promise<void>;
   playTracks(ids: string[], index: number, context: PlayContext): Promise<void>;
-  addToQueue(ids: string[], next?: boolean): void;
+  addToQueue(ids: string[], next?: boolean, origin?: 'context'): void;
   subscribe(fn: () => void): () => void;
 }
 export interface CatalogPlaybackState {
@@ -22,6 +22,7 @@ interface Session {
   items: CatalogTrack[];
   next: number;
   queued: string[];
+  album?: boolean;
   version: number;
   queueVersion?: number;
 }
@@ -120,7 +121,7 @@ export class CatalogPlayer {
       const queueVersion = transport.queueVersion, startedVersion = transport.intentVersion;
       await playing;
       if (request !== this.request || queueVersion !== transport.queueVersion || (queueVersion === undefined && startedVersion !== transport.intentVersion)) return;
-      this.session = { request, items: sequence, next: 1, queued: [first], version: startedVersion, queueVersion };
+      this.session = { request, items: sequence, next: 1, queued: [first], album: context.type === 'album', version: startedVersion, queueVersion };
       this.set({ phase: 'idle', externalId: null });
       void this.pump();
     } catch (e) {
@@ -179,7 +180,10 @@ export class CatalogPlayer {
           if (!this.matches(s)) break;
           if (this.deps.allow && !this.deps.allow(track)) continue;
           // Update the expected queue before synchronous transport subscribers run.
-          s.queued.push(id); this.deps.transport.addToQueue([id]); s.version = this.deps.transport.intentVersion;
+          s.queued.push(id);
+          if (s.album) this.deps.transport.addToQueue([id], false, 'context');
+          else this.deps.transport.addToQueue([id]);
+          s.version = this.deps.transport.intentVersion;
         } catch (e) {
           if (this.matches(s)) this.deps.notify(`Пропускаю «${track.title}»: ${(e as Error).message}`);
         }

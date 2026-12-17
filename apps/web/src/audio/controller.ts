@@ -302,7 +302,12 @@ export class PlayerController {
     return { playlistId: from.sourcePlaylistId, fromItemId: from.playlistEntryId, toItemId: to.playlistEntryId };
   }
 
+  private albumPair(from?: QueueEntry | null, to?: QueueEntry | null): boolean {
+    return this.state.context?.type === 'album' && !this.state.shuffle && from?.origin === 'context' && to?.origin === 'context' && from.entryId !== to.entryId;
+  }
+
   private planPair(fromId: string, toId: string, from?: QueueEntry | null, to?: QueueEntry | null, style?: string) {
+    if (this.albumPair(from, to)) return api.plan(fromId, toId, undefined, style, true);
     const edge = this.recipeEdge(from, to);
     if (style) return edge ? api.plan(fromId, toId, edge, style) : api.plan(fromId, toId, style);
     return edge ? api.plan(fromId, toId, edge) : api.plan(fromId, toId);
@@ -580,7 +585,7 @@ export class PlayerController {
       try {
         const manifestEntry = (e: QueueEntry, previous?: QueueEntry) => {
           const transitionContext = this.recipeEdge(previous, e);
-          return { ...e, transitionContext,
+          return { ...e, transitionContext, ...(this.albumPair(previous, e) ? { albumFrom: previous!.entryId } : {}),
             ...(transitionContext && previous ? { fromEntryId: previous.entryId } : {}) };
         };
         const handoff = await this.nativeMix.prepareQueue(at + 1, entries.map((e, i) => manifestEntry(e, i ? entries[i - 1] : current)), current.trackId,
@@ -1341,8 +1346,13 @@ export class PlayerController {
     await this.startAt(0, seconds);
   }
 
-  async startWave(kind: 'own' | 'yandex' = 'own'): Promise<void> {
-    if (this.autonomousRadio) {
+  async startWave(kind: 'own' | 'yandex' = 'own', radio?: { seed: string; label: string; keepCurrent?: boolean }): Promise<void> {
+    const radioContext: PlayContext | undefined = radio && { type: 'yandex-wave', id: radio.seed, label: radio.label };
+    if (this.autonomousRadio && radio && !radio.keepCurrent) {
+      await this.startDesktopStation({ kind: 'yandex', yandexSeed: radio.seed }, radioContext);
+      return;
+    }
+    if (this.autonomousRadio && !radio) {
       await this.startDesktopStation({ kind, resume: true }).catch((error: Error) => this.notify(error.message, 'error'));
       return;
     }
@@ -1355,11 +1365,11 @@ export class PlayerController {
     try {
       let entries: QueueEntry[] = [];
       if (kind === 'yandex') {
-        const w = await api.yandexWave(null, this.native && !desktop?.nativeMix ? { count: 1 } : undefined);
+        const w = await api.yandexWave(null, radio ? { seed: radio.seed, ...(radio.keepCurrent ? { queue: [radio.seed.split(':')[1]] } : {}) } : this.native && !desktop?.nativeMix ? { count: 1 } : undefined);
         await this.refreshLibrary(w.items.flatMap(item => item.trackId ? [item.trackId] : []));
         if (revision !== this.previewRevision) return;
         this.yandexSession = { sessionId: w.sessionId, batchId: w.batchId };
-        const known = new Set<string>();
+        const known = new Set<string>(radio?.keepCurrent && this.currentEntry ? [this.currentEntry.trackId] : []);
         entries = w.items.filter((i) => {
           if (!i.trackId || known.has(i.trackId) || this.track(i.trackId)?.reaction === -1) return false;
           known.add(i.trackId); return true;
@@ -1367,6 +1377,17 @@ export class PlayerController {
           yandexSessionId: w.sessionId, yandexBatchId: w.batchId, reasons: ['из «Моей волны» Яндекса'] }));
         if (!entries.length) throw new Error('Яндекс пока не подготовил доступные полные треки. Попробуйте запустить волну ещё раз.');
         void api.yandexFeedback?.(w.sessionId, null, { type: 'radioStarted', from: 'desktop-radio-user-onyourwave' })?.catch?.(() => {});
+        if (radio?.keepCurrent && radioContext) {
+          this.queueRevision++;
+          this.originalOrder = null;
+          this.set({ queue: [...this.state.queue.slice(0, this.state.index + 1), ...entries], context: radioContext, shuffle: false, repeat: 'off' });
+          if (this.autonomousRadio) {
+            this.nativeStation = { kind: 'yandex', yandexSeed: radio.seed, yandexSessionId: w.sessionId };
+            await this.configureDesktopStation(this.nativeStation, radioContext);
+          }
+          this.onQueueChanged(true);
+          return;
+        }
       }
       if (kind === 'own') {
         this.yandexSession = null;
@@ -1377,9 +1398,10 @@ export class PlayerController {
       if (!entries.length) throw new Error('Для «Моей волны» нужны треки в медиатеке');
       this.originalOrder = null;
       this.queueRevision++;
-      this.set({ queue: entries, index: 0, context: { type: kind === 'yandex' ? 'yandex-wave' : 'wave', label: kind === 'yandex' ? 'Моя волна Яндекса' : 'Моя волна' }, shuffle: false });
+      this.set({ queue: entries, index: 0, context: radioContext ?? { type: kind === 'yandex' ? 'yandex-wave' : 'wave', label: kind === 'yandex' ? 'Моя волна Яндекса' : 'Моя волна' }, shuffle: false });
       await this.startAt(0, 0);
     } catch (e) {
+      if (radio) throw e;
       this.notify((e as Error).message, 'error');
     } finally {
       if (epoch === this.waveEpoch) {
@@ -2109,7 +2131,8 @@ export class PlayerController {
           const session = this.yandexSessionReset ? null : attribution && ('sessionId' in attribution ? attribution.sessionId : attribution.yandexSessionId);
           const batchId = this.yandexSessionReset ? null : attribution && ('batchId' in attribution ? attribution.batchId : attribution.yandexBatchId ?? null);
           const excluded = [...new Set(this.state.queue.flatMap((e) => e.yandexId ? [e.yandexId] : []))].slice(-200);
-          const w = await api.yandexWave(session ?? null, { queue: excluded, count, ...(batchId ? { batchId } : {}) });
+          const seed = this.state.context.id;
+          const w = await api.yandexWave(session ?? null, { queue: excluded, count, ...(seed && /^(artist|track):\d+$/.test(seed) ? { seed } : {}), ...(batchId ? { batchId } : {}) });
           if (!relevant()) return;
           await this.refreshLibrary(w.items.flatMap(item => item.trackId ? [item.trackId] : []));
           if (!relevant()) return;
@@ -2176,8 +2199,8 @@ export class PlayerController {
     }
   }
 
-  addToQueue(trackIds: string[], playNext = false): void {
-    const entries = trackIds.map((id) => ({ entryId: uid(), trackId: id, origin: 'user' as const }));
+  addToQueue(trackIds: string[], playNext = false, origin: Origin = 'user'): void {
+    const entries = trackIds.map((id) => ({ entryId: uid(), trackId: id, origin }));
     const q = [...this.state.queue];
     if (this.state.index < 0) {
       q.push(...entries);

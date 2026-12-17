@@ -153,8 +153,8 @@ export class DesktopPlayback {
       typeof entry.entryId !== 'string' || !entry.entryId || entry.entryId.length > 256) throw Error('Некорректный трек очереди');
   }
   private queueEntry(entry: NativeQueueEntry): NativeQueueEntry {
-    const { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, fromEntryId, styleOverride } = entry;
-    return { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, fromEntryId, ...(styleOverride ? { styleOverride } : {}) };
+    const { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, albumFrom, fromEntryId, styleOverride } = entry;
+    return { trackId, entryId, origin, sourcePlaylistId, playlistEntryId, yandexId, yandexSessionId, yandexBatchId, transitionContext, albumFrom, fromEntryId, ...(styleOverride ? { styleOverride } : {}) };
   }
   private queue() {
     return this.cachedQueue ??= {
@@ -244,6 +244,7 @@ export class DesktopPlayback {
         ...this.station,
         ...(station.seed ? { seed: station.seed } : {}),
         ...(station.anchor ? { anchor: station.anchor } : {}),
+        ...(station.yandexSeed ? { yandexSeed: station.yandexSeed } : {}),
         ...(station.yandexSessionId !== undefined ? { yandexSessionId: station.yandexSessionId } : {}),
         ...(station.offline !== undefined ? { offline: station.offline } : {}),
       };
@@ -279,7 +280,7 @@ export class DesktopPlayback {
     try {
       return await get(false, AbortSignal.any([signal, AbortSignal.timeout(20000)]));
     } catch (error) {
-      if (revision !== this.stationRevision || signal.aborted ||
+      if (station.yandexSeed || station.anchor === 'seed' || revision !== this.stationRevision || signal.aborted ||
           (!(error instanceof TypeError) && (error as Error).name !== 'TimeoutError' && (error as { statusCode?: number }).statusCode !== 502)) throw error;
       this.stationOfflineUntil = Date.now() + 60000;
       try { return await get(true); } catch { throw error; }
@@ -681,12 +682,15 @@ export class DesktopPlayback {
     if (!relevant()) { item.abort.abort(); return; }
     const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
     if (!relevant()) return;
+    const albumPair = settings.automix.respectAlbums && entry.albumFrom === cur.entryId;
     const fallback = planTransition({ id: cur.trackId, duration: cur.totalFrames / this.sampleRate, mixingAllowed: cur.source.track.mixingAllowed, analysis: null },
-      { id: item.trackId, duration: item.totalFrames / this.sampleRate, mixingAllowed: item.source.track.mixingAllowed, analysis: null }, settings.automix);
+      { id: item.trackId, duration: item.totalFrames / this.sampleRate, mixingAllowed: item.source.track.mixingAllowed, analysis: null },
+      albumPair ? { ...settings.automix, enabled: false, crossfadeEnabled: false } : settings.automix);
     const early = await Promise.race([planned, new Promise<null>(resolve => setTimeout(resolve, 1000, null))]);
     if (!relevant()) return;
     let plan = fallback;
-    if (early && early.plan.duration > 0) {
+    if (early?.plan.method === 'gapless') plan = early.plan;
+    else if (!albumPair && early && early.plan.duration > 0) {
       if (Math.round(early.plan.aExit * this.sampleRate) >= Math.round(this.position(cur) * this.sampleRate)) plan = early.plan;
       else if (!early.pending.length) {
         // its AutoMix point is already behind the playhead: the same moves from the next downbeat
@@ -716,7 +720,10 @@ export class DesktopPlayback {
     // Replanning a future transition must never renormalize the audible recording.
     let plan = { ...fallbackWithoutVocalStems(raw), gainA: cur.gainDb, gainB: item.gainDb };
     // Provider durations may be rounded to seconds; larger changes invalidate metadata-only plans.
-    if (!item.manualRequested && (!item.styleOverride || raw.aExit > cur.totalFrames / this.sampleRate - 0.1) &&
+    if (plan.method === 'gapless') {
+      // A late duration correction moves the join to the decoded end without introducing a fade.
+      plan.aExit = cur.totalFrames / this.sampleRate;
+    } else if (!item.manualRequested && (!item.styleOverride || raw.aExit > cur.totalFrames / this.sampleRate - 0.1) &&
       [cur, item].some(track => track.source.complete && Math.abs(track.totalFrames / this.sampleRate - track.source.track.duration) > 1)) {
       const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
       if (this.current !== cur || this.incoming !== item || this.tick?.transition?.active) return;
@@ -771,8 +778,9 @@ export class DesktopPlayback {
         this.refreshTimer = setTimeout(() => void this.refresh(cur, item, entry, generation), 3000);
     }
   }
-  private planQuery(cur: Item, entry: Pick<NativeQueueEntry, 'trackId' | 'transitionContext' | 'styleOverride'>): URLSearchParams {
+  private planQuery(cur: Item, entry: Pick<NativeQueueEntry, 'trackId' | 'transitionContext' | 'albumFrom' | 'styleOverride'>): URLSearchParams {
     const params = new URLSearchParams({ from: cur.trackId, to: entry.trackId });
+    if (entry.albumFrom && entry.albumFrom === cur.entryId) params.set('albumPair', '1');
     if (entry.transitionContext) for (const [key, value] of Object.entries(entry.transitionContext)) params.set(key, String(value));
     if (entry.styleOverride) params.set('style', entry.styleOverride);
     return params;

@@ -115,6 +115,7 @@ describe('catalog listening queue', () => {
     expect(x.transport.state.queue.map((t) => t.trackId)).toEqual(['a', 'b', 'c']);
     x.transport.intentVersion++; x.transport.state.index = 1; x.emit(); await tick();
     expect(x.transport.state.queue.map((t) => t.trackId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(x.transport.addToQueue).toHaveBeenLastCalledWith(['d'], false, 'context');
   });
   it('lets the latest play command win over a slow earlier import', async () => {
     const old = deferred<string>(); const x = setup(async (t) => t.externalId === 'a' ? old.promise : t.externalId);

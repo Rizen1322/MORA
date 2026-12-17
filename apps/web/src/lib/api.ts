@@ -767,8 +767,9 @@ export const api = {
   prepare: (id: string, sampleRate: number, role: 'current' | 'next' | 'candidate') =>
     req<{ totalFrames: number; complete: boolean; analysis: string }>('POST', `/api/tracks/${id}/prepare`, { sampleRate, role }),
   djStyles: () => req<{ styles: DjStyleInfo[]; profiles: DjProfileInfo[] }>('GET', '/api/automix/dj-styles'),
-  plan: (from: string, to: string, edgeOrStyle?: { playlistId: string; fromItemId: number; toItemId: number } | string, style?: string) => {
+  plan: (from: string, to: string, edgeOrStyle?: { playlistId: string; fromItemId: number; toItemId: number } | string, style?: string, albumPair = false) => {
     const query = new URLSearchParams({ from, to });
+    if (albumPair) query.set('albumPair', '1');
     if (typeof edgeOrStyle === 'string') {
       if (edgeOrStyle) query.set('style', edgeOrStyle);
     } else if (edgeOrStyle) {

@@ -98,6 +98,7 @@ export interface NativeQueueEntry {
   trackId: string;
   entryId: string;
   transitionContext?: { playlistId: string; fromItemId: number; toItemId: number };
+  albumFrom?: string;
   fromEntryId?: string;
   styleOverride?: string;
   origin?: import('./queue-types.ts').Origin;
@@ -114,6 +115,7 @@ export interface NativeRadioConfig {
   offline?: boolean;
   seed?: { title: string; artist: string };
   anchor?: 'seed';
+  yandexSeed?: string;
   yandexSessionId?: string;
 }
 export interface NativeRecoverySnapshot {

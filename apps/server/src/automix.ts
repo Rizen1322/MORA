@@ -210,7 +210,18 @@ export class AutoMixService {
   /** P10: a full-mix pair (a voice unknown) renders its finalists on PCM that is already decoding and
    * keeps the planner's choice unless it fails technically. Without that PCM the planner's choice is
    * cached marked as unchecked and checked by a later request; other pairs behave exactly like plan(). */
-  async planChecked(fromId: string, toId: string, read: (trackId: string, from: number, to: number) => Promise<PcmSpan | null>, preferredStyle?: DjLabStyleId): Promise<{ plan: TransitionPlan; cached: boolean; pending: string[] }> {
+  async planChecked(fromId: string, toId: string, read: (trackId: string, from: number, to: number) => Promise<PcmSpan | null>, preferredStyle?: DjLabStyleId, albumPair = false): Promise<{ plan: TransitionPlan; cached: boolean; pending: string[] }> {
+    // Album order belongs to this queue, even when a guest artist or alternate recording has different tags.
+    // Keep this decision out of the global pair cache.
+    if (albumPair) {
+      const settings = getSettings(this.db).automix;
+      if (settings.respectAlbums) {
+        const a = this.lib.get(fromId), b = this.lib.get(toId);
+        if (!a || !b) throw new Error('трек не найден');
+        const plan = planTransition(this.plannerTrack(a), this.plannerTrack(b), { ...settings, enabled: false, crossfadeEnabled: false });
+        return { plan, pending: [], cached: false };
+      }
+    }
     if (preferredStyle) {
       const r = this.prepare(fromId, toId, true);
       if ('plan' in r) return r;

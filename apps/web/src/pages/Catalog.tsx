@@ -407,7 +407,7 @@ export function CatalogArtistPage() {
           <button className="btn btn-primary" disabled={!data.popularTracks.some((t) => t.playable)} onClick={() => play()}><Play size={19} weight="fill" />{tr('Слушать', 'Play')}</button>
           <button className="btn btn-ghost" aria-label={tr('Слушать исполнителя вперемешку', 'Shuffle artist')} disabled={!data.popularTracks.length} onClick={() => play(true)}><Shuffle size={19} /></button>
         </div>
-        <button className="btn btn-ghost" onClick={() => void startArtistRadio(data.artist.name, data.popularTracks)}><Radio size={19} />{tr('Радио артиста', 'Artist radio')}</button>
+        <button className="btn btn-ghost" onClick={() => void startArtistRadio(data.artist.name, data.popularTracks, data.artist.id)}><Radio size={19} />{tr('Радио артиста', 'Artist radio')}</button>
         <div className="catalog-artist-library-actions">
           <button className="btn btn-ghost" onClick={toggleSaved} aria-label={tr('Сохранить исполнителя', 'Save artist')} aria-pressed={saved.some((a) => a.id === id)}><BookmarkSimple size={19} weight={saved.some((a) => a.id === id) ? 'fill' : 'regular'} />{saved.some((a) => a.id === id) ? tr('Сохранён', 'Saved') : tr('Сохранить', 'Save')}</button>
           {data.popularTracks.length > 0 && <CatalogLikeAll tracks={showTracks && allTracksHere ? displayedTracks : data.popularTracks} />}

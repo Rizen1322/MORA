@@ -59,6 +59,7 @@ function queueEntries(entries) {
     for (const key of ['yandexId', 'yandexSessionId', 'yandexBatchId']) {
       if (text(entry[key], 4096) || (key === 'yandexBatchId' && entry[key] === null)) item[key] = entry[key];
     }
+    if (text(entry.albumFrom)) item.albumFrom = entry.albumFrom;
     if (text(entry.fromEntryId)) item.fromEntryId = entry.fromEntryId;
     const c = entry.transitionContext;
     if (c && text(c.playlistId) && Number.isSafeInteger(c.fromItemId) && c.fromItemId >= 0 && Number.isSafeInteger(c.toItemId) && c.toItemId >= 0)
@@ -77,6 +78,7 @@ function recoveryPosition(raw, queueLength) {
     typeof c.label === 'string' && c.label.length <= 256) result.context = { type: c.type, label: c.label, ...(text(c.id) ? { id: c.id } : {}) };
   if (raw.station && ['own', 'yandex', 'online'].includes(raw.station.kind)) {
     result.station = { kind: raw.station.kind };
+    if (/^(artist|track):\d{1,24}$/.test(raw.station.yandexSeed)) result.station.yandexSeed = raw.station.yandexSeed;
     if (text(raw.station.yandexSessionId, 4096)) result.station.yandexSessionId = raw.station.yandexSessionId;
     if (raw.station.seed && text(raw.station.seed.title, 1000) && typeof raw.station.seed.artist === 'string' && raw.station.seed.artist.length <= 1000) {
       result.station.seed = { title: raw.station.seed.title, artist: raw.station.seed.artist };

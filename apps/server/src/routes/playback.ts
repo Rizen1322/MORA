@@ -304,7 +304,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     profiles: DJ_PROFILES,
   }));
 
-  app.get<{ Querystring: { from: string; to: string; style?: string } & Partial<RecipeContext> }>('/api/automix/plan', async (req, reply) => {
+  app.get<{ Querystring: { from: string; to: string; style?: string; albumPair?: string } & Partial<RecipeContext> }>('/api/automix/plan', async (req, reply) => {
     try {
       const styleParam = typeof req.query.style === 'string' && req.query.style.trim() ? req.query.style.trim() : undefined;
       if (styleParam && !VALID_DJ_STYLE_IDS.has(styleParam)) {
@@ -312,7 +312,7 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
       }
       const context = recipeContext(req.query);
       const recordings = recordingSnapshot(s, req.query.from, req.query.to);
-      const r = await automix.planChecked(lib.mediaId(req.query.from), lib.mediaId(req.query.to), readSpan, styleParam as DjLabStyleId | undefined);
+      const r = await automix.planChecked(lib.mediaId(req.query.from), lib.mediaId(req.query.to), readSpan, styleParam as DjLabStyleId | undefined, req.query.albumPair === '1');
       assertRecordingsUnchanged(s, req.query.from, req.query.to, recordings);
       const base = relabel(r.plan, req.query.from, req.query.to);
       const plan = styleParam ? base : applySavedRecipe(s, base, context);

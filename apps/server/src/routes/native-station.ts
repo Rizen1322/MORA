@@ -8,7 +8,7 @@ import { radioIdentity, rankRadio, tasteSeeds } from '../../../web/src/lib/radio
 import type { PublicTrack } from '../public/provider.ts';
 import { hasNativeInternalAuth } from '../native-sources.ts';
 
-type Body = { kind: 'own' | 'yandex' | 'online'; offline?: boolean; session?: string[]; seed?: { title: string; artist: string }; anchor?: 'seed'; currentId?: string; exclude: string[]; count?: number; yandexSessionId?: string; yandexBatchId?: string | null };
+type Body = { kind: 'own' | 'yandex' | 'online'; offline?: boolean; session?: string[]; seed?: { title: string; artist: string }; anchor?: 'seed'; currentId?: string; exclude: string[]; count?: number; yandexSeed?: string; yandexSessionId?: string; yandexBatchId?: string | null };
 
 function interleave<T>(a: T[], b: T[]): T[] {
   const out: T[] = [];
@@ -41,6 +41,7 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       (b.session !== undefined && (mobile || !Array.isArray(b.session) || b.session.length > 200 || b.session.some(id => !validId(id)))) ||
       (b.currentId !== undefined && !validId(b.currentId)) || (b.yandexSessionId !== undefined && !validId(b.yandexSessionId)) ||
       (b.yandexBatchId !== undefined && b.yandexBatchId !== null && !validId(b.yandexBatchId)) ||
+      (b.yandexSeed !== undefined && (b.kind !== 'yandex' || typeof b.yandexSeed !== 'string' || !/^(artist|track):\d{1,24}$/.test(b.yandexSeed))) ||
       (b.anchor !== undefined && (b.anchor !== 'seed' || !b.seed)) ||
       (b.count !== undefined && (!Number.isInteger(b.count) || b.count < 1 || b.count > 6)) ||
       (b.seed !== undefined && (!b.seed || typeof b.seed.title !== 'string' || typeof b.seed.artist !== 'string' || !(b.seed.title.trim() || b.seed.artist.trim()) || b.seed.title.length + b.seed.artist.length > 199)))
@@ -61,7 +62,7 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       if (b.kind === 'yandex') {
         const queue = [...excluded].flatMap(id => s.lib.sources(id).filter(src => src.provider === 'yandex' && src.kind === 'remote' && isYandexTrackId(src.external_id ?? '')).map(src => src.external_id!)).slice(-200);
         // Two full imports run in parallel; a third would add a second serial round before anything plays.
-        const result = await s.providers.yandex.wave(b.yandexSessionId, queue, { count: Math.min(count, 2), exclude: queue, seeds: settings.yandexSeeds, batchId: b.yandexBatchId ?? null, signal: abort.signal });
+        const result = await s.providers.yandex.wave(b.yandexSessionId, queue, { count: Math.min(count, 2), exclude: queue, primarySeed: b.yandexSeed, seeds: settings.yandexSeeds, batchId: b.yandexBatchId ?? null, signal: abort.signal });
         abort.signal.throwIfAborted();
         const disliked = new Set(s.lib.listDTO().filter(t => t.reaction < 0).map(t => t.id));
         const entries = result.items.filter(item => item.trackId && !excluded.has(item.trackId) && !disliked.has(item.trackId)).slice(0, count).map(item => ({ trackId: item.trackId!, entryId: randomUUID(), origin: 'yandex', yandexId: item.yandexId, yandexSessionId: result.sessionId, yandexBatchId: result.batchId }));
@@ -80,9 +81,9 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       for (const play of history) { const t = byId.get(play.track_id); if (t && Date.now() - play.started_at < 7200000) seen.add(radioIdentity(t)); }
       const initial = !b.currentId && !b.exclude.length;
       // "Similar to this track" keeps its seed on every refill instead of drifting to the listener's taste.
-      const pinned = b.anchor === 'seed' ? b.seed : undefined;
+      const pinned = b.seed;
       const seeds = pinned ? [] : tasteSeeds(library, history.length ? history[0].started_at : 0);
-      const primary = pinned ?? (initial && b.seed ? b.seed : (b.currentId ? byId.get(b.currentId) : undefined) ?? seeds.shift() ?? b.seed);
+      const primary = pinned ?? (b.currentId ? byId.get(b.currentId) : undefined) ?? seeds.shift();
       if (!primary) return reply.code(mobile ? 422 : 502).send({ error: 'Поставьте лайк или выберите основу радио' });
       const hasScRadio = typeof s.publicMusic.radioSoundCloud === 'function';
       const [resolved, scResolved] = await Promise.all([
@@ -147,7 +148,7 @@ export function registerNativeStationRoutes(app: FastifyInstance, s: Services): 
       }
       if (!entries.length) throw failure ?? new Error('Нет доступных записей для онлайн-волны');
       abort.signal.throwIfAborted();
-      return { entries, context: { type: 'online-radio', label: 'Онлайн-радио · Моя волна' } };
+      return { entries, context: { type: 'online-radio', label: pinned ? 'Радио: ' + (pinned.title || pinned.artist) : 'Онлайн-радио · Моя волна' } };
     } catch (e) {
       return reply.code(abort.signal.aborted ? 499 : 502).send({ error: (e as Error).message });
     }

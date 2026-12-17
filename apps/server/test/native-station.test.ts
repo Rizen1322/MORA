@@ -96,6 +96,10 @@ it('protects and validates station requests and carries Yandex attribution', asy
     await app.inject({ method: 'POST', url: '/internal/desktop/station-next', headers, payload: { ...payload, count: 3 } });
     // One parallel round of full imports per refill.
     expect(wave).toHaveBeenLastCalledWith('previous', ['10:2'], expect.objectContaining({ count: 2 }));
+    for (const yandexSeed of ['artist:123', 'track:456']) {
+      await app.inject({ method: 'POST', url: '/internal/desktop/station-next', headers, payload: { ...payload, yandexSeed } });
+      expect(wave).toHaveBeenLastCalledWith('previous', ['10:2'], expect.objectContaining({ primarySeed: yandexSeed }));
+    }
   } finally { await app.close(); }
 });
 

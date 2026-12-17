@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ state: {} as any, queueVersion: 1, heard: new Set<string>(), tracks: new Map<string, any>(), settings: { wave: { mood: 'normal', diversity: 'balanced', mode: 'normal' } } as any,
-  callbacks: [] as (() => void)[], hold: vi.fn(), continueAs: vi.fn(), follow: vi.fn(), search: vi.fn(), related: vi.fn(), waveNext: vi.fn(), toast: vi.fn(),
+  startWave: vi.fn(), callbacks: [] as (() => void)[], hold: vi.fn(), continueAs: vi.fn(), follow: vi.fn(), search: vi.fn(), related: vi.fn(), waveNext: vi.fn(), toast: vi.fn(),
   ensure: vi.fn(), play: vi.fn(), playTracks: vi.fn(), appListeners: [] as ((s: any, prev: any) => void)[] }));
-vi.mock('../src/store/app.ts', () => ({ controller: { unlockAudio: async () => {}, intentVersion: 1, get queueVersion() { return h.queueVersion }, get state() { return h.state }, get heard() { return h.heard },
+vi.mock('../src/store/app.ts', () => ({ controller: { startWave: h.startWave, unlockAudio: async () => {}, intentVersion: 1, get queueVersion() { return h.queueVersion }, get state() { return h.state }, get heard() { return h.heard },
   get currentEntry() { return h.state.queue[h.state.index] ?? null },
   holdQueueEnd: (label: string | null) => { h.hold(label); h.state = { ...h.state, continuation: label }; },
   continueAs: (...args: any[]) => { h.continueAs(...args); h.state = { ...h.state, context: args[0] }; },
   playTracks: (...args: any[]) => h.playTracks(...args),
   subscribe: (fn: () => void) => h.callbacks.push(fn) },
-  useApp: { getState: () => ({ tracks: h.tracks, settings: h.settings, toast: h.toast }), subscribe: (fn: (s: any, prev: any) => void) => h.appListeners.push(fn) } }));
+  useApp: { getState: () => ({ providers: h.settings.providers, tracks: h.tracks, settings: h.settings, toast: h.toast }), subscribe: (fn: (s: any, prev: any) => void) => h.appListeners.push(fn) } }));
 vi.mock('../src/store/catalog.ts', () => ({ publicPlayer: { sessionVersion: 7, remaining: 15, sessionItems: [], follow: (...args: any[]) => h.follow(...args),
   ensure: (...args: any[]) => h.ensure(...args), play: (...args: any[]) => h.play(...args), extend: vi.fn() } }));
 vi.mock('../src/lib/public-tracks.ts', () => ({ asCatalog: (t: any) => t }));
@@ -111,6 +111,15 @@ describe('queue-end radio continuation', () => {
 });
 
 describe('similar and artist station buttons', () => {
+  it('uses the exact Yandex artist or track without adding liked seeds or an album suffix', async () => {
+    h.settings.providers = [{ id: 'yandex', status: 'connected' }];
+    const { startArtistRadio, startSimilar } = await import('../src/lib/radio.ts');
+    await startArtistRadio('DVRST', [], '123');
+    expect(h.startWave).toHaveBeenCalledWith('yandex', expect.objectContaining({ seed: 'artist:123' }));
+    await startSimilar({ ...h.tracks.get('b'), provider: 'yandex', sourceExternalId: '456:789' });
+    expect(h.startWave).toHaveBeenLastCalledWith('yandex', expect.objectContaining({ seed: 'track:456', keepCurrent: true }));
+    expect(h.search).not.toHaveBeenCalled();
+  });
   it('"similar to this song" keeps the playing song and seeds only from it', async () => {
     const { startSimilar } = await import('../src/lib/radio.ts');
     await startSimilar(h.tracks.get('b'));
