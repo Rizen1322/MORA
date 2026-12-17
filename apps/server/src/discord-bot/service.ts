@@ -17,7 +17,7 @@ import {
   ChannelType,
   Client,
   GatewayIntentBits,
-  REST,
+  type REST,
   Routes,
   type AutocompleteInteraction,
   type ButtonInteraction,
@@ -66,6 +66,14 @@ interface StandaloneState {
   yandexSessionId?: string;
   yandexBatchId?: string | null;
   contextLabel: string;
+}
+
+function discordNetworkError(error: unknown): boolean {
+  const codes = ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+  for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
+    if (codes.includes((error as NodeJS.ErrnoException).code ?? '')) return true;
+  }
+  return false;
 }
 
 export class DiscordBotService {
@@ -322,7 +330,12 @@ export class DiscordBotService {
     this.error = null;
     this.emitStatus();
 
+    await this.login(token, false);
+  }
+
+  private async login(token: string, usePtb: boolean): Promise<void> {
     const client = new Client({
+      ...(usePtb ? { rest: { api: 'https://ptb.discord.com/api' } } : {}),
       intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
     });
     this.client = client;
@@ -332,7 +345,7 @@ export class DiscordBotService {
       this.state = 'ready';
       this.error = null;
       try {
-        await this.registerCommands(readyClient.user.id, token);
+        await this.registerCommands(readyClient.user.id, client.rest);
       } catch (err) {
         this.error = `Команды не зарегистрированы: ${(err as Error).message}`;
       }
@@ -371,6 +384,7 @@ export class DiscordBotService {
     });
 
     client.on('error', (err) => {
+      if (this.client !== client) return;
       this.error = err.message;
       this.emitStatus();
     });
@@ -378,14 +392,21 @@ export class DiscordBotService {
     try {
       await client.login(token);
     } catch (err) {
-      this.state = 'error';
-      this.error = `Ошибка входа Discord: ${(err as Error).message}`;
+      if (this.client !== client) return;
       try {
         await client.destroy();
       } catch {
         // ignore
       }
-      if (this.client === client) this.client = null;
+      if (this.client !== client) return;
+      this.client = null;
+      const network = discordNetworkError(err);
+      // Retry only transport failures, never invalid credentials, certificate errors or rate limits.
+      if (network && !usePtb) return this.login(token, true);
+      this.state = 'error';
+      this.error = network
+        ? 'Не удалось подключиться к Discord. Проверьте доступ к discord.com, ptb.discord.com и gateway.discord.gg через вашу сеть или VPN.'
+        : 'Ошибка входа Discord: ' + (err as Error).message;
       this.emitStatus();
     }
   }
@@ -413,8 +434,8 @@ export class DiscordBotService {
     await this.stop();
   }
 
-  private async registerCommands(applicationId: string, token: string): Promise<void> {
-    const rest = new REST({ version: '10' }).setToken(token);
+  private async registerCommands(applicationId: string, rest: REST): Promise<void> {
+
     const body = buildSlashCommands();
     const guildId = this.config.guildId.trim();
     if (guildId && /^\d{17,20}$/.test(guildId)) {

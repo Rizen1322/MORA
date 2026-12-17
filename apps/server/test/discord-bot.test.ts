@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Client } from 'discord.js';
 import { createApp } from '../src/app.ts';
 import { parseTimeToSec } from '../src/discord-bot/commands.ts';
 import { float32ToInt16Pcm } from '../src/discord-bot/pcm-stream.ts';
@@ -93,6 +94,27 @@ describe('discord-bot server routes and 2-way remote state sync', () => {
   afterAll(async () => {
     await a.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['ECONNRESET', 2], ['UND_ERR_CONNECT_TIMEOUT', 2], ['TokenInvalid', 1], ['CERT_HAS_EXPIRED', 1],
+  ] as const)('limits Discord API failover for %s', async (code, attempts) => {
+    const bot = a.services.discordBot!;
+    const endpoints: string[] = [];
+    const login = vi.spyOn(Client.prototype, 'login').mockImplementation(async function (this: Client) {
+      endpoints.push(this.rest.options.api);
+      throw Object.assign(new Error('login failed'), { code });
+    });
+    try {
+      await bot.updateConfig({ token: 'test-only', enabled: false });
+      await bot.start();
+      expect(endpoints).toEqual(['https://discord.com/api', 'https://ptb.discord.com/api'].slice(0, attempts));
+      expect(bot.getStatus().state).toBe('error');
+    } finally {
+      await bot.stop();
+      await bot.updateConfig({ clearToken: true });
+      login.mockRestore();
+    }
   });
 
   it('persists config with redacted token and updates volume', async () => {
