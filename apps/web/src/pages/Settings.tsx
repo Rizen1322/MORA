@@ -309,7 +309,7 @@ function DesktopSettings() {
           {tr('Выбрать папку…', 'Choose folder…')}
         </button>
       </Row>
-      <Row title={tr('Версия', 'Version')} desc={tr(`MORA ${info.version} для Windows`, `MORA ${info.version} for Windows`)}><span /></Row>
+      <Row title={tr('Версия', 'Version')} desc={tr(`MORA ${(import.meta.env.VITE_MORA_VERSION as string | undefined) || info.version} для Windows`, `MORA ${(import.meta.env.VITE_MORA_VERSION as string | undefined) || info.version} for Windows`)}><span /></Row>
       <AppUpdates />
       <Row title={tr('Автообновление при запуске', 'Auto-update on launch')} desc={tr('Если при запуске найдена новая версия, сразу скачивать и устанавливать обновление без нажатия кнопки.', 'Automatically download and install updates found on startup without prompting.')}>
         <Switch

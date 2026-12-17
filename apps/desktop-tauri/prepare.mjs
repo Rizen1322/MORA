@@ -12,12 +12,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const source = path.join(root, 'apps/desktop/build');
 const output = path.join(here, 'build');
+const appVersion = JSON.parse(fs.readFileSync(path.join(here, 'src-tauri/tauri.conf.json'), 'utf8')).version;
 const node = spawnSync(process.execPath, [path.join(here, 'fetch-node.mjs')], { stdio: 'inherit', windowsHide: true });
 if (node.status !== 0) throw Error('Unable to prepare Node runtime');
 const vite = spawnSync(
   process.execPath,
   [path.join(root, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'apps/web/vite.config.ts', '--outDir', path.join(source, 'web'), '--logLevel', 'warn', 'apps/web'],
-  { cwd: root, stdio: 'inherit', windowsHide: true },
+  { cwd: root, stdio: 'inherit', windowsHide: true, env: { ...process.env, VITE_MORA_VERSION: appVersion } },
 );
 if (vite.status !== 0) throw Error('Unable to build web bundle');
 for (const name of ['web', 'audio', 'decoder', 'network', 'ffmpeg', 'yt-dlp']) {
@@ -49,7 +50,6 @@ for (const pkg of ['@snazzah/davey', '@snazzah/davey-win32-x64-msvc', 'opusscrip
   const pkgSrc = fs.existsSync(serverSrc) ? serverSrc : rootSrc;
   if (fs.existsSync(pkgSrc)) copyDirectory(pkgSrc, path.join(output, 'backend/node_modules', pkg));
 }
-const appVersion = JSON.parse(fs.readFileSync(path.join(here, 'src-tauri/tauri.conf.json'), 'utf8')).version;
 await build({ entryPoints: [path.join(here, 'backend.ts')], outfile: path.join(output, 'backend/tauri-backend.mjs'),
   bundle: true,
   define: { __MORA_BUNDLE_VERSION__: JSON.stringify(appVersion) },
