@@ -3,6 +3,15 @@ import Foundation
 enum NativeMixTimeline {
     static let sourceWindowSize = 8
 
+    static func recoveryTarget(_ state: [String: Any], current: Int, count: Int, repeatMode: String) -> Int? {
+        guard (0..<count).contains(current), state["ended"] as? Bool == true,
+              state["canContinueWave"] as? Bool == true, state["playing"] as? Bool != true,
+              state["waitingForPreparation"] as? Bool != true else { return nil }
+        if repeatMode == "one" { return current }
+        if current + 1 < count { return current + 1 }
+        return repeatMode == "all" ? 0 : nil
+    }
+
     static func queueWindow(count: Int, current: Int, repeats: Bool, offset: Int = 0) -> (indices: [Int], endOffset: Int, hasMore: Bool) {
         guard count > 0, (0..<count).contains(current), offset >= 0 else { return ([], 0, false) }
         let ahead = repeats ? count - 1 : count - current - 1

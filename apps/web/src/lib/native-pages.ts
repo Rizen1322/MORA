@@ -13,6 +13,7 @@ import { useDownloads } from '../store/downloads.ts';
 import { likeLibraryTrack } from '../components/LikeAll.tsx';
 import { react as reactTrack } from '../components/TrackList.tsx';
 import { openVersionPanel } from '../components/VersionPanel.tsx';
+import { orderPlaylist } from './playlist-order.ts';
 import { sortTracks } from '../pages/Library.tsx';
 import { nativePlaybackControls, playbackDiagnostics } from './playback-trace.ts';
 
@@ -181,22 +182,20 @@ function editTrack(id: string): Screen {
 }
 
 /** A playlist's view order on the phone; the saved order stays as it is (and can still be dragged when shown). */
-const playlistSort = new Map<string, 'title' | 'artist' | 'duration'>();
+const playlistSort = new Map<string, 'title' | 'artist' | 'duration' | 'newest' | 'oldest'>();
 
 async function playlist(id: string): Promise<Screen> {
   const pl = await api.playlist(id);
   const saved = pl.entries.map((e) => ({ e, t: trackOf(e.trackId) })).filter((r): r is { e: typeof r.e; t: Track } => !!r.t);
   const sort = playlistSort.get(id);
-  const byTrack = new Map<string, typeof saved>();
-  for (const r of saved) byTrack.set(r.t.id, [...(byTrack.get(r.t.id) ?? []), r]);
-  const rows = sort ? sortTracks(saved.map((r) => r.t), sort, 1).map((t) => byTrack.get(t.id)!.shift()!) : saved;
+  const rows = orderPlaylist(saved, sort);
   const ctx = { type: 'playlist', id: pl.id, label: pl.name };
   const list = rows.map((r) => r.t);
   return { title: pl.name, search: list.length ? 'Найти в плейлисте' : undefined, sections: [
     ...header(list.map((t) => t.id), ctx, `${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, t) => a + t.duration, 0))}`, [
       button('Переименовать', 'renamePlaylist', { id }, { symbol: 'pencil', prompt: { title: 'Переименовать плейлист', initial: pl.name, placeholder: 'Название' } }),
       { kind: 'choice', title: 'Порядок', value: sort ?? '', act: { name: 'playlistSort', args: { id } },
-        options: [['', 'Как в плейлисте'], ['title', 'По названию'], ['artist', 'По исполнителю'], ['duration', 'По длительности']] },
+        options: [['', 'Как в плейлисте'], ['newest', 'Сначала недавно добавленные'], ['oldest', 'Сначала давно добавленные'], ['title', 'По названию'], ['artist', 'По исполнителю'], ['duration', 'По длительности']] },
       button('Скачать на iPhone', 'downloadTracks', { ids: list.map((t) => t.id) }, { symbol: 'arrow.down.circle' }),
       button('Экспорт', 'exportPlaylist', { id }, { symbol: 'square.and.arrow.up' }),
       // The mix builder runs a web worker and its own preview: it stays a web sheet.
@@ -440,6 +439,7 @@ async function sources(): Promise<Screen> {
       sync('Лайки', 'syncLikes', 'Нравится в MORA ставит лайк в Яндексе'),
       sync('Дизлайки', 'syncDislikes', 'Не нравится в MORA ставит дизлайк в Яндексе'),
       sync('Импорт лайков в медиатеку', 'importLikes', 'Коллекция Яндекса попадает в «Любимое»'),
+      sync('Новые лайки при запуске', 'autoImportLikes', 'Добавлять в «Любимое» новые лайки из Яндекса после включения'),
       sync('Обучение «Моей волны»', 'waveFeedback', 'Яндекс узнаёт, что прозвучало и что пропущено'),
     ] });
     sections.push({ title: 'Воспроизведение', footer: 'Неофициальный каталог восстановленных записей. Принимается только полный декодируемый файл; при любой ошибке играет обычный трек аккаунта.', rows: [
@@ -831,7 +831,7 @@ export const actions: Record<string, (a: Args) => unknown> = {
   artistRadio: (a) => startArtistRadio(str(a.artist)),
   playlistSort: (a) => {
     const id = str(a.id), v = a.value;
-    if (v === 'title' || v === 'artist' || v === 'duration') playlistSort.set(id, v); else playlistSort.delete(id);
+    if (v === 'title' || v === 'artist' || v === 'duration' || v === 'newest' || v === 'oldest') playlistSort.set(id, v); else playlistSort.delete(id);
   },
   tone: (a) => { const t = st().settings?.sound.tone; if (t) st().setTone({ ...t, enabled: a.value === true }); },
   toneBand: (a) => {

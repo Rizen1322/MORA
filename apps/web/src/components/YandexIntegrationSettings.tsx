@@ -49,6 +49,13 @@ export function YandexIntegrationSettings() {
           onChange={(v) => set({ importLikes: v })}
         />
         <Toggle
+          title="Новые лайки при запуске"
+          desc="Добавлять в «Любимое» новые лайки из Яндекса после включения. Автозагрузка — в настройках загрузок."
+          label="Новые лайки при запуске"
+          checked={y.autoImportLikes}
+          onChange={(v) => set({ autoImportLikes: v })}
+        />
+        <Toggle
           title="Обучение «Моей волны»"
           desc="Рассказывать Яндексу, что прозвучало и что пропущено, чтобы «Моя волна» подстраивалась. Волна работает и без этого."
           label="Обучение «Моей волны»"

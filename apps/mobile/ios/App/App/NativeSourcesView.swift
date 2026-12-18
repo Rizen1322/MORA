@@ -175,6 +175,7 @@ struct NativeSourcesView: View {
         MoraPreferenceGroup {
             sync("Лайки", "syncLikes", "Нравится в MORA ставит лайк в Яндексе")
             sync("Дизлайки", "syncDislikes", "Не нравится в MORA ставит дизлайк в Яндексе")
+            sync("Новые лайки при запуске", "autoImportLikes", "Добавлять в «Любимое» новые лайки из Яндекса после включения. Автозагрузка — в настройках загрузок.")
             sync("Импорт лайков в медиатеку", "importLikes", "Коллекция Яндекса попадает в «Любимое»")
             sync("Обучение «Моей волны»", "waveFeedback", "Яндекс узнаёт, что прозвучало и что пропущено")
         } header: { Text("Синхронизация") }
@@ -203,7 +204,7 @@ struct NativeSourcesView: View {
     }
 
     private func sync(_ title: String, _ key: String, _ detail: String) -> some View {
-        Toggle(isOn: Binding(get: { settings?.bool("yandex", key, fallback: true) == true }, set: { save(key, $0) })) {
+        Toggle(isOn: Binding(get: { settings?.bool("yandex", key, fallback: key != "autoImportLikes") == true }, set: { save(key, $0) })) {
             VStack(alignment: .leading, spacing: 4) { Text(title); Text(detail).font(.caption).foregroundStyle(.secondary) }
         }.disabled(busy)
     }

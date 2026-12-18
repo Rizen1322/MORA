@@ -96,7 +96,10 @@ export async function createApp(overrides: Partial<AppConfig> = {}, opts: { logg
   const analysis = new AnalysisService(db, cfg, lib, events);
   const stems = new StemService(cfg,lib,events);
   const yandexReactions = new YandexReactionSync(db, lib, providers.yandex, events);
-  const yandexLikesImport = new YandexLikesImport(db, lib, providers.yandex, events);
+  const yandexLikesImport = new YandexLikesImport(db, lib, providers.yandex, events, trackId => {
+    // iOS uses its own download manager and receives the IDs in the route response.
+    if (!providers.yandex.metadataOnlyImport) downloads.add({ trackId });
+  });
   providers.yandex.onReactionConnectionChanged = () => yandexReactions.connectionChanged();
   providers.yandex.localReactionFor = (externalId) => yandexReactions.valueForExternal(externalId);
   providers.yandex.catalog.reactionReader = () => providers.yandex.readReactions();

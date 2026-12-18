@@ -32,9 +32,12 @@ async function fixture(count = 6) {
       } finally { active--; }
     },
   };
-  const make = () => new YandexLikesImport(a.services.db, a.services.lib, provider, a.services.events);
+  const downloads: string[] = [];
+  const make = () => new YandexLikesImport(a.services.db, a.services.lib, {
+    ...provider, importLikedMetadata: externalId => provider.importTrack({ externalId } as ExternalTrack),
+  }, a.services.events, id => downloads.push(id));
   const job = make(); cleanup.push(() => job.stop());
-  return { a, ids, known, calls, job, make, peak: () => peak, account: (next: string) => { key = next; }, failures: (on: boolean) => { failures = on; }, gate: (next: Promise<void> | null) => { gate = next; } };
+  return { a, ids, downloads, known, calls, job, make, peak: () => peak, account: (next: string) => { key = next; }, failures: (on: boolean) => { failures = on; }, gate: (next: Promise<void> | null) => { gate = next; } };
 }
 
 describe('durable complete Yandex likes import', () => {
@@ -45,6 +48,30 @@ describe('durable complete Yandex likes import', () => {
     expect(f.job.status()).toMatchObject({ total: 4, done: 1, skipped: 2, unavailable: 1, duplicates: 1, failed: 1 });
     f.job.resume(true); await f.job.settled();
     expect(f.calls.slice(4)).toEqual(['fault']);
+  });
+
+  it('checks only new likes per account, retries failed metadata and queues downloads once', async () => {
+    const f = await fixture(2);
+    const enable = (autoLiked: boolean) => kvSet(f.a.services.db, 'settings', { version: 2, yandex: { autoImportLikes: true, importLikes: false }, downloads: { autoLiked } });
+    enable(false);
+    expect(await f.job.checkNew()).toEqual([]);
+    f.ids.unshift('99:10');
+    await Promise.all([f.job.checkNew(), f.job.checkNew()]);
+    expect(f.calls).toEqual(['99:10']);
+    expect(f.downloads).toEqual([]);
+    enable(true);
+    f.ids.unshift('98:10');
+    f.failures(true);
+    expect(await f.job.checkNew()).toEqual([]);
+    f.failures(false);
+    expect(await f.job.checkNew()).toEqual([f.known.get('98:10')]);
+    expect(await f.job.checkNew()).toEqual([]);
+    expect(f.downloads).toEqual([f.known.get('98:10')]);
+    expect(f.a.services.lib.listDTO().filter(t => t.reaction === 1)).toHaveLength(2);
+    f.account('other');
+    f.ids.unshift('97:10');
+    expect(await f.job.checkNew()).toEqual([]);
+    expect(f.calls).not.toContain('97:10');
   });
 
   it('imports beyond both old caps with two workers and newest-first favorite order', async () => {

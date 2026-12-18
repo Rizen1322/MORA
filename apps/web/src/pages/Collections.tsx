@@ -1,3 +1,4 @@
+import { compareTracks, orderPlaylist } from '../lib/playlist-order.ts';
 import { exportPlaylistBackup } from '../lib/playlist-export.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MagnifyingGlass, ArrowUpRight, ArrowDown, ArrowUp, DotsSixVertical, DotsThree, PencilSimple, Trash, ListNumbers, Check, X, Export, DownloadSimple, FileText } from '@phosphor-icons/react';
@@ -17,6 +18,18 @@ import { YandexPlaylistRefresh } from '../components/YandexPlaylistRefresh.tsx';
 import { useT } from '../i18n/index.ts';
 import { SpotifyMoraTracks } from '../components/SpotifyCollections.tsx';
 
+function TrackOrder({ sort, setSort, liked = false }: { sort: string; setSort: (value: string) => void; liked?: boolean }) {
+  const { tr } = useT();
+  return <select className="select" aria-label={tr('Порядок треков', 'Track order')} value={sort} onChange={event => setSort(event.target.value)}>
+    {!liked && <option value="">{tr('Как в плейлисте', 'Playlist order')}</option>}
+    <option value="newest">{tr('Сначала недавно добавленные', 'Recently added first')}</option>
+    <option value="oldest">{tr('Сначала давно добавленные', 'Oldest added first')}</option>
+    <option value="title">{tr('По названию', 'Title')}</option>
+    <option value="artist">{tr('По исполнителю', 'Artist')}</option>
+    <option value="duration">{tr('По длительности', 'Duration')}</option>
+  </select>;
+}
+
 export function PlaylistPage() {
   const { tr } = useT();
   const { parts } = useRoute();
@@ -27,6 +40,7 @@ export function PlaylistPage() {
   const [pl, setPl] = useState<PlaylistDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [modal, setModal] = useState<'rename' | 'delete' | null>(null);
+  const [sort, setSort] = useState('');
   const [reorder, setReorder] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
   const [query, setQuery] = useState('');
@@ -53,10 +67,13 @@ export function PlaylistPage() {
     void load();
     return () => { loadRevision.current++; };
   }, [load, playlists]);
-  useEffect(() => { setQuery(''); setReorder(false); setMix(false); setErr(null); setYandexRefresh(false); }, [id]);
+  useEffect(() => { setQuery(''); setSort(''); setReorder(false); setMix(false); setErr(null); setYandexRefresh(false); }, [id]);
 
   const rows = useMemo(() => (pl?.entries ?? []).map((e) => ({ e, t: map.get(e.trackId) })).filter((r): r is { e: PlaylistDetail['entries'][number]; t: Track } => !!r.t), [pl, map]);
-  const visibleRows = rows.filter(({t}) => `${t.title} ${t.artist}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim()));
+  const visibleRows = useMemo(() => {
+    const term = query.toLocaleLowerCase('ru').trim();
+    return orderPlaylist(rows.filter(({ t }) => (t.title + ' ' + t.artist).toLocaleLowerCase('ru').includes(term)), sort);
+  }, [rows, query, sort]);
   const mixRows = useMemo(() => rows.map(({ e, t }) => ({ entryId: e.entryId, track: t })), [rows]);
   if (err) return <div className="main-inner"><p role="alert" className="muted">{err}</p><button className="btn btn-secondary" onClick={() => void load()}>{tr('Повторить', 'Retry')}</button></div>;
   if (!pl || pl.id !== id) return <div className="main-inner collection-skeleton" role="status" aria-label={tr('Загружаем плейлист', 'Loading playlist')}><i /><i /></div>;
@@ -104,7 +121,7 @@ export function PlaylistPage() {
       {actions && <Menu x={actions.x} y={actions.y} onClose={() => { setActions(null); actionsTrigger.current?.focus(); }}>
         <button role="menuitem" onClick={() => { setActions(null); setYandexRefresh(true); }}><ArrowDown size={18} /> {pl.yandexLinked ? tr('Проверить обновления из Яндекса', 'Check Yandex updates') : tr('Связать с плейлистом Яндекса', 'Link with Yandex playlist')}</button>
         <button role="menuitem" onClick={() => setModal('rename')}><PencilSimple size={18} /> {tr('Переименовать', 'Rename')}</button>
-        <button role="menuitem" onClick={() => setReorder(!reorder)} disabled={tracks.length < 2}><ListNumbers size={18} /> {tr('Изменить порядок', 'Reorder')}</button>
+        <button role="menuitem" onClick={() => { setSort(''); setReorder(!reorder); }} disabled={tracks.length < 2}><ListNumbers size={18} /> {tr('Изменить порядок', 'Reorder')}</button>
         <button role="menuitem" onClick={() => setExportOpen(true)} disabled={tracks.length < 2}><Export size={18} /> {tr('Экспорт DJ-микса', 'Export DJ mix')}</button>
         {tracks.length > 0 && <LikeAllTracks tracks={tracks} menu />}
         <a role="menuitem" href={`/api/backup/playlists?playlist=${encodeURIComponent(id)}`} download="MORA-playlist.json" onClick={e => exportPlaylistBackup(e, id)}>{tr('Экспортировать JSON', 'Export JSON')}</a>
@@ -133,7 +150,9 @@ export function PlaylistPage() {
       {exportOpen && <MixExportModal playlistId={pl.id} name={pl.name} onClose={() => setExportOpen(false)} />}
       {transitionEntry !== null && (() => { const at = rows.findIndex(r => r.e.entryId === transitionEntry); const a = rows[at], b = rows[at + 1]; return a && b ? <TransitionEditor key={`${id}:${a.e.entryId}:${b.e.entryId}`} from={a.t} to={b.t} edge={{ playlistId: id, fromItemId: a.e.entryId, toItemId: b.e.entryId }} onClose={() => setTransitionEntry(null)} /> : null; })()}
       {!tracks.length && !spotifyCount && <div className="studio-empty"><h2>{tr('У каждой истории есть первый трек', 'Every story starts with a track')}</h2><p>{tr('Добавьте музыку через меню «⋯» у трека.', 'Add music using the track "⋯" menu.')}</p><a className="btn btn-secondary" href="#/library">{tr('Выбрать из медиатеки', 'Choose from library')} <ArrowUpRight size={16} /></a></div>}
-      {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в плейлисте', 'Search playlist')}</span><input type="search" placeholder={tr('Найти в плейлисте', 'Find in playlist')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
+      {tracks.length > 0 && !reorder && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в плейлисте', 'Search playlist')}</span><input type="search" placeholder={tr('Найти в плейлисте', 'Find in playlist')} value={query} onChange={e => setQuery(e.target.value)} /></label>
+        <TrackOrder sort={sort} setSort={setSort} />
+        <span className="caption dim">{tracksWord(visibleRows.length)}</span></div>}
       {reorder ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 8 }} aria-label={tr('Изменение порядка', 'Reorder tracks')}>
           {rows.map(({ e, t }, i) => (
@@ -179,7 +198,7 @@ export function PlaylistPage() {
           onPlay={(i) => play(i)}
           extraMenu={(_t, i) => (
             <>
-            {import.meta.env.VITE_TRANSITION_EDITOR !== '0' && rows.findIndex(r => r.e.entryId === visibleRows[i].e.entryId) < rows.length - 1 && <button role="menuitem" onClick={() => setTransitionEntry(visibleRows[i].e.entryId)}><PencilSimple size={18} /> {tr('Редактировать переход к следующему', 'Edit transition to next')}</button>}
+            {!sort && import.meta.env.VITE_TRANSITION_EDITOR !== '0' && rows.findIndex(r => r.e.entryId === visibleRows[i].e.entryId) < rows.length - 1 && <button role="menuitem" onClick={() => setTransitionEntry(visibleRows[i].e.entryId)}><PencilSimple size={18} /> {tr('Редактировать переход к следующему', 'Edit transition to next')}</button>}
             <button
               role="menuitem"
               onClick={async () => {
@@ -375,8 +394,11 @@ export function LikedPage() {
   const activeLiked = liked.filter((t) => t.reaction > 0);
   const disliked = useMemo(() => order.map((id) => map.get(id)!).filter((t) => t && t.reaction < 0), [order, map]);
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState('newest');
   const [showDisliked, setShowDisliked] = useState(false);
   const filtered = liked.filter(t => `${t.title} ${t.artist}`.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru').trim()));
+  if (sort === 'oldest') filtered.reverse();
+  else if (sort !== 'newest') filtered.sort((a, b) => compareTracks(sort, a, b));
   const play = (i: number, shuffle = false) => {
     if (!filtered.length) return;
     if (shuffle !== controller.state.shuffle) controller.toggleShuffle();
@@ -385,7 +407,7 @@ export function LikedPage() {
   return (
     <div className="main-inner collection-studio liked-studio">
       <CollectionHeader disabled={!filtered.length} kind={tr('Коллекция', 'Collection')} title={tr('Любимое', 'Liked')} sub={`${tracksWord(activeLiked.length)} · ${fmtTotal(activeLiked.reduce((sum, t) => sum + t.duration, 0))}`} cover={null} seed="liked-collection" onPlay={() => filtered.length && play(0)} onShuffle={() => filtered.length && play(Math.floor(Math.random() * filtered.length), true)} />
-      {liked.length > 0 && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в любимом', 'Search liked')}</span><input type="search" placeholder={tr('Найти то самое', 'Find a favorite')} value={query} onChange={e => setQuery(e.target.value)} /></label><span className="caption dim">{tracksWord(filtered.length)}</span></div>}
+      {liked.length > 0 && <div className="collection-search"><label className="search"><MagnifyingGlass size={18} /><span className="sr-only">{tr('Поиск в любимом', 'Search liked')}</span><input type="search" placeholder={tr('Найти то самое', 'Find a favorite')} value={query} onChange={e => setQuery(e.target.value)} /></label><TrackOrder sort={sort} setSort={setSort} liked /><span className="caption dim">{tracksWord(filtered.length)}</span></div>}
       <TrackList tracks={filtered} onPlay={(i) => play(i)} emptyText={query ? tr('Ничего не нашлось. Попробуйте другое название.', 'Nothing found. Try another query.') : tr('Отмечайте треки сердцем — здесь будет ваша личная коллекция.', 'Like tracks with the heart icon — your personal collection will appear here.')} />
       {disliked.length > 0 && (
         <details className="studio-disliked" open={showDisliked} onToggle={event => setShowDisliked(event.currentTarget.open)}>

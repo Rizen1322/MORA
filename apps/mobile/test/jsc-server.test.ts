@@ -178,6 +178,9 @@ describe('server in JavaScriptCore (server-jsc.js)', () => {
     const status = await server.request('GET', '/api/providers/yandex/likes/import?envelope=1');
     expect(status.status).toBe(200);
     expect(JSON.parse(status.text)).toEqual({ job: null });
+    const check = await server.request('POST', '/api/providers/yandex/likes/check', '{}', { 'content-type': 'application/json' });
+    expect(check.status).toBe(200);
+    expect(JSON.parse(check.text)).toEqual({ added: [] });
   });
 
   it('boots the iOS radio route with native-only authentication', async () => {

@@ -318,7 +318,7 @@ export interface AppSettings {
     showTrackDuration?: boolean;
   };
   sound: SoundSettings;
-  yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; waveFeedback: boolean; uncensored: boolean };
+  yandex: { syncLikes: boolean; syncDislikes: boolean; importLikes: boolean; autoImportLikes: boolean; waveFeedback: boolean; uncensored: boolean };
   downloads?: { autoLiked: boolean; wifiOnly?: boolean; keepWave?: number; keepLikes?: number; maxCacheGb?: number };
   desktop?: {
     discordRpc?: boolean;
@@ -683,6 +683,7 @@ export const api = {
   deleteTrack: (id: string) => req('DELETE', `/api/tracks/${id}`),
   react: (id: string, value: number, localOnly = false) => req<ReactionResult>('POST', `/api/tracks/${encodeURIComponent(id)}/reaction`, { value, ...(localOnly ? { localOnly } : {}) }),
   orderFavorites: (trackIds: string[]) => req<{ ok: boolean }>('POST', '/api/library/favorites/order', { trackIds }),
+  checkYandexLikes: () => req<{ added: string[] }>('POST', '/api/providers/yandex/likes/check', {}),
   yandexLikesJob: () => req<YandexLikesJob | null>('GET', '/api/providers/yandex/likes/import'),
   startYandexLikes: (destination?: YandexLikesDestination) => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import', destination),
   pauseYandexLikes: () => req<YandexLikesJob>('POST', '/api/providers/yandex/likes/import/pause'),

@@ -864,6 +864,9 @@ import Foundation
     func handleNetworkChange(offline: Bool) {
         let changed = offline != waveOffline
         waveOffline = offline
+        if changed, !isWave, startingRevision == nil, NativeMixHost.shared.active {
+            scheduleSync(preservePendingSkip: true)
+        }
         guard changed, !waveOfflineOnly, !waveLoading, isWave, NativeMixHost.shared.active, let source = waveSource else { return }
         waveRequestId &+= 1
         if source == "yandex" {
@@ -1147,6 +1150,23 @@ import Foundation
         if yandexRecoveryTask == nil, toppingUpWave == nil, waveFallbackActive {
             scheduleYandexRecovery()
         }
+        // A failed handoff can leave the host at EOF with no preparation job.
+        // Retry the next downloaded entry once using the same path as a manual skip.
+        if !isWave, rescuedEndedEntryId != eid,
+           let target = NativeMixTimeline.recoveryTarget(snapshot, current: index, count: entries.count, repeatMode: repeatMode),
+           isDownloaded(entries[target].trackId) {
+            let ticket = queueSnapshot
+            rescuedEndedEntryId = eid
+            Task { @MainActor in
+                let state = NativeMixHost.shared.snapshot
+                guard !ticket.cancelled, startingRevision == nil, currentEntry?.entryId == eid,
+                      state["entryId"] as? String == eid,
+                      NativeMixTimeline.recoveryTarget(state, current: index, count: entries.count, repeatMode: repeatMode) == target else { return }
+                if (try? await startAt(target, paused: false)) != true, currentEntry?.entryId == eid {
+                    rescuedEndedEntryId = eid
+                }
+            }
+        }
         if isWave && !waveLoading && snapshot["ended"] as? Bool == true
             && snapshot["canContinueWave"] as? Bool == true
             && snapshot["playing"] as? Bool != true
@@ -1202,7 +1222,7 @@ import Foundation
         windowContinuation = nil
         defer { if startingRevision == rev { startingRevision = nil } }
         let yandexTimeout = waveSource == "yandex" ? Self.yandexTrackTimeout : nil
-        let offlineOnly = waveSource == "yandex" && waveFallbackActive
+        let offlineOnly = (waveSource == "yandex" && waveFallbackActive) || (!isWave && (NativeShellStore.shared?.offline ?? waveOffline))
         let started = ProcessInfo.processInfo.systemUptime
         let nativeFiles = downloadedIds(for: [entry.trackId])
         if !offlineOnly, nativeFiles.isEmpty, let external = entry.yandexId {
@@ -1348,7 +1368,7 @@ import Foundation
                     },
                     "previousId": current.trackId,
                     "nativeFiles": downloadedIds(for: batch.map(\.trackId)),
-                    "offlineOnly": waveSource == "yandex" && waveFallbackActive && !recoveringYandex,
+                    "offlineOnly": (waveSource == "yandex" && waveFallbackActive && !recoveringYandex) || (!isWave && (NativeShellStore.shared?.offline ?? waveOffline)),
                 ], timeout: waveSource == "yandex" ? Self.yandexTrackTimeout : 30)
                 guard isCurrent() else { return }
                 items = try await resolveUploadSources(manifest["items"] as? [[String: Any]] ?? [], sessionId: sid)
@@ -1398,7 +1418,7 @@ import Foundation
         if waveSource == "yandex", (!waveFallbackActive || recoveringYandex), !waveOfflineOnly {
             hostManifest["networkStartTimeout"] = Self.yandexTrackTimeout
         }
-        if recoveringYandex { hostManifest["continueEndedWave"] = true }
+        if recoveringYandex || !isWave { hostManifest["continueEndedWave"] = true }
         guard let state = try? await hostReply({ host.prepareQueue(id: sid, manifest: hostManifest, validity: queueSnapshot, completion: $0) }),
               isCurrent() else { return }
         if recoveringYandex {
