@@ -16,6 +16,11 @@ const run = (command, args, timeout = 180000) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let device;
 const covers = new Set();
+const listeners = new Set();
+function reportPending() {
+  for (const listener of listeners) listener.end(String(covers.size));
+  listeners.clear();
+}
 const audio = new Set();
 const wave = Buffer.alloc(44 + 48000 * 2 * 2);
 wave.write('RIFF'); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8);
@@ -24,11 +29,18 @@ wave.writeUInt32LE(48000, 24); wave.writeUInt32LE(192000, 28); wave.writeUInt16L
 wave.writeUInt16LE(16, 34); wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const server = createServer((req, res) => {
-  if (req.url === '/cover') { covers.add(res); res.on('close', () => covers.delete(res)); }
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.url.startsWith('/cover/')) { covers.add(res); reportPending(); res.on('close', () => covers.delete(res)); }
   else if (req.url === '/audio-wait') { audio.add(res); res.on('close', () => audio.delete(res)); }
   else if (req.url === '/audio-pending') { res.end(String(audio.size)); }
   else if (req.url === '/audio-release') { for (const pending of audio) { pending.writeHead(200, { 'Content-Type': 'audio/wav' }); pending.end(wave); } audio.clear(); res.end('released'); }
-  else if (req.url === '/pending') { res.end(String(covers.size)); }
+  else if (req.url === '/pending') {
+    // Synchronize on the actual request instead of racing a second status poll.
+    listeners.add(res);
+    const timer = setTimeout(reportPending, 15000);
+    res.on('close', () => { clearTimeout(timer); listeners.delete(res); });
+    if (covers.size) reportPending();
+  }
   else if (req.url === '/release') { for (const cover of covers) { cover.writeHead(200, { 'Content-Type': 'image/png' }); cover.end(png); } covers.clear(); res.end('released'); }
   else { res.writeHead(404); res.end(); }
 });

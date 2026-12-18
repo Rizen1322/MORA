@@ -266,7 +266,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                             "trackId": item["trackId"] ?? "", "gainDb": 0.0]
                         if let genre = item["genre"] { track["genre"] = genre }
                         if let artwork = item["artwork"] { track["artwork"] = artwork }
-                        else if let text = item["coverUrl"] as? String, let url = URL(string: text) {
+                        if let text = item["coverUrl"] as? String, let url = URL(string: text) {
                             track["coverUrl"] = text
                             if let host = url.host, hosts.contains(host) { track["artworkHTTPHost"] = host }
                         }
@@ -756,7 +756,7 @@ final class NativeQueueArtwork: @unchecked Sendable {
         Task.detached(priority: .utility) {
             defer { self.artworkFinished() }
             guard !self.ticket.cancelled else { return }
-            let ownedHTTP = request.hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: request.hosts, timeout: 8)
+            let ownedHTTP = request.hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: request.hosts, timeout: 15)
             let http = ownedHTTP ?? Self.artworkHTTP
             defer { ownedHTTP?.invalidate() }
             if let data = try? await http.data(request.url, limit: 2 * 1024 * 1024, ticket: self.ticket), !self.ticket.cancelled {

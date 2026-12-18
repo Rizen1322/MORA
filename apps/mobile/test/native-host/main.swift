@@ -315,20 +315,16 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             let key = (reserved["keys"] as! [Int])[0]
             let wave = NativeProbeWave.make(track: 1, seconds: 3)
             _ = try await call { host.sourceAppend(id: id, key: key, offset: 0, base64: wave.base64EncodedString(), completion: $0) }
-            let item: [String: Any] = ["file": key, "entryId": "cover-track", "trackId": "cover-track", "title": "Cover track",
-                "duration": 3.0, "mixingAllowed": false, "coverUrl": base.appendingPathComponent("cover").absoluteString,
+            var item: [String: Any] = ["file": key, "entryId": "cover-track", "trackId": "cover-track", "title": "Cover track",
+                "duration": 3.0, "mixingAllowed": false, "coverUrl": base.appendingPathComponent("cover").appendingPathComponent(UUID().uuidString).absoluteString,
                 "source": ["kind": "local", "file": key, "url": base.absoluteString, "allowHTTP": true]]
+            if keepPrefix { item["artwork"] = ["base64": "invalid!"] }
             _ = try await call { host.prepareQueue(id: id, manifest: ["from": 1, "items": [item], "settings": ["enabled": false],
                 "previous": ["trackId": "long", "duration": 6.0, "mixingAllowed": false]], completion: $0) }
-            for _ in 0..<100 {
-                last = try await call { host.state($0) }
-                let heldCovers = try await request("pending")
-                if last["count"] as? Int == 2 && heldCovers == "1" { break }
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
-            try require(last["count"] as? Int == 2, "A held cover blocked ready PCM")
             let pending = try await request("pending")
-            try require(pending == "1", "Artwork regression did not start a held request")
+            try require(pending == "1", "Expected one held cover request, got \(pending), retained=\(keepPrefix)")
+            last = try await call { host.state($0) }
+            try require(last["count"] as? Int == 2, "A held cover blocked ready PCM")
             last = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
             try require(last["artworkReady"] as? Bool == false, "Cover arrived before fixture release")
             if keepPrefix {
@@ -338,9 +334,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                     "previous": ["trackId": "cover-track", "duration": 3.0, "mixingAllowed": false]], completion: $0) }
             } else { try await startSeed() }
             _ = try await request("release")
-            // Cold simulator ImageIO initialisation may take longer than the old
-            // 800 ms poll window. Match NativeQueueArtwork's HTTP budget for
-            // the positive assertion. Keep observing the entire stale window.
+            // Keep observing the entire stale window even if the new session starts empty.
             let deadline = ProcessInfo.processInfo.systemUptime + (keepPrefix ? 8.0 : 0.8)
             repeat {
                 try await Task.sleep(nanoseconds: 20_000_000)

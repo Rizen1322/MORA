@@ -265,13 +265,21 @@ final class NativeMixHost {
             }
         }
     }
+    // Raw track lists can come from the bridge. Only the native source loader
+    // may grant HTTP access to a specific host.
+    private func installArtwork(_ track: [String: Any], at: Int) {
+        artworks[at] = artwork(track)
+        if let text = track["coverUrl"] as? String, URL(string: text)?.scheme == "https" {
+            requestArtwork(track, at: at)
+        }
+    }
     private func requestArtwork(_ track: [String: Any], at: Int) {
-        guard track["artwork"] == nil, let text = track["coverUrl"] as? String, let url = URL(string: text) else { return }
+        guard artworks[at] == nil, let text = track["coverUrl"] as? String, let url = URL(string: text) else { return }
         let loader = artworkLoader, file = Self.key(track, at), entry = track["entryId"] as? String
-        let hosts = Set([track["artworkHTTPHost"] as? String].compactMap { $0 })
+        let hosts = Set([url.scheme == "http" ? track["artworkHTTPHost"] as? String : nil].compactMap { $0 })
         loader.load(url, hosts: hosts, index: at, file: file) { [weak self] at, file, data in
             // Decode on the loader's utility task, not on the render queue.
-            let artwork = Self.artwork(NativeArtworkImage.decode(data))
+            guard let artwork = Self.artwork(NativeArtworkImage.decode(data)) else { return }
             self?.work.async { [weak self] in
                 guard let self, self.artworkLoader === loader, at >= self.index - 1, self.tracks.indices.contains(at),
                       Self.key(self.tracks[at], at) == file, self.tracks[at]["entryId"] as? String == entry else { return }
@@ -385,7 +393,7 @@ final class NativeMixHost {
                     self.sourceBytes.removeAll(); self.sourceLinks.removeAll()
                 }
                 self.artworks.removeAll()
-                for i in raw.indices.dropFirst(max(0, start - 1)) { self.artworks[i] = self.artwork(raw[i]) }
+                for i in raw.indices.dropFirst(max(0, start - 1)) { self.installArtwork(raw[i], at: i) }
                 self.config = config; self.config["tracks"] = metadata; self.tracks = metadata
                 for (i, track) in metadata.enumerated() { self.pendingUploads.remove(Self.key(track, i)) }
                 self.mediaResetPending = false
@@ -902,7 +910,7 @@ final class NativeMixHost {
                 self.tracks = next; self.config["tracks"] = next
                 for (i, track) in added.enumerated() { self.pendingUploads.remove(Self.key(track, from + i)) }
                 self.artworks = self.artworks.filter { $0.key < from }
-                for (offset, track) in raw.enumerated() { self.artworks[from + offset] = self.artwork(track) }
+                for (offset, track) in raw.enumerated() { self.installArtwork(track, at: from + offset) }
                 self.prune()
                 MoraPlaybackJournal.record("native.mix.update", ["from": from, "count": next.count])
                 if self.done && self.ended && !self.waveContinuationPaused && !self.interrupted && !self.mediaResetPending &&
