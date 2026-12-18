@@ -9,6 +9,7 @@ export type LikesImportDestination = { playlistId: string } | { playlistName: st
 type Playlist = { id: string; name: string };
 interface Job { playlist?: Playlist; id: string; account: string; state: 'listing' | 'running' | 'paused' | 'done' | 'error' | 'cancelled'; startedAt: number; total: number; message: string }
 type Item = { position: number; external_id: string; state: string; track_id: string | null };
+const AUTO_KEY = 'yandex.automatic-likes';
 const KEY = 'yandex.likes-import';
 
 /** Durable two-worker import. Only local reactions are written: these tracks are already liked remotely. */
@@ -16,7 +17,7 @@ export class YandexLikesImport {
   private job: Job | null;
   private task: Promise<void> | null = null;
   private stopped = false;
-  constructor(private db: Db, private lib: Library, private provider: Pick<YandexProvider, 'reactionSession' | 'likeIds' | 'importTrack'>, private events: EventHub) {
+  constructor(private db: Db, private lib: Library, private provider: Pick<YandexProvider, 'reactionSession' | 'likeIds' | 'importTrack' | 'importLikedMetadata'>, private events: EventHub, private download?: (id: string) => void) {
     db.exec(`CREATE TABLE IF NOT EXISTS yandex_likes_import_items (
       job_id TEXT NOT NULL, position INTEGER NOT NULL, external_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', track_id TEXT,
       PRIMARY KEY(job_id, position));`);
@@ -27,6 +28,61 @@ export class YandexLikesImport {
       this.save();
     }
   }
+  private checking?: Promise<string[]>;
+  private generation = 0;
+
+  resetAutomatic() {
+    this.generation++;
+    kvSet(this.db, AUTO_KEY, null);
+  }
+
+  checkNew(): Promise<string[]> {
+    if (this.stopped || !getSettings(this.db).yandex.autoImportLikes) return Promise.resolve([]);
+    const generation = this.generation;
+    if (this.checking) return this.checking;
+    this.checking = this.readNew(generation).finally(() => {
+      this.checking = undefined;
+      if (generation !== this.generation) void this.checkNew().catch(() => {});
+    });
+    return this.checking;
+  }
+
+  private async readNew(generation: number) {
+    const session = this.provider.reactionSession();
+    const added: string[] = [];
+    if (!session) return added;
+    const current = () => !this.stopped && generation === this.generation && session.current();
+    const started = Date.now();
+    const { key, ids } = await this.provider.likeIds();
+    if (!current() || key !== session.key) return added;
+    const previous = kvGet<{ key: string; ids: string[] } | null>(this.db, AUTO_KEY, null);
+    // First successful check establishes a baseline. Full import stays a separate action.
+    const known = new Set(previous?.key === key ? previous.ids : ids);
+    const failed = new Set<string>();
+    for (const [position, external] of ids.entries()) {
+      if (known.has(external)) continue;
+      if (!current()) return added;
+      let id: string;
+      try { id = await this.provider.importLikedMetadata(external); }
+      catch { failed.add(external); continue; }
+      if (!current()) return added;
+      const local = q(this.db, 'SELECT value, updated_at FROM reactions WHERE track_id=?').get(id) as { value: number; updated_at: number } | undefined;
+      const pending = q(this.db, "SELECT value FROM yandex_reaction_sync WHERE external_id=? AND status!='synced' AND account_key=?").get(external, key) as { value: number } | undefined;
+      if ((local && (local.value !== 0 || local.updated_at >= started)) || (pending && pending.value !== 1)) continue;
+      tx(this.db, () => {
+        q(this.db, 'INSERT INTO reactions(track_id,value,updated_at) VALUES (?,1,?) ON CONFLICT(track_id) DO UPDATE SET value=1,updated_at=excluded.updated_at').run(id, started - position);
+        this.lib.setSaved(id, true);
+      });
+      added.push(id);
+      if (getSettings(this.db).downloads.autoLiked) {
+        try { this.download?.(id); } catch { /* Keep the like if storage is full. */ }
+      }
+    }
+    if (current()) kvSet(this.db, AUTO_KEY, { key, ids: ids.filter(id => !failed.has(id)) });
+    if (added.length) this.events.emit({ type: 'library', reason: 'yandex-likes-import' });
+    return added;
+  }
+
   private save() { kvSet(this.db, KEY, this.job); }
   status() {
     if (!this.job) return null;
@@ -77,7 +133,7 @@ export class YandexLikesImport {
     if (retryFailed) q(this.db, "UPDATE yandex_likes_import_items SET state='pending' WHERE job_id=? AND state='failed'").run(this.job.id);
     this.stopped = false; this.job.state = this.job.total ? 'running' : 'listing'; this.job.message = ''; this.save(); this.launch(); return this.status();
   }
-  async stop() { this.stopped = true; this.pause(); await this.task; }
+  async stop() { this.stopped = true; this.pause(); await this.task; await this.checking?.catch(() => {}); }
   async settled() { await this.task; }
   private launch() {
     const job = this.job!;

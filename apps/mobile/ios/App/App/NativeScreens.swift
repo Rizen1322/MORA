@@ -1092,8 +1092,22 @@ struct NativeTrackListView: View {
     @State private var selection: Set<String>?
     @State private var confirmDelete = false
 
+    @State private var likedSort = "newest"
+
+    private var visibleTracks: [NativeTrack] {
+        let result = NativeSearchText.filter(tracks, query)
+        guard type == "liked" else { return result }
+        switch likedSort {
+        case "oldest": return Array(result.reversed())
+        case "duration": return result.sorted { $0.duration < $1.duration }
+        case "artist": return result.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
+        case "title": return result.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        default: return result
+        }
+    }
+
     var body: some View {
-        let shown = NativeSearchText.filter(tracks, query)
+        let shown = visibleTracks
         List {
             if !store.ui.loaded {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
@@ -1152,6 +1166,17 @@ struct NativeTrackListView: View {
                     }.frame(minHeight: 44)
                 }
             } else if type == "liked" && !tracks.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Порядок", selection: $likedSort) {
+                            Text("Сначала недавно добавленные").tag("newest")
+                            Text("Сначала давно добавленные").tag("oldest")
+                            Text("По названию").tag("title")
+                            Text("По исполнителю").tag("artist")
+                            Text("По длительности").tag("duration")
+                        }
+                    } label: { Label("Порядок", systemImage: "arrow.up.arrow.down") }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { store.run("act", ["name": "downloadTracks", "args": ["ids": tracks.map(\.id)]]) } label: {
                         Image(systemName: "arrow.down.circle").frame(width: 44, height: 44)

@@ -857,6 +857,10 @@ export class YandexProvider implements Provider {
     return ids.flatMap((id) => { const t = byId.get(id.split(':')[0]); return t ? [this.external(t, id.split(':')[1])] : []; });
   }
 
+  importLikedMetadata(externalId: string): Promise<string> {
+    return this.importById(externalId, true);
+  }
+
   importTrack(t: ExternalTrack): Promise<string> {
     return this.importById(String(t.externalId), this.metadataOnlyImport);
   }

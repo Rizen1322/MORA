@@ -3,7 +3,7 @@ import SQLite3
 
 /// One read-only connection, used only on the shell's library queue. The server owns schema and writes.
 final class NativeLibraryStore {
-    struct Entry { let id: Int, trackId: String }
+    struct Entry { let id: Int, trackId: String, addedAt: Int }
     struct Play { let id: Int, trackId: String, startedAt: Double, playedMs: Double; let reason: String? }
     struct Snapshot {
         let tracks: [NativeTrack], library: [NativeTrack], playlists: [NativePlaylist]
@@ -121,9 +121,9 @@ final class NativeLibraryStore {
                     return NativePlaylist(value)
                 }
             var entries: [String: [Entry]] = [:]
-            for row in try rows("SELECT id,playlist_id,track_id FROM playlist_tracks ORDER BY playlist_id,position,id") {
+            for row in try rows("SELECT id,playlist_id,track_id,added_at FROM playlist_tracks ORDER BY playlist_id,position,id") {
                 if let playlist = row["playlist_id"] as? String, let id = row["id"] as? Int, let track = row["track_id"] as? String {
-                    entries[playlist, default: []].append(Entry(id: id, trackId: track))
+                    entries[playlist, default: []].append(Entry(id: id, trackId: track, addedAt: row["added_at"] as? Int ?? 0))
                 }
             }
             let history = try rows("SELECT id,track_id,started_at,played_ms,end_reason FROM plays ORDER BY id DESC LIMIT 300").compactMap { row -> Play? in
@@ -346,7 +346,9 @@ extension NativeLibraryStore.Snapshot {
         let id = decode(parts[1])
         guard let playlist = playlists.first(where: { $0.id == id }) else { throw NativeLibraryStore.Failure(message: "Плейлист не найден") }
         var list = (entries[id] ?? []).filter { byId[$0.trackId] != nil }
-        if ["title", "artist", "duration"].contains(sort) {
+        if sort == "newest" || sort == "oldest" {
+            list.sort { sort == "newest" ? $0.addedAt > $1.addedAt : $0.addedAt < $1.addedAt }
+        } else if ["title", "artist", "duration"].contains(sort) {
             list = list.enumerated().sorted { a, b in
                 let left = byId[a.element.trackId]!, right = byId[b.element.trackId]!
                 if sort == "duration" { return left.duration == right.duration ? a.offset < b.offset : left.duration < right.duration }
@@ -372,7 +374,7 @@ extension NativeLibraryStore.Snapshot {
             menu.append(button("Экспорт", "exportPlaylist", ["id": id], ["symbol": "square.and.arrow.up"]))
         }
         menu.append(button("Переименовать", "renamePlaylist", ["id": id], ["symbol": "pencil", "prompt": ["title": "Переименовать плейлист", "initial": playlist.name, "placeholder": "Название"]]))
-        menu.append(["kind": "choice", "title": "Порядок", "value": sort, "act": act("playlistSort", ["id": id]), "options": [["", "Как в плейлисте"], ["title", "По названию"], ["artist", "По исполнителю"], ["duration", "По длительности"]]])
+        menu.append(["kind": "choice", "title": "Порядок", "value": sort, "act": act("playlistSort", ["id": id]), "options": [["", "Как в плейлисте"], ["newest", "Сначала недавно добавленные"], ["oldest", "Сначала давно добавленные"], ["title", "По названию"], ["artist", "По исполнителю"], ["duration", "По длительности"]]])
         menu.append(link("Собрать микс", "/playlist/\(id)/mix", "wand.and.stars"))
         menu.append(link("Обновить из Яндекс Музыки", "/playlist/\(id)/yandex-refresh", "arrow.clockwise"))
         menu.append(button("Удалить плейлист", "deletePlaylist", ["id": id], ["symbol": "trash", "style": "destructive", "confirm": ["title": "Удалить плейлист?", "text": "Плейлист «\(playlist.name)» будет удалён. Треки останутся в медиатеке.", "button": "Удалить"]]))

@@ -72,6 +72,7 @@ export interface YandexIntegrationSettings {
   syncLikes: boolean;
   syncDislikes: boolean;
   importLikes: boolean;
+  autoImportLikes: boolean;
   waveFeedback: boolean;
   /** Try the restored-audio catalog before the account's normal stream. Off by default. */
   uncensored: boolean;
@@ -82,7 +83,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   wave: { mood: 'normal', diversity: 'balanced', mode: 'normal', continueRadio: true },
   ui: { showDiagnostics: false, theme: 'dark' },
   sound: sanitizeSound(undefined),
-  yandex: { syncLikes: true, syncDislikes: true, importLikes: true, waveFeedback: true, uncensored: false },
+  yandex: { syncLikes: true, syncDislikes: true, importLikes: true, autoImportLikes: false, waveFeedback: true, uncensored: false },
   downloads: { autoLiked: false },
   analysis: { onlyWhenIdle: false },
   desktop: { discordRpc: false, globalHotkeys: true, autoUpdateOnLaunch: false },
@@ -120,7 +121,7 @@ export function getSettings(db: Db): AppSettings {
     },
     // Older settings have no sound section: flat and bypassed.
     sound: sanitizeSound(s.sound),
-    // Older settings predate the integration switches: everything stays enabled.
+    // Keep the existing integration defaults and opt in separately to automatic imports.
     yandex: { ...DEFAULT_SETTINGS.yandex, ...(s.yandex ?? {}) },
     downloads: { ...DEFAULT_SETTINGS.downloads, ...(s.downloads ?? {}) },
     // only the desktop app reports idle and mains power

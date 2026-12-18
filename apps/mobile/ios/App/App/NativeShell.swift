@@ -1093,6 +1093,7 @@ final class NativeShellStore: ObservableObject {
                 if !self.offline {
                     self.catalog.resetNetworkBreakers()
                     self.onlineEpoch &+= 1
+                    self.checkNewYandexLikes()
                     NotificationCenter.default.post(name: NativeCovers.retryNotification, object: nil)
                     self.flushReactions()
                     self.show("Сеть снова доступна")
@@ -1216,6 +1217,7 @@ final class NativeShellStore: ObservableObject {
 
     func updateYandexConnection(_ linked: Bool) {
         yandexLinkVersion &+= 1
+        if linked && (!nativeYandexLinkChecked || nativeYandexLinked != true) { checkNewYandexLikes() }
         nativeYandexLinkChecked = true
         nativeYandexLinked = linked
         UserDefaults.standard.set(linked, forKey: Self.yandexLinkedKey)
@@ -1972,6 +1974,22 @@ final class NativeShellStore: ObservableObject {
     /// Native playback state, polled once a second while the app is in the foreground; the page's
     /// `now` stands in when the web engine plays.
     private var syncedSettingsOnce = false
+    private var checkingNewLikes = false
+    private func checkNewYandexLikes() {
+        guard sharedLibrary, !offline, !checkingNewLikes else { return }
+        checkingNewLikes = true
+        Task { @MainActor in
+            defer { checkingNewLikes = false }
+            guard let result = try? await NativeServerApp.request("POST", "/api/providers/yandex/likes/check", body: [:], timeout: 120),
+                  let ids = result["added"] as? [String], !ids.isEmpty else { return }
+            try? await refreshLibraryAfterMutation()
+            for id in ids {
+                guard NativeDownloadManager.shared.autoLiked else { break }
+                try? await NativeDownloadManager.shared.enqueue(trackId: id, album: byId[id]?.album ?? "")
+            }
+        }
+    }
+
     func startPolling() {
         guard timer == nil, UIApplication.shared.applicationState != .background else { return }
         if !syncedSettingsOnce && sharedLibrary {
@@ -1987,6 +2005,7 @@ final class NativeShellStore: ObservableObject {
         refreshPlayer()
         refreshLibrary()
         refreshYandexLink()
+        if nativeYandexLinkChecked { checkNewYandexLikes() }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.refreshPlayer()

@@ -1,5 +1,16 @@
 import Foundation
 
+let exhausted: [String: Any] = ["ended": true, "canContinueWave": true, "playing": false]
+precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 0, count: 3, repeatMode: "off") == 1)
+precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "off") == nil)
+precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "all") == 0)
+precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "one") == 2)
+for blocked in [["canContinueWave": false], ["ended": false], ["waitingForPreparation": true], ["playing": true]] {
+    var state = exhausted
+    for (key, value) in blocked { state[key] = value }
+    precondition(NativeMixTimeline.recoveryTarget(state, current: 0, count: 3, repeatMode: "off") == nil)
+}
+
 let firstWindow = NativeMixTimeline.queueWindow(count: 5000, current: 0, repeats: false)
 precondition(firstWindow.indices == Array(1...8) && firstWindow.hasMore)
 let secondWindow = NativeMixTimeline.queueWindow(count: 5000, current: 0, repeats: false, offset: firstWindow.endOffset)

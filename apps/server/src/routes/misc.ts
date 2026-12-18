@@ -146,6 +146,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         syncLikes: !!y.syncLikes,
         syncDislikes: !!y.syncDislikes,
         importLikes: !!y.importLikes,
+        autoImportLikes: y.autoImportLikes === true,
         waveFeedback: !!y.waveFeedback,
         uncensored: typeof y.uncensored === 'boolean' ? y.uncensored : cur.yandex.uncensored,
       },
@@ -175,6 +176,10 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     };
     kvSet(db, 'settings', { ...next, version: 2 });
     if (b.wave?.yandexSeeds !== undefined) providers.yandex.resetWaveSession();
+    if (next.yandex.autoImportLikes !== cur.yandex.autoImportLikes) {
+      s.yandexLikesImport.resetAutomatic();
+      if (next.yandex.autoImportLikes) void s.yandexLikesImport.checkNew().catch(() => {});
+    }
     if (next.yandex.uncensored !== cur.yandex.uncensored) {
       if (next.yandex.uncensored) providers.yandex.warmUncensored();
       else providers.yandex.resetUncensored();
