@@ -13,6 +13,8 @@ export interface DesktopBridge {
   getAppearance?(): Promise<unknown>;
   saveAppearance?(config: unknown): Promise<unknown>;
   exportPlaylists?(playlist?: string): Promise<boolean>;
+  savePostcard?(title: string, contents: string): Promise<boolean>;
+  savePostcardVideo?(title: string, frame: string, audio: string): Promise<boolean>;
   windowCommand?(action: 'minimize' | 'maximize' | 'close'): Promise<void>;
   nativeMix?: Pick<import('./native-mix.ts').NativeMix, 'startSource' | 'startStation' | 'setStation' | 'prepareQueue' | 'settings' | 'stop' | 'state' | 'command'>;
   audioStart?(device?: string): Promise<{ sampleRate: number; engine: 'rust'; queueFrames: number }>;

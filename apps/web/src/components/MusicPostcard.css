@@ -11,6 +11,10 @@
 .mp-fields input[type=range] { accent-color: var(--accent); }
 .mp-fields .mp-load { color: var(--accent); font-size: 13px; }
 .mp-fields small { color: var(--text-2); line-height: 1.5; }
+.mp-format { display: flex; padding: 3px; border: 1px solid var(--line-strong); border-radius: 12px; }
+.mp-format button { flex: 1; padding: 8px; border-radius: 9px; font-weight: 600; }
+.mp-format button[aria-pressed=true] { color: var(--on-accent); background: var(--accent); }
+.mp-fields [role=status] { color: var(--accent); }
 @media (max-width: 680px) {
   .modal.music-postcard { padding: 16px; }
   .mp-editor { grid-template-columns: minmax(0, 1fr); gap: 16px; }

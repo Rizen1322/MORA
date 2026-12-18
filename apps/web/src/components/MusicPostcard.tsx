@@ -4,11 +4,13 @@ import { api, type Track } from '../lib/api.ts';
 import { audioData, clipSeconds, clipStart, fetchClip, postcardFile } from '../lib/music-postcard.ts';
 import { fmtTime } from '../lib/format.ts';
 import { controller } from '../store/app.ts';
+import { desktop } from '../lib/desktop.ts';
 import { useT } from '../i18n/index.ts';
 import { Modal } from './common.tsx';
 import paperCss from './postcard-paper.css?inline';
 import './postcard-paper.css';
 import './MusicPostcard.css';
+import { postcardFrame } from '../lib/postcard-frame.ts';
 
 const papers = ['ivory', 'night', 'rose'] as const;
 type Line = { text: string; time?: number };
@@ -49,9 +51,12 @@ export function MusicPostcard({ track, onClose }: { track: Track; onClose: () =>
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [video, setVideo] = useState(false);
   const artwork = useRef<HTMLElement>(null);
   const lyricsRequest = useRef<AbortController | null>(null);
-  const clip = useRef<{ abort: AbortController; audio?: HTMLAudioElement } | null>(null);
+  const clip = useRef<{ abort: AbortController; wav?: Blob; context?: AudioContext; source?: AudioBufferSourceNode; buffer?: AudioBuffer } | null>(null);
   const end = Math.min(track.duration || clipSeconds, start + clipSeconds);
   const range = fmtTime(start) + ' – ' + fmtTime(end);
   const labels = [tr('Бумага', 'Ivory'), tr('Ночь', 'Midnight'), tr('Роза', 'Rose')];
@@ -63,9 +68,11 @@ export function MusicPostcard({ track, onClose }: { track: Track; onClose: () =>
     setBusy(false);
     setPlaying(false);
     setError('');
+    setNotice('');
     return () => {
       current.abort.abort();
-      current.audio?.pause();
+      current.source?.stop();
+      void current.context?.close();
     };
   }, [track.id, start]);
 
@@ -86,20 +93,38 @@ export function MusicPostcard({ track, onClose }: { track: Track; onClose: () =>
 
   async function useClip(save: boolean) {
     const current = clip.current;
-    if (!current || busy) return;
+    if (!current || busy || saving) return;
     const { signal } = current.abort;
     setError('');
+    setNotice('');
     setBusy(true);
     try {
-      if (!current.audio) {
-        const src = await audioData(await fetchClip(track.id, start, signal));
+      if (!save && !playing) {
+        // Resume on the button gesture, before any network request.
+        current.context ??= new AudioContext();
+        if (current.context.state === 'suspended') await current.context.resume();
         if (signal.aborted) return;
-        current.audio = new Audio(src);
-        current.audio.onended = () => { if (!signal.aborted) setPlaying(false); };
       }
-      const audio = current.audio;
-      if (save && artwork.current) {
-        const html = postcardFile(artwork.current.outerHTML, paperCss, audio.src, track.sourceUrl, language === 'en');
+      current.wav ??= await fetchClip(track.id, start, signal);
+      if (signal.aborted) return;
+      if (save) {
+        const src = await audioData(current.wav);
+        if (signal.aborted || !artwork.current) return;
+        if (video && desktop?.savePostcardVideo) {
+          setSaving(true);
+          const frame = await postcardFrame(artwork.current, paperCss);
+          if (signal.aborted) return;
+          const saved = await desktop.savePostcardVideo(track.title, frame, src);
+          if (saved && !signal.aborted) setNotice(tr('Видео сохранено.', 'Video saved.'));
+          return;
+        }
+        const html = postcardFile(artwork.current.outerHTML, paperCss, src, track.sourceUrl, language === 'en');
+        if (desktop?.savePostcard) {
+          setSaving(true);
+          const saved = await desktop.savePostcard(track.title, html);
+          if (saved && !signal.aborted) setNotice(tr('Открытка сохранена.', 'Postcard saved.'));
+          return;
+        }
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
         a.download = 'MORA - ' + track.title.replace(/[<>:"/\\|?*]/g, '_').slice(0, 80) + '.html';
@@ -107,27 +132,51 @@ export function MusicPostcard({ track, onClose }: { track: Track; onClose: () =>
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-      } else if (playing) {
-        audio.pause();
-        setPlaying(false);
-      } else {
-        if (['playing', 'loading', 'buffering'].includes(controller.state.status)) controller.pause();
-        audio.volume = controller.state.volume;
-        audio.muted = controller.state.muted;
-        audio.currentTime = 0;
-        await audio.play();
-        if (!signal.aborted) setPlaying(true);
+        setNotice(tr('Проверьте загрузки браузера.', 'Check your browser downloads.'));
+        return;
       }
-    } catch {
-      if (!signal.aborted) setError(tr('Не удалось подготовить звук. Попробуйте ещё раз.', 'Could not prepare audio. Please try again.'));
-    } finally { if (!signal.aborted) setBusy(false); }
+      if (playing) {
+        current.source?.stop();
+        current.source = undefined;
+        setPlaying(false);
+      } else if (current.context) {
+        const context = current.context;
+        current.buffer ??= await context.decodeAudioData(await current.wav.arrayBuffer());
+        if (signal.aborted) return;
+        const source = context.createBufferSource();
+        source.buffer = current.buffer;
+        const gain = context.createGain();
+        gain.gain.value = controller.state.muted ? 0 : controller.state.volume;
+        source.connect(gain).connect(context.destination);
+        source.onended = () => {
+          source.disconnect();
+          gain.disconnect();
+          if (!signal.aborted && current.source === source) {
+            current.source = undefined;
+            setPlaying(false);
+          }
+        };
+        if (['playing', 'loading', 'buffering'].includes(controller.state.status)) controller.pause();
+        current.source = source;
+        source.start();
+        setPlaying(true);
+      }
+    } catch (reason) {
+      if (signal.aborted) return;
+      if (!current.wav) setError(tr('Не удалось загрузить фрагмент. Проверьте доступность трека.', 'Could not load the clip. Check track availability.'));
+      else if (save) setError(typeof reason === 'string' ? reason : tr('Не удалось сохранить открытку.', 'Could not save the postcard.'));
+      else setError(tr('Не удалось воспроизвести фрагмент. Открытку можно сохранить.', 'Preview failed. You can still save the postcard.'));
+    } finally {
+      if (save) setSaving(false);
+      if (!signal.aborted) setBusy(false);
+    }
   }
 
   return <Modal title={tr('Музыкальная открытка', 'Music postcard')} className="music-postcard" onClose={onClose}
     actions={<>
       <button className="btn btn-ghost" onClick={onClose}>{tr('Закрыть', 'Close')}</button>
-      <button className="btn btn-primary" disabled={busy || cover === undefined} onClick={() => void useClip(true)}>
-        <DownloadSimple size={18} /> {busy ? tr('Готовим звук…', 'Preparing…') : cover === undefined ? tr('Загрузка…', 'Loading…') : tr('Сохранить', 'Save')}
+      <button className="btn btn-primary" disabled={busy || saving || cover === undefined} onClick={() => void useClip(true)}>
+        <DownloadSimple size={18} /> {saving ? tr('Сохранение…', 'Saving…') : busy ? tr('Готовим звук…', 'Preparing…') : cover === undefined ? tr('Загрузка…', 'Loading…') : tr('Сохранить', 'Save')}
       </button>
     </>}>
     <div className="mp-editor">
@@ -167,8 +216,14 @@ export function MusicPostcard({ track, onClose }: { track: Track; onClose: () =>
         </div>
         <label>{tr('Послание', 'Message')}<textarea rows={3} maxLength={220} value={note} onChange={e => setNote(e.target.value)}
           placeholder={tr('Слушаю и думаю о тебе…', 'Thinking of you…')} /></label>
-        <small>{tr('HTML со звуком. Открывается в браузере без интернета.', 'HTML with sound. Opens offline in a browser.')}</small>
+        {desktop?.savePostcardVideo && <div className="mp-format" role="group" aria-label={tr('Формат файла', 'File format')}>
+          <button disabled={busy} aria-pressed={!video} onClick={() => { setVideo(false); setNotice(''); }}>HTML</button>
+          <button disabled={busy} aria-pressed={video} onClick={() => { setVideo(true); setNotice(''); }}>MP4</button>
+        </div>}
+        <small>{video ? tr('Видео 4:5 с открыткой и выбранным фрагментом трека.', '4:5 video with your postcard and selected audio.')
+          : tr('HTML со звуком. Открывается в браузере без интернета.', 'HTML with sound. Opens offline in a browser.')}</small>
         {error && <span role="alert">{error}</span>}
+        {notice && <span role="status">{notice}</span>}
       </div>
     </div>
   </Modal>;

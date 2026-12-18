@@ -5,6 +5,7 @@ mod profile;
 mod power;
 mod process;
 mod hotkeys;
+mod postcard_video;
 use process::ManagedChild;
 use serde_json::{json, Value};
 use std::{env, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Mutex}, time::{Duration, Instant}};
@@ -489,9 +490,33 @@ fn validate_export(contents: &str) -> Result<(), String> {
     if contents.len() > 128 * 1024 * 1024 { return Err("Экспорт превышает 128 МБ".into()); }
     serde_json::from_str::<Value>(contents).map(|_| ()).map_err(|_| "Некорректный JSON экспорта".into())
 }
+fn validate_postcard(contents: &str) -> Result<(), String> {
+    if contents.len() > 8 * 1024 * 1024 { return Err("Открытка превышает 8 МБ".into()); }
+    let head = contents.strip_prefix("<!doctype html><html lang=\"ru\">")
+        .or_else(|| contents.strip_prefix("<!doctype html><html lang=\"en\">"));
+    if !head.is_some_and(|s| s.starts_with(concat!(
+        "<head><meta charset=\"utf-8\">\n",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'\">"
+    ))) || !contents.contains("src=\"data:audio/wav;base64,UklGR") || !contents.ends_with("</main></body></html>") {
+        return Err("Некорректный формат открытки".into());
+    }
+    Ok(())
+}
+fn postcard_filename(title: &str) -> String {
+    let safe: String = title.chars().take(80).map(|c| {
+        if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }
+    }).collect();
+    format!("MORA - {safe}.html")
+}
+fn write_postcard(path: &Path, contents: &str) -> Result<(), String> {
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html")) {
+        return Err("Выберите файл с расширением .html".into());
+    }
+    fs::write(path, contents).map_err(|e| format!("Не удалось сохранить открытку: {e}"))
+}
 #[tauri::command]
 async fn desktop_action(window: tauri::WebviewWindow, action: String, value: Option<Value>) -> Result<Value, String> {
-    if matches!(action.as_str(), "save-export" | "pick-folder" | "close-to-tray" | "install-update" | "restart-backend" | "import-library") {
+    if matches!(action.as_str(), "save-export" | "save-postcard" | "pick-folder" | "close-to-tray" | "install-update" | "restart-backend" | "import-library") {
         return tauri::async_runtime::spawn_blocking(move || run_desktop_action(&window, &action, value))
             .await.map_err(|error| error.to_string())?;
     }
@@ -500,6 +525,29 @@ async fn desktop_action(window: tauri::WebviewWindow, action: String, value: Opt
 fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option<Value>) -> Result<Value, String> {
     let state = window.state::<Session>();
     match action {
+        "save-postcard" => {
+            let data = value.ok_or("Нет данных открытки")?;
+            let contents = data["contents"].as_str().ok_or("Нет содержимого открытки")?;
+            let frame = data["frame"].as_str();
+            if frame.is_none() { validate_postcard(contents)?; }
+            let name = postcard_filename(data["title"].as_str().unwrap_or("Postcard"));
+            let dialog = window.app_handle().dialog().file().set_parent(window)
+                .set_title("Сохранить музыкальную открытку");
+            let selected = if frame.is_some() {
+                dialog.set_file_name(format!("{}.mp4", name.trim_end_matches(".html")))
+                    .add_filter("MP4", &["mp4"]).blocking_save_file()
+            } else {
+                dialog.set_file_name(name).add_filter("HTML", &["html"]).blocking_save_file()
+            };
+            let Some(file) = selected else { return Ok(json!(false)); };
+            let path = file.into_path().map_err(|_| "Не удалось выбрать файл")?;
+            if let Some(frame) = frame {
+                postcard_video::save(&state.resources, &state.profile, &path, frame, contents)?;
+            } else {
+                write_postcard(&path, contents)?;
+            }
+            Ok(json!(true))
+        }
         "save-export" => {
             let data = value.ok_or("Нет данных экспорта")?;
             let contents = data["contents"].as_str().ok_or("Некорректный экспорт")?;
@@ -727,6 +775,22 @@ fn run_desktop_action(window: &tauri::WebviewWindow, action: &str, value: Option
 #[cfg(test)]
 mod tests {
     use std::os::windows::process::CommandExt;
+    #[test]
+    fn postcard_requires_offline_html_and_writes_only_html_files() {
+        assert_eq!(super::postcard_filename("A/B: C?"), "MORA - A_B_ C_.html");
+        let body = concat!("<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">\n",
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'\">",
+            "</head><body><main><audio src=\"data:audio/wav;base64,UklGRg==\"></audio></main></body></html>");
+        assert!(super::validate_postcard(body).is_ok());
+        assert!(super::validate_postcard(&body.replace("ru", "en")).is_ok());
+        assert!(super::validate_postcard(&body.replace("data:audio", "blob:audio")).is_err());
+        assert!(super::validate_postcard(&body.replace("default-src 'none'", "default-src *")).is_err());
+        let path = std::env::temp_dir().join(format!("mora-postcard-{}.html", std::process::id()));
+        assert!(super::write_postcard(&path.with_extension("exe"), body).is_err());
+        super::write_postcard(&path, body).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn export_allows_more_than_16_mib_and_rejects_more_than_128_mib() {
         let valid = format!("\"{}\"", "x".repeat(16 * 1024 * 1024));

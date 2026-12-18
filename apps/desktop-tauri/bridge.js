@@ -121,6 +121,8 @@
   };
   setTimeout(refreshUpdate, 2000);
   window.automixDesktop = {
+    savePostcard: (title, contents) => shell('save-postcard', { title, contents }),
+    savePostcardVideo: (title, frame, contents) => shell('save-postcard', { title, frame, contents }),
     exportPlaylists: async playlist => {
       const data = await invoke('/api/backup/playlists' + (playlist ? '?playlist=' + encodeURIComponent(playlist) : ''));
       return shell('save-export', { name: playlist ? 'MORA-playlist.json' : 'MORA-playlists.json', contents: JSON.stringify(data) });

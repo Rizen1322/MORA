@@ -49,6 +49,23 @@ it('exports playlist JSON through the save dialog and propagates backend failure
   expect(invoke).toHaveBeenCalledTimes(1);
 });
 
+it('passes postcards to the native save dialog and preserves cancellation and write errors', async () => {
+  const invoke = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('Write failed'));
+  const window: any = { __TAURI_INTERNALS__: { invoke }, addEventListener() {} };
+  vm.runInNewContext(readFileSync(new URL('../bridge.js', import.meta.url), 'utf8'), {
+    window, document: { cookie: '', addEventListener() {} }, location: { origin: 'http://127.0.0.1:__MORA_PORT__' },
+    fetch: vi.fn(), EventSource: class {}, setTimeout: () => 0, clearTimeout() {},
+  });
+  const save = () => window.automixDesktop.savePostcard('Track', '<html>Test</html>');
+  expect(await save()).toBe(false);
+  expect(invoke).toHaveBeenCalledWith('desktop_action', { action: 'save-postcard', value: { title: 'Track', contents: '<html>Test</html>' } });
+  expect(await save()).toBe(true);
+  await expect(save()).rejects.toThrow('Write failed');
+  invoke.mockResolvedValueOnce(true);
+  expect(await window.automixDesktop.savePostcardVideo('Track', 'rgba', 'wav')).toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith('desktop_action', { action: 'save-postcard', value: { title: 'Track', frame: 'rgba', contents: 'wav' } });
+});
+
 it('keeps control events connected while the hidden window drops waveform traffic', () => {
   const streams: EventSource[] = [];
   class EventSource {
