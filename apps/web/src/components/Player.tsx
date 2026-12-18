@@ -31,6 +31,7 @@ import {
   ArrowsOut,
   PushPin,
   DotsThree,
+  EnvelopeSimple,
   TextAa,
   PaintBrush,
   UsersThree,
@@ -44,7 +45,8 @@ import { fmtTime, methodShort } from '../lib/format.ts';
 import { trackAlbumHref, go } from '../lib/router.ts';
 import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
-import { api } from '../lib/api.ts';
+import { api, type Track } from '../lib/api.ts';
+import { MusicPostcard } from './MusicPostcard.tsx';
 import { Cover, SplitWords, Swap, useDialogFocus, useReducedMotion } from './common.tsx';
 import { LayeredBackdrop, PlayerBackdrop } from './PlayerBackdrop.tsx';
 import ShinyText from './react-bits/ShinyText.tsx';
@@ -396,7 +398,8 @@ export function PlayerBar() {
   const roomCtx = useOptionalListenRoom();
   const details = useRef<HTMLDetailsElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
-  const t = trackOf(p.queue[p.index]?.trackId);
+  const [postcard, setPostcard] = useState<Track | null>(null);
+  const t = useApp(s => s.tracks.get(p.queue[p.index]?.trackId));
   const blend = useBlend(p);
   const upcoming = trackOf((p.transition?.active ? p.transition.plan : p.nextPlan)?.toTrackId ?? p.queue[p.index + 1]?.trackId);
   const nextTitle = upcoming?.title ?? p.continuation;
@@ -428,7 +431,12 @@ export function PlayerBar() {
 
   const visible = dock.order.filter(id => !dock.hidden.includes(id));
   const blocks = {
-    track: <div key="track" className="pb-left" data-dock-block="track">
+    track: <div key="track" className="pb-left" data-dock-block="track" onContextMenu={event => {
+        if (!t || !details.current || (event.target as Element).closest('.pb-more-panel')) return;
+        event.preventDefault();
+        details.current.open = true;
+        details.current.querySelector('summary')?.focus({ preventScroll: true });
+      }}>
         {t ? (
           <>
             <button data-player-cover onClick={() => setFull(true)} aria-label={tr('Открыть полноэкранный плеер', 'Open fullscreen player')}>
@@ -450,6 +458,9 @@ export function PlayerBar() {
               if ((event.target as Element).closest('[data-dismiss]')) closeMore();
             }}>
               <button className="pb-action" data-dismiss aria-pressed={panel === 'lyrics'} disabled={!t} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')}><MicrophoneStage size={18} /> {tr('Текст песни', 'Lyrics')}</button>
+              <button className="pb-action" data-dismiss disabled={!t} onClick={() => t && setPostcard(t)}>
+                <EnvelopeSimple size={18} /> {tr('Музыкальная открытка', 'Music postcard')}
+              </button>
               <button className="pb-action" data-dismiss aria-pressed={panel === 'sound'} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}><SlidersHorizontal size={18} /> {tr('Звук', 'Sound')}</button>
               <button className="pb-action" data-dismiss onClick={() => go('/diagnostics')}><ChartLine size={18} /> {tr('Диагностика AutoMix', 'AutoMix diagnostics')}</button>
               {dock.showMixControls && t && <MixActions p={p} compact />}
@@ -496,6 +507,7 @@ export function PlayerBar() {
       style={!frames?.dock && visible.join(',') === 'track,playback,tools' ? undefined : { '--dock-custom-columns': visible.map(id =>
         `minmax(${id === 'playback' ? '195px' : '0'}, ${(frames?.dock?.[id]?.span ?? (id === 'playback' ? 14 : 12)) / 12}fr)`).join(' ') } as CSSProperties}>
       {visible.map(id => blocks[id])}
+      {postcard && <MusicPostcard track={postcard} onClose={() => setPostcard(null)} />}
       {!visible.length && <button className="btn btn-ghost" onClick={openAppearanceEditor}>{tr('Настроить нижний плеер', 'Customize player bar')}</button>}
     </footer>
   );

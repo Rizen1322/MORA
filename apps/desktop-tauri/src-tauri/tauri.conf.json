@@ -1,6 +1,6 @@
 {
   "productName": "MORA",
-  "version": "0.5.18",
+  "version": "0.5.19",
   "identifier": "ru.mora.desktop.native.preview",
   "build": {
     "frontendDist": "../embedded"
