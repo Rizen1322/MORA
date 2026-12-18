@@ -156,7 +156,7 @@ describe('YandexAudio restored-recording fallback', () => {
       content: { hash: hash(original), size: original.length, probe } });
     const saved = save('110'), rejected = save('111'), mobile = save('112');
     lib.setPinned(saved.id, true);
-    const urlTemplate = 'raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/%%';
+    const urlTemplate = 'raw.githubusercontent.com/fcensor-data/FkCensorData_23/refs/heads/main/tracks/%%';
     const restoredUrl = `https://${urlTemplate.replace('%%', '110')}`;
     const rejectedUrl = `https://${urlTemplate.replace('%%', '111')}`;
     const mobileUrl = `https://${urlTemplate.replace('%%', '112')}`;
@@ -165,7 +165,7 @@ describe('YandexAudio restored-recording fallback', () => {
       nativeDownloads: false,
       fetch: async input => {
         const url = String(input);
-        if (url.includes('/Hazzz895/FckCensorData/') && url.endsWith('/list_v2.json')) {
+        if (url.includes('/fcensor-data/FkCensorData/') && url.endsWith('/list_v2.json')) {
           return Response.json({ sources: [{ tracksStorages: [{ urlTemplate, trackIds: [110, 111, 112] }] }] });
         }
         if (url === restoredUrl || url === rejectedUrl || url === mobileUrl) {

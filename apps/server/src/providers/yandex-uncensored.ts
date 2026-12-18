@@ -2,8 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { networkFetch } from '../rust-network.ts';
 
-/** Only FckCensorData may provide replacements. Missing audio falls back to Yandex. */
-export type UncensoredOrigin = 'fck';
+export type UncensoredOrigin = 'fck' | 'fk';
 
 export interface UncensoredCandidate {
   url: string;
@@ -35,8 +34,8 @@ interface Options {
   head?: (url: string, signal: AbortSignal) => Promise<boolean>;
 }
 
-const CACHE_VERSION = 2;
-const CACHE_FILE = 'uncensored-catalog-v2.json';
+const CACHE_VERSION = 3;
+const CACHE_FILE = 'uncensored-catalog-v3.json';
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const FAILURE_TTL_MS = 10 * 60 * 1000;
 const PROBE_TTL_MS = 10 * 60 * 1000;
@@ -44,7 +43,9 @@ const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 128 * 1024 * 1024;
 
 const FCK_PATH = '/Hazzz895/FckCensorData/refs/heads/main/tracks/';
-const FCK_BASE = 'https://raw.githubusercontent.com' + FCK_PATH;
+const FK_PATH = /^\/fcensor-data\/FkCensorData_\d{2}\/refs\/heads\/main\/tracks\/(\d{1,24})(?:\.mp3)?$/;
+const FK_TEMPLATE = /^raw\.githubusercontent\.com\/fcensor-data\/FkCensorData_\d{2}\/refs\/heads\/main\/tracks\/%%$/;
+const FK_INDEX = 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json';
 const FCK_INDEX = 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json';
 
 export function validateUncensoredMediaUrl(value: string, expectedId?: string): URL {
@@ -56,7 +57,7 @@ export function validateUncensoredMediaUrl(value: string, expectedId?: string): 
   if (url.hostname !== 'raw.githubusercontent.com') throw new Error('Неподдерживаемый источник восстановленного аудио');
   if (url.pathname.includes('..') || url.search || url.hash) throw new Error('Некорректный адрес восстановленного аудио');
   const id = url.pathname.startsWith(FCK_PATH)
-    ? /^(\d{1,24})(?:\.mp3)?$/.exec(url.pathname.slice(FCK_PATH.length))?.[1] : null;
+    ? /^(\d{1,24})(?:\.mp3)?$/.exec(url.pathname.slice(FCK_PATH.length))?.[1] : FK_PATH.exec(url.pathname)?.[1];
   if (!id) throw new Error('Неподдерживаемый источник восстановленного аудио');
   if (expectedId !== undefined && id !== expectedId) throw new Error('Адрес аудио не совпадает с треком');
   return url;
@@ -69,11 +70,20 @@ function numericId(value: unknown): string | null {
 
 /** Adds a candidate only when the URL is in the selected repository. */
 function add(entries: Map<string, UncensoredCandidate[]>, id: string, url: string, origin: UncensoredOrigin): void {
-  try { validateUncensoredMediaUrl(url, id); } catch { return; }
+  try {
+    const checked = validateUncensoredMediaUrl(url, id);
+    if (checked.pathname.startsWith(FCK_PATH) !== (origin === 'fck')) return;
+  } catch { return; }
   const list = entries.get(id) ?? [];
-  if (list.some((item) => item.url === url)) return;
-  if (list.length < 4) list.push({ url, origin });
+  if (list.some((item) => item.origin === origin)) return;
+  list.push({ url, origin });
   entries.set(id, list);
+}
+
+function snapshotOf(at: number, entries: Snapshot['entries']): Snapshot {
+  const counts = { own: 0, fck: 0, fk: 0 };
+  for (const list of entries.values()) for (const item of list) counts[item.origin]++;
+  return { at, entries, counts };
 }
 
 export class YandexUncensored {
@@ -124,24 +134,31 @@ export class YandexUncensored {
   /** Candidate URLs for a Yandex base track ID, in playback priority order. */
   async candidates(id: string, signal?: AbortSignal, origin?: UncensoredOrigin): Promise<string[]> {
     if (!this.options.enabled() || !/^\d{1,24}$/.test(id)) return [];
-    const snapshot = await this.load(signal).catch(() => null);
-    if (!snapshot) return [];
+    let snapshot = await this.load(signal).catch(() => null);
+    // A miss in an expired snapshot should see the already running refresh.
+    if (snapshot && !snapshot.entries.has(id) && this.loading && this.now() - snapshot.at >= this.cacheTtlMs) {
+      snapshot = await this.waitFor(this.loading, signal).catch(() => snapshot);
+    }
+    if (!snapshot || !this.options.enabled() || signal?.aborted) return [];
     const current = this.now();
     return (snapshot.entries.get(id) ?? [])
       .filter((item) => (!origin || item.origin === origin) && (this.failed.get(item.url) ?? 0) <= current)
       .map((item) => item.url);
   }
 
-  /** Verify the sole replacement before handing it to a progressive or background loader. */
+  /** Hand the native loader the first reachable recording in catalog order. */
   async nativeCandidates(id: string, signal?: AbortSignal): Promise<string[]> {
-    const [url] = await this.candidates(id, signal);
-    if (!url) return [];
-    const cached = this.probed.get(url);
-    const ok = cached && this.now() - cached.at < PROBE_TTL_MS ? cached.ok : await this.reachable(url, signal);
-    return ok ? [url] : [];
+    for (const url of await this.candidates(id, signal)) {
+      if (!this.options.enabled() || signal?.aborted) break;
+      const cached = this.probed.get(url);
+      const ok = cached && this.now() - cached.at < PROBE_TTL_MS ? cached.ok : await this.reachable(url, signal);
+      if (ok && this.options.enabled() && !signal?.aborted && (this.failed.get(url) ?? 0) <= this.now()) return [url];
+    }
+    return [];
   }
 
   failedUrl(url: string): void {
+    this.probed.delete(url);
     this.failed.set(url, this.now() + FAILURE_TTL_MS);
   }
 
@@ -161,7 +178,10 @@ export class YandexUncensored {
       if (this.now() - this.snapshot.at >= this.cacheTtlMs && !this.loading) void this.beginLoad().catch(() => {});
       return this.snapshot;
     }
-    const pending = this.beginLoad();
+    return this.waitFor(this.beginLoad(), signal);
+  }
+
+  private waitFor(pending: Promise<Snapshot>, signal?: AbortSignal): Promise<Snapshot> {
     if (!signal) return pending;
     if (signal.aborted) throw new Error('Отменено');
     return new Promise<Snapshot>((resolve, reject) => {
@@ -183,7 +203,7 @@ export class YandexUncensored {
       return disk;
     }
     try {
-      const fresh = await this.fetchSnapshot(current);
+      const fresh = await this.fetchSnapshot(current, this.snapshot ?? disk);
       this.snapshot = fresh;
       this.error = null;
       await this.writeCache(fresh);
@@ -199,11 +219,29 @@ export class YandexUncensored {
     }
   }
 
-  private async fetchSnapshot(at: number): Promise<Snapshot> {
-    const text = await this.fetchText(FCK_INDEX, AbortSignal.timeout(8000));
+  private async fetchSnapshot(at: number, previous: Snapshot | null): Promise<Snapshot> {
+    const origins = ['fck', 'fk'] as const;
+    const results = await Promise.allSettled(origins.map(origin => this.fetchCatalog(origin)));
+    if (results[0].status === 'rejected' && results[1].status === 'rejected') throw results[0].reason;
+    const entries: Snapshot['entries'] = new Map();
+    for (const [index, result] of results.entries()) {
+      const origin = origins[index];
+      const source = result.status === 'fulfilled' ? result.value : previous?.entries;
+      if (!source) continue;
+      for (const [id, list] of source) {
+        for (const item of list) if (item.origin === origin) add(entries, id, item.url, item.origin);
+      }
+    }
+    // Retry a missing catalog soon without dropping the other catalog or its cached matches.
+    const partial = results.some(result => result.status === 'rejected');
+    return snapshotOf(partial ? at - Math.max(0, this.cacheTtlMs - FAILURE_TTL_MS) : at, entries);
+  }
+
+  private async fetchCatalog(origin: UncensoredOrigin): Promise<Snapshot['entries']> {
+    const text = await this.fetchText(origin === 'fck' ? FCK_INDEX : FK_INDEX, AbortSignal.timeout(8000));
     const body = JSON.parse(text) as { sources?: unknown };
     const sources = body?.sources;
-    if (!Array.isArray(sources)) throw new Error('Некорректный каталог FckCensorData');
+    if (!Array.isArray(sources)) throw new Error('Некорректный каталог восстановленных треков');
     const entries = new Map<string, UncensoredCandidate[]>();
     for (const source of sources) {
       if (!source || typeof source !== 'object') continue;
@@ -213,16 +251,19 @@ export class YandexUncensored {
         if (!storage || typeof storage !== 'object') continue;
         const template = (storage as { urlTemplate?: unknown }).urlTemplate;
         const ids = (storage as { trackIds?: unknown }).trackIds;
-        if (template !== FCK_BASE.slice(8) + '%%' || !Array.isArray(ids)) continue;
+        if (typeof template !== 'string' || !Array.isArray(ids)) continue;
+        if (origin === 'fck' ? template !== 'raw.githubusercontent.com' + FCK_PATH + '%%' : !FK_TEMPLATE.test(template)) continue;
+        const base = 'https://' + template.slice(0, -2);
         for (const item of ids) {
           const raw = item && typeof item === 'object' ? (item as { id?: unknown }).id : item;
           const id = numericId(raw);
           if (!id) continue;
-          add(entries, id, FCK_BASE + id, 'fck');
+          add(entries, id, base + id, origin);
         }
       }
     }
-    return { at, entries, counts: { own: 0, fck: entries.size, fk: 0 } };
+    if (!entries.size) throw new Error('Пустой каталог восстановленных треков');
+    return entries;
   }
 
   private async reachable(url: string, signal?: AbortSignal): Promise<boolean> {
@@ -230,7 +271,8 @@ export class YandexUncensored {
       const ok = await this.head(url, signal
         ? AbortSignal.any([signal, AbortSignal.timeout(2500)])
         : AbortSignal.timeout(2500));
-      this.probed.set(url, { ok, at: this.now() });
+      // HEAD can fail transiently (429, 5xx). Only a confirmed good response is reusable.
+      if (ok && !signal?.aborted) this.probed.set(url, { ok, at: this.now() });
       return ok;
     } catch {
       // A timeout or a cancelled handoff must not mark a working file as dead.
@@ -283,10 +325,10 @@ export class YandexUncensored {
           if (!item || typeof item !== 'object') continue;
           const candidate = item as { url?: unknown; origin?: unknown };
           if (typeof candidate.url !== 'string') continue;
-          if (candidate.origin === 'fck') add(entries, id, candidate.url, 'fck');
+          if (candidate.origin === 'fck' || candidate.origin === 'fk') add(entries, id, candidate.url, candidate.origin);
         }
       }
-      return { at: body.at, entries, counts: { own: 0, fck: entries.size, fk: 0 } };
+      return snapshotOf(body.at, entries);
     } catch { return null; }
   }
 
