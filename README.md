@@ -4,7 +4,7 @@
 
 # MORA
 
-**Музыкальный плеер нового поколения с DJ-сведением (AutoMix), персональной «Моей волной» и Hi-Res аудиодвижком**
+**Музыкальный плеер с DJ-сведением (AutoMix), персональной «Моей волной» и Hi-Res аудиодвижком**
 
 *Desktop music player built with Tauri 2, Rust DSP engine, and 26 intelligent AutoMix DJ transitions*
 
