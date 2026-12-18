@@ -5,7 +5,6 @@ import { useT } from './i18n/index.ts';
 import { connectEvents, controller, trackOf, useApp } from './store/app.ts';
 import { systemVolume } from './audio/controller.ts';
 import { DropTarget, openSearch, Sidebar, TabBar, TitleBar, Toasts, UploadCard } from './components/Layout.tsx';
-import { api } from './lib/api.ts';
 import { desktop } from './lib/desktop.ts';
 import { actionFor, comboOf } from './lib/hotkeys.ts';
 import { FullPlayer, MiniPlayer, PlayerBar } from './components/Player.tsx';
@@ -284,18 +283,6 @@ function AppContent() {
       window.removeEventListener('keydown', shortcut, true);
     };
   }, []);
-  const checkLikes = useApp(s => !!s.settings?.yandex.autoImportLikes && isYandexConnected(s));
-  useEffect(() => {
-    if (!desktop || !checkLikes) return;
-    const check = () => { if (!document.hidden) void api.checkYandexLikes().catch(() => {}); };
-    check();
-    window.addEventListener('online', check);
-    document.addEventListener('visibilitychange', check);
-    return () => {
-      window.removeEventListener('online', check);
-      document.removeEventListener('visibilitychange', check);
-    };
-  }, [checkLikes]);
   const motion = useApp((s) => s.settings?.ui.motion ?? 'system');
   const rawTheme = useApp((s) => s.settings?.ui.theme);
   const theme = rawTheme === 'amoled' || rawTheme === 'dynamic' || rawTheme === 'light' ? rawTheme : 'dark';
