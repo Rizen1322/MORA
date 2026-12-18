@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowBendDownRight, Heart, HeartBreak, ListPlus, MusicNotesPlus, PencilSimple, Play, Trash, User, VinylRecord, ChartLine, ArrowSquareOut, Waveform, Swap, DownloadSimple, Radio, CaretRight, ArrowLeft, Tag } from '@phosphor-icons/react';
+import { MusicPostcard } from './MusicPostcard.tsx';
+import { EnvelopeSimple, ArrowBendDownRight, Heart, HeartBreak, ListPlus, MusicNotesPlus, PencilSimple, Play, Trash, User, VinylRecord, ChartLine, ArrowSquareOut, Waveform, Swap, DownloadSimple, Radio, CaretRight, ArrowLeft, Tag } from '@phosphor-icons/react';
 import { startArtistRadio, startSimilar } from '../lib/radio.ts';
 import { openVersionPanel } from './VersionPanel.tsx';
 import { api, type Track } from '../lib/api.ts';
@@ -19,7 +20,7 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
   const { t, tr } = useT();
   const roomCtx = useOptionalListenRoom();
   const inRoom = useRoomStore((s) => Boolean(s.room && s.membership));
-  const [modal, setModal] = useState<'playlist' | 'edit' | 'delete' | 'autotag' | null>(null);
+  const [modal, setModal] = useState<'postcard' | 'playlist' | 'edit' | 'delete' | 'autotag' | null>(null);
   const [section, setSection] = useState<'discover' | 'info' | 'manage' | null>(null);
   const returnFocus = useRef(document.activeElement as HTMLElement | null);
   const toast = useApp((s) => s.toast);
@@ -75,6 +76,9 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
             }}
           >
             <MusicNotesPlus size={18} /> {tr('Добавить в плейлист', 'Add to playlist')}
+          </button>
+          <button role="menuitem" disabled={track.status !== 'ok'} onClick={(e) => { e.stopPropagation(); setModal('postcard'); }}>
+            <EnvelopeSimple size={18} /> {tr('Музыкальная открытка', 'Music postcard')}
           </button>
           <button role="menuitem" onClick={() => { onClose(); openVersionPanel({ trackId: track.id, title: track.title, artist: track.artist, duration: track.duration }); }}>
             <Swap size={18} /> {tr('Заменить трек', 'Replace version')}
@@ -165,6 +169,7 @@ export function TrackMenu({ track, x, y, onClose, onPlay, extra }: { track: Trac
           </>}
         </Menu>
       )}
+      {modal === 'postcard' && <MusicPostcard track={track} onClose={close} />}
       {modal === 'playlist' && <PlaylistPicker trackIds={[track.id]} onClose={close} />}
       {modal === 'edit' && <EditTrack track={track} onClose={close} />}
       {modal === 'autotag' && <AutoTagModal track={track} onClose={close} />}

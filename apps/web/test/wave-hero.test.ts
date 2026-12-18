@@ -27,6 +27,15 @@ beforeEach(() => {
 });
 
 describe('home radio playback control', () => {
+  it('shows a reset control for a paused artist station only', () => {
+    h.app.player.status = 'paused';
+    h.app.player.context = { type: 'online-radio', ...{ label: 'Радио: DVRST' } };
+    const html = renderToStaticMarkup(createElement(WaveHero));
+    expect(html).toContain('В стиле: DVRST');
+    expect(html).toContain('Вернуться к обычной');
+    h.app.player.context = { type: 'online-radio', ...{ label: 'Онлайн-радио · Моя волна' } };
+    expect(renderToStaticMarkup(createElement(WaveHero))).not.toContain('wave-focus');
+  });
   it.each(['playing', 'buffering', 'paused'])('recognizes native online radio while %s without a browser radio session', status => {
     h.app.player.status = status;
     const html = renderToStaticMarkup(createElement(WaveHero));

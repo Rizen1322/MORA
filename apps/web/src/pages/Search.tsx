@@ -4,6 +4,7 @@ import { useIntentWarmup } from '../lib/intent-warmup.ts';
 import { startRadio } from '../lib/radio.ts';
 import { asCatalog, ensurePublic, SOURCE_LABEL } from '../lib/public-tracks.ts';
 import { SearchControls, SearchEmpty } from '../components/SearchControls.tsx';
+import { LyricSearchResults } from '../components/LyricSearchResults.tsx';
 import { VersionTags } from '../components/VersionTags.tsx';
 import { api, type PublicSource, type PublicTrack, type Track } from '../lib/api.ts';
 import { fmtTime } from '../lib/format.ts';
@@ -20,9 +21,9 @@ import { useOptionalListenRoom } from '../components/ListenRoomProvider.tsx';
 import { useRoomStore } from '../store/room.ts';
 import { useT } from '../i18n/index.ts';
 
-type Filter = 'all' | PublicSource | 'local';
+type Filter = 'all' | PublicSource | 'local' | 'lyrics';
 const REMOTE: PublicSource[] = ['ytmusic', 'youtube', 'soundcloud'];
-const FILTERS: [Filter, string, string][] = [['all', 'Все', 'All'], ['ytmusic', 'YouTube Music', 'YouTube Music'], ['youtube', 'YouTube', 'YouTube'], ['soundcloud', 'SoundCloud', 'SoundCloud'], ['local', 'Моя музыка', 'My library']];
+const FILTERS: [Filter, string, string][] = [['all', 'Все', 'All'], ['ytmusic', 'YouTube Music', 'YouTube Music'], ['youtube', 'YouTube', 'YouTube'], ['soundcloud', 'SoundCloud', 'SoundCloud'], ['local', 'Моя музыка', 'My library'], ['lyrics', 'По строке', 'By lyrics']];
 const RECENT_KEY = 'mora.search.recent';
 const LEGACY_CATALOG_RECENT_KEY = 'automix.catalog.searches';
 interface Slot { status: 'loading' | 'done' | 'error'; items: PublicTrack[]; displayedQuery: string; error?: string }
@@ -57,6 +58,7 @@ export function SearchPage() {
   const routeFilter = FILTERS.some(([f]) => f === initial) ? initial : 'all';
   const [query, setQuery] = useState(routeQuery);
   const [filter, setFilter] = useState<Filter>(routeFilter);
+  const lyricsMode = filter === 'lyrics';
   const [settled, setSettled] = useState(query.trim());
   const [slots, setSlots] = useState<Partial<Record<PublicSource, Slot>>>({});
   const { recent, remember, clear } = useRecentSearches();
@@ -137,15 +139,15 @@ export function SearchPage() {
 
   return <div className="main-inner search-page" onKeyDown={moveResultFocus}>
     <h1 className="page-title">{t('nav.search')}</h1>
-    <SearchControls query={query} input={input} placeholder={tr('Исполнитель, трек или ссылка', 'Artist, track, or link')}
-      label={t('titlebar.search')} resultsId="search-results" maxLength={200} onQuery={updateQuery} onCommit={() => setSettled(query.trim())}
+    <SearchControls query={query} input={input} placeholder={lyricsMode ? tr('Введите строчку песни', 'Enter a lyric you remember') : tr('Исполнитель, трек или ссылка', 'Artist, track, or link')}
+      label={lyricsMode ? tr('Поиск по текстам песен', 'Search song lyrics') : t('titlebar.search')} resultsId="search-results" maxLength={200} onQuery={updateQuery} onCommit={() => setSettled(query.trim())}
       filterLabel={tr('Где искать', 'Where to search')} selectedFilter={filter}
       filters={FILTERS.map(([f, ruLabel, enLabel]) => <button key={f} type="button" aria-pressed={filter === f}
         onClick={() => changeFilter(f)}>{isEn ? enLabel : ruLabel}</button>)}
-      destination={yandex ? { href: `#/yandex?${new URLSearchParams({ q: query, type: 'all' })}`, label: tr('Яндекс Музыка', 'Yandex Music') } : undefined} />
+      destination={yandex && !lyricsMode ? { href: `#/yandex?${new URLSearchParams({ q: query, type: 'all' })}`, label: tr('Яндекс Музыка', 'Yandex Music') } : undefined} />
     {preparation.phase === 'starting' && <div role="status" className="setting"><span>{tr(`Подготавливаем «${preparation.title}»…`, `Preparing "${preparation.title}"…`)}</span><button className="btn btn-ghost btn-sm" onClick={() => publicPlayer.cancel()}>{t('common.cancel')}</button></div>}
     {preparation.error && <div role="alert" className="setting"><span className="error-text">{preparation.error}</span><button className="btn btn-ghost btn-sm" onClick={() => publicPlayer.dismissError()}>{tr('Закрыть', 'Dismiss')}</button></div>}
-    {!query.trim() && <section className="search-recent">
+    {!lyricsMode && !query.trim() && <section className="search-recent">
       {recent.length > 0 ? <>
         <div className="search-section-head"><h2>{tr('Недавно искали', 'Recent searches')}</h2><button className="btn btn-ghost btn-sm" onClick={clear}>{tr('Очистить', 'Clear')}</button></div>
         <div className="search-recent-list">{recent.map((r) => <button key={r} onClick={() => setQuery(r)}><Clock size={15} aria-hidden="true" />{r}</button>)}</div>
@@ -153,6 +155,9 @@ export function SearchPage() {
         detail={tr('Введите название трека, имя исполнителя или вставьте ссылку.', 'Enter a track title, an artist name, or paste a link.')} />}
     </section>}
 
+    {lyricsMode ? <div id="search-results" ref={results} role="region" aria-label={tr('Результаты по текстам', 'Lyrics results')}>
+      <LyricSearchResults query={query.trim() === settled ? settled : ''} pendingInput={query.trim() !== settled} />
+    </div> : <>
     <p className="sr-only" role="status">{waiting ? tr('Ищем музыку…', 'Searching for music…')
       : settled ? tr('Поиск завершён', 'Search complete') : ''}</p>
     <div id="search-results" ref={results} role="region" aria-label={tr('Результаты', 'Results')} aria-busy={waiting}>
@@ -174,6 +179,7 @@ export function SearchPage() {
         </div>}
       </section>)}
     </div>
+    </>}
   </div>;
 }
 

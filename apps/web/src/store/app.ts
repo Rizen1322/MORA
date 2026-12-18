@@ -1,3 +1,4 @@
+import { listeningTone, readListeningMode, rememberListeningMode, type ListeningMode } from '../lib/listening-modes.ts';
 import { create } from 'zustand';
 import { flushSync } from 'react-dom';
 import { PlayerController, type PlayerSnapshot } from '../audio/controller.ts';
@@ -70,6 +71,8 @@ interface AppState {
   providers: ProviderInfo[];
   providersLoaded: boolean;
   settings: AppSettings | null;
+  listeningMode: ListeningMode | null;
+  setListeningMode: (mode: ListeningMode | null) => void;
   player: PlayerSnapshot;
   toasts: Toast[];
   upload: UploadJob | null;
@@ -142,6 +145,18 @@ export const useApp = create<AppState>((set, get) => ({
   providers: [],
   providersLoaded: false,
   settings: null,
+  listeningMode: readListeningMode(),
+  setListeningMode: (mode) => {
+    const { settings, listeningMode } = get();
+    if (!settings) return;
+    const { playback, tone } = settings.sound;
+    if (!mode || !listeningMode || mode.reverbMix !== listeningMode.reverbMix)
+      controller.setTone(listeningTone(tone, mode));
+    if (!mode || !listeningMode || mode.speed !== listeningMode.speed || mode.semitones !== listeningMode.semitones)
+      controller.setPlayback(mode ?? playback);
+    set({ listeningMode: mode });
+    rememberListeningMode(mode);
+  },
   player: null as unknown as PlayerSnapshot,
   toasts: [],
   upload: null,
@@ -230,8 +245,8 @@ export const useApp = create<AppState>((set, get) => ({
       if (changed) controller.onSettingsChanged(s.automix.loudnessTarget);
       else controller.setLoudnessTarget(s.automix.loudnessTarget);
       controller.instantNext = s.automix.mixOnNext === false;
-      controller.setTone(s.sound.tone);
-      controller.setPlayback(s.sound.playback);
+      controller.setTone(listeningTone(s.sound.tone, get().listeningMode));
+      controller.setPlayback(get().listeningMode ?? s.sound.playback);
     } catch {
       /* offline */
     }
@@ -259,7 +274,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ settings: saved });
       controller.onSettingsChanged(saved.automix.loudnessTarget);
       controller.instantNext = saved.automix.mixOnNext === false;
-      controller.setPlayback(saved.sound.playback);
+      controller.setPlayback(get().listeningMode ?? saved.sound.playback);
     } catch (e) {
       get().toast(`Настройки не сохранены: ${(e as Error).message}`, 'error');
     }
@@ -269,7 +284,7 @@ export const useApp = create<AppState>((set, get) => ({
     if (!cur) return;
     settingsRevision++;
     const playback = sanitizePlayback(settings);
-    controller.setPlayback(playback);
+    controller.setPlayback(get().listeningMode ?? playback);
     set({ settings: { ...cur, sound: { ...cur.sound, playback } } });
     if (playbackTimer) clearTimeout(playbackTimer);
     playbackTimer = setTimeout(() => void get().saveSettings({ sound: get().settings!.sound }), 400);
@@ -278,7 +293,7 @@ export const useApp = create<AppState>((set, get) => ({
     const cur = get().settings;
     if (!cur) return;
     settingsRevision++;
-    controller.setTone(tone);
+    controller.setTone(listeningTone(tone, get().listeningMode));
     set({ settings: { ...cur, sound: { ...cur.sound, tone } } });
     if (toneTimer) clearTimeout(toneTimer);
     toneTimer = setTimeout(() => void get().saveSettings({ sound: { ...get().settings!.sound, tone } }), 400);

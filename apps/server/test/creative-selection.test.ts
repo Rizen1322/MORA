@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { creativeFinalists } from '../src/creative-selection.ts';
 import { creativePair } from '../../../packages/core/test/creative-fixtures.ts';
 import { CREATIVE_TRANSITION_STYLES, DJ_LAB_STYLES, planCreativeTransition, type TransitionPlan } from '@automix/core';
+import * as core from '@automix/core';
 import { AutoMixService } from '../src/automix.ts';
 import { openDb } from '../src/db.ts';
 import type { Library, TrackRow } from '../src/library.ts';
@@ -62,6 +63,28 @@ it('uses the recipes in desktop planning and rechecks a cached unchecked recipe 
     expect(read).not.toHaveBeenCalled();
     const checked = await service.planChecked(from, 'B', read);
     expect(read).toHaveBeenCalled(); expect(checked.plan.id).toBe(result!.plan.id);
+    const render = vi.spyOn(core, 'chooseByRender');
+    try {
+      const pcm = { sampleRate: 48000, L: new Float32Array(16), R: new Float32Array(16) };
+      const ready = async () => ({ pcm, start: 0 });
+      let release!: (span: Awaited<ReturnType<typeof ready>>) => void;
+      const delayed = new Promise<Awaited<ReturnType<typeof ready>>>(resolve => { release = resolve; });
+      const timeout = await service.planChecked(from, 'B', () => delayed);
+      expect(timeout.plan.debug.renderCheck).toMatchObject({ skipped: 'render-timeout' });
+      release(await ready());
+      await Promise.resolve();
+      expect(render).not.toHaveBeenCalled();
+      render.mockRejectedValueOnce(new Error('render unavailable'));
+      const failed = await service.planChecked(from, 'B', ready);
+      expect(failed.plan.debug.renderCheck).toMatchObject({ skipped: 'render-failed' });
+      expect(service.plan(from, 'B').plan.debug.renderCheck).toMatchObject({ skipped: 'render-failed' });
+      render.mockResolvedValueOnce({ ...failed.plan, debug: { ...failed.plan.debug, renderCheck: { selected: 'baseline' } } });
+      const recovered = await service.planChecked(from, 'B', ready);
+      expect(recovered.plan.debug.renderCheck).toMatchObject({ selected: 'baseline' });
+      expect((await service.planChecked(from, 'B', ready)).cached).toBe(true);
+      expect(render).toHaveBeenCalledTimes(2);
+    } finally { render.mockRestore(); }
+
     await service.preplan('A99', 'B');
     expect(service.plan('A99', 'B').cached).toBe(true);
   } finally {

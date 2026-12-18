@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ state: {} as any, queueVersion: 1, heard: new Set<string>(), tracks: new Map<string, any>(), settings: { wave: { mood: 'normal', diversity: 'balanced', mode: 'normal' } } as any,
-  startWave: vi.fn(), callbacks: [] as (() => void)[], hold: vi.fn(), continueAs: vi.fn(), follow: vi.fn(), search: vi.fn(), related: vi.fn(), waveNext: vi.fn(), toast: vi.fn(),
+  desktopStart: vi.fn(), startWave: vi.fn(), callbacks: [] as (() => void)[], hold: vi.fn(), continueAs: vi.fn(), follow: vi.fn(), search: vi.fn(), related: vi.fn(), waveNext: vi.fn(), toast: vi.fn(),
   ensure: vi.fn(), play: vi.fn(), playTracks: vi.fn(), appListeners: [] as ((s: any, prev: any) => void)[] }));
-vi.mock('../src/store/app.ts', () => ({ controller: { startWave: h.startWave, unlockAudio: async () => {}, intentVersion: 1, get queueVersion() { return h.queueVersion }, get state() { return h.state }, get heard() { return h.heard },
+vi.mock('../src/store/app.ts', () => ({ controller: { get autonomousRadio() { return !!h.settings.desktop; }, startDesktopStation: h.desktopStart, startWave: h.startWave, unlockAudio: async () => {}, intentVersion: 1, get queueVersion() { return h.queueVersion }, get state() { return h.state }, get heard() { return h.heard },
   get currentEntry() { return h.state.queue[h.state.index] ?? null },
   holdQueueEnd: (label: string | null) => { h.hold(label); h.state = { ...h.state, continuation: label }; },
   continueAs: (...args: any[]) => { h.continueAs(...args); h.state = { ...h.state, context: args[0] }; },
@@ -111,6 +111,12 @@ describe('queue-end radio continuation', () => {
 });
 
 describe('similar and artist station buttons', () => {
+  it.each(['online', 'yandex'] as const)('resets %s without resuming the old seed or session', async kind => {
+    h.settings.desktop = true;
+    const { resetRadio } = await import('../src/lib/radio.ts');
+    await resetRadio(kind);
+    expect(h.desktopStart).toHaveBeenLastCalledWith({ kind });
+  });
   it('uses the exact Yandex artist or track without adding liked seeds or an album suffix', async () => {
     h.settings.providers = [{ id: 'yandex', status: 'connected' }];
     const { startArtistRadio, startSimilar } = await import('../src/lib/radio.ts');

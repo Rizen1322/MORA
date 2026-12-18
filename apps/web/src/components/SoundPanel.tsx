@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { listeningModes, sameMode } from '../lib/listening-modes.ts';
 import { FloppyDisk, Trash, X } from '@phosphor-icons/react';
 import { BUILTIN_PRESETS, EQ_BANDS, EQ_MAX_DB, FLAT_TONE, type ToneSettings } from '@automix/core';
 import { controller, useApp } from '../store/app.ts';
@@ -22,7 +23,9 @@ export function SoundPanel() {
   const isEn = language === 'en';
   const settings = useApp((s) => s.settings);
   const setTone = useApp((s) => s.setTone);
-  const setPlayback = useApp((s) => s.setPlayback);
+  const savePlayback = useApp((s) => s.setPlayback);
+  const mode = useApp(s => s.listeningMode);
+  const choose = useApp(s => s.setListeningMode);
   const save = useApp((s) => s.saveSettings);
   const setPanel = useApp((s) => s.setPanel);
   const sampleRate = useApp((s) => s.player.sampleRate) || 48000;
@@ -32,6 +35,14 @@ export function SoundPanel() {
   const presets = settings.sound.presets;
   const liveTone = () => useApp.getState().settings?.sound.tone ?? tone;
   const update = (patch: Partial<ToneSettings>) => setTone({ ...liveTone(), ...patch });
+  const playback = mode ?? settings.sound.playback;
+  const room = mode ? mode.reverbMix : tone.reverbMix ?? 0;
+  const setPlayback = (value: typeof settings.sound.playback) =>
+    mode ? choose({ ...mode, ...value }) : savePlayback(value);
+  const setRoom = (reverbMix: number) => mode
+    ? choose({ ...mode, reverbMix })
+    : update({ enabled: reverbMix > 0 || tone.enabled, reverbMix });
+  const selected = listeningModes.find(p => sameMode(mode, p));
   const setBand = (i: number, v: number) => update({ enabled: true, gains: liveTone().gains.map((g, j) => (j === i ? Math.max(-EQ_MAX_DB, Math.min(EQ_MAX_DB, Math.round(v * 2) / 2)) : g)) });
   const all = [...BUILTIN_PRESETS, ...presets];
   const current = all.find((p) => p.gains.every((g, i) => Math.abs(g - tone.gains[i]) < 0.05))?.name ?? '';
@@ -44,11 +55,31 @@ export function SoundPanel() {
       </div>
       <div className="queue-scroll sound-scroll">
         <div className="sound-field">
-          <div className="sound-row"><span>{tr('Скорость', 'Speed')}</span><span className="tnum small">{isEn ? settings.sound.playback.speed.toFixed(2) : settings.sound.playback.speed.toFixed(2).replace('.', ',')}×</span></div>
-          <input className="range" type="range" min={.8} max={1.2} step={.01} value={settings.sound.playback.speed} style={rangeFill(settings.sound.playback.speed, .8, 1.2)} aria-label={tr('Скорость воспроизведения', 'Playback speed')} onChange={(e) => setPlayback({ ...settings.sound.playback, speed: Number(e.target.value) })} onDoubleClick={() => setPlayback({ ...settings.sound.playback, speed: 1 })} />
-          <div className="sound-row"><span>{tr('Высота тона', 'Pitch')}</span><span className="tnum small">{settings.sound.playback.semitones > 0 ? '+' : ''}{settings.sound.playback.semitones} {tr('пт', 'st')}</span></div>
-          <input className="range" type="range" min={-6} max={6} step={.5} value={settings.sound.playback.semitones} style={rangeFill(settings.sound.playback.semitones, -6, 6)} aria-label={tr('Высота тона', 'Pitch')} onChange={(e) => setPlayback({ ...settings.sound.playback, semitones: Number(e.target.value) })} onDoubleClick={() => setPlayback({ ...settings.sound.playback, semitones: 0 })} />
-          <div className="sound-row"><span className="caption muted">{tr('Независимые настройки · вместе с AutoMix', 'Independent controls · works with AutoMix')}</span><button className="btn btn-ghost btn-sm" onClick={() => setPlayback({ speed: 1, semitones: 0 })}>{tr('Сбросить', 'Reset')}</button></div>
+          <div className="sound-row">
+            <strong>{tr('Режим звучания', 'Listening mode')}</strong>
+            <span className="caption muted" aria-live="polite">{mode ? selected?.name ?? tr('Свой вариант', 'Custom') : tr('Мои настройки', 'My settings')}</span>
+          </div>
+          <div className="listening-modes" role="group" aria-label={tr('Режим звучания', 'Listening mode')}>
+            <button type="button" aria-pressed={!mode} onClick={() => choose(null)}>{tr('Мои настройки', 'My settings')}</button>
+            {listeningModes.map(p => <button key={p.name} type="button" aria-pressed={p === selected}
+              onClick={() => choose(p === selected ? null : p)}>{p.name}</button>)}
+          </div>
+          {mode && <span className="caption muted">{tr('Скорость, тон и реверберация меняются отдельно от ваших настроек.', 'Speed, pitch and reverb are separate from your settings.')}</span>}
+        </div>
+        <div className="sound-field">
+          <div className="sound-row"><span>{tr('Скорость', 'Speed')}</span><span className="tnum small">{isEn ? playback.speed.toFixed(2) : playback.speed.toFixed(2).replace('.', ',')}×</span></div>
+          <input className="range" type="range" min={.8} max={1.2} step={.01} value={playback.speed} style={rangeFill(playback.speed, .8, 1.2)} aria-label={tr('Скорость воспроизведения', 'Playback speed')} onChange={(e) => setPlayback({ ...playback, speed: Number(e.target.value) })} onDoubleClick={() => setPlayback({ ...playback, speed: 1 })} />
+          <div className="sound-row"><span>{tr('Высота тона', 'Pitch')}</span><span className="tnum small">{playback.semitones > 0 ? '+' : ''}{playback.semitones} {tr('пт', 'st')}</span></div>
+          <input className="range" type="range" min={-6} max={6} step={.5} value={playback.semitones} style={rangeFill(playback.semitones, -6, 6)} aria-label={tr('Высота тона', 'Pitch')} onChange={(e) => setPlayback({ ...playback, semitones: Number(e.target.value) })} onDoubleClick={() => setPlayback({ ...playback, semitones: 0 })} />
+          <div className="sound-row"><span>{tr('Реверберация', 'Reverb')}</span><span className="small tnum">{Math.round(room * 100)} %</span></div>
+          <input className="range" type="range" min={0} max={.35} step={.01} value={room} style={rangeFill(room, 0, .35)} aria-label={tr('Реверберация', 'Reverb')} onChange={e => setRoom(Number(e.target.value))} onDoubleClick={() => setRoom(0)} />
+          <div className="sound-row">
+            <span className="caption muted">{tr('Скорость, тон и пространство', 'Speed, pitch and space')}</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => {
+              if (mode) choose({ speed: 1, semitones: 0, reverbMix: 0 });
+              else { savePlayback({ speed: 1, semitones: 0 }); setRoom(0); }
+            }}>{tr('Сбросить', 'Reset')}</button>
+          </div>
         </div>
         <div className="sound-row"><span>{tr('Эквалайзер', 'Equalizer')}</span><Switch checked={tone.enabled} onChange={(v) => update({ enabled: v })} label={tr('Эквалайзер', 'Equalizer')} /></div>
         <div className="sound-presets">
@@ -84,11 +115,6 @@ export function SoundPanel() {
           <input className="range" type="range" min={-1} max={1} step={0.05} value={tone.balance} style={rangeFill(tone.balance, -1, 1)} aria-label={tr('Баланс', 'Balance')} onChange={(e) => update({ enabled: true, balance: Number(e.target.value) })} onDoubleClick={() => update({ balance: 0 })} />
         </div>
         <div className="sound-row"><span>{tr('Моно', 'Mono')}</span><Switch checked={tone.mono} onChange={(v) => update({ enabled: true, mono: v })} label={tr('Моно', 'Mono')} /></div>
-        <div className="sound-field">
-          <div className="sound-row"><span>{tr('Пространство', 'Space')}</span><span className="small tnum">{Math.round((tone.reverbMix ?? 0) * 100)} %</span></div>
-          <input className="range" type="range" min={0} max={.35} step={.01} value={tone.reverbMix ?? 0} style={rangeFill(tone.reverbMix ?? 0, 0, .35)} aria-label={tr('Реверберация', 'Reverb')} onChange={(e) => update({ enabled: true, reverbMix: Number(e.target.value) })} onDoubleClick={() => update({ reverbMix: 0 })} />
-          <p className="caption muted">{tr('Небольшая стереокомната. На нуле исходный звук; ограничитель пиков остаётся последним в цепи.', 'Subtle stereo room. Zero keeps the dry signal; the peak limiter stays last in the chain.')}</p>
-        </div>
         <div className="sound-row"><span>{tr('Выравнивание громкости', 'Loudness normalization')}</span>
           <select className="select" aria-label={tr('Выравнивание громкости', 'Loudness normalization')} value={settings.automix.loudnessTarget === null ? 'off' : String(settings.automix.loudnessTarget)}
             onChange={(e) => void save({ automix: { ...settings.automix, loudnessTarget: e.target.value === 'off' ? null : Number(e.target.value) } })}>

@@ -1,0 +1,48 @@
+.mp-ivory { --paper: #f9edd4; --ink: #412925; --stamp: #af3b20; }
+.mp-night { --paper: #222641; --ink: #f5f2ff; --stamp: #b6baff; }
+.mp-rose { --paper: #ffc0ca; --ink: #441833; --stamp: #9c1746; }
+.mp-paper {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 22px;
+  border-radius: 6px;
+  text-align: center;
+  font: 15px/1.35 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.mp-paper .mp-postmark { display: flex; justify-content: space-between; align-items: center; color: var(--stamp); font: bold 12px monospace; }
+.mp-postmark b { letter-spacing: .22em; }
+.mp-paper .mp-sleeve {
+  width: 67%;
+  aspect-ratio: 1;
+  background: repeating-radial-gradient(circle, var(--ink) 0 3px, var(--stamp) 4px);
+  display: grid;
+  place-items: center;
+  margin: 22px auto;
+  position: relative;
+  box-shadow: 0 7px 12px #16030822;
+  transform: rotate(-3deg);
+}
+.mp-sleeve img { display: block; width: 100%; height: 100%; }
+.mp-sleeve span { color: var(--paper); background: var(--stamp); padding: 12%; font: italic 36px Georgia, serif; border-radius: 50%; }
+.mp-sleeve::after {
+  content: '♫';
+  position: absolute;
+  right: -17%;
+  bottom: -5%;
+  background: var(--paper);
+  border: 3px double var(--stamp);
+  color: var(--stamp);
+  border-radius: 50%;
+  font-size: 24px;
+  line-height: 48px;
+  width: 48px;
+  transform: rotate(18deg);
+}
+.mp-paper .mp-title { font: bold 24px/1.1 Georgia, serif; }
+.mp-paper .mp-artist { color: var(--stamp); margin-top: 6px; font-weight: 600; }
+.mp-paper .mp-quote { margin-top: 16px; font: italic 19px/1.25 Georgia, serif; }
+.mp-paper .mp-message { border-top: 1px dashed var(--stamp); margin-top: 18px; padding-top: 14px; white-space: pre-line; }

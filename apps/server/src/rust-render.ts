@@ -34,7 +34,7 @@ export async function renderRust(a: StereoPcm, b: StereoPcm, plan: TransitionPla
   return { ...rendered, L: decode(rendered.L), R: decode(rendered.R) };
 }
 
-export async function measureRust(plan: TransitionPlan, a: PcmSpan, b: PcmSpan): Promise<RenderMetrics | null> {
+export async function measureRust(plan: TransitionPlan, a: PcmSpan, b: PcmSpan, signal?: AbortSignal): Promise<RenderMetrics | null> {
   if (
     plan.loopA ||
     plan.loopB ||
@@ -53,5 +53,5 @@ export async function measureRust(plan: TransitionPlan, a: PcmSpan, b: PcmSpan):
   }
   const shifted = { ...plan, aExit: plan.aExit - a.start, bEntry: plan.bEntry - b.start,
     tapeStopA: plan.tapeStopA ? { ...plan.tapeStopA, start: plan.tapeStopA.start - a.start, end: plan.tapeStopA.end - a.start } : undefined };
-  return rustComputeAsync<RenderMetrics | null>('render', { ...request(a.pcm, b.pcm, shifted, 6, 6, DEFAULT_PLAYBACK), measure: true, plan: shifted });
+  return rustComputeAsync<RenderMetrics | null>('render', { ...request(a.pcm, b.pcm, shifted, 6, 6, DEFAULT_PLAYBACK), measure: true, plan: shifted }, signal);
 }

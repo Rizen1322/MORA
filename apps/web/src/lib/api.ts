@@ -669,6 +669,10 @@ export const api = {
   publicRadio: (videoId: string, signal?: AbortSignal) => req<{ items: PublicTrack[] }>('GET', `/api/public/radio/${encodeURIComponent(videoId)}`, undefined, signal),
   saveTrack: (id: string, saved = true) => req<{ ok: true }>('POST', `/api/tracks/${id}/save`, { saved }),
   lyrics: (id: string, refresh = false, signal?: AbortSignal) => req<Lyrics>('GET', `/api/tracks/${id}/lyrics${refresh ? '?refresh=1' : ''}`, undefined, signal),
+  searchLyrics: (query: string, signal?: AbortSignal) => req<{
+    indexedTracks: number;
+    items: { trackId: string; recordingId: string; text: string; position: number | null; start: number; end: number }[];
+  }>('GET', `/api/lyrics/search?${new URLSearchParams({ q: query })}`, undefined, signal),
   setLyricsOffset: (id: string, offsetMs: number) => req<{ ok: true }>('PUT', `/api/tracks/${id}/lyrics/offset`, { offsetMs }),
   saveLyrics: (id: string, body: { text: string; translation: string; romanized: string; target: 'library' | 'sidecar' | 'tags' }) =>
     req<Lyrics>('PUT', `/api/tracks/${id}/lyrics/edit`, body),
@@ -745,6 +749,7 @@ export const api = {
       typeof target === 'string' ? { hash: target } : target,
     ),
   statistics: () => req<LibraryStatistics>('GET', '/api/library/statistics'),
+  musicPassport: () => req<import('./music-passport.ts').MusicPassport>('GET', '/api/library/music-passport'),
   yearInReview: (year: number) => req<YearInReview>('GET', `/api/library/year-in-review?year=${year}`),
   yandexPlaylists: () => req<{ playlists: { kind: string; name: string; count: number }[] }>('GET', '/api/providers/yandex/playlists'),
   importYandexPlaylist: (kind: string) => req<{ id: string; count: number; unavailable: number }>('POST', `/api/providers/yandex/playlists/${kind}/import`),
@@ -764,11 +769,12 @@ export const api = {
   reanalyze: (id: string) => req('POST', `/api/tracks/${id}/analyze`),
   focus: (b: { current?: string | null; next?: string[]; candidates?: string[] }) => req('POST', '/api/analysis/focus', b),
   rebuildVocals: (id: string) => req<{ status: string; quality?: { status: string; progress?: number; error?: string } }>('POST', `/api/tracks/${encodeURIComponent(id)}/stems/rebuild`),
-  prepare: (id: string, sampleRate: number, role: 'current' | 'next' | 'candidate') =>
-    req<{ totalFrames: number; complete: boolean; analysis: string }>('POST', `/api/tracks/${id}/prepare`, { sampleRate, role }),
+  prepare: (id: string, sampleRate: number, role: 'current' | 'next' | 'candidate', signal?: AbortSignal) =>
+    req<{ totalFrames: number; complete: boolean; analysis: string }>('POST', `/api/tracks/${id}/prepare`, { sampleRate, role }, signal),
   djStyles: () => req<{ styles: DjStyleInfo[]; profiles: DjProfileInfo[] }>('GET', '/api/automix/dj-styles'),
-  plan: (from: string, to: string, edgeOrStyle?: { playlistId: string; fromItemId: number; toItemId: number } | string, style?: string, albumPair = false) => {
+  plan: (from: string, to: string, edgeOrStyle?: { playlistId: string; fromItemId: number; toItemId: number } | string, style?: string, albumPair = false, signal?: AbortSignal, urgent = false) => {
     const query = new URLSearchParams({ from, to });
+    if (urgent) query.set('urgent', '1');
     if (albumPair) query.set('albumPair', '1');
     if (typeof edgeOrStyle === 'string') {
       if (edgeOrStyle) query.set('style', edgeOrStyle);
@@ -778,7 +784,7 @@ export const api = {
       query.set('toItemId', String(edgeOrStyle.toItemId));
     }
     if (style) query.set('style', style);
-    return req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('GET', `/api/automix/plan?${query}`);
+    return req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('GET', `/api/automix/plan?${query}`, undefined, signal);
   },
   phrasePlan: (from: string, to: string, recipe?: PhraseMixRecipe) => req<{ plan: TransitionPlan; cached: boolean; pending: string[] }>('POST', '/api/automix/phrase-plan', { from, to, recipe }),
   phraseRecipe: (edge: TransitionRecipeContext) => req<{ recipe: PhraseMixRecipe | null; stale?: boolean; audioHashes: { a: string; b: string } }>('GET', `/api/automix/recipe?${new URLSearchParams({ playlistId: edge.playlistId, fromItemId: String(edge.fromItemId), toItemId: String(edge.toItemId) })}`),

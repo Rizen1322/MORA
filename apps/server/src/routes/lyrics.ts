@@ -9,6 +9,7 @@ import { kvGet, kvSet } from '../db.ts';
 import { findLyrics, lyricsFromText, sanitizeLyrics, sidecarLyrics, type Lyrics, type TimedLyricLine } from '../lyrics.ts';
 import { YandexProvider } from '../providers/yandex.ts';
 import { networkFetch } from '../rust-network.ts';
+import { createLyricSearch, type LyricSearchDocument } from '../lyrics-search.ts';
 
 const lyricKey = (hash: string) => hash.replace(/[^a-zA-Z0-9]/g, '_');
 
@@ -19,6 +20,88 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
   const { lib, db } = s;
   const dir = path.join(s.cfg.dataDir, 'cache', 'lyrics');
   const pending = new Map<string, Promise<Lyrics>>();
+  let searchIndex: { value: ReturnType<typeof createLyricSearch>; expires: number } | undefined;
+  let buildingIndex: Promise<ReturnType<typeof createLyricSearch>> | undefined;
+  let searchRevision = 0;
+  const invalidateSearch = () => { searchRevision++; searchIndex = undefined; };
+  const unsubscribe = s.events?.on?.(event => {
+    if (event.type === 'library' || event.type === 'lyrics') invalidateSearch();
+  });
+  if (unsubscribe) app.addHook('onClose', (_app, done) => { unsubscribe(); done(); });
+
+  let localTags = new Map<string, { size: number; modified: number; text?: string }>();
+  const buildLyricsSearch = async () => {
+    const revision = searchRevision;
+    const tracks = lib.all();
+    const byId = new Map(tracks.map(track => [track.id, track]));
+    const bindings = db.prepare('SELECT track_id, asset_id FROM track_bindings').all() as { track_id: string; asset_id: string }[];
+    const assets = new Map(bindings.map(row => [row.track_id, row.asset_id]));
+    const localSources = db.prepare("SELECT track_id, path FROM track_sources WHERE kind <> 'remote' AND path IS NOT NULL ORDER BY id").all() as { track_id: string; path: string }[];
+    const localPaths = new Map(localSources.reverse().map(row => [row.track_id, row.path]));
+    const reads = new Map<string, Promise<Lyrics | null>>();
+    const newTags = new Map<string, { size: number; modified: number; text?: string }>();
+    const readTag = async (local: string) => {
+      const info = await fsp.stat(local).catch(() => null);
+      if (!info?.isFile()) return undefined;
+      const last = localTags.get(local);
+      if (last?.size === info.size && last.modified === info.mtimeMs) {
+        newTags.set(local, last);
+        return last.text;
+      }
+      const text = await parseFile(local, { skipCovers: true })
+        .then(result => result.common.lyrics?.find(item => !!item.text)?.text).catch(() => undefined);
+      newTags.set(local, { size: info.size, modified: info.mtimeMs, text });
+      return text;
+    };
+    const read = async (hash: string, local: string | undefined): Promise<Lyrics | null> => {
+      const key = lyricKey(hash);
+      const edit = kvGet<Lyrics | null>(db, `lyricsEdit:${key}`, null);
+      if (edit) return edit;
+      const sidecar = local ? await sidecarLyrics(local).catch(() => null) : null;
+      if (sidecar) return sidecar;
+      const cached = await fsp.readFile(path.join(dir, `${key}.json`), 'utf8')
+        .then(raw => sanitizeLyrics((JSON.parse(raw) as { lyrics: Lyrics }).lyrics))
+        .catch(() => null);
+      if (cached?.status === 'synced') return cached;
+      const lines = s.stems.wordLyrics(hash);
+      if (lines?.length) return { status: 'synced', source: null, lines, plain: lines.map(line => line.text).join('\n') };
+      const tag = local ? await readTag(local) : undefined;
+      return tag ? lyricsFromText(tag, 'tag') : cached;
+    };
+    const documents: LyricSearchDocument[] = [];
+    for (let i = 0; i < tracks.length; i += 8) {
+      const batch = await Promise.all(tracks.slice(i, i + 8).map(async track => {
+        const media = byId.get(assets.get(track.id) ?? track.id) ?? track;
+        const hash = media.content_hash;
+        if (!hash) return null;
+        const local = localPaths.get(media.id);
+        const readKey = JSON.stringify([hash, local]);
+        let job = reads.get(readKey);
+        if (!job) { job = read(hash, local); reads.set(readKey, job); }
+        const lyrics = await job;
+        return lyrics?.status && lyrics.status !== 'none'
+          ? { trackId: track.id, recordingId: media.id, offsetMs: kvGet<number>(db, `lyricsOffset:${lyricKey(hash)}`, 0), lyrics }
+          : null;
+      }));
+      documents.push(...batch.filter(document => document !== null));
+    }
+    const value = createLyricSearch(documents);
+    localTags = newTags;
+    if (revision === searchRevision) searchIndex = { value, expires: Date.now() + 60_000 };
+    return value;
+  };
+
+  app.get<{ Querystring: { q?: string } }>('/api/lyrics/search', async (req, reply) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (query.length > 200) return reply.code(400).send({ error: 'Search query is too long' });
+    if (!/[\p{L}\p{N}]/u.test(query)) return { items: [], indexedTracks: 0 };
+    if (!searchIndex || searchIndex.expires <= Date.now()) {
+      buildingIndex ??= buildLyricsSearch().finally(() => { buildingIndex = undefined; });
+      const index = await buildingIndex;
+      return { items: index.find(query), indexedTracks: index.indexedTracks };
+    }
+    return { items: searchIndex.value.find(query), indexedTracks: searchIndex.value.indexedTracks };
+  });
   const present = (rawLyrics: Lyrics, hash: string, offsetMs: number) => {
     const lyrics = sanitizeLyrics(rawLyrics);
     const wordLines: TimedLyricLine[] | null = lyrics.source === 'edit' || lyrics.lines.some(line => line.words?.length)
@@ -77,6 +160,7 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
       if (lyrics.status === 'none' && cached && cached.status !== 'none') lyrics = cached;
       await fsp.writeFile(tmp, JSON.stringify({ at: Date.now(), version: 4, lyrics }));
       await fsp.rename(tmp, file);
+      invalidateSearch();
       return lyrics;
     };
     // Full-screen and sidebar panels may request the same recording together.
@@ -134,6 +218,7 @@ export function registerLyricsRoutes(app: FastifyInstance, s: Services): void {
     if (!media) return reply.code(404).send({ error: 'трек не найден' });
     if (!Number.isFinite(ms) || Math.abs(ms) > 30000) return reply.code(400).send({ error: 'сдвиг вне диапазона ±30 с' });
     kvSet(db, `lyricsOffset:${media.content_hash.replace(/[^a-zA-Z0-9]/g, '_')}`, Math.round(ms));
+    invalidateSearch();
     return { ok: true };
   });
 

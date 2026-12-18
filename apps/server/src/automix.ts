@@ -210,7 +210,7 @@ export class AutoMixService {
   /** P10: a full-mix pair (a voice unknown) renders its finalists on PCM that is already decoding and
    * keeps the planner's choice unless it fails technically. Without that PCM the planner's choice is
    * cached marked as unchecked and checked by a later request; other pairs behave exactly like plan(). */
-  async planChecked(fromId: string, toId: string, read: (trackId: string, from: number, to: number) => Promise<PcmSpan | null>, preferredStyle?: DjLabStyleId, albumPair = false): Promise<{ plan: TransitionPlan; cached: boolean; pending: string[] }> {
+  async planChecked(fromId: string, toId: string, read: (trackId: string, from: number, to: number) => Promise<PcmSpan | null>, preferredStyle?: DjLabStyleId, albumPair = false, urgent = false): Promise<{ plan: TransitionPlan; cached: boolean; pending: string[] }> {
     // Album order belongs to this queue, even when a guest artist or alternate recording has different tags.
     // Keep this decision out of the global pair cache.
     if (albumPair) {
@@ -233,7 +233,7 @@ export class AutoMixService {
     }
     const cached = this.prepare(fromId, toId);
     const unchecked = 'plan' in cached && !!(cached.plan.debug.renderCheck as { skipped?: string } | undefined)?.skipped;
-    if ('plan' in cached && !unchecked) return cached;
+    if ('plan' in cached && (!unchecked || urgent || process.env.MORA_POWER_SAVER === '1')) return cached;
     const lockedStyle = unchecked ? (cached.plan.debug?.djLab as { style?: DjLabStyleId } | undefined)?.style : undefined;
     const r = unchecked ? this.prepare(fromId, toId, true) : cached;
     if ('plan' in r) return r;
@@ -247,18 +247,35 @@ export class AutoMixService {
       if (!r.pending.length) this.store(r.key, finalists[0], r.a.content_hash, r.b.content_hash);
       return { plan: finalists[0], cached: false, pending: r.pending };
     }
+    // Share one deadline across PCM readiness and all render attempts. Only the
+    // winning branch writes cache state, even if an outstanding read resolves late.
     const spans = finalistSpans(finalists);
-    // iPhone hot or in Low Power Mode (set by apps/mobile): the 2-5 renders wait like missing PCM does
-    const saver = process.env.MORA_POWER_SAVER === '1';
-    const [sa, sb] = saver ? [null, null] : await Promise.all([read(fromId, ...spans.a), read(toId, ...spans.b)]).catch(() => [null, null]);
-    if (!sa || !sb || sa.pcm.sampleRate !== sb.pcm.sampleRate) {
-      if (unchecked) return cached as { plan: TransitionPlan; cached: true; pending: string[] };
-      const skipped = { ...finalists[0], debug: { ...finalists[0].debug, renderCheck: { policy: 'render-finalists-2', skipped: 'pcm-not-ready' } } };
-      this.store(r.key, skipped, r.a.content_hash, r.b.content_hash);
-      return { plan: skipped, cached: false, pending: r.pending };
+    const abort = new AbortController();
+    const check = async () => {
+      const [sa, sb] = await Promise.all([read(fromId, ...spans.a), read(toId, ...spans.b)]);
+      if (abort.signal.aborted || !sa || !sb || sa.pcm.sampleRate !== sb.pcm.sampleRate) return null;
+      return chooseByRender(finalists, sa, sb, rustCorePath() ? measureRust : undefined, abort.signal);
+    };
+    let plan: TransitionPlan | null = null;
+    let skipped = 'pcm-not-ready';
+    if (process.env.MORA_POWER_SAVER !== '1' && !urgent) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const deadline = new Promise<null>(resolve => {
+          timer = setTimeout(() => { skipped = 'render-timeout'; abort.abort(); resolve(null); }, 1500);
+        });
+        plan = await Promise.race([check(), deadline]);
+      } catch {
+        skipped = 'render-failed';
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    let plan = finalists[0];
-    try { plan = await chooseByRender(finalists, sa, sb, rustCorePath() ? measureRust : undefined); } catch { /* a failed check keeps the planner's choice */ }
+    if (!plan) {
+      if (unchecked && skipped === 'pcm-not-ready') return cached as { plan: TransitionPlan; cached: true; pending: string[] };
+      const base = 'plan' in cached ? cached.plan : finalists[0];
+      plan = { ...base, debug: { ...base.debug, renderCheck: { policy: 'render-finalists-3', skipped } } };
+    }
     this.store(r.key, plan, r.a.content_hash, r.b.content_hash);
     return { plan, cached: false, pending: r.pending };
   }
@@ -282,7 +299,7 @@ export class AutoMixService {
     const feedback = this.ratingStats();
     const key = fnv1a(
       // Invalidate automatic choices while preserving the exact IDs of listener-approved plans.
-      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-16-pro-dj-v8', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed, pa.genre, pb.genre,
+      [a.id, b.id, a.content_hash, b.content_hash, ANALYZER_VERSION, PLANNER_VERSION, 'transition-styles-16-pro-dj-v9', JSON.stringify(settings), pa.mixingAllowed, pb.mixingAllowed, pa.genre, pb.genre,
         ...(process.env.AUTOMIX_DESKTOP === '1' ? ['desktop-full-mix-1'] : []),
         a.album, b.album, pa.albumArtist, pb.albumArtist, a.track_no, b.track_no, a.disc_no, b.disc_no, !!pa.analysis, !!pb.analysis,
         // new ratings make new plans; without any the key stays as before

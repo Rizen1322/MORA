@@ -11,6 +11,7 @@ import { desktop } from '../lib/desktop.ts';
 import { createDesktopEngine, DesktopAudioContext, DesktopAnalyser } from './desktop-engine.ts';
 
 export type RepeatMode = 'off' | 'all' | 'one';
+import { stationContext } from '../lib/wave-focus.ts';
 import type { Origin, QueueEntry, PlayContext } from '../lib/queue-types.ts';
 export type { Origin, QueueEntry, PlayContext } from '../lib/queue-types.ts';
 
@@ -161,6 +162,7 @@ export class PlayerController {
   private current: Slot | null = null;
   private next: NextPrep | null = null;
   private preparing: Promise<void> | null = null;
+  private preparation: { abort: AbortController; manual: boolean; index: number | null; entryId?: string } | null = null;
   private preparationRevision = 0;
   private skipStreak = 0;
   private analysisRevision = 0;
@@ -306,7 +308,8 @@ export class PlayerController {
     return this.state.context?.type === 'album' && !this.state.shuffle && from?.origin === 'context' && to?.origin === 'context' && from.entryId !== to.entryId;
   }
 
-  private planPair(fromId: string, toId: string, from?: QueueEntry | null, to?: QueueEntry | null, style?: string) {
+  private planPair(fromId: string, toId: string, from?: QueueEntry | null, to?: QueueEntry | null, style?: string, signal?: AbortSignal, urgent = false) {
+    if (signal) return api.plan(fromId, toId, this.recipeEdge(from, to), style, this.albumPair(from, to), signal, urgent);
     if (this.albumPair(from, to)) return api.plan(fromId, toId, undefined, style, true);
     const edge = this.recipeEdge(from, to);
     if (style) return edge ? api.plan(fromId, toId, edge, style) : api.plan(fromId, toId, style);
@@ -375,7 +378,7 @@ export class PlayerController {
       this.set({ queue: (state.queue ?? []).map(e => ({ ...e, origin: e.origin ?? 'wave' })), index: state.index,
         context: context ?? state.context ?? null, repeat: 'off', shuffle: false });
       this.nativeStarting = false;
-      this.onNativeState(state); this.nativePoll(state.sampleRate); this.scheduleSave();
+      this.onNativeState(context ? { ...state, context } : state); this.nativePoll(state.sampleRate); this.scheduleSave();
     } catch (e) {
       if (nativeRevision === this.nativeRevision) { this.set({ error: (e as Error).message }); throw e; }
     } finally { if (nativeRevision === this.nativeRevision) { this.nativeStarting = false; this.set({ waveLoading: false, waveLoadingSource: null }); } }
@@ -599,7 +602,7 @@ export class PlayerController {
         }
         if (desktop?.nativeMix?.setStation) {
           const type = this.state.context?.type;
-          const station: NativeRadioConfig | null = type === 'wave' ? { kind: 'own' } : type === 'yandex-wave' ? { kind: 'yandex', yandexSessionId: current.yandexSessionId } : type === 'online-radio' ? { kind: 'online' } : null;
+          const station: NativeRadioConfig | null = type === 'wave' ? { kind: 'own' } : type === 'yandex-wave' ? { kind: 'yandex', yandexSessionId: current.yandexSessionId, ...(this.state.context?.id && /^(artist|track):\d+$/.test(this.state.context.id) ? { yandexSeed: this.state.context.id } : {}) } : type === 'online-radio' ? { kind: 'online' } : null;
           await desktop.nativeMix.setStation(station && station.kind === this.nativeStation?.kind ? this.nativeStation : station, this.state.context, queueToken);
         }
         if (revision !== this.nativeRevision || queueToken !== this.nativeQueueToken) return;
@@ -744,7 +747,10 @@ export class PlayerController {
     if (s.queue) this.nativeQueuePollRevision = s.queueRevision;
     const previousEntryId = this.state.queue[this.state.index]?.entryId;
     let queue = s.queue && s.station ? s.queue.map(e => ({ ...e, origin: e.origin ?? 'wave' as const })) : this.state.queue;
-    if (s.context && s.station) this.set({ context: s.context });
+    if (s.station) {
+      const context = stationContext(s.station, s.context, this.state.context);
+      if (context && context !== this.state.context) this.set({ context });
+    }
     for (const [i, raw] of [[s.index, s.currentTrack], [s.index + 1, s.nextTrack]] as const) {
       if (raw?.entryId) {
         let entry = queue.find(e => e.entryId === raw.entryId);
@@ -1026,11 +1032,11 @@ export class PlayerController {
 
   // ------------------------------------------------------------ data feeding
 
-  private async loadSlot(deck: number, entry: QueueEntry, cueSeconds: number, role: 'current' | 'next', gainDb: number | null, isRelevant = () => true): Promise<Slot> {
+  private async loadSlot(deck: number, entry: QueueEntry, cueSeconds: number, role: 'current' | 'next', gainDb: number | null, isRelevant = () => true, prepared?: Awaited<ReturnType<typeof api.prepare>>): Promise<Slot> {
     const t = this.track(entry.trackId);
     if (!t) throw new Error('трек не найден в медиатеке');
     if (t.status === 'missing') throw new ApiError(t.error ?? 'файл не найден', 410);
-    const prep = await api.prepare(t.id, this.sr, role);
+    const prep = prepared ?? await api.prepare(t.id, this.sr, role);
     // The old deck can still be fading after seek/skip. Keep its PCM intact
     // until that fade has completed, even when the next HTTP request is fast.
     while (this.retirements[deck]) await this.retirements[deck];
@@ -1142,7 +1148,7 @@ export class PlayerController {
     if (slot === this.current) this.set({ duration: totalFrames / this.sr });
   }
 
-  private async readChunks(slot: Slot, run: number[], part: PcmPart = 'original'): Promise<BufferedChunk[]> {
+  private async readChunks(slot: Slot, run: number[], part: PcmPart = 'original', signal = slot.abort.signal): Promise<BufferedChunk[]> {
     if (!run.length) return [];
     const start = run[0] * CHUNK_FRAMES;
     const frames = run.length * CHUNK_FRAMES;
@@ -1150,7 +1156,7 @@ export class PlayerController {
     const vocalStream = slot.vocals;
     const pin = part === 'vocals' && vocalStream.revision ? `&revision=${encodeURIComponent(vocalStream.revision)}` : '';
     const format = part === 'original' ? '&format=f32le' : '';
-    const res = await fetch(`/api/tracks/${slot.trackId}/${endpoint}?sr=${this.sr}&start=${start}&frames=${frames}${pin}${format}`, { signal: slot.abort.signal });
+    const res = await fetch(`/api/tracks/${slot.trackId}/${endpoint}?sr=${this.sr}&start=${start}&frames=${frames}${pin}${format}`, { signal });
     if (!res.ok) {
       let msg = `ошибка ${res.status}`;
       try {
@@ -1161,7 +1167,7 @@ export class PlayerController {
       throw new ApiError(msg, res.status);
     }
     const buf = await res.arrayBuffer();
-    if (slot.abort.signal.aborted) return [];
+    if (signal.aborted) return [];
     if (part === 'vocals') {
       if (slot.vocals !== vocalStream) throw new Error('Версия вокальной партии обновилась');
       const revision = res.headers?.get('X-Automix-Vocal-Revision');
@@ -1275,7 +1281,7 @@ export class PlayerController {
   // ---------------------------------------------------------------- playback
 
   async playTracks(trackIds: string[], startIndex: number, context: PlayContext, playlistEntryIds?: number[],
-    handoff?: { position: number; paused: boolean }): Promise<void> {
+    handoff?: { position: number; paused: boolean }, startPosition = 0): Promise<void> {
     this.queueRevision++;
     this.previewRevision++;
     this.resetWaveBuffer();
@@ -1301,8 +1307,12 @@ export class PlayerController {
     const startEntry = queue[index];
     const allowDisliked = !!startEntry && this.isDisliked(startEntry.trackId);
     if (handoff) await this.startAt(index, handoff.position, 'skip', handoff.paused, allowDisliked);
-    else if (allowDisliked) await this.startAt(index, 0, 'skip', false, true);
-    else await this.startAt(index, 0);
+    else {
+      const duration = startEntry && this.track(startEntry.trackId)?.duration;
+      const position = Number.isFinite(startPosition) ? Math.max(0, Math.min(startPosition, duration && duration > 0 ? duration : Infinity)) : 0;
+      if (allowDisliked) await this.startAt(index, position, 'skip', false, true);
+      else await this.startAt(index, position);
+    }
   }
 
   /**
@@ -1664,6 +1674,7 @@ export class PlayerController {
     }
     // Repeat-one may already have the current song prepared on the spare deck.
     // A manual Next advances the queue even though automatic playback repeats.
+    if (this.preparation && this.preparation.entryId !== this.state.queue[n]?.entryId) this.cancelPreparation();
     if (this.next && this.next.entry.entryId !== this.state.queue[n]?.entryId) this.invalidateNext();
     const request = { current: cur, generation: this.generation, revision: this.preparationRevision,
       quick: immediate || this.instantNext || reason === 'dislike' || this.next?.plan.debug.requested === true || this.next?.plan.method === 'skip_fade' };
@@ -1909,7 +1920,7 @@ export class PlayerController {
     const needed = (points: [number, number][] | undefined) => points?.some(([, gain]) => gain < 0.999);
     try {
       const [A, B] = await Promise.all([
-        needed(plan.vocalA) || plan.voiceEcho ? this.readChunks(cur, this.startupChunks(cur, plan.aExit, plan.duration), 'vocals') : [],
+        needed(plan.vocalA) || plan.voiceEcho ? this.readChunks(cur, this.startupChunks(cur, plan.aExit, plan.duration), 'vocals', AbortSignal.any([cur.abort.signal, next.abort.signal])) : [],
         needed(plan.vocalB) ? this.readChunks(next, this.startupChunks(next, plan.bEntry, plan.duration), 'vocals') : [],
       ]);
       return { plan, A, B };
@@ -2313,7 +2324,12 @@ export class PlayerController {
   private onQueueChanged(replacesFuture = true): void {
     if (replacesFuture) this.nativeQueueEditRevision++;
     this.scheduleSave();
-    this.preparationRevision++;
+    // Extending the tail should not restart an unchanged in-flight decoder.
+    const job = this.preparation;
+    const target = job ? this.nextIndex(job.manual) : null;
+    if (!job || target === null || target !== job.index || this.state.queue[target]?.entryId !== job.entryId) {
+      this.cancelPreparation();
+    }
     if (this.native) {
       if (this.nativePendingEntry && this.nativePendingIndex === null && this.state.queue[this.state.index]) {
         void this.nativeStartAt(this.state.index, this.state.position, 'skip', this.state.status === 'paused');
@@ -2350,9 +2366,17 @@ export class PlayerController {
     if (this.isWave()) void this.topUpWave();
   }
 
+  private cancelPreparation(): void {
+    this.preparationRevision++;
+    const abort = this.preparation?.abort;
+    this.preparation = null;
+    this.preparing = null;
+    abort?.abort();
+  }
+
   private invalidateNext(): void {
     this.nextRequest = null;
-    this.preparationRevision++;
+    this.cancelPreparation();
     if (!this.next) return;
     if (!this.state.transition?.active) {
       this.post({ cmd: 'disarm' });
@@ -2368,12 +2392,18 @@ export class PlayerController {
     if (this.preparing) return this.preparing;
     manual ||= this.nextRequest?.current === this.current;
     const revision = this.preparationRevision;
-    this.preparing = this.doPrepare(manual).finally(() => {
+    const abort = new AbortController();
+    const index = this.nextIndex(manual);
+    this.preparation = { abort, manual, index, entryId: this.state.queue[index ?? -1]?.entryId };
+    const task = this.doPrepare(manual, abort.signal).finally(() => {
+      if (this.preparation?.abort !== abort) return;
+      this.preparation = null;
       this.preparing = null;
       // Queue edits and a new playback command can arrive while HTTP is pending.
       if (revision !== this.preparationRevision && this.current && !this.next) void this.prepareNext();
     });
-    return this.preparing;
+    if (this.preparation?.abort === abort) this.preparing = task;
+    return task;
   }
 
   /** The next track stays queued while the service is unreachable; try again shortly. */
@@ -2396,7 +2426,7 @@ export class PlayerController {
     return false;
   }
 
-  private async doPrepare(manual = false): Promise<void> {
+  private async doPrepare(manual: boolean, signal: AbortSignal): Promise<void> {
     if (!this.current || this.next || this.startingGeneration === this.generation || this.skipStreak >= MAX_SKIPS) return;
     const cur = this.current;
     const gen = this.generation;
@@ -2407,25 +2437,39 @@ export class PlayerController {
     const n = this.nextIndex(manual);
     if (n === null) return;
     const entry = this.state.queue[n];
-    const isRelevant = () => gen === this.generation && this.current === cur && revision === this.preparationRevision &&
+    const isRelevant = () => !signal.aborted && gen === this.generation && this.current === cur && revision === this.preparationRevision &&
       this.state.queue[this.nextIndex(manual) ?? -1]?.entryId === entry.entryId;
+    // Start the decoder before asking for a render check. The response describes
+    // the pinned stream, not the finished recording. Reuse it when loading B.
+    let prepared: Awaited<ReturnType<typeof api.prepare>>;
+    try {
+      const t = this.track(entry.trackId);
+      if (!t || t.status === 'missing') throw new Error(t?.error ?? 'Трек недоступен');
+      prepared = await api.prepare(t.id, this.sr, 'next', signal);
+    } catch (e) {
+      if (!isRelevant()) return;
+      if (unreachable(e)) return this.retryPrepare(manual, isRelevant);
+      return this.skipNext(n, (e as Error).message);
+    }
+    if (!isRelevant() || this.next) return;
     let plan: TransitionPlan;
     let pending: string[] = [];
     const resourceRevision = (this.resourceRevisions.get(cur.trackId) ?? 0) + (this.resourceRevisions.get(entry.trackId) ?? 0);
     try {
-      const r = await this.planPair(cur.trackId, entry.trackId, this.currentEntry, entry);
+      const r = await this.planPair(cur.trackId, entry.trackId, this.currentEntry, entry, undefined, signal, manual || cur.totalFrames / this.sr - this.state.position < 4);
       plan = r.plan;
       pending = r.pending;
     } catch (e) {
+      if (!isRelevant()) return;
       if (unreachable(e)) return this.retryPrepare(manual, isRelevant);
-      if (isRelevant()) this.notify(`Не удалось спланировать переход: ${(e as Error).message}`, 'error');
+      this.notify(`Не удалось спланировать переход: ${(e as Error).message}`, 'error');
       return;
     }
     if (!isRelevant() || this.next) return;
     const otherDeck = 1 - cur.deck;
     let slot: Slot;
     try {
-      slot = await this.loadSlot(otherDeck, entry, plan.bEntry, 'next', plan.gainB, isRelevant);
+      slot = await this.loadSlot(otherDeck, entry, plan.bEntry, 'next', plan.gainB, isRelevant, prepared);
     } catch (e) {
       if (!isRelevant()) return;
       if (unreachable(e)) return this.retryPrepare(manual, isRelevant);
@@ -2438,16 +2482,20 @@ export class PlayerController {
     plan = this.fitPlan(plan);
     let buffered: BufferedChunk[];
     let vocals: BufferedVocals;
+    const release = () => this.releaseSlot(slot);
+    signal.addEventListener('abort', release, { once: true });
     try {
       [buffered, vocals] = await Promise.all([
         this.readChunks(slot, this.startupChunks(slot, plan.bEntry, plan.duration)),
         this.bufferVocals(cur, slot, plan),
       ]);
     } catch (e) {
-      if (!isRelevant()) return;
       this.releaseSlot(slot);
+      if (!isRelevant()) return;
       if (unreachable(e)) return this.retryPrepare(manual, isRelevant);
       return this.skipNext(n, (e as Error).message);
+    } finally {
+      signal.removeEventListener('abort', release);
     }
     if (!isRelevant() || slot.abort.signal.aborted) {
       this.releaseSlot(slot);
@@ -2470,7 +2518,7 @@ export class PlayerController {
     if (resourceRevision !== (this.resourceRevisions.get(cur.trackId) ?? 0) + (this.resourceRevisions.get(entry.trackId) ?? 0)) {
       this.onAnalysisDone(entry.trackId);
     } else if (renderSkipped(plan)) {
-      // P10: the server planned before B's PCM was decoding; B's deck is loading it now
+      // The decoder may not have reached the requested span on the first attempt.
       this.refreshPlan(cur, this.next, 1);
     }
   }
@@ -3003,7 +3051,7 @@ export class PlayerController {
       this.set({
         queue: items,
         index: items.length ? index : -1,
-        context: active?.context ?? saved?.context ?? null,
+        context: active?.station ? stationContext(active.station, active.context, saved?.context) ?? saved?.context ?? null : active?.context ?? saved?.context ?? null,
         shuffle: !!saved?.shuffle,
         repeat: active?.repeat ?? saved?.repeat ?? 'off',
         volume: systemVolume ? 1 : audio?.volume ?? saved?.volume ?? 0.9,
@@ -3024,7 +3072,7 @@ export class PlayerController {
         if (!active.station && desktop?.nativeMix?.setStation && (active.context || saved?.items.some(e => e.entryId === active.entryId))) {
           const context = this.state.context, type = context?.type;
           const station: NativeRadioConfig | null = type === 'online-radio' ? { kind: 'online' } : type === 'wave' ? { kind: 'own' }
-            : type === 'yandex-wave' ? { kind: 'yandex', yandexSessionId: items[index]?.yandexSessionId } : null;
+            : type === 'yandex-wave' ? { kind: 'yandex', yandexSessionId: items[index]?.yandexSessionId, ...(context?.id && /^(artist|track):\d+$/.test(context.id) ? { yandexSeed: context.id } : {}) } : null;
           if (station) await desktop.nativeMix.setStation(station, context, ...(active.queueToken === undefined ? [] : [active.queueToken]));
         }
       }

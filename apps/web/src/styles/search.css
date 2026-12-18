@@ -228,6 +228,19 @@
 .sound-row .select { max-width: 190px; }
 .sound-field { display: flex; flex-direction: column; gap: 6px; }
 .sound-field .range { width: 100%; }
+.listening-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0; }
+.listening-modes button {
+  min-height: 36px;
+  padding: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.listening-modes button:hover { border-color: var(--accent); }
+.listening-modes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.listening-modes button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 .sound-presets { display: flex; align-items: center; gap: 6px; }
 .sound-presets .select { flex: 1; min-width: 0; }
 .eq { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 2px; padding: 10px 4px; border-radius: 16px; background: var(--surface-2); transition: opacity 160ms var(--ease); }
@@ -345,3 +358,30 @@
 .library-facet button > span { min-width: 0; }
 .library-facet :is(strong,small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-facet small { color: var(--text-2); margin-top: 4px; }
+.lyric-search-row .search-row-main {
+  min-height: 48px;
+}
+
+.lyric-search-row .search-row-text {
+  flex: 1;
+}
+
+.lyric-search-row .search-row-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.lyric-search-line {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lyric-search-line mark {
+  color: inherit;
+  background: transparent;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}

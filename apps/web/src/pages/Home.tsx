@@ -18,6 +18,7 @@ import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { fmtTime, tracksWord } from '../lib/format.ts';
 import { ImportActions } from '../components/ImportActions.tsx';
 import { useT } from '../i18n/index.ts';
+import { WaveFocus } from '../components/WaveFocus.tsx';
 import { useWaveSource, yandexWaveAvailable, type MoraWaveSource } from '../lib/wave-source.ts';
 
 function greeting(en: boolean): string {
@@ -93,6 +94,7 @@ function MoraWaveHero({ source }: { source: MoraWaveSource }) {
           </div>
           <Radio size={20} aria-hidden="true" />
         </div>
+        {selectedActive && <WaveFocus context={p.context} busy={busy} />}
         <div className="hero-actions">
           <button className="home-play-button" aria-label={playLabel} title={playLabel}
             disabled={busy || (!selectedActive && (source === 'own' ? !tracks : source === 'yandex' && !connected))}

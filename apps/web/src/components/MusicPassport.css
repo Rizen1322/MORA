@@ -1,0 +1,161 @@
+.music-passport {
+  margin-block: 18px 22px;
+  padding: clamp(16px, 3vw, 30px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: radial-gradient(ellipse at 0 0, var(--accent-wash), transparent 55%), var(--surface-2);
+  min-width: 0;
+}
+.music-passport-header {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.music-passport-disc {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.music-passport h2 {
+  margin: 0;
+  font-size: clamp(20px, 3vw, 30px);
+  line-height: 1.15;
+}
+.music-passport h3,
+.music-passport h4,
+.music-passport p {
+  margin: 0;
+}
+.music-passport-header p,
+.music-passport-period-title p {
+  margin-top: 6px;
+}
+.music-passport .music-passport-feedback {
+  margin-top: 16px;
+}
+.music-passport-timeline {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin-block: 20px 16px;
+  align-items: stretch;
+}
+.music-passport-months {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
+}
+.music-passport-timeline button {
+  color: var(--text-2);
+  background: var(--surface-3);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.music-passport-months button {
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 2px;
+  font-size: 11px;
+}
+.music-passport-recent {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 12px;
+}
+.music-passport-timeline button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.music-passport-timeline button:focus-visible,
+.music-passport .icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.music-passport-bar {
+  height: 23px;
+  width: min(17px, 70%);
+  display: flex;
+  align-items: end;
+  border-bottom: 1px solid var(--line);
+}
+.music-passport-bar span {
+  width: 100%;
+  border-radius: 4px 4px 0 0;
+  background: var(--accent);
+}
+.music-passport-period-title h3 {
+  font-size: 19px;
+}
+.music-passport-change {
+  color: var(--text-2);
+}
+.music-passport-metrics,
+.music-passport-track-grid {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+}
+.music-passport-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.music-passport-track-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+.music-passport-metric,
+.music-passport-tracks {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.music-passport h4 {
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.music-passport ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 7px;
+}
+.music-passport-metric li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.music-passport-metric p {
+  margin-top: 7px;
+}
+.music-passport-tracks li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.music-passport-track-info {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.music-passport-tracks .icon-btn {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+}
+.music-passport-forgotten {
+  margin-top: 18px;
+}
+@media (max-width: 680px) {
+  .music-passport-timeline { grid-template-columns: 1fr; }
+  .music-passport-recent { justify-self: start; }
+  .music-passport-months { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .music-passport-metrics { grid-template-columns: 1fr; }
+}

@@ -43,6 +43,19 @@ async function yandexRadio(seed: Seed, relevant: () => boolean, keepCurrent = fa
   return true;
 }
 
+/** Reset must not resume a suspended artist/track queue from the same provider. */
+export async function resetRadio(kind: 'online' | 'yandex'): Promise<void> {
+  ++buttonRequest;
+  ++startRequest;
+  startAbort?.abort();
+  useRadio.setState({ loading: false, error: null });
+  if (controller.autonomousRadio) {
+    try { await controller.startDesktopStation({ kind }); }
+    catch (error) { useApp.getState().toast((error as Error).message, 'error'); }
+  } else if (kind === 'online') await startRadio();
+  else await controller.startWave('yandex');
+}
+
 /** Multi-seed service candidates, filtered/ranked locally with current reactions on every refill. */
 export async function startRadio(seed?: { title: string; artist: string }): Promise<void> {
   if (seed && useApp.getState().providers?.some(p => p.id === 'yandex' && p.status === 'connected')) {
@@ -56,7 +69,7 @@ export async function startRadio(seed?: { title: string; artist: string }): Prom
   if (controller.autonomousRadio) {
     const request = ++startRequest;
     useRadio.setState({ loading: true, error: null });
-    try { await controller.startDesktopStation({ kind: 'online', ...(seed ? { seed, anchor: 'seed' as const } : { resume: true }) }); }
+    try { await controller.startDesktopStation({ kind: 'online', ...(seed ? { seed, anchor: 'seed' as const } : { resume: true }) }, seed ? { type: 'online-radio', label: 'Похожее на «' + seed.title + '»' } : undefined); }
     catch (e) { if (request === startRequest) { const error = (e as Error).message; useRadio.setState({ error }); useApp.getState().toast(error, 'error'); } }
     finally { if (request === startRequest) useRadio.setState({ loading: false }); }
     return;
@@ -179,7 +192,7 @@ function followStation(found: Station, items: PublicTrack[], abort: AbortControl
  */
 let restoring = false, restoreRetryAt = 0;
 function restoreStation(): void {
-  if (session || restoring || useRadio.getState().loading || Date.now() < restoreRetryAt) return;
+  if (controller.autonomousRadio || session || restoring || useRadio.getState().loading || Date.now() < restoreRetryAt) return;
   const state = controller.state;
   if (state.context?.type !== 'online-radio' || state.index < 0 || state.queue.length - state.index - 1 > 4) return;
   const current = libraryTrack(state.queue[state.index]?.trackId ?? '');

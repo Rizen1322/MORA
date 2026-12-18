@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTOMIX_SETTINGS, sanitizeSound } from '@automix/core';
 import { api, type AppSettings } from '../src/lib/api.ts';
 import { useApp, controller } from '../src/store/app.ts';
+import { listeningModes, listeningTone, readListeningMode, sameMode } from '../src/lib/listening-modes.ts';
 
 vi.mock('../src/audio/engine.worklet.ts?worker&url', () => ({ default: '/engine.js' }));
 vi.mock('../src/lib/api.ts', async (original) => ({ ...await original<typeof import('../src/lib/api.ts')>(), api: { saveSettings: vi.fn(), settings: vi.fn() } }));
@@ -13,6 +14,46 @@ const settings = (): AppSettings => ({ automix: { ...DEFAULT_AUTOMIX_SETTINGS },
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('sound settings persistence', () => {
+  it('partially compensates room attenuation before limiting and respects the preamp ceiling', () => {
+    const tone = { ...settings().sound.tone, enabled: true, preampDb: -3 };
+    const room = listeningModes[4];
+    expect(listeningTone(tone, room).preampDb).toBeCloseTo(-.68, 2);
+    expect(listeningTone({ ...tone, preampDb: 5 }, room).preampDb).toBe(6);
+    expect(listeningTone(tone, listeningModes[0]).preampDb).toBe(-3);
+    expect(listeningTone(tone, null)).toBe(tone);
+  });
+  it('switches modes without overwriting the personal sound profile or reviving disabled EQ', async () => {
+    const saved = settings();
+    saved.sound.playback = { speed: .96, semitones: 1 };
+    saved.sound.tone = { ...saved.sound.tone, enabled: false, mono: true, gains: Array(10).fill(5), reverbMix: .1 };
+    useApp.setState({ settings: saved, listeningMode: null });
+    const tone = vi.spyOn(controller, 'setTone');
+    const playback = vi.spyOn(controller, 'setPlayback');
+    const choose = useApp.getState().setListeningMode;
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k), removeItem: (k: string) => storage.delete(k),
+      setItem: (k: string, value: string) => storage.set(k, value),
+    });
+    try {
+      for (const preset of listeningModes) {
+        expect(Math.abs(preset.speed - 2 ** (preset.semitones / 12))).toBeLessThan(.005);
+        choose(preset);
+        expect(sameMode(readListeningMode(), preset)).toBe(true);
+      }
+      const custom = { ...listeningModes[1], reverbMix: .2 };
+      choose(custom);
+      vi.mocked(api.settings).mockResolvedValueOnce(saved);
+      await useApp.getState().loadSettings();
+      expect(tone).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, mono: false, gains: Array(10).fill(0), reverbMix: .2 }));
+      expect(playback).toHaveBeenLastCalledWith(custom);
+      expect(useApp.getState().settings?.sound.playback.speed).toBe(.96);
+      choose(null);
+      expect(readListeningMode()).toBeNull();
+      expect(tone).toHaveBeenLastCalledWith(saved.sound.tone);
+      expect(playback).toHaveBeenLastCalledWith(saved.sound.playback);
+    } finally { vi.unstubAllGlobals(); useApp.setState({ listeningMode: null }); }
+  });
   it('keeps the saved equalizer instead of the stale desktop audio mirror', async () => {
     const saved = settings();
     saved.sound.tone = { ...saved.sound.tone, enabled: true, gains: [6, 4, 0, 0, 0, 0, 0, 0, 0, 0], preampDb: -3 };

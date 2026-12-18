@@ -40,6 +40,20 @@ beforeEach(() => {
     context: { type: 'library', label: 'Old library' }, repeat: 'off', shuffle: false, volume: .2 });
 });
 
+it('retains the saved artist label when native recovery only has the station seed', async () => {
+  const current = entry('old');
+  const context = { type: 'yandex-wave', id: 'artist:42', label: 'В стиле: DVRST' };
+  vi.mocked(api.queue).mockResolvedValue({ items: [current], index: 0, context });
+  bridge.nativeMix.state.mockResolvedValue(state(current, {
+    queue: [current], playing: false, context: { type: 'yandex-wave', label: 'Моя волна Яндекса' },
+    station: { kind: 'yandex', yandexSeed: 'artist:42', yandexSessionId: 'original' },
+  }));
+  const player = controller();
+  await player.restore();
+  expect(player.state.context).toEqual(context);
+  expect(bridge.nativeMix.startSource).not.toHaveBeenCalled();
+});
+
 it('reattaches the saved online station when an older native checkpoint only restored its tracks', async () => {
   const current = entry('old'), context = { type: 'online-radio' as const, label: 'Онлайн-радио · Моя волна' };
   vi.mocked(api.queue).mockResolvedValue({ items: [current], index: 0, position: 4, context, repeat: 'off', shuffle: false });

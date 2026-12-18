@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Services } from '../app.ts';
 import { kvGet, kvSet, q, tx } from '../db.ts';
+import { readMusicPassport } from '../music-passport.ts';
 import { duplicateValues, findFuzzyDuplicates, matchesSmartRules, SMART_PLAYLIST_PRESETS, validateSmartRules } from '../smart-playlists.ts';
 
 const BPM_BUCKETS: { label: string; min: number; max: number }[] = [
@@ -114,6 +115,7 @@ export function registerSmartLibraryRoutes(app: FastifyInstance, { db, lib, cfg,
     events.emit({ type: 'library', reason: 'merged' }); events.emit({ type: 'playlists' });
     return { keep: keepId, mapping, filesRemoved, cleanupWarnings };
   });
+  app.get('/api/library/music-passport', async () => readMusicPassport(db));
   app.get('/api/library/statistics', async () => {
     const since = Date.now() - 30 * 86400000;
     const totals = q(db, 'SELECT COUNT(*) AS plays,COALESCE(SUM(played_ms),0) AS playedMs FROM plays WHERE started_at>=?').get(since);

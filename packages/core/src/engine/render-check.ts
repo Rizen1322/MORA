@@ -39,8 +39,13 @@ export interface RenderMetrics { dipLU: number; bumpLU: number; limiterDb: numbe
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
 /** Drives a step generator, yielding to the event loop at every step. */
-export async function stepAsync<T>(g: Generator<void, T>): Promise<T> {
-  for (;;) { const r = g.next(); if (r.done) return r.value; await new Promise(res => setTimeout(res, 0)); }
+export async function stepAsync<T>(g: Generator<void, T>, signal?: AbortSignal): Promise<T> {
+  for (;;) {
+    signal?.throwIfAborted();
+    const r = g.next();
+    if (r.done) return r.value;
+    await new Promise(res => setTimeout(res, 0));
+  }
 }
 
 /** Renders one finalist from the spans and measures technical faults on 100 ms windows. */
@@ -180,9 +185,12 @@ export function selectRenderedFinalist(rated: RatedPlan[]): RatedPlan {
 
 /** Async: yield between renders so an in-process server keeps serving PCM. */
 export async function chooseByRender(finalists: TransitionPlan[], a: PcmSpan, b: PcmSpan,
-  measure?: (plan: TransitionPlan, a: PcmSpan, b: PcmSpan) => Promise<RenderMetrics | null>): Promise<TransitionPlan> {
+  measure?: (plan: TransitionPlan, a: PcmSpan, b: PcmSpan, signal?: AbortSignal) => Promise<RenderMetrics | null>, signal?: AbortSignal): Promise<TransitionPlan> {
   const rated: RatedPlan[] = [];
-  for (const plan of finalists) rated.push({ plan, m: measure ? await measure(plan, a, b) : await stepAsync(renderMetricsSteps(plan, a, b)) });
+  for (const plan of finalists) {
+    signal?.throwIfAborted();
+    rated.push({ plan, m: measure ? await measure(plan, a, b, signal) : await stepAsync(renderMetricsSteps(plan, a, b), signal) });
+  }
   const base = rated[0], winner = selectRenderedFinalist(rated);
   const label = (p: TransitionPlan) => p.debug.bassShift !== undefined ? `bass ${p.debug.bassShift}` : String((p.debug.fullMix as { this?: string } | undefined)?.this ?? p.id);
   const renderCheck = { policy: 'render-finalists-3', selected: label(winner.plan), margin: 0.15,

@@ -7,6 +7,8 @@ import { LikeAllButton, likeLibraryTrack } from '../components/LikeAll.tsx';
 import { publicAlbumHref, publicArtistHref, useRoute } from '../lib/router.ts';
 import { publicPlayer, usePublicPlayback } from '../store/catalog.ts';
 import { Cover } from '../components/common.tsx';
+import { AlbumBooklet } from '../components/AlbumBooklet.tsx';
+import { catalogBookletKey } from '../lib/album-booklet.ts';
 import { PublicRow } from './Search.tsx';
 import { asCatalog } from '../lib/public-tracks.ts';
 import '../styles/catalog.css';
@@ -28,6 +30,7 @@ export function PublicCatalogPage() {
   const { tr } = useT();
   const { parts } = useRoute(), kind = parts[1], id = parts[2] ?? '';
   const prep = usePublicPlayback();
+  const currentId = useApp(s => s.player.queue[s.player.index]?.trackId);
   const valid = kind === 'artist' || kind === 'album';
   const { data: page, error, retry } = useCatalogResource(valid ? `${kind}:${id}` : null, (signal) => api.publicCatalog(kind === 'artist' ? 'artist' : 'album', id, signal), pageCache);
   const play = (index = 0) => { if (page) void publicPlayer.play(page.tracks.map(asCatalog), index, { type: page.type, label: `${page.title} · YouTube Music`, id: page.id }); };
@@ -41,7 +44,15 @@ export function PublicCatalogPage() {
             <div className="catalog-hero-content"><p className="catalog-eyebrow">{page.type === 'artist' ? tr('Исполнитель', 'Artist') : tr('Альбом', 'Album')} · YouTube Music</p><h1>{page.title}</h1>
               {page.type === 'album' && <p className="public-catalog-credits">{page.artists.map((artist, index) => <span key={artist.id}>{index > 0 && ', '}<a href={publicArtistHref(artist.id)}>{artist.name}</a></span>)}</p>}
               {page.description && <p className="public-catalog-description">{page.description}</p>}
-              <div className="catalog-hero-actions"><button className="btn btn-primary" disabled={!page.tracks.length} onClick={() => play()}><Play size={20} weight="fill" />{tr('Слушать', 'Play')}</button>{page.tracks.length > 0 && <PublicLikeAll tracks={page.tracks} />}<a className="btn btn-ghost" href={`#/search?${new URLSearchParams({ q: page.title, src: 'ytmusic' })}`}>{tr('Искать ещё', 'Search more')}</a></div>
+              <div className="catalog-hero-actions"><button className="btn btn-primary" disabled={!page.tracks.length} onClick={() => play()}><Play size={20} weight="fill" />{tr('Слушать', 'Play')}</button>{page.tracks.length > 0 && <PublicLikeAll tracks={page.tracks} />}<a className="btn btn-ghost" href={`#/search?${new URLSearchParams({ q: page.title, src: 'ytmusic' })}`}>{tr('Искать ещё', 'Search more')}</a>
+                {page.type === 'album' && <AlbumBooklet albumKey={catalogBookletKey('ytmusic', page.id)}
+                  title={page.title} artist={page.artists.map(artist => artist.name).join(', ')} cover={page.coverUrl}
+                  description={page.description} descriptionSource="YouTube Music"
+                  currentId={page.tracks.find(track => currentId && publicPlayer.known(asCatalog(track)) === currentId)?.externalId}
+                  tracks={page.tracks.map(track => ({ ...track, id: track.externalId,
+                    playable: track.playable || !!publicPlayer.known(asCatalog(track)) }))}
+                  onPlay={play} />}
+              </div>
             </div>
           </header>
           {(prep.phase !== 'idle' || prep.error) && <div className="catalog-playback-notice" role={prep.error ? 'alert' : 'status'}><span>{prep.error ?? tr(`Готовим: ${prep.title}`, `Preparing: ${prep.title}`)}</span><button className="icon-btn" aria-label={tr('Закрыть', 'Close')} onClick={() => prep.error ? publicPlayer.dismissError() : publicPlayer.cancel()}><X size={18} /></button></div>}

@@ -619,7 +619,8 @@ impl Musical {
             transition_reverb: TransitionReverb::new(sr),
             sidechain_duck: SidechainKickDuck::new(sr),
             riser: NoiseRiser::new(sr),
-            club_iso_step: 1. / round(sr * 0.01).max(1.),
+            // Match the 15 ms crossover handoff in the Web Audio mixer.
+            club_iso_step: 1. / round(sr * 0.015).max(1.),
             riser_active: false,
             gater_active: false,
             soft_clip_master: false,
@@ -1163,7 +1164,9 @@ impl Musical {
             .process_at(&self.vl[..n], &self.vr[..n], l, r, clock0);
     }
     fn render_sub(&mut self, l: &mut [f32], r: &mut [f32], off: usize, len: usize) {
-        let tr = if self.active { self.armed.clone() } else { None };
+        // Lend the active plan to both decks without cloning its automation vectors.
+        // Leave an inactive plan in place for EQ warm-up.
+        let tr = if self.active { self.armed.take() } else { None };
         let sc_depth_a = tr
             .as_ref()
             .and_then(|t| t.dj_dsp.as_ref())
@@ -1219,6 +1222,9 @@ impl Musical {
                         .process(&mut l[off..off + len], &mut r[off..off + len], r_from, r_to);
                 }
             }
+        }
+        if tr.is_some() {
+            self.armed = tr;
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1333,7 +1339,7 @@ impl Musical {
         }
         // Warm the three-band chain while the plan is armed, before its first EQ move.
         let idle = d.lane_target.is_none()
-            && !self.armed.as_ref().is_some_and(|t| {
+            && !tr.or(self.armed.as_ref()).is_some_and(|t| {
                 d.token.as_deref() == Some(&t.from_token)
                     || d.token.as_deref() == Some(&t.to_token)
             });

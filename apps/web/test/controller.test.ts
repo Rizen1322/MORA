@@ -107,11 +107,11 @@ describe('playlist transition recipes', () => {
     controller.state.context = { type: 'playlist', id: 'playlist', label: 'Playlist' };
     controller.state.queue.forEach((entry, i) => { entry.sourcePlaylistId = 'playlist'; entry.playlistEntryId = i + 101; });
     await h.prepareNext();
-    expect(api.plan).toHaveBeenCalledWith('a', 'b', { playlistId: 'playlist', fromItemId: 101, toItemId: 102 });
+    expect(api.plan).toHaveBeenCalledWith('a', 'b', { playlistId: 'playlist', fromItemId: 101, toItemId: 102 }, undefined, false, expect.any(AbortSignal), false);
     vi.mocked(api.plan).mockClear();
     controller.toggleShuffle();
     await vi.waitFor(() => expect(api.plan).toHaveBeenCalled());
-    expect(vi.mocked(api.plan).mock.calls.every(args => args.length === 2)).toBe(true);
+    expect(vi.mocked(api.plan).mock.calls.every(args => args[2] === undefined)).toBe(true);
   });
 
   it('reloads a saved transition still ahead while preserving the current song', async () => {
@@ -123,7 +123,7 @@ describe('playlist transition recipes', () => {
     controller.refreshPlaylistTransitions('other');
     expect(api.plan).not.toHaveBeenCalled();
     controller.refreshPlaylistTransitions('playlist');
-    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b'));
+    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b', undefined, undefined, false, expect.any(AbortSignal), false));
     expect(h.current).toBe(slot);
     expect(controller.state.index).toBe(0);
   });
@@ -207,9 +207,10 @@ describe('playback preparation and queue changes', () => {
     expect(api.plan).not.toHaveBeenCalled();
   });
   it('stops preparing after three next tracks fail in a row and reports it once', async () => {
-    const { controller, h } = setup();
+    const { controller, h, tracks } = setup();
     const notify = (controller as unknown as { notify: ReturnType<typeof vi.fn> }).notify;
     const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+    for (const id of ids.slice(3)) tracks.set(id, { ...tracks.get('b')!, id });
     controller.state = { ...controller.state, queue: ids.map((id) => ({ entryId: `${id}-entry`, trackId: id, origin: 'user' })) };
     const load = vi.spyOn(h as typeof h & { loadSlot(): Promise<never> }, 'loadSlot').mockRejectedValue(new Error('bie.Readable.from is not a function'));
     await h.prepareNext();
@@ -442,18 +443,57 @@ describe('playback preparation and queue changes', () => {
     expect(controller.state.position).toBe(0);
   });
 
+  it('pins B before the render check and reuses the same decoder response', async () => {
+    const { h, controller } = setup();
+    cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
+    const cold = deferred<Awaited<ReturnType<typeof api.prepare>>>();
+    vi.mocked(api.prepare).mockReturnValueOnce(cold.promise);
+    const loading = h.prepareNext();
+    await vi.waitFor(() => expect(api.prepare).toHaveBeenCalledOnce());
+    expect(api.plan).not.toHaveBeenCalled();
+    controller.addToQueue(['c']);
+    expect(vi.mocked(api.prepare).mock.calls[0][3]?.aborted).toBe(false);
+    cold.resolve({ totalFrames: 180 * 48000, complete: false, analysis: 'done' });
+    await loading;
+    expect(h.next?.entry.trackId).toBe('b');
+    expect(api.prepare).toHaveBeenCalledOnce();
+    expect(api.plan).toHaveBeenCalledOnce();
+  });
+
+  it('releases cancelled PCM immediately and ignores its late failure after C is armed', async () => {
+    const { controller, h, postMessage } = setup();
+    cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
+    const slow = deferred<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(slow.promise);
+    const preparing = h.prepareNext();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    const b = h.slots[1]!;
+    controller.move(2, 1);
+    expect(b.abort.signal.aborted).toBe(true);
+    expect(h.slots[1]).toBeNull();
+    await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('c'));
+    const c = h.slots[1]!;
+    slow.resolve(new Response('late PCM error', { status: 502 }));
+    await preparing;
+    expect(h.slots[1]).toBe(c);
+    expect(c.abort.signal.aborted).toBe(false);
+    expect(postMessage.mock.calls.filter(([cmd]) => cmd.cmd === 'arm')).toHaveLength(1);
+    expect(postMessage.mock.calls.filter(([cmd]) => cmd.cmd === 'unload')).toHaveLength(1);
+  });
+
   it('does not arm the old next track when the queue changes during planning', async () => {
     const { controller, h, postMessage } = setup();
     cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
     const slow = deferred<ReturnType<typeof pair>>();
     vi.mocked(api.plan).mockImplementationOnce(() => slow.promise);
     const preparing = h.prepareNext();
-    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b'));
+    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b', undefined, undefined, false, expect.any(AbortSignal), false));
     controller.move(2, 1);
+    await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('c'));
     slow.resolve(pair('b'));
     await preparing;
     await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('c'));
-    expect(api.prepare).not.toHaveBeenCalledWith('b', expect.anything(), expect.anything());
+    expect(vi.mocked(api.plan).mock.calls[0][5]?.aborted).toBe(true);
     const arms = postMessage.mock.calls.map(([command]) => command).filter((command) => command.cmd === 'arm');
     expect(arms).toHaveLength(1);
     expect(arms[0].transition.toToken).toContain('c-entry');
@@ -465,8 +505,10 @@ describe('playback preparation and queue changes', () => {
     const slow = deferred<Awaited<ReturnType<typeof api.prepare>>>();
     vi.mocked(api.prepare).mockImplementationOnce(() => slow.promise);
     const preparing = h.prepareNext();
-    await vi.waitFor(() => expect(api.prepare).toHaveBeenCalledWith('b', 48000, 'next'));
+    await vi.waitFor(() => expect(api.prepare).toHaveBeenCalledWith('b', 48000, 'next', expect.any(AbortSignal)));
     controller.move(2, 1);
+    expect(vi.mocked(api.prepare).mock.calls[0][3]?.aborted).toBe(true);
+    await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('c'));
     slow.resolve({ totalFrames: 180 * 48000, complete: true, analysis: 'done' });
     await preparing;
     await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('c'));
@@ -539,7 +581,8 @@ describe('playback preparation and queue changes', () => {
     response.plan.gainB = 3;
     vi.mocked(api.mixNow).mockResolvedValueOnce(response);
     await controller.nextTrack();
-    expect(api.prepare).toHaveBeenCalledWith('b', 48000, 'next');
+    expect(api.prepare).toHaveBeenCalledWith('b', 48000, 'next', expect.any(AbortSignal));
+    expect(vi.mocked(api.plan).mock.calls[0][6]).toBe(true);
     expect(api.mixNow).toHaveBeenCalledWith('a', 'b', 41);
     expect(h.next!.plan).toBe(response.plan);
     expect(h.next!.plan.method).not.toBe('skip_fade');
@@ -1050,6 +1093,32 @@ describe('playback preparation and queue changes', () => {
     expect(postMessage.mock.calls.some(([command]) => command.cmd === 'arm')).toBe(true);
   });
 
+  it('cancels the outgoing vocal read without aborting the playing deck', async () => {
+    const { h, controller, slot } = setup();
+    cleanups.push(() => { if (h.saveTimer) clearTimeout(h.saveTimer); });
+    const withVoice = pair('b');
+    withVoice.plan.vocalA = [[0, 0.1], [4, 1]];
+    vi.mocked(api.plan).mockResolvedValueOnce(withVoice);
+    const slow = deferred<Response>();
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes('/a/vocals/')) {
+        signal = init.signal!;
+        return slow.promise;
+      }
+      return new Response(new ArrayBuffer(CHUNK_FRAMES * 8 * 4));
+    }));
+    const preparing = h.prepareNext();
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    controller.move(2, 1);
+    expect(signal!.aborted).toBe(true);
+    expect(slot.abort.signal.aborted).toBe(false);
+    await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('c'));
+    slow.resolve(new Response(new ArrayBuffer(8), { headers: { 'X-Automix-Vocal-Revision': 'obsolete' } }));
+    await preparing;
+    expect(slot.vocals).not.toHaveProperty('revision');
+  });
+
   it('arms the original mix without vocal maps when optional vocal PCM is unavailable', async () => {
     const { h } = setup();
     const stemPlan = pair('b');
@@ -1391,7 +1460,7 @@ describe('continuous wave reservoir', () => {
     const slow = deferred<ReturnType<typeof batch>>();
     vi.mocked(api.yandexWave).mockReturnValueOnce(slow.promise);
     const preparing = h.prepareNext();
-    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a','b'));
+    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b', undefined, undefined, false, expect.any(AbortSignal), false));
     await vi.waitFor(() => expect(h.next?.entry.trackId).toBe('b'));
     slow.resolve(batch(['d','e','f','g']));
     await preparing;
@@ -1590,7 +1659,7 @@ describe('queue-end continuation', () => {
     expect(controller.state.queue.map((e) => [e.trackId, e.origin])).toEqual([['a', 'user'], ['b', 'wave'], ['c', 'wave']]);
     expect(controller.state.index).toBe(0);
     expect(start).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b'));
+    await vi.waitFor(() => expect(api.plan).toHaveBeenCalledWith('a', 'b', undefined, undefined, false, expect.any(AbortSignal), false));
   });
   it('stops for real when no continuation was found', () => {
     const { controller, h, slot } = setup();
@@ -1625,6 +1694,16 @@ describe('queue-end continuation', () => {
     expect(controller.heard.has('a-entry')).toBe(false);
     play.finishPlay('transition');
     expect(controller.heard.has('a-entry')).toBe(true);
+  });
+
+  it('starts on a matching lyric without disabling shuffle', async () => {
+    const { controller } = setup();
+    controller.toggleShuffle();
+    const start = vi.spyOn(controller, 'startAt').mockResolvedValue(undefined);
+    await controller.playTracks(['a', 'b'], 1, { type: 'library', label: 'По строке' }, undefined, undefined, 42);
+    expect(controller.state.shuffle).toBe(true);
+    expect(controller.state.queue[0].trackId).toBe('b');
+    expect(start).toHaveBeenCalledWith(0, 42);
   });
 
   it('prunes disliked neighbors from playTracks while allowing an explicitly clicked disliked track', async () => {

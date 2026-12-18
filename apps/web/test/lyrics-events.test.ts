@@ -4,7 +4,7 @@ vi.mock('../src/audio/controller.ts',()=>({PlayerController:class{
   subscribe(){return ()=>{};}
   onAnalysisDone=vi.fn();
 }}));
-vi.mock('../src/lib/api.ts',()=>({api:{library:vi.fn(async()=>({tracks:[]})), libraryChanges:vi.fn()}}));
+vi.mock('../src/lib/api.ts',()=>({api:{library:vi.fn(async()=>({tracks:[]})), libraryChanges:vi.fn(), discordBotStatus:vi.fn(async()=>({status:null}))}}));
 import {connectEvents,controller,useApp} from '../src/store/app.ts';
 import {api} from '../src/lib/api.ts';
 import type { Track } from '../src/lib/api.ts';

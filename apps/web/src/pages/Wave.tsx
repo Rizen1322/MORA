@@ -13,6 +13,7 @@ import { ListeningArtwork } from '../components/ListeningArtwork.tsx';
 import { YandexWaveTuning } from '../components/YandexWaveTuning.tsx';
 import { RadioTuning } from '../components/RadioTuning.tsx';
 import { startRadio, useRadio } from '../lib/radio.ts';
+import { WaveFocus } from '../components/WaveFocus.tsx';
 import { useWaveSource, yandexWaveAvailable, type MoraWaveSource, type WaveSource } from '../lib/wave-source.ts';
 import { desktop } from '../lib/desktop.ts';
 import { useSpotifyConnected } from '../lib/spotify-connection.ts';
@@ -111,6 +112,7 @@ function MoraWavePage({ source, setSource }: { source: MoraWaveSource; setSource
     <section className="ws-stage" aria-labelledby="wave-station">
       <h2 id="wave-station">{tr('Источник', 'Source')}</h2>
       <WaveSources source={source} setSource={setSource} />
+      {selectedActive && <WaveFocus context={p.context} busy={loadingSelected} />}
       <div className="ws-launch-row">
         <button className="ws-launch" disabled={!selectedActive && (loadingSelected || unavailable)} onClick={() => selectedActive ? controller.toggle() : source === 'online' ? void startRadio() : void controller.startWave(source)}>
           {playing ? <Pause size={22} weight="fill" /> : <Play size={22} weight="fill" />}

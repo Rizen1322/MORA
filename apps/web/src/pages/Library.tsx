@@ -2,6 +2,8 @@ import { hasTrackArtist, trackArtists } from '../lib/artists.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Heart, PushPin, MagnifyingGlass, Play, Shuffle, Plus, ArrowUpRight, Stack, Radio, Copy, Sparkle, Waveform, Trash, CheckCircle } from '@phosphor-icons/react';
 import { LikeAllTracks } from '../components/LikeAll.tsx';
+import { AlbumBooklet } from '../components/AlbumBooklet.tsx';
+import { localBookletKey } from '../lib/album-booklet.ts';
 import { startArtistRadio } from '../lib/radio.ts';
 import { api, type AnalysisBatchStatus, type FuzzyDuplicateGroup, type SmartPlaylistPreset, type SmartRules, type Track } from '../lib/api.ts';
 import { fmtTotal, tracksWord } from '../lib/format.ts';
@@ -943,6 +945,7 @@ export function AlbumPage() {
   const [artist, album] = [parts[1], parts[2]];
   const order = useApp((s) => s.order);
   const map = useApp((s) => s.tracks);
+  const currentId = useApp(s => s.player.queue[s.player.index]?.trackId);
   const automix = useApp((s) => s.settings?.automix);
   const hidden = useApp(s => s.hiddenTracks);
   const saveSettings = useApp((s) => s.saveSettings);
@@ -963,7 +966,13 @@ export function AlbumPage() {
   const t = list.find((x) => x.coverUrl) ?? list[0];
   return (
     <div className="main-inner">
-      <CollectionHeader kind={tr('Альбом', 'Album')} title={album} sub={`${artist} · ${t.year ?? ''} ${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, x) => a + x.duration, 0))}`} cover={t.coverUrl} seed={album} onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}><LikeAllTracks tracks={list} /></CollectionHeader>
+      <CollectionHeader kind={tr('Альбом', 'Album')} title={album} sub={`${artist} · ${t.year ?? ''} ${tracksWord(list.length)}, ${fmtTotal(list.reduce((a, x) => a + x.duration, 0))}`} cover={t.coverUrl} seed={album} onPlay={() => play(0)} onShuffle={() => play(Math.floor(Math.random() * list.length), true)}>
+        <LikeAllTracks tracks={list} />
+        <AlbumBooklet albumKey={localBookletKey(artist, album)} title={album} artist={artist}
+          cover={t.coverUrl} year={t.year} currentId={currentId}
+          tracks={list.map(track => ({ ...track, disc: track.discNo, number: track.trackNo, playable: track.status === 'ok' }))}
+          onPlay={play} />
+      </CollectionHeader>
       <div className="album-transitions-row">
         <span><strong>{tr('Переходы между треками', 'Track transitions')}</strong><span className="caption muted">{tr('Выключите, чтобы альбом звучал подряд, без наложения.', 'Turn off to play the album straight through without overlap.')}</span></span>
         <Switch checked={automix?.respectAlbums !== true} label={tr('Переходы между треками', 'Track transitions')}

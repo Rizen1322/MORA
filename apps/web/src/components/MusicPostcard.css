@@ -1,0 +1,20 @@
+.modal.music-postcard { width: min(736px, 100%); }
+.mp-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 26px; align-items: start; }
+.mp-fields { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; font-size: 14px; }
+.mp-row, .mp-swatches { display: flex; align-items: center; gap: 8px; }
+.mp-row { justify-content: space-between; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.mp-swatches button { display: grid; place-items: center; width: 32px; height: 32px; background: var(--paper); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 50%; }
+.mp-swatches button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mp-fields :is(input,textarea,select) { display: block; width: 100%; min-width: 0; margin-top: 8px; font: inherit; }
+.mp-fields :is(input:not([type=range]),textarea,select) { padding: 10px; color: inherit; border: 1px solid var(--line-strong); background: var(--surface-2); border-radius: 10px; resize: vertical; }
+.mp-fields select option { color: CanvasText; background: Canvas; }
+.mp-fields input[type=range] { accent-color: var(--accent); }
+.mp-fields .mp-load { color: var(--accent); font-size: 13px; }
+.mp-fields small { color: var(--text-2); line-height: 1.5; }
+@media (max-width: 680px) {
+  .modal.music-postcard { padding: 16px; }
+  .mp-editor { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .mp-editor .mp-paper { max-width: 340px; justify-self: center; padding: 14px; }
+  .mp-editor .mp-sleeve { width: 42%; margin: 14px auto; }
+  .music-postcard .modal-actions { flex-wrap: wrap; }
+}

@@ -58,6 +58,9 @@ const replaced = { [join(serverSrc, 'ffmpeg.ts')]: join(src, 'worker/replace/ffm
 const swaps = {
   name: 'mora-ios-swaps',
   setup(b) {
+    // Discord Voice needs Node UDP sockets and native codecs unavailable in both mobile runtimes.
+    b.onResolve({ filter: /^\.\/discord-bot\/(service|routes)\.ts$/ }, a =>
+      a.importer === join(serverSrc, 'app.ts') ? { path: join(src, 'worker/replace/discord-bot.ts') } : undefined);
     b.onResolve({ filter: /(ffmpeg|ytdlp|rust-network)\.ts$/ }, (a) => {
       const to = a.importer.startsWith(serverSrc) && a.path.startsWith('.') ? replaced[resolve(dirname(a.importer), a.path)] : undefined;
       return to ? { path: to } : undefined;

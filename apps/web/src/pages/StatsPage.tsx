@@ -4,6 +4,7 @@ import { api, type LibraryStatistics } from '../lib/api.ts';
 import { DJ_LAB_STYLE_LABEL, METHOD_LABEL, fmtTotal, plural } from '../lib/format.ts';
 import { controller, useApp } from '../store/app.ts';
 import { Cover } from '../components/common.tsx';
+import { MusicPassport } from '../components/MusicPassport.tsx';
 import { useT } from '../i18n/index.ts';
 
 function formatStyleName(style: string): string {
@@ -75,6 +76,7 @@ export function StatsPage() {
         </a>
       </div>
 
+      <MusicPassport />
       <section className="stats-kpis" aria-label={tr('Ключевые показатели', 'Key metrics')}>
         <div className="stats-kpi-card">
           <div className="caption dim">{tr('Прослушиваний', 'Plays')}</div>

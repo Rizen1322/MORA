@@ -9,6 +9,8 @@ import { controller, useApp } from '../store/app.ts';
 import { catalogPlayer, useCatalogPlayback } from '../store/catalog.ts';
 import { SearchControls, SearchEmpty } from '../components/SearchControls.tsx';
 import { Cover } from '../components/common.tsx';
+import { AlbumBooklet } from '../components/AlbumBooklet.tsx';
+import { catalogBookletKey } from '../lib/album-booklet.ts';
 import { TrackList, react } from '../components/TrackList.tsx';
 import type { ReactionSync } from '../lib/api.ts';
 import { create } from 'zustand';
@@ -424,6 +426,7 @@ export function CatalogArtistPage() {
 
 export function CatalogAlbumPage() {
   const { tr } = useT();
+  const currentId = useApp(s => s.player.queue[s.player.index]?.trackId);
   const { parts } = useRoute(); const id = parts[2] ?? '';
   const resource = useResource<AlbumData>(`album:${id}`, (signal) => api.catalogAlbum(id, signal), albumCache);
   const data = resource.data;
@@ -435,7 +438,16 @@ export function CatalogAlbumPage() {
   return <div className="main-inner catalog-page"><CatalogNav />{resource.loading ? <Skeleton profile /> : resource.error ? <Failure message={resource.error} retry={resource.retry} /> : data && <>
     <header className="catalog-hero album"><Cover url={data.album.imageUrl} seed={id} /><div className="catalog-hero-content"><p className="catalog-eyebrow">{albumKind(data.album.type)}</p><h1>{data.album.title}</h1>
       <div className="catalog-album-by"><ArtistLinks artists={data.album.artists} /></div><p className="muted">{data.album.year ? `${data.album.year} · ` : ''}{tracksWord(data.tracks.length)} · {fmtTotal(data.tracks.reduce((sum, t) => sum + t.duration, 0))}</p>
-      <div className="catalog-hero-actions"><button className="btn btn-primary" disabled={!data.tracks.some((t) => t.playable)} onClick={() => play()}><Play size={19} weight="fill" />{tr('Слушать альбом', 'Play album')}</button><button className="btn btn-ghost" disabled={!data.tracks.some((t) => t.playable)} onClick={() => play(true)}><Shuffle size={19} />{tr('Вперемешку', 'Shuffle')}</button>{data.tracks.length > 0 && <CatalogLikeAll tracks={data.tracks} />}</div>
+      <div className="catalog-hero-actions"><button className="btn btn-primary" disabled={!data.tracks.some((t) => t.playable)} onClick={() => play()}><Play size={19} weight="fill" />{tr('Слушать альбом', 'Play album')}</button><button className="btn btn-ghost" disabled={!data.tracks.some((t) => t.playable)} onClick={() => play(true)}><Shuffle size={19} />{tr('Вперемешку', 'Shuffle')}</button>{data.tracks.length > 0 && <CatalogLikeAll tracks={data.tracks} />}
+        <AlbumBooklet albumKey={catalogBookletKey('yandex', id)} title={data.album.title}
+          artist={data.album.artists.map(artist => artist.name).join(', ')} cover={data.album.imageUrl}
+          year={data.album.year} edition={albumKind(data.album.type)} description={data.description}
+          descriptionSource={tr('Яндекс Музыка', 'Yandex Music')}
+          currentId={data.tracks.find(track => currentId && catalogPlayer.known(track) === currentId)?.externalId}
+          tracks={data.tracks.map(track => ({ ...track, id: track.externalId, number: track.position,
+            playable: track.playable || !!catalogPlayer.known(track) }))}
+          onPlay={index => void catalogPlayer.play(data.tracks, index, { type: 'album', id, label: data.album.title })} />
+      </div>
     </div></header>
     {!data.album.available && <p className="catalog-availability">{tr('Часть записей этого релиза может быть недоступна для вашего аккаунта.', 'Some tracks in this release may be unavailable for your account.')}</p>}
     <Section title={tr('Треки', 'Tracks')}>{data.tracks.length === 0 ? <p className="muted">{tr('Список треков пока недоступен.', 'Tracklist is not available yet.')}</p> : discs.map((disc) => <div key={disc}>{discs.length > 1 && <h3 className="catalog-disc">{tr('Диск', 'Disc')} {disc}</h3>}<CatalogTracks tracks={data.tracks.filter((t) => (t.disc ?? 1) === disc)} label={data.album.title} queueTracks={data.tracks} context={{ type: 'album', id, label: data.album.title }} artwork={false} albums={false} /></div>)}</Section>

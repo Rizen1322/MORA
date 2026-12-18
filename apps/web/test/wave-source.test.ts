@@ -34,6 +34,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it('shows a restored artist station over an old source preference until the user switches', () => {
+  const previous = h.app.player.context;
+  h.app.providers = [yandex];
+  h.app.player.context = { type: 'yandex-wave', ...{ id: 'artist:42', label: 'В стиле: DVRST' } };
+  expect(useWaveSource()[0]).toBe('yandex');
+  useWaveSource()[1]('online');
+  expect(useWaveSource()[0]).toBe('online');
+  h.app.player.context = previous;
+});
+
 it('falls back to the library while the saved Spotify source is unavailable and restores it after sign-in', async () => {
   useWaveSource()[1]('spotify');
   expect(useWaveSource()[0]).toBe('own');
