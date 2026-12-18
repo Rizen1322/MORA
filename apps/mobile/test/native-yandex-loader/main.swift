@@ -59,7 +59,10 @@ Task {
         precondition(NativeMediaLoader.substituteURLs(["externalId": "104:10", "substitutes": [mirror]]).isEmpty)
         try await check([mirror], "high", "103")
         precondition(http.requests == 0)
-        for retired in ["Iakovyt/Yandex-Music-UnCensored-Data", "fcensor-data/FkCensorData_02"] {
+        let second = mirror.replacingOccurrences(of: "Hazzz895/FckCensorData", with: "fcensor-data/FkCensorData_02")
+        try await check([second], "high", "103")
+        precondition(http.requests == 0)
+        for retired in ["Iakovyt/Yandex-Music-UnCensored-Data", "fcensor-data/FkCensorData_002"] {
             try await check([mirror.replacingOccurrences(of: "Hazzz895/FckCensorData", with: retired)], "high", "320")
         }
         http.missing = true

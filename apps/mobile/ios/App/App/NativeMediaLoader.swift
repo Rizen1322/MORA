@@ -73,7 +73,7 @@ final class NativeMediaLoader {
                   url.host == "raw.githubusercontent.com", url.port == nil || url.port == 443,
                   url.query == nil, url.fragment == nil else { return nil }
             let path = url.path
-            let allowed = path.range(of: "^/Hazzz895/FckCensorData/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
+            let allowed = path.range(of: "^/(?:Hazzz895/FckCensorData|fcensor-data/FkCensorData_[0-9]{2})/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
             return allowed && url.deletingPathExtension().lastPathComponent == base ? url : nil
         }
     }

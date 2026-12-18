@@ -190,7 +190,7 @@ struct NativeSourcesView: View {
             )) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Без цензуры")
-                    Text("Восстановленные версии из каталога UnCensored").font(.caption).foregroundStyle(.secondary)
+                    Text("Восстановленные версии из FckCensorData и FkCensorData").font(.caption).foregroundStyle(.secondary)
                 }
             }.disabled(busy)
             if settings?.bool("yandex", "uncensored", fallback: false) == true {

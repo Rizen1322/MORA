@@ -115,7 +115,7 @@ export class YandexAudio {
 
   restoreSaved(id: string, duration: number, signal: AbortSignal, priority: 0 | 1 | 2 | 3): Promise<PreparedYandexAudio | null> {
     return this.restoring.run(`${id.split(':')[0]}:${duration}`, { signal },
-      worker => this.prepareSubstitute(id, duration, worker, priority, 'fck'));
+      worker => this.prepareSubstitute(id, duration, worker, priority));
   }
 
   async playbackInput(id: string, duration: number, signal: AbortSignal, priority: 0 | 1 | 2 | 3,
