@@ -17,7 +17,9 @@ a.catalog-best:hover { background: radial-gradient(90% 120% at 0% 0%, color-mix(
 .catalog-best > div { min-width: 0; }
 .catalog-best h3 { font-family: var(--font-display); font-size: 26px; line-height: 1.1; letter-spacing: -.04em; overflow-wrap: anywhere; margin: 8px 0 12px; }
 .catalog-best span { color: var(--text-2); font-size: 13px; }
-.catalog-best .btn { margin-top: 14px; }
+.catalog-best-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+.catalog-best-actions > span { min-width: 0; overflow-wrap: anywhere; }
+.catalog-best-actions > .btn { flex: none; }
 .catalog-track { display: grid; grid-template-columns: 30px 42px minmax(0, 1fr) minmax(90px, .6fr) 44px 152px; gap: 12px; align-items: center; min-height: 64px; padding: 7px 10px; border-radius: 12px; transition: background 140ms; }
 .catalog-track:hover, .catalog-track:focus-within { background: rgba(196, 240, 214, 0.055); }
 .catalog-track.playing { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent 60%); }
