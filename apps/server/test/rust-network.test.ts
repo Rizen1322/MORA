@@ -91,6 +91,38 @@ test('a per-call response cap reaches the helper without changing its default me
   expect(Buffer.from(await defaultLimit.arrayBuffer())).toEqual(bytes);
 });
 
+test('cancels the native job after headers even if the local HTTP body is still open', async () => {
+  const request = globalThis.fetch;
+  const cancelled: string[] = [];
+  // Keep the local response connected so socket teardown cannot mask a lost
+  // /cancel notification. Only the test helper receives these requests.
+  const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+    const target = new URL(String(url));
+    if (target.hostname !== '127.0.0.1') throw Error('unexpected origin');
+    if (target.pathname === '/cancel') cancelled.push(JSON.parse(String(init?.body)).id);
+    return request(url, target.pathname === '/request' ? { ...init, signal: undefined } : init);
+  });
+  const slow = new AbortController(), done = new AbortController();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const complete = await network.fetch(origin + '/audio', { signal: done.signal });
+    await complete.arrayBuffer();
+    // stream.finished reports completion on the next turn.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    done.abort();
+    expect(cancelled).toHaveLength(0);
+    const response = await network.fetch(origin + '/slow', { signal: slow.signal }, 32 << 20, 3);
+    reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    slow.abort();
+    expect(cancelled).toHaveLength(1);
+    await vi.waitFor(() => expect(bulkActive).toBe(0), { timeout: 3000 });
+  } finally {
+    spy.mockRestore();
+    await reader?.cancel().catch(() => {});
+  }
+});
+
 test('foreground fetch can use the reserved slot while background responses are streaming', async () => {
   const controllers = Array.from({ length: 3 }, () => new AbortController());
   const bulk = Promise.allSettled(controllers.map(async controller => {

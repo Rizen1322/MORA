@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { finished } from 'node:stream/promises';
 
 export interface NetworkOptions {
   signal?: AbortSignal;
@@ -87,6 +88,8 @@ async function startRustNetwork(executable: string, proxies: { youtube?: string;
     if (stopped) throw new Error('Rust HTTP helper stopped');
     const id = randomUUID();
     const cancel = () => { void fetch(`${origin}/cancel`, { method: 'POST', headers, body: JSON.stringify({ id }) }).catch(() => {}); };
+    const detach = () => signal?.removeEventListener('abort', cancel);
+    let streaming = false;
     signal?.addEventListener('abort', cancel, { once: true });
     try {
       const response = await fetch(`${origin}/request`, { method: 'POST', headers, body: JSON.stringify({ ...payload, id }), signal, redirect: 'manual' });
@@ -94,8 +97,15 @@ async function startRustNetwork(executable: string, proxies: { youtube?: string;
         const message = await response.text();
         throw new Error(message.slice(0, 200));
       }
+      // The helper keeps its slot until the body ends. A local fetch can have
+      // already delivered headers when the caller abandons a long stream.
+      if (signal && response.body && response.headers.has('x-mora-response-url')) {
+        // @ts-expect-error Node 22 supports Web streams here, but @types/node 22 only lists Node streams.
+        void finished(response.body, { cleanup: true }).then(detach, detach);
+        streaming = true;
+      }
       return response;
-    } finally { signal?.removeEventListener('abort', cancel); }
+    } finally { if (!streaming) detach(); }
   }
   return {
     pid: child.pid,
@@ -110,7 +120,10 @@ async function startRustNetwork(executable: string, proxies: { youtube?: string;
         : /(^|\.)soundcloud\.com$/.test(host) ? proxies.soundcloud : proxies.default;
       let response: Response;
       try {
-        response = await request({ url: req.url, method: req.method, headers: Object.fromEntries(req.headers), body, redirect: req.redirect, proxy, maxBytes, priority }, req.signal);
+        // Subscribe to the caller's signal directly. The derived Request can
+        // be collected as soon as the response has been returned.
+        const signal = init?.signal === undefined && input instanceof Request ? input.signal : init?.signal ?? undefined;
+        response = await request({ url: req.url, method: req.method, headers: Object.fromEntries(req.headers), body, redirect: req.redirect, proxy, maxBytes, priority }, signal);
       } catch (error) {
         if (fallbackFetch && error instanceof Error && /^system proxy /.test(error.message)) {
           return fallbackFetch(req.url, { method: req.method, headers: req.headers, body: body ? Buffer.from(body, 'base64') : undefined, redirect: req.redirect, signal: req.signal });
