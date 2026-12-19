@@ -307,17 +307,25 @@ export class PcmCache {
     finally { e.readers--; }
   }
 
-  private async waitForFrames(e: Entry, startFrame: number, frames: number, timeoutMs: number): Promise<void> {
+  private async waitForFrames(e: Entry, startFrame: number, frames: number, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     e.lastUse = Date.now();
     const want = (startFrame + frames) * this.width;
     const t0 = Date.now();
     while (!e.done && !e.error && e.bytes < want) {
       if (Date.now() - t0 > timeoutMs) throw new Error('timeout');
       await new Promise<void>((resolve) => {
-        const wake = () => { clearTimeout(timer); e.waiters.delete(wake); resolve(); };
+        const wake = () => {
+          clearTimeout(timer);
+          e.waiters.delete(wake);
+          signal?.removeEventListener('abort', wake);
+          resolve();
+        };
         const timer = setTimeout(wake, 500);
         e.waiters.add(wake);
+        signal?.addEventListener('abort', wake, { once: true });
       });
+      signal?.throwIfAborted();
     }
     if (e.error) throw new Error(e.error);
   }
@@ -328,10 +336,10 @@ export class PcmCache {
   }
 
   /** Host-only source metadata, without copying decoded PCM through JavaScript. */
-  async nativeSource(e: Entry, startFrame = 0, frames = 1, timeoutMs = 30000) {
+  async nativeSource(e: Entry, startFrame = 0, frames = 1, timeoutMs = 30000, signal?: AbortSignal) {
     e.readers++;
     try {
-      await this.waitForFrames(e, startFrame, frames, timeoutMs);
+      await this.waitForFrames(e, startFrame, frames, timeoutMs, signal);
       return { sourceId: e.key, path: e.done ? e.file : e.part, finalPath: e.file, partPath: e.part,
         format: this.s16 ? 's16h' as const : 'f32le' as const,
         totalFrames: Math.round(e.done ? e.bytes / this.width : e.estimatedFrames),

@@ -151,7 +151,12 @@ fn allowed(url: &reqwest::Url, domains: Option<&Vec<String>>, origin: Option<&st
         })
 }
 
-async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Response, &'static str> {
+async fn execute(
+    guard: JobGuard,
+    job: Job,
+    cancel: CancellationToken,
+) -> Result<Response, &'static str> {
+    let app = &guard.app;
     if job.timeout_ms == 0 || job.max_bytes == 0 || job.priority > 3 {
         return Err("invalid request limits");
     }
@@ -163,24 +168,6 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Respon
     ) {
         return Err("HTTP URL rejected");
     }
-    // Two slots remain available for current/next playback even during bulk downloads.
-    let bulk = if job.priority >= 2 {
-        Some(
-            app.bulk
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| "network stopped")?,
-        )
-    } else {
-        None
-    };
-    let total = app
-        .total
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| "network stopped")?;
     let mut current = url;
     let mut method: reqwest::Method = job.method.parse().map_err(|_| "invalid method")?;
     let mut request_headers = HeaderMap::new();
@@ -197,26 +184,39 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Respon
         .map(|body| STANDARD.decode(body))
         .transpose()
         .map_err(|_| "invalid request body")?;
-    let response = tokio::time::timeout(Duration::from_millis(job.timeout_ms), async {
+    // A single deadline covers the queue, proxy lookup and all redirects. Once a
+    // file starts flowing, the per-chunk stall timeout below takes over.
+    let open = async {
+        // Two slots remain available for current/next playback even during bulk downloads.
+        let bulk = if job.priority >= 2 {
+            Some(
+                app.bulk
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "network stopped")?,
+            )
+        } else {
+            None
+        };
+        let total = app
+            .total
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "network stopped")?;
         let mut final_response = None;
         for redirects in 0..=5 {
             let proxies = match &job.proxy {
                 Some(proxy) => vec![Some(proxy.clone())],
-                None => system_proxy(&app, &current)
+                None => system_proxy(app, &current)
                     .await?
                     .map(|proxies| proxies.into_iter().map(Some).collect())
                     .unwrap_or_else(|| vec![None]),
             };
-            let response = send_with_proxies(
-                &app,
-                &current,
-                &method,
-                &request_headers,
-                &body,
-                job.timeout_ms,
-                &proxies,
-            )
-            .await?;
+            let response =
+                send_with_proxies(app, &current, &method, &request_headers, &body, &proxies)
+                    .await?;
             let status = response.status().as_u16();
             if ![301, 302, 303, 307, 308].contains(&status) || job.redirect == "manual" {
                 final_response = Some(response);
@@ -267,10 +267,11 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Respon
             }
             current = next;
         }
-        final_response.ok_or("redirect rejected")
-    })
-    .await
-    .map_err(|_| "HTTP request timed out")??;
+        Ok((final_response.ok_or("redirect rejected")?, (bulk, total)))
+    };
+    let (response, permits) = tokio::time::timeout(Duration::from_millis(job.timeout_ms), open)
+        .await
+        .map_err(|_| "HTTP request timed out")??;
     let status = response.status();
     let null_body =
         job.method.eq_ignore_ascii_case("HEAD") || [204, 205, 304].contains(&status.as_u16());
@@ -354,14 +355,8 @@ async fn execute(app: App, job: Job, cancel: CancellationToken) -> Result<Respon
             std::future::ready(result)
         });
     // Keep concurrency permits and cancellation registration until the body is drained/dropped.
-    let guard = JobGuard {
-        app,
-        id: job.id,
-        _bulk: bulk,
-        _total: total,
-    };
     let stream = futures_util::stream::unfold(
-        (Box::pin(stream), guard, cancel),
+        (Box::pin(stream), (guard, permits), cancel),
         |(mut stream, guard, cancel)| async move {
             let next =
                 tokio::select! { _ = cancel.cancelled() => None, next = stream.next() => next };
@@ -388,8 +383,6 @@ impl Drop for PartialFile {
 struct JobGuard {
     app: App,
     id: String,
-    _bulk: Option<tokio::sync::OwnedSemaphorePermit>,
-    _total: tokio::sync::OwnedSemaphorePermit,
 }
 impl Drop for JobGuard {
     fn drop(&mut self) {
@@ -402,34 +395,22 @@ async fn run(State(app): State<App>, headers: HeaderMap, Json(job): Json<Job>) -
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let cancel = CancellationToken::new();
-    let id = job.id.clone();
-    app.jobs.lock().unwrap().insert(id.clone(), cancel.clone());
-    let is_file = job.file.is_some();
-    let timeout_ms = job.timeout_ms;
-    let result = tokio::select! {
-        _ = cancel.cancelled() => Err("request cancelled"),
-        result = async {
-            if is_file {
-                execute(app.clone(), job, cancel.clone()).await
-            } else {
-                tokio::time::timeout(Duration::from_millis(timeout_ms), execute(app.clone(), job, cancel.clone()))
-                    .await
-                    .unwrap_or(Err("HTTP request timed out"))
-            }
-        } => result,
+    {
+        let mut jobs = app.jobs.lock().unwrap();
+        if jobs.contains_key(&job.id) {
+            return error("duplicate request");
+        }
+        jobs.insert(job.id.clone(), cancel.clone());
+    }
+    // Own the registration before the first await. Disconnects can drop the
+    // handler at any point, including while it is still waiting for a slot.
+    let guard = JobGuard {
+        app,
+        id: job.id.clone(),
     };
-    match result {
-        Ok(response) => {
-            // A file response has no live upstream body.
-            if response.headers().get("x-mora-response-url").is_none() {
-                app.jobs.lock().unwrap().remove(&id);
-            }
-            response
-        }
-        Err(message) => {
-            app.jobs.lock().unwrap().remove(&id);
-            error(message)
-        }
+    tokio::select! {
+        _ = cancel.cancelled() => error("request cancelled"),
+        result = execute(guard, job, cancel.clone()) => result.unwrap_or_else(error),
     }
 }
 
@@ -487,7 +468,6 @@ async fn send_with_proxies(
     method: &reqwest::Method,
     headers: &HeaderMap,
     body: &Option<Vec<u8>>,
-    timeout_ms: u64,
     proxies: &[Option<String>],
 ) -> Result<reqwest::Response, &'static str> {
     for (index, proxy) in proxies.iter().enumerate() {
@@ -496,7 +476,6 @@ async fn send_with_proxies(
             let mut request = client(app, proxy, !last_attempt)?
                 .request(method.clone(), url.clone())
                 .headers(headers.clone());
-            let _ = timeout_ms;
             if let Some(body) = body {
                 request = request.body(body.clone());
             }
@@ -758,7 +737,6 @@ async fn ordered_proxy_failover_sends_post_once() {
         &reqwest::Method::POST,
         &HeaderMap::new(),
         &Some(b"body-sent-once".to_vec()),
-        5000,
         &policies,
     )
     .await
@@ -804,7 +782,6 @@ async fn sent_post_is_not_replayed_after_proxy_disconnect() {
             &reqwest::Method::POST,
             &HeaderMap::new(),
             &Some(b"body-sent-once".to_vec()),
-            5000,
             &policies
         )
         .await
@@ -816,4 +793,85 @@ async fn sent_post_is_not_replayed_after_proxy_disconnect() {
             .await
             .is_err()
     );
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn queued(app: &App, file: bool) -> impl Future<Output = Response> {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", app.token.parse().unwrap());
+        let job = serde_json::from_value(serde_json::json!({
+            "id": "queued",
+            "url": "http://127.0.0.1:1/unused",
+            "file": file.then_some("unused"),
+            "timeoutMs": 50,
+            "priority": 3,
+            "proxy": ""
+        }))
+        .unwrap();
+        run(State(app.clone()), headers, Json(job))
+    }
+
+    fn app(total: usize, bulk: usize) -> App {
+        App {
+            token: "fixture".into(),
+            clients: Default::default(),
+            jobs: Default::default(),
+            proxy_cache: Default::default(),
+            total: Arc::new(Semaphore::new(total)),
+            bulk: Arc::new(Semaphore::new(bulk)),
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_download_expires_at_either_limit() {
+        for (total, bulk) in [(1, 0), (0, 1)] {
+            let app = app(total, bulk);
+            let response = tokio::time::timeout(Duration::from_secs(2), queued(&app, true))
+                .await
+                .expect("queued file ignored its deadline");
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            let message = axum::body::to_bytes(response.into_body(), 128)
+                .await
+                .unwrap();
+            assert_eq!(&message[..], b"HTTP request timed out");
+            assert!(app.jobs.lock().unwrap().is_empty());
+            assert_eq!(app.bulk.available_permits(), bulk);
+            assert_eq!(app.total.available_permits(), total);
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_id_cannot_displace_a_pending_request() {
+        let app = app(0, 1);
+        let mut first = Box::pin(queued(&app, false));
+        assert!(futures_util::poll!(first.as_mut()).is_pending());
+        let duplicate = queued(&app, true).await;
+        assert_eq!(duplicate.status(), StatusCode::BAD_GATEWAY);
+        let original = app.jobs.lock().unwrap().get("queued").unwrap().clone();
+        original.cancel();
+        let response = first.await;
+        let message = axum::body::to_bytes(response.into_body(), 128)
+            .await
+            .unwrap();
+        assert_eq!(&message[..], b"request cancelled");
+        assert!(app.jobs.lock().unwrap().is_empty());
+        assert_eq!(app.bulk.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn disconnected_client_releases_the_queued_job_and_its_permit() {
+        let app = app(0, 1);
+        for file in [false, true] {
+            let mut work = Box::pin(queued(&app, file));
+            assert!(futures_util::poll!(work.as_mut()).is_pending());
+            assert_eq!(app.jobs.lock().unwrap().len(), 1);
+            assert_eq!(app.bulk.available_permits(), 0);
+            drop(work);
+            assert!(app.jobs.lock().unwrap().is_empty());
+            assert_eq!(app.bulk.available_permits(), 1);
+        }
+    }
 }

@@ -79,21 +79,27 @@ export function registerPlaybackRoutes(app: FastifyInstance, s: Services): void 
     if (!body || typeof body.trackId !== 'string' || body.trackId.length > 256 || !ALLOWED_RATES.has(sr!) ||
       !Number.isSafeInteger(start) || start < 0 || start > Number.MAX_SAFE_INTEGER / 8 ||
       !Number.isSafeInteger(frames) || frames < 1 || frames > 32768) return reply.code(400).send({ error: 'Некорректный источник' });
+    // Cancel only this wait. Other decks can be reading the same decoder.
+    const reader = new AbortController();
+    const disconnect = () => { if (!reply.raw.writableEnded) reader.abort(); };
+    reply.raw.once('close', disconnect);
     try {
       const sourceId = typeof body.sourceId === 'string' && body.sourceId.length <= 256 ? body.sourceId : undefined;
       const { t, key, entry } = await pcmEntry(body.trackId, sr!, body.role ?? 'current', true, sourceId);
+      if (reader.signal.aborted) return;
       pcm.pin(key, sr!, body.role === 'candidate' ? 30000 : 10 * 60000);
       analysis.prioritize([t.id], body.role === 'current' ? PRIORITY.current : body.role === 'next' ? PRIORITY.next : PRIORITY.wave);
-      const source = await pcm.nativeSource(entry, start, frames);
+      const source = await pcm.nativeSource(entry, start, frames, undefined, reader.signal);
       const loudness = analysis.get(t.content_hash), target = getSettings(db).automix.loudnessTarget;
       const gainDb = !s.lib.mixingPolicy.get(t.provider) || target === null ? 0 : loudness ? normalizationGain(loudness, target) : -6;
       return { ...source, gainDb, track: { trackId: body.trackId, title: t.title, artist: t.artist,
         duration: t.duration, binding: t.id !== body.trackId, coverUrl: t.provider !== 'yandex' && t.cover_id ? `/api/covers/${t.cover_id}` : `/api/tracks/${encodeURIComponent(t.id)}/cover`,
         mixingAllowed: s.providers.caps(t.provider)?.mixing ?? false } };
     } catch (error) {
+      if (reader.signal.aborted) return;
       const e = error as Error & { statusCode?: number };
       return reply.code(e.statusCode ?? 502).send({ error: e.message });
-    }
+    } finally { reply.raw.off('close', disconnect); }
   });
 
   /** Plans are computed on the playing recordings but addressed to the queue's tracks. */

@@ -45,6 +45,48 @@ it('only returns native cache paths to the desktop capability holder', async () 
   } finally { await app.close(); }
 });
 
+it('drops only the disconnected desktop reader while another client waits for the same frames', async () => {
+  const app = Fastify();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-wait-'));
+  const cfg = loadConfig({ dataDir: dir, desktopPlaybackToken: 'host-secret', pcmCacheFormat: 's16le' });
+  const pcm = new PcmCache(cfg, new FfmpegTools(cfg.ffmpeg, cfg.ffprobe));
+  const entry = pcm.open('shared', 48000, signal => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }), 1);
+  registerPlaybackRoutes(app, {
+    cfg, pcm, lib: { media: () => ({ id: 'a', title: 'A', provider: 'local', content_hash: 'shared', duration: 1 }), mixingPolicy: new Map() },
+    providers: { caps: () => ({ playback: true, caching: 'persistent' }) }, publicMusic: { pcmKey: () => 'shared' },
+    analysis: { prioritize: vi.fn(), get: () => null }, db: { prepare: () => ({ get: () => undefined }) },
+  } as unknown as Services);
+  const base = await app.listen({ host: '127.0.0.1', port: 0 });
+  const request = (signal?: AbortSignal) => fetch(base + '/internal/desktop/pcm-source', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-mora-desktop-token': 'host-secret' },
+    body: JSON.stringify({ trackId: 'a', sampleRate: 48000, frames: 2 }), signal,
+  });
+  const cancelled = new AbortController();
+  const first = request(cancelled.signal), second = request();
+  try {
+    await vi.waitFor(() => expect(entry.waiters.size).toBe(2));
+    cancelled.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(entry.waiters.size).toBe(1));
+    expect(entry.readers).toBe(1);
+    expect(entry.abort.signal.aborted).toBe(false);
+    entry.bytes = 8;
+    for (const wake of entry.waiters) wake();
+    const response = await second;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ availableFrames: 2, complete: false });
+    expect(entry.readers).toBe(0);
+    expect(entry.waiters.size).toBe(0);
+  } finally {
+    pcm.shutdown();
+    await Promise.allSettled([first, second]);
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('reports progressive and renamed cache files, format and decoder errors', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-source-'));
   const cfg = loadConfig({ dataDir: dir, pcmCacheFormat: 's16le' });

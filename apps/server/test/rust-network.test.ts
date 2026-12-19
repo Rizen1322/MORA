@@ -14,9 +14,10 @@ import { FfmpegTools } from '../src/ffmpeg.ts';
 const executable = process.env.AUTOMIX_NETWORK_RUST || path.resolve(`packages/network-rust/target/release/mora-network${process.platform === 'win32' ? '.exe' : ''}`);
 const bytes = Buffer.alloc(256 * 1024, 71);
 let network: RustNetwork, dir: string, origin: string, otherOrigin: string;
-let connections = 0, bulkActive = 0;
+let connections = 0, bulkActive = 0, expiredHits = 0;
 const other = http.createServer((req, res) => { res.end(JSON.stringify({ auth: req.headers.authorization ?? null, cookie: req.headers.cookie ?? null })); });
 const server = http.createServer((req, res) => {
+  if (req.url === '/expired') expiredHits++;
   if (req.url === '/large-head') { res.writeHead(200, { 'content-length': 32 << 20 }); res.end(); return; }
   if (req.url?.startsWith('/status/')) { res.writeHead(Number(req.url.slice(8))); res.end(); return; }
   if (req.url === '/redirect') { res.writeHead(302, { location: `${otherOrigin}/headers` }); res.end(); return; }
@@ -152,6 +153,28 @@ test('bulk is bounded to three, foreground keeps a slot, cancellation and timeou
   const timed = path.join(dir, 'timed');
   await expect(network.download(`${origin}/stall`, timed, { timeoutMs: 500 })).rejects.toThrow(/timed out|body interrupted/);
   await expect(fs.stat(timed)).rejects.toThrow();
+});
+
+test('queued downloads time out before opening an upstream or creating a file', async () => {
+  const group = new AbortController();
+  const active = Promise.allSettled(Array.from({ length: 3 }, (_, i) =>
+    network.download(`${origin}/slow`, path.join(dir, `busy${i}`), { priority: 3, signal: group.signal })));
+  const target = path.join(dir, 'expired');
+  try {
+    await vi.waitFor(() => expect(bulkActive).toBe(3), { timeout: 5000 });
+    await expect(network.download(`${origin}/expired`, target, {
+      priority: 3, timeoutMs: 150, signal: AbortSignal.timeout(3000),
+    })).rejects.toThrow(/HTTP request timed out/);
+    expect(bulkActive).toBe(3);
+  } finally {
+    group.abort();
+    await active;
+  }
+  await vi.waitFor(() => expect(bulkActive).toBe(0));
+  // Reuse a bulk slot to ensure releasing the queue cannot revive the expired job.
+  await network.download(`${origin}/audio`, path.join(dir, 'next-bulk'), { priority: 3, signal: AbortSignal.timeout(5000) });
+  expect(expiredHits).toBe(0);
+  await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 test('native redirect targets obey the provider allowlist', async () => {
