@@ -30,7 +30,7 @@ struct NativeDownloadsView: View {
             switch self { case .clear: return "clear"; case .remove(let track): return "remove:" + track.id; case .cancel(let job): return "cancel:" + job.identity }
         }
     }
-    private var pinned: [NativeTrack] { downloads.downloaded(in: store.library, byId: store.byId) }
+    private var pinned: [NativeTrack] { downloads.downloaded(in: store.library, byId: store.byId) { NativeDownloadManager.shared.localFile($0) != nil } }
     private var own: [NativeTrack] { NativeDownloadsState.own(in: store.library) }
 
     @ViewBuilder private var musicSections: some View {
@@ -61,7 +61,7 @@ struct NativeDownloadsView: View {
             }
             ForEach(Array(saved.enumerated()), id: \.element.id) { index, track in
                 HStack {
-                    NativeTrackRow(track: track) { store.play(saved, at: index, type: "library", label: "Загрузки") }
+                    NativeTrackRow(track: track) { store.playDownload(saved, at: index) }
                     Button(role: .destructive) { confirmation = .remove(track) } label: {
                         Image(systemName: "trash").frame(width: 44, height: 44)
                     }

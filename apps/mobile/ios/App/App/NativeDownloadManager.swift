@@ -93,6 +93,18 @@ import Network
     func handleEvents(_ handler: @escaping () -> Void) { completion = handler; _ = session }
     func hasTask(_ id: String) -> Bool { tasks[id] != nil }
     #if DEBUG
+    #if targetEnvironment(simulator)
+    func installPlaybackFile(_ url: URL, id: String, duration: Double) {
+        var job = NativeDownloadJob(trackId: id, title: id, artist: "", album: "", duration: duration, expectedBytes: 1)
+        job.state = .done
+        jobs.append(job)
+        readyFiles[id] = url
+    }
+    func removePlaybackFile(_ id: String) {
+        jobs.removeAll { $0.trackId == id }
+        readyFiles.removeValue(forKey: id)
+    }
+    #endif
     func installVisualFixture() -> String {
         if let id = visualFixtureId { removeVisualFixture(id) }
         var job = NativeDownloadJob(trackId: "native-download-fixture", title: "Проверка загрузки", artist: "", album: "", duration: 180, expectedBytes: 10 * 1024 * 1024)
@@ -108,10 +120,18 @@ import Network
     }
     #endif
     func localFile(_ trackId: String) -> URL? {
-        if let cached = readyFiles[trackId] { return cached }
+        func valid(_ url: URL) -> Bool {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, let size = values.fileSize, size > 0, size <= 128 * 1024 * 1024 else { return false }
+            return FileManager.default.isReadableFile(atPath: url.path)
+        }
+        if let cached = readyFiles[trackId] {
+            if valid(cached) { return cached }
+            readyFiles.removeValue(forKey: trackId)
+        }
         guard let root = Self.root, let job = jobs.first(where: { $0.trackId == trackId && $0.state == .done }) else { return nil }
         let url = root.appendingPathComponent(job.id + ".media")
-        guard FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        guard valid(url) else { return nil }
         readyFiles[trackId] = url
         return url
     }

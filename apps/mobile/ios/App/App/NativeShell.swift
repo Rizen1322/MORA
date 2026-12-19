@@ -131,6 +131,9 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         tabs.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         tabsOverlay.isHidden = true
         #if DEBUG
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--wave-network-check") { Task { await checkWaveNetwork() } }
+        #endif
         // Start before bridge installation so a broken web bootstrap still produces a failing report.
         if ProcessInfo.processInfo.arguments.contains("--native-ui-check") { Task { await checkNativeUI() } }
         #endif
@@ -301,6 +304,96 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
 #if DEBUG
 // Exercises the real SwiftUI/UIKit field and bridge in the simulator, without external catalog calls.
 extension MoraRootViewController {
+    #if targetEnvironment(simulator)
+    @MainActor private func checkWaveNetwork() async {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let result = folder.appendingPathComponent("wave-network-check.txt")
+        let downloads = NativeDownloadManager.shared
+        let queue = NativeQueueController.shared
+        let host = NativeMixHost.shared
+        var status = "boot"
+        func wait(_ label: String, _ seconds: Int, _ ready: () -> Bool) async throws {
+            status = label
+            for _ in 0..<(seconds * 10) {
+                if ready() { return }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw URLError(.timedOut)
+        }
+        do {
+            try await wait("native server", 40) { self.shell.sharedLibrary && self.shell.ui.loaded }
+            let file = folder.appendingPathComponent("saved.wav")
+            let provider = NativeServerApp.root.appendingPathComponent("data/rotor-fixture.wav")
+            try NativeProbeWave.make(track: 0, seconds: 24).write(to: file)
+            try NativeProbeWave.make(track: 1, seconds: 8).write(to: provider)
+            let ids = ["edge-a", "edge-b"]
+            for id in ids { downloads.installPlaybackFile(file, id: id, duration: 24) }
+            let original = shell.offline
+            defer {
+                shell.setNetworkFixture(original)
+                queue.waveFixture = nil
+                for id in ids { downloads.removePlaybackFile(id) }
+                try? FileManager.default.removeItem(at: file)
+                try? FileManager.default.removeItem(at: provider)
+            }
+            var rotorCalls = 0, onlineLookups = 0
+            queue.waveFixture = { path, body in
+                if path == "/api/providers/yandex/wave" {
+                    rotorCalls += 1
+                    if rotorCalls == 1 { try await Task.sleep(nanoseconds: 40_000_000_000) }
+                    return ["items": (1...4).map { ["trackId": "rotor-\($0)"] }]
+                }
+                guard path == "/api/mobile/native-sources" else { return nil }
+                let entries = body["entries"] as? [[String: Any]] ?? []
+                let items = entries.map { row -> [String: Any] in
+                    var item = row
+                    let id = row["trackId"] as? String ?? ""
+                    if ids.contains(id) && body["offlineOnly"] as? Bool != true { onlineLookups += 1 }
+                    item["mixingAllowed"] = false
+                    item["duration"] = ids.contains(id) ? 24.0 : 8.0
+                    var source: [String: Any] = ["kind": "upload", "trackId": id]
+                    if !ids.contains(id) { source["serverPath"] = "/data/rotor-fixture.wav" }
+                    item["source"] = source
+                    return item
+                }
+                // Missing library metadata must not hide a completed native job.
+                return ["items": items.filter { !ids.contains($0["trackId"] as? String ?? "") },
+                        "settings": ["enabled": false]]
+            }
+            var state = NativeDownloadsState()
+            try state.receiveNative(downloads.list())
+            let list = state.downloaded(in: [], byId: [:]) { downloads.localFile($0) != nil }.filter { ids.contains($0.id) }
+            guard list.count == 2 else { throw NativeShellError.page }
+            for index in [0, 1] {
+                shell.setNetworkFixture(index == 0)
+                shell.playDownload(list, at: index)
+                try await wait("download tap \(index)", 5) {
+                    queue.currentEntry?.trackId == list[index].id && host.snapshot["playing"] as? Bool == true &&
+                    host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+                }
+                guard queue.entries.map(\.trackId) == list.map(\.id), onlineLookups == 0 else { throw NativeShellError.page }
+            }
+            try await queue.command("pause")
+            status = "stalled rotor"
+            let start = ProcessInfo.processInfo.systemUptime
+            _ = try await shell.executeNativePlaybackCommand("wave", ["source": "yandex"])
+            guard ProcessInfo.processInfo.systemUptime - start < 10,
+                  let local = queue.currentEntry, ids.contains(local.trackId),
+                  queue.waveSource == "yandex", host.snapshot["playing"] as? Bool == true else { throw NativeShellError.page }
+            try await wait("prepared online tail", 19) {
+                queue.entries.dropFirst().first?.trackId == "rotor-1" && rotorCalls >= 2
+            }
+            guard host.snapshot["entryId"] as? String == local.entryId else { throw NativeShellError.page }
+            try await wait("natural transition", 18) {
+                queue.currentEntry?.trackId == "rotor-1" && host.snapshot["playing"] as? Bool == true &&
+                host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+            }
+            status = "passed"
+        } catch { status = "failed at " + status + " " + error.localizedDescription }
+        try? Data(status.utf8).write(to: result, options: .atomic)
+    }
+    #endif
+
     @MainActor private func checkNativeUI() async {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // The empty-library backup fixture must not open the first-run restore alert over later checks.
@@ -961,6 +1054,9 @@ final class NativeShellStore: ObservableObject {
     // A simulator fixture has no credentials. Keep the override in memory and
     // scoped to the catalog test, independently of native account polling.
     fileprivate var catalogFixtureLinked = false
+    #if targetEnvironment(simulator)
+    fileprivate func setNetworkFixture(_ value: Bool) { offline = value }
+    #endif
     #endif
     private var nativeYandexLinked: Bool?
     private var nativeYandexLinkChecked = false
@@ -2174,6 +2270,10 @@ final class NativeShellStore: ObservableObject {
             tabPaths[tab] = []
             go(NativeRoute.root(tab))
         }
+    }
+
+    func playDownload(_ list: [NativeTrack], at index: Int) {
+        play(list, at: index, type: "library", label: "Загрузки", id: "downloads")
     }
 
     func play(_ list: [NativeTrack], at index: Int, type: String, label: String, id: String? = nil) {

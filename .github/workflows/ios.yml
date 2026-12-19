@@ -290,6 +290,16 @@ jobs:
           xcrun simctl io "$DEVICE" screenshot "$RUNNER_TEMP/mora-native-home.png"
           kill -0 "$LAUNCH_PID" 2>/dev/null || { cat "$RUNNER_TEMP/mora-ui-console.log"; exit 1; }
           cleanup_launch
+          CONTAINER=$(xcrun simctl get_app_container "$DEVICE" ru.mora.player data)
+          REPORT="$CONTAINER/Documents/wave-network-check.txt"
+          rm -f "$REPORT"
+          xcrun simctl launch --terminate-running-process "$DEVICE" ru.mora.player --wave-network-check
+          for _ in $(seq 1 110); do
+            [ -f "$REPORT" ] && break
+            sleep 1
+          done
+          cat "$REPORT"
+          test "$(cat "$REPORT")" = passed
       - uses: actions/upload-artifact@v4
         with:
           name: MORA-native-ui-check

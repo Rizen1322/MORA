@@ -31,7 +31,71 @@ import Foundation
     private static let yandexQueueKey = "mora.yandexWaveQueue.v1"
     private static let yandexSessionKey = "mora.yandexWaveSession.v1"
     private static let yandexBatchKey = "mora.yandexWaveBatch.v1"
-    private static let yandexTrackTimeout: TimeInterval = 10
+    private static let waveTimeout: TimeInterval = 4
+    private var downloadsQueue: Bool { context.type == "library" && context.id == "downloads" }
+    private var downloadsOnly: Bool { downloadsQueue || waveOfflineOnly || waveFallbackActive || (NativeShellStore.shared?.offline ?? waveOffline) }
+
+    #if DEBUG
+    var waveFixture: ((String, [String: Any]) async throws -> [String: Any]?)?
+    #endif
+
+    // The embedded server aborts cancelled requests. A live NWPath alone says
+    // nothing about the rotor, manifest or provider actually responding.
+    private func waveRequest(_ path: String, _ body: [String: Any], timeout: TimeInterval = 4) async throws -> [String: Any] {
+        let send: @MainActor () async throws -> [String: Any] = {
+            #if DEBUG
+            if let fixture = self.waveFixture, let result = try await fixture(path, body) { return result }
+            #endif
+            return try await NativeServerApp.request("POST", path, body: body, timeout: timeout)
+        }
+        guard path == "/api/providers/yandex/wave" || path == "/api/wave/next" else { return try await send() }
+        return try await withThrowingTaskGroup(of: [String: Any].self) { group in
+            group.addTask { try await send() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+
+    private func sources(_ batch: [Entry], previous: String, localOnly: Bool) async throws -> [String: Any] {
+        let native = downloadedIds(for: batch.map(\.trackId))
+        let offline = localOnly || native.count == batch.count
+        let body: [String: Any] = [
+            "entries": batch.enumerated().map { file, entry in
+                ["entryId": entry.entryId, "trackId": entry.trackId, "file": file] as [String: Any]
+            },
+            "previousId": previous, "nativeFiles": native, "offlineOnly": offline
+        ]
+        var manifest: [String: Any]
+        do {
+            manifest = try await waveRequest("/api/mobile/native-sources", body,
+                                             timeout: offline ? 0.75 : isWave ? 2 : 30)
+        } catch {
+            guard !native.isEmpty, !Task.isCancelled else { throw error }
+            manifest = [:]
+        }
+        // A finished native job can predate its library row (including after restore).
+        // Fill missing items from the real file while retaining the original queue IDs.
+        if !native.isEmpty {
+            let rows = manifest["items"] as? [[String: Any]] ?? []
+            let byEntry = Dictionary(rows.compactMap { row in (row["entryId"] as? String).map { ($0, row) } },
+                                     uniquingKeysWith: { first, _ in first })
+            let available = Set(native)
+            manifest["items"] = batch.compactMap { entry -> [String: Any]? in
+                if let row = byEntry[entry.entryId] { return row }
+                guard available.contains(entry.trackId),
+                      let job = NativeDownloadManager.shared.jobs.first(where: { $0.trackId == entry.trackId && $0.state == .done }) else { return nil }
+                return ["trackId": entry.trackId, "entryId": entry.entryId, "title": job.title, "artist": job.artist,
+                        "duration": job.duration, "mixingAllowed": false,
+                        "source": ["kind": "upload", "trackId": entry.trackId]]
+            }
+        }
+        return manifest
+    }
 
     private var queueSnapshot = NativePreparationTicket()
     private(set) var entries: [Entry] = [] { didSet { invalidateQueueSnapshot() } }
@@ -54,7 +118,7 @@ import Foundation
     private var waveOfflineOnly = false
     private(set) var waveRequestId = 0 { didSet { replaceWaveTail = false; invalidateQueueSnapshot() } }
     private var waveFallbackActive = false
-    private var nextYandexAttemptAt: TimeInterval = 0
+    private var nextWaveAttemptAt: TimeInterval = 0
     private var activePlayRecord: Task<Int?, Never>?
     private var activePlayEntry: Entry?
     private var playStartedAt = Date()
@@ -88,7 +152,7 @@ import Foundation
             yandexBatchId = nil
             yandexQueueIds = []
             yandexWaveNeedsFresh = true
-            nextYandexAttemptAt = 0
+            nextWaveAttemptAt = 0
             UserDefaults.standard.removeObject(forKey: Self.yandexSessionKey)
             UserDefaults.standard.removeObject(forKey: Self.yandexBatchKey)
         }
@@ -120,7 +184,7 @@ import Foundation
     private var lastFailedJob: String?
     private var cachedKeepWave: (count: Int, at: Date)?
     private var rescuedEndedEntryId: String?
-    private var yandexRecoveryTask: Task<Void, Never>?
+    private var waveRecoveryTask: Task<Void, Never>?
 
     var onStateChange: (() -> Void)?
 
@@ -135,7 +199,7 @@ import Foundation
         // The rotor can advance even after the renderer exhausts its prepared window.
         NativeMixHost.shared.canRemoteNext = { [weak self] entryId in
             guard let self, self.currentEntry?.entryId == entryId else { return false }
-            return self.handlesNext && (self.repeatsWaveTrack || self.entries.indices.contains(self.index + 1) || self.canRetryYandex)
+            return self.handlesNext && (self.repeatsWaveTrack || self.entries.indices.contains(self.index + 1) || self.canRetryWave)
         }
         NativeMixHost.shared.onRemoteNext = { [weak self] in
             guard let self, self.handlesNext else { return false }
@@ -153,28 +217,28 @@ import Foundation
     var handlesNext: Bool { repeatsWaveTrack || waveSource == "yandex" }
     var repeatsWaveTrack: Bool { isWave && (repeatMode == "one" || (repeatMode == "all" && entries.count == 1)) }
 
-    private var canRetryYandex: Bool {
+    private var canRetryWave: Bool {
         !waveOfflineOnly && !(NativeShellStore.shared?.offline ?? waveOffline)
-            && ProcessInfo.processInfo.systemUptime >= nextYandexAttemptAt
+            && ProcessInfo.processInfo.systemUptime >= nextWaveAttemptAt
     }
 
-    private func deferYandexRetry() {
-        nextYandexAttemptAt = ProcessInfo.processInfo.systemUptime + 12
+    private func deferWaveRetry() {
+        nextWaveAttemptAt = ProcessInfo.processInfo.systemUptime + 12
     }
 
-    private func scheduleYandexRecovery() {
-        yandexRecoveryTask?.cancel()
-        yandexRecoveryTask = nil
+    private func scheduleWaveRecovery() {
+        waveRecoveryTask?.cancel()
+        waveRecoveryTask = nil
         let host = NativeMixHost.shared
-        guard waveSource == "yandex", waveFallbackActive, !waveOfflineOnly,
+        guard waveSource != nil, waveFallbackActive, !waveOfflineOnly, !waveLoading,
               !(NativeShellStore.shared?.offline ?? waveOffline),
               host.snapshot["canContinueWave"] as? Bool == true else { return }
         let request = waveRequestId
-        let delay = max(0, nextYandexAttemptAt - ProcessInfo.processInfo.systemUptime)
-        yandexRecoveryTask = Task { @MainActor in
+        let delay = max(1, nextWaveAttemptAt - ProcessInfo.processInfo.systemUptime)
+        waveRecoveryTask = Task { @MainActor in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
             guard request == waveRequestId else { return }
-            self.yandexRecoveryTask = nil
+            self.waveRecoveryTask = nil
             await self.topUpWaveIfNeeded(force: true)
         }
     }
@@ -460,12 +524,12 @@ import Foundation
         guard let entry = currentEntry else { return }
         let request = waveRequestId
         let offline = NativeShellStore.shared?.offline ?? waveOffline
-        if waveSource != "yandex" || !offline || isDownloaded(entry.trackId) {
+        if !isWave || !offline || isDownloaded(entry.trackId) {
             do {
                 try await startAt(index, paused: false, startPosition: restoredPosition)
                 return
             } catch {
-                guard waveSource == "yandex", offline, !NativeShellStore.isCancelled(error) else { throw error }
+                guard isWave, !waveOfflineOnly, !NativeShellStore.isCancelled(error) else { throw error }
                 guard request == waveRequestId, currentEntry?.entryId == entry.entryId else { return }
             }
         }
@@ -475,15 +539,15 @@ import Foundation
             throw NSError(domain: "NativeWave", code: 2, userInfo: [NSLocalizedDescriptionKey: "Нет доступных скачанных треков для офлайн-волны"])
         }
         waveFallbackActive = true
-        deferYandexRetry()
-        try await playYandexDownloads(picks)
-        scheduleYandexRecovery()
+        deferWaveRetry()
+        try await playWaveDownloads(picks)
+        scheduleWaveRecovery()
     }
 
-    private func playYandexDownloads(_ picks: [String]) async throws {
+    private func playWaveDownloads(_ picks: [String]) async throws {
         let request = waveRequestId
         do {
-            try await play(trackIds: picks, at: 0, context: waveContext(for: "yandex", offlineFallback: true), keepWave: true)
+            try await play(trackIds: picks, at: 0, context: waveContext(for: waveSource ?? "yandex", offlineFallback: true), keepWave: true)
         } catch {
             var failure = error
             for candidate in entries.dropFirst(index + 1) {
@@ -572,7 +636,7 @@ import Foundation
                 artistStationName = id
             }
         }
-        waveFallbackActive = (ctxType == "yandex-wave" || ctxType == "online-radio") && ctxLabel.hasSuffix("(офлайн)")
+        waveFallbackActive = isWave && (ctxLabel.hasSuffix("(офлайн)") || ctxLabel.hasSuffix("· Офлайн"))
         onStateChange?()
     }
 
@@ -705,7 +769,12 @@ import Foundation
         }
         waveRequestId &+= 1
         let reqId = waveRequestId
-        nextYandexAttemptAt = 0
+        let previousControl = NativeMixHost.shared.snapshot["controlRevision"] as? Int
+        func userPaused() -> Bool {
+            let state = NativeMixHost.shared.snapshot
+            return state["controlRevision"] as? Int != previousControl && state["playing"] as? Bool != true
+        }
+        nextWaveAttemptAt = 0
         waveLoading = true
         waveError = nil
         onStateChange?()
@@ -713,31 +782,33 @@ import Foundation
             if reqId == waveRequestId {
                 waveLoading = false
                 onStateChange?()
-                if waveSource == "yandex", !waveOfflineOnly, !waveFallbackActive, NativeShellStore.shared?.offline == true {
-                    switchYandexToDownloads()
+                if isWave, !waveOfflineOnly, !waveFallbackActive, NativeShellStore.shared?.offline == true {
+                    switchToDownloads()
                 } else {
-                    scheduleYandexRecovery()
+                    scheduleWaveRecovery()
                 }
             }
         }
 
-        if chosen != "yandex" || useOffline {
+        if chosen != "yandex" {
             yandexStationSeed = nil
             artistStationName = nil
         }
         if useOffline {
             let picks = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
-            guard reqId == waveRequestId else { return }
+            guard reqId == waveRequestId, !userPaused() else { return }
             guard !picks.isEmpty else {
                 waveError = "Нет скачанных треков для офлайн-волны"
                 throw NSError(domain: "NativeWave", code: 2, userInfo: [NSLocalizedDescriptionKey: waveError!])
             }
             waveSource = chosen
             waveOfflineOnly = offlineOnly
-            waveFallbackActive = chosen != "own"
+            waveFallbackActive = true
+            yandexStationSeed = trackSeed
+            artistStationName = trackTitle
             waveOffline = true
             NativeShellStore.shared?.show("Нет сети — включил волну из загрузок")
-            if chosen == "yandex" { try await playYandexDownloads(picks) }
+            if chosen == "yandex" { try await playWaveDownloads(picks) }
             else { try await play(trackIds: picks, at: 0, context: waveContext(for: chosen, offlineFallback: true), keepWave: true) }
             return
         }
@@ -745,12 +816,12 @@ import Foundation
         if chosen == "yandex" {
             do {
                 let startBody = yandexStartBody(trackSeed)
-                let res = try await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: startBody, timeout: 7)
-                guard reqId == waveRequestId else { return }
+                let res = try await waveRequest("/api/providers/yandex/wave", startBody)
+                guard reqId == waveRequestId, !userPaused() else { return }
                 let sid = (res["sessionId"] as? String) ?? (res["session"] as? String)
                 let batchId = res["batchId"] as? String
                 let waveEntries = await collectYandexWaveEntries(from: res, limit: 4, excluding: [])
-                guard reqId == waveRequestId else { return }
+                guard reqId == waveRequestId, !userPaused() else { return }
                 guard !waveEntries.isEmpty else {
                     throw NSError(domain: "NativeWave", code: 1, userInfo: [NSLocalizedDescriptionKey: "Яндекс Музыка не вернула треки"])
                 }
@@ -765,13 +836,13 @@ import Foundation
                 do {
                     try await playEntries(waveEntries, at: 0, context: waveContext(for: "yandex", offlineFallback: false), keepWave: true)
                 } catch {
-                    guard reqId == waveRequestId else { return }
+                    guard reqId == waveRequestId, !userPaused() else { return }
                     (entries, index, context, originalOrder, restoredPosition) = previous
                     (waveSource, waveOfflineOnly, waveFallbackActive, waveOffline, yandexStationSeed, artistStationName) = station
                     scheduleSync()
                     throw error
                 }
-                guard reqId == waveRequestId else { return }
+                guard reqId == waveRequestId, !userPaused() else { return }
                 yandexWaveNeedsFresh = false
                 if let sid {
                     sendYandexFeedback(sessionId: sid, batchId: nil, event: ["type": "radioStarted", "from": "mobile-radio-user-onyourwave"])
@@ -785,21 +856,20 @@ import Foundation
                 rememberYandexEntries(waveEntries)
                 return
             } catch {
-                guard reqId == waveRequestId, !NativeShellStore.isCancelled(error) else { return }
-                guard trackSeed == nil, NativeShellStore.shared?.offline == true else {
-                    waveError = error.localizedDescription
-                    throw error
-                }
+                guard reqId == waveRequestId, !userPaused(), !NativeShellStore.isCancelled(error) else { return }
                 let fallback = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
-                guard reqId == waveRequestId else { return }
+                guard reqId == waveRequestId, !userPaused() else { return }
                 if !fallback.isEmpty {
+                    yandexStationSeed = trackSeed
+                    artistStationName = trackTitle
+                    yandexWaveNeedsFresh = true
                     waveSource = "yandex"
                     waveOfflineOnly = false
                     waveFallbackActive = true
-                    deferYandexRetry()
+                    deferWaveRetry()
                     waveOffline = NativeShellStore.shared?.offline ?? true
                     NativeShellStore.shared?.show("Нет связи с Яндексом — играю из загрузок")
-                    try await playYandexDownloads(fallback)
+                    try await playWaveDownloads(fallback)
                     return
                 }
                 waveError = error.localizedDescription
@@ -810,7 +880,7 @@ import Foundation
         if chosen == "online" {
             do {
                 let radioEntries = try await fetchOnlineRadioEntries(count: 3, excluding: [])
-                guard reqId == waveRequestId else { return }
+                guard reqId == waveRequestId, !userPaused() else { return }
                 waveSource = "online"
                 waveOfflineOnly = false
                 waveFallbackActive = false
@@ -818,12 +888,13 @@ import Foundation
                 try await playEntries(radioEntries, at: 0, context: waveContext(for: "online", offlineFallback: false), keepWave: true)
                 return
             } catch {
-                guard reqId == waveRequestId else { return }
+                guard reqId == waveRequestId, !userPaused() else { return }
                 let fallback = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
-                guard reqId == waveRequestId else { return }
+                guard reqId == waveRequestId, !userPaused() else { return }
                 if !fallback.isEmpty {
                     waveSource = "online"
                     waveOfflineOnly = false
+                    deferWaveRetry()
                     waveFallbackActive = true
                     waveOffline = NativeShellStore.shared?.offline ?? true
                     NativeShellStore.shared?.show("Нет связи с радио — играю из загрузок")
@@ -838,8 +909,8 @@ import Foundation
         }
 
         do {
-            let res = try await NativeServerApp.request("POST", "/api/wave/next", body: ["count": 4, "offline": false])
-            guard reqId == waveRequestId else { return }
+            let res = try await waveRequest("/api/wave/next", ["count": 4, "offline": false])
+            guard reqId == waveRequestId, !userPaused() else { return }
             let picks = (res["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
             guard !picks.isEmpty else {
                 waveSource = nil
@@ -853,7 +924,19 @@ import Foundation
             waveOffline = false
             try await play(trackIds: picks, at: 0, context: waveContext(for: "own", offlineFallback: false), keepWave: true)
         } catch {
-            guard reqId == waveRequestId else { return }
+            guard reqId == waveRequestId, !userPaused(), !NativeShellStore.isCancelled(error) else { return }
+            let local = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
+            guard reqId == waveRequestId, !userPaused() else { return }
+            if !local.isEmpty {
+                waveSource = chosen
+                waveOfflineOnly = false
+                waveFallbackActive = true
+                waveOffline = offline
+                waveError = nil
+                deferWaveRetry()
+                try await playWaveDownloads(local)
+                return
+            }
             waveSource = nil
             waveFallbackActive = false
             waveError = error.localizedDescription
@@ -867,47 +950,51 @@ import Foundation
         if changed, !isWave, startingRevision == nil, NativeMixHost.shared.active {
             scheduleSync(preservePendingSkip: true)
         }
-        guard changed, !waveOfflineOnly, !waveLoading, isWave, NativeMixHost.shared.active, let source = waveSource else { return }
+        guard changed, !waveOfflineOnly, !waveLoading, isWave, NativeMixHost.shared.active, waveSource != nil else { return }
         waveRequestId &+= 1
-        if source == "yandex" {
-            nextYandexAttemptAt = 0
-            if offline { switchYandexToDownloads() }
-            else { scheduleYandexRecovery() }
-        } else if !offline && source == "online" {
-            waveFallbackActive = false
-            context = waveContext(for: source, offlineFallback: false)
-            if index + 1 < entries.count {
-                entries.removeSubrange((index + 1)..<entries.count)
-            }
-            onStateChange?()
-            scheduleSync()
-            Task { @MainActor in await self.topUpWaveIfNeeded(force: true) }
-        } else if offline && source == "online" {
-            waveFallbackActive = true
-            context = waveContext(for: source, offlineFallback: true)
-            pruneUndownloadedFuture()
-            onStateChange?()
-            scheduleSync()
-            Task { @MainActor in await self.topUpWaveIfNeeded(force: true) }
+        if offline {
+            if !waveFallbackActive { switchToDownloads() }
+            else { scheduleSync(preservePendingSkip: true) }
+        } else if waveFallbackActive {
+            nextWaveAttemptAt = ProcessInfo.processInfo.systemUptime + 2
+            scheduleWaveRecovery()
+        } else {
+            refreshUpcomingTransitions()
         }
     }
 
-    private func switchYandexToDownloads() {
-        guard waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline) else {
-            if index + 1 >= entries.count && waveError == nil {
-                waveError = "Яндекс временно недоступен. Повторите попытку."
-                onStateChange?()
+    private var fallbackRequest: Int?
+    private func switchToDownloads() {
+        guard let source = waveSource, !waveFallbackActive, !waveOfflineOnly,
+              !waveLoading, fallbackRequest != waveRequestId else { return }
+        let request = waveRequestId
+        let anchor = currentEntry?.entryId
+        fallbackRequest = request
+        Task { @MainActor in
+            defer { if fallbackRequest == request { fallbackRequest = nil } }
+            let picks = await fetchOfflineWaveTrackIds(count: 4, excluding: Set(entries.prefix(index + 1).map(\.trackId)))
+            guard waveRequestId == request, source == waveSource, anchor == currentEntry?.entryId,
+                  !waveFallbackActive, startingRevision == nil else { return }
+            guard !picks.isEmpty else {
+                if entries.count <= index + 1 {
+                    deferWaveRetry()
+                    waveError = "Слабая связь и нет доступных загрузок"
+                    onStateChange?()
+                }
+                return
             }
-            return
+            waveRequestId &+= 1
+            waveFallbackActive = true
+            deferWaveRetry()
+            context = waveContext(for: source, offlineFallback: true)
+            entries = Array(entries.prefix(index + 1)) + picks.map { Entry(entryId: UUID().uuidString, trackId: $0) }
+            originalOrder = nil
+            waveError = nil
+            saveCurrentPosition()
+            onStateChange?()
+            scheduleSync(preservePendingSkip: true)
+            scheduleWaveRecovery()
         }
-        waveRequestId &+= 1
-        waveFallbackActive = true
-        context = waveContext(for: "yandex", offlineFallback: true)
-        pruneUndownloadedFuture()
-        onStateChange?()
-        scheduleSync()
-        scheduleYandexRecovery()
-        Task { @MainActor in await self.topUpWaveIfNeeded() }
     }
 
     private func isDownloaded(_ trackId: String) -> Bool {
@@ -917,7 +1004,7 @@ import Foundation
     private func pruneUndownloadedFuture() {
         guard index + 1 < entries.count else { return }
         let keptHead = Array(entries.prefix(index + 1))
-        let downloadedTail = entries.dropFirst(index + 1).filter { isDownloaded($0.trackId) && (waveSource != "yandex" || $0.yandexId != nil || NativeShellStore.shared?.byId[$0.trackId]?.provider == "yandex") }
+        let downloadedTail = entries.dropFirst(index + 1).filter { isDownloaded($0.trackId) }
         guard downloadedTail.count != entries.count - keptHead.count else { return }
         entries = keptHead + downloadedTail
     }
@@ -928,17 +1015,19 @@ import Foundation
         guard isWave, !waveLoading, startingRevision == nil,
               snapshot["ended"] as? Bool == true, snapshot["waitingForPreparation"] as? Bool != true,
               snapshot["canContinueWave"] as? Bool == true else { return }
-        if waveSource == "yandex", !waveFallbackActive, entries.indices.contains(index + 1) {
+        if isWave, !waveFallbackActive, entries.indices.contains(index + 1) {
             let request = waveRequestId
             do {
                 if try await startAt(index + 1, paused: false) { return }
             } catch {
                 guard request == waveRequestId, !NativeShellStore.isCancelled(error) else { return }
-                deferYandexRetry()
+                deferWaveRetry()
+                switchToDownloads()
+                return
             }
             guard request == waveRequestId, startingRevision == nil else { return }
         }
-        if waveSource == "yandex", !waveFallbackActive, !waveOfflineOnly,
+        if isWave, !waveFallbackActive, !waveOfflineOnly,
            !(NativeShellStore.shared?.offline ?? waveOffline) {
             await topUpWaveIfNeeded(force: true)
             return
@@ -956,13 +1045,13 @@ import Foundation
         }
         guard index + 1 < entries.count, startingRevision == nil,
               NativeMixHost.shared.snapshot["canContinueWave"] as? Bool == true else { return }
-        if let source = waveSource, source == "yandex" || source == "online" {
+        if let source = waveSource {
             waveFallbackActive = true
             context = waveContext(for: source, offlineFallback: true)
         }
         onStateChange?()
         _ = try? await startAt(index + 1, paused: false)
-        if request == waveRequestId { scheduleYandexRecovery() }
+        if request == waveRequestId { scheduleWaveRecovery() }
     }
 
     func startArtistRadio(artist: String, source: String? = nil, tracks: [NativeTrack]) async throws {
@@ -982,6 +1071,7 @@ import Foundation
             if request == waveRequestId {
                 waveLoading = false
                 onStateChange?()
+                scheduleWaveRecovery()
             }
         }
 
@@ -1018,7 +1108,8 @@ import Foundation
         if chosen == "yandex" {
             if let artistId = await resolveYandexArtistId(artist: artist), request == waveRequestId {
                 let seed = "artist:\(artistId)"
-                if let res = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": 3, "seed": seed, "fresh": true]) {
+                yandexStationSeed = seed
+                if let res = try? await waveRequest("/api/providers/yandex/wave", ["count": 3, "seed": seed, "fresh": true]) {
                     let waveEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: [])
                     guard request == waveRequestId else { return }
                     if !waveEntries.isEmpty {
@@ -1041,6 +1132,17 @@ import Foundation
                 }
             }
             guard request == waveRequestId else { return }
+            let local = await fetchOfflineWaveTrackIds(count: 4, source: chosen)
+            guard request == waveRequestId else { return }
+            if !local.isEmpty, yandexStationSeed != nil {
+                waveSource = chosen
+                waveOfflineOnly = false
+                waveFallbackActive = true
+                yandexWaveNeedsFresh = true
+                deferWaveRetry()
+                try await playWaveDownloads(local)
+                return
+            }
             throw NSError(domain: "NativeWave", code: 3, userInfo: [NSLocalizedDescriptionKey: "Яндекс не вернул треки исполнителя"])
         }
 
@@ -1123,21 +1225,21 @@ import Foundation
         } else {
             continueQueueIfNeeded(snapshot)
         }
-        if waveSource == "yandex", !waveFallbackActive, !waveOfflineOnly,
+        if isWave, !waveFallbackActive, !waveOfflineOnly,
            let preparation = snapshot["preparation"] as? [String: Any],
            preparation["running"] as? Bool == false,
            let job = preparation["jobId"] as? String, job != lastFailedJob,
            preparation["reason"] as? String == "connection" ||
                ((preparation["failedCount"] as? Int ?? 0) > 0 && snapshot["count"] as? Int == idx + 1) {
             lastFailedJob = job
-            deferYandexRetry()
-            switchYandexToDownloads()
+            deferWaveRetry()
+            switchToDownloads()
             let rev = revision, request = waveRequestId
             if !waveFallbackActive && entries.indices.contains(index + 1) {
                 Task { @MainActor [weak self] in
                     do { try await Task.sleep(nanoseconds: 12_000_000_000) } catch { return }
                     guard let self, self.revision == rev, self.waveRequestId == request,
-                          self.currentEntry?.entryId == eid, self.canRetryYandex,
+                          self.currentEntry?.entryId == eid, self.canRetryWave,
                           let current = NativeMixHost.shared.snapshot["preparation"] as? [String: Any],
                           current["jobId"] as? String == job else { return }
                     self.refreshUpcomingTransitions()
@@ -1147,8 +1249,8 @@ import Foundation
         if isWave && entries.count - 1 - index <= 2 {
             Task { @MainActor in await topUpWaveIfNeeded() }
         }
-        if yandexRecoveryTask == nil, toppingUpWave == nil, waveFallbackActive {
-            scheduleYandexRecovery()
+        if waveRecoveryTask == nil, toppingUpWave == nil, waveFallbackActive {
+            scheduleWaveRecovery()
         }
         // A failed handoff can leave the host at EOF with no preparation job.
         // Retry the next downloaded entry once using the same path as a manual skip.
@@ -1221,20 +1323,15 @@ import Foundation
         syncTask?.cancel()
         windowContinuation = nil
         defer { if startingRevision == rev { startingRevision = nil } }
-        let yandexTimeout = waveSource == "yandex" ? Self.yandexTrackTimeout : nil
-        let offlineOnly = (waveSource == "yandex" && waveFallbackActive) || (!isWave && (NativeShellStore.shared?.offline ?? waveOffline))
+        let waveTimeout = isWave ? Self.waveTimeout : nil
+        let offlineOnly = downloadsOnly || isDownloaded(entry.trackId)
         let started = ProcessInfo.processInfo.systemUptime
         let nativeFiles = downloadedIds(for: [entry.trackId])
         if !offlineOnly, nativeFiles.isEmpty, let external = entry.yandexId {
             // Resolve the signed URL while the library builds the manifest.
             NativeShellStore.shared?.primeYandex([["externalId": external]], tapped: true, probe: false)
         }
-        let manifest = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
-            "entries": [["entryId": entry.entryId, "trackId": entry.trackId, "file": 0]],
-            "previousId": entry.trackId,
-            "nativeFiles": nativeFiles,
-            "offlineOnly": offlineOnly,
-        ], timeout: yandexTimeout ?? 30)
+        let manifest = try await sources([entry], previous: entry.trackId, localOnly: offlineOnly)
         let resolvedAt = ProcessInfo.processInfo.systemUptime
         guard rev == revision, station == waveRequestId else { return false }
         guard let item = (manifest["items"] as? [[String: Any]])?.first else {
@@ -1262,10 +1359,10 @@ import Foundation
         let state: [String: Any]
         do {
             do {
-                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: yandexTimeout ?? 25, completion: $0) }
+                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: waveTimeout ?? 25, completion: $0) }
             } catch {
                 guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
-                guard !offlineOnly, !NativeShellStore.isCancelled(error),
+                guard !isWave, !offlineOnly, !NativeShellStore.isCancelled(error),
                       var source = preparedItem["source"] as? [String: Any],
                       source["kind"] as? String == "yandex",
                       NativeMediaHTTP.Failure.isConnectionLoss(error) else { throw error }
@@ -1288,7 +1385,7 @@ import Foundation
         }
         guard rev == revision, station == waveRequestId else { return false }
         startingRevision = nil
-        if yandexTimeout != nil {
+        if waveSource == "yandex" {
             MoraPlaybackJournal.record("native.yandex.prepared", [
                 "resolveMs": Int((resolvedAt - started) * 1000),
                 "prepareMs": Int((ProcessInfo.processInfo.systemUptime - resolvedAt) * 1000)
@@ -1327,7 +1424,40 @@ import Foundation
         scheduleSync(offset: continuation.offset, preservePendingSkip: true)
     }
 
-    private func syncQueue(offset: Int, preservePendingSkip: Bool, yandexRecovery: [Entry] = []) async {
+    // prepareQueue accepts a manifest before downloading anything and discards
+    // the existing tail. Stage the first remote song before giving up that tail.
+    private func stageRecovery(_ item: [String: Any], session: String,
+                               validity: NativePreparationTicket) async throws -> [String: Any] {
+        guard let source = item["source"] as? [String: Any] else { throw URLError(.badServerResponse) }
+        if source["kind"] as? String == "local" { return item }
+        let folder = FileManager.default.temporaryDirectory
+        let url = folder.appendingPathComponent(UUID().uuidString + ".media")
+        let ticket = NativePreparationTicket()
+        let deadline = Task {
+            try await Task.sleep(nanoseconds: 9_000_000_000)
+            ticket.cancel()
+        }
+        defer { deadline.cancel(); try? FileManager.default.removeItem(at: url) }
+        let loader = NativeMediaLoader(http: NativeMediaHTTP.sharedHTTPS)
+        let file = try await loader.load(source, to: url, folder: folder, ticket: ticket)
+        guard !ticket.cancelled, !validity.cancelled, !Task.isCancelled else { throw CancellationError() }
+        let pcm = folder.appendingPathComponent(UUID().uuidString + ".f32le")
+        try await Task.detached(priority: .utility) {
+            defer { try? FileManager.default.removeItem(at: pcm) }
+            let frames = try NativePCMDecoder.decode(file, to: pcm, sampleRate: 48000,
+                                                     cancelled: { ticket.cancelled || validity.cancelled })
+            guard frames > 0 else { throw URLError(.cannotDecodeContentData) }
+        }.value
+        guard !ticket.cancelled, !validity.cancelled, !Task.isCancelled else { throw CancellationError() }
+        let result = try await hostReply { NativeMixHost.shared.sourceFromDownload(id: session, file: file, completion: $0) }
+        guard let key = result["key"] as? Int else { throw URLError(.cannotOpenFile) }
+        var staged = item
+        staged["source"] = ["kind": "local", "file": key]
+        staged["file"] = key
+        return staged
+    }
+
+    private func syncQueue(offset: Int, preservePendingSkip: Bool, waveRecovery: [Entry] = []) async {
         guard !Task.isCancelled, startingRevision == nil, let sid = sessionId, let current = currentEntry else { return }
         let host = NativeMixHost.shared
         let rev = revision
@@ -1335,18 +1465,18 @@ import Foundation
         let queueSnapshot = self.queueSnapshot
         let from = hostIndex + 1
         let anchor = index
-        let recoveringYandex = !yandexRecovery.isEmpty
+        let recoveringWave = !waveRecovery.isEmpty
         var queue = entries
-        if recoveringYandex {
+        if recoveringWave {
             let head = entries.prefix(anchor + 1)
-            let played = Set(head.map(\.trackId))
-            queue = Array(head) + yandexRecovery.filter { !played.contains($0.trackId) }
+            let played = Set(head.suffix(40).map(\.trackId))
+            queue = Array(head) + waveRecovery.filter { !played.contains($0.trackId) }
             guard queue.count > anchor + 1 else { return }
         }
         let loopsCurrent = repeatMode == "one" || (repeatMode == "all" && queue.count == 1)
         let wraps = repeatMode == "all"
         func isCurrent() -> Bool {
-            !Task.isCancelled && !queueSnapshot.cancelled && rev == revision && (!recoveringYandex || request == waveRequestId) &&
+            !Task.isCancelled && !queueSnapshot.cancelled && rev == revision && (!recoveringWave || request == waveRequestId) &&
                 currentEntry?.entryId == current.entryId && hostIndex + 1 == from
         }
 
@@ -1362,14 +1492,7 @@ import Foundation
                 nextOffset = window.endOffset
                 hasMore = !loopsCurrent && window.hasMore
                 guard !batch.isEmpty else { break }
-                let manifest = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
-                    "entries": batch.enumerated().map { file, entry in
-                        ["entryId": entry.entryId, "trackId": entry.trackId, "file": file] as [String: Any]
-                    },
-                    "previousId": current.trackId,
-                    "nativeFiles": downloadedIds(for: batch.map(\.trackId)),
-                    "offlineOnly": (waveSource == "yandex" && waveFallbackActive && !recoveringYandex) || (!isWave && (NativeShellStore.shared?.offline ?? waveOffline)),
-                ], timeout: waveSource == "yandex" ? Self.yandexTrackTimeout : 30)
+                let manifest = try await sources(batch, previous: current.trackId, localOnly: (downloadsOnly && !recoveringWave) || batch.allSatisfy { isDownloaded($0.trackId) })
                 guard isCurrent() else { return }
                 items = try await resolveUploadSources(manifest["items"] as? [[String: Any]] ?? [], sessionId: sid)
                 guard isCurrent() else { return }
@@ -1382,24 +1505,30 @@ import Foundation
                 }
             } while items.isEmpty && hasMore
         } catch {
-            if recoveringYandex { return }
-            if isCurrent(), waveSource == "yandex", !waveFallbackActive, !waveOfflineOnly {
-                deferYandexRetry()
-                switchYandexToDownloads()
+            if recoveringWave { return }
+            if isCurrent(), isWave, !waveFallbackActive, !waveOfflineOnly {
+                deferWaveRetry()
+                switchToDownloads()
             } else if isCurrent(), !NativeShellStore.isCancelled(error) {
                 NativeShellStore.shared?.show(error.localizedDescription)
             }
             return
         }
         guard isCurrent() else { return }
-        if recoveringYandex {
-            guard !items.isEmpty, !(NativeShellStore.shared?.offline ?? waveOffline) else { return }
+        if recoveringWave {
+            guard !loopsCurrent, let first = items.first, first["entryId"] as? String == queue[anchor + 1].entryId,
+                  host.snapshot["canContinueWave"] as? Bool == true,
+                  !(NativeShellStore.shared?.offline ?? waveOffline),
+                  let staged = try? await stageRecovery(first, session: sid, validity: queueSnapshot),
+                  isCurrent(), host.snapshot["canContinueWave"] as? Bool == true,
+                  !(NativeShellStore.shared?.offline ?? waveOffline) else { return }
+            items[0] = staged
             syncTask?.cancel()
             windowContinuation = nil
         }
-        if items.isEmpty, waveSource == "yandex", !waveFallbackActive, !waveOfflineOnly, index + 1 < entries.count {
-            deferYandexRetry()
-            switchYandexToDownloads()
+        if items.isEmpty, isWave, !waveFallbackActive, !waveOfflineOnly, index + 1 < entries.count {
+            deferWaveRetry()
+            switchToDownloads()
             return
         }
         var hostManifest: [String: Any] = [
@@ -1415,19 +1544,20 @@ import Foundation
             "previous": previousMeta,
             "settings": settingsMeta,
         ]
-        if waveSource == "yandex", (!waveFallbackActive || recoveringYandex), !waveOfflineOnly {
-            hostManifest["networkStartTimeout"] = Self.yandexTrackTimeout
+        if isWave, (!waveFallbackActive || recoveringWave), !waveOfflineOnly {
+            hostManifest["networkStartTimeout"] = Self.waveTimeout
         }
-        if recoveringYandex || !isWave { hostManifest["continueEndedWave"] = true }
+        if recoveringWave || waveFallbackActive || !isWave { hostManifest["continueEndedWave"] = true }
         guard let state = try? await hostReply({ host.prepareQueue(id: sid, manifest: hostManifest, validity: queueSnapshot, completion: $0) }),
               isCurrent() else { return }
-        if recoveringYandex {
+        if recoveringWave {
             // Keep the downloaded queue until the host accepts the replacement at this anchor.
             entries = queue
             originalOrder = nil
             waveFallbackActive = false
             yandexWaveNeedsFresh = false
-            context = waveContext(for: "yandex", offlineFallback: false)
+            context = waveContext(for: waveSource ?? "yandex", offlineFallback: false)
+            waveError = nil
             syncFromHost(host.snapshot)
             saveCurrentPosition()
             onStateChange?()
@@ -1442,6 +1572,9 @@ import Foundation
     }
 
     private func waveContext(for source: String, offlineFallback: Bool) -> Context {
+        if source == "own", let basis = waveBasis, basis.track, let id = basis.contextID {
+            return Context(type: "wave", id: id, label: "Волна · " + basis.title + (offlineFallback ? " (офлайн)" : ""))
+        }
         if let artist = artistStationName, !artist.isEmpty {
             let prefix = source == "online" ? "Радио" : source == "yandex" ? "Волна" : artist
             let label: String
@@ -1464,45 +1597,45 @@ import Foundation
     }
 
     private func fetchOfflineWaveTrackIds(count: Int, excluding: Set<String> = [], source: String? = nil) async -> [String] {
-        let clampedCount = max(1, min(20, count))
+        let limit = max(1, min(20, count))
         let store = NativeShellStore.shared
-        var downloaded = Set(NativeDownloadManager.shared.jobs.compactMap { job in
-            job.state == .done && NativeDownloadManager.shared.localFile(job.trackId) != nil && (store?.reaction(job.trackId) ?? 0) >= 0 ? job.trackId : nil
-        })
-        if let store {
-            for track in store.byId.values where track.pinned && track.offline && track.ok && track.reaction >= 0 {
-                downloaded.insert(track.id)
+        let manager = NativeDownloadManager.shared
+        let ready = manager.jobs.filter { $0.state == .done && (store?.reaction($0.trackId) ?? 0) >= 0 }
+        var verified = Set<String>()
+        // Prefer fresh downloads. A single saved track can loop until service returns.
+        for job in ready.shuffled() where !excluding.contains(job.trackId) {
+            if manager.localFile(job.trackId) != nil { verified.insert(job.trackId) }
+            if verified.count >= limit { break }
+        }
+        if verified.count < limit {
+            let library = (store?.byId.values.filter { $0.offline && $0.ok && $0.reaction >= 0 } ?? [])
+            let candidates = library.filter { !excluding.contains($0.id) && !verified.contains($0.id) }
+            let sample = (candidates.filter(\.pinned).shuffled() + candidates.filter { !$0.pinned }.shuffled()).prefix(60)
+            let batch = sample.map { Entry(entryId: UUID().uuidString, trackId: $0.id) }
+            if let first = batch.first, let manifest = try? await sources(batch, previous: first.trackId, localOnly: true) {
+                for item in manifest["items"] as? [[String: Any]] ?? [] {
+                    guard let id = item["trackId"] as? String, let source = item["source"] as? [String: Any],
+                          source["kind"] as? String == "upload",
+                          let path = source["serverPath"] as? String,
+                          NativeMediaLoader.sharedFile(path, root: NativeServerApp.root) != nil else { continue }
+                    verified.insert(id)
+                    if verified.count >= limit { break }
+                }
             }
         }
-        if (source ?? waveSource) == "yandex" {
-            let library = (store?.library ?? []).filter { $0.offline && $0.ok && $0.reaction >= 0 }.map(\.id)
-            let pool = downloaded.union(library).filter { store?.byId[$0]?.provider == "yandex" }
-            let fresh = pool.subtracting(excluding)
-            return Array((fresh.isEmpty ? pool.filter { $0 != currentEntry?.trackId } : fresh).shuffled().prefix(clampedCount))
+        if verified.isEmpty && !excluding.isEmpty {
+            return await fetchOfflineWaveTrackIds(count: limit, excluding: [], source: source)
         }
-        let freshDownloads = downloaded.subtracting(excluding).shuffled()
-        if !freshDownloads.isEmpty { return Array(freshDownloads.prefix(clampedCount)) }
-        let libraryFiles = (store?.library ?? []).filter { $0.offline && $0.ok && $0.reaction >= 0 }.map(\.id)
-        let offlinePool = downloaded.union(libraryFiles)
-        let fresh = offlinePool.subtracting(excluding).shuffled()
-        if !fresh.isEmpty { return Array(fresh.prefix(clampedCount)) }
-        // The worker can recommend other verified on-device tracks before we replay the current batch.
-        var body: [String: Any] = [
-            "count": clampedCount,
-            "offline": true,
-            "session": Array(entries.suffix(12).map(\.trackId)),
-            "exclude": Array(excluding.prefix(60)),
-        ]
-        if let currentId = currentEntry?.trackId { body["currentId"] = currentId }
-        if let res = try? await NativeServerApp.request("POST", "/api/wave/next", body: body, timeout: 2) {
-            let picks = (res["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.filter { !excluding.contains($0) }
-            if !picks.isEmpty { return picks }
-        }
-        let looped = offlinePool.filter { $0 != currentEntry?.trackId }.shuffled()
-        return Array((looped.isEmpty ? Array(offlinePool) : looped).prefix(clampedCount))
+        return Array(verified.shuffled().prefix(limit))
     }
 
     private func fetchOnlineRadioEntries(count: Int, excluding: Set<String>, seedArtist: String? = nil) async throws -> [Entry] {
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.waveTimeout
+        func request(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw URLError(.timedOut) }
+            return try await NativeServerApp.request(method, path, body: body, timeout: remaining)
+        }
         let store = NativeShellStore.shared
         let candidates = (store?.library ?? []).filter { $0.ok && $0.reaction >= 0 && !excluding.contains($0.id) }
         let liked = candidates.filter(\.liked)
@@ -1519,7 +1652,7 @@ import Foundation
         if let cleanSeedArtist, !cleanSeedArtist.isEmpty {
             let encodedArtist = cleanSeedArtist.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
             if !encodedArtist.isEmpty,
-               let searchRes = try? await NativeServerApp.request("GET", "/api/search/ytmusic?q=\(encodedArtist)"),
+               let searchRes = try? await request("GET", "/api/search/ytmusic?q=\(encodedArtist)"),
                let firstPlayable = (searchRes["items"] as? [[String: Any]])?.first(where: { $0["playable"] as? Bool != false }) {
                 videoId = firstPlayable["externalId"] as? String
             }
@@ -1528,7 +1661,7 @@ import Foundation
             let queryText = "\(seed.artist) \(seed.title)".trimmingCharacters(in: .whitespacesAndNewlines)
             let encodedQuery = queryText.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
             if !encodedQuery.isEmpty,
-               let searchRes = try? await NativeServerApp.request("GET", "/api/search/ytmusic?q=\(encodedQuery)"),
+               let searchRes = try? await request("GET", "/api/search/ytmusic?q=\(encodedQuery)"),
                let firstPlayable = (searchRes["items"] as? [[String: Any]])?.first(where: { $0["playable"] as? Bool != false }) {
                 videoId = firstPlayable["externalId"] as? String
             }
@@ -1536,13 +1669,13 @@ import Foundation
         var radioItems: [[String: Any]] = []
         if let seedVideoId = videoId, !seedVideoId.isEmpty {
             let encodedId = seedVideoId.addingPercentEncoding(withAllowedCharacters: allowed) ?? seedVideoId
-            if let radioRes = try? await NativeServerApp.request("GET", "/api/public/radio/\(encodedId)") {
+            if let radioRes = try? await request("GET", "/api/public/radio/\(encodedId)") {
                 radioItems = radioRes["items"] as? [[String: Any]] ?? []
             }
         }
         if radioItems.isEmpty, let cleanSeedArtist, !cleanSeedArtist.isEmpty,
            let encodedArtist = cleanSeedArtist.addingPercentEncoding(withAllowedCharacters: allowed), !encodedArtist.isEmpty,
-           let scRes = try? await NativeServerApp.request("GET", "/api/search/soundcloud?q=\(encodedArtist)") {
+           let scRes = try? await request("GET", "/api/search/soundcloud?q=\(encodedArtist)") {
             radioItems = scRes["items"] as? [[String: Any]] ?? []
         }
         guard !radioItems.isEmpty else {
@@ -1561,7 +1694,7 @@ import Foundation
             }
             guard let extId = item["externalId"] as? String, !extId.isEmpty else { continue }
             let provider = item["audioProvider"] as? String ?? (item["provider"] as? String) ?? "youtube"
-            guard let prep = try? await NativeServerApp.request("POST", "/api/public/prepare", body: [
+            guard let prep = try? await request("POST", "/api/public/prepare", body: [
                 "provider": provider,
                 "externalId": extId,
                 "progressive": true,
@@ -1583,12 +1716,13 @@ import Foundation
         toppingUpWave = request
         defer {
             if toppingUpWave == request { toppingUpWave = nil }
-            if waveRequestId == request { scheduleYandexRecovery() }
+            if waveRequestId == request { scheduleWaveRecovery() }
         }
         let existing = Set(entries.map(\.trackId))
         let isOffline = waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline)
         let source = waveSource
-        func isCurrent() -> Bool { request == waveRequestId && source == waveSource }
+        let origin = currentEntry?.entryId
+        func isCurrent() -> Bool { request == waveRequestId && source == waveSource && currentEntry?.entryId == origin }
         func append(_ additions: [Entry]) {
             guard !additions.isEmpty else { return }
             if replaceWaveTail {
@@ -1614,23 +1748,58 @@ import Foundation
             Task { @MainActor in await prefetchUpcomingIfNeeded() }
         }
 
+        if waveFallbackActive, source != "yandex" {
+            if !isOffline, force, canRetryWave, NativeMixHost.shared.snapshot["canContinueWave"] as? Bool == true {
+                deferWaveRetry()
+                let played = Set(entries.prefix(index + 1).map(\.trackId))
+                var candidates: [Entry] = []
+                if source == "online" {
+                    candidates = (try? await fetchOnlineRadioEntries(count: 3, excluding: played, seedArtist: artistStationName)) ?? []
+                } else {
+                    var body: [String: Any] = ["count": 3, "offline": false, "exclude": Array(played.prefix(60))]
+                    if let seed = waveBasis?.contextID ?? currentEntry?.trackId { body["currentId"] = seed }
+                    let res = try? await waveRequest("/api/wave/next", body)
+                    candidates = (res?["picks"] as? [[String: Any]] ?? []).compactMap { row in
+                        guard let id = row["id"] as? String, !played.contains(id) else { return nil }
+                        return Entry(entryId: UUID().uuidString, trackId: id)
+                    }
+                }
+                guard isCurrent() else { return }
+                if !candidates.isEmpty {
+                    await syncQueue(offset: 0, preservePendingSkip: true, waveRecovery: candidates)
+                    return
+                }
+            }
+            if entries.count - 1 - index <= 2 {
+                let local = await fetchOfflineWaveTrackIds(count: 3, excluding: existing)
+                guard isCurrent() else { return }
+                append(local.map { Entry(entryId: UUID().uuidString, trackId: $0) })
+            }
+            return
+        }
+
         if source == "yandex" {
             let snapshot = NativeMixHost.shared.snapshot
-            let recovering = waveFallbackActive && force && canRetryYandex &&
+            let recovering = waveFallbackActive && force && canRetryWave &&
                 snapshot["canContinueWave"] as? Bool == true
-            if !isOffline && (!waveFallbackActive || recovering) && (force || canRetryYandex) {
-                deferYandexRetry()
+            if !isOffline && (!waveFallbackActive || recovering) && (force || canRetryWave) {
+                deferWaveRetry()
                 var yBody: [String: Any] = ["count": 3, "queue": Array(yandexQueueIds.suffix(40)), "fresh": yandexWaveNeedsFresh]
                 if !yandexWaveNeedsFresh {
                     if let yandexSessionId { yBody["session"] = yandexSessionId }
                     if let yandexBatchId { yBody["batchId"] = yandexBatchId }
                 }
                 if let yandexStationSeed { yBody["seed"] = yandexStationSeed }
-                if let res = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: yBody, timeout: 5) {
+                if let res = try? await waveRequest("/api/providers/yandex/wave", yBody) {
                     guard isCurrent() else { return }
-                    let excluded = waveFallbackActive ? Set(entries.prefix(index + 1).map(\.trackId)) : existing
+                    let excluded = waveFallbackActive ? Set(entries.prefix(index + 1).suffix(40).map(\.trackId)) : existing
                     let newEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: excluded)
                     guard isCurrent() else { return }
+                    if recovering {
+                        guard !newEntries.isEmpty else { return }
+                        await syncQueue(offset: 0, preservePendingSkip: true, waveRecovery: newEntries)
+                        guard isCurrent(), !waveFallbackActive else { return }
+                    }
                     if let s = (res["sessionId"] as? String) ?? (res["session"] as? String) {
                         if !newEntries.isEmpty && s != yandexSessionId {
                             sendYandexFeedback(sessionId: s, batchId: nil, event: ["type": "radioStarted", "from": yandexFeedbackFrom])
@@ -1645,7 +1814,6 @@ import Foundation
                     rememberYandexEntries(newEntries)
                     if !newEntries.isEmpty {
                         if recovering {
-                            await syncQueue(offset: 0, preservePendingSkip: true, yandexRecovery: newEntries)
                             return
                         } else {
                             waveError = nil
@@ -1659,7 +1827,7 @@ import Foundation
             }
             guard isCurrent() else { return }
             if !waveFallbackActive {
-                if isOffline || entries.count <= index + 1 { switchYandexToDownloads() }
+                if isOffline || entries.count <= index + 1 { switchToDownloads() }
                 return
             }
             let previousCount = entries.count
@@ -1692,14 +1860,7 @@ import Foundation
                 return
             }
             guard isCurrent() else { return }
-            pruneUndownloadedFuture()
-            let fallback = await fetchOfflineWaveTrackIds(count: 3, excluding: existing)
-            guard isCurrent() else { return }
-            if !fallback.isEmpty {
-                waveFallbackActive = true
-                context = waveContext(for: "online", offlineFallback: true)
-                append(fallback.map { Entry(entryId: UUID().uuidString, trackId: $0) })
-            }
+            if index + 1 >= entries.count { switchToDownloads() }
             return
         }
 
@@ -1718,8 +1879,12 @@ import Foundation
         ]
         if let currentId = currentEntry?.trackId { nextBody["currentId"] = currentId }
         if let basis = waveBasis, basis.track, let id = basis.contextID { nextBody["currentId"] = id }
-        guard let res = try? await NativeServerApp.request("POST", "/api/wave/next", body: nextBody), isCurrent() else { return }
+        guard let res = try? await waveRequest("/api/wave/next", nextBody), isCurrent() else {
+            if isCurrent(), index + 1 >= entries.count { switchToDownloads() }
+            return
+        }
         let picks = (res["picks"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.filter { !existing.contains($0) }
+        if picks.isEmpty && index + 1 >= entries.count { switchToDownloads() }
         append(picks.map { Entry(entryId: UUID().uuidString, trackId: $0) })
     }
 

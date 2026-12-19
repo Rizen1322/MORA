@@ -14,7 +14,7 @@ struct NativeTrack: Equatable, Identifiable {
     var reaction: Int
     let likedAt: Double
     let cover: String?
-    let ok: Bool
+    var ok: Bool
     let binding: String?
     /// Plays without the internet (downloaded, or a file of the library).
     let offline: Bool
