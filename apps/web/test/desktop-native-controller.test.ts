@@ -85,3 +85,24 @@ it('keeps the confirmed track visible while rapid desktop starts select a later 
   clearInterval(h.nativeTimer); clearTimeout(h.saveTimer);
   vi.unstubAllGlobals();
 });
+
+it('forwards a one-off immediate Next to a prepared desktop queue and leaves ordinary Next alone', async () => {
+  const queue = ['a', 'b'].map(id => ({ trackId: id, entryId: `entry-${id}`, origin: 'user' as const }));
+  const command = vi.fn(async () => ({ active: true, playing: true, index: 0, position: 0, duration: 20 }));
+  Object.assign(bridge.nativeMix, { startSource: vi.fn(), prepareQueue: vi.fn(), command });
+  vi.stubGlobal('window', { automixDesktop: bridge });
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('document', { hidden: false, documentElement: { classList: { contains: () => false } } });
+  const { PlayerController } = await import('../src/audio/controller.ts');
+  const controller = new PlayerController(id => ({ id, title: id, duration: 20, status: 'ok', analysis: {} } as any), vi.fn());
+  const h = controller as any;
+  h.nativeAt = 0;
+  h.nativeTracks = queue;
+  controller.state = { ...controller.state, index: 0, status: 'playing', duration: 20, queue };
+  try {
+    await controller.nextTrack('skip', true);
+    expect(command).toHaveBeenLastCalledWith('nexttrack', 'immediate');
+    await controller.nextTrack();
+    expect(command).toHaveBeenLastCalledWith('nexttrack', undefined);
+  } finally { clearInterval(h.nativeTimer); clearTimeout(h.saveTimer); }
+});

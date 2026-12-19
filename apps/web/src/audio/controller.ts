@@ -827,10 +827,10 @@ export class PlayerController {
       ...(this.tone ? { tone: this.tone, preDb: preampFor(this.tone, NATIVE_SR) } : {}) };
   }
 
-  private nativeCommand(action: MediaSessionAction, seekTime?: number): void {
+  private nativeCommand(action: MediaSessionAction, value?: number | 'immediate'): void {
     if (this.nativeAt < 0 && !this.nativeMix.startSource) return;
     const revision = this.nativeRevision, intent = this.previewRevision;
-    void this.nativeMix.command(action, seekTime).then(state => {
+    void this.nativeMix.command(action, value).then(state => {
       if (revision === this.nativeRevision && intent === this.previewRevision) this.onNativeState(state);
     }).catch(() => {
       if ((action === 'pause' || action === 'play') && revision === this.nativeRevision && intent === this.previewRevision)
@@ -1629,7 +1629,8 @@ export class PlayerController {
       if (n === null && this.isWave()) { await this.topUpWave(); if (intent !== this.previewRevision) return; n = this.nextIndex(true); }
       if (n === null) return;
       if (this.nativeAt >= 0 && this.nativeTracks[this.nativeAt + 1]?.entryId === this.state.queue[n].entryId) {
-        this.nativeSkip = true; this.nativeCommand('nexttrack');
+        this.nativeSkip = true;
+        this.nativeCommand('nexttrack', immediate && desktop?.nativeMix ? 'immediate' : undefined);
       } else await this.startAt(n, 0, reason, this.state.status === 'paused');
       return;
     }

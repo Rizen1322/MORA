@@ -295,12 +295,23 @@ function Volume({ p }: { p: Pick<PlayerSnapshot, 'volume' | 'muted'> }) {
   );
 }
 
+function nextClick(event: { shiftKey: boolean }) {
+  if (desktop?.nativeMix && event.shiftKey) void controller.nextTrack('skip', true);
+  else void controller.nextTrack();
+}
+
 function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'status' | 'repeat' | 'shuffle' | 'context' | 'transition' | 'nextPlan'>; big?: boolean }) {
   const { tr } = useT();
   const mixOnNext = useApp((s) => (s.settings?.automix.enabled ?? true) && (s.settings?.automix.mixOnNext ?? true));
   const playing = p.status === 'playing' || p.status === 'buffering' || p.status === 'loading';
   const size = big ? 28 : 20;
   const RepeatIcon = p.repeat === 'one' ? RepeatOnce : Repeat;
+  const nextTitle = p.transition?.active || p.nextPlan?.debug.requested === true
+    ? tr('Завершить переход сразу', 'Finish transition now')
+    : !mixOnNext ? tr('Следующий трек', 'Next track')
+    : desktop?.nativeMix
+      ? tr('Короткий переход. Shift + щелчок или повторное нажатие переключит трек сразу', 'Short transition. Shift-click or press again to skip immediately')
+      : tr('Короткий переход к следующему треку. Нажмите ещё раз, чтобы переключить сразу', 'Short transition to next track. Press again to skip immediately');
   const wave = p.context?.type === 'wave' || p.context?.type === 'yandex-wave';
   return (
     <div className={big ? 'fp-controls' : 'pb-controls'} role="group" aria-label={tr('Управление воспроизведением', 'Playback controls')}>
@@ -313,7 +324,7 @@ function Controls({ p, big = false }: { p: Pick<PlayerSnapshot, 'index' | 'statu
       <button className={`play-circle ${big ? 'lg' : ''}`} aria-label={playing ? tr('Пауза', 'Pause') : tr('Слушать', 'Play')} onClick={() => controller.toggle()} disabled={p.index < 0}>
         {p.status === 'loading' ? <CircleNotch size={big ? 28 : 18} className="spin" /> : playing ? <Pause size={big ? 28 : 18} weight="fill" /> : <Play size={big ? 28 : 18} weight="fill" />}
       </button>
-      <button className="icon-btn" aria-label={tr('Следующий', 'Next')} disabled={p.index < 0} title={p.transition?.active || p.nextPlan?.debug.requested === true ? tr('Завершить переход сразу', 'Finish transition now') : mixOnNext ? tr('Короткий переход к следующему треку. Нажмите ещё раз, чтобы переключить сразу', 'Short transition to next track. Press again to skip immediately') : tr('Следующий трек', 'Next track')} onClick={() => void controller.nextTrack()}>
+      <button className="icon-btn" aria-label={tr('Следующий', 'Next')} disabled={p.index < 0} title={nextTitle} onClick={nextClick}>
         <SkipForward size={size} weight="fill" />
       </button>
       <button className="icon-btn" aria-pressed={p.repeat !== 'off'} aria-label={p.repeat === 'off' ? tr('Повтор выключен', 'Repeat off') : p.repeat === 'all' ? tr('Повтор очереди', 'Repeat queue') : tr('Повтор трека', 'Repeat one')} onClick={() => controller.cycleRepeat()}>
@@ -586,7 +597,10 @@ export function MiniPlayer() {
         <button className="icon-btn mini-play-btn" aria-label={playing ? tr('Пауза', 'Pause') : tr('Слушать', 'Play')} onClick={() => controller.toggle()} style={{ color: 'var(--text)' }}>
           {p.status === 'loading' ? <CircleNotch size={24} className="spin" /> : playing ? <Pause size={24} weight="fill" /> : <Play size={24} weight="fill" />}
         </button>
-        <button className="icon-btn compact-only" aria-label={tr('Следующий', 'Next')} onClick={() => void controller.nextTrack()}><SkipForward size={20} weight="fill" /></button>
+        <button className="icon-btn compact-only" aria-label={tr('Следующий', 'Next')} onClick={nextClick}
+          title={desktop?.nativeMix ? tr('Следующий трек. Shift + щелчок для мгновенного переключения', 'Next track. Shift-click to skip immediately') : undefined}>
+          <SkipForward size={20} weight="fill" />
+        </button>
       </div>
       {compact ? <MiniElasticControls trackId={t.id} /> : <div className="mini-wave-strip" onTouchStart={event => event.stopPropagation()} onTouchEnd={event => event.stopPropagation()}>
         <SeekSlot trackId={t.id} compact mini />
