@@ -601,7 +601,10 @@ final class NativeMixHost {
                 guard self.sourceBytes.values.reduce(0, +) - existingBytes + bytes <= 512 * 1024 * 1024 else { throw Failure.invalid }
                 let target = folder.appendingPathComponent("source-\(destinationKey).media")
                 try? FileManager.default.removeItem(at: target)
-                try FileManager.default.linkItem(at: file, to: target)
+                // Shared container and app cache can be on different volumes, or
+                // sandbox rules may permit reading a download but not linking it.
+                do { try FileManager.default.linkItem(at: file, to: target) }
+                catch { try FileManager.default.copyItem(at: file, to: target) }
                 self.sourceBytes[destinationKey] = bytes
                 self.sourceLinks[file] = destinationKey
                 self.reply(completion, .success(["found": true, "key": destinationKey]))

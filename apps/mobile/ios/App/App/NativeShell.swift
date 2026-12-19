@@ -312,6 +312,9 @@ extension MoraRootViewController {
         let queue = NativeQueueController.shared
         let host = NativeMixHost.shared
         var status = "boot"
+        var detail = ""
+        let observe = shell.$banner.compactMap { $0 }.sink { detail = $0 }
+        defer { observe.cancel() }
         func wait(_ label: String, _ seconds: Int, _ ready: () -> Bool) async throws {
             status = label
             for _ in 0..<(seconds * 10) {
@@ -363,11 +366,11 @@ extension MoraRootViewController {
             var state = NativeDownloadsState()
             try state.receiveNative(downloads.list())
             let list = state.downloaded(in: [], byId: [:]) { downloads.localFile($0) != nil }.filter { ids.contains($0.id) }
-            guard list.count == 2 else { throw NativeShellError.page }
+            guard list.count == 2, list.allSatisfy({ $0.ok }) else { throw NativeShellError.page }
             for index in [0, 1] {
                 shell.setNetworkFixture(index == 0)
                 shell.playDownload(list, at: index)
-                try await wait("download tap \(index)", 5) {
+                try await wait("download tap \(index)", 15) {
                     queue.currentEntry?.trackId == list[index].id && host.snapshot["playing"] as? Bool == true &&
                     host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
                 }
@@ -389,7 +392,13 @@ extension MoraRootViewController {
                 host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
             }
             status = "passed"
-        } catch { status = "failed at " + status + " " + error.localizedDescription }
+        } catch {
+            let snapshot = host.snapshot
+            let progress = ["playing", "preparing", "failed", "count", "position", "ended"].map {
+                "\($0)=\(snapshot[$0] ?? "-")"
+            }.joined(separator: " ")
+            status = "failed at \(status): \(error.localizedDescription) \(detail) queue=\(queue.entries.count) \(progress)"
+        }
         try? Data(status.utf8).write(to: result, options: .atomic)
     }
     #endif

@@ -2092,9 +2092,14 @@ import Foundation
             let tid = source["trackId"] as? String ?? (out[i]["trackId"] as? String ?? "")
             let url: URL? = (source["serverPath"] as? String).flatMap { NativeMediaLoader.sharedFile($0, root: NativeServerApp.root) }
                 ?? NativeDownloadManager.shared.localFile(tid)
-            guard let url,
-                  let reply = try? await hostReply({ NativeMixHost.shared.sourceFromDownload(id: sid, file: url, completion: $0) }),
-                  let key = reply["key"] as? Int else { continue }
+            guard let url else { continue }
+            let reply: [String: Any]
+            do { reply = try await hostReply { NativeMixHost.shared.sourceFromDownload(id: sid, file: url, completion: $0) } }
+            catch {
+                if items.count == 1 { throw error }
+                continue
+            }
+            guard let key = reply["key"] as? Int else { continue }
             out[i]["source"] = ["kind": "local", "file": key]
             out[i]["file"] = key
         }
