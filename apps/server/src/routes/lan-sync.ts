@@ -7,6 +7,7 @@ import { getSettings, type AppSettings } from '../automix.ts';
 import type { AppConfig } from '../config.ts';
 import { kvGet, kvSet, q, tx, type Db } from '../db.ts';
 import type { HandoffSnapshot } from '../events.ts';
+import { lanHosts } from '../lan-hosts.ts';
 import { backupSettings } from '../library-backup.ts';
 
 export interface RemoteQueueItem {
@@ -85,19 +86,6 @@ export function getOrCreateLanToken(db: Db, cfg: AppConfig): string {
   const generated = crypto.randomBytes(16).toString('hex');
   kvSet(db, 'lan.token', generated);
   return generated;
-}
-
-function lanHosts(): string[] {
-  const ifaces = os.networkInterfaces();
-  const hosts: string[] = [];
-  for (const entries of Object.values(ifaces)) {
-    for (const item of entries ?? []) {
-      if (item.family === 'IPv4' && !item.internal && item.address) {
-        hosts.push(item.address);
-      }
-    }
-  }
-  return [...new Set(hosts)];
 }
 
 export function registerLanSyncRoutes(app: FastifyInstance, s: Services): void {

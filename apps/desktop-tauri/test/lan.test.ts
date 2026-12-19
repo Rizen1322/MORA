@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { get } from 'node:http';
 import fs from 'node:fs/promises';
@@ -9,6 +9,36 @@ import { ANALYZER_VERSION } from '@automix/core';
 import { createApp } from '../../server/src/app.ts';
 import { startLanListener } from '../lan.ts';
 import { registerLanAudioRoutes } from '../lan-audio.ts';
+
+it('refreshes LAN discovery after a temporary interface failure without losing pairing', async () => {
+  const app = Fastify();
+  await app.ready();
+  const lan = await startLanListener(app, 'internal-desktop-token');
+  const interfaces = vi.spyOn(os, 'networkInterfaces');
+  try {
+    interfaces.mockImplementationOnce(() => { throw new Error('interface enumeration unavailable'); });
+    const paired = lan.info();
+    expect(paired.hosts).toEqual([]);
+    expect(JSON.parse(paired.qrPayload)).toMatchObject({ hosts: [], token: paired.token });
+    const adapter: os.NetworkInterfaceInfoIPv4 = {
+      address: '192.0.2.10', family: 'IPv4', internal: false,
+      netmask: '255.255.255.0', cidr: '192.0.2.10/24', mac: '00:00:00:00:00:00',
+    };
+    interfaces.mockReturnValueOnce({
+      ethernet: [adapter, { ...adapter, internal: true, address: '127.0.0.1' }],
+      wifi: [adapter],
+    });
+    const response = await fetch(`http://127.0.0.1:${paired.port}/api/lan/info`, {
+      headers: { 'x-access-token': paired.token },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ hosts: [adapter.address], token: paired.token, port: paired.port });
+  } finally {
+    interfaces.mockRestore();
+    await lan.close();
+    await app.close();
+  }
+});
 
 it('serves paired phones while keeping Desktop endpoints and credentials private', async () => {
   const app = Fastify();
@@ -79,7 +109,7 @@ it('round-trips an original file larger than the JSON limit along with its ready
       headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify({ analysis }),
     })).status).toBe(200);
-    const upload = (body: Buffer) => fetch(`${base}/${hash}/audio`, {
+    const upload = (body: Buffer<ArrayBuffer>) => fetch(`${base}/${hash}/audio`, {
       method: 'PUT', body, headers: { ...headers, 'content-type': 'application/octet-stream',
         'x-mora-filename': encodeURIComponent('Артист - Трек.wav') },
     });

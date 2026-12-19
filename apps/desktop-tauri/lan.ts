@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
+import { lanHosts } from '../server/src/lan-hosts.ts';
 
 const publicRoutes = new Set([
   'GET /api/lan/sync-bundle', 'POST /api/lan/sync-bundle',
@@ -19,9 +20,7 @@ export async function startLanListener(app: FastifyInstance, desktopToken: strin
   const key = Buffer.from(token);
   const info = () => {
     const port = (server.address() as AddressInfo).port;
-    const hosts = [...new Set(Object.values(os.networkInterfaces()).flatMap(entries =>
-      (entries ?? []).filter(entry => entry.family === 'IPv4' && !entry.internal).map(entry => entry.address),
-    ))];
+    const hosts = lanHosts();
     const deviceName = os.hostname() || 'MORA';
     const qrPayload = JSON.stringify({ type: 'mora-lan', hosts, port, token, deviceName });
     return { hosts, port, token, deviceName, qrPayload };
