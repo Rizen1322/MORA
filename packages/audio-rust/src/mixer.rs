@@ -2170,6 +2170,18 @@ impl Mixer {
                 if m.active && is_a {
                     continue;
                 }
+                // An exact EOF join may fill the last block of A. Give the
+                // next block one start attempt, then allow EOF if B was late.
+                if is_a
+                    && !m.late
+                    && d.pending_seek.is_none()
+                    && m.armed.as_ref().is_some_and(|tr| {
+                        tr.method == "gapless"
+                            && tr.trigger_frame == d.store.effective_total() as f64
+                    })
+                {
+                    continue;
+                }
                 if !m.active && is_a {
                     if let Some(tr) = m.armed.take() {
                         m.events.push(json!({"type":"fallback","planId":tr.plan_id,"reason":"a_ended_before_transition"}));
@@ -2264,6 +2276,53 @@ mod tests {
         }
         assert!(l.iter().chain(r.iter()).all(|v| *v == 0.));
     }
+    #[test]
+    fn gapless_at_block_boundary_needs_a_buffered_successor() {
+        for (frames, ready) in [(16383, true), (16384, true), (16385, true), (16384, false)] {
+            let mut mixer = Mixer::new(48000).unwrap();
+            for (deck, token) in [(0, "A"), (1, "B")] {
+                mixer
+                    .command(&json!({"cmd":"load","deck":deck,"token":token,"totalFrames":frames}))
+                    .unwrap();
+                if deck == 1 && !ready {
+                    continue;
+                }
+                let pcm: Vec<u8> = (0..frames)
+                    .flat_map(|i| (0.2 * (i as f32 * 0.07).sin()).to_le_bytes())
+                    .collect();
+                let channel = STANDARD.encode(pcm);
+                mixer.command(&json!({"cmd":"feed","deck":deck,"token":token,"chunk":0,"L":channel,"R":channel})).unwrap();
+            }
+            mixer
+                .command(&json!({"cmd":"start","deck":0,"token":"A","frame":0}))
+                .unwrap();
+            mixer
+                .command(&json!({"cmd":"arm","transition":{
+                    "planId":"album","method":"gapless","fromToken":"A","toToken":"B",
+                    "triggerFrame":frames,"entryFrame":0,"durationFrames":1,"gapFrames":0,
+                    "swapFrame":0,"tempoB":[[0,1]],"lanes":[]
+                }}))
+                .unwrap();
+            let (mut l, mut r) = ([0f32; 128], [0f32; 128]);
+            for _ in (0..frames + 2048).step_by(128) {
+                mixer.process(&mut l, &mut r);
+            }
+            let events = mixer.take_events();
+            let count = |kind: &str| events.iter().filter(|e| e["type"] == kind).count();
+            assert_eq!(count("transitionEnd"), usize::from(ready), "{frames}");
+            assert_eq!(count("ended"), usize::from(!ready), "{frames}");
+            assert_eq!(l.iter().any(|v| v.abs() > 0.05), ready);
+            if ready {
+                let start = events
+                    .iter()
+                    .find(|e| e["type"] == "transitionStart")
+                    .unwrap();
+                assert_eq!(start["clock"].as_f64(), Some(frames as f64));
+                assert_eq!(count("fallback"), 0);
+            }
+        }
+    }
+
     #[test]
     fn file_feed_requires_current_token_and_complete_chunk() {
         let path = std::env::temp_dir().join(format!("mora-mixer-test-{}", std::process::id()));

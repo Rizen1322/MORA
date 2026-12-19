@@ -1769,6 +1769,10 @@ export class MixerCore {
       if (d.position() - this.playback.bufferedMusicalFrames * this.ratioFor(d, this.clock) >= d.loopSource.totalFrames) {
         const isA = this.armed && d.token === this.armed.fromToken;
         if (this.active && isA) continue;
+        // An exact EOF join may fill the last block of A. Let the next block
+        // attempt it once. If B is missing, late allows EOF on that block.
+        if (isA && !this.late && d.pendingSeek === null && this.armed?.method === 'gapless'
+          && this.armed.triggerFrame === d.loopSource.totalFrames) continue;
         d.endedNotified = true;
         d.playing = false;
         if (this.armed && !this.active && isA) {
