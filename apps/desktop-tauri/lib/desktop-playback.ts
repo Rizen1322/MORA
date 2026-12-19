@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { CHUNK_FRAMES, DEFAULT_AUTOMIX_SETTINGS, fallbackWithoutVocalStems, planToArmed, planTransition, preampFor, sanitizeTone, skipPlanFrom, type MixerEvent, type TransitionPlan } from '@automix/core';
 import type { NativeMixSettings, NativeMixState, NativeMixTrack, NativeQueueEntry, NativeSourceConfig, NativeRadioConfig, NativeRecoverySnapshot } from '../../web/src/lib/native-mix.ts';
 import { PreparationBudget } from './preparation-budget.ts';
@@ -25,6 +27,7 @@ interface Item extends NativeMixTrack, NativeQueueEntry {
   entryId: string; trackId: string; index: number; deck: number; token: string;
   source: Source; abort: AbortController; feeds: Map<number, Promise<void>>; plan?: TransitionPlan; position: number;
   sourceCheckedAt: number;
+  primedChunks?: number;
   sentPlans: Map<string, TransitionPlan>;
   manualRequested?: boolean;
 }
@@ -95,6 +98,9 @@ export class DesktopPlayback {
   private manifest: NativeQueueEntry[] | null = null;
   private cachedQueue?: { entries: NativeQueueEntry[]; revision: string };
   private preparing: Promise<void> | null = null;
+  private pendingLoad?: { relevant: () => boolean; abort: AbortController };
+  private pendingMix?: AbortController;
+  private pendingNextSettings?: AbortController;
   private tick: Extract<MixerEvent, { type: 'tick' }> | null = null;
   private paused = false;
   private failed = false;
@@ -110,6 +116,8 @@ export class DesktopPlayback {
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private confirmations = new Map<string, () => void>();
   private commandTail: Promise<unknown> = Promise.resolve();
+  // Previous reloads a deck inside the same queue. Only a new source or Stop invalidates queued navigation.
+  private queueSession = 0;
   private lastTransition?: NativeMixState['lastTransition'];
   private budget = new PreparationBudget();
   private station: NativeRadioConfig | null = null;
@@ -146,6 +154,28 @@ export class DesktopPlayback {
       throw Object.assign(Error(value.error || `Не удалось подготовить музыку (${response.status})`), { statusCode: response.status });
     }
     return response.json() as Promise<T>;
+  }
+
+  private async requestFor<T>(item: Item, url: string, body?: object, cancel?: AbortSignal): Promise<T | null> {
+    const signals = [this.abort.signal, item.abort.signal];
+    if (cancel) signals.push(cancel);
+    const signal = AbortSignal.any(signals);
+    try {
+      const result = await this.request<T>(url, body, signal);
+      return signal.aborted ? null : result;
+    } catch (error) {
+      // Removing the target cancels the command. A genuine failure can still use the skip fallback.
+      if (signal.aborted) return null;
+      throw error;
+    }
+  }
+
+  private async requestManualPlan(item: Item, body: object): Promise<TransitionPlan | null> {
+    const abort = this.pendingMix = new AbortController();
+    try {
+      const result = await this.requestFor<{ plan: TransitionPlan }>(item, '/api/automix/mix-now', body, abort.signal);
+      return result?.plan ?? null;
+    } finally { this.pendingMix = undefined; }
   }
 
   private valid(entry: NativeQueueEntry): void {
@@ -433,11 +463,16 @@ export class DesktopPlayback {
     void this.prepare().catch(e => this.preparationError(e));
   }
 
-  async startSource(entry: NativeQueueEntry, config: NativeSourceConfig): Promise<NativeMixState> {
+  startSource(entry: NativeQueueEntry, config: NativeSourceConfig): Promise<NativeMixState> {
+    return this.startEntry(entry, config, false);
+  }
+
+  private async startEntry(entry: NativeQueueEntry, config: NativeSourceConfig, fromHistory: boolean): Promise<NativeMixState> {
     this.valid(entry);
     const allowDisliked = config.allowDisliked === true;
     if (!allowDisliked && this.dislikes.has(entry.trackId)) throw Error('Эта песня отмечена дизлайком');
     if (!config || !Number.isFinite(config.position) || config.position < 0) throw Error('Некорректная позиция');
+    if (!fromHistory) this.queueSession++;
     this.rememberStation();
     this.resetStation(); this.context = undefined; this.manifest = null;
     const generation = ++this.generation;
@@ -461,7 +496,7 @@ export class DesktopPlayback {
         this.sampleRate = ready.sampleRate; this.options.ready(this.sampleRate);
       }
       const deck = this.current ? 1 - this.current.deck : 0;
-      const item = await this.load(entry, 0, deck, generation, config.gainDb ?? 0, config.position, 1.5);
+      const item = await this.load(entry, 0, deck, generation, { gainDb: config.gainDb, position: config.position, bufferSeconds: 1.5 });
       if (generation !== this.generation) throw Error('Запуск отменён');
       await this.settings(this.values);
       if (generation !== this.generation) throw Error('Запуск отменён');
@@ -473,7 +508,7 @@ export class DesktopPlayback {
       await confirmed;
       if (generation !== this.generation) throw Error('Запуск отменён');
       this.manualDislikedEntryId = allowDisliked && this.dislikes.has(item.trackId) ? item.entryId : null;
-      this.current = item; this.incoming = null; this.history = [item]; this.waiting = false;
+      this.current = item; this.incoming = null; this.history = [this.queueEntry(item)]; this.waiting = false; this.ended = false;
       this.cachedQueue = undefined;
       this.listening.start({ ...item, binding: item.source.track.binding }, this.position());
       this.focus();
@@ -516,8 +551,8 @@ export class DesktopPlayback {
     this.loop = loop.map(e => ({ ...e }));
     this.cachedQueue = undefined;
     this.manifestRevision++;
-    const incoming = this.incoming;
-    if (incoming && (this.stationRepeatEntry() ?? this.future[0])?.entryId !== incoming.entryId && !this.tick?.transition?.active) {
+    const incoming = this.incoming, target = this.stationRepeatEntry() ?? this.future[0];
+    if (incoming && (target?.entryId !== incoming.entryId || target.trackId !== incoming.trackId) && !this.tick?.transition?.active) {
       await this.audio.command({ cmd: 'disarm' });
       if (generation !== this.generation || cur !== this.current) return { ...this.state(), queueAccepted: false };
       if (this.incoming === incoming && this.current !== incoming) { incoming.abort.abort(); this.incoming = null; }
@@ -532,19 +567,20 @@ export class DesktopPlayback {
     return this.state();
   }
 
-  private async load(entry: NativeQueueEntry, index: number, deck: number, generation: number, gainDb = 0, position = 0, bufferSeconds = 3): Promise<Item> {
-    const started = Date.now();
+  private async load(entry: NativeQueueEntry, index: number, deck: number, generation: number,
+    { gainDb = 0, position = 0, bufferSeconds = 3, abort = new AbortController() } = {}): Promise<Item> {
+    const started = Date.now(), signal = AbortSignal.any([this.abort.signal, abort.signal]);
     const initialChunk = Math.floor(position * this.sampleRate / CHUNK_FRAMES);
-    const source = await this.source(entry, this.current ? 'next' : 'current', initialChunk * CHUNK_FRAMES);
-    if (generation !== this.generation) throw Error('Подготовка отменена');
-    const delay = this.retireUntil[deck] - Date.now();
-    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    const source = await this.source(entry, this.current ? 'next' : 'current', initialChunk * CHUNK_FRAMES, CHUNK_FRAMES, signal);
+    const retireMs = this.retireUntil[deck] - Date.now();
+    if (retireMs > 0) await delay(retireMs, undefined, { signal });
+    signal.throwIfAborted();
     if (generation !== this.generation) throw Error('Подготовка отменена');
     this.slots[deck]?.abort.abort();
     gainDb = source.gainDb ?? gainDb;
     const item: Item = { ...source.track, ...entry, source,
       index, deck, token: `${entry.entryId}#host-${++this.sequence}`, totalFrames: sourceFrames(source), gainDb,
-      abort: new AbortController(), feeds: new Map(), sentPlans: new Map(), position, sourceCheckedAt: Date.now() };
+      abort, feeds: new Map(), sentPlans: new Map(), position, sourceCheckedAt: Date.now() };
     this.slots[deck] = item;
     this.budget.observe(Date.now() - started);
     this.options.track(item);
@@ -556,6 +592,7 @@ export class DesktopPlayback {
       const chunk = first + i;
       return this.feed(item, chunk, chunk === initialChunk ? source : undefined);
     }));
+    if (position === 0 && source.complete && item.source === source) item.primedChunks = last;
     return item;
   }
 
@@ -609,15 +646,22 @@ export class DesktopPlayback {
   }
 
   private prepare(): Promise<void> {
-    if (this.preparing) return this.preparing;
+    if (this.preparing) {
+      // Changing the queue tail leaves B alone. Replacing B must release both requests
+      // before a slow decoder or planner can hold up the new head of the queue.
+      if (this.pendingLoad && !this.pendingLoad.relevant()) this.pendingLoad.abort.abort();
+      return this.preparing;
+    }
     const generation = this.generation, revision = this.manifestRevision, current = this.current;
     this.preparing = this.doPrepare().catch(error => {
       if (generation === this.generation && revision === this.manifestRevision) throw error;
     }).finally(() => {
+      this.pendingLoad?.abort.abort();
+      this.pendingLoad = undefined;
       this.preparing = null;
       if ((revision !== this.manifestRevision || current !== this.current) && this.current && !this.incoming &&
           (this.future.length || this.stationRepeatEntry()) && !this.error && !this.starting)
-        void this.prepare().catch(e => this.preparationError(e));
+        return this.prepare().catch(e => this.preparationError(e));
     });
     return this.preparing;
   }
@@ -666,10 +710,20 @@ export class DesktopPlayback {
     const entry = repeat ?? this.future[0];
     if (!entry) return;
     const generation = this.generation, revision = this.manifestRevision;
-    const relevant = () => this.current === cur && generation === this.generation && revision === this.manifestRevision && !this.dislikes.has(entry.trackId);
+    const abort = new AbortController(), signal = AbortSignal.any([this.abort.signal, abort.signal]);
+    const index = cur.index;
+    const relevant = () => {
+      if (signal.aborted || this.current !== cur || generation !== this.generation || this.dislikes.has(entry.trackId)) return false;
+      if (revision === this.manifestRevision) return true;
+      const repeatNow = this.stationRepeatEntry(), target = repeatNow ?? this.future[0];
+      return !!target && cur.index === index && !!repeatNow === !!repeat &&
+        isDeepStrictEqual(this.queueEntry(target), this.queueEntry(entry));
+    };
+    this.pendingLoad = { relevant, abort };
     if (repeat) {
-      const item = await this.load(repeat, cur.index, 1 - cur.deck, generation, cur.gainDb);
-      if (!relevant()) { item.abort.abort(); return; }
+      const item = await this.load(repeat, cur.index, 1 - cur.deck, generation, { gainDb: cur.gainDb, abort });
+      if (!relevant()) return;
+      this.pendingLoad = undefined;
       this.incoming = item;
       if (this.waiting) await this.advance(false);
       return;
@@ -677,16 +731,18 @@ export class DesktopPlayback {
     // v19.4: the real (usually cached) plan is asked for while B loads. Arming the no-analysis fallback
     // first lost the race after a seek near the end: утекай → ДИНАСТИЯ played it (#114-#116) although
     // its echo out was cached.
-    const planned = this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, entry)}`).catch(() => null);
-    const item = await this.load(entry, cur.index + 1, 1 - cur.deck, generation);
-    if (!relevant()) { item.abort.abort(); return; }
-    const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
+    const planned = this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, entry)}`, undefined, signal).catch(() => null);
+    const item = await this.load(entry, cur.index + 1, 1 - cur.deck, generation, { abort });
+    if (!relevant()) return;
+    const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings', undefined, signal);
     if (!relevant()) return;
     const albumPair = settings.automix.respectAlbums && entry.albumFrom === cur.entryId;
     const fallback = planTransition({ id: cur.trackId, duration: cur.totalFrames / this.sampleRate, mixingAllowed: cur.source.track.mixingAllowed, analysis: null },
       { id: item.trackId, duration: item.totalFrames / this.sampleRate, mixingAllowed: item.source.track.mixingAllowed, analysis: null },
       albumPair ? { ...settings.automix, enabled: false, crossfadeEnabled: false } : settings.automix);
-    const early = await Promise.race([planned, new Promise<null>(resolve => setTimeout(resolve, 1000, null))]);
+    let timer: ReturnType<typeof setTimeout>;
+    const fallbackDelay = new Promise<null>(resolve => { timer = setTimeout(resolve, 1000, null); });
+    const early = await Promise.race([planned, fallbackDelay]).finally(() => clearTimeout(timer));
     if (!relevant()) return;
     let plan = fallback;
     if (early?.plan.method === 'gapless') plan = early.plan;
@@ -694,13 +750,15 @@ export class DesktopPlayback {
       if (Math.round(early.plan.aExit * this.sampleRate) >= Math.round(this.position(cur) * this.sampleRate)) plan = early.plan;
       else if (!early.pending.length) {
         // its AutoMix point is already behind the playhead: the same moves from the next downbeat
-        const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true }).catch(() => null);
+        const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true }, signal).catch(() => null);
         if (!relevant()) return;
         if (now && now.plan.aExit - this.position(cur) > .3) plan = now.plan;
       }
     }
+    this.pendingLoad = undefined;
     this.incoming = item;
     await this.arm(cur, item, plan);
+    if (signal.aborted || this.current !== cur || this.incoming !== item) return;
     this.error = undefined; this.failureStreak = 0;
     if (plan === fallback || early?.pending.length) void this.refresh(cur, item, entry, generation, early ? undefined : planned);
     // Only two future starts are warmed; the shared cache still enforces its disk budget.
@@ -715,7 +773,10 @@ export class DesktopPlayback {
     }
   }
   private async arm(cur: Item, item: Item, raw: TransitionPlan): Promise<void> {
-    if (this.current !== cur || this.incoming !== item || this.tick?.transition?.active || this.dislikes.has(item.trackId)) return;
+    const generation = this.generation;
+    const canArm = () => !this.starting && this.generation === generation && this.current === cur && this.incoming === item &&
+      !this.tick?.transition?.active && !this.dislikes.has(item.trackId) && !item.abort.signal.aborted;
+    if (!canArm()) return;
     if (item.source.gainDb !== undefined) item.gainDb = item.source.gainDb;
     // Replanning a future transition must never renormalize the audible recording.
     let plan = { ...fallbackWithoutVocalStems(raw), gainA: cur.gainDb, gainB: item.gainDb };
@@ -725,8 +786,8 @@ export class DesktopPlayback {
       plan.aExit = cur.totalFrames / this.sampleRate;
     } else if (!item.manualRequested && (!item.styleOverride || raw.aExit > cur.totalFrames / this.sampleRate - 0.1) &&
       [cur, item].some(track => track.source.complete && Math.abs(track.totalFrames / this.sampleRate - track.source.track.duration) > 1)) {
-      const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
-      if (this.current !== cur || this.incoming !== item || this.tick?.transition?.active) return;
+      const settings = await this.requestFor<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>(item, '/api/settings');
+      if (!settings || !canArm()) return;
       plan = { ...planTransition({ id: cur.trackId, duration: cur.totalFrames / this.sampleRate, mixingAllowed: cur.source.track.mixingAllowed, analysis: null },
         { id: item.trackId, duration: item.totalFrames / this.sampleRate, mixingAllowed: item.source.track.mixingAllowed, analysis: null }, settings.automix), gainA: cur.gainDb, gainB: item.gainDb };
     }
@@ -734,14 +795,19 @@ export class DesktopPlayback {
     if (plan.duration > 0 && Math.round(plan.aExit * this.sampleRate) < Math.round(position * this.sampleRate)) {
       plan = skipPlanFrom(plan, position + .05);
     }
+    // A first cue at zero keeps the complete chunks just acknowledged by load().
+    // Consume this hint once. A later cue, eviction or explicit need is always serviced.
+    const primed = plan.bEntry === 0 ? item.primedChunks ?? 0 : 0;
+    item.primedChunks = undefined;
     await this.audio.command({ cmd: 'cue', deck: item.deck, frame: Math.round(plan.bEntry * this.sampleRate) });
     const first = Math.max(0, Math.floor((plan.bEntry * this.sampleRate - 4096) / CHUNK_FRAMES));
     const last = Math.min(Math.ceil(item.totalFrames / CHUNK_FRAMES), first + Math.ceil(3 * this.sampleRate / CHUNK_FRAMES));
-    await Promise.all(Array.from({ length: last - first }, (_, i) => this.feed(item, first + i)));
-    if (this.current !== cur || this.incoming !== item || this.tick?.transition?.active) return;
+    const start = Math.max(first, primed);
+    if (start < last) await Promise.all(Array.from({ length: last - start }, (_, i) => this.feed(item, start + i)));
+    if (!canArm()) return;
     const armed = planToArmed(plan, this.sampleRate, cur.token, item.token);
     await this.audio.command({ cmd: 'gain', deck: item.deck, gainDb: plan.gainB });
-    if (this.current !== cur || this.incoming !== item || this.tick?.transition?.active) return;
+    if (!canArm()) return;
     item.plan = plan; item.gainDb = plan.gainB;
     item.transition = planToArmed(plan, 48000, cur.token, item.token);
     if (!cur.source.complete && !item.manualRequested) return;
@@ -751,10 +817,11 @@ export class DesktopPlayback {
   private async refresh(cur: Item, item: Item, entry: NativeQueueEntry, generation: number, initial?: Promise<{ plan: TransitionPlan; pending: string[] } | null>): Promise<void> {
     clearTimeout(this.refreshTimer);
     try {
+      const signal = AbortSignal.any([this.abort.signal, item.abort.signal]);
       const queryEntry: NativeQueueEntry = { ...entry, ...(item.styleOverride ? { styleOverride: item.styleOverride } : {}) };
-      const result = await initial ?? await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, queryEntry)}`);
+      const result = await initial ?? await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, queryEntry)}`, undefined, signal);
       if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
-      item.source = await this.source(item, 'next', 0, 1, item.abort.signal, item.source.sourceId);
+      item.source = await this.source(item, 'next', 0, 1, signal, item.source.sourceId);
       if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
       // The armed plan (often the no-analysis fallback) is replaced unless it is about to start. Judging the
       // fallback's own exit kept it for any playhead within 4 s of it (v19.2: a seek near the end played a
@@ -766,7 +833,7 @@ export class DesktopPlayback {
         // next downbeat, rather than a dry skip_fade from arm().
         // Requested crossfades start just 80 ms after the supplied position; leave time to arm them.
         const style = item.styleOverride;
-        const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true, ...(style ? { style } : {}) });
+        const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now', { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true, ...(style ? { style } : {}) }, signal);
         if (this.current !== cur || this.incoming !== item || generation !== this.generation || this.tick?.transition?.active || item.manualRequested) return;
         if (now.plan.aExit - this.position(cur) > 0.3) await this.arm(cur, item, now.plan);
       }
@@ -839,6 +906,9 @@ export class DesktopPlayback {
       if (item.plan) {
         this.recordTransition(item.plan, { forced: event.forced, late: this.tick?.transition?.late ?? false, limiterDb: this.tick?.limiterDb ?? 0 });
       }
+      // End is authoritative. A Next between this event and the next meter tick must not
+      // try to finish a transition that the mixer has already retired.
+      if (this.tick?.transition?.planId === event.planId) this.tick = { ...this.tick, transition: null };
       this.adopt(item); this.incoming = null;
       this.retireUntil[1 - item.deck] = Date.now() + (event.forced ? 700 : 50);
       this.emitSnapshot();
@@ -849,7 +919,7 @@ export class DesktopPlayback {
     } else if (event.type === 'ended' && event.token === this.current?.token) {
       this.listening.finish('finished');
       this.waiting = !!(this.future.length || this.loop.length || this.station);
-      if (this.incoming) void this.advance(false).catch(e => this.preparationError(e));
+      if (this.incoming && !this.starting) void this.advance(false).catch(e => this.preparationError(e));
       else { this.ended = !this.waiting; this.emitSnapshot(); void this.prepare().catch(e => this.preparationError(e)); }
     }
   }
@@ -859,7 +929,8 @@ export class DesktopPlayback {
     this.stationAdvanceToken = null;
     this.current = item; this.waiting = false; this.ended = false;
     this.listening.start({ ...item, binding: item.source.track.binding }, this.position(item), 'transition');
-    this.history[item.index] = item;
+    // Retain the queue identity, never an old source, plan or AbortController.
+    this.history[item.index] = this.queueEntry(item);
     if ((this.station || this.loop.length) && this.history.length > 240) {
       this.history.splice(0, this.history.length - 200);
       item.index = this.history.length - 1;
@@ -906,14 +977,31 @@ export class DesktopPlayback {
   }
   command(action: string, arg?: number | string | { style?: string }): Promise<NativeMixState> {
     if (action === 'nexttrack' || action === 'previoustrack' || action === 'mixnow' || action === 'overridestyle') {
-      const result = this.commandTail.then(() => this.performCommand(action, arg));
+      // A second Next should skip to the prepared track even if the first
+      // request is still waiting for a musical transition.
+      if (action === 'nexttrack') {
+        this.pendingMix?.abort();
+        // Only an explicit skip supersedes an unresolved settings read. Two
+        // normal clicks may mean two tracks when Mix on Next is disabled.
+        if (arg === 'immediate') this.pendingNextSettings?.abort();
+      }
+      const session = this.queueSession;
+      const result = this.commandTail.then(async () => {
+        if (session !== this.queueSession || this.starting) return this.state();
+        try { return await this.performCommand(action, arg); }
+        catch (error) {
+          if (session !== this.queueSession) return this.state();
+          throw error;
+        }
+      });
       this.commandTail = result.catch(() => {});
       return result;
     }
     return this.performCommand(action, arg);
   }
   private async performCommand(action: string, arg?: number | string | { style?: string }): Promise<NativeMixState> {
-    const cur = this.current;
+    const cur = this.current, generation = this.generation;
+    const stillCurrent = (item: Item) => generation === this.generation && this.current === cur && this.incoming === item && !item.abort.signal.aborted;
     if (!['play', 'pause', 'nexttrack', 'previoustrack', 'mixnow', 'overridestyle', 'seekto', 'seekbackward', 'seekforward'].includes(action)) throw Error('Неизвестная команда');
     if (action === 'play' || action === 'pause') {
       if (action === 'play' && cur && this.dislikes.has(cur.trackId) && this.manualDislikedEntryId !== cur.entryId) return this.state();
@@ -931,25 +1019,24 @@ export class DesktopPlayback {
       this.error = undefined; this.failureStreak = 0;
       if (!this.incoming) await this.prepare();
       const item = this.incoming;
-      if (!item || !cur || this.current !== cur || this.tick?.transition?.active) return this.state();
-      const generation = this.generation;
+      if (!item || !cur || !stillCurrent(item) || this.tick?.transition?.active) return this.state();
       item.styleOverride = style;
       if (this.future[0]?.entryId === item.entryId) this.future[0].styleOverride = style;
       clearTimeout(this.refreshTimer);
-      const result = await this.request<{ plan: TransitionPlan; pending: string[] }>(`/api/automix/plan?${this.planQuery(cur, item)}`);
-      if (this.current === cur && this.incoming === item && generation === this.generation && !this.tick?.transition?.active) {
+      const result = await this.requestFor<{ plan: TransitionPlan; pending: string[] }>(item, `/api/automix/plan?${this.planQuery(cur, item)}`);
+      if (result && stillCurrent(item) && !this.tick?.transition?.active) {
         if (result.plan.duration > 0) {
           if (Math.round(result.plan.aExit * this.sampleRate) >= Math.round(this.position(cur) * this.sampleRate)) {
             await this.arm(cur, item, result.plan);
           } else if (!result.pending.length) {
-            const now = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now',
+            const now = await this.requestFor<{ plan: TransitionPlan }>(item, '/api/automix/mix-now',
               { from: cur.trackId, to: item.trackId, position: this.position(cur) + 1, catchUp: true, style });
-            if (this.current === cur && this.incoming === item && generation === this.generation && !this.tick?.transition?.active && now.plan.aExit - this.position(cur) > 0.3) {
+            if (now && stillCurrent(item) && !this.tick?.transition?.active && now.plan.aExit - this.position(cur) > 0.3) {
               await this.arm(cur, item, now.plan);
             }
           }
         }
-        if (result.pending.length && this.current === cur && this.incoming === item && generation === this.generation && !item.manualRequested) {
+        if (result.pending.length && stillCurrent(item) && !item.manualRequested) {
           this.refreshTimer = setTimeout(() => void this.refresh(cur, item, item, generation), 3000);
         }
       }
@@ -959,7 +1046,7 @@ export class DesktopPlayback {
         this.error = undefined; this.failureStreak = 0;
         if (cur) await this.prepareStationAdvance(cur);
         const item = this.incoming;
-        if (!item || !cur || this.current !== cur) return this.state();
+        if (!item || !cur || !stillCurrent(item)) return this.state();
         const style = typeof arg === 'string'
           ? arg.trim() || undefined
           : arg && typeof arg === 'object' && typeof arg.style === 'string'
@@ -967,11 +1054,11 @@ export class DesktopPlayback {
             : undefined;
         item.manualRequested = true;
         try {
-          const result = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now',
+          const plan = await this.requestManualPlan(item,
             { from: cur.trackId, to: item.trackId, position: this.position(cur) + 0.5, catchUp: true, ...(style ? { style } : {}) });
-          if (this.current === cur && this.incoming === item) await this.arm(cur, item, result.plan);
+          if (plan && stillCurrent(item)) await this.arm(cur, item, plan);
         } catch {
-          if (this.current === cur && this.incoming === item) await this.advance(true);
+          if (stillCurrent(item)) await this.advance(true);
         }
       }
     } else if (action === 'nexttrack') {
@@ -980,25 +1067,26 @@ export class DesktopPlayback {
         this.error = undefined; this.failureStreak = 0;
         if (cur) await this.prepareStationAdvance(cur);
         const item = this.incoming;
-        if (!item || !cur || this.current !== cur) return this.state();
-        if (arg === 'immediate') {
+        if (!item || !cur || !stillCurrent(item)) return this.state();
+        if (arg === 'immediate' || item.manualRequested) {
           await this.advance(true);
           return this.state();
         }
-        const settings = await this.request<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>('/api/settings');
-        if (this.current !== cur || this.incoming !== item) return this.state();
-        if (this.paused || item.manualRequested || !settings.automix.enabled || settings.automix.mixOnNext === false) await this.advance(true);
+        const pending = this.pendingNextSettings = new AbortController();
+        const settings = await this.requestFor<{ automix: typeof DEFAULT_AUTOMIX_SETTINGS }>(item, '/api/settings', undefined, pending.signal)
+          .finally(() => { this.pendingNextSettings = undefined; });
+        if (!settings || !stillCurrent(item)) return this.state();
+        if (this.paused || !settings.automix.enabled || settings.automix.mixOnNext === false) await this.advance(true);
         else {
           item.manualRequested = true;
           try {
-            const result = await this.request<{ plan: TransitionPlan }>('/api/automix/mix-now',
-              { from: cur.trackId, to: item.trackId, position: this.position(cur) });
-            if (this.current === cur && this.incoming === item) {
+            const plan = await this.requestManualPlan(item, { from: cur.trackId, to: item.trackId, position: this.position(cur) });
+            if (plan && stillCurrent(item)) {
               if (this.paused) await this.advance(true);
-              else await this.arm(cur, item, result.plan);
+              else await this.arm(cur, item, plan);
             }
           } catch {
-            if (this.current === cur && this.incoming === item) await this.advance(true);
+            if (stillCurrent(item)) await this.advance(true);
           }
         }
       }
@@ -1011,8 +1099,8 @@ export class DesktopPlayback {
           const future = [cur, ...this.future].map(e => this.queueEntry(e));
           const loop = this.stationRepeatsCurrent(cur) ? [this.queueEntry(previous)] : this.loop;
           const station = this.station, context = this.context, manifest = this.manifest;
-          await this.startSource(previous, { sampleRate: this.sampleRate, position: 0, paused: this.paused, ...this.values });
-          if (this.current) { this.current.index = previousIndex; history[previousIndex] = this.current; this.history = history; }
+          await this.startEntry(previous, { sampleRate: this.sampleRate, position: 0, paused: this.paused, ...this.values }, true);
+          if (this.current) { this.current.index = previousIndex; history[previousIndex] = this.queueEntry(this.current); this.history = history; }
           this.future = future; this.loop = loop; this.manifest = manifest; this.cachedQueue = undefined;
           await this.setStation(station, context); void this.prepare().catch(e => this.preparationError(e));
         }
@@ -1196,7 +1284,7 @@ export class DesktopPlayback {
   }
   async stop(): Promise<void> {
     this.resetStation(); this.listening.finish('stop');
-    this.generation++; this.manifestRevision++; this.abort.abort(); clearTimeout(this.refreshTimer);
+    this.queueSession++; this.generation++; this.manifestRevision++; this.abort.abort(); clearTimeout(this.refreshTimer);
     for (const item of this.slots) item?.abort.abort();
     this.slots = [null, null]; this.current = null; this.incoming = null; this.future = []; this.loop = []; this.history = []; this.tick = null;
     this.manifest = null;
