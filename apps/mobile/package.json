@@ -1,6 +1,6 @@
 {
   "name": "@automix/mobile",
-  "version": "1.0.83",
+  "version": "1.0.84",
   "private": true,
   "description": "MORA для iPhone: веб-интерфейс и встроенный сервер в Capacitor",
   "type": "module",

@@ -61,7 +61,12 @@ struct NativeDownloadsView: View {
             }
             ForEach(Array(saved.enumerated()), id: \.element.id) { index, track in
                 HStack {
-                    NativeTrackRow(track: track) { store.playDownload(saved, at: index) }
+                    NativeTrackRow(track: track) {
+                        Task { @MainActor in
+                            do { try await store.playDownload(saved, at: index) }
+                            catch { if !NativeShellStore.isCancelled(error) { store.show(error.localizedDescription) } }
+                        }
+                    }
                     Button(role: .destructive) { confirmation = .remove(track) } label: {
                         Image(systemName: "trash").frame(width: 44, height: 44)
                     }

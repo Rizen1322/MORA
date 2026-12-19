@@ -301,7 +301,7 @@ jobs:
   wave-playback:
     if: inputs.ui_only != true
     needs: vitest
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
@@ -325,7 +325,7 @@ jobs:
           cache: npm
       - name: Prepare app
         env:
-          MORA_SIM_ARCH: x86_64
+          MORA_SIM_ARCH: arm64
         run: |
           ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
           npm run build -w @automix/mobile
@@ -350,7 +350,7 @@ jobs:
           REPORT="$CONTAINER/Documents/wave-network-check.txt"
           rm -f "$REPORT"
           xcrun simctl launch --terminate-running-process "$DEVICE" ru.mora.player --wave-network-check
-          for _ in $(seq 1 150); do
+          for _ in $(seq 1 200); do
             [ -f "$REPORT" ] && break
             sleep 1
           done

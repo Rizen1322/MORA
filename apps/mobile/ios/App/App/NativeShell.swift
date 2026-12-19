@@ -326,24 +326,31 @@ extension MoraRootViewController {
         do {
             try await wait("native server", 40) { self.shell.sharedLibrary && self.shell.ui.loaded }
             let file = folder.appendingPathComponent("saved.wav")
+            let fileB = folder.appendingPathComponent("saved-b.wav")
             let provider = NativeServerApp.root.appendingPathComponent("data/rotor-fixture.wav")
             try NativeProbeWave.make(track: 0, seconds: 24).write(to: file)
+            try NativeProbeWave.make(track: 1, seconds: 24).write(to: fileB)
             try NativeProbeWave.make(track: 1, seconds: 8).write(to: provider)
             let ids = ["edge-a", "edge-b"]
-            for id in ids { downloads.installPlaybackFile(file, id: id, duration: 24) }
+            for id in ids { downloads.installPlaybackFile(id == ids[0] ? file : fileB, id: id, duration: 24) }
             let original = shell.offline
             defer {
                 shell.setNetworkFixture(original)
                 queue.waveFixture = nil
                 for id in ids { downloads.removePlaybackFile(id) }
                 try? FileManager.default.removeItem(at: file)
+                try? FileManager.default.removeItem(at: fileB)
                 try? FileManager.default.removeItem(at: provider)
             }
             var rotorCalls = 0, onlineLookups = 0
+            var rotorCancelled = false
             queue.waveFixture = { path, body in
                 if path == "/api/providers/yandex/wave" {
                     rotorCalls += 1
-                    if rotorCalls == 1 { try await Task.sleep(nanoseconds: 40_000_000_000) }
+                    if rotorCalls == 1 {
+                        do { try await Task.sleep(nanoseconds: 40_000_000_000) }
+                        catch { rotorCancelled = true; throw error }
+                    }
                     return ["items": (1...4).map { ["trackId": "rotor-\($0)"] }]
                 }
                 guard path == "/api/mobile/native-sources" else { return nil }
@@ -369,8 +376,9 @@ extension MoraRootViewController {
             guard list.count == 2, list.allSatisfy({ $0.ok }) else { throw NativeShellError.page }
             for index in [0, 1] {
                 shell.setNetworkFixture(index == 0)
-                shell.playDownload(list, at: index)
-                try await wait("download tap \(index)", 15) {
+                status = "start download \(index)"
+                try await shell.playDownload(list, at: index)
+                try await wait("download identity \(index)", 5) {
                     queue.currentEntry?.trackId == list[index].id && host.snapshot["playing"] as? Bool == true &&
                     host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
                 }
@@ -380,14 +388,14 @@ extension MoraRootViewController {
             status = "stalled rotor"
             let start = ProcessInfo.processInfo.systemUptime
             _ = try await shell.executeNativePlaybackCommand("wave", ["source": "yandex"])
-            guard ProcessInfo.processInfo.systemUptime - start < 10,
+            guard rotorCancelled, ProcessInfo.processInfo.systemUptime - start < 10,
                   let local = queue.currentEntry, ids.contains(local.trackId),
                   queue.waveSource == "yandex", host.snapshot["playing"] as? Bool == true else { throw NativeShellError.page }
             try await wait("prepared online tail", 19) {
                 queue.entries.dropFirst().first?.trackId == "rotor-1" && rotorCalls >= 2
             }
             guard host.snapshot["entryId"] as? String == local.entryId else { throw NativeShellError.page }
-            try await wait("natural transition", 18) {
+            try await wait("natural transition", 45) {
                 queue.currentEntry?.trackId == "rotor-1" && host.snapshot["playing"] as? Bool == true &&
                 host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
             }
@@ -397,7 +405,7 @@ extension MoraRootViewController {
             let progress = ["playing", "preparing", "failed", "count", "position", "ended"].map {
                 "\($0)=\(snapshot[$0] ?? "-")"
             }.joined(separator: " ")
-            status = "failed at \(status): \(error.localizedDescription) \(detail) queue=\(queue.entries.count) \(progress)"
+            status = "failed at \(status): \(error.localizedDescription) \(detail) queue=\(queue.entries.count) index=\(queue.index) matched=\(snapshot["entryId"] as? String == queue.currentEntry?.entryId) \(progress)"
         }
         try? Data(status.utf8).write(to: result, options: .atomic)
     }
@@ -2281,8 +2289,15 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    func playDownload(_ list: [NativeTrack], at index: Int) {
-        play(list, at: index, type: "library", label: "Загрузки", id: "downloads")
+    @MainActor func playDownload(_ list: [NativeTrack], at index: Int) async throws {
+        guard list.indices.contains(index), list[index].ok else { throw NativeShellError.page }
+        guard sharedLibrary else {
+            play(list, at: index, type: "library", label: "Загрузки", id: "downloads")
+            return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        try await NativeQueueController.shared.play(trackIds: list.map(\.id), at: index,
+            context: .init(type: "library", id: "downloads", label: "Загрузки"))
     }
 
     func play(_ list: [NativeTrack], at index: Int, type: String, label: String, id: String? = nil) {
