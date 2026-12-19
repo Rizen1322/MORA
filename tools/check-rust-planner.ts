@@ -9,9 +9,13 @@ import { ANALYZER_VERSION, DEFAULT_AUTOMIX_SETTINGS, type PlannerTrack, type Aut
 const root = fileURLToPath(new URL('../', import.meta.url));
 const out = path.join(root, 'data-bench-results/rust-planner');
 fs.mkdirSync(out, { recursive: true });
-const executable = process.argv.find(v => v.startsWith('--exe='))?.slice(6) ?? path.join(root, 'packages/audio-rust/target/release/mora-audio.exe');
+const filename = process.platform === 'win32' ? 'mora-audio.exe' : 'mora-audio';
+const executable = process.argv.find(v => v.startsWith('--exe='))?.slice(6) ?? path.join(root, 'packages/audio-rust/target/release', filename);
 const simpleOnly = process.argv.includes('--simple');
 const dbPath = process.argv.find(v => v.startsWith('--db='))?.slice(5);
+// Run the generated corpus on a clean checkout without reading private fixtures or a library.
+const syntheticOnly = process.argv.includes('--synthetic-only');
+assert.ok(!(syntheticOnly && dbPath !== undefined), '--synthetic-only cannot be combined with --db');
 type Case = { name: string; from: PlannerTrack; to: PlannerTrack; settings: AutoMixSettings; mode?: string; position?: number; simple?: boolean; feedback?: any };
 const track = (id: string, extra: Partial<PlannerTrack> = {}): PlannerTrack => ({ id, duration: 180, mixingAllowed: true, analysis: null, ...extra });
 const settings = (extra: Partial<AutoMixSettings> = {}): AutoMixSettings => ({ ...DEFAULT_AUTOMIX_SETTINGS, ...extra });
@@ -145,8 +149,10 @@ for (let i = 0; i < 32; i++) {
   addMeasured(`varied-${i}`, aa, bb, { style: ['auto', 'smooth', 'tight'][i % 3] as AutoMixSettings['style'], maxBlendSeconds: 8 + random() * 24 }, i % 3 === 0 ? 'finalists' : 'normal');
 }
 // Liked pairs (packages/core/test/fixtures/liked-transitions.json): the desktop core must plan them exactly like the TS core.
-{
-  const liked = JSON.parse(fs.readFileSync(path.join(root, 'packages/core/test/fixtures/liked-transitions.json'), 'utf8'));
+if (!syntheticOnly) {
+  const fixture = path.join(root, 'packages/core/test/fixtures/liked-transitions.json');
+  assert.ok(fs.existsSync(fixture), 'Missing liked-transitions.json. Use --synthetic-only for the generated cases.');
+  const liked = JSON.parse(fs.readFileSync(fixture, 'utf8'));
   for (const c of liked.cases) for (const desktop of [true, false]) for (const fb of [null, liked.feedback]) for (const mode of ['normal', 'finalists']) {
     const side = (x: { id: string; duration: number; mixingAllowed: boolean; analysis: string }): PlannerTrack =>
       ({ ...x, analysis: desktop ? { ...liked.analyses[x.analysis], vocalActivity: undefined } : liked.analyses[x.analysis] });
@@ -211,5 +217,9 @@ for (const c of cases.filter(c => (!simpleOnly || c.simple) && (!only || c.name.
   report.push({ name: c.name, parity: true, typescriptMs, rustWallMs });
   console.log(`${c.name}: parity OK`);
 }
-fs.writeFileSync(path.join(out, dbPath ? 'real-report.json' : simpleOnly ? 'simple-report.json' : 'report.json'), JSON.stringify({ date: new Date().toISOString(), tolerance: 1e-9, simpleOnly, cases: report }, null, 2));
+assert.ok(report.length, 'No planner cases matched');
+const reportName = dbPath ? 'real-report.json' : simpleOnly ? 'simple-report.json' : syntheticOnly ? 'synthetic-report.json' : 'report.json';
+fs.writeFileSync(path.join(out, reportName), JSON.stringify({
+  date: new Date().toISOString(), tolerance: 1e-9, simpleOnly, syntheticOnly, cases: report,
+}, null, 2));
 assert.ok(report.every(c => c.parity), `${report.filter(c => !c.parity).length} parity failures`);

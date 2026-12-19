@@ -6,7 +6,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { FfmpegTools } from '../src/ffmpeg.ts';
 
-const decoder = process.env.AUTOMIX_DECODER_RUST ?? resolve('packages/decoder-rust/target/release/mora-decode.exe');
+const decoder = process.env.AUTOMIX_DECODER_RUST ?? resolve(`packages/decoder-rust/target/release/mora-decode${process.platform === 'win32' ? '.exe' : ''}`);
 const ffmpeg = process.env.FFMPEG_PATH ?? resolve('apps/desktop/vendor/ffmpeg/ffmpeg.exe');
 const ffprobe = process.env.FFPROBE_PATH ?? resolve('apps/desktop/vendor/ffmpeg/ffprobe.exe');
 const available = [decoder, ffmpeg, ffprobe].every(existsSync);

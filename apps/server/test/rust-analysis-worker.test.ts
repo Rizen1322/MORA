@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 
-const binary = path.resolve('packages/audio-rust/target/release/mora-audio.exe');
+const binary = path.resolve(`packages/audio-rust/target/release/mora-audio${process.platform === 'win32' ? '.exe' : ''}`);
 const nativeTest = fs.existsSync(binary) ? it : it.skip;
 async function withNativeWorker(seconds: number, check: (run: (jobId: number, cancelOnProgress?: boolean) => Promise<any>, cancel: Int32Array) => Promise<void>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-native-analysis-'));

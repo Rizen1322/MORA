@@ -36,6 +36,8 @@ it('uses the real NSIS updater to reject older versions and corrupt downloads, a
     const adapter = { version: '0.3.14', name: 'MORA', isPackaged: true, appUpdateConfigPath: config,
       userDataPath: path.join(dir, 'profile'), baseCachePath: dir, whenReady: async () => {}, onQuit: vi.fn(), quit };
     const updater = new NsisUpdater(null, adapter);
+    // The local feed serves the Windows NSIS channel (latest.yml) on every test host.
+    updater._testOnlyOptions = { platform: 'win32' };
     const executor = new NodeHttpExecutor();
     // Keep the real downloader, SHA-512 verification and cancellation; only transport uses Node in this test.
     executor.download = ElectronHttpExecutor.prototype.download;

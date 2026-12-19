@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { DEFAULT_AUTOMIX_SETTINGS } from '@automix/core';
 import { RustComputeWorker } from '../src/rust-compute-worker.ts';
 
-const binary = path.resolve('packages/audio-rust/target/release/mora-audio.exe');
+const binary = path.resolve(`packages/audio-rust/target/release/mora-audio${process.platform === 'win32' ? '.exe' : ''}`);
 const native = fs.existsSync(binary) ? it : it.skip;
 const input = { from: { id: 'a', duration: 180, mixingAllowed: true, analysis: null },
   to: { id: 'b', duration: 180, mixingAllowed: true, analysis: null }, settings: DEFAULT_AUTOMIX_SETTINGS };
