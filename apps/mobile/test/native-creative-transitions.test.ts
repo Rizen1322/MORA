@@ -67,6 +67,18 @@ it('supports preferredStyle override in planJSON and bar-aligned mixNowJSON', ()
   expect(typeof mixNow.gainDb).toBe('number');
 });
 
+it.each(['a', 'b'] as const)('checks the %s mixing permission even for a warm native pair', blocked => {
+  const { from, to, settings } = creativePair('echo-adaptive');
+  const pair = { a: { ...from, id: 'policy-a-' + blocked }, b: { ...to, id: 'policy-b-' + blocked }, settings, sampleRate: 48000 };
+  const makePlan = () => JSON.parse(planJSON(JSON.stringify(pair))).plan;
+  const first = makePlan();
+  expect(first.method).not.toBe('gapless');
+  pair[blocked].mixingAllowed = false;
+  expect(makePlan().method).toBe('gapless');
+  pair[blocked].mixingAllowed = true;
+  expect(makePlan().id).toBe(first.id);
+});
+
 it('keeps the exact DJ style when calling planJSON twice for the same (A, B) pair', () => {
   const c = creativePair('echo-adaptive');
   const pairInput = JSON.stringify({

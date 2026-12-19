@@ -23,6 +23,13 @@ require(state.number("automix", "enabled", fallback: 42) == 42, "Boolean is not 
 require(state.picker("automix", "loudnessTarget", fallback: "off") == "-16", "Numeric picker mapping")
 require(state.picker("downloads", "keepWave", fallback: "0") == "0", "Missing numeric picker default")
 
+// The party picker persists a NativeLayoutFont raw value independently of the portrait profile.
+let partyChoices = NativeLayoutFont.allCases
+require(partyChoices == [.system, .rounded, .serif, .monospaced], "Party font options")
+require(Set(partyChoices.map(\.title)).count == partyChoices.count, "Distinct accessible font labels")
+for choice in partyChoices {
+    require(NativeLayoutFont(rawValue: choice.rawValue) == choice, "Stored party font round trip")
+}
 let originalAppearance = state.nativeAppearance
 require(originalAppearance[.home].order == NativeLayoutScreen.home.blocks, "Legacy Home keeps its original order")
 require(originalAppearance[.player].visible == NativeLayoutScreen.player.blocks, "Legacy player keeps all blocks")

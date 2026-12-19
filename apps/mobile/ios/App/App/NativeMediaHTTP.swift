@@ -1,18 +1,78 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// A Wave start deadline expired with an outstanding file transfer.
+struct NativeMediaStall: LocalizedError {
+    let mediaProgress: Bool
+    var errorDescription: String? { "Передача аудио остановилась" }
+}
+
+/// The local preparation deadline elapsed outside a pending audio transfer.
+struct NativePreparationTimeout: LocalizedError {
+    let mediaProgress: Bool
+    var errorDescription: String? { "Трек не удалось вовремя подготовить" }
+}
 
 final class NativePreparationTicket: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
+    private var mediaRequested = false
+    private var lastMediaByte: TimeInterval?
+    private var mediaComplete = false
+    private var expiry: Error?
     private var tasks: [ObjectIdentifier: URLSessionTask] = [:]
     var cancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
-    func add(_ task: URLSessionTask) {
-        lock.lock(); tasks[ObjectIdentifier(task)] = task; let stop = stopped; lock.unlock()
+    var deadlineFailure: Error? { lock.lock(); defer { lock.unlock() }; return expiry }
+    var mediaProgress: Bool { lock.lock(); defer { lock.unlock() }; return lastMediaByte != nil }
+    var requestedMedia: Bool { lock.lock(); defer { lock.unlock() }; return mediaRequested }
+    func receivedMedia() {
+        lock.lock()
+        if !stopped { lastMediaByte = ProcessInfo.processInfo.systemUptime }
+        lock.unlock()
+    }
+    func finishedMedia() {
+        lock.lock(); mediaComplete = true; lock.unlock()
+    }
+    /// One bounded grace period for a progressing transfer or a decoder with the complete file.
+    func canExtendStart(_ seconds: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !stopped, let lastMediaByte else { return false }
+        return mediaComplete || ProcessInfo.processInfo.systemUptime - lastMediaByte < seconds
+    }
+    func add(_ task: URLSessionTask, media: Bool = false) {
+        lock.lock()
+        if media { mediaRequested = true; mediaComplete = false }
+        tasks[ObjectIdentifier(task)] = task; let stop = stopped; lock.unlock()
         if stop { task.cancel() }
     }
     func remove(_ task: URLSessionTask) { lock.lock(); tasks.removeValue(forKey: ObjectIdentifier(task)); lock.unlock() }
-    func cancel() {
-        lock.lock(); stopped = true; let pending = Array(tasks.values); lock.unlock()
+    func cancel() { stop(expired: false) }
+    // A user cancellation cannot subsequently be reclassified as a network timeout.
+    func expireStart() { stop(expired: true) }
+    private func stop(expired: Bool) {
+        lock.lock()
+        guard !stopped else { lock.unlock(); return }
+        stopped = true
+        if expired {
+            if mediaRequested && !mediaComplete { expiry = NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue) }
+            else { expiry = NativePreparationTimeout(mediaProgress: lastMediaByte != nil) }
+        }
+        let pending = Array(tasks.values)
+        lock.unlock()
         for task in pending { task.cancel() }
+    }
+
+    func startDeadline(_ seconds: TimeInterval) -> Task<Void, Never> {
+        Task {
+            let delay = UInt64(seconds * 1_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: delay)
+                if canExtendStart(seconds) { try await Task.sleep(nanoseconds: delay) }
+            } catch { return }
+            if !Task.isCancelled { expireStart() }
+        }
     }
 }
 
@@ -104,7 +164,9 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
     private lazy var session: URLSession = {
         let config = cache == nil ? URLSessionConfiguration.ephemeral : URLSessionConfiguration.default
         config.timeoutIntervalForRequest = min(20, timeout); config.timeoutIntervalForResource = timeout
+        #if !os(Linux)
         config.waitsForConnectivity = true
+        #endif
         config.httpCookieStorage = nil; config.urlCache = cache; config.httpMaximumConnectionsPerHost = 6
         return URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
     }()
@@ -212,7 +274,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                         self.transfers[task.taskIdentifier] = Transfer(partial: partial, file: file, limit: limit,
                             resumeOffset: resumeOffset, ticket: ticket, representation: representation, requestedRange: requestedRange,
                             sink: sink, completion: { continuation.resume(with: $0) })
-                        ticket.add(task); task.resume()
+                        ticket.add(task, media: true); task.resume()
                     } catch { continuation.resume(throwing: error) }
                 }
             }
@@ -392,6 +454,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
             guard data.count <= transfer.limit - transfer.bytes else { throw Failure.tooLarge }
             if let end = transfer.endOffset, data.count > end - transfer.bytes { throw Failure.invalidRange }
             try transfer.file.write(contentsOf: data); transfer.bytes += data.count
+            if !data.isEmpty { transfer.ticket.receivedMedia() }
             transfer.sink?(data)
         } catch { finish(dataTask, .failure(error)); dataTask.cancel() }
     }

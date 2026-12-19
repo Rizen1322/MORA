@@ -171,6 +171,7 @@ final class NativeMixHost {
                 (wantsPlaying || (ended && !waveContinuationPaused)),
             "entryId": tracks.indices.contains(index) ? tracks[index]["entryId"] as? String ?? "" : ""]
         var result = state
+        if tracks.indices.contains(index + 1) { result["nextEntryId"] = tracks[index + 1]["entryId"] }
         result["stateSavedAt"] = Date().timeIntervalSince1970
         result["stateSavedUptime"] = ProcessInfo.processInfo.systemUptime
         if let blend { result["blend"] = ["index": blend.index, "progress": blend.progress] }
@@ -410,6 +411,30 @@ final class NativeMixHost {
             }
     }
     /// The first song follows the same native loader/decoder as the future queue.
+    private func armStartDeadline(ticket: NativePreparationTicket, seconds: TimeInterval, wave: Bool,
+                                  allowGrace: Bool, replyOnce: @escaping Reply) {
+        work.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, self.initialTicket === ticket else { return }
+            if allowGrace && ticket.canExtendStart(seconds) {
+                self.armStartDeadline(ticket: ticket, seconds: seconds, wave: wave, allowGrace: false, replyOnce: replyOnce)
+                return
+            }
+            ticket.expireStart()
+            guard let expiry = ticket.deadlineFailure else { return }
+            self.initialTicket = nil
+            self.initialConfig = [:]
+            MoraPlaybackJournal.record("native.start.timeout", [
+                "duration": seconds, "reason": expiry is NativePreparationTimeout ? "preparation" : "media",
+                "mediaProgress": ticket.mediaProgress
+            ])
+            let failure: Error
+            if !wave { failure = NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue) }
+            else if expiry is NativePreparationTimeout { failure = expiry }
+            else { failure = NativeMediaStall(mediaProgress: ticket.mediaProgress) }
+            self.reply(replyOnce, .failure(failure))
+        }
+    }
+
     /// No page callback is needed between download completion and audio start.
     func prepareStart(id: String, item: [String: Any], config: [String: Any], networkTimeout: TimeInterval? = nil, completion: @escaping Reply) {
         work.async {
@@ -427,6 +452,10 @@ final class NativeMixHost {
             NativeStationFiles.retainLocal(item, folder: folder)
             self.initialTicket?.cancel()
             let ticket = NativePreparationTicket(); self.initialTicket = ticket; self.initialConfig = config
+            if self.initialConfig.removeValue(forKey: "carrySound") as? Bool == true {
+                // Inherit live settings on the same serial queue as settings(_:).
+                for key in ["tone", "preDb", "playback", "volume"] { self.initialConfig[key] = self.config[key] }
+            }
             self.preparedFileKey += 1; let key = self.preparedFileKey
             let downloaded = folder.appendingPathComponent("\(UUID().uuidString).media")
             let pcm = folder.appendingPathComponent("\(key).f32le")
@@ -441,13 +470,8 @@ final class NativeMixHost {
                 }
             }()
             if let networkTimeout, !["local", "station"].contains(source["kind"] as? String ?? "") {
-                self.work.asyncAfter(deadline: .now() + networkTimeout) { [weak self] in
-                    guard let self, self.initialTicket === ticket else { return }
-                    ticket.cancel()
-                    self.initialTicket = nil; self.initialConfig = [:]
-                    MoraPlaybackJournal.record("native.start.timeout", ["seconds": networkTimeout, "source": source["kind"] as? String ?? "unknown", "substitute": !((source["substitutes"] as? [String]) ?? []).isEmpty])
-                    self.reply(replyOnce, .failure(NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue)))
-                }
+                let wave = config["waveStart"] as? Bool == true
+                self.armStartDeadline(ticket: ticket, seconds: networkTimeout, wave: wave, allowGrace: wave, replyOnce: replyOnce)
             }
             Task.detached(priority: .userInitiated) { [weak self] in
                 let ownedHTTP = hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: hosts)
@@ -549,7 +573,12 @@ final class NativeMixHost {
                     self?.work.async { [weak self] in
                         guard let self else { return }
                         if self.initialTicket === ticket { self.initialTicket = nil; self.initialConfig = [:] }
-                        self.reply(replyOnce, .failure(ticket.cancelled ? NativeMediaHTTP.Failure.cancelled : error))
+                        if !ticket.cancelled, config["waveStart"] as? Bool == true, ticket.requestedMedia,
+                           NativeMediaHTTP.Failure.isConnectionLoss(error) {
+                            self.reply(replyOnce, .failure(NativeMediaStall(mediaProgress: ticket.mediaProgress)))
+                        } else {
+                            self.reply(replyOnce, .failure(ticket.cancelled ? NativeMediaHTTP.Failure.cancelled : error))
+                        }
                     }
                 }
             }

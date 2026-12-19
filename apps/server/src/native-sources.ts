@@ -145,13 +145,16 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
     options.signal?.removeEventListener('abort', abort);
   });
   const previous = s.lib.media(previousId);
-  if (!previous) throw Error('Текущий трек не найден');
-  // Dead entries are not handed to native; the page removes them by entryId.
-  const previousIdentity = s.lib.get(previousId) ?? previous;
-  return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: { trackId: previousId, duration: previous.duration,
-    genre: previous.genre || undefined, album: previousIdentity.album,
+  // A downloaded track may still be audible after its library row was removed.
+  // Keep the new tail, but never infer a mix policy or analysis for that recording.
+  if (!previous && !native.has(previousId)) throw Error('Текущий трек не найден');
+  const previousIdentity = previous && (s.lib.get(previousId) ?? previous);
+  const anchor = previous && previousIdentity ? {
+    trackId: previousId, duration: previous.duration, genre: previous.genre || undefined, album: previousIdentity.album,
     albumArtist: previousIdentity.album_artist || previousIdentity.artist, trackNo: previousIdentity.track_no, discNo: previousIdentity.disc_no,
-    mixingAllowed: s.lib.mixingPolicy.get(previous.provider) === true, analysis: s.analysis.get(previous.content_hash) },
+    mixingAllowed: s.lib.mixingPolicy.get(previous.provider) === true, analysis: s.analysis.get(previous.content_hash),
+  } : { trackId: previousId, duration: 0, mixingAllowed: false, analysis: null };
+  return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: anchor,
     settings: settings.automix, sound: settings.sound, feedback: s.automix.ratingStats() };
 }
 

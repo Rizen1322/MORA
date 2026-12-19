@@ -46,6 +46,34 @@ const svc = (resolve: (source: { external_id: string }) => Promise<unknown>) => 
   mixingPolicy: new Map([['test', true]]),
 }, automix: { ratingStats: () => ({ version: 'listener-test', features: {} }) }, providers: { get: () => ({ nativeSource: resolve }) }, analysis: { get: () => null }, publicMusic: { cachedAudioPath: () => null } } as unknown as Services);
 const list = (n: number) => Array.from({ length: n }, (_, i) => ({ trackId: `t${i}`, entryId: `e${i}`, file: i }));
+it('keeps the next Wave item when the audible native download has no library row', async () => {
+  const resolve = vi.fn(async () => ({ kind: 'direct', url: 'https://audio.test/next.mp3' }));
+  const services = svc(resolve);
+  const media = services.lib.media.bind(services.lib);
+  vi.spyOn(services.lib, 'media').mockImplementation(id => id === 'orphan' ? null : media(id));
+  const app = Fastify();
+  registerNativeSources(app, services);
+  const handoff = (nativeFiles: string[], offlineOnly = false) => app.inject({
+    method: 'POST', url: '/api/mobile/native-sources',
+    payload: { entries: list(1), previousId: 'orphan', nativeFiles, offlineOnly },
+  });
+  try {
+    expect((await handoff([], true)).statusCode).toBe(409); // A genuinely missing anchor is still an error.
+    resolve.mockClear();
+    const local = await handoff(['orphan', 't0'], true);
+    expect(local.statusCode).toBe(200);
+    expect(local.json().items[0].source).toEqual({ kind: 'upload', trackId: 't0' });
+    expect(resolve).not.toHaveBeenCalled();
+    const recovered = await handoff(['orphan']);
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({
+      previous: { trackId: 'orphan', mixingAllowed: false },
+      items: [{ entryId: 'e0', trackId: 't0', source: { kind: 'direct' } }],
+    });
+    expect(resolve).toHaveBeenCalledOnce();
+  } finally { await app.close(); }
+});
+
 it('uses completed native downloads without contacting the remote provider', async () => {
   const resolve = vi.fn(async () => { throw Error('offline'); });
   const manifest = await nativeSources(svc(resolve), list(1), 't0', ['t0']);

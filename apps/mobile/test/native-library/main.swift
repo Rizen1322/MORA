@@ -143,4 +143,19 @@ require(cleared.remoteIndex.isEmpty, "Schema without external_id leaves remoteIn
 write("ALTER TABLE track_sources ADD COLUMN external_id TEXT; UPDATE track_sources SET external_id='yt123456789' WHERE id=2; UPDATE track_sources SET external_id='200:600' WHERE id=3;")
 let withRemote = try reader.readIfChanged()!
 require(withRemote.remoteIndex["youtube:yt123456789"] == "asset" && withRemote.remoteIndex["yandex:200:600"] == "two", "Remote external_id index populated when column exists")
+let digest = String(repeating: "5", count: 64)
+write("""
+    ALTER TABLE tracks ADD COLUMN content_hash TEXT;
+    UPDATE tracks SET pinned=1, content_hash='\(digest)' WHERE id IN ('two','asset');
+    UPDATE track_sources SET meta='{"audioHash":"\(digest)","ext":".opus"}' WHERE id=2;
+    """)
+let pinned = try reader.readIfChanged()!
+require(pinned.offlinePaths == ["two": "/data/remote/yandex/\(digest).mp3", "asset": "/data/remote/youtube/\(digest).opus"],
+        "Only pinned, unbound cache names are eligible")
+write("""
+    UPDATE tracks SET content_hash='../\(digest)' WHERE id='two';
+    UPDATE track_sources SET meta='{"audioHash":"\(digest)","ext":"../file"}' WHERE id=2;
+    """)
+let invalidDownload = try reader.readIfChanged()!
+require(invalidDownload.offlinePaths.isEmpty, "Reject unknown cache names")
 print("Native library: read-only WAL, commits, saved tracks, likes, bindings, duplicate entries, history and covers passed")

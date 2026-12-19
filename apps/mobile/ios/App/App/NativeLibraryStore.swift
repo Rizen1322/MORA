@@ -9,6 +9,7 @@ final class NativeLibraryStore {
         let tracks: [NativeTrack], library: [NativeTrack], playlists: [NativePlaylist]
         let entries: [String: [Entry]], history: [Play]
         var remoteIndex: [String: String] = [:]
+        var offlinePaths: [String: String] = [:]
     }
     struct Failure: LocalizedError {
         let message: String
@@ -57,6 +58,32 @@ final class NativeLibraryStore {
         }
     }
 
+    // Only the read-only library snapshot supplies cache names. Validate the same
+    // formats as native-sources and public/provider. A badge alone is not proof
+    // that the audio is still there; sharedFile() checks it again at selection.
+    private static func offlinePath(_ row: [String: Any]) -> String? {
+        guard row["asset_id"] == nil, row["source_kind"] as? String == "remote",
+              let provider = row["source_provider"] as? String, provider == row["provider"] as? String else { return nil }
+        let hash: String, ext: String
+        switch provider {
+        case "yandex":
+            guard let audio = row["content_hash"] as? String else { return nil }
+            hash = audio
+            ext = ".mp3"
+        case "youtube", "soundcloud":
+            guard let data = (row["source_meta"] as? String)?.data(using: .utf8),
+                  let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let audio = meta["audioHash"] as? String, let suffix = meta["ext"] as? String,
+                  (2...11).contains(suffix.utf8.count), suffix.first == ".",
+                  suffix.utf8.dropFirst().allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) else { return nil }
+            hash = audio
+            ext = suffix
+        default: return nil
+        }
+        guard hash.utf8.count == 64, hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return "/data/remote/\(provider)/\(hash)\(ext)"
+    }
+
     /// data_version observes commits on the server's connection, including background jobs and restores.
     /// A transaction keeps tracks, reactions, playlist entries and history at the same WAL snapshot.
     func readIfChanged(force: Bool = false) throws -> Snapshot? {
@@ -75,6 +102,7 @@ final class NativeLibraryStore {
                 ORDER BY t.added_at DESC,t.title,t.id
                 """)
             var all: [NativeTrack] = [], saved: [NativeTrack] = []
+            var offlinePaths: [String: String] = [:]
             for row in raw {
                 guard let id = row["id"] as? String else { continue }
                 var value = row
@@ -107,7 +135,11 @@ final class NativeLibraryStore {
                         value["catalogArtists"] = [["id": id, "name": name]]
                     }
                 }
-                if let track = NativeTrack(value) { all.append(track); if row["saved"] as? Int != 0 { saved.append(track) } }
+                if let track = NativeTrack(value) {
+                    if track.offline && track.pinned { offlinePaths[id] = Self.offlinePath(row) }
+                    all.append(track)
+                    if row["saved"] as? Int != 0 { saved.append(track) }
+                }
             }
             let playlists = try rows("""
                 SELECT p.id,p.name,p.created_at,COUNT(pt.id) AS count,
@@ -142,7 +174,7 @@ final class NativeLibraryStore {
             }
             _ = try rows("COMMIT")
             version = current
-            return Snapshot(tracks: all, library: saved, playlists: playlists, entries: entries, history: history, remoteIndex: remoteIndex)
+            return Snapshot(tracks: all, library: saved, playlists: playlists, entries: entries, history: history, remoteIndex: remoteIndex, offlinePaths: offlinePaths)
         } catch {
             _ = try? rows("ROLLBACK")
             throw error

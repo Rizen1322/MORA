@@ -26,7 +26,7 @@ enum NativeServerApp {
             guard (method == "POST" && path == "/api/mobile/native-sources") ||
                   (method == "GET" && path == "/api/mobile/yandex-credentials") else { throw error }
             try Task.checkCancellation()
-            MoraPlaybackJournal.record("native.source.retry", ["reason": "timeout"])
+            MoraPlaybackJournal.record("native.source.retry", ["reason": "timeout", "kind": method == "POST" ? "manifest" : "credentials"])
             return try await shared.request(method, path, body: body, timeout: min(timeout, 5))
         }
     }

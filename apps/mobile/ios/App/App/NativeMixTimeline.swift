@@ -3,6 +3,18 @@ import Foundation
 enum NativeMixTimeline {
     static let sourceWindowSize = 8
 
+    /// A playerState reply and a playback event can cross on their way to the UI.
+    /// Later ticks of the same selection remain valid; an older selection never does.
+    static func currentHostUpdate(_ event: [String: Any], latest: [String: Any]) -> Bool {
+        guard event["active"] as? Bool == true else { return latest["active"] as? Bool != true }
+        if latest["active"] as? Bool == false { return false }
+        if let sent = event["entryId"] as? String, let current = latest["entryId"] as? String, sent != current { return false }
+        for key in ["epoch", "ownership", "controlRevision"] {
+            if let sent = event[key] as? Int, let current = latest[key] as? Int, sent != current { return false }
+        }
+        return true
+    }
+
     static func recoveryTarget(_ state: [String: Any], current: Int, count: Int, repeatMode: String) -> Int? {
         guard (0..<count).contains(current), state["ended"] as? Bool == true,
               state["canContinueWave"] as? Bool == true, state["playing"] as? Bool != true,

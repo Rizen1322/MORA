@@ -66,7 +66,8 @@ try {
   // The Swift mixer has no telemetry ticks or PCM requests: compare the audible events only.
   const audible = cases => cases.map(c => ({ ...c, events: c.events.filter(e => !['tick', 'need', 'audioHealth'].includes(e.type)).map(e => e.type) }));
   if (!referenceOnly) {
-    assert.equal(process.platform, 'darwin', 'Native parity needs macOS; --reference-only does not test the Swift port');
+    // The renderer and fixtures only need Foundation. Run the same PCM comparison with Swift on Linux too.
+    assert.ok(['darwin', 'linux'].includes(process.platform), 'Native parity needs Swift on macOS or Linux. --reference-only tests Node alone.');
     const executable = join(dir, 'native-dsp-check'), output = join(dir, 'native.json');
     command('swiftc', ['-O', resolve(root, 'apps/mobile/ios/App/App/NativeDSPRenderer.swift'), resolve(root, 'apps/mobile/test/native-dsp/main.swift'), '-o', executable]);
     command(executable, [output]);

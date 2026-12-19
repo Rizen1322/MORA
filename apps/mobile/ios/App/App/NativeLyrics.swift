@@ -56,11 +56,21 @@ struct NativeLyricsResult: Equatable {
 
     var hasWordTimings: Bool { lines.contains { !$0.words.isEmpty } }
 
+    /// Last cue at or before the clock, including repeated timestamps.
+    func activeIndex(at seconds: Double) -> Int {
+        var lower = 0, upper = lines.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if lines[mid].time <= seconds { lower = mid + 1 } else { upper = mid }
+        }
+        return lower - 1
+    }
+
     static let none = NativeLyricsResult(status: "none", lines: [], plain: "", source: nil, matched: nil, offsetMs: 0)
 
     init(status: String, lines: [NativeLyricLine], plain: String, source: String?, matched: NativeLyricMatched? = nil, offsetMs: Double = 0) {
         self.status = status
-        self.lines = lines
+        self.lines = lines.sorted { $0.time < $1.time }
         self.plain = plain
         self.source = source
         self.matched = matched
@@ -90,7 +100,7 @@ struct NativeLyricsResult: Equatable {
                 return NativeLyricWord(time: wt, end: we, text: wtext)
             }
             return NativeLyricLine(time: t, text: text, words: words)
-        }
+        }.sorted { $0.time < $1.time }
         offsetMs = (value["offsetMs"] as? NSNumber)?.doubleValue ?? 0
     }
 
@@ -415,7 +425,7 @@ final class NativeLyricsService {
 
     /// Loads cached/sidecar/Yandex/LRCLIB lyrics, deduplicating simultaneous requests for the same recording.
     func load(trackId: String, title: String, artist: String, album: String = "", duration: Double,
-              refresh: Bool = false, audioFile: URL? = nil, cacheDir: URL? = nil,
+              refresh: Bool = false, audioFile: URL? = nil, cacheDir: URL? = nil, localOnly: Bool = false,
               yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil) async throws -> NativeLyricsResult {
         if let hit = fixture(for: trackId) {
             var copy = hit
@@ -428,8 +438,15 @@ final class NativeLyricsService {
         let offset = savedOffsetMs(for: trackId)
         let cacheFile = cacheDir?.appendingPathComponent("\(key).json")
 
-        if !refresh, let cacheFile, let cached = readCached(file: cacheFile) {
+        if !refresh || localOnly, let cacheFile, let cached = readCached(file: cacheFile) {
             var result = cached
+            result.offsetMs = offset
+            return result
+        }
+
+        // An offline miss must neither join an online request nor cache an empty response.
+        if localOnly {
+            var result = audioFile.flatMap { NativeLyricsParser.sidecarLyrics(audioFile: $0) } ?? .none
             result.offsetMs = offset
             return result
         }
@@ -722,16 +739,8 @@ final class NativeLyricsService {
             "lyrics": result.toDictionary(),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        let tmp = dir.appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString).tmp")
-        do {
-            try data.write(to: tmp, options: .atomic)
-            _ = try? fm.replaceItemAt(file, withItemAt: tmp)
-            if !fm.fileExists(atPath: file.path), fm.fileExists(atPath: tmp.path) {
-                try? fm.moveItem(at: tmp, to: file)
-            }
-        } catch {
-            try? fm.removeItem(at: tmp)
-        }
+        // .atomic already replaces the target via a sibling temporary file.
+        try? data.write(to: file, options: .atomic)
     }
 
     private static let sharedRedirectBlocker = NativeLyricsRedirectBlocker()

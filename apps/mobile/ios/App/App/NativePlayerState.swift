@@ -163,6 +163,16 @@ struct NativePlayerState: Equatable {
     }
 
     var automix: Bool { blending || upcoming.first?.automix == true }
+    /// A late host manifest must not advertise entries that Next can no longer select.
+    /// Use the same entry ids as the Wave controller, even for repeated recordings.
+    mutating func alignWaveUpcoming(_ order: [(entryId: String, trackId: String)]) {
+        let rows = Dictionary(upcoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        upcoming = order.compactMap { entry in
+            guard let row = rows[entry.entryId], row.trackId == entry.trackId else { return nil }
+            return row
+        }
+    }
+
     /// The «Далее» pill; nil hides it.
     var nextLabel: String? {
         if blending { return "Уже входит в микс" }
@@ -189,6 +199,27 @@ struct NativePlayerState: Equatable {
         let tail = manifest.lastIndex { seen.contains($0["entryId"] as? String ?? "") }.map { $0 + 1 } ?? 0
         for item in manifest[tail...] { add(item, automix: false) }
         return rows
+    }
+}
+
+/// GeometryReader supplies the safe rectangle after the player's outer padding.
+/// Reserve the two 44pt artwork controls and all five transport hit targets.
+struct NativePartyLayout {
+    let controlsWidth: CGFloat
+    let gap: CGFloat
+    let artwork: CGFloat
+    let lyricsWidth: CGFloat
+    let lyricsHeight: CGFloat
+    let lyricSize: CGFloat
+
+    init(size: CGSize) {
+        let width = max(0, size.width)
+        gap = width < 670 ? 16 : 28
+        controlsWidth = min(336, max(232, (width * 0.405).rounded(.down)))
+        lyricsWidth = max(0, width - gap - controlsWidth)
+        lyricsHeight = max(0, size.height - 44)
+        artwork = min(controlsWidth - 96, max(56, size.height - 184))
+        lyricSize = min(40, max(26, (lyricsWidth / 11.5).rounded(.down)))
     }
 }
 

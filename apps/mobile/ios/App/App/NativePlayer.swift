@@ -410,9 +410,14 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func refresh(then: (() -> Void)? = nil) {
+        #if DEBUG
+        if visualCheck { then?(); return }
+        #endif
+        if let current = NativeShellStore.shared?.offline, current != offline { offline = current }
         host.playerState { [weak self] result in
             defer { then?() }
-            guard let self, case .success(let value) = result else { return }
+            guard let self, case .success(let value) = result,
+                  NativeMixTimeline.currentHostUpdate(value, latest: self.host.snapshot) else { return }
             var next = NativePlayerState(value)
             let restored = !next.active ? NativeShellStore.shared?.ui.now : nil
             if let restored {
@@ -436,6 +441,12 @@ final class NativePlayerModel: ObservableObject {
                     guard let track = store.byId[entry.trackId] else { return nil }
                     return NativePlayerRow(id: entry.entryId, trackId: track.id, title: track.title, artist: track.artist, automix: false, cover: track.cover, artwork: nil)
                 } + next.upcoming.filter { !known.contains($0.id) }
+            }
+            MainActor.assumeIsolated {
+                let queue = NativeQueueController.shared
+                if StationSelection.shared.device == nil, queue.handlesNext, queue.currentEntry?.entryId == next.entryId {
+                    next.alignWaveUpcoming(queue.entries.dropFirst(queue.index + 1).map { ($0.entryId, $0.trackId) })
+                }
             }
             let nextReaction = NativeShellStore.shared?.reaction(next.trackId) ?? 0
             if nextReaction != self.reaction { self.reaction = nextReaction }
@@ -1658,6 +1669,8 @@ struct NativePlayerView: View {
     @State private var showDevices = false
     @ObservedObject private var station = StationSelection.shared
     @State private var panel: PlayerPanel = .cover
+    @State private var partyQueueOpen = false
+    @AppStorage("mora.player.party.lyricsFont") private var partyLyricsFont: NativeLayoutFont = .system
     @State private var lyricsRefreshToken = 0
     @State private var coverDragOffset: CGFloat = 0
     @State private var swipeDirection: Int = 0
@@ -1668,7 +1681,7 @@ struct NativePlayerView: View {
     @Namespace private var playerLayout
 
     private var queueOpen: Bool { panel == .queue }
-    private var showLyrics: Bool { panel == .lyrics }
+    private var showLyrics: Bool { isLandscape ? !partyQueueOpen : panel == .lyrics }
     private var isLandscape: Bool { verticalSizeClass == .compact }
     private var isLight: Bool { themeManager.theme == .light }
     private var primaryInk: Color { isLight ? Color.moraTextPrimary : .white }
@@ -1701,6 +1714,10 @@ struct NativePlayerView: View {
         .animation(.easeOut(duration: 0.25), value: model.banner)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.44, dampingFraction: 0.85), value: panel)
         .onChange(of: panel) { _, next in if next != .cover { coverDragOffset = 0 } }
+        .onChange(of: isLandscape) { _, landscape in
+            coverDragOffset = 0
+            if !landscape { partyQueueOpen = false }
+        }
         .onChange(of: s.entryId) { _, _ in
             if swipeDirection != 0 {
                 Task { @MainActor in
@@ -1848,50 +1865,120 @@ struct NativePlayerView: View {
                        primaryInk: primaryInk, accent: accent) { model.seek(to: $0) }
     }
 
-    @ViewBuilder private func landscapeBody(_ s: NativePlayerState) -> some View {
-        HStack(spacing: 20) {
-            VStack(spacing: 8) {
-                HStack {
-                    IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
-                        .buttonStyle(MoraPressStyle(scale: 0.88))
-                    Spacer()
-                    queueHeading
-                    Spacer()
-                    IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
-                        showDevices = true
+    /// Rotate the existing full player in place. The portrait panel, host and route survive rotation.
+    private func landscapeBody(_ s: NativePlayerState) -> some View {
+        GeometryReader { geometry in
+            let layout = NativePartyLayout(size: geometry.size)
+            HStack(spacing: layout.gap) {
+                partyControls(s, layout: layout)
+                    .frame(width: layout.controlsWidth)
+                VStack(spacing: 0) {
+                    partyHeader(s)
+                    if partyQueueOpen {
+                        NativeQueueContent(model: model)
+                    } else if station.changedTrack {
+                        Label("Текст другого трека на Станции недоступен", systemImage: "hifispeaker")
+                            .foregroundStyle(primaryInk.opacity(0.75))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        NativeLyricsView(model: model, clockState: model.clock,
+                                         externalRefresh: lyricsRefreshToken, party: layout, partyFont: partyLyricsFont)
                     }
-                    .foregroundStyle(station.device == nil ? primaryInk : accent)
-                    .accessibilityIdentifier("player.devices")
-                    Menu {
-                        trackMenuItems(s)
-                    } label: {
-                        Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
-                    }
-                    .buttonStyle(MoraPressStyle(scale: 0.88))
                 }
-                HStack(spacing: 12) {
-                    NativeCover(url: nil, radius: 12, image: station.changedTrack ? nil : model.artwork, monogram: s.title, aspectSquare: true)
-                        .frame(width: 78, height: 78)
-                        .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
-                    metadata
-                }
-                Spacer(minLength: 2)
-                scrubber(s)
-                transport(playing: s.playing, compact: true)
-                bottomActionsBar
+                .frame(width: layout.lyricsWidth, height: geometry.size.height, alignment: .top)
             }
-            .frame(maxWidth: 360)
-
-            Group {
-                if queueOpen {
-                    NativeQueueContent(model: model)
-                } else {
-                    NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("player.party")
+            .accessibilityAction(.escape) { model.close("close") }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: partyQueueOpen)
+    }
+
+    private func partyControls(_ s: NativePlayerState, layout: NativePartyLayout) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                NativeCover(url: nil, radius: 16, image: station.changedTrack ? nil : model.artwork,
+                            monogram: s.title, aspectSquare: true)
+                    .frame(width: layout.artwork, height: layout.artwork)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(primaryInk.opacity(0.14), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(isLight ? 0.15 : 0.4), radius: 12, y: 6)
+                    .accessibilityHidden(true)
+                HStack(spacing: 0) {
+                    IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
+                        .accessibilityIdentifier("player.party.minimize")
+                    Spacer()
+                    IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart",
+                               label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
+                        .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
+                        .disabled(s.trackId.isEmpty || station.changedTrack)
+                }
+                .buttonStyle(MoraPressStyle(scale: 0.92))
+            }
+            Spacer(minLength: 4)
+            VStack(spacing: 2) {
+                Text(s.title.isEmpty ? "MORA" : s.title)
+                    .font(.system(.headline, design: appearance.font.design).bold())
+                Text(s.artist).font(.subheadline.weight(.medium)).foregroundStyle(primaryInk.opacity(0.72))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("player.party.track")
+            scrubber(s)
+            Spacer(minLength: 4)
+            transport(playing: s.playing, compact: true)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var partyFontMenu: some View {
+        Menu {
+            Picker("Шрифт текста", selection: $partyLyricsFont) {
+                ForEach(NativeLayoutFont.allCases, id: \.rawValue) { font in
+                    Text(font.title).font(.system(.body, design: font.design)).tag(font)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "textformat").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Шрифт текста")
+        .accessibilityValue(Text(partyLyricsFont.title))
+        .accessibilityIdentifier("player.party.font")
+    }
+
+    private func partyHeader(_ s: NativePlayerState) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
+                Label(partyQueueOpen ? "Очередь" : "Вечеринка", systemImage: partyQueueOpen ? "music.note.list" : "waveform")
+                    .font(.subheadline.weight(.bold))
+                if let detail = station.device?.name ?? (model.offline ? "Нет сети" : s.nextLabel) {
+                    Text(detail).font(.caption).foregroundStyle(primaryInk.opacity(0.7))
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            if !partyQueueOpen && !station.changedTrack { partyFontMenu }
+            IconButton(symbol: partyQueueOpen ? "quote.bubble" : "music.note.list",
+                       label: partyQueueOpen ? "Показать текст" : "Очередь") { partyQueueOpen.toggle() }
+                .accessibilityIdentifier("player.party.queue")
+            IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
+                showDevices = true
+            }
+            .foregroundStyle(station.device == nil ? primaryInk : accent)
+            .accessibilityIdentifier("player.devices")
+            Menu {
+                if !station.changedTrack { trackMenuItems(s) }
+                sleepMenu
+            } label: {
+                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Действия с треком")
+        }
+        .frame(height: 44)
+        .buttonStyle(MoraPressStyle(scale: 0.92))
     }
 
     private var queueHeading: some View {
@@ -2364,6 +2451,9 @@ private struct NativeLyricsView: View {
     @ObservedObject var model: NativePlayerModel
     @ObservedObject var clockState: NativePlayerClock
     var externalRefresh: Int = 0
+    var party: NativePartyLayout? = nil
+    var partyFont: NativeLayoutFont = .system
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .title) private var lyricFontSize: CGFloat = 29
@@ -2374,13 +2464,22 @@ private struct NativeLyricsView: View {
     @State private var follow = true
     @State private var refreshRequested = false
     @State private var showTimingTools = false
+    @State private var loadedRecording: String?
+    private var fontSize: CGFloat {
+        guard let party else { return min(lyricFontSize, 38) }
+        return min(44, party.lyricSize * lyricFontSize / 29)
+    }
+    private var anchor: UnitPoint { UnitPoint(x: 0.5, y: party == nil ? 0.30 : 0.38) }
 
     private var activeOffset: Double { offsetMs / 1000.0 }
     private func clock() -> Double {
-        return clockState.position + (model.state.playing ? Date().timeIntervalSince(clockState.receivedAt) : 0) + activeOffset
+        let elapsed = model.state.playing && scenePhase == .active ? max(0, Date().timeIntervalSince(clockState.receivedAt)) : 0
+        return (model.scrub ?? (clockState.position + elapsed)) + activeOffset
     }
 
     var body: some View {
+        let id = model.state.trackId
+        let recording = NativeShellStore.shared?.byId[id]?.binding ?? id
         let lines = lyrics?.lines ?? []
         let synced = lyrics?.status == "synced" && !lines.isEmpty
         ScrollViewReader { proxy in
@@ -2390,7 +2489,7 @@ private struct NativeLyricsView: View {
                         VStack(spacing: 12) {
                             Text(failure)
                                 .font(.body)
-                                .foregroundStyle(.white.opacity(0.75))
+                                .foregroundStyle(ink.opacity(0.75))
                                 .multilineTextAlignment(.center)
                             Button("Повторить") { retry &+= 1 }
                                 .buttonStyle(.borderedProminent)
@@ -2401,9 +2500,9 @@ private struct NativeLyricsView: View {
                         .padding(.top, 56)
                     } else if let lyrics {
                         if !lines.isEmpty {
-                            TimelineView(.periodic(from: .now, by: model.state.playing ? 0.15 : 60)) { _ in
+                            TimelineView(.animation(minimumInterval: 0.15, paused: !model.state.playing || scenePhase != .active)) { _ in
                                 let now = clock()
-                                let active = lines.lastIndex { $0.time <= now } ?? -1
+                                let active = lyrics.activeIndex(at: now)
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
                                         let next = lines.indices.contains(index + 1) ? lines[index + 1].time : nil
@@ -2414,14 +2513,17 @@ private struct NativeLyricsView: View {
                                 .onChange(of: active, initial: true) { _, index in
                                     if follow && index >= 0 {
                                         withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.9)) {
-                                            proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.30))
+                                            proxy.scrollTo(index, anchor: anchor)
                                         }
                                     }
+                                }
+                                .onChange(of: partyFont) { _, _ in
+                                    if follow && active >= 0 { proxy.scrollTo(active, anchor: anchor) }
                                 }
                                 .onChange(of: follow) { _, isFollowing in
                                     if isFollowing && active >= 0 {
                                         withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88)) {
-                                            proxy.scrollTo(active, anchor: UnitPoint(x: 0.5, y: 0.30))
+                                            proxy.scrollTo(active, anchor: anchor)
                                         }
                                     }
                                 }
@@ -2432,20 +2534,24 @@ private struct NativeLyricsView: View {
                                 .foregroundStyle(Color.moraMint.opacity(0.85))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Text(lyrics.plain)
-                                .font(.title3.weight(.semibold))
+                                .font(party == nil ? .title3.weight(.semibold) : .system(size: fontSize * 0.82, weight: .semibold, design: partyFont.design))
                                 .lineSpacing(7)
-                                .foregroundStyle(.white.opacity(0.9))
+                                .foregroundStyle(ink.opacity(0.9))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             VStack(spacing: 12) {
-                                Text(model.offline ? "Нет сети — текст не удалось загрузить." : "Текст для этой песни не найден.")
+                                Text(model.offline ? "Текст не сохранён на устройстве" : "Текст для этой песни не найден.")
                                     .font(.body)
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(ink.opacity(0.75))
                                     .multilineTextAlignment(.center)
-                                Button("Поискать снова") { refreshRequested = true; retry &+= 1 }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.moraMint)
-                                    .foregroundStyle(Color.moraBackground)
+                                if model.offline {
+                                    Text("Попробуем снова, когда появится сеть.").font(.callout).foregroundStyle(ink.opacity(0.65))
+                                } else {
+                                    Button("Поискать снова") { refreshRequested = true; retry &+= 1 }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(.moraMint)
+                                        .foregroundStyle(Color.moraBackground)
+                                }
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 56)
@@ -2453,21 +2559,21 @@ private struct NativeLyricsView: View {
                         if let attribution = Self.attribution(lyrics) {
                             Text(attribution)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.42))
+                                .foregroundStyle(ink.opacity(0.60))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.top, 12)
                         }
                     } else {
                         ProgressView("Ищем текст…")
                             .tint(.moraMint)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(ink.opacity(0.75))
                             .frame(maxWidth: .infinity)
                             .padding(.top, 64)
                     }
                 }
                 .padding(.horizontal, 2)
-                .padding(.top, 28)
-                .padding(.bottom, 96)
+                .padding(.top, synced ? (party.map { $0.lyricsHeight * 0.30 } ?? 28) : 28)
+                .padding(.bottom, synced ? (party.map { $0.lyricsHeight * 0.62 } ?? 96) : 96)
             }
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in if follow { follow = false } })
             .mask(
@@ -2483,7 +2589,7 @@ private struct NativeLyricsView: View {
                 )
             )
             .overlay(alignment: .bottomLeading) {
-                if !follow && !lines.isEmpty {
+                if !follow && !lines.isEmpty && !showTimingTools {
                     Button {
                         follow = true
                     } label: {
@@ -2520,7 +2626,7 @@ private struct NativeLyricsView: View {
                                 Button { shiftOffset(to: 0) } label: {
                                     Text(Self.offsetText(offsetMs))
                                         .font(.caption.monospacedDigit().weight(.semibold))
-                                        .foregroundStyle(.white.opacity(offsetMs == 0 ? 0.65 : 1))
+                                        .foregroundStyle(ink.opacity(offsetMs == 0 ? 0.65 : 1))
                                         .frame(minWidth: 52)
                                 }
                                 .buttonStyle(.plain)
@@ -2557,8 +2663,8 @@ private struct NativeLyricsView: View {
                         } label: {
                             Image(systemName: showTimingTools ? "xmark" : "slider.horizontal.3")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(showTimingTools ? Color.moraMint : .white.opacity(0.9))
-                                .frame(width: 42, height: 42)
+                                .foregroundStyle(showTimingTools ? Color.moraMint : ink.opacity(0.9))
+                                .frame(width: 44, height: 44)
                                 .background {
                                     if reduceTransparency {
                                         Circle().fill(Color.moraSurfaceElevated)
@@ -2576,10 +2682,11 @@ private struct NativeLyricsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(model.state.trackId)|\(retry)") {
+        .task(id: "\(id)|\(recording)|\(model.offline)|\(retry)") {
             let shouldRefresh = refreshRequested
             refreshRequested = false
-            await load(model.state.trackId, refresh: shouldRefresh)
+            if !shouldRefresh, loadedRecording == recording, let lyrics, lyrics.status != "none" { return }
+            await load(id, recording: recording, refresh: shouldRefresh)
         }
         .onChange(of: externalRefresh) { _, _ in
             refreshRequested = true
@@ -2624,7 +2731,7 @@ private struct NativeLyricsView: View {
                         .foregroundStyle(isActive ? ink : ink.opacity(0.95))
                 }
             }
-            .font(.system(size: min(lyricFontSize, 38), weight: .bold))
+            .font(.system(size: fontSize, weight: .bold, design: partyFont.design))
             .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
@@ -2633,6 +2740,9 @@ private struct NativeLyricsView: View {
             .scaleEffect(scaleValue, anchor: .leading)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(line.text.isEmpty ? "Музыка" : line.text)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityHint("Перейти к этой строке")
         .id(index)
     }
 
@@ -2652,7 +2762,7 @@ private struct NativeLyricsView: View {
         guard !id.isEmpty else { return }
         let keyId = NativeShellStore.shared?.byId[id]?.binding ?? id
         NativeLyricsService.shared.saveOffsetMs(clamped, for: keyId)
-        guard NativeShellStore.shared?.sharedLibrary == true else { return }
+        guard !model.offline, NativeShellStore.shared?.sharedLibrary == true else { return }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
         Task { _ = try? await NativeServerApp.request("PUT", "/api/tracks/\(escaped)/lyrics/offset", body: ["offsetMs": Int(clamped)]) }
     }
@@ -2675,15 +2785,15 @@ private struct NativeLyricsView: View {
         return base + timing
     }
 
-    @MainActor private func load(_ id: String, refresh: Bool) async {
-        lyrics = nil; failure = nil; follow = true
+    @MainActor private func load(_ id: String, recording: String, refresh: Bool) async {
+        lyrics = nil; failure = nil; follow = true; showTimingTools = false
         guard !id.isEmpty else { failure = "Трек недоступен"; return }
         let track = NativeShellStore.shared?.byId[id]
         let title = track?.title ?? model.state.title
         let artist = track?.artist ?? model.state.artist
         let album = track?.album ?? ""
         let duration = track?.duration ?? model.state.duration
-        let keyId = track?.binding ?? id
+        let keyId = recording
         let cacheDir = NativeServerApp.root.appendingPathComponent("data/cache/lyrics", isDirectory: true)
         let isYandex = track?.provider == "yandex"
         var yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil
@@ -2704,9 +2814,12 @@ private struct NativeLyricsView: View {
                 duration: duration,
                 refresh: refresh,
                 cacheDir: cacheDir,
+                localOnly: model.offline,
                 yandexFallback: yandexFallback
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, id == model.state.trackId,
+                  (NativeShellStore.shared?.byId[id]?.binding ?? id) == recording else { return }
+            loadedRecording = recording
             offsetMs = loaded.offsetMs
             lyrics = loaded
         } catch {
@@ -2874,13 +2987,14 @@ private struct NativeScrubber: View {
     let accent: Color
     let seek: (Double) -> Void
     @GestureState private var drag: Double?
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("mora.player.waveformScrubber") private var useWaveformScrubber = false
 
     var body: some View {
         let duration: Double = max(state.duration, 1)
         let isDragging: Bool = drag != nil
-        TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || isDragging || pending != nil)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || scenePhase != .active || isDragging || pending != nil)) { context in
             let live: Double = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
             let shown: Double = drag ?? pending ?? live
             let shownFrac: Double = min(1, max(0, shown / duration))

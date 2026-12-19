@@ -1,5 +1,14 @@
 import Foundation
 
+let live: [String: Any] = ["active": true, "entryId": "b", "epoch": 2, "ownership": 4, "controlRevision": 3]
+precondition(NativeMixTimeline.currentHostUpdate(live, latest: live))
+for key in ["epoch", "ownership", "controlRevision", "entryId", "active"] {
+    var late = live
+    if key == "active" { late[key] = false }
+    else if key == "entryId" { late[key] = "a" }
+    else { late[key] = 1 }
+    precondition(!NativeMixTimeline.currentHostUpdate(late, latest: live))
+}
 let exhausted: [String: Any] = ["ended": true, "canContinueWave": true, "playing": false]
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 0, count: 3, repeatMode: "off") == 1)
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "off") == nil)

@@ -305,6 +305,34 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
 // Exercises the real SwiftUI/UIKit field and bridge in the simulator, without external catalog calls.
 extension MoraRootViewController {
     #if targetEnvironment(simulator)
+    /// Debug simulator only. Production follows UIKit's size class and never requests an orientation.
+    @MainActor private func checkPartyRotation(_ controller: UIViewController, folder: URL, name: String) async throws {
+        guard let window = controller.view.window, let scene = window.windowScene else { throw NativeShellError.page }
+        let portrait = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: .portrait)
+        defer { if window.bounds.width > window.bounds.height { scene.requestGeometryUpdate(portrait) } }
+        for landscape in [true, false] {
+            let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+            scene.requestGeometryUpdate(UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask))
+            func ready() -> Bool {
+                guard controller.view.window === window, !controller.isBeingDismissed else { return false }
+                let size = controller.view.bounds.size
+                return (size.width > size.height) == landscape && (controller.traitCollection.verticalSizeClass == .compact) == landscape
+            }
+            for _ in 0..<60 {
+                if ready() { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard ready() else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(700))
+            guard ready() else { throw NativeShellError.page }
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            guard let data = image.pngData() else { throw NativeShellError.page }
+            try data.write(to: folder.appendingPathComponent(name + (landscape ? "-party.png" : "-portrait.png")))
+        }
+    }
+
     @MainActor private func checkWaveNetwork() async {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let result = folder.appendingPathComponent("wave-network-check.txt")
@@ -383,6 +411,33 @@ extension MoraRootViewController {
                     host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
                 }
                 guard queue.entries.map(\.trackId) == list.map(\.id), onlineLookups == 0 else { throw NativeShellError.page }
+                if index == 0 && ProcessInfo.processInfo.arguments.contains("--party-check") {
+                    let before = queue.entries.map(\.entryId)
+                    let position = (host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0
+                    NativeLyricsService.shared.installFixture(list[index].id, NativeLyricsResult(
+                        status: "synced", lines: (0..<12).map { NativeLyricLine(time: Double(2 * $0), text: "На волне \($0 + 1)") },
+                        plain: "", source: nil))
+                    defer { NativeLyricsService.shared.removeFixtures() }
+                    try await wait("mini player", 4) { self.shell.miniTitle != nil }
+                    shell.openPlayer()
+                    try await wait("full player", 4) {
+                        guard let sheet = self.presentedViewController as? NativePlayerHostingController else { return false }
+                        return sheet.view.window != nil && !sheet.isBeingPresented
+                    }
+                    guard let sheet = presentedViewController as? NativePlayerHostingController else { throw NativeShellError.page }
+                    let model = sheet.rootView.model
+                    status = "party rotation"
+                    try await checkPartyRotation(sheet, folder: folder, name: "native-playback")
+                    guard presentedViewController === sheet, sheet.rootView.model === model,
+                          host.snapshot["entryId"] as? String == before.first, host.snapshot["playing"] as? Bool == true,
+                          ((host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0) > position,
+                          queue.entries.map(\.entryId) == before else { throw NativeShellError.page }
+                    model.close("close")
+                    try await wait("return to mini player", 4) { self.presentedViewController == nil && self.shell.miniTitle != nil }
+                    guard host.snapshot["playing"] as? Bool == true, host.snapshot["entryId"] as? String == before.first else {
+                        throw NativeShellError.page
+                    }
+                }
             }
             try await queue.command("pause")
             status = "stalled rotor"
@@ -398,6 +453,39 @@ extension MoraRootViewController {
             try await wait("natural transition", 45) {
                 queue.currentEntry?.trackId == "rotor-1" && host.snapshot["playing"] as? Bool == true &&
                 host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+            }
+            if ProcessInfo.processInfo.arguments.contains("--liked-download-check") {
+                // Exercise the same shell entry point as the button in NativeTrackListView.
+                let selected = 37
+                var shown = (0..<108).compactMap { NativeTrack(["id": "test-row-\($0)", "title": "Песня \($0)"]) }
+                shown[selected] = list[1]
+                var waitedForSelection = false
+                var tailRequested = false
+                let fixture = queue.waveFixture
+                queue.waveFixture = { path, body in
+                    if path == "/api/mobile/native-sources",
+                       let row = (body["entries"] as? [[String: Any]])?.first, let id = row["trackId"] as? String {
+                        if id == list[1].id { waitedForSelection = true }
+                        if id.hasPrefix("test-row-") { tailRequested = true }
+                        if id == list[1].id || id.hasPrefix("test-row-") {
+                            try await Task.sleep(nanoseconds: 5_000_000_000)
+                            return ["items": []]
+                        }
+                    }
+                    return try await fixture?(path, body)
+                }
+                let tappedAt = ProcessInfo.processInfo.systemUptime
+                shell.play(shown, at: selected, type: "liked", label: "Любимое")
+                try await wait("liked local playback", 4) {
+                    queue.currentEntry?.trackId == list[1].id && host.snapshot["playing"] as? Bool == true &&
+                    host.snapshot["entryId"] as? String == queue.currentEntry?.entryId &&
+                    ((host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0) > 0.02
+                }
+                let progressMs = Int((ProcessInfo.processInfo.systemUptime - tappedAt) * 1000)
+                guard !waitedForSelection, tailRequested, queue.waveSource == nil, queue.index == selected,
+                      queue.entries.map(\.trackId) == shown.map(\.id) else { throw NativeShellError.page }
+                try Data("passed likedProgressMs=\(progressMs)".utf8)
+                    .write(to: folder.appendingPathComponent("liked-playback-check.txt"), options: .atomic)
             }
             status = "passed"
         } catch {
@@ -715,6 +803,13 @@ extension MoraRootViewController {
             player.visualShowLyrics = true
             try await Task.sleep(for: .seconds(1))
             try capture("native-player-lyrics")
+            #if targetEnvironment(simulator)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                try await checkPartyRotation(sheet, folder: folder, name: "native-player")
+                try require(sheet.rootView.model === player && player.visualShowLyrics, "Lost portrait player after rotation")
+                report["party"] = "native landscape lyrics and return to portrait on the same visual fixture"
+            }
+            #endif
             player.visualShowLyrics = false
             NativeLyricsService.shared.removeFixtures()
             report["player"] = "visual mixing fixture, native lyrics panel and animated queue; real shuffle, repeat all/one and AutoMix passed"
@@ -1396,8 +1491,9 @@ final class NativeShellStore: ObservableObject {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.flushReactions() }
         network.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
-                guard let self, (path.status != .satisfied) != self.offline else { return }
-                self.offline.toggle()
+                let offline = path.status != .satisfied
+                guard let self, offline != self.offline else { return }
+                self.offline = offline
                 if !self.offline {
                     self.catalog.resetNetworkBreakers()
                     self.onlineEpoch &+= 1
@@ -1407,7 +1503,7 @@ final class NativeShellStore: ObservableObject {
                     self.show("Сеть снова доступна")
                 }
                 self.sendNetwork()
-                Task { @MainActor in NativeQueueController.shared.handleNetworkChange(offline: self.offline) }
+                NativeQueueController.shared.handleNetworkChange(offline: offline)
             }
         }
         network.start(queue: DispatchQueue(label: "ru.mora.network"))
@@ -1440,7 +1536,7 @@ final class NativeShellStore: ObservableObject {
             nextUi.wave.active = qc.waveSource.flatMap(NativeWaveSource.init(rawValue:))
             nextUi.wave.playing = playing
         }
-        if let cur = qc.currentEntry, let track = byId[cur.trackId] {
+        if let cur = qc.currentEntry, let track = byId[cur.trackId] ?? qc.downloadedTrack(cur.trackId) {
             let pos = NativeMixHost.shared.active ? player.position : (qc.restoredPosition > 0 ? qc.restoredPosition : player.position)
             nextUi.now = NativeNow(id: track.id, title: track.title, artist: track.artist, label: qc.context.label,
                                    cover: track.cover, playing: player.playing, entryId: cur.entryId,
@@ -2483,7 +2579,8 @@ final class NativeShellStore: ObservableObject {
             return
         }
         host.playerState(includeQueue: false) { [weak self] result in
-            guard let self, case .success(let value) = result else { return }
+            guard let self, case .success(let value) = result,
+                  NativeMixTimeline.currentHostUpdate(value, latest: NativeMixHost.shared.snapshot) else { return }
             Task { @MainActor in NativeQueueController.shared.syncFromHost(value) }
             let next = NativePlayerState(value)
             let metaChanged = next.trackId != self.player.trackId || next.entryId != self.player.entryId || next.title != self.player.title || next.artist != self.player.artist || next.playing != self.player.playing || next.active != self.player.active
@@ -2518,6 +2615,7 @@ final class NativeShellStore: ObservableObject {
     }
 
     @MainActor func nativePlaybackChanged(_ state: [String: Any], ended: Bool) {
+        guard NativeMixTimeline.currentHostUpdate(state, latest: NativeMixHost.shared.snapshot) else { return }
         NativeQueueController.shared.syncFromHost(state)
         // The mini player and the lock-screen widget read `player`: keep them current in the foreground too.
         var next = NativePlayerState(state)

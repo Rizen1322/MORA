@@ -116,6 +116,26 @@ check(netLoads == 1 && firstLoad.plain == "Load 1" && secondLoad.plain == "Load 
 let refreshed = try await cachedService.load(trackId: "tr-cache", title: "Song", artist: "Artist", duration: 180, refresh: true, cacheDir: tempDir)
 check(netLoads == 2 && refreshed.plain == "Load 2", "refresh bypasses disk cache")
 
+// Landscape karaoke follows the last matching line, including after a backward seek.
+let cues = NativeLyricsResult(dictionary: ["status": "synced", "lines": [
+    ["t": 9, "text": "End"], ["t": 2, "text": "Start"], ["t": 2, "text": "Repeat"]]])
+check(cues.activeIndex(at: 1.99) == -1 && NativeLyricsResult.none.activeIndex(at: 2) == -1, "intro or missing lyrics")
+check(cues.activeIndex(at: 2) == 1 && cues.lines[1].text == "Repeat", "last simultaneous cue")
+check(cues.activeIndex(at: 11) == 2 && cues.activeIndex(at: 3) == 1, "seek backwards")
+let many = NativeLyricsResult(status: "synced", lines: (0..<500).map { NativeLyricLine(time: Double($0 / 2), text: "Line") },
+                              plain: "", source: nil)
+for tick in -3...1000 {
+    let time = Double(tick) * 0.25
+    check(many.activeIndex(at: time) == (many.lines.lastIndex { $0.time <= time } ?? -1), "binary cue lookup")
+}
+
+let offlineHit = try await cachedService.load(trackId: "tr-cache", title: "Song", artist: "Artist", duration: 180, refresh: true, cacheDir: tempDir, localOnly: true)
+let offlineMiss = try await cachedService.load(trackId: "tr-miss", title: "Song", artist: "Artist", duration: 180, cacheDir: tempDir, localOnly: true,
+                                              yandexFallback: { fail("offline provider request") })
+check(netLoads == 2 && offlineHit.plain == "Load 2" && offlineMiss.status == "none", "offline cache, no fetch")
+let backOnline = try await cachedService.load(trackId: "tr-miss", title: "Song", artist: "Artist", duration: 180, cacheDir: tempDir)
+check(netLoads == 3 && backOnline.plain == "Load 3", "retry after reconnection")
+
 // 5. Offset persistence & fixture override
 cachedService.saveOffsetMs(750, for: "tr-cache")
 check(cachedService.savedOffsetMs(for: "tr-cache") == 750, "offset persisted")
@@ -130,6 +150,8 @@ cachedService.removeFixtures()
 let audioURL = tempDir.appendingPathComponent("track.mp3")
 let lrcURL = tempDir.appendingPathComponent("track.lrc")
 try Data("[00:03.00]Sidecar line".utf8).write(to: lrcURL)
+let offlineSidecar = try await cachedService.load(trackId: "tr-file", title: "Song", artist: "Artist", duration: 180, audioFile: audioURL, localOnly: true)
+check(netLoads == 3 && offlineSidecar.lines.first?.text == "Sidecar line", "offline sidecar")
 let sidecar = NativeLyricsParser.sidecarLyrics(audioFile: audioURL)
 check(sidecar?.status == "synced" && sidecar?.source == "file" && sidecar?.lines.first?.text == "Sidecar line", "sidecar lrc parsed")
 
