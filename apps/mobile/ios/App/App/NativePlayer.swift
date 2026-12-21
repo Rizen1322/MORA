@@ -464,7 +464,7 @@ final class NativePlayerModel: ObservableObject {
             }
             MainActor.assumeIsolated {
                 let queue = NativeQueueController.shared
-                if StationSelection.shared.device == nil, queue.handlesNext, queue.currentEntry?.entryId == next.entryId {
+                if StationSelection.shared.device == nil, queue.handlesWaveNext, queue.currentEntry?.entryId == next.entryId {
                     next.alignWaveUpcoming(queue.entries.dropFirst(queue.index + 1).map { ($0.entryId, $0.trackId) })
                 }
             }

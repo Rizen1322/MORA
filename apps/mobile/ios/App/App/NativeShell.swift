@@ -351,6 +351,18 @@ extension MoraRootViewController {
             }
             throw URLError(.timedOut)
         }
+        func checkDoubleNext(_ label: String) async throws {
+            status = label
+            let target = queue.index + 2
+            guard queue.entries.indices.contains(target), let epoch = host.snapshot["epoch"] as? Int else { throw NativeShellError.page }
+            let entry = queue.entries[target].entryId
+            let taps = (0..<2).map { _ in Task { @MainActor in await host.onRemoteNext?() } }
+            for tap in taps { guard await tap.value == true else { throw NativeShellError.page } }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            // Each select rebuilds the audio renderer and increments its epoch.
+            guard queue.index == target, host.snapshot["entryId"] as? String == entry,
+                  host.snapshot["epoch"] as? Int == epoch + 1, host.snapshot["playing"] as? Bool == true else { throw NativeShellError.page }
+        }
         do {
             try await wait("native server", 40) { self.shell.sharedLibrary && self.shell.ui.loaded }
             let file = folder.appendingPathComponent("saved.wav")
@@ -474,6 +486,7 @@ extension MoraRootViewController {
                 host.snapshot["entryId"] as? String == queue.currentEntry?.entryId && host.snapshot["playing"] as? Bool == true
             }
             if ProcessInfo.processInfo.arguments.contains("--liked-download-check") {
+                try await checkDoubleNext("wave double next")
                 // Exercise the same shell entry point as the button in NativeTrackListView.
                 let selected = 37
                 var shown = (0..<108).compactMap { NativeTrack(["id": "test-row-\($0)", "title": "Песня \($0)"]) }
@@ -515,7 +528,8 @@ extension MoraRootViewController {
                           queue.index == index, host.snapshot["playing"] as? Bool == true,
                           host.snapshot["entryId"] as? String == queue.entries[index].entryId else { throw NativeShellError.page }
                 }
-                try Data("passed likedProgressMs=\(progressMs)".utf8)
+                try await checkDoubleNext("liked offline double next")
+                try Data("passed likedProgressMs=\(progressMs) waveDoubleNext=passed likedDoubleNext=passed".utf8)
                     .write(to: folder.appendingPathComponent("liked-playback-check.txt"), options: .atomic)
             }
             status = "passed"

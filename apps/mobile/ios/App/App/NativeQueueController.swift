@@ -137,11 +137,7 @@ import Foundation
         didSet {
             retuneTask?.cancel()
             retuneTask = nil
-            if skipTail != nil { NativeMixHost.shared.cancelWaitingSkip() }
-            skipValidity.cancel()
-            skipValidity = NativePreparationTicket()
-            skipTail?.cancel()
-            skipTail = nil
+            cancelSkip()
             waveRecoveryTask?.cancel()
             waveRecoveryTask = nil
             stalledWaveTask?.task.cancel()
@@ -326,7 +322,7 @@ import Foundation
         // The rotor can advance even after the renderer exhausts its prepared window.
         NativeMixHost.shared.canRemoteNext = { [weak self] entryId in
             guard let self, self.currentEntry?.entryId == entryId else { return false }
-            return self.handlesNext && (self.repeatsWaveTrack || self.entries.indices.contains(self.index + 1) || self.canRetryWave)
+            return self.handlesWaveNext && (self.repeatsWaveTrack || self.entries.indices.contains(self.index + 1) || self.canRetryWave)
         }
         NativeMixHost.shared.onRemoteNext = { [weak self] in
             guard let self, self.handlesNext else { return false }
@@ -336,10 +332,10 @@ import Foundation
         NativeMixHost.shared.canRemotePrevious = { [weak self] entryId in
             guard let self else { return nil }
             let at = self.currentEntry?.entryId == entryId ? self.index : self.entries.firstIndex { $0.entryId == entryId }
-            return at.map { self.previousIndex(before: $0) != nil || self.previousRecent(before: $0) != nil }
+            return at.map { self.adjacentIndex(from: $0, forward: false) != nil || self.previousRecent(before: $0) != nil }
         }
         NativeMixHost.shared.onRemotePrevious = { [weak self] in
-            guard let self, self.handlesPrevious else { return false }
+            guard let self, self.ownsHostEntry else { return false }
             try? await self.command("previoustrack")
             return true
         }
@@ -351,8 +347,9 @@ import Foundation
 
     var currentEntry: Entry? { entries.indices.contains(index) ? entries[index] : nil }
     var isWave: Bool { waveSource != nil || ["wave", "yandex-wave", "online-radio"].contains(context.type) }
-    var handlesNext: Bool { repeatsWaveTrack || waveSource == "yandex" }
-    private var handlesPrevious: Bool {
+    var handlesWaveNext: Bool { repeatsWaveTrack || waveSource == "yandex" }
+    var handlesNext: Bool { handlesWaveNext || (repeatMode != "one" && ownsHostEntry) }
+    private var ownsHostEntry: Bool {
         guard let entry = currentEntry else { return false }
         return NativeMixHost.shared.snapshot["entryId"] as? String == entry.entryId
     }
@@ -502,6 +499,7 @@ import Foundation
         }
         let added = trackIds.map { Entry(entryId: UUID().uuidString, trackId: $0) }
         if next {
+            cancelSkip()
             let insertAt = min(entries.count, index + 1)
             entries.insert(contentsOf: added, at: insertAt)
             if let current = currentEntry, let anchor = originalOrder?.firstIndex(of: current.entryId) {
@@ -519,6 +517,7 @@ import Foundation
         guard let from = entries.firstIndex(where: { $0.entryId == entryId }) else {
             throw NSError(domain: "NativeQueue", code: 1, userInfo: [NSLocalizedDescriptionKey: "Трека уже нет в очереди"])
         }
+        cancelSkip()
         switch action {
         case "remove":
             if from == index {
@@ -573,20 +572,27 @@ import Foundation
         }
     }
 
-    private var skipTail: Task<Void, Error>?
-    // Appending recommendations keeps this navigation valid. Replacing the station does not.
-    private var skipValidity = NativePreparationTicket()
-    private var skipSequence = 0
+    // A burst has one destination. Appending recommendations must not invalidate it.
+    private var pendingSkip: (target: Int, validity: NativePreparationTicket, task: Task<Void, Error>)?
 
-    private func previousIndex(before at: Int) -> Int? {
-        let cached = NativeMixHost.shared.snapshot["previousEntryId"] as? String
+    private func cancelSkip() {
+        guard let pendingSkip else { return }
+        pendingSkip.validity.cancel()
+        pendingSkip.task.cancel()
+        NativeMixHost.shared.cancelWaitingSkip()
+        self.pendingSkip = nil
+        startingRevision = nil
+    }
+
+    private func adjacentIndex(from at: Int, forward: Bool) -> Int? {
+        let cached = NativeMixHost.shared.snapshot[forward ? "nextEntryId" : "previousEntryId"] as? String
         var target = at
         for _ in 1..<entries.count {
-            if target == 0 {
+            target += forward ? 1 : -1
+            if !entries.indices.contains(target) {
                 guard repeatMode == "all" else { break }
-                target = entries.count
+                target = forward ? 0 : entries.count - 1
             }
-            target -= 1
             let entry = entries[target]
             if entry.entryId == cached || !downloadsOnly || isDownloaded(entry.trackId) { return target }
         }
@@ -601,21 +607,20 @@ import Foundation
         }
     }
 
-    private func goBack(from anchor: String) async throws {
+    private func goBack(from anchor: String, to target: Int, validity: NativePreparationTicket) async throws {
         let host = NativeMixHost.shared, state = host.snapshot
         guard startingRevision == nil, state["entryId"] as? String == anchor else { return }
-        let target = previousIndex(before: index)
         // After a cold selection the retained PCM may actually be the *next* song.
         // Use it only for the exact occurrence in the logical (possibly shuffled) queue.
-        let retained = target.map { entries[$0].entryId == state["previousEntryId"] as? String } ?? false
-        if (state["position"] as? Double ?? 0) > 3 || retained {
-            let result = try await hostReply { host.command("previoustrack", source: "native", completion: $0) }
+        let retained = entries.indices.contains(target) && entries[target].entryId == state["previousEntryId"] as? String
+        if target == index || (retained && (state["position"] as? Double ?? 0) <= 3) {
+            let result = try await hostReply { host.command("previoustrack", source: "native", validity: validity, completion: $0) }
             syncFromHost(result)
             return
         }
         let paused = state["playing"] as? Bool != true
-        if let target {
-            try await startAt(target, paused: paused, validity: skipValidity)
+        if target >= 0 {
+            try await startAt(target, paused: paused, validity: validity)
         } else if let previous = previousRecent(before: index) {
             let entry = Entry(entryId: UUID().uuidString, trackId: previous.trackId)
             entries.insert(entry, at: 0)
@@ -626,44 +631,77 @@ import Foundation
                     index = 0
                 }
             }
-            try await startAt(0, paused: paused, validity: skipValidity)
+            try await startAt(0, paused: paused, validity: validity)
         }
     }
 
-    // Resolve the index only after the previous skip has committed its entry.
     private func skip(_ action: String) async throws {
         if retuneTask != nil {
             waveRequestId &+= 1
             startingRevision = nil
         }
+        let host = NativeMixHost.shared
         let request = waveRequestId
-        let previous = skipTail
-        skipSequence &+= 1
-        let sequence = skipSequence
+        let controlAtTap = host.snapshot["controlRevision"] as? Int
+        let overlapping = pendingSkip != nil
+        let base = pendingSkip?.target ?? index
+        let restart = !overlapping && action == "previoustrack" && (host.snapshot["position"] as? Double ?? 0) > 3
+        let target: Int
+        if restart {
+            target = index
+        } else if action == "previoustrack" {
+            if base >= entries.count { target = base - 1 }
+            else if base >= 0, let previous = adjacentIndex(from: base, forward: false) { target = previous }
+            else if base == 0, index == 0, previousRecent(before: base) != nil { target = -1 }
+            else { return }
+        } else if base < 0 {
+            cancelSkip()
+            return
+        } else if handlesWaveNext {
+            // Bound speculative rotor requests if the connection is much slower than the taps.
+            target = min(base + 1, entries.count - 1 + NativeMixTimeline.maxPendingSkips)
+        } else {
+            guard let next = adjacentIndex(from: base, forward: true) else { return }
+            target = next
+        }
+        cancelSkip()
+        let validity = NativePreparationTicket()
         let task = Task<Void, Error> { @MainActor [self] in
-            _ = try? await previous?.value
-            guard request == waveRequestId, let anchor = currentEntry?.entryId else { return }
-            if action == "previoustrack" {
-                try await goBack(from: anchor)
+            // A single tap takes the immediate path. Only settle an overlapping burst.
+            if overlapping { try await Task.sleep(nanoseconds: 80_000_000) }
+            guard !validity.cancelled, !pausedSince(controlAtTap), let anchor = currentEntry?.entryId else { return }
+            if target == index && !restart { return }
+            if action == "previoustrack", target < entries.count {
+                try await goBack(from: anchor, to: target, validity: validity)
                 return
             }
-            if !entries.indices.contains(index + 1) {
-                while toppingUpWave == request {
-                    try await Task.sleep(nanoseconds: 30_000_000)
-                    guard request == waveRequestId else { return }
-                }
-                if fallbackTask == nil, !entries.indices.contains(index + 1) { await topUpWaveIfNeeded(force: true) }
-                // A failed refill may have started validating local files. Wait for the
-                // same selection before declaring the queue empty or consuming a skip.
-                if request == waveRequestId, let fallbackTask { await fallbackTask.value }
+            if !handlesWaveNext, !overlapping, entries.indices.contains(target),
+               host.snapshot["nextEntryId"] as? String == entries[target].entryId {
+                let result = try await hostReply { host.command("nexttrack", source: "native", validity: validity, completion: $0) }
+                syncFromHost(result)
+                return
             }
-            guard request == waveRequestId, currentEntry?.entryId == anchor else { return }
-            guard entries.indices.contains(index + 1) else {
+            while target >= entries.count {
+                let count = entries.count
+                if toppingUpWave == request {
+                    while toppingUpWave == request { try await Task.sleep(nanoseconds: 30_000_000) }
+                } else if fallbackTask == nil {
+                    // A later tap still needs this same rotor page.
+                    await Task { @MainActor in
+                        if !validity.cancelled { await topUpWaveIfNeeded(force: true) }
+                    }.value
+                }
+                if !validity.cancelled, let fallbackTask { await fallbackTask.value }
+                guard !validity.cancelled, !pausedSince(controlAtTap), currentEntry?.entryId == anchor else { return }
+                if entries.count <= count { break }
+            }
+            let destination = min(target, entries.count - 1)
+            guard destination != index, entries.indices.contains(destination) else {
                 throw NSError(domain: "NativeWave", code: 3, userInfo: [NSLocalizedDescriptionKey:
                     "Нет следующего трека Яндекса. Повторите попытку."])
             }
-            let state = NativeMixHost.shared.snapshot
-            let target = entries[index + 1].entryId
+            let state = host.snapshot
+            let target = entries[destination].entryId
             let rev = revision
             let control = state["controlRevision"] as? Int
             let paused = state["playing"] as? Bool != true && state["ended"] as? Bool != true
@@ -671,10 +709,10 @@ import Foundation
             do {
                 if startingRevision == nil, state["playing"] as? Bool == true, state["entryId"] as? String == anchor {
                     let ready = try await hostReply {
-                        NativeMixHost.shared.skipPrepared(from: anchor, to: target, completion: $0)
+                        NativeMixHost.shared.skipPrepared(from: anchor, to: target, validity: validity, completion: $0)
                     }
-                    guard request == waveRequestId, rev == revision, currentEntry?.entryId == anchor,
-                          entries.indices.contains(index + 1), entries[index + 1].entryId == target else { return }
+                    guard !validity.cancelled, request == waveRequestId, rev == revision, currentEntry?.entryId == anchor,
+                          entries.indices.contains(destination), entries[destination].entryId == target else { return }
                     if ready["entryId"] as? String == target {
                         syncFromHost(ready)
                         return
@@ -682,7 +720,7 @@ import Foundation
                     guard NativeMixTimeline.currentHostUpdate(state, latest: NativeMixHost.shared.snapshot) else { return }
                 }
                 attempt &+= 1
-                try await startAt(index + 1, paused: paused, validity: skipValidity)
+                try await startAt(destination, paused: paused, validity: validity)
             } catch {
                 let stall = error as? NativeMediaStall
                 let timeout = error as? NativePreparationTimeout
@@ -692,10 +730,10 @@ import Foundation
                 // its still-current, unpaused owner may consume this fallback.
                 guard !Task.isCancelled, request == waveRequestId, revision == attempt,
                       currentEntry?.entryId == anchor, !pausedSince(control) else { return }
-                guard !paused, !waveOfflineOnly, !waveFallbackActive else { throw error }
+                guard isWave, !paused, !waveOfflineOnly, !waveFallbackActive else { throw error }
                 if hasPreparedSuccessor() {
-                    let ready = try await hostReply { NativeMixHost.shared.skipPrepared(from: anchor, to: target, completion: $0) }
-                    guard request == waveRequestId, revision == attempt, currentEntry?.entryId == anchor else { return }
+                    let ready = try await hostReply { NativeMixHost.shared.skipPrepared(from: anchor, to: target, validity: validity, completion: $0) }
+                    guard !validity.cancelled, request == waveRequestId, revision == attempt, currentEntry?.entryId == anchor else { return }
                     guard ready["entryId"] as? String == target else { throw error }
                     syncFromHost(ready)
                     return
@@ -705,12 +743,13 @@ import Foundation
                 guard !Task.isCancelled, request == waveRequestId, revision == attempt,
                       currentEntry?.entryId == anchor, !pausedSince(control) else { return }
                 guard waveFallbackActive, entries.indices.contains(index + 1) else { throw error }
-                try await startAt(index + 1, paused: false, validity: skipValidity)
+                try await startAt(index + 1, paused: false, validity: validity)
             }
         }
-        skipTail = task
-        defer { if sequence == skipSequence { skipTail = nil } }
-        try await task.value
+        pendingSkip = (target, validity, task)
+        defer { if pendingSkip?.validity === validity { pendingSkip = nil } }
+        do { try await task.value }
+        catch { if !validity.cancelled { throw error } }
     }
 
     func command(_ action: String, seekTime: Double? = nil) async throws {
@@ -743,18 +782,8 @@ import Foundation
             }
             return
         }
-        if (action == "previoustrack" && handlesPrevious) || (action == "nexttrack" && waveSource == "yandex") {
+        if (action == "previoustrack" && ownsHostEntry) || (action == "nexttrack" && handlesNext) {
             try await skip(action)
-            return
-        }
-        if action == "nexttrack", repeatsWaveTrack, let current = currentEntry {
-            let request = waveRequestId
-            if !entries.indices.contains(index + 1) { await topUpWaveIfNeeded(force: true) }
-            guard request == waveRequestId, currentEntry?.entryId == current.entryId,
-                  entries.indices.contains(index + 1) else { return }
-            let state = host.snapshot
-            let paused = state["playing"] as? Bool != true && state["ended"] as? Bool != true
-            try await startAt(index + 1, paused: paused)
             return
         }
         if action == "pause" {
@@ -909,6 +938,7 @@ import Foundation
     func setMode(_ mode: String) async throws {
         switch mode {
         case "shuffle":
+            cancelSkip()
             shuffle.toggle()
             if shuffle, entries.count > 1, let cur = currentEntry {
                 originalOrder = entries.map(\.entryId)
@@ -928,6 +958,7 @@ import Foundation
             onStateChange?()
             scheduleSync()
         case "repeat":
+            cancelSkip()
             repeatMode = repeatMode == "off" ? "all" : repeatMode == "all" ? "one" : "off"
             saveCurrentPosition()
             onStateChange?()
@@ -1713,6 +1744,7 @@ import Foundation
     private func startAt(_ targetIndex: Int, paused: Bool, startPosition: Double = 0,
                          retunedWave: [Entry] = [], validity: NativePreparationTicket? = nil) async throws -> Bool {
         guard validity?.cancelled != true, !retunedWave.isEmpty || entries.indices.contains(targetIndex) else { return false }
+        if let pendingSkip, pendingSkip.validity !== validity { cancelSkip() }
         let entry = retunedWave.first ?? entries[targetIndex]
         rescuedEndedEntryId = nil
         let station = waveRequestId

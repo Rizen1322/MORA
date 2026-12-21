@@ -160,6 +160,17 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         last = try await call { host.command("previoustrack", source: "fixture", completion: $0) }
         try require(last["index"] as? Int == 1 && last["entryId"] as? String == "second", "Previous across repeat wrap lost the predecessor")
         _ = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
+        let skip = NativePreparationTicket()
+        let obsolete = Task { try await call { host.prepareStart(id: id, item: item("skipped"),
+            config: ["sampleRate": 48000.0, "position": 0.0], networkTimeout: 4, validity: skip, completion: $0) } }
+        try await pending()
+        skip.cancel()
+        host.cancelWaitingSkip()
+        do {
+            _ = try await obsolete.value
+            throw Failure.check("A superseded skip started playing")
+        } catch NativeMediaHTTP.Failure.cancelled {}
+        try require(host.snapshot["entryId"] as? String == "first", "Cancelling a skip replaced the current song")
         do {
             _ = try await call { host.prepareStart(id: id, item: item("stalled"),
                 config: ["sampleRate": 48000.0, "position": 0.0], networkTimeout: 1, completion: $0) }

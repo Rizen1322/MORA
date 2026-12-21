@@ -79,8 +79,9 @@ final class NativeMixHost {
     private var skipTarget = -1
     private var pendingSkips: Int { max(0, skipTarget - index) }
     // An exact Wave skip can claim the next progressive download before it finishes.
-    private var waitingSkip: (id: String, job: NativeQueuePreparation, entry: String, epoch: Int, control: Int, reply: Reply)?
+    private var waitingSkip: (id: String, job: NativeQueuePreparation, entry: String, epoch: Int, control: Int, validity: NativePreparationTicket?, reply: Reply)?
     private var initialTicket: NativePreparationTicket?
+    private weak var initialValidity: NativePreparationTicket?
     private var knownManifest: [String: Any]?
     private var identityAliases: [String: String] = [:]
     private var initialConfig: [String: Any] = [:]
@@ -495,6 +496,7 @@ final class NativeMixHost {
             NativeStationFiles.retainLocal(item, folder: folder)
             self.initialTicket?.cancel()
             let ticket = NativePreparationTicket(); self.initialTicket = ticket; self.initialConfig = config
+            self.initialValidity = validity
             if self.initialConfig.removeValue(forKey: "carrySound") as? Bool == true {
                 // Inherit live settings on the same serial queue as settings(_:).
                 for key in ["tone", "preDb", "playback", "volume"] { self.initialConfig[key] = self.config[key] }
@@ -861,7 +863,7 @@ final class NativeMixHost {
     private func commit(_ job: NativeQueuePreparation, at: Int, track: [String: Any], early: Bool) -> Bool {
         guard preparation === job, !job.ticket.cancelled, at == tracks.count else { return false }
         let requested = waitingSkip.map { $0.job === job && $0.entry == track["entryId"] as? String &&
-            $0.epoch == epoch && $0.control == controlRevision && wantsPlaying && initialTicket == nil } ?? false
+            $0.validity?.cancelled != true && $0.epoch == epoch && $0.control == controlRevision && wantsPlaying && initialTicket == nil } ?? false
         let wanted = requested || (pendingSkips > 0 ? at >= skipTarget : done && ended && continueWhenPrepared)
         if early && !wanted { return false }
         let key = Self.key(track, at)
@@ -1139,7 +1141,7 @@ final class NativeMixHost {
     private func publish(_ reason: String) {
         updatePosition()
         analysisWorker.advance(index); save()
-        preparation?.gate.advance(index)
+        preparation?.gate.advance(max(index, skipTarget))
         if index != prunedIndex { prune() }
         let state = snapshot, generation = epoch
         let title = tracks.indices.contains(index) ? tracks[index]["title"] as? String ?? "MORA" : "MORA"
@@ -1278,12 +1280,17 @@ final class NativeMixHost {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
-    func skipPrepared(from current: String, to next: String, completion: @escaping Reply) {
-        command("nexttrack", source: "native", expectedPair: (current, next), completion: completion)
+    func skipPrepared(from current: String, to next: String, validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
+        command("nexttrack", source: "native", expectedPair: (current, next), validity: validity, completion: completion)
     }
 
     func cancelWaitingSkip() {
         work.async {
+            if self.initialValidity?.cancelled == true {
+                self.initialTicket?.cancel()
+                self.initialTicket = nil
+                self.initialConfig = [:]
+            }
             guard let skip = self.waitingSkip else { return }
             self.waitingSkip = nil
             self.reply(skip.reply, .success([:]))
@@ -1291,8 +1298,9 @@ final class NativeMixHost {
     }
 
     func command(_ action: String, time: Double? = nil, style: String? = nil, source: String, id commandId: String? = nil,
-                 owner: Int? = nil, expectedPair: (String, String)? = nil, completion: @escaping Reply) {
+                 owner: Int? = nil, expectedPair: (String, String)? = nil, validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
         work.async {
+            guard validity?.cancelled != true else { self.reply(completion, .success([:])); return }
             let id = commandId ?? UUID().uuidString
             MoraPlaybackJournal.record("native.mix.command", ["id": id, "action": action, "source": source])
             do {
@@ -1314,6 +1322,7 @@ final class NativeMixHost {
                 guard !self.preparing else { throw Failure.invalid }
                 if source == "interruption" && self.mediaResetPending { throw Failure.invalid }
                 self.updatePosition()
+                var destination = self.index + 1
                 if let pair = expectedPair {
                     guard action == "nexttrack", self.initialTicket == nil, self.pendingSkips == 0,
                           self.wantsPlaying, self.tracks.indices.contains(self.index),
@@ -1322,9 +1331,9 @@ final class NativeMixHost {
                         return
                     }
                     if self.index + 1 == self.tracks.count, self.waitingSkip == nil,
-                       let job = self.preparation, job.snapshot["loadingEntryId"] as? String == pair.1,
-                       let timeout = self.knownManifest?["networkStartTimeout"] as? Double {
-                        self.waitingSkip = (id, job, pair.1, self.epoch, self.controlRevision, completion)
+                       let job = self.preparation, job.snapshot["loadingEntryId"] as? String == pair.1 {
+                        let timeout = self.knownManifest?["networkStartTimeout"] as? Double ?? 25
+                        self.waitingSkip = (id, job, pair.1, self.epoch, self.controlRevision, validity, completion)
                         self.work.asyncAfter(deadline: .now() + timeout) { [weak self] in
                             guard let self, let skip = self.waitingSkip, skip.id == id else { return }
                             self.waitingSkip = nil
@@ -1332,11 +1341,13 @@ final class NativeMixHost {
                         }
                         return
                     }
-                    guard self.available(self.index + 1),
-                          self.tracks[self.index + 1]["entryId"] as? String == pair.1 else {
+                    guard let at = self.tracks.indices.dropFirst(self.index + 1).first(where: {
+                        self.tracks[$0]["entryId"] as? String == pair.1
+                    }), self.available(at) else {
                         self.reply(completion, .success([:]))
                         return
                     }
+                    destination = at
                 }
                 if action != "like" && action != "dislike" { self.controlRevision += 1 }
                 if source != "interruption" { self.resumeAfterInterruption = false }
@@ -1389,8 +1400,8 @@ final class NativeMixHost {
                         else { self.wantsPlaying = true; try self.fill(); try self.startPlayer() }
                     }
                 case "nexttrack":
-                    if self.pendingSkips == 0 && self.tracks.indices.contains(self.index + 1) {
-                        try self.select(index: self.index + 1, position: 0, playing: self.wantsPlaying || self.continueWhenPrepared)
+                    if self.pendingSkips == 0 && self.tracks.indices.contains(destination) {
+                        try self.select(index: destination, position: 0, playing: self.wantsPlaying || self.continueWhenPrepared)
                     } else {
                         // Keep the current audible track running until the target is ready; each press moves it one further.
                         // Stopping the engine here could suspend preparation in the background.
