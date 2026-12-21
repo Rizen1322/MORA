@@ -408,6 +408,7 @@ export class YandexProvider implements Provider {
 
   private matcher(): Map<string, string> {
     const m = new Map<string, string>();
+    if (this.metadataOnlyImport) return m;
     for (const t of this.lib.all()) if (t.status === 'ok') m.set(this.matchKey(t.artist, t.title), t.id);
     return m;
   }

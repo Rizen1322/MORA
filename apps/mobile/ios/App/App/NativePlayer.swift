@@ -9,10 +9,26 @@ import UIKit
 final class NativePlayerHostingController: UIHostingController<NativePlayerView> {
     fileprivate var transitionController: NativePlayerTransitionController?
     fileprivate var dismissGesture: NativePlayerDismissGesture?
+    private(set) weak var rotationWindow: UIWindow?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        rotationWindow = view.window
+        rotationWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {
+            // Wait for dismissal to complete. A cancelled swipe must keep the player in landscape.
+            if let window = rotationWindow, window.traitCollection.userInterfaceIdiom == .phone {
+                rotationWindow = nil
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                if window.bounds.width > window.bounds.height {
+                    window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+                }
+            }
             rootView.model.finish()
         }
     }
@@ -348,6 +364,10 @@ final class NativePlayerModel: ObservableObject {
     #if DEBUG
     var visualCheck = false
     @Published var visualShowLyrics = false
+    #if targetEnvironment(simulator)
+    var visualHeaderMidX: CGFloat = 0
+    var visualHeadingMidX: CGFloat = 0
+    #endif
     func installVisualFixture() {
         visualCheck = true
         receivedAt = Date()
@@ -536,7 +556,8 @@ final class NativePlayerModel: ObservableObject {
         // `then` runs once the post-command state is shown, so a seek target never flashes back to the old position.
         let queueHandlesNext = action == "nexttrack" && MainActor.assumeIsolated { NativeQueueController.shared.handlesNext }
         let retryPlay = action == "play" && host.snapshot["failed"] as? Bool == true
-        if (!host.active || queueHandlesNext || retryPlay), let store = NativeShellStore.shared {
+        if let store = NativeShellStore.shared,
+           !host.active || queueHandlesNext || (action == "previoustrack" && store.sharedLibrary) || retryPlay {
             Task { @MainActor in
                 do {
                     if store.sharedLibrary {
@@ -659,7 +680,8 @@ final class NativePlayerModel: ObservableObject {
             }
         }
     }
-    private func loadPeaksIfNeeded(_ id: String) {
+    fileprivate func loadPeaksIfNeeded(_ id: String, nativeOnly: Bool = false) {
+        if nativeOnly && (state.trackId != id || !peaks.isEmpty) { return }
         peaksTrack = id
         guard !id.isEmpty else { peaks = []; return }
         if let cached = peaksCache[id] { peaks = cached; return }
@@ -667,12 +689,15 @@ final class NativePlayerModel: ObservableObject {
         guard NativeShellStore.shared?.sharedLibrary == true else { return }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
         Task { @MainActor [weak self] in
-            guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis"),
-                  let analysis = res["analysis"] as? [String: Any],
-                  let rawPeaks = analysis["peaks"] as? [NSNumber], !rawPeaks.isEmpty else { return }
-            let doubles = rawPeaks.map(\.doubleValue).filter { $0.isFinite && $0 >= 0 }
-            let downsampled = Self.downsamplePeaks(doubles, targetBars: 72)
-            guard let self else { return }
+            let res = nativeOnly ? nil : try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis")
+            let analysis = res?["analysis"] as? [String: Any]
+            var doubles = (analysis?["peaks"] as? [NSNumber])?.map(\.doubleValue) ?? []
+            if doubles.isEmpty {
+                doubles = await NativeMixAnalysis.cachedPeaks(for: id)
+                guard self?.state.trackId == id, self?.peaks.isEmpty == true else { return }
+            }
+            guard let self, !doubles.isEmpty else { return }
+            let downsampled = Self.downsamplePeaks(doubles.filter { $0.isFinite && $0 >= 0 }, targetBars: 72)
             self.peaksCache[id] = downsampled
             self.peaksOrder.removeAll { $0 == id }
             self.peaksOrder.append(id)
@@ -1777,6 +1802,9 @@ struct NativePlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stop() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in model.start() }
+        .onReceive(NotificationCenter.default.publisher(for: NativeMixAnalysis.peaksReady)) { notice in
+            if let id = notice.object as? String { model.loadPeaksIfNeeded(id, nativeOnly: true) }
+        }
     }
 
     @ViewBuilder private func portraitBody(_ s: NativePlayerState) -> some View {
@@ -1788,12 +1816,15 @@ struct NativePlayerView: View {
                 .padding(.bottom, 6)
                 .accessibilityHidden(true)
             if !showLyrics {
-                HStack {
+                HStack(spacing: 8) {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
                         .buttonStyle(MoraPressStyle(scale: 0.88))
-                    Spacer()
+                        .frame(width: 44 * 2 + 8, alignment: .leading) // Match both trailing controls and their gap.
                     queueHeading
-                    Spacer()
+                        #if DEBUG && targetEnvironment(simulator)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { model.visualHeadingMidX = $0 }
+                        #endif
+                        .frame(maxWidth: .infinity)
                     IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
                         showDevices = true
                     }
@@ -1808,6 +1839,9 @@ struct NativePlayerView: View {
                     .accessibilityLabel("Действия с треком")
                 }
                 .padding(.horizontal, -10)
+                #if DEBUG && targetEnvironment(simulator)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { model.visualHeaderMidX = $0 }
+                #endif
             }
             if showLyrics {
                 compactLyricsHeader(s)

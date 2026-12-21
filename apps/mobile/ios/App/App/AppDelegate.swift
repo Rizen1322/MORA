@@ -7,6 +7,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
 
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        if let scene = window?.windowScene, scene.session.role != .windowApplication { return .allButUpsideDown }
+        guard let player = window?.rootViewController?.presentedViewController as? NativePlayerHostingController,
+              player.rotationWindow != nil, player.presentedViewController == nil else { return .portrait }
+        return .allButUpsideDown
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // The audio session is activated on first playback (MoraAudioPlugin.setPlaybackState):
         // activating it here silenced other apps' music at launch.

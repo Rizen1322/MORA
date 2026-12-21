@@ -339,27 +339,20 @@ struct NativeDownloadsView: View {
     @MainActor private func act(_ job: NativeDownloadsState.Job, _ action: String) async throws {
         if job.native {
             if job.canRetry && action != "cancel" && !NativeDownloadManager.shared.hasTask(job.id) {
-                guard let id = job.trackId else { throw NativeDownloadsState.Failure(message: "Трек загрузки не найден") }
-                try await add(id)
-                if NativeDownloadManager.shared.jobs.contains(where: { $0.id == job.id && $0.state != .cancelled }) {
-                    try NativeDownloadManager.shared.action(job.id, "cancel")
-                }
+                try await NativeDownloadManager.shared.retryOrRefresh(job.id)
             } else { try NativeDownloadManager.shared.action(job.id, action) }
         } else {
             _ = try await NativeServerApp.request("POST", "/api/downloads/\(NativeDownloadsState.component(job.id))/\(action)", body: [:])
         }
     }
     @MainActor private func downloadLiked() async throws {
-        let available = Set(pinned.map(\.id))
+        let available = Set(pinned.map(\.id)).union(downloads.active.filter { $0.state != "failed" }.compactMap(\.trackId))
         let ids = store.library.filter { $0.liked && $0.sourceKind == "remote" && !available.contains($0.id) }.map(\.id)
-        let usage = ids.isEmpty ? nil : try await fetchUsage()
-        var failed = 0
-        var lastError = ""
-        for id in ids {
-            do { try await add(id, cachedUsage: usage) } catch { failed += 1; lastError = error.localizedDescription }
+        let result = try await NativeDownloadManager.shared.enqueue(ids)
+        if let message = result.errors.last {
+            throw NativeDownloadsState.Failure(message: "Не удалось добавить загрузки: \(result.errors.count). \(message)")
         }
-        if failed > 0 { throw NativeDownloadsState.Failure(message: "Не удалось добавить загрузки: \(failed). \(lastError)") }
-        store.show(ids.isEmpty ? "Эти треки уже на iPhone или не скачиваются" : "Добавлено загрузок: \(ids.count)")
+        store.show(result.added == 0 ? "Эти треки уже на iPhone или не скачиваются" : "Добавлено загрузок: \(result.added)")
     }
     @MainActor private func downloadWaveForTrip() async throws {
         var candidateIds: [String] = []
@@ -382,7 +375,8 @@ struct NativeDownloadsView: View {
             }
         }
         if store.ui.wave.yandex && !store.offline && candidateIds.count < 20 {
-            if let yRes = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": 10]),
+            let count = min(4, 20 - candidateIds.count)
+            if let yRes = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": count]),
                let items = yRes["items"] as? [[String: Any]] {
                 for item in items {
                     guard candidateIds.count < 20 else { break }
@@ -405,44 +399,9 @@ struct NativeDownloadsView: View {
             return true
         }.prefix(20))
 
-        let usage = targets.isEmpty ? nil : try? await fetchUsage()
-        var added = 0
-        for id in targets {
-            do {
-                try await add(id, cachedUsage: usage)
-                added += 1
-            } catch {
-                if (try? await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id])) != nil {
-                    added += 1
-                }
-            }
-        }
-        store.show(added > 0 ? "В загрузку добавлено треков: \(added)" : "Треки волны уже скачаны")
-    }
-    @MainActor private func fetchUsage() async throws -> NativeDownloadsState.Usage {
-        let responseUsage = try await NativeServerApp.request("GET", "/api/downloads")
-        guard let raw = responseUsage["usage"] as? [String: Any] else {
-            throw NativeDownloadsState.Failure(message: "Не удалось проверить место для загрузки")
-        }
-        return try NativeDownloadsState.Usage(raw)
-    }
-    @MainActor private func add(_ id: String, cachedUsage: NativeDownloadsState.Usage? = nil) async throws {
-        let response = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
-            "entries": [["trackId": id, "entryId": UUID().uuidString, "file": 0]], "previousId": id])
-        guard let items = response["items"] as? [[String: Any]], let item = items.first,
-              let source = item["source"] as? [String: Any] else { throw NativeDownloadsState.Failure(message: "Источник загрузки недоступен") }
-        let restored = !((source["substitutes"] as? [String])?.isEmpty ?? true)
-        guard ["direct", "yandex"].contains(source["kind"] as? String ?? ""), !restored else {
-            // A restored file is verified (format and duration) by the server downloader.
-            _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id]); return
-        }
-        let usage: NativeDownloadsState.Usage
-        if let cachedUsage { usage = cachedUsage }
-        else { usage = try await fetchUsage() }
-        let request = try await NativeMediaLoader(http: NativeMediaHTTP.sharedHTTPS).backgroundRequest(source, ticket: NativePreparationTicket())
-        _ = try NativeDownloadManager.shared.add(trackId: id, title: item["title"] as? String ?? "Трек", artist: item["artist"] as? String ?? "",
-            album: store.byId[id]?.album ?? "", duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
-            request: request, limit: Int64(min(1e12, usage.availableForNative)))
+        let result = try await NativeDownloadManager.shared.enqueue(targets, fallbackOnError: true)
+        if result.added == 0, let message = result.errors.last { throw NativeDownloadsState.Failure(message: message) }
+        store.show(result.added > 0 ? "В загрузку добавлено треков: \(result.added)" : "Треки волны уже скачаны")
     }
     @MainActor private func remove(_ track: NativeTrack) async throws {
         try NativeDownloadManager.shared.remove(track.id)

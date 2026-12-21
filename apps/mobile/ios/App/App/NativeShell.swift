@@ -305,7 +305,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
 // Exercises the real SwiftUI/UIKit field and bridge in the simulator, without external catalog calls.
 extension MoraRootViewController {
     #if targetEnvironment(simulator)
-    /// Debug simulator only. Production follows UIKit's size class and never requests an orientation.
+    /// Simulate a device rotation with the same full player still on screen.
     @MainActor private func checkPartyRotation(_ controller: UIViewController, folder: URL, name: String) async throws {
         guard let window = controller.view.window, let scene = window.windowScene else { throw NativeShellError.page }
         let portrait = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: .portrait)
@@ -419,6 +419,11 @@ extension MoraRootViewController {
                         plain: "", source: nil))
                     defer { NativeLyricsService.shared.removeFixtures() }
                     try await wait("mini player", 4) { self.shell.miniTitle != nil }
+                    guard let window = view.window, let scene = window.windowScene,
+                          let delegate = UIApplication.shared.delegate as? AppDelegate,
+                          delegate.application(.shared, supportedInterfaceOrientationsFor: window) == .portrait else {
+                        throw NativeShellError.page
+                    }
                     shell.openPlayer()
                     try await wait("full player", 4) {
                         guard let sheet = self.presentedViewController as? NativePlayerHostingController else { return false }
@@ -426,14 +431,22 @@ extension MoraRootViewController {
                     }
                     guard let sheet = presentedViewController as? NativePlayerHostingController else { throw NativeShellError.page }
                     let model = sheet.rootView.model
+                    try await wait("centered offline heading", 4) {
+                        model.offline && model.visualHeadingMidX > 0 && abs(model.visualHeadingMidX - model.visualHeaderMidX) <= 0.5
+                    }
                     status = "party rotation"
                     try await checkPartyRotation(sheet, folder: folder, name: "native-playback")
                     guard presentedViewController === sheet, sheet.rootView.model === model,
                           host.snapshot["entryId"] as? String == before.first, host.snapshot["playing"] as? Bool == true,
                           ((host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0) > position,
                           queue.entries.map(\.entryId) == before else { throw NativeShellError.page }
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeLeft))
+                    try await wait("landscape before closing", 4) { sheet.traitCollection.verticalSizeClass == .compact && sheet.transitionCoordinator == nil }
                     model.close("close")
-                    try await wait("return to mini player", 4) { self.presentedViewController == nil && self.shell.miniTitle != nil }
+                    try await wait("return to portrait mini player", 4) {
+                        self.presentedViewController == nil && self.shell.miniTitle != nil && window.bounds.height > window.bounds.width &&
+                        delegate.application(.shared, supportedInterfaceOrientationsFor: window) == .portrait
+                    }
                     guard host.snapshot["playing"] as? Bool == true, host.snapshot["entryId"] as? String == before.first else {
                         throw NativeShellError.page
                     }
@@ -454,10 +467,18 @@ extension MoraRootViewController {
                 queue.currentEntry?.trackId == "rotor-1" && host.snapshot["playing"] as? Bool == true &&
                 host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
             }
+            let oldNext = queue.entries.first { $0.trackId == "rotor-2" }?.entryId
+            queue.retuneWave(source: "yandex", basis: queue.waveBasis)
+            try await wait("retuned current track", 4) {
+                queue.currentEntry?.trackId == "rotor-2" && queue.currentEntry?.entryId != oldNext &&
+                host.snapshot["entryId"] as? String == queue.currentEntry?.entryId && host.snapshot["playing"] as? Bool == true
+            }
             if ProcessInfo.processInfo.arguments.contains("--liked-download-check") {
                 // Exercise the same shell entry point as the button in NativeTrackListView.
                 let selected = 37
                 var shown = (0..<108).compactMap { NativeTrack(["id": "test-row-\($0)", "title": "Песня \($0)"]) }
+                shown[selected - 2] = list[1]
+                shown[selected - 1] = list[0]
                 shown[selected] = list[1]
                 var waitedForSelection = false
                 var tailRequested = false
@@ -484,6 +505,16 @@ extension MoraRootViewController {
                 let progressMs = Int((ProcessInfo.processInfo.systemUptime - tappedAt) * 1000)
                 guard !waitedForSelection, tailRequested, queue.waveSource == nil, queue.index == selected,
                       queue.entries.map(\.trackId) == shown.map(\.id) else { throw NativeShellError.page }
+                queue.waveFixture = fixture
+                shell.setNetworkFixture(true)
+                // The second Previous has the same track ID as the first selection, but a different queue entry.
+                for index in [selected - 1, selected - 2] {
+                    status = "liked offline previous \(index)"
+                    guard MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled,
+                          await host.onRemotePrevious?() == true,
+                          queue.index == index, host.snapshot["playing"] as? Bool == true,
+                          host.snapshot["entryId"] as? String == queue.entries[index].entryId else { throw NativeShellError.page }
+                }
                 try Data("passed likedProgressMs=\(progressMs)".utf8)
                     .write(to: folder.appendingPathComponent("liked-playback-check.txt"), options: .atomic)
             }
@@ -760,7 +791,7 @@ extension MoraRootViewController {
             report["wavePage"] = "native wave page builder rendered from the queue slice without a page description"
             let player = NativePlayerModel(host: shell.host!)
             player.installVisualFixture()
-            let sheet = UIHostingController(rootView: NativePlayerView(model: player))
+            let sheet = NativePlayerHostingController(rootView: NativePlayerView(model: player))
             sheet.overrideUserInterfaceStyle = .dark
             sheet.modalPresentationStyle = .pageSheet
             player.controller = sheet
@@ -1610,11 +1641,11 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    @MainActor func waveSettingsDismissed() {
+    @MainActor func waveSettingsDismissed(request: Int) {
         let sources = wave.changedSources
         guard wave.consumeChange() else { return }
         let qc = NativeQueueController.shared
-        if let source = qc.waveSource, sources.contains(source) {
+        if request == qc.waveRequestId, let source = qc.waveSource, sources.contains(source) {
             qc.retuneWave(source: source, basis: qc.waveBasis)
         }
         canUndoWave = false
@@ -2688,7 +2719,7 @@ final class NativeShellStore: ObservableObject {
         } else { run("next") }
     }
     func previous() {
-        if nativePlaying, let host {
+        if nativePlaying, !sharedLibrary, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             host.command("previoustrack", source: "player") { [weak self] _ in self?.refreshPlayer() }
         } else { run("playerCommand", ["action": "previoustrack"]) }

@@ -8,7 +8,7 @@ import { kvGet, kvSet, q } from '../db.ts';
 import { hasSecureProviderStorage, isNativeProviderStorage, isOpfsProviderStorage, yandexNativeStorageRequired } from '../providers/base.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
-import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
+import { hasNativeInternalAuth, resetNativeSourceCache, whileConnected } from '../native-sources.ts';
 import { isYandexTrackId } from '../providers/yandex-audio.ts';
 
 const clampNum = (v: unknown, a: number, b: number, d: number) => {
@@ -327,6 +327,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       !validSeed || !validBatch) {
       return reply.code(400).send({ error: 'Некорректные параметры пополнения волны' });
     }
+    const nativeQueue = providers.yandex.metadataOnlyImport && hasNativeInternalAuth(req.headers);
     try {
       const queue = [...new Set(body.queue ?? [])];
       const cutoff = Date.now() - 72 * 3600 * 1000;
@@ -341,7 +342,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         .map((row) => String(row.external_id ?? ''))
         .filter((id) => isYandexTrackId(id));
       const exclude = [...new Set([...queue, ...recentYandexIds])];
-      const wave = await providers.yandex.wave(body.session ?? null, queue, {
+      const load = (signal?: AbortSignal) => providers.yandex.wave(body.session ?? null, queue, {
         count: body.count ?? 2,
         exclude,
         seeds: getSettings(db).wave.yandexSeeds,
@@ -349,12 +350,18 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         batchId: body.batchId ?? null,
         fresh: body.fresh === true,
         ...(body.warmOnly === true ? { warmOnly: true } : {}),
+        ...(signal ? { signal } : {}),
       });
+      const wave = nativeQueue ? await whileConnected(reply, load) : await load();
       if (body.warmOnly === true) return { items: wave.items.map(({ yandexId }) => ({ yandexId })) };
-      const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
-      analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
+      // The native queue analyzes its own PCM. A server job would download the same track again.
+      if (!nativeQueue) {
+        const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
+        analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
+      }
       return wave;
     } catch (e) {
+      if (nativeQueue && reply.raw.destroyed) return;
       return reply.code(502).send({ error: (e as Error).message });
     }
   });

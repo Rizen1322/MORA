@@ -185,10 +185,12 @@ final class NativeQueuePreparation: @unchecked Sendable {
             throw InterruptedStream()
         }
     }
-    private func state(_ code: String, ready: Int, remaining: Int, reason: String = "none", mediaProgress: Bool? = nil) {
+    private func state(_ code: String, ready: Int, remaining: Int, reason: String = "none", mediaProgress: Bool? = nil,
+                       loadingEntryId: String? = nil) {
         lock.lock(); updated = ProcessInfo.processInfo.systemUptime; if code == "failed" { failureCount += 1 }
         cached = ["state": code, "ready": ready, "remaining": remaining, "reason": reason, "failedCount": failureCount]
         if let mediaProgress { cached["mediaProgress"] = mediaProgress }
+        if let loadingEntryId { cached["loadingEntryId"] = loadingEntryId }
         lock.unlock()
     }
     func run(folder: URL, manifest: [String: Any], seed: [String: Any], script: String,
@@ -256,7 +258,9 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         try? FileManager.default.removeItem(at: downloaded)
                         if created && !committed { try? FileManager.default.removeItem(at: pcm) }
                     }
-                    state("downloading", ready: produced, remaining: max(0, batch.count - cursor + 1)); event("stage", "downloading")
+                    state("downloading", ready: produced, remaining: max(0, batch.count - cursor + 1),
+                          loadingEntryId: item["entryId"] as? String)
+                    event("stage", "downloading")
                     created = true
                     let index = at
                     func describe(_ frames: Int) -> [String: Any] {
@@ -281,7 +285,8 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         decoded = (previousFrames, false)
                     } else {
                         decoded = try await Self.produce(source, loader: loader, folder: folder, downloaded: downloaded, pcm: pcm,
-                            ticket: itemTicket, entryID: item["entryId"] as? String ?? "", networkStartTimeout: networkStartTimeout, early: { frames in
+                            ticket: itemTicket, entryID: item["entryId"] as? String ?? "", networkStartTimeout: networkStartTimeout,
+                            immediate: networkStartTimeout != nil, early: { frames in
                                 var track = describe(frames); track["growing"] = true
                                 track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
                                 let accepted = await early(index, track)
@@ -681,6 +686,16 @@ final class NativeMixAnalysis: @unchecked Sendable {
         trackAnalysesOrder.append(trackId)
         if trackAnalysesOrder.count > 48 {
             trackAnalyses.removeValue(forKey: trackAnalysesOrder.removeFirst())
+        }
+        DispatchQueue.main.async { NotificationCenter.default.post(name: peaksReady, object: trackId) }
+    }
+    static let peaksReady = Notification.Name("MoraNativePeaksReady")
+    static func cachedPeaks(for trackId: String) async -> [Double] {
+        await withCheckedContinuation { reply in
+            executor.async {
+                let peaks = trackAnalyses[trackId]?["peaks"] as? [NSNumber] ?? []
+                reply.resume(returning: peaks.map(\.doubleValue))
+            }
         }
     }
     static func planMixNow(a: [String: Any], b: [String: Any], settings: [String: Any], position: Double,

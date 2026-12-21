@@ -10,6 +10,7 @@ import Network
     }
     private(set) var jobs: [NativeDownloadJob] = []
     private var tasks: [String: URLSessionDownloadTask] = [:]
+    private var resolving: [String: UUID] = [:]
     private var started: [String: Date] = [:]
     private var readyFiles: [String: URL] = [:]
     private let io = DispatchQueue(label: "ru.mora.download-io", qos: .utility)
@@ -135,8 +136,46 @@ import Network
         readyFiles[trackId] = url
         return url
     }
+    private func checkDownloads() async throws -> NativeDownloadBatch? {
+        guard Self.root != nil else { return nil }
+        let response = try await NativeServerApp.request("GET", "/api/downloads")
+        guard let raw = response["usage"] as? [String: Any] else { throw failure("Не удалось проверить место для загрузки") }
+        let usage = try NativeDownloadsState.Usage(raw)
+        let active = (response["jobs"] as? [[String: Any]] ?? []).compactMap { row -> String? in
+            guard ["queued", "downloading", "waiting", "paused"].contains(row["state"] as? String ?? "") else { return nil }
+            return row["trackId"] as? String
+        }
+        return NativeDownloadBatch(active: Set(active), limit: Int64(min(1e12, usage.availableForNative)))
+    }
+
+    func enqueue(_ ids: [String], automatic: Bool = false, fallbackOnError: Bool = false) async throws -> (added: Int, errors: [String]) {
+        try await NativeDownloadBatch.run(ids, automatic: automatic, check: {
+            if fallbackOnError { return try? await self.checkDownloads() }
+            return try await self.checkDownloads()
+        }) { [self] id, batch in
+            let album = NativeShellStore.shared?.byId[id]?.album ?? ""
+            do { return try await enqueue(trackId: id, album: album, batch: batch, automatic: automatic) }
+            catch {
+                guard fallbackOnError, !Task.isCancelled, !(error is CancellationError) else { throw error }
+                _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id])
+                return true
+            }
+        }
+    }
+
     func enqueue(trackId: String, album: String) async throws {
-        if localFile(trackId) != nil || jobs.contains(where: { $0.trackId == trackId && tasks[$0.id] != nil }) { return }
+        _ = try await enqueue(trackId: trackId, album: album, batch: nil, automatic: false)
+    }
+
+    private func needsDownload(_ id: String) -> Bool {
+        resolving[id] == nil && localFile(id) == nil && !jobs.contains { $0.trackId == id && tasks[$0.id] != nil }
+    }
+
+    private func enqueue(trackId: String, album: String, batch: NativeDownloadBatch?, automatic: Bool) async throws -> Bool {
+        guard needsDownload(trackId) else { return false }
+        let token = UUID()
+        resolving[trackId] = token
+        defer { if resolving[trackId] == token { resolving[trackId] = nil } }
         if Self.root != nil {
             let response = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
                 "entries": [["trackId": trackId, "entryId": UUID().uuidString, "file": 0]], "previousId": trackId])
@@ -147,27 +186,28 @@ import Network
                // It goes through the app's verified server download instead, which falls back to
                // the normal stream if the file does not match the catalog duration.
                ((source["substitutes"] as? [String])?.isEmpty ?? true) {
-                let downloads = try await NativeServerApp.request("GET", "/api/downloads")
-                if (downloads["jobs"] as? [[String: Any]])?.contains(where: {
-                    $0["trackId"] as? String == trackId && ["queued", "downloading", "waiting", "paused"].contains($0["state"] as? String ?? "")
-                }) == true { return }
-                guard let raw = downloads["usage"] as? [String: Any] else { throw failure("Не удалось проверить место для загрузки") }
-                let usage = try NativeDownloadsState.Usage(raw)
+                let checked = batch?.expired == false ? batch : try await checkDownloads()
+                guard let checked, !checked.active.contains(trackId) else { return false }
                 let ticket = NativePreparationTicket()
                 let request = try await withTaskCancellationHandler {
                     try await NativeMediaLoader(http: NativeMediaHTTP.sharedHTTPS).backgroundRequest(source, ticket: ticket)
                 } onCancel: { ticket.cancel() }
+                let current = checked.expired ? try await checkDownloads() : checked
                 try Task.checkCancellation()
+                guard resolving[trackId] == token else { throw CancellationError() }
+                guard let current, !current.active.contains(trackId) else { return false }
                 _ = try add(trackId: trackId, title: item["title"] as? String ?? "Трек", artist: item["artist"] as? String ?? "",
                             album: album, duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
-                            request: request, limit: Int64(min(1e12, usage.availableForNative)))
-                return
+                            request: request, limit: current.limit, automatic: automatic)
+                return true
             }
         }
         try Task.checkCancellation()
+        guard resolving[trackId] == token else { throw CancellationError() }
         _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": trackId])
+        return true
     }
-    func add(trackId: String, title: String, artist: String, album: String, duration: Double, request: URLRequest, limit: Int64) throws -> NativeDownloadJob {
+    func add(trackId: String, title: String, artist: String, album: String, duration: Double, request: URLRequest, limit: Int64, automatic: Bool = false) throws -> NativeDownloadJob {
         guard let root = Self.root, !trackId.isEmpty, trackId.utf8.count <= 512, duration.isFinite, duration > 0, duration <= 86400,
               request.url?.scheme == "https", request.url?.user == nil, request.url?.password == nil else { throw failure("Источник фоновой загрузки недоступен") }
         if let existing = jobs.first(where: { $0.trackId == trackId && (tasks[$0.id] != nil || ($0.state == .done && localFile(trackId) != nil)) }) { return existing }
@@ -188,13 +228,14 @@ import Network
         request.allowsExpensiveNetworkAccess = !wifiOnly
         let task = session.downloadTask(with: request)
         task.taskDescription = job.id
+        if automatic { task.priority = URLSessionTask.lowPriority }
         job.state = wifiOnly && !wifi ? .queued : .downloading
         let previous = jobs
         jobs.removeAll { $0.trackId == trackId }
         jobs.append(job)
         do { try save() } catch { jobs = previous; task.cancel(); throw error }
         tasks[job.id] = task; started[job.id] = .now
-        task.resume(); publish(force: true)
+        task.resume(); notifyChanged()
         return job
     }
     func action(_ id: String, _ action: String) throws {
@@ -206,7 +247,7 @@ import Network
             task.resume()
         }
         jobs[i].apply(action)
-        try save(); publish(force: true)
+        try save(); notifyChanged()
     }
     /// Retries a live background download task, or re-resolves a fresh signed URL if the task expired across restarts.
     func retryOrRefresh(_ id: String) async throws {
@@ -228,6 +269,7 @@ import Network
             task.cancel(); tasks.removeValue(forKey: id)
             request.allowsCellularAccess = !enabled; request.allowsExpensiveNetworkAccess = !enabled
             let replacement = session.downloadTask(with: request)
+            replacement.priority = task.priority
             replacement.taskDescription = id; tasks[id] = replacement
             if jobs.first(where: { $0.id == id })?.state != .paused { replacement.resume() }
         }
@@ -296,7 +338,7 @@ import Network
             publish(force: true)
         }
     }
-    private var smartCachePending = Set<String>()
+    private var pendingSmartCache: [String]?
     func syncSmartCache(waveTrackIds: [String], likedTrackIds: [String]) async {
         let waveTargets = keepWave > 0 ? Array(waveTrackIds.prefix(keepWave)) : []
         let likeTargets = keepLikes > 0 ? Array(likedTrackIds.prefix(keepLikes)) : []
@@ -307,30 +349,30 @@ import Network
         }
         let protected = seen.union(currentPinnedSet())
         evictOldestIfNeeded(protecting: protected, reserveBytes: 0)
-        guard !wifiOnly || wifi else { return }
-        let store = NativeShellStore.shared
-        var attempts = 0
-        for tid in ordered {
-            guard attempts < 16 else { break }
-            guard !Task.isCancelled else { return }
-            if localFile(tid) != nil || store?.byId[tid]?.offline == true { continue }
-            if jobs.contains(where: { $0.trackId == tid && tasks[$0.id] != nil }) { continue }
-            guard smartCachePending.insert(tid).inserted else { continue }
-            defer { smartCachePending.remove(tid) }
-            attempts += 1
-            try? await enqueue(trackId: tid, album: store?.byId[tid]?.album ?? "")
+        // A burst of skips must not spin up a new smart-cache worker per song.
+        if pendingSmartCache != nil { pendingSmartCache = ordered; return }
+        pendingSmartCache = ordered
+        defer { pendingSmartCache = nil }
+        while let targets = pendingSmartCache, !targets.isEmpty, !Task.isCancelled, !wifiOnly || wifi {
+            pendingSmartCache = []
+            let candidates = targets.lazy.filter { [self] tid in
+                NativeShellStore.shared?.byId[tid]?.offline != true && needsDownload(tid)
+            }
+            _ = try? await enqueue(Array(candidates.prefix(16)), automatic: true)
         }
     }
     func remove(_ trackId: String) throws {
         guard let root = Self.root else { return }
+        resolving[trackId] = nil
         for job in jobs where job.trackId == trackId {
             tasks.removeValue(forKey: job.id)?.cancel()
             let file = root.appendingPathComponent(job.id + ".media")
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
         }
-        jobs.removeAll { $0.trackId == trackId }; readyFiles.removeValue(forKey: trackId); try save(); publish(force: true)
+        jobs.removeAll { $0.trackId == trackId }; readyFiles.removeValue(forKey: trackId); try save(); notifyChanged()
     }
     func remapTracks(_ mapping: [String: String]) {
+        for id in mapping.keys { resolving[id] = nil }
         for i in jobs.indices { jobs[i].trackId = mapping[jobs[i].trackId] ?? jobs[i].trackId }
         rebuildReadyFilesCache()
         publish(force: true)
@@ -365,9 +407,12 @@ import Network
     private func encodedQueueData() throws -> Data {
         try JSONEncoder().encode(snapshotJobsForDisk())
     }
+    private func notifyChanged() {
+        lastSave = .now
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
     private func publish(force: Bool = false) {
         guard force || Date().timeIntervalSince(lastSave) >= 0.5 else { return }
-        lastSave = .now
         if let root = Self.root {
             let file = root.appendingPathComponent("queue.json")
             let snapshot = snapshotJobsForDisk()
@@ -382,7 +427,7 @@ import Network
                 }
             }
         }
-        NotificationCenter.default.post(name: Self.changed, object: nil)
+        notifyChanged()
     }
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         DispatchQueue.main.async {
@@ -435,8 +480,7 @@ import Network
                     throw error
                 }
                 self.readyFiles[previous.trackId] = destination
-                self.lastSave = .now
-                NotificationCenter.default.post(name: Self.changed, object: nil)
+                self.notifyChanged()
             } catch {
                 guard let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
                 self.jobs[i].finish(.failure(error))
@@ -479,6 +523,7 @@ import Network
             self.jobs[i].attempts += 1
             if !expiredOrDenied, self.jobs[i].attempts <= 3, let request = task.originalRequest {
                 let retry = self.session.downloadTask(with: request)
+                retry.priority = task.priority
                 retry.taskDescription = id; retry.earliestBeginDate = Date().addingTimeInterval(NativeDownloadJob.retryDelay(attempt: self.jobs[i].attempts))
                 self.tasks[id] = retry; self.jobs[i].state = .queued; retry.resume()
                 self.jobs[i].error = "Нет связи — повторим автоматически"

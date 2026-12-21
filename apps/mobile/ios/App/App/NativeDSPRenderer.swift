@@ -2610,7 +2610,8 @@ final class NativeQueueRenderer {
     private var tracks: [Track]
     private var current: Int
     private var advance = false, promote = false, endedLast = false, done = false
-    private var tail = -1, starved = false
+    private var tail = -1
+    private(set) var starved = false
     private var events: [[String: Any]] = []
     private let left = FBuf(8192, 0), right = FBuf(8192, 0) // one host buffer
     // render() is confined to the serial producer. Reuse its two scratch channels

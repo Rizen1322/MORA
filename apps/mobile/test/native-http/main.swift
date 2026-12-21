@@ -309,6 +309,9 @@ Task.detached {
         }
         let normalization = await upgradedGain.result()
         precondition(normalization == 8.0, "Disabling AutoMix removed loudness normalization")
+        let peaks = await NativeMixAnalysis.cachedPeaks(for: "B")
+        precondition(!peaks.isEmpty && peaks == (known["peaks"] as? [NSNumber])?.map(\.doubleValue),
+                     "The player must reuse the waveform from the native analysis")
         gainJob.cancel()
         let coverFolder = root.appendingPathComponent("cover")
         try FileManager.default.createDirectory(at: coverFolder, withIntermediateDirectories: true)

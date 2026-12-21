@@ -17,7 +17,11 @@ if [[ $# -gt 0 ]]; then
     [[ "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full baseline commit SHA" >&2; exit 2; }
     flags=(-D MORA_BASELINE)
 else
-    scenarios+=(cancelled-job stale-job path-loss prepare-timeout prepare-progress empty-window)
+    sources+=("$app/NativeWaveState.swift")
+    scenarios+=(retune retune-paused retune-pause retune-own retune-late retune-failed retune-newer retune-offline retune-online)
+    scenarios+=(cancelled-job stale-job path-loss prepare-timeout prepare-progress empty-window previous)
+    scenarios+=(starved starved-ready starved-path starved-paused starved-resumed interrupted-stream stuck-boundary)
+    scenarios+=(moving-refill prime-wave retune-old-job starved-replay)
 fi
 for name in ShellState DSPRenderer MixTimeline MediaHTTP DownloadQueue DownloadsState ProbeWave QueueController; do
     file="$app/Native$name.swift"

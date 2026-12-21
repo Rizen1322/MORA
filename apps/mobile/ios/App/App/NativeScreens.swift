@@ -122,7 +122,7 @@ extension NativeShellStore {
     }
 
     @MainActor fileprivate func playSearchTracks(_ rawTracks: [[String: Any]], startIndex: Int, defaultProvider: String,
-                                           context: NativeQueueController.Context) async throws {
+                                           context: NativeQueueController.Context, replacing: NativeQueueController.Entry? = nil) async throws {
         let playable = rawTracks.filter { $0["playable"] as? Bool != false }
         guard !playable.isEmpty else { return }
         searchPlayGeneration &+= 1
@@ -138,7 +138,14 @@ extension NativeShellStore {
         if firstProvider == "yandex" { primeYandex([first], tapped: true) }
         let firstId = try await ensureSearchTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
         guard gen == searchPlayGeneration, station == NativeQueueController.shared.waveRequestId else { return }
-        try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
+        var paused = false
+        if let replacing {
+            let host = NativeMixHost.shared
+            guard !Task.isCancelled, NativeQueueController.shared.currentEntry == replacing, firstId != replacing.trackId,
+                  host.active, host.snapshot["entryId"] as? String == replacing.entryId else { return }
+            paused = host.snapshot["playing"] as? Bool != true
+        }
+        try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context, startPaused: paused)
 
         guard !ordered.isEmpty else { return }
         Task { @MainActor in
@@ -708,6 +715,7 @@ private struct MoraDiscovery: View {
     @State private var allTracks = false
     @State private var slideDirection: CGFloat = 1
     @State private var cache: [MoraFeed: CachedFeed] = [:]
+    @State private var retuneEntry: NativeQueueController.Entry?
 
     private struct CachedFeed {
         let query: String
@@ -827,8 +835,12 @@ private struct MoraDiscovery: View {
             .navigationTitle("Все треки")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .onChange(of: store.homeFilters) { _, _ in
-            if feed != .yandex { cache.removeAll(); retry += 1 }
+        .onChange(of: store.homeFilters) { old, new in
+            guard feed != .yandex, old.mood != new.mood || old.mode != new.mode || old.diversity != new.diversity else { return }
+            // YouTube and SoundCloud use the visible discovery feed as their Wave queue.
+            retuneEntry = showWave && station == nil && current && NativeMixHost.shared.active ? NativeQueueController.shared.currentEntry : nil
+            cache.removeAll()
+            retry += 1
         }
         .task(id: "\(feed.rawValue)-\(store.offline)-\(store.homeFilters.seeds)") {
             guard showWave, feed == .yandex, !store.offline else { return }
@@ -874,11 +886,7 @@ private struct MoraDiscovery: View {
     @MainActor private func reload(_ key: MoraFeed) async {
         let filters = store.homeFilters
         var query = seed.isEmpty ? "new music" : String(seed.prefix(180))
-        if key != .yandex {
-            if filters.mood == "calm" { query += " chill" }
-            if filters.mood == "energetic" { query += " energetic" }
-            if filters.mode == "mix" { query += " remix" }
-        }
+        if key != .yandex { query = filters.searchQuery(query) }
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         error = nil
         if store.offline {
@@ -921,6 +929,21 @@ private struct MoraDiscovery: View {
             cache[key] = CachedFeed(query: query, date: Date(), items: items)
         }
         apply(items, for: key)
+        guard let entry = retuneEntry else { return }
+        retuneEntry = nil
+        let queue = NativeQueueController.shared
+        guard current, queue.currentEntry == entry, key != .yandex else { return }
+        let provider = key == .duo ? "youtube" : key.rawValue
+        let picks = items.filter { item in
+            let id = item["libraryTrackId"] as? String ??
+                store.localCatalogTrack(provider: provider, externalId: item["externalId"] as? String ?? "")?.trackId
+            return id != entry.trackId
+        }
+        do {
+            try await store.playSearchTracks(picks, startIndex: 0, defaultProvider: provider, context: queue.context, replacing: entry)
+        } catch {
+            if !Task.isCancelled, queue.currentEntry == entry { store.show(error.localizedDescription) }
+        }
     }
 
     private func apply(_ items: [[String: Any]], for key: MoraFeed) {
@@ -3631,14 +3654,17 @@ struct MoraGlowWaveSheet: View {
         guard ready, !saving, !ya || store.ui.wave.yandex else { return }
         saving = true
         defer { saving = false }
+        let queue = NativeQueueController.shared
+        let request = queue.waveRequestId
         do {
             if draft != original {
                 try await store.wave.save(draft, yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
-                store.waveSettingsDismissed()
+                store.waveSettingsDismissed(request: request)
             }
             if !own { saved = catalog }
             store.waveSource = source
-            if own && store.ui.wave.active != .own { store.run("wave", ["source": "own"]) }
+            if own, request == queue.waveRequestId, let active = queue.waveSource, active != "own",
+               NativeMixHost.shared.snapshot["playing"] as? Bool == true { store.run("wave", ["source": "own"]) }
             dismiss()
         } catch { self.error = "Не удалось сохранить настройки. Попробуйте ещё раз." }
     }

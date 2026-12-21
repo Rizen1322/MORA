@@ -135,11 +135,17 @@ import Foundation
     private var waveOfflineOnly = false
     private(set) var waveRequestId = 0 {
         didSet {
-            replaceWaveTail = false
+            retuneTask?.cancel()
+            retuneTask = nil
+            if skipTail != nil { NativeMixHost.shared.cancelWaitingSkip() }
+            skipValidity.cancel()
+            skipValidity = NativePreparationTicket()
             skipTail?.cancel()
             skipTail = nil
             waveRecoveryTask?.cancel()
             waveRecoveryTask = nil
+            stalledWaveTask?.task.cancel()
+            stalledWaveTask = nil
             fallbackTask?.cancel()
             fallbackTask = nil
             invalidateQueueSnapshot()
@@ -212,16 +218,17 @@ import Foundation
         let contextID: String?
     }
     private static let basisKey = "mora.wave.activeBasis.v1"
-    private var replaceWaveTail = false
+    private var retuneTask: Task<Void, Never>?
     var waveBasis: WaveBasis? {
         guard let source = waveSource, let name = artistStationName, !name.isEmpty else { return nil }
         let track = yandexStationSeed?.hasPrefix("track:") == true || (source == "own" && context.id != name)
         return WaveBasis(title: name, seed: yandexStationSeed, track: track, source: source, contextID: context.id)
     }
 
-    /// Retain the audible item and the old tail until the provider returns a replacement.
+    /// Applying filters is an explicit selection. Keep the audible item and its queue until the new pick starts.
     func retuneWave(source: String, basis: WaveBasis?) {
-        guard source == waveSource, !waveLoading, currentEntry != nil, basis == nil || basis?.source == source else { return }
+        guard source == waveSource, !waveLoading, let current = currentEntry,
+              basis == nil || basis?.source == source else { return }
         waveRequestId &+= 1
         artistStationName = basis?.title
         yandexStationSeed = basis?.seed
@@ -239,14 +246,55 @@ import Foundation
         } else {
             context = waveContext(for: source, offlineFallback: waveFallbackActive)
         }
-        replaceWaveTail = true
         waveError = nil
         saveQueueState()
         onStateChange?()
-        let request = waveRequestId
-        Task { @MainActor in
-            guard request == waveRequestId else { return }
-            await topUpWaveIfNeeded(force: true)
+        let host = NativeMixHost.shared
+        guard host.active, host.snapshot["entryId"] as? String == current.entryId else { return }
+        let request = waveRequestId, validity = queueSnapshot
+        retuneTask = Task { @MainActor in
+            defer {
+                if request == waveRequestId {
+                    retuneTask = nil
+                    scheduleWaveRecovery()
+                }
+            }
+            let offline = waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline)
+            let exclude: Set<String> = [current.trackId]
+            do {
+                let picks: [Entry]
+                var rotor: [String: Any]?
+                if source == "yandex" {
+                    guard !offline else { return }
+                    var body = yandexStartBody(basis?.seed)
+                    if let id = current.yandexId { body["queue"] = [id] }
+                    let response = try await waveRequest("/api/providers/yandex/wave", body)
+                    try Task.checkCancellation()
+                    rotor = response
+                    picks = await collectYandexWaveEntries(from: response, limit: 4, excluding: exclude)
+                } else if source == "online", !offline {
+                    picks = try await fetchOnlineRadioEntries(count: 3, excluding: exclude, seedArtist: basis?.title, retuning: true)
+                } else {
+                    let seed = basis?.track == true ? basis?.contextID : nil
+                    let response = try await waveRequest("/api/wave/next", [
+                        "count": 4, "offline": offline, "currentId": seed ?? current.trackId, "exclude": Array(exclude)
+                    ])
+                    let rows = response["picks"] as? [[String: Any]] ?? []
+                    picks = rows.compactMap { row in
+                        guard let id = row["id"] as? String, !exclude.contains(id), !offline || isDownloaded(id) else { return nil }
+                        return Entry(entryId: UUID().uuidString, trackId: id)
+                    }
+                }
+                guard !validity.cancelled, currentEntry == current, host.snapshot["entryId"] as? String == current.entryId else { return }
+                guard !picks.isEmpty else { throw URLError(.resourceUnavailable) }
+                let started = try await startAt(index + 1, paused: host.snapshot["playing"] as? Bool != true,
+                                                retunedWave: picks, validity: validity)
+                if started, let rotor, request == waveRequestId { rememberYandexStart(picks, response: rotor) }
+            } catch {
+                guard !validity.cancelled, currentEntry == current, !NativeShellStore.isCancelled(error) else { return }
+                refreshUpcomingTransitions()
+                NativeShellStore.shared?.show("Настройки сохранены. Пока не удалось подобрать другой трек.")
+            }
         }
     }
 
@@ -263,6 +311,7 @@ import Foundation
     private var cachedKeepWave: (count: Int, at: Date)?
     private var rescuedEndedEntryId: String?
     private var waveRecoveryTask: Task<Void, Never>?
+    private var stalledWaveTask: (interrupted: Bool, task: Task<Void, Never>)?
 
     var onStateChange: (() -> Void)?
 
@@ -284,6 +333,16 @@ import Foundation
             try? await self.command("nexttrack")
             return true
         }
+        NativeMixHost.shared.canRemotePrevious = { [weak self] entryId in
+            guard let self else { return nil }
+            let at = self.currentEntry?.entryId == entryId ? self.index : self.entries.firstIndex { $0.entryId == entryId }
+            return at.map { self.previousIndex(before: $0) != nil || self.previousRecent(before: $0) != nil }
+        }
+        NativeMixHost.shared.onRemotePrevious = { [weak self] in
+            guard let self, self.handlesPrevious else { return false }
+            try? await self.command("previoustrack")
+            return true
+        }
         NativeMixHost.shared.onRemoteRetry = { [weak self] in
             do { try await self?.command("play") }
             catch { if !NativeShellStore.isCancelled(error) { NativeShellStore.shared?.show(error.localizedDescription) } }
@@ -293,6 +352,10 @@ import Foundation
     var currentEntry: Entry? { entries.indices.contains(index) ? entries[index] : nil }
     var isWave: Bool { waveSource != nil || ["wave", "yandex-wave", "online-radio"].contains(context.type) }
     var handlesNext: Bool { repeatsWaveTrack || waveSource == "yandex" }
+    private var handlesPrevious: Bool {
+        guard let entry = currentEntry else { return false }
+        return NativeMixHost.shared.snapshot["entryId"] as? String == entry.entryId
+    }
     var repeatsWaveTrack: Bool { isWave && (repeatMode == "one" || (repeatMode == "all" && entries.count == 1)) }
 
     private var canRetryWave: Bool {
@@ -511,10 +574,68 @@ import Foundation
     }
 
     private var skipTail: Task<Void, Error>?
+    // Appending recommendations keeps this navigation valid. Replacing the station does not.
+    private var skipValidity = NativePreparationTicket()
     private var skipSequence = 0
 
+    private func previousIndex(before at: Int) -> Int? {
+        let cached = NativeMixHost.shared.snapshot["previousEntryId"] as? String
+        var target = at
+        for _ in 1..<entries.count {
+            if target == 0 {
+                guard repeatMode == "all" else { break }
+                target = entries.count
+            }
+            target -= 1
+            let entry = entries[target]
+            if entry.entryId == cached || !downloadsOnly || isDownloaded(entry.trackId) { return target }
+        }
+        return nil
+    }
+
+    // At the start, the most recent song is often the one we just backed out of.
+    private func previousRecent(before at: Int) -> RecentTrack? {
+        guard at == 0, repeatMode == "off" else { return nil }
+        return recentPreviousTracks().first { track in
+            !entries.contains { $0.trackId == track.trackId } && (!downloadsOnly || isDownloaded(track.trackId))
+        }
+    }
+
+    private func goBack(from anchor: String) async throws {
+        let host = NativeMixHost.shared, state = host.snapshot
+        guard startingRevision == nil, state["entryId"] as? String == anchor else { return }
+        let target = previousIndex(before: index)
+        // After a cold selection the retained PCM may actually be the *next* song.
+        // Use it only for the exact occurrence in the logical (possibly shuffled) queue.
+        let retained = target.map { entries[$0].entryId == state["previousEntryId"] as? String } ?? false
+        if (state["position"] as? Double ?? 0) > 3 || retained {
+            let result = try await hostReply { host.command("previoustrack", source: "native", completion: $0) }
+            syncFromHost(result)
+            return
+        }
+        let paused = state["playing"] as? Bool != true
+        if let target {
+            try await startAt(target, paused: paused, validity: skipValidity)
+        } else if let previous = previousRecent(before: index) {
+            let entry = Entry(entryId: UUID().uuidString, trackId: previous.trackId)
+            entries.insert(entry, at: 0)
+            index = 1
+            defer {
+                if entries.first == entry, currentEntry?.entryId == anchor {
+                    entries.removeFirst()
+                    index = 0
+                }
+            }
+            try await startAt(0, paused: paused, validity: skipValidity)
+        }
+    }
+
     // Resolve the index only after the previous skip has committed its entry.
-    private func skipYandex() async throws {
+    private func skip(_ action: String) async throws {
+        if retuneTask != nil {
+            waveRequestId &+= 1
+            startingRevision = nil
+        }
         let request = waveRequestId
         let previous = skipTail
         skipSequence &+= 1
@@ -522,6 +643,10 @@ import Foundation
         let task = Task<Void, Error> { @MainActor [self] in
             _ = try? await previous?.value
             guard request == waveRequestId, let anchor = currentEntry?.entryId else { return }
+            if action == "previoustrack" {
+                try await goBack(from: anchor)
+                return
+            }
             if !entries.indices.contains(index + 1) {
                 while toppingUpWave == request {
                     try await Task.sleep(nanoseconds: 30_000_000)
@@ -540,41 +665,47 @@ import Foundation
             let state = NativeMixHost.shared.snapshot
             let target = entries[index + 1].entryId
             let rev = revision
-            if startingRevision == nil, state["playing"] as? Bool == true, state["entryId"] as? String == anchor {
-                let ready = try? await hostReply {
-                    NativeMixHost.shared.skipPrepared(from: anchor, to: target, completion: $0)
-                }
-                guard request == waveRequestId, rev == revision, currentEntry?.entryId == anchor,
-                      entries.indices.contains(index + 1), entries[index + 1].entryId == target else { return }
-                if let ready, ready["entryId"] as? String == target {
-                    syncFromHost(ready)
-                    return
-                }
-            }
+            let control = state["controlRevision"] as? Int
             let paused = state["playing"] as? Bool != true && state["ended"] as? Bool != true
+            var attempt = rev
             do {
-                try await startAt(index + 1, paused: paused)
-            } catch let stall as NativeMediaStall {
+                if startingRevision == nil, state["playing"] as? Bool == true, state["entryId"] as? String == anchor {
+                    let ready = try await hostReply {
+                        NativeMixHost.shared.skipPrepared(from: anchor, to: target, completion: $0)
+                    }
+                    guard request == waveRequestId, rev == revision, currentEntry?.entryId == anchor,
+                          entries.indices.contains(index + 1), entries[index + 1].entryId == target else { return }
+                    if ready["entryId"] as? String == target {
+                        syncFromHost(ready)
+                        return
+                    }
+                    guard NativeMixTimeline.currentHostUpdate(state, latest: NativeMixHost.shared.snapshot) else { return }
+                }
+                attempt &+= 1
+                try await startAt(index + 1, paused: paused, validity: skipValidity)
+            } catch {
+                let stall = error as? NativeMediaStall
+                let timeout = error as? NativePreparationTimeout
+                guard stall != nil || timeout != nil || NativeMediaHTTP.Failure.isConnectionLoss(error) ||
+                    (error as? NativeServer.RequestFailure)?.timedOut == true else { throw error }
                 // A manual cold skip can be the first real media request. Only
                 // its still-current, unpaused owner may consume this fallback.
-                let control = state["controlRevision"] as? Int
-                let attempt = rev &+ 1
                 guard !Task.isCancelled, request == waveRequestId, revision == attempt,
                       currentEntry?.entryId == anchor, !pausedSince(control) else { return }
-                guard !paused, !waveOfflineOnly, !waveFallbackActive else { throw stall }
+                guard !paused, !waveOfflineOnly, !waveFallbackActive else { throw error }
                 if hasPreparedSuccessor() {
                     let ready = try await hostReply { NativeMixHost.shared.skipPrepared(from: anchor, to: target, completion: $0) }
                     guard request == waveRequestId, revision == attempt, currentEntry?.entryId == anchor else { return }
-                    guard ready["entryId"] as? String == target else { throw stall }
+                    guard ready["entryId"] as? String == target else { throw error }
                     syncFromHost(ready)
                     return
                 }
-                switchToDownloads(.mediaStall, mediaProgress: stall.mediaProgress)
+                switchToDownloads(stall != nil ? .mediaStall : .preparation, mediaProgress: stall?.mediaProgress ?? timeout?.mediaProgress)
                 if let fallbackTask { await fallbackTask.value }
                 guard !Task.isCancelled, request == waveRequestId, revision == attempt,
                       currentEntry?.entryId == anchor, !pausedSince(control) else { return }
-                guard waveFallbackActive, entries.indices.contains(index + 1) else { throw stall }
-                try await startAt(index + 1, paused: false)
+                guard waveFallbackActive, entries.indices.contains(index + 1) else { throw error }
+                try await startAt(index + 1, paused: false, validity: skipValidity)
             }
         }
         skipTail = task
@@ -612,8 +743,8 @@ import Foundation
             }
             return
         }
-        if action == "nexttrack", waveSource == "yandex" {
-            try await skipYandex()
+        if (action == "previoustrack" && handlesPrevious) || (action == "nexttrack" && waveSource == "yandex") {
+            try await skip(action)
             return
         }
         if action == "nexttrack", repeatsWaveTrack, let current = currentEntry {
@@ -624,16 +755,6 @@ import Foundation
             let state = host.snapshot
             let paused = state["playing"] as? Bool != true && state["ended"] as? Bool != true
             try await startAt(index + 1, paused: paused)
-            return
-        }
-        if action == "previoustrack", host.active, index == 0, repeatMode == "off",
-           ((host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0) < 3.0,
-           let previous = recentPreviousTracks(limit: 1).first {
-            let entry = Entry(entryId: UUID().uuidString, trackId: previous.trackId)
-            entries.insert(entry, at: 0)
-            index = 0
-            onStateChange?()
-            try await startAt(0, paused: false)
             return
         }
         if action == "pause" {
@@ -877,6 +998,21 @@ import Foundation
         return startBody
     }
 
+    private func rememberYandexStart(_ waveEntries: [Entry], response: [String: Any]) {
+        yandexWaveNeedsFresh = false
+        yandexSessionId = response["sessionId"] as? String ?? response["session"] as? String
+        yandexBatchId = response["batchId"] as? String
+        if let sid = yandexSessionId {
+            let from = yandexStationSeed?.hasPrefix("artist:") == true ? "mobile-artist-radio" : "mobile-radio-user-onyourwave"
+            sendYandexFeedback(sessionId: sid, batchId: nil, event: ["type": "radioStarted", "from": from])
+        }
+        if yandexStationSeed == nil {
+            UserDefaults.standard.set(yandexSessionId, forKey: Self.yandexSessionKey)
+            UserDefaults.standard.set(yandexBatchId, forKey: Self.yandexBatchKey)
+        }
+        rememberYandexEntries(waveEntries)
+    }
+
     func previewYandexStart() async -> String? {
         guard !waveLoading, waveSource != "yandex" else { return nil }
         var body = yandexStartBody(nil)
@@ -951,8 +1087,6 @@ import Foundation
                 let startBody = yandexStartBody(trackSeed)
                 let res = try await waveRequest("/api/providers/yandex/wave", startBody)
                 guard reqId == waveRequestId, !userPaused() else { return }
-                let sid = (res["sessionId"] as? String) ?? (res["session"] as? String)
-                let batchId = res["batchId"] as? String
                 let waveEntries = await collectYandexWaveEntries(from: res, limit: 4, excluding: [])
                 guard reqId == waveRequestId, !userPaused() else { return }
                 guard !waveEntries.isEmpty else {
@@ -966,17 +1100,7 @@ import Foundation
                 waveOffline = false
                 try await playEntries(waveEntries, at: 0, context: waveContext(for: "yandex", offlineFallback: false), keepWave: true)
                 guard reqId == waveRequestId, !userPaused() else { return }
-                yandexWaveNeedsFresh = false
-                if let sid {
-                    sendYandexFeedback(sessionId: sid, batchId: nil, event: ["type": "radioStarted", "from": "mobile-radio-user-onyourwave"])
-                }
-                yandexSessionId = sid
-                yandexBatchId = batchId
-                if trackSeed == nil {
-                    UserDefaults.standard.set(sid, forKey: Self.yandexSessionKey)
-                    UserDefaults.standard.set(batchId, forKey: Self.yandexBatchKey)
-                }
-                rememberYandexEntries(waveEntries)
+                rememberYandexStart(waveEntries, response: res)
                 return
             } catch {
                 guard reqId == waveRequestId, !userPaused(), !NativeShellStore.isCancelled(error) else { return }
@@ -1073,6 +1197,11 @@ import Foundation
         }
         guard changed, !waveOfflineOnly, !waveLoading, isWave, NativeMixHost.shared.active, waveSource != nil else { return }
         waveRequestId &+= 1
+        let state = NativeMixHost.shared.snapshot
+        if state["streamInterrupted"] as? Bool == true {
+            monitorWaveStall(state)
+            return
+        }
         if offline {
             if !waveFallbackActive { switchToDownloads(.path) }
             else { scheduleSync(preservePendingSkip: true) }
@@ -1093,7 +1222,7 @@ import Foundation
     }
 
     private var fallbackTask: Task<Void, Never>?
-    private func switchToDownloads(_ reason: FallbackReason, mediaProgress: Bool? = nil) {
+    private func switchToDownloads(_ reason: FallbackReason, mediaProgress: Bool? = nil, whileStalled: (() -> Bool)? = nil) {
         guard let source = waveSource, !waveFallbackActive, !waveOfflineOnly,
               !waveLoading, fallbackTask == nil, !hasPreparedSuccessor() else { return }
         let request = waveRequestId
@@ -1106,7 +1235,7 @@ import Foundation
             let picks = await fetchOfflineWaveTrackIds(count: 4, excluding: Set(entries.prefix(index + 1).map(\.trackId)))
             guard waveRequestId == request, source == waveSource, anchor == currentEntry?.entryId,
                   revision == attempt, !pausedSince(control), !validity.cancelled, !Task.isCancelled, !hasPreparedSuccessor(),
-                  !waveFallbackActive, startingRevision == nil else { return }
+                  !waveFallbackActive, startingRevision == nil, whileStalled?() != false else { return }
             guard !picks.isEmpty else {
                 if entries.count <= index + 1 {
                     deferWaveRetry()
@@ -1125,9 +1254,71 @@ import Foundation
             waveError = nil
             saveCurrentPosition()
             onStateChange?()
-            scheduleSync(preservePendingSkip: true)
+            if whileStalled == nil { scheduleSync(preservePendingSkip: true) }
             scheduleWaveRecovery()
         }
+    }
+
+    // A connected path can still deliver too little audio. The renderer then runs
+    // out of decoded frames in the middle of a song, without ever reaching EOF.
+    private func monitorWaveStall(_ event: [String: Any]) {
+        let host = NativeMixHost.shared
+        let interrupted = event["streamInterrupted"] as? Bool == true
+        let atEnd = event["waitingForPreparation"] as? Bool == true
+        func blocked(_ state: [String: Any]) -> Bool {
+            if interrupted { return state["failed"] as? Bool == true && state["streamInterrupted"] as? Bool == true }
+            guard state["canContinueWave"] as? Bool == true else { return false }
+            if atEnd { return state["waitingForPreparation"] as? Bool == true }
+            return state["playing"] as? Bool == true && state["streamStarved"] as? Bool == true
+        }
+        guard isWave, !waveLoading, !waveOfflineOnly, let anchor = currentEntry?.entryId, event["entryId"] as? String == anchor,
+              blocked(event), blocked(host.snapshot) else {
+            stalledWaveTask?.task.cancel()
+            stalledWaveTask = nil
+            return
+        }
+        if let stalledWaveTask {
+            guard interrupted && !stalledWaveTask.interrupted else { return }
+            stalledWaveTask.task.cancel()
+        }
+        let request = waveRequestId
+        let rev = revision
+        let task = Task { @MainActor in
+            // Retry an ongoing stall after an unsuccessful manual selection. Terminal
+            // failures are reported only once, even when the player polls the same state.
+            defer { if !interrupted && !Task.isCancelled { stalledWaveTask = nil } }
+            // Repeated ticks must not reset the deadline. A lost stream is already terminal.
+            if !interrupted {
+                do { try await Task.sleep(for: .seconds(Self.waveTimeout)) } catch { return }
+            }
+            @MainActor func current() -> Bool {
+                let state = host.snapshot
+                return !Task.isCancelled && request == waveRequestId && revision == rev &&
+                    startingRevision == nil && currentEntry?.entryId == anchor &&
+                    NativeMixTimeline.currentHostUpdate(event, latest: state) && blocked(state)
+            }
+            guard current() else { return }
+            if !hasPreparedSuccessor(), !waveFallbackActive {
+                switchToDownloads(atEnd ? .preparation : .mediaStall, mediaProgress: !atEnd, whileStalled: current)
+                if let fallbackTask { await fallbackTask.value }
+            }
+            guard current(), entries.indices.contains(index + 1) else { return }
+            if hasPreparedSuccessor(), !atEnd {
+                let target = entries[index + 1].entryId
+                if let ready = try? await hostReply({ host.skipPrepared(from: anchor, to: target, completion: $0) }),
+                   ready["entryId"] as? String == target {
+                    syncFromHost(ready)
+                    return
+                }
+            }
+            guard current(), waveFallbackActive else { return }
+            for target in entries.indices.dropFirst(index + 1) {
+                guard !Task.isCancelled, request == waveRequestId, currentEntry?.entryId == anchor,
+                      NativeMixTimeline.currentHostUpdate(event, latest: host.snapshot), blocked(host.snapshot) else { return }
+                if (try? await startAt(target, paused: false, validity: queueSnapshot)) == true { return }
+            }
+        }
+        stalledWaveTask = (interrupted, task)
     }
 
     private func isDownloaded(_ trackId: String) -> Bool {
@@ -1388,12 +1579,14 @@ import Foundation
             if let entry = currentEntry { beginPlay(entry) }
             saveCurrentPosition()
             onStateChange?()
-            if movedInQueue { scheduleSync(preservePendingSkip: true) }
+            if movedInQueue { extendQueue(preservePendingSkip: true) }
         } else {
-            continueQueueIfNeeded(snapshot)
+            if snapshot["lostFuture"] as? Bool == true { refreshUpcomingTransitions() }
+            else { continueQueueIfNeeded(snapshot) }
         }
         confirmFallback(snapshot)
-        if isWave, !waveFallbackActive, !waveOfflineOnly,
+        monitorWaveStall(snapshot)
+        if isWave, retuneTask == nil, !waveFallbackActive, !waveOfflineOnly,
            let preparation = snapshot["preparation"] as? [String: Any],
            preparation["running"] as? Bool == false,
            let job = preparation["jobId"] as? String, job != lastFailedJob,
@@ -1496,7 +1689,7 @@ import Foundation
     /// Never queue a local tap behind a busy provider or an unrelated manifest.
     /// Cold starts still read the user's persisted sound configuration first.
     private func readySelection(_ entry: Entry, native: Bool) -> [String: Any]? {
-        guard context.type == "liked" || downloadsQueue, sessionId != nil, NativeMixHost.shared.active,
+        guard context.type == "liked" || downloadsQueue || waveFallbackActive, sessionId != nil, NativeMixHost.shared.active,
               NativeMixHost.shared.snapshot["entryId"] as? String != nil else { return nil }
         let store = NativeShellStore.shared
         guard let track = store?.byId[entry.trackId] ?? downloadedTrack(entry.trackId),
@@ -1517,9 +1710,10 @@ import Foundation
     }
 
     @discardableResult
-    private func startAt(_ targetIndex: Int, paused: Bool, startPosition: Double = 0) async throws -> Bool {
-        guard entries.indices.contains(targetIndex) else { return false }
-        let entry = entries[targetIndex]
+    private func startAt(_ targetIndex: Int, paused: Bool, startPosition: Double = 0,
+                         retunedWave: [Entry] = [], validity: NativePreparationTicket? = nil) async throws -> Bool {
+        guard validity?.cancelled != true, !retunedWave.isEmpty || entries.indices.contains(targetIndex) else { return false }
+        let entry = retunedWave.first ?? entries[targetIndex]
         rescuedEndedEntryId = nil
         let station = waveRequestId
         revision &+= 1
@@ -1527,18 +1721,26 @@ import Foundation
         startingRevision = rev
         syncTask?.cancel()
         windowContinuation = nil
-        defer { if startingRevision == rev { startingRevision = nil } }
         let waveTimeout = isWave ? Self.waveTimeout : nil
         let host = NativeMixHost.shared
+        defer {
+            if startingRevision == rev {
+                startingRevision = nil
+                let state = host.snapshot
+                if state["streamInterrupted"] as? Bool == true { monitorWaveStall(state) }
+            }
+        }
         let control = host.snapshot["controlRevision"] as? Int
         func respectPause() throws {
             try Task.checkCancellation()
-            if !paused, pausedSince(control) { throw CancellationError() }
+            if validity?.cancelled == true { throw CancellationError() }
+            if retunedWave.isEmpty, !paused, pausedSince(control) { throw CancellationError() }
         }
         let started = ProcessInfo.processInfo.systemUptime
         let nativeFiles = downloadedIds(for: [entry.trackId])
         let ready = readySelection(entry, native: !nativeFiles.isEmpty)
-        let offlineOnly = ready != nil || downloadsOnly || !nativeFiles.isEmpty || NativeShellStore.shared?.byId[entry.trackId]?.offline == true
+        let localOnly = retunedWave.isEmpty ? downloadsOnly : waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline)
+        let offlineOnly = ready != nil || localOnly || !nativeFiles.isEmpty || NativeShellStore.shared?.byId[entry.trackId]?.offline == true
         let manifest: [String: Any]
         if let ready {
             manifest = ["items": [ready]]
@@ -1569,6 +1771,10 @@ import Foundation
             throw NSError(domain: "NativeQueue", code: 5, userInfo: [NSLocalizedDescriptionKey: "Файл трека недоступен"])
         }
         var config: [String: Any] = ["sampleRate": 48000.0, "position": max(0.0, startPosition), "paused": paused, "gainDb": 0.0]
+        if !retunedWave.isEmpty {
+            guard host.active, host.snapshot["entryId"] as? String == currentEntry?.entryId else { return false }
+            config["paused"] = host.snapshot["canContinueWave"] as? Bool != true
+        }
         if isWave { config["waveStart"] = true }
         if ready != nil { config["carrySound"] = true }
         if let sound = manifest["sound"] as? [String: Any] {
@@ -1578,7 +1784,7 @@ import Foundation
         let state: [String: Any]
         do {
             do {
-                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: waveTimeout ?? 25, completion: $0) }
+                state = try await hostReply { host.prepareStart(id: sid, item: preparedItem, config: config, networkTimeout: waveTimeout ?? 25, validity: validity, completion: $0) }
             } catch {
                 guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
                 guard !isWave, !offlineOnly, !NativeShellStore.isCancelled(error),
@@ -1592,7 +1798,7 @@ import Foundation
                 var original = preparedItem
                 original["source"] = source
                 try respectPause()
-                state = try await hostReply { host.prepareStart(id: sid, item: original, config: config, networkTimeout: 25, completion: $0) }
+                state = try await hostReply { host.prepareStart(id: sid, item: original, config: config, networkTimeout: 25, validity: validity, completion: $0) }
             }
         } catch {
             guard rev == revision, station == waveRequestId, sessionId == sid else { return false }
@@ -1612,6 +1818,14 @@ import Foundation
             ])
         }
         hostIndex = state["index"] as? Int ?? 0
+        if !retunedWave.isEmpty {
+            entries = Array(entries.prefix(targetIndex)) + retunedWave
+            originalOrder = nil
+            if waveFallbackActive, !localOnly {
+                waveFallbackActive = false
+                recoveryBoundary = currentEntry?.entryId
+            }
+        }
         if let confirmedIndex = entries.firstIndex(where: { $0.entryId == entry.entryId }) { index = confirmedIndex }
         restoredPosition = 0
         finishWaveRecoveryIfNeeded()
@@ -1631,6 +1845,22 @@ import Foundation
         if NativeMixHost.shared.active { scheduleSync(preservePendingSkip: true) }
     }
 
+    // A longer Wave tail does not invalidate the song currently being downloaded.
+    // Hand off the extension when this job finishes, retaining its prepared PCM.
+    private func extendQueue(preservePendingSkip: Bool = false) {
+        let state = NativeMixHost.shared.snapshot
+        if waveSource == "yandex", !waveFallbackActive, !repeatsWaveTrack,
+           state["entryId"] as? String == currentEntry?.entryId,
+           let count = state["count"] as? Int, count > hostIndex,
+           let preparation = state["preparation"] as? [String: Any], preparation["running"] as? Bool == true,
+           let job = preparation["jobId"] as? String, entries.indices.contains(index + count - hostIndex),
+           preparation["loadingEntryId"] as? String == entries[index + count - hostIndex].entryId {
+            windowContinuation = (job, 0)
+            return
+        }
+        scheduleSync(preservePendingSkip: preservePendingSkip)
+    }
+
     private func scheduleSync(offset: Int = 0, preservePendingSkip: Bool = false) {
         windowContinuation = nil
         syncTask?.cancel()
@@ -1642,7 +1872,8 @@ import Foundation
     private func continueQueueIfNeeded(_ snapshot: [String: Any]) {
         guard let continuation = windowContinuation,
               let preparation = snapshot["preparation"] as? [String: Any], preparation["jobId"] as? String == continuation.job,
-              preparation["running"] as? Bool == false, let count = snapshot["count"] as? Int, count <= hostIndex + 1 else { return }
+              preparation["running"] as? Bool == false, let count = snapshot["count"] as? Int,
+              continuation.offset == 0 || count <= hostIndex + 1 else { return }
         scheduleSync(offset: continuation.offset, preservePendingSkip: true)
     }
 
@@ -1791,6 +2022,16 @@ import Foundation
         if recoveringWave || waveFallbackActive || !isWave { hostManifest["continueEndedWave"] = true }
         guard let state = try? await hostReply({ host.prepareQueue(id: sid, manifest: hostManifest, validity: queueSnapshot, completion: $0) }),
               isCurrent() else { return }
+        if waveSource == "yandex", !downloadsOnly, !loopsCurrent {
+            // The producer already owns the first unprepared entry. Warm only the two behind it.
+            let prepared = max(0, (state["count"] as? Int ?? from) - from)
+            let upcoming = items.dropFirst(prepared + 1).prefix(2).compactMap { item -> [String: Any]? in
+                guard let source = item["source"] as? [String: Any], source["kind"] as? String == "yandex",
+                      (source["substitutes"] as? [String] ?? []).isEmpty else { return nil }
+                return source
+            }
+            if !upcoming.isEmpty { NativeShellStore.shared?.primeYandex(upcoming, tapped: true, probe: false) }
+        }
         if recoveringWave {
             // Keep the downloaded queue until the host accepts the replacement at this anchor.
             entries = queue
@@ -1877,7 +2118,7 @@ import Foundation
         return Array(verified.shuffled().prefix(limit))
     }
 
-    private func fetchOnlineRadioEntries(count: Int, excluding: Set<String>, seedArtist: String? = nil) async throws -> [Entry] {
+    private func fetchOnlineRadioEntries(count: Int, excluding: Set<String>, seedArtist: String? = nil, retuning: Bool = false) async throws -> [Entry] {
         let deadline = ProcessInfo.processInfo.systemUptime + Self.waveTimeout
         func request(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
@@ -1885,6 +2126,11 @@ import Foundation
             return try await NativeServerApp.request(method, path, body: body, timeout: remaining)
         }
         let store = NativeShellStore.shared
+        var filters: NativeWaveState.Filters?
+        if retuning {
+            let settings = try await request("GET", "/api/settings")
+            filters = NativeWaveState.Filters(settings["wave"] as? [String: Any] ?? [:])
+        }
         let candidates = (store?.library ?? []).filter { $0.ok && $0.reaction >= 0 && !excluding.contains($0.id) }
         let liked = candidates.filter(\.liked)
         let recent = candidates.filter { $0.lastPlayedAt > 0 }.sorted { $0.lastPlayedAt > $1.lastPlayedAt }
@@ -1895,7 +2141,10 @@ import Foundation
             ?? store?.library.first(where: { $0.ok && $0.reaction >= 0 })
 
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        let cleanSeedArtist = seedArtist?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSeedArtist = seedArtist.map {
+            let artist = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return filters?.searchQuery(artist) ?? artist
+        }
         var videoId: String?
         if let cleanSeedArtist, !cleanSeedArtist.isEmpty {
             let encodedArtist = cleanSeedArtist.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
@@ -1907,7 +2156,7 @@ import Foundation
         }
         if videoId == nil, let seed = seedTrack {
             let queryText = "\(seed.artist) \(seed.title)".trimmingCharacters(in: .whitespacesAndNewlines)
-            let encodedQuery = queryText.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+            let encodedQuery = (filters?.searchQuery(queryText) ?? queryText).addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
             if !encodedQuery.isEmpty,
                let searchRes = try? await request("GET", "/api/search/ytmusic?q=\(encodedQuery)"),
                let firstPlayable = (searchRes["items"] as? [[String: Any]])?.first(where: { $0["playable"] as? Bool != false }) {
@@ -1931,6 +2180,7 @@ import Foundation
         }
         var picked: [Entry] = []
         var seenIds = excluding
+        if let filters { radioItems = NativeWaveState.ranked(radioItems, filters: filters, library: store?.byId ?? [:]) }
         for item in radioItems {
             guard picked.count < count else { break }
             guard item["playable"] as? Bool != false else { continue }
@@ -1959,7 +2209,7 @@ import Foundation
 
     private func topUpWaveIfNeeded(force: Bool = false) async {
         let request = waveRequestId
-        guard isWave, !waveLoading, startingRevision == nil, toppingUpWave != request,
+        guard isWave, !waveLoading, retuneTask == nil, startingRevision == nil, toppingUpWave != request,
               (force || entries.count - 1 - index <= 2) else { return }
         toppingUpWave = request
         defer {
@@ -1970,18 +2220,17 @@ import Foundation
         let isOffline = waveOfflineOnly || (NativeShellStore.shared?.offline ?? waveOffline)
         let source = waveSource
         let origin = currentEntry?.entryId
+        let originIndex = index
         let beganOnDownloads = waveFallbackActive
         func isCurrent() -> Bool {
-            request == waveRequestId && source == waveSource && currentEntry?.entryId == origin &&
-                (beganOnDownloads || !waveFallbackActive)
+            guard request == waveRequestId, source == waveSource, beganOnDownloads || !waveFallbackActive else { return false }
+            if currentEntry?.entryId == origin { return true }
+            // The rotor cursor belongs to this station, even if the user has advanced mid-request.
+            return source == "yandex" && !beganOnDownloads && !isOffline && index > originIndex &&
+                entries.indices.contains(originIndex) && entries[originIndex].entryId == origin
         }
         func append(_ additions: [Entry]) {
             guard !additions.isEmpty else { return }
-            if replaceWaveTail {
-                entries = Array(entries.prefix(index + 1))
-                originalOrder = nil
-                replaceWaveTail = false
-            }
             entries.append(contentsOf: additions)
             saveQueueState()
             onStateChange?()
@@ -1995,7 +2244,7 @@ import Foundation
                     _ = try? await self.startAt(self.index + 1, paused: false)
                 }
             } else {
-                scheduleSync()
+                extendQueue()
             }
             Task { @MainActor in await prefetchUpcomingIfNeeded() }
         }

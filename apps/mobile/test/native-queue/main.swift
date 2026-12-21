@@ -107,16 +107,21 @@ final class NativeShellStore {
     var library: [NativeTrack] { Array(byId.values) }
     var liked: [NativeTrack] { [] }
     func reaction(_ id: String) -> Int { 0 }
-    func primeYandex(_ items: [[String: Any]], tapped: Bool, probe: Bool) {}
+    var primed: [String] = []
+    func primeYandex(_ items: [[String: Any]], tapped: Bool, probe: Bool) {
+        if tapped && !probe { primed += items.compactMap { $0["externalId"] as? String } }
+    }
     func show(_ text: String) {}
 }
 final class NativeMixHost {
+    func cancelWaitingSkip() {}
     func skipPrepared(from current: String, to next: String, completion: Reply) {
         precondition(snapshot["entryId"] as? String == current)
         if emulateHost {
             guard prepared.first == next else { completion(.success([:])); return }
             prepared.removeFirst()
             let index = (snapshot["index"] as? Int ?? 0) + 1
+            snapshot["previousEntryId"] = current
             snapshot["entryId"] = next
             snapshot["index"] = index
             snapshot["count"] = index + 1 + prepared.count
@@ -131,6 +136,8 @@ final class NativeMixHost {
     var active = true
     var canRemoteNext: (@MainActor (String) -> Bool)?
     var onRemoteNext: (@MainActor () async -> Bool)?
+    var canRemotePrevious: (@MainActor (String) -> Bool?)?
+    var onRemotePrevious: (@MainActor () async -> Bool)?
     var onRemoteRetry: (@MainActor () async -> Void)?
     var snapshot: [String: Any] = ["playing": true]
     var starts: [String] = []
@@ -143,6 +150,26 @@ final class NativeMixHost {
     func begin(_ reply: Reply) { reply(.success(["id": "test"])) }
     func stop(_ reply: Reply) { reply(.success([:])) }
     func command(_ action: String, time: Double? = nil, source: String, completion: Reply) {
+        if emulateHost, let current = snapshot["entryId"] as? String {
+            if action == "nexttrack", let next = prepared.first {
+                skipPrepared(from: current, to: next, completion: completion)
+                return
+            }
+            if action == "previoustrack" {
+                // The renderer retains exactly one predecessor, including after a cold start.
+                if (snapshot["position"] as? Double ?? 0) <= 3 {
+                    guard let prior = snapshot.removeValue(forKey: "previousEntryId") as? String else {
+                        completion(.failure(URLError(.fileDoesNotExist)))
+                        return
+                    }
+                    prepared.insert(current, at: 0)
+                    snapshot["entryId"] = prior
+                    snapshot["index"] = (snapshot["index"] as! Int) - 1
+                    snapshot["nextEntryId"] = current
+                }
+                snapshot["position"] = 0.0
+            }
+        }
         if action == "pause" || action == "play" {
             control += 1
             snapshot["controlRevision"] = control
@@ -184,7 +211,9 @@ final class NativeMixHost {
         attachedFile = file
         completion(.success(["key": 12]))
     }
-    func prepareStart(id: String, item: [String: Any], config: [String: Any], networkTimeout: Double, completion: @escaping Reply) {
+    func prepareStart(id: String, item: [String: Any], config: [String: Any], networkTimeout: Double,
+                      validity: NativePreparationTicket? = nil, completion: @escaping Reply) {
+        guard validity?.cancelled != true else { completion(.failure(CancellationError())); return }
         #if MORA_LOOPBACK
         if let source = item["source"] as? [String: Any], let mode = source["mediaFixture"] as? String {
             Task { @MainActor in
@@ -194,7 +223,7 @@ final class NativeMixHost {
                                                   to: url, ticket: NativePreparationTicket())
                     var local = item
                     local["source"] = ["kind": "local", "file": 1] as [String: Any]
-                    self.prepareStart(id: id, item: local, config: config, networkTimeout: networkTimeout, completion: completion)
+                    self.prepareStart(id: id, item: local, config: config, networkTimeout: networkTimeout, validity: validity, completion: completion)
                 } catch { completion(.failure(error)) }
             }
             return
@@ -217,12 +246,21 @@ final class NativeMixHost {
         if emulateHost {
             active = true
             prepared = []
+            let previous = snapshot["entryId"] as? String
             let playing = config["paused"] as? Bool != true
             snapshot = ["entryId": item["entryId"]!, "playing": playing, "active": true, "count": 1,
                         "canContinueWave": playing, "index": 0, "position": lastStartPosition ?? 0, "controlRevision": control]
+            if trackHistory, let previous {
+                snapshot["previousEntryId"] = previous
+                snapshot["index"] = 1
+                snapshot["count"] = 2
+                completion(.success(snapshot))
+                return
+            }
         }
         completion(.success(["index": 0]))
     }
+    var trackHistory = false
     var recordingRevisions: [Int] = []
     func prepareQueue(id: String, manifest: [String: Any], validity: NativePreparationTicket, completion: Reply) {
         precondition(!validity.cancelled)
@@ -328,7 +366,7 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
                 if waves == 3 && body["batchId"] as? String != "cursor-2" { throw URLError(.badServerResponse) }
                 return ["items": [["trackId": "remote-2"], ["trackId": "remote-3"]]]
             }
-            if ["wifi-burst", "wifi-concurrent", "stale-refill", "media-next"].contains(scenario) {
+            if ["wifi-burst", "wifi-concurrent", "stale-refill", "moving-refill", "media-next"].contains(scenario) {
                 let first = waves == 1 ? 1 : (waves - 1) * 3 + 2
                 if delayRefill || waves > 1 { try await Task.sleep(nanoseconds: 50_000_000) }
                 let size = first == 1 ? 4 : 3
@@ -377,6 +415,10 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
                 item["source"] = ["kind": "upload", "trackId": id]
             } else {
                 var source: [String: Any] = ["kind": "fixture", "fail": scenario == "drop"]
+                if scenario == "prime-wave", id != "remote-1" {
+                    source = ["kind": "yandex", "externalId": String(id.suffix(1))]
+                    if id == "remote-4" { source["substitutes"] = ["fixture"] }
+                }
                 if scenario == "media-next" { source["mediaFixture"] = "delayed" }
                 if ["media-skip", "pause-stall", "change-stall"].contains(scenario) { source["mediaFixture"] = id == "remote-1" ? "ready" : "stall" }
                 if scenario == "media-stall" { source["mediaFixture"] = waves == 1 ? "stall" : "ready" }
@@ -388,6 +430,51 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
     }
 
     switch scenario {
+    case "previous":
+        store.offline = true
+        host.trackHistory = true
+        let liked = NativeQueueController.Context(type: "liked", id: nil, label: "Любимое")
+        try await queue.play(trackIds: ids + ids + ids, at: 0, context: liked)
+        func next() async throws {
+            let target = queue.entries[queue.index + 1]
+            try await wait { host.prepared.first == target.entryId }
+            try await queue.command("nexttrack")
+            queue.syncFromHost(host.snapshot)
+            precondition(queue.currentEntry == target)
+        }
+        for _ in 0..<4 { try await next() }
+        guard queue.index == 4 else { return false }
+        host.snapshot["position"] = 7.0
+        try await queue.command("previoustrack")
+        guard queue.index == 4, host.snapshot["position"] as? Double == 0 else { return false }
+        try await queue.command("previoustrack")
+        queue.syncFromHost(host.snapshot)
+        guard queue.index == 3, host.starts.count == 1 else { return false }
+        try await queue.command("previoustrack")
+        queue.syncFromHost(host.snapshot)
+        guard queue.index == 2, host.canRemotePrevious?(queue.currentEntry!.entryId) == true,
+              host.canRemotePrevious?("stale") == nil else { return false }
+        let back = (0..<2).map { _ in Task { @MainActor in await host.onRemotePrevious?() } }
+        for task in back { guard await task.value == true else { return false } }
+        guard queue.index == 0, host.canRemotePrevious?(queue.currentEntry!.entryId) == false,
+              host.snapshot["entryId"] as? String == queue.currentEntry?.entryId else { return false }
+        try await next()
+        guard queue.index == 1 else { return false }
+        try await queue.setMode("shuffle")
+        let shuffled = queue.entries
+        for _ in 0..<4 { try await next() }
+        try await queue.command("pause")
+        for i in (0..<4).reversed() {
+            try await queue.command("previoustrack")
+            guard queue.currentEntry == shuffled[i], host.snapshot["playing"] as? Bool == false else { return false }
+        }
+        try await queue.setMode("repeat")
+        try await queue.command("previoustrack")
+        guard queue.currentEntry == shuffled.last && queue.entries == shuffled else { return false }
+        try await queue.setMode("shuffle")
+        try await queue.play(trackIds: [ids[0], "online-only", ids[1]], at: 2, context: context)
+        try await queue.command("previoustrack")
+        return queue.index == 0 && queue.currentEntry?.trackId == ids[0] && remoteLookups == 0
     case "tap-liked", "tap-downloads", "tap-pinned", "tap-missing", "tap-corrupt", "tap-remote":
         // NativeTrackListView passes the displayed order and index to play(), including after filtering.
         let selected = 37
@@ -457,6 +544,97 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
               host.snapshot["playing"] as? Bool == true else { return false }
         if scenario == "tap-remote" { return lookup == 1 && host.firstPCM == nil }
         return lookup == 0 && (0..<500).contains(pcmMs)
+    #if !MORA_BASELINE
+    case "retune-online":
+        let provider = NativeServerApp.fixture!
+        store.byId["first"] = NativeTrack(["id": "first", "title": "Seed", "reaction": 1])
+        store.byId["known"] = NativeTrack(["id": "known", "title": "Known", "playCount": 2])
+        var tunedSearch = false
+        NativeServerApp.fixture = { path, body in
+            if path == "/api/settings" { return ["wave": ["mood": "calm", "diversity": "familiar"]] }
+            if path.hasPrefix("/api/search/ytmusic") {
+                if path.contains("chill") { tunedSearch = true }
+                return ["items": [["externalId": "seed"]]]
+            }
+            if path == "/api/public/radio/seed" {
+                return ["items": ["first", "other", "known"].map { ["libraryTrackId": $0] }]
+            }
+            return try await provider(path, body)
+        }
+        try await queue.startWave(source: "online", offline: false)
+        queue.retuneWave(source: "online", basis: nil)
+        try await wait { host.starts.count == 2 }
+        return tunedSearch && host.starts == ["first", "known"]
+    case "retune", "retune-paused", "retune-pause", "retune-own", "retune-late", "retune-failed", "retune-newer", "retune-offline", "retune-old-job":
+        let own = scenario == "retune-own" || scenario == "retune-offline"
+        let source = own ? "own" : "yandex"
+        store.offline = scenario == "retune-offline"
+        let provider = NativeServerApp.fixture!
+        var returned = false
+        NativeServerApp.fixture = { path, body in
+            if path == (own ? "/api/wave/next" : "/api/providers/yandex/wave") {
+                waves += 1
+                if store.offline {
+                    guard body["offline"] as? Bool == true else { throw URLError(.notConnectedToInternet) }
+                    return ["picks": ids.map { ["id": $0] }]
+                }
+                // The new top result can be in the old, unplayed tail. Never select the audible song again.
+                let picks = waves == 1 ? ["first", "second", "old", "old2"] :
+                    ["first", waves == 2 ? "second" : "newer", "new", "new2"]
+                if scenario == "retune-old-job", waves == 2 { try await Task.sleep(nanoseconds: 80_000_000) }
+                if own { return ["picks": picks.map { ["id": $0] }] }
+                guard body["fresh"] as? Bool == true, body["session"] == nil,
+                      body["seed"] as? String == "track:101" else { throw URLError(.badServerResponse) }
+                return ["sessionId": "station-\(waves)", "items": picks.map { ["trackId": $0] }]
+            }
+            if path == "/api/mobile/native-sources", let rows = body["entries"] as? [[String: Any]],
+               rows.count == 1, rows.first?["trackId"] as? String == "second" {
+                beganManifest = true
+                if scenario == "retune-failed" { return ["items": []] }
+                if ["retune-late", "retune-newer", "retune-pause"].contains(scenario) {
+                    await withCheckedContinuation { done in DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { done.resume() } }
+                    returned = true
+                }
+            }
+            return try await provider(path, body)
+        }
+        try await queue.startWave(source: source, offline: store.offline, trackSeed: own ? nil : "track:101", trackTitle: own ? nil : "Test")
+        try await wait { !host.prepared.isEmpty }
+        let before = queue.entries, original = queue.currentEntry
+        if scenario == "retune-paused" { try await queue.command("pause") }
+        queue.retuneWave(source: source, basis: queue.waveBasis)
+        if scenario == "retune-old-job" {
+            try await wait { waves == 2 }
+            host.prepared = []
+            host.snapshot["count"] = 1
+            host.snapshot["nextEntryId"] = nil
+            host.snapshot["preparation"] = ["jobId": "old", "state": "failed", "running": false, "reason": "connection"] as [String: Any]
+            queue.syncFromHost(host.snapshot)
+        }
+        if scenario == "retune-offline" {
+            try await wait { host.starts.count == 2 }
+            return waves == 1 && queue.currentEntry?.trackId != original?.trackId && remoteLookups == 0
+        }
+        try await wait { beganManifest }
+        guard beganManifest else { return false }
+        if scenario == "retune-pause" { try await queue.command("pause") }
+        if scenario == "retune-failed" { return queue.entries == before && queue.currentEntry == original && host.starts == ["first"] }
+        if scenario == "retune-late" {
+            try await queue.play(trackIds: ids, at: 1, context: context)
+            try await wait { returned }
+            return returned && queue.waveSource == nil && host.starts == ["first", ids[1]]
+        }
+        if scenario == "retune-newer" {
+            queue.retuneWave(source: source, basis: queue.waveBasis)
+            try await wait { returned }
+        }
+        let target = scenario == "retune-newer" ? "newer" : "second"
+        try await wait { queue.currentEntry?.trackId == target }
+        return host.starts == ["first", target] && queue.entries.first == original && queue.index == 1 &&
+               queue.entries.dropFirst(2).prefix(2).map(\.trackId) == ["new", "new2"] &&
+               host.snapshot["entryId"] as? String == queue.currentEntry?.entryId &&
+               host.snapshot["playing"] as? Bool == !scenario.hasPrefix("retune-pause")
+    #endif
     case "downloads":
         var list = NativeDownloadsState()
         try list.receiveNative(["jobs": ids.map { ["id": $0, "title": $0, "trackId": $0, "state": "done", "duration": 24.0] }])
@@ -522,6 +700,66 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         return queue.currentEntry == next && !queue.context.label.contains("офлайн") &&
                MoraPlaybackJournal.recoveries.count == 1 && MoraPlaybackJournal.recoveries.first?["id"] as? String == id
     #endif
+    case "starved", "starved-ready", "starved-path", "starved-paused", "starved-resumed", "starved-replay", "interrupted-stream", "stuck-boundary":
+        try await queue.startWave(source: "yandex", offline: false)
+        try await wait { host.prepared.count == 3 }
+        guard let anchor = queue.currentEntry, host.prepared.count == 3 else { return false }
+        if scenario != "starved-ready" {
+            host.prepared = []
+            host.snapshot["nextEntryId"] = nil
+            host.snapshot["count"] = 1
+        }
+        if scenario == "starved-path" {
+            store.offline = true
+            queue.handleNetworkChange(offline: true)
+            try await wait { !host.prepared.isEmpty }
+        }
+        host.snapshot["position"] = 24.0
+        if scenario == "stuck-boundary" {
+            host.snapshot["ended"] = true
+            host.snapshot["playing"] = false
+            host.snapshot["waitingForPreparation"] = true
+        } else if scenario == "interrupted-stream" {
+            host.snapshot["playing"] = false
+            host.snapshot["canContinueWave"] = false
+            host.snapshot["failed"] = true
+            host.snapshot["streamInterrupted"] = true
+        } else {
+            host.snapshot["streamStarved"] = true
+        }
+        let began = ProcessInfo.processInfo.systemUptime
+        queue.syncFromHost(host.snapshot)
+        if scenario == "starved-replay" {
+            try await queue.command("pause")
+            try await queue.command("play")
+            // Both controls can arrive before the next host tick.
+            for _ in 0..<90 where queue.currentEntry == anchor {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                queue.syncFromHost(host.snapshot)
+            }
+            return queue.currentEntry.map { ids.contains($0.trackId) } == true && MoraPlaybackJournal.fallbacks.count == 1
+        }
+        for _ in 0..<4 {
+            try await Task.sleep(nanoseconds: 80_000_000)
+            if queue.currentEntry == anchor { queue.syncFromHost(host.snapshot) }
+        }
+        if scenario == "starved-paused" || scenario == "starved-resumed" {
+            if scenario == "starved-paused" { try await queue.command("pause") }
+            else { host.snapshot["streamStarved"] = false }
+            queue.syncFromHost(host.snapshot)
+            try await Task.sleep(nanoseconds: 4_300_000_000)
+            return queue.currentEntry == anchor && host.starts.count == 1 && MoraPlaybackJournal.fallbacks.isEmpty
+        }
+        try await wait({ queue.currentEntry != anchor }, seconds: 5)
+        let elapsed = Int(1000 * (ProcessInfo.processInfo.systemUptime - began))
+        print("stalled=\(scenario) elapsedMs=\(elapsed) next=\(queue.currentEntry?.trackId ?? "-")")
+        guard host.snapshot["playing"] as? Bool == true,
+              queue.currentEntry?.entryId == host.snapshot["entryId"] as? String else { return false }
+        if scenario == "starved-ready" {
+            return queue.currentEntry?.trackId == "remote-2" && host.starts.count == 1 && MoraPlaybackJournal.fallbacks.isEmpty
+        }
+        return ids.contains(queue.currentEntry?.trackId ?? "") && remoteLookups == 0 &&
+               MoraPlaybackJournal.fallbacks.count == 1 && queue.context.label.contains("офлайн")
     case "cancelled-job", "stale-job", "path-loss", "prepare-timeout", "prepare-progress", "empty-window":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }
@@ -639,11 +877,34 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
               host.snapshot["entryId"] as? String == current.entryId, !store.offline else { return false }
         if scenario == "wifi-empty" { return current.trackId == "remote-2" && waves <= 4 }
         return ids.contains(current.trackId)
-    case "wifi-prepared", "wifi-burst", "stale-refill", "wifi-concurrent", "prepare-loss", "media-next":
+    case "prime-wave", "moving-refill", "wifi-prepared", "wifi-burst", "stale-refill", "wifi-concurrent", "prepare-loss", "media-next":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }
         guard host.prepared.count == 3 else { return false }
         let confirmed = host.prepared
+        if scenario == "prime-wave" {
+            print("primed=\(store.primed)")
+            return store.primed == ["3"]
+        }
+        if scenario == "moving-refill" {
+            host.prepared = Array(confirmed.prefix(2))
+            host.snapshot["count"] = 3
+            host.snapshot["preparation"] = ["jobId": "retained", "running": true, "loadingEntryId": confirmed[2]] as [String: Any]
+            let manifests = host.queueManifests.count
+            try await queue.command("nexttrack")
+            try await wait { waves == 2 }
+            try await queue.command("nexttrack")
+            try await Task.sleep(nanoseconds: 120_000_000)
+            print("refills=\(waves - 1) tracks=\(queue.entries.count) restarts=\(host.queueManifests.count - manifests)")
+            guard waves == 2, queue.entries.count == 7, host.queueManifests.count == manifests else { return false }
+            host.prepared = [confirmed[2]]
+            host.snapshot["count"] = 4
+            host.snapshot["nextEntryId"] = confirmed[2]
+            host.snapshot["preparation"] = ["jobId": "retained", "running": false] as [String: Any]
+            queue.syncFromHost(host.snapshot)
+            try await wait { host.prepared.count == 4 }
+            return host.prepared.first == confirmed[2] && host.prepared.count == 4 && host.queueManifests.count == manifests + 1
+        }
         if scenario == "prepare-loss" {
             host.snapshot["preparation"] = ["running": false, "jobId": "fixture", "reason": "connection", "failedCount": 1] as [String: Any]
             queue.syncFromHost(host.snapshot)

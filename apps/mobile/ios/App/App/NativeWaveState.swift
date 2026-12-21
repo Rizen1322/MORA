@@ -21,6 +21,13 @@ final class NativeWaveState {
             if yandex { return ["yandexSeeds": seeds] }
             return ["mood": mood, "diversity": diversity, "mode": mode]
         }
+        func searchQuery(_ seed: String) -> String {
+            var query = seed
+            if mood == "calm" { query += " chill" }
+            if mood == "energetic" { query += " energetic" }
+            if mode == "mix" { query += " remix" }
+            return query
+        }
     }
 
     struct Group: Identifiable {
@@ -313,7 +320,7 @@ final class NativeWaveState {
             } else {
                 rows.append(["kind": "text", "title": "Не удалось получить настройки Яндекса.", "tone": "warn"])
             }
-            return ["title": "Подбор Яндекса", "footer": "Настройки вашего аккаунта Яндекса применятся к продолжению волны.", "rows": rows]
+            return ["title": "Подбор Яндекса", "footer": "Активная волна сразу подберёт другой трек по новым настройкам Яндекса.", "rows": rows]
         }
 
         let online = source == "online"
@@ -350,7 +357,7 @@ final class NativeWaveState {
         ]
         return [
             "title": online ? "Радио по вашему вкусу" : "Характер подборки",
-            "footer": "Новые настройки применятся к следующим трекам.",
+            "footer": "Активная волна сразу подберёт другой трек по новым настройкам.",
             "rows": rows,
         ]
     }

@@ -27,13 +27,34 @@ wave.write('RIFF'); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt 
 wave.writeUInt32LE(16, 16); wave.writeUInt16LE(1, 20); wave.writeUInt16LE(2, 22);
 wave.writeUInt32LE(48000, 24); wave.writeUInt32LE(192000, 28); wave.writeUInt16LE(4, 32);
 wave.writeUInt16LE(16, 34); wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
+// Hold the last four seconds until the running player has exhausted the first two.
+const growingWave = Buffer.alloc(44 + 6 * 192000);
+wave.copy(growingWave, 0, 0, 44);
+growingWave.writeUInt32LE(growingWave.length - 8, 4);
+growingWave.writeUInt32LE(growingWave.length - 44, 40);
+const split = 44 + 2 * 192000;
+let streaming, disconnected = false;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const server = createServer((req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.url.startsWith('/cover/')) { covers.add(res); reportPending(); res.on('close', () => covers.delete(res)); }
   else if (req.url === '/audio-wait') { audio.add(res); res.on('close', () => audio.delete(res)); }
   else if (req.url === '/audio-pending') { res.end(String(audio.size)); }
+  else if (req.url === '/audio-reset') { disconnected = false; res.end('released'); }
   else if (req.url === '/audio-release') { for (const pending of audio) { pending.writeHead(200, { 'Content-Type': 'audio/wav' }); pending.end(wave); } audio.clear(); res.end('released'); }
+  else if (req.url === '/audio-starved') {
+    if (disconnected) { res.writeHead(410); res.end(); return; } // Reject any transport retry after the cut.
+    streaming = res;
+    res.on('close', () => { if (streaming === res) streaming = undefined; });
+    res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': growingWave.length });
+    res.write(growingWave.subarray(0, split));
+  }
+  else if (req.url === '/audio-resume' || req.url === '/audio-cut') {
+    if (!streaming) { res.writeHead(409); res.end(); return; }
+    if (req.url === '/audio-cut') { disconnected = true; streaming.destroy(); }
+    else streaming.end(growingWave.subarray(split));
+    res.end('released');
+  }
   else if (req.url === '/pending') {
     // Synchronize on the actual request instead of racing a second status poll.
     listeners.add(res);

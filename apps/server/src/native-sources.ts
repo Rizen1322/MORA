@@ -169,7 +169,7 @@ export function hasNativeInternalAuth(headers: Record<string, unknown> | undefin
   return expected !== null && headers?.['x-mora-native'] === expected;
 }
 
-async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   reply.raw.once('close', abort);

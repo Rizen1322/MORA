@@ -1280,9 +1280,11 @@ struct NativePageView: View {
                 }
                 if store.sharedLibrary, (waveSource != nil || NativeWaveState.handles(activePath)) {
                     if NativeWaveState.supports(act.name) {
+                        let request = NativeQueueController.shared.waveRequestId
                         if let message = try await store.wave.execute(act.name, args, request: { try await NativeServerApp.request($0, $1, body: $2) }) {
                             store.show(message)
                         }
+                        store.waveSettingsDismissed(request: request)
                         return
                     }
                     if act.name == "waveSource", let value = args["value"] as? String, let src = NativeWaveSource(rawValue: value) {

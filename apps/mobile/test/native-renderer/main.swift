@@ -41,10 +41,11 @@ for rate in [44100, 48000] {
         starved += block.events.filter { $0["type"] as? String == "starved" }.count
         precondition(!block.done && block.marks.last!.position < 0.3)
     }
+    precondition(stalled.starved)
     try pcm(2, frames: frames - rate / 4, rate: rate, append: true)
     stalled.grow(file: 2, frames: frames, final: true)
     let resumed = try stalled.render()
-    precondition(starved == 1 && resumed.marks.last!.position > 0.3 && resumed.left.contains(where: { $0 != 0 }))
+    precondition(starved == 1 && !stalled.starved && resumed.marks.last!.position > 0.3 && resumed.left.contains(where: { $0 != 0 }))
     print("rate=\(rate) starved=\(starved) resumed=true")
 
     // A prepared download may be replaced by an online entry. Suppress the mix

@@ -4,10 +4,40 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
+import { PRIORITY } from '../src/analysis.ts';
 import type { SourceRow } from '../src/library.ts';
 import { registerNativeSources } from '../src/native-sources.ts';
 
 vi.hoisted(() => { process.env.AUTOMIX_SECRET_KEY = '2a'.repeat(32); });
+
+it('cancels the disconnected native Wave request without aborting the current one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-yandex-cancel-'));
+  const app = await createApp({ dataDir: dir, port: 0, accessToken: null, stemsPython: null }, { startWorkers: false });
+  try {
+    vi.stubGlobal('moraHost', { internalToken: 'internal-fixture' });
+    const provider = app.services.providers.yandex;
+    provider.metadataOnlyImport = true;
+    const client = new AbortController();
+    const wave = vi.spyOn(provider, 'wave').mockImplementationOnce(async (_sid, _queue, options) => {
+      client.abort();
+      const signal = options?.signal;
+      if (signal) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      throw new Error('cancelled');
+    }).mockResolvedValue({ sessionId: 'live', batchId: null, items: [] });
+    const origin = await app.app.listen({ host: '127.0.0.1', port: 0 });
+    const url = '/api/providers/yandex/wave';
+    const headers = { 'x-mora-native': 'internal-fixture', 'content-type': 'application/json' };
+    await expect(fetch(origin + url, { method: 'POST', headers, body: '{}', signal: client.signal })).rejects.toThrow();
+    const next = await app.app.inject({ method: 'POST', url, headers, payload: {} });
+    expect(next.json().sessionId).toBe('live');
+    await vi.waitFor(() => expect(wave.mock.calls[0][2]?.signal?.aborted).toBe(true));
+    expect(wave.mock.calls[1][2]?.signal?.aborted).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('keeps like dates and reuses wave metadata on iPhone without downloading audio', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mora-yandex-mobile-'));
@@ -64,9 +94,20 @@ it('keeps like dates and reuses wave metadata on iPhone without downloading audi
     expect(worker.body).not.toContain('fixture-token');
 
     vi.stubGlobal('moraHost', { internalToken: 'internal-fixture' });
+    const prioritize = vi.spyOn(app.services.analysis, 'prioritize');
+    const request = { method: 'POST' as const, url: '/api/providers/yandex/wave', payload: { count: 1 } };
+    const nativeWave = await app.app.inject({ ...request, headers: { 'x-mora-native': 'internal-fixture' } });
+    expect(nativeWave.statusCode).toBe(200);
+    expect(nativeWave.json().items[0].trackId).toBe(trackId);
+    expect(prioritize).not.toHaveBeenCalled();
+    expect((await app.app.inject(request)).statusCode).toBe(200);
+    expect(prioritize).toHaveBeenCalledWith([trackId], PRIORITY.wave);
+    prioritize.mockRestore();
+
     const web = await handoff();
     expect(web.headers['cache-control']).toBe('no-store');
     expect(web.json().items[0].source).toEqual(descriptor);
+    expect(web.json().items[0].mixingAllowed).toBe(true);
     expect(web.body).not.toContain('fixture-token');
     const audio = (provider as unknown as { audio: { cover(url: string): Promise<{ data: Buffer; type: string } | null> } }).audio;
     const cover = vi.spyOn(audio, 'cover').mockImplementation(async url => url.includes('/fresh/')

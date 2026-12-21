@@ -349,13 +349,20 @@ jobs:
           CONTAINER=$(xcrun simctl get_app_container "$DEVICE" ru.mora.player data)
           REPORT="$CONTAINER/Documents/wave-network-check.txt"
           rm -f "$REPORT"
-          xcrun simctl launch --terminate-running-process "$DEVICE" ru.mora.player --wave-network-check
+          xcrun simctl launch --terminate-running-process "$DEVICE" ru.mora.player --wave-network-check --party-check --liked-download-check
           for _ in $(seq 1 200); do
             [ -f "$REPORT" ] && break
             sleep 1
           done
           cat "$REPORT"
           test "$(cat "$REPORT")" = passed
+          cat "$CONTAINER/Documents/liked-playback-check.txt"
+          cp "$CONTAINER"/Documents/native-playback-*.png "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MORA-player-layout
+          path: ${{ runner.temp }}/native-playback-*.png
+          if-no-files-found: error
 
   ui:
     if: inputs.ui_only == true
