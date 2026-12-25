@@ -189,6 +189,9 @@ impl Mora {
                 self.feedback.reset();
                 self.tuning = Default::default();
                 self.yandex_playlists.clear();
+                if let Err(e) = self.yandex_sync.disconnect(&self.store) {
+                    self.player.error = e.to_string();
+                }
             }
             self.pending = None;
             self.results.clear();
@@ -242,12 +245,29 @@ impl Mora {
                     if ui
                         .checkbox(
                             &mut self.feedback.enabled,
-                            "Передавать историю прослушиваний и реакции",
+                            "Передавать историю и реакции волны",
                         )
                         .changed()
                     {
                         self.feedback.reset();
                         self.save_settings();
+                    }
+                    let mut options = self.yandex_sync.options();
+                    ui.checkbox(&mut options.likes, "Синхронизировать лайки с Яндексом");
+                    ui.checkbox(
+                        &mut options.dislikes,
+                        "Синхронизировать дизлайки с Яндексом",
+                    );
+                    if options != self.yandex_sync.options()
+                        && let Err(e) = self.yandex_sync.configure(&self.store, options)
+                    {
+                        self.player.error = e.to_string()
+                    }
+                    if let Some(status) = self.yandex_sync.status() {
+                        ui.weak(status);
+                        if ui.button("Повторить сейчас").clicked() {
+                            self.yandex_sync.retry();
+                        }
                     }
                     self.account_menu(ui, kind)
                 });

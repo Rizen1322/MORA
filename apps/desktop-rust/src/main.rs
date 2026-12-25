@@ -54,6 +54,7 @@ struct Mora {
     tuning: catalog::yandex::tuning::Tuning,
     soundcloud_token: String,
     feedback: catalog::yandex::Feedback,
+    yandex_sync: catalog::yandex::Reactions,
     history: Vec<wave::Play>,
     results: Vec<Track>,
     query: String,
@@ -144,6 +145,7 @@ impl Mora {
             ),
             tuning: Default::default(),
             feedback: catalog::yandex::Feedback::new(settings["yandex"]["waveFeedback"] != false),
+            yandex_sync: Default::default(),
             soundcloud_token: String::new(),
             history,
             store,
@@ -248,6 +250,9 @@ impl Mora {
         }
         if value != 0 {
             self.feedback.reaction(&self.store.accounts, &t, value > 0)
+        }
+        if let Err(e) = self.yandex_sync.enqueue(&self.store, &t.source, value) {
+            self.player.error = e.to_string();
         }
         let now = store::now();
         for item in self
@@ -419,6 +424,9 @@ impl eframe::App for Mora {
         self.poll_accounts();
         self.poll_spotify();
         self.poll_yandex();
+        if let Err(e) = self.yandex_sync.poll(&self.store) {
+            self.player.error = e.to_string();
+        }
         self.poll();
         self.refill_wave();
         if let Some(index) = self.player.tick(&self.store, &mut self.tracks) {
@@ -527,6 +535,7 @@ impl eframe::App for Mora {
             || self.ya_login.busy()
             || self.sc_login.busy()
             || self.tuning.loading()
+            || self.yandex_sync.busy()
             || self.sp.busy()
             || self.player.loading()
             || !self.player.paused

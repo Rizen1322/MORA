@@ -271,6 +271,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn yandex_sync(&self, account: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT value FROM kv WHERE key=?",
+                [format!("yandexSync:{account}")],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn save_yandex_sync(&self, account: &str, data: Option<String>) -> Result<()> {
+        let key = format!("yandexSync:{account}");
+        if let Some(json) = data {
+            self.db
+                .execute("INSERT OR REPLACE INTO kv VALUES(?,?)", params![key, json])?;
+        } else {
+            self.db.execute("DELETE FROM kv WHERE key=?", [key])?;
+        }
+        Ok(())
+    }
+
     pub fn analysis(&self, hash: &str) -> Result<Option<Value>> {
         if hash.is_empty() {
             return Ok(None);

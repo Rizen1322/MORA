@@ -1,6 +1,8 @@
 use super::*;
 mod feedback;
 mod links;
+mod reactions;
+pub use reactions::Reactions;
 pub mod tuning;
 pub use feedback::Feedback;
 use serde_json::json;
