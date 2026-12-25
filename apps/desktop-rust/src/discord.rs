@@ -19,6 +19,8 @@ const LOGO: &str =
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub discord_rpc: bool,
+    pub discord_logo_only: bool,
+    pub discord_use_spotify: bool,
     pub discord_show_style: bool,
     pub discord_show_paused: bool,
     pub discord_show_timestamps: bool,
@@ -37,6 +39,8 @@ impl Presence {
         Self {
             settings: Settings {
                 discord_rpc: v["discordRpc"] == true,
+                discord_logo_only: v["discordLogoOnly"] == true,
+                discord_use_spotify: v["discordUseSpotify"] == true,
                 discord_show_style: v["discordShowStyle"] != false,
                 discord_show_paused: v["discordShowPaused"] != false,
                 discord_show_timestamps: v["discordShowTimestamps"] != false,
@@ -104,6 +108,9 @@ fn public_cover(raw: &str) -> Option<&str> {
         "avatars.yandex.net",
         "avatars.mds.yandex.net",
         "avatars.yandex.ru",
+        "jamendo.com",
+        "audius.co",
+        "audius.org",
     ]
     .iter()
     .any(|h| host == *h || host.ends_with(&format!(".{h}")));
@@ -135,7 +142,12 @@ fn activity(p: &Playback, cfg: Settings, now: i64) -> Value {
     let Some(t) = p.current() else {
         return Value::Null;
     };
-    if p.started == 0 || p.dormant || p.audition.is_some() || p.paused && !cfg.discord_show_paused {
+    if p.started == 0
+        || p.dormant
+        || p.audition.is_some()
+        || p.paused && !cfg.discord_show_paused
+        || cfg.discord_use_spotify && p.streaming()
+    {
         return Value::Null;
     }
     let artist = display(&t.artist, "Неизвестный исполнитель");
@@ -154,9 +166,11 @@ fn activity(p: &Playback, cfg: Settings, now: i64) -> Value {
         "MORA".to_owned()
     };
     let assets = match t.cover.as_deref().and_then(public_cover) {
-        Some(cover) => json!({"large_image":cover, "large_text":display(&t.album,"MORA"),
-            "small_image":LOGO,"small_text":label}),
-        None => json!({"large_image":LOGO, "large_text":label}),
+        Some(cover) if !cfg.discord_logo_only => {
+            json!({"large_image":cover, "large_text":display(&t.album,"MORA"),
+            "small_image":LOGO,"small_text":label})
+        }
+        _ => json!({"large_image":LOGO, "large_text":label}),
     };
     let mut value = json!({"type":2,"instance":false,"details":display(&t.title,"MORA"),
         "state":state,"assets":assets});
@@ -186,7 +200,7 @@ fn activity(p: &Playback, cfg: Settings, now: i64) -> Value {
 
 // Discord advances timestamps itself. Only a seek or real drift needs an update.
 fn same(a: &Value, b: &Value) -> bool {
-    ["details", "state", "assets", "buttons"]
+    ["details", "state", "assets", "buttons", "details_url"]
         .iter()
         .all(|&key| a[key] == b[key])
         && ["start", "end"].iter().all(|&key| {

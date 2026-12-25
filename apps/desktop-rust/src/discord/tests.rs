@@ -37,6 +37,27 @@ fn spotify_provides_canonical_links_and_keeps_native_speed() {
 }
 
 #[test]
+fn large_logo_and_spotify_handoff_are_independent() {
+    let mut p = playing();
+    p.queue[0].cover = Some("https://i.scdn.co/image/abc".into());
+    let cfg = Presence::new(&json!({"discordLogoOnly":true,"discordUseSpotify":true})).settings;
+    let v = activity(&p, cfg, 120000);
+    assert_eq!(v["assets"]["large_image"], LOGO);
+    assert!(v["assets"]["small_image"].is_null());
+    assert!(!v.to_string().contains("scdn.co"));
+    p.queue[0].source = Source::Spotify("spotify:track:0123456789012345678901".into());
+    assert!(activity(&p, cfg, 120000).is_null());
+    let cfg = Presence::new(&json!({"discordLogoOnly":true})).settings;
+    let v = activity(&p, cfg, 120000);
+    assert_eq!(v["assets"]["large_image"], LOGO);
+    assert!(v["details_url"].is_string());
+    assert!(!same(
+        &v,
+        &json!({"details_url":"https://open.spotify.com/track/1123456789012345678901", "assets":v["assets"],"details":v["details"],"timestamps":v["timestamps"],"buttons":v["buttons"],"state":v["state"]})
+    ));
+}
+
+#[test]
 fn uses_real_logo_and_only_public_provider_art() {
     let cfg = Presence::new(&Value::Null).settings;
     assert!(!cfg.discord_rpc);

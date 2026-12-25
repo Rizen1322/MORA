@@ -64,6 +64,8 @@ cargo test --locked --manifest-path packages/decoder-rust/Cargo.toml
 
 MORA передаёт название, исполнителя и доступную публичную обложку в локальный Discord через IPC. У трека с обложкой логотип MORA виден как маленькое изображение, в остальных случаях он основной. Публичные треки и эпизоды Spotify получают ссылки на open.spotify.com. После закрытия плеер очищает статус. Токен бота не требуется.
 
+Включите «Логотип MORA вместо обложки», чтобы сделать значок главным изображением карточки. Если Discord уже связан со Spotify, опция «Для Spotify оставить статус самого Spotify» скрывает карточку MORA при прослушивании Spotify и сохраняет её для прочих источников.
+
 Значок справа в компактной строке «Слушает MORA» назначает Discord. Владелец приложения может загрузить [иконку MORA](../desktop/assets/icon.png) в [Developer Portal → General Information → App Icon](https://discord.com/developers/applications/1577751786113081463/information) и сохранить изменения. Настройки картинок Rich Presence не меняют App Icon. Для своего приложения можно задать `MORA_DISCORD_CLIENT_ID`.
 
 ## Состояние переноса

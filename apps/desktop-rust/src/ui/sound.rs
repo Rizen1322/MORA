@@ -10,6 +10,7 @@ impl Mora {
             .resizable(false)
             .collapsible(false)
             .default_width(456.)
+            .vscroll(ctx.screen_rect().height() < 660.)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 if self
@@ -192,6 +193,10 @@ impl Mora {
                     ui.checkbox(&mut cfg.discord_rpc, "Показывать текущий трек в Discord");
                     if cfg.discord_rpc {
                         ui.weak(status);
+                        ui.checkbox(&mut cfg.discord_logo_only,"Логотип MORA вместо обложки")
+                            .on_hover_text("Крупное изображение в карточке. Компактный значок выбирает Discord.");
+                        ui.checkbox(&mut cfg.discord_use_spotify,"Для Spotify оставить статус самого Spotify")
+                            .on_hover_text("Если Spotify подключён в Discord, MORA скроет свою карточку на время воспроизведения Spotify.");
                         ui.checkbox(&mut cfg.discord_show_style, "Стиль AutoMix");
                         ui.checkbox(&mut cfg.discord_show_paused, "Статус на паузе");
                         ui.checkbox(&mut cfg.discord_show_timestamps, "Прогресс трека");
