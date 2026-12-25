@@ -1,4 +1,5 @@
 use super::*;
+pub mod tuning;
 use serde_json::json;
 use std::{collections::HashSet, sync::mpsc};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -121,12 +122,23 @@ pub async fn favorites(accounts: &Accounts) -> Result<Vec<Track>> {
         &format!("users/{uid}/likes/tracks"),
     )?)
     .await?;
-    let ids: Vec<_> = rows(&likes["library"]["tracks"])
+    let ids: Vec<String> = rows(&likes["library"]["tracks"])
         .iter()
-        .filter_map(|s| id_string(&s["id"]))
-        .take(100)
+        .filter_map(|s| {
+            let id = id_string(&s["id"])?;
+            Some(match id_string(&s["albumId"]) {
+                Some(album) => format!("{id}:{album}"),
+                None => id,
+            })
+        })
+        .filter(|id| Catalog::Yandex.valid_id(id))
+        .take(300)
         .collect();
-    details(&c, accounts, &ids).await
+    let mut tracks = vec![];
+    for chunk in ids.chunks(100) {
+        tracks.extend(details(&c, accounts, chunk).await?);
+    }
+    Ok(tracks)
 }
 pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     if let Ok(url) = Url::parse(q) {
@@ -239,12 +251,15 @@ pub async fn wave(
         }
     }
     let mut seeds = vec!["user:onyourwave"];
-    seeds.extend(
-        filters
-            .iter()
-            .map(String::as_str)
-            .filter(|s| *s != "user:onyourwave"),
-    );
+    for s in filters {
+        if (tuning::valid(s)
+            || s.strip_prefix("track:")
+                .is_some_and(|id| Catalog::Yandex.valid_id(id)))
+            && !seeds.contains(&s.as_str())
+        {
+            seeds.push(s);
+        }
+    }
     let v = result(
         api(&c, accounts, reqwest::Method::POST, "rotor/session/new")?.json(
             &json!({"seeds":seeds,"queue":queue,"includeTracksInResponse":true,"interactive":true}),

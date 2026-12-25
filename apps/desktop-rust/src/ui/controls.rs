@@ -93,6 +93,7 @@ impl Mora {
                 }
                 if ui.button("Выйти").clicked() {
                     self.store.accounts.yandex = None;
+                    self.tuning = Default::default();
                     self.pending = None;
                     self.results.clear();
                     self.status.clear();
@@ -181,6 +182,45 @@ impl Mora {
                 self.navigate(Page::Spotify)
             }
             ui.menu_button("Настроить волну", |ui| {
+                if self.choice.channel == Channel::Yandex {
+                    if self.tuning.loading() {
+                        ui.label("Получаем настройки…");
+                    } else if let Some(error) = &self.tuning.error {
+                        ui.label(error);
+                        if ui.button("Повторить").clicked() {
+                            self.tuning.fetch(&self.store.accounts);
+                        }
+                    } else if self.tuning.groups.is_empty() {
+                        ui.label("Яндекс не вернул настройки");
+                    }
+                    let seeds = &mut self.wave_settings.yandex_seeds;
+                    let mut refresh = false;
+                    for group in &self.tuning.groups {
+                        ui.menu_button(&group.name, |ui| {
+                            let mut selected = group
+                                .choices
+                                .iter()
+                                .find(|(k, _)| seeds.contains(k))
+                                .map_or("", |(k, _)| k.as_str());
+                            let mut clicked =
+                                ui.radio_value(&mut selected, "", "По умолчанию").changed();
+                            for (seed, label) in &group.choices {
+                                clicked |= ui
+                                    .radio_value(&mut selected, seed.as_str(), label)
+                                    .changed();
+                            }
+                            if clicked {
+                                group.select(seeds, selected);
+                                refresh = true;
+                            }
+                        });
+                    }
+                    if refresh {
+                        self.change_yandex_filter();
+                        changed = true;
+                    }
+                    return;
+                }
                 let s = &mut self.wave_settings;
                 ui.label("Настроение");
                 for (value, name) in [

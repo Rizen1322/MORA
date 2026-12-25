@@ -39,6 +39,7 @@ struct Mora {
     choice: radio::Choice,
     yandex_login: Option<mpsc::Receiver<catalog::yandex::Login>>,
     yandex_code: Option<(String, String)>,
+    tuning: catalog::yandex::tuning::Tuning,
     soundcloud_token: String,
     station_play: Option<(i64, Track)>,
     yandex_session: Option<String>,
@@ -98,6 +99,7 @@ impl Mora {
             },
             yandex_login: None,
             yandex_code: None,
+            tuning: Default::default(),
             station_play: None,
             yandex_session: None,
             soundcloud_token: String::new(),
@@ -354,6 +356,7 @@ impl eframe::App for Mora {
         self.draw(ctx);
         if self.pending.is_some()
             || self.yandex_login.is_some()
+            || self.tuning.loading()
             || self.sp.busy()
             || self.player.loading()
             || !self.player.paused

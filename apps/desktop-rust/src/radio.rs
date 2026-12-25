@@ -45,6 +45,7 @@ pub struct Session {
     pending: Option<mpsc::Receiver<Reply>>,
     retry: Instant,
     loading: Option<Instant>,
+    restart: bool,
 }
 impl Session {
     pub fn new(choice: Choice) -> Self {
@@ -53,6 +54,7 @@ impl Session {
             pending: None,
             retry: Instant::now(),
             loading: None,
+            restart: false,
         }
     }
 }
@@ -101,7 +103,12 @@ impl Mora {
             })
             .collect()
     }
-    fn radio_request(&self, choice: Choice, queue: &[Track]) -> mpsc::Receiver<Reply> {
+    fn radio_request(
+        &self,
+        choice: Choice,
+        queue: &[Track],
+        restart: bool,
+    ) -> mpsc::Receiver<Reply> {
         let (tx, rx) = mpsc::channel();
         if choice.channel == Channel::Own {
             let _ = tx.send(Reply::Results(Ok(self.local_wave(queue, false))));
@@ -131,7 +138,11 @@ impl Mora {
                 let tracks = match choice.channel {
                     Channel::Own => unreachable!(),
                     Channel::Yandex => {
-                        let previous = queue.iter().rev().find_map(|t| t.station.as_ref());
+                        let previous = if restart {
+                            None
+                        } else {
+                            queue.iter().rev().find_map(|t| t.station.as_ref())
+                        };
                         let ids: Vec<_> = queue
                             .iter()
                             .filter_map(|t| match &t.source {
@@ -188,10 +199,33 @@ impl Mora {
         });
         rx
     }
+    pub fn change_yandex_filter(&mut self) {
+        let Some(radio) = self
+            .player
+            .radio
+            .as_mut()
+            .filter(|r| r.choice.channel == Channel::Yandex)
+        else {
+            return;
+        };
+        radio.restart = true;
+        radio.pending = None;
+        radio.retry = Instant::now();
+        // Keep the prepared deck and any songs explicitly queued by the user.
+        let mut index = 0;
+        self.player.queue.retain(|t| {
+            let keep = index <= self.player.index + 1 || t.station.is_none();
+            index += 1;
+            keep
+        });
+    }
     pub fn preview(&mut self) {
+        if self.choice.channel == Channel::Yandex {
+            self.tuning.fetch(&self.store.accounts);
+        }
         self.results.clear();
         self.status = "Подбираем треки…".into();
-        self.pending = Some(self.radio_request(self.choice.clone(), &[]));
+        self.pending = Some(self.radio_request(self.choice.clone(), &[], true));
     }
     pub fn play_station(&mut self, t: Track, artist: bool) {
         let channel = match t.source {
@@ -273,6 +307,7 @@ impl Mora {
                 radio.pending = None;
                 match result {
                     Ok(items) if !items.is_empty() => {
+                        radio.restart = false;
                         self.player.queue.extend(items);
                         radio.retry = now;
                     }
@@ -286,9 +321,13 @@ impl Mora {
                     }
                 }
             }
-        } else if left <= 2 {
+        } else if left <= 6 || radio.restart {
             if now >= radio.retry {
-                radio.pending = Some(self.radio_request(radio.choice.clone(), &self.player.queue))
+                radio.pending = Some(self.radio_request(
+                    radio.choice.clone(),
+                    &self.player.queue,
+                    radio.restart,
+                ))
             } else if left == 1 && self.player.pos > 0. {
                 let fallback = self.local_wave(&self.player.queue, true);
                 if fallback.is_empty() {
@@ -317,6 +356,7 @@ impl Mora {
         tokio::spawn(yandex::login(tx));
     }
     pub fn poll_yandex(&mut self) {
+        self.tuning.poll();
         let Some(rx) = &self.yandex_login else { return };
         match rx.try_recv() {
             Ok(yandex::Login::Code(url, code)) => self.yandex_code = Some((url, code)),
@@ -404,4 +444,40 @@ mod tests {
         assert!(m.player.radio.is_none());
         assert_eq!(m.player.queue.len(), 1);
     }
+}
+
+#[test]
+fn yandex_tuning_replaces_only_the_unprepared_station_tail() {
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    let station = |i: usize| {
+        let mut t = Track::new(
+            i.to_string(),
+            Source::Remote(Catalog::Yandex, i.to_string()),
+            "Example".into(),
+        );
+        t.station = Some(yandex::Station {
+            session: "test".into(),
+            batch: None,
+        });
+        t
+    };
+    let mut tracks: Vec<_> = (0..4).map(station).collect();
+    tracks[3].station = None;
+    m.player.start(tracks, 0);
+    m.player.pos = 22.;
+    m.player.radio = Some(Session::new(Choice {
+        channel: Channel::Yandex,
+        ..Default::default()
+    }));
+    m.change_yandex_filter();
+    assert_eq!(m.player.pos, 22.);
+    assert_eq!(
+        m.player
+            .queue
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        ["0", "1", "3"]
+    );
+    assert!(m.player.radio.unwrap().restart);
 }
