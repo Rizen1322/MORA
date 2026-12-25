@@ -55,7 +55,7 @@ impl Playback {
             audition: None,
             error: String::new(),
             radio: None,
-            uncensored: settings["yandex"]["uncensored"] == true,
+            uncensored: settings["yandex"]["uncensored"] != false,
             auto_radio_checked: false,
             end_deferred: false,
             repeat: Default::default(),
@@ -405,14 +405,7 @@ impl Playback {
             ended = true;
         }
         if !self.streaming() && !ended {
-            let editions: &[Track] = if self.uncensored
-                && self.radio.as_ref().is_some_and(|r| {
-                    r.choice.channel == crate::radio::Channel::Yandex && !r.starting()
-                }) {
-                library
-            } else {
-                &[]
-            };
+            let editions = self.uncensored.then_some(&*library);
             let session = self.local.get_or_insert_with(|| {
                 let mut session = audio::Session::new(
                     self.index,

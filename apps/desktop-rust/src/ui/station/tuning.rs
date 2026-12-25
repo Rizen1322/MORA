@@ -101,7 +101,7 @@ fn yandex_grid(ui: &Ui, state: &Tuning, w: f32) -> Grid {
 }
 
 pub(super) fn yandex_height(ui: &Ui, state: &Tuning, w: f32) -> f32 {
-    yandex_grid(ui, state, w).height + 70. + if w < 334. { 56. } else { 35. }
+    yandex_grid(ui, state, w).height + if w < 334. { 56. } else { 35. }
 }
 
 impl Mora {
@@ -232,44 +232,7 @@ impl Mora {
         let mut changed = false;
         if self.choice.channel == Channel::Yandex {
             let top = r.min + vec2(0., if narrow { 56. } else { 35. });
-            let area = rect(top, w, 38.);
-            ui.painter().rect(
-                area,
-                9,
-                colors.tint(12),
-                Stroke::new(1_f32, colors.line),
-                StrokeKind::Inside,
-            );
-            medium(
-                ui,
-                area.left_center() + vec2(12., 0.),
-                "Антицензура",
-                13.,
-                colors.text,
-                w - 66.,
-            );
-            if switch(ui, area, "yandex-uncensored", &mut self.player.uncensored) {
-                if self
-                    .player
-                    .radio
-                    .as_ref()
-                    .is_some_and(|s| s.choice.channel == Channel::Yandex)
-                    && let Some(session) = self.player.local.as_mut()
-                    && !session.transitioning
-                {
-                    session.discard_preload();
-                }
-                self.save_settings();
-            }
-            label(
-                ui,
-                top + vec2(0., 52.),
-                "Версии без цензуры из медиатеки",
-                12.,
-                colors.muted,
-                w,
-            );
-            if self.yandex_tuning(ui, top + vec2(0., 70.), w) {
+            if self.yandex_tuning(ui, top, w) {
                 changed = true;
             }
         } else {
@@ -494,7 +457,7 @@ fn yandex_values_wrap_and_use_the_measured_dashboard_height() {
                             .collect::<Vec<_>>(),
                         [46., 87., 46.]
                     );
-                    assert!((yandex_height(ui, &tuning, w) - 456.6).abs() < 2.);
+                    assert!((yandex_height(ui, &tuning, w) - 386.6).abs() < 2.);
                     assert!((grid.groups[1].cells[5].width() - 392.).abs() < 1.);
                 }
             }

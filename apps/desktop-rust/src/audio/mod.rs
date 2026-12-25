@@ -39,6 +39,11 @@ pub fn mix_settings(saved: &Value) -> Value {
     defaults
 }
 
+enum Job {
+    Lookup(uncensored::Lookup),
+    Decode(Preparation),
+}
+
 struct Deck {
     index: usize,
     track_id: String,
@@ -47,7 +52,7 @@ struct Deck {
     token: String,
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
-    job: Preparation,
+    job: Job,
     #[cfg(feature = "discord-voice")]
     local_file: bool,
 }
@@ -55,11 +60,11 @@ impl Deck {
     fn new(
         index: usize,
         t: &Track,
-        (version, automatic): (Option<Track>, bool),
+        version: uncensored::Edition,
         store: &Store,
         quality: sound::Quality,
     ) -> Self {
-        let media = version.as_ref().unwrap_or(t);
+        let media = version.media().unwrap_or(t);
         let cached = if media.source.mixable() {
             store.analysis(&media.hash).ok().flatten()
         } else {
@@ -68,19 +73,23 @@ impl Deck {
         Self {
             index,
             track_id: t.id.clone(),
-            automatic,
+            automatic: matches!(version, uncensored::Edition::Automatic(_)),
             #[cfg(feature = "discord-voice")]
             local_file: file_only(t, media),
             // Stale PCM reads for a removed queue entry must never feed its replacement.
             token: format!("deck-{}", uuid::Uuid::new_v4()),
             pcm: None,
-            job: Preparation::start(
-                media,
-                media.source.mixable() && cached.is_none(),
-                &store.accounts,
-                quality,
-            ),
-            version_hash: version.map(|v| v.hash),
+            job: if matches!(version, uncensored::Edition::Search) {
+                Job::Lookup(uncensored::Lookup::start(t, &store.accounts))
+            } else {
+                Job::Decode(Preparation::start(
+                    media,
+                    media.source.mixable() && cached.is_none(),
+                    &store.accounts,
+                    quality,
+                ))
+            },
+            version_hash: version.media().map(|v| v.hash.clone()),
             analysis: Arc::new(cached.unwrap_or_default()),
         }
     }
@@ -145,7 +154,7 @@ impl Session {
         volume: f32,
         settings: &Value,
         sound: &sound::Sound,
-        editions: &[Track],
+        editions: Option<&[Track]>,
     ) -> Self {
         let version = uncensored::version(&queue[index], store, editions);
         let deck = Deck::new(index, &queue[index], version, store, sound.quality);
@@ -282,6 +291,18 @@ impl Session {
         self.index = index;
         if let Some(deck) = &mut self.decks[self.front] {
             deck.index = index;
+        }
+    }
+    pub(crate) fn edition_preference_changed(&mut self, queue: &[Track]) {
+        if !self.transitioning
+            && self.decks[1 - self.front]
+                .as_ref()
+                .and_then(|d| queue.get(d.index))
+                .is_some_and(|t| {
+                    matches!(t.source, Source::Remote(crate::catalog::Catalog::Yandex, _))
+                })
+        {
+            self.discard_preload();
         }
     }
     pub(crate) fn version_changed(&mut self, id: &str) {
@@ -462,7 +483,7 @@ impl Session {
         paused: bool,
         mut position: f32,
         repeat: crate::spotify::Repeat,
-        editions: &[Track],
+        editions: Option<&[Track]>,
     ) -> Result<Vec<Event>, String> {
         let mut out = vec![];
         // A queue edit can arrive between the last paint and a queued swap.
@@ -567,7 +588,15 @@ impl Session {
         for (slot, deck) in self.decks.iter_mut().enumerate() {
             let Some(d) = deck else { continue };
             let t = &mut queue[d.index];
-            while let Ok(update) = d.job.rx.try_recv() {
+            if let Job::Lookup(query) = &d.job {
+                let Some(version) = query.poll(store, editions.is_some()) else {
+                    continue;
+                };
+                *d = Deck::new(d.index, t, version, store, self.quality);
+            }
+            while let Job::Decode(job) = &d.job
+                && let Ok(update) = job.rx.try_recv()
+            {
                 match update {
                     Update::Primed(pcm) | Update::Decoded(pcm) => {
                         if pcm.growing() && slot == self.front && position > 0. {
@@ -622,7 +651,13 @@ impl Session {
                     Update::Failed(_) if d.automatic && d.pcm.is_none() => {
                         // A file disappeared or the account cannot play this edition.
                         // Retry the original once, before a single sample was heard.
-                        *d = Deck::new(d.index, t, (None, false), store, self.quality);
+                        *d = Deck::new(
+                            d.index,
+                            t,
+                            uncensored::Edition::Original,
+                            store,
+                            self.quality,
+                        );
                         break;
                     }
                     Update::Failed(e) => {
@@ -656,7 +691,7 @@ impl Session {
             }
             let version = uncensored::version(t, store, editions);
             #[cfg(feature = "discord-voice")]
-            if !can_preload(self.voice_source, t, version.0.as_ref()) {
+            if !can_preload(self.voice_source, t, version.media()) {
                 return Ok(out);
             }
             self.decks[1 - self.front] = Some(Deck::new(i, t, version, store, self.quality));
@@ -694,7 +729,7 @@ async fn skip_highlight_never_projects_the_previous_deck_onto_a_new_track() {
         0.,
         &json!({"mixOnNext":false}),
         &sound::Sound::read(&Value::Null),
-        &[],
+        None,
     );
     session.plan = Some(json!({"aExit":10.}));
     assert!(session.seekbar_plan().is_some());
