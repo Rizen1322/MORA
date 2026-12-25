@@ -12,6 +12,8 @@ pub(super) enum Action {
     React(i8),
     SpotifySave(bool),
     SpotifyPlaylist,
+    SpotifyOpen(String),
+    SpotifyRemove,
     Enqueue(bool),
     Queue(Edit),
     AddPlaylist,
@@ -73,6 +75,21 @@ pub(super) fn actions(
     item("В медиатеку", Action::Save);
     item("В плейлист MORA", Action::AddPlaylist);
     if matches!(t.source, Source::Spotify(_)) {
+        if p.spotify.is_some()
+            && let Some(links) = &t.spotify_links
+        {
+            if let Some(artist) = &links.artist {
+                item("Открыть артиста", Action::SpotifyOpen(artist.clone()));
+            }
+            if let Some(parent) = &links.parent {
+                let label = if parent.starts_with("spotify:show:") {
+                    "Открыть подкаст"
+                } else {
+                    "Открыть альбом"
+                };
+                item(label, Action::SpotifyOpen(parent.clone()));
+            }
+        }
         item("Сохранить в Spotify", Action::SpotifySave(true));
         item("В плейлист Spotify", Action::SpotifyPlaylist);
         item("Убрать из Spotify", Action::SpotifySave(false));
@@ -83,6 +100,12 @@ pub(super) fn actions(
     {
         item("Радио по артисту", Action::Station(true));
     }
+    if let Some(url) = spotify::public_link(t)
+        && ui.button("Скопировать ссылку Spotify").clicked()
+    {
+        ui.ctx().copy_text(url);
+        ui.close_menu();
+    }
     action
 }
 impl Mora {
@@ -92,6 +115,14 @@ impl Mora {
             Action::Playlist(change) => self.edit_playlist(change),
             Action::Phrase(index) => self.edit_phrase(index),
             Action::SpotifySave(add) => self.spotify_save(&t.source, add),
+            Action::SpotifyRemove => self.remove_spotify_item(&t),
+            Action::SpotifyOpen(uri) => {
+                let push = self.page == Page::Spotify;
+                if !push {
+                    self.switch_page(Page::Spotify);
+                }
+                self.browse_spotify(spotify::View::Open(uri), false, push);
+            }
             Action::SpotifyPlaylist => {
                 if let Source::Spotify(uri) = t.source {
                     self.choose_spotify_playlist(Some(uri));

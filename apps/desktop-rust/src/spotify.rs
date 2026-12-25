@@ -10,7 +10,7 @@ mod device;
 use crate::library::{Source, Track};
 use anyhow::{Context, Result, bail};
 pub use api::Api;
-pub use catalog::{Collection, Cursor, KINDS, Kind, Page, View, public_link, reference};
+pub use catalog::{Collection, Cursor, KINDS, Kind, Links, Page, View, public_link, reference};
 pub use device::{Control, Device, Remote, Repeat};
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
@@ -424,6 +424,10 @@ pub fn now_playing(item: &AudioItem) -> Track {
                 .join(", ");
             t.album = album.clone();
             t.album_artist = album_artists.join(", ");
+            t.spotify_links = Some(Box::new(Links {
+                artist: artists.first().and_then(|a| a.id.to_uri().ok()),
+                ..Default::default()
+            }));
             t.track_no = Some(*number);
             t.disc_no = Some(*disc_number);
         }

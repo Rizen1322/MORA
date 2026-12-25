@@ -498,6 +498,18 @@ impl Mora {
                 play = Some(i)
             }
             response.context_menu(|ui| {
+                if self.page == Page::Spotify
+                    && matches!(&self.sp.current, spotify::View::Open(uri) if uri.starts_with("spotify:playlist:"))
+                    && !self.sp.busy()
+                {
+                    ui.menu_button("Убрать из плейлиста Spotify", |ui| {
+                        ui.label("Если трек повторяется, исчезнут все его копии в этом плейлисте.");
+                        if ui.button("Убрать все вхождения").clicked() {
+                            action = Some(((*t).clone(), controls::Action::SpotifyRemove));
+                            ui.close_menu();
+                        }
+                    });
+                }
                 if self.page == Page::Library
                     && self.filter.is_empty()
                     && let Some(cmd) = self.lists.entry_menu(ui, &self.results, i)

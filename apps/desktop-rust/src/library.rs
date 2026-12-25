@@ -62,6 +62,8 @@ pub struct Track {
     pub artist: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yandex_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spotify_links: Option<Box<crate::spotify::Links>>,
     pub duration: f32,
     pub cover: Option<String>,
 }
@@ -105,6 +107,7 @@ impl Track {
             reaction: 0,
             artist: String::new(),
             yandex_artist: None,
+            spotify_links: None,
             duration: 0.,
             cover: None,
             reason: String::new(),

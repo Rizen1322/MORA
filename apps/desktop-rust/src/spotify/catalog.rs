@@ -86,6 +86,15 @@ pub fn reference(id: &str) -> Option<Track> {
     Some(t)
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Links {
+    pub artist: Option<String>,
+    pub parent: Option<String>,
+    // A relinked recording can have a different URI in its source playlist.
+    #[serde(skip)]
+    pub original: Option<String>,
+}
+
 impl Track {
     pub fn fill_spotify_metadata(&mut self, data: &Track) {
         if self.duration != 0.
@@ -100,6 +109,7 @@ impl Track {
         self.album.clone_from(&data.album);
         self.album_artist.clone_from(&data.album_artist);
         self.cover.clone_from(&data.cover);
+        self.spotify_links.clone_from(&data.spotify_links);
         self.track_no = data.track_no;
         self.disc_no = data.disc_no;
     }
@@ -225,6 +235,31 @@ pub(super) fn track(value: &Value, parent: Option<&Collection>) -> Option<Track>
     t.cover = cover(album)
         .or_else(|| cover(value))
         .or_else(|| parent.and_then(|p| p.cover.clone()));
+    let related = |uri: &str, expected: Kind| {
+        let (kind, id) = link(uri)?;
+        (kind == expected).then(|| format!("spotify:{}:{id}", kind.path()))
+    };
+    t.spotify_links = Some(Box::new(Links {
+        artist: value["artists"][0]["uri"]
+            .as_str()
+            .and_then(|u| related(u, Kind::Artist)),
+        parent: album["uri"]
+            .as_str()
+            .or_else(|| parent.map(|c| c.uri.as_str()))
+            .and_then(|u| {
+                related(
+                    u,
+                    if kind == Kind::Track {
+                        Kind::Album
+                    } else {
+                        Kind::Show
+                    },
+                )
+            }),
+        original: value["linked_from"]["uri"]
+            .as_str()
+            .and_then(|u| related(u, kind)),
+    }));
     Some(t)
 }
 
@@ -487,6 +522,40 @@ impl Api {
                     Method::POST,
                     self.url(&format!("playlists/{id}/tracks"))?,
                     Some(body),
+                )
+                .await?;
+            }
+            other => {
+                other?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn remove_from_playlist(&self, list: &str, item: &str) -> Result<()> {
+        let Some((Kind::Playlist, id)) = link(list) else {
+            bail!("Неверная ссылка на плейлист")
+        };
+        let (kind, key) = link(item)
+            .filter(|(k, _)| k.playable())
+            .context("Нужен трек или выпуск Spotify")?;
+        let uri = format!("spotify:{}:{key}", kind.path());
+        let metadata = self
+            .get(&format!("playlists/{id}"), &[("fields", "snapshot_id")])
+            .await?;
+        let snapshot = metadata["snapshot_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("Spotify не вернул версию плейлиста")?;
+        let url = self.url(&format!("playlists/{id}/items"))?;
+        let body = json!({"snapshot_id":snapshot,"items":[{"uri":uri}]});
+        match self.request(Method::DELETE, url, Some(body)).await {
+            Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {
+                let old = json!({"snapshot_id":snapshot,"tracks":[{"uri":uri}]});
+                self.request(
+                    Method::DELETE,
+                    self.url(&format!("playlists/{id}/tracks"))?,
+                    Some(old),
                 )
                 .await?;
             }

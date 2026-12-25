@@ -270,6 +270,14 @@ impl Mora {
         if page == self.page {
             return;
         }
+        self.switch_page(page);
+        if page == Page::Spotify && self.player.spotify.is_some()
+            || page == Page::Online(Catalog::Wave)
+        {
+            self.request();
+        }
+    }
+    fn switch_page(&mut self, page: Page) {
         self.page = page;
         self.sp.importing = None;
         self.sp.references = None;
@@ -284,11 +292,6 @@ impl Mora {
             self.sp.previous.clear();
             self.sp.collections.clear();
             self.sp.cursor = None;
-            if self.player.spotify.is_some() {
-                self.request();
-            }
-        } else if page == Page::Online(Catalog::Wave) {
-            self.request();
         }
     }
     fn yandex_library(&mut self) {

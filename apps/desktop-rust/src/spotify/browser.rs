@@ -48,6 +48,7 @@ pub struct Browser {
     pub references: Option<tokio::sync::mpsc::Receiver<Result<Vec<Track>, String>>>,
     login: Option<Login>,
     mutation: Option<Receiver<Result<String, String>>>,
+    edited_list: Option<View>,
     device_queue: Option<Receiver<Result<Vec<Track>, String>>>,
     queue_key: Option<(String, String)>,
 }
@@ -136,6 +137,7 @@ impl Mora {
             return;
         };
         let api = sp.api.clone();
+        self.sp.edited_list = list.clone().map(View::Open);
         let (tx, rx) = mpsc::channel();
         self.sp.mutation = Some(rx);
         tokio::spawn(async move {
@@ -161,6 +163,36 @@ impl Mora {
             let _ = tx.send(update.map_err(|e| e.to_string()));
         });
     }
+    pub fn remove_spotify_item(&mut self, track: &Track) {
+        let (View::Open(list), Source::Spotify(uri), Some(sp)) =
+            (&self.sp.current, &track.source, &self.player.spotify)
+        else {
+            return;
+        };
+        if self.sp.mutation.is_some() || !list.starts_with("spotify:playlist:") {
+            return;
+        }
+        let item = track
+            .spotify_links
+            .as_ref()
+            .and_then(|links| links.original.as_ref())
+            .unwrap_or(uri)
+            .clone();
+        let list = list.clone();
+        let api = sp.api.clone();
+        let (tx, rx) = mpsc::channel();
+        self.sp.mutation = Some(rx);
+        self.sp.edited_list = Some(self.sp.current.clone());
+        tokio::spawn(async move {
+            let result = api
+                .remove_from_playlist(&list, &item)
+                .await
+                .map(|_| "Убрано из плейлиста Spotify".into())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+    }
+
     pub fn spotify_login(&mut self, restore: bool) {
         if self.sp.busy() {
             return;
@@ -416,18 +448,21 @@ impl Mora {
                 Err(TryRecvError::Empty) => {}
                 result => {
                     self.sp.mutation = None;
+                    let edited = self.sp.edited_list.take();
                     match result {
                         Ok(Ok(message)) => {
                             self.sp.queue_key = None;
                             if self.page == Page::Spotify {
-                                if matches!(
-                                    self.sp.current,
-                                    View::Saved
-                                        | View::Albums
-                                        | View::Playlists
-                                        | View::Shows
-                                        | View::Artists
-                                ) && self.player.spotify.is_some()
+                                if (edited.as_ref() == Some(&self.sp.current)
+                                    || matches!(
+                                        self.sp.current,
+                                        View::Saved
+                                            | View::Albums
+                                            | View::Playlists
+                                            | View::Shows
+                                            | View::Artists
+                                    ))
+                                    && self.player.spotify.is_some()
                                 {
                                     self.browse_spotify(self.sp.current.clone(), false, false);
                                 } else {

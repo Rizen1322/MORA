@@ -377,6 +377,39 @@ async fn service_search_and_both_playlist_formats() {
     assert!(calls[3].contains("/tracks?"));
 }
 #[tokio::test]
+async fn playlist_removal_uses_the_original_uri_and_rejects_missing_versions() {
+    let list = "spotify:playlist:0123456789012345678901";
+    let mut entry = item(SECOND);
+    entry["linked_from"] = json!({"uri":FIRST});
+    entry["artists"][0]["uri"] = "spotify:artist:2123456789012345678901".into();
+    let (api, server) = fixture(vec![
+        (200, json!({"items":[{"item":entry}]})),
+        (200, json!({})),
+        (200, json!({"snapshot_id":"v4"})),
+        (200, json!({"snapshot_id":"v5"})),
+    ])
+    .await;
+    let view = View::Open(list.into());
+    let items = api.browse(&view, None).await.unwrap();
+    let links = items.tracks[0].spotify_links.as_ref().unwrap();
+    assert_eq!(
+        links.artist.as_deref(),
+        Some("spotify:artist:2123456789012345678901")
+    );
+    assert_eq!(links.original.as_deref(), Some(FIRST));
+    assert!(api.remove_from_playlist(FIRST, SECOND).await.is_err());
+    assert!(api.remove_from_playlist(list, "../bad").await.is_err());
+    assert!(api.remove_from_playlist(list, SECOND).await.is_err());
+    api.remove_from_playlist(list, links.original.as_ref().unwrap())
+        .await
+        .unwrap();
+    let calls = server.await.unwrap();
+    assert!(calls[3].starts_with("DELETE /v1/playlists/0123456789012345678901/items "));
+    let body: Value = serde_json::from_str(&calls[3][calls[3].find('{').unwrap()..]).unwrap();
+    assert_eq!(body, json!({"items":[{"uri":FIRST}],"snapshot_id":"v4"}));
+}
+
+#[tokio::test]
 async fn album_tracks_inherit_metadata_and_library_writes_use_validated_uris() {
     let (api,server)=fixture(vec![
         (200,json!({"uri":"spotify:album:0123456789012345678901","name":"One","images":[{"url":"https://i.scdn.co/image/test"}],"tracks":{"items":[item(FIRST)]}})),
@@ -390,6 +423,15 @@ async fn album_tracks_inherit_metadata_and_library_writes_use_validated_uris() {
         .await
         .unwrap();
     assert_eq!(page.tracks[0].album, "One");
+    assert_eq!(
+        page.tracks[0]
+            .spotify_links
+            .as_ref()
+            .unwrap()
+            .parent
+            .as_deref(),
+        Some("spotify:album:0123456789012345678901")
+    );
     assert_eq!(
         page.tracks[0].cover.as_deref(),
         Some("https://i.scdn.co/image/test")
