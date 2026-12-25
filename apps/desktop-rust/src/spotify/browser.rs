@@ -34,6 +34,7 @@ impl Tail {
 
 #[derive(Default)]
 pub struct Browser {
+    home: Vec<(View, std::time::Instant, Items)>,
     pub playlist: Option<PlaylistPicker>,
     pub kind: Kind,
     pub current: View,
@@ -451,12 +452,14 @@ impl Mora {
                     let edited = self.sp.edited_list.take();
                     match result {
                         Ok(Ok(message)) => {
+                            self.sp.home.clear();
                             self.sp.queue_key = None;
                             if self.page == Page::Spotify {
                                 if (edited.as_ref() == Some(&self.sp.current)
                                     || matches!(
                                         self.sp.current,
                                         View::Saved
+                                            | View::Episodes
                                             | View::Albums
                                             | View::Playlists
                                             | View::Shows
@@ -616,6 +619,22 @@ impl Mora {
             self.sp.cursor = None;
         }
         let cursor = self.sp.cursor.clone();
+        if !more
+            && view.home()
+            && let Some((_, _, items)) = self
+                .sp
+                .home
+                .iter()
+                .find(|(v, at, _)| *v == view && at.elapsed().as_secs() < 120)
+        {
+            self.pending = None;
+            self.status.clear();
+            let mut items = items.clone();
+            self.apply_local_state(&mut items.tracks);
+            self.results = items.tracks;
+            self.sp.collections = items.collections;
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.status = "Загрузка…".into();
@@ -625,6 +644,18 @@ impl Mora {
         });
     }
     pub fn show_spotify(&mut self, mut items: Items, more: bool) {
+        if !more
+            && self.sp.current.home()
+            && (!items.tracks.is_empty() || !items.collections.is_empty())
+            && items.next.is_none()
+        {
+            self.sp.home.retain(|(v, _, _)| *v != self.sp.current);
+            self.sp.home.push((
+                self.sp.current.clone(),
+                std::time::Instant::now(),
+                items.clone(),
+            ));
+        }
         self.apply_local_state(&mut items.tracks);
         if !more {
             self.results.clear();

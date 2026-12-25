@@ -106,13 +106,16 @@ impl Mora {
                 }
                 ui.separator();
                 for (title, view) in [
+                    ("Главная Spotify",View::Home),
                     ("Любимые треки", View::Saved),
                     ("Мои плейлисты", View::Playlists),
                     ("Альбомы", View::Albums),
                     ("Артисты", View::Artists),
                     ("Подкасты", View::Shows),
+                    ("Мои выпуски", View::Episodes),
                     ("Недавние", View::Recent),
                     ("Мой топ", View::Top),
+                    ("Мои топ-артисты", View::TopArtists),
                     ("Новинки", View::Search(spotify::Kind::Album, "tag:new".into())),
                 ] {
                     if ui
@@ -167,6 +170,24 @@ impl Mora {
                 ui.label(&self.status);
             }
         });
+        if self.sp.current.home() {
+            ui.horizontal_wrapped(|ui| {
+                for (title, view) in [
+                    ("Все", View::Home),
+                    ("Музыка", View::Music),
+                    ("Подкасты", View::Podcasts),
+                ] {
+                    if ui
+                        .selectable_label(self.sp.current == view, title)
+                        .clicked()
+                        && self.sp.current != view
+                    {
+                        self.query.clear();
+                        go = Some(view);
+                    }
+                }
+            });
+        }
         if let Some(view) = go {
             self.browse_spotify(view, false, false);
         }

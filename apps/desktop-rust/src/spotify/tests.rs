@@ -14,6 +14,52 @@ fn item(uri: &str) -> Value {
     json!({"uri":uri,"name":"Test","artists":[{"name":"A"},{"name":"B"}],"duration_ms":90000})
 }
 #[tokio::test]
+async fn home_filters_survive_one_blocked_section_and_only_dedupe_the_feed() {
+    let rows = json!({"items":[{"track":item(FIRST)},{"track":item(FIRST)},{"track":item(SECOND)}],"next":"me/tracks?offset=3"});
+    let (api, task) = fixture(vec![
+        (403, json!({})),
+        (200, rows.clone()),
+        (200, rows.clone()),
+        (200, rows.clone()),
+        (200, rows),
+    ])
+    .await;
+    let home = api
+        .browse(&View::query(Kind::Track, ""), None)
+        .await
+        .unwrap();
+    assert_eq!(home.tracks.len(), 2);
+    assert_eq!(home.tracks[0].id, FIRST);
+    assert_eq!(home.tracks[1].id, SECOND);
+    assert!(home.next.is_none());
+    let saved = api.browse(&View::Saved, None).await.unwrap();
+    assert_eq!(saved.tracks.len(), 3);
+    assert!(saved.next.is_some());
+    let log = task.await.unwrap();
+    for path in [
+        "me/tracks?limit=10",
+        "me/player/recently-played?limit=15",
+        "me/playlists?limit=4",
+        "me/shows?limit=2",
+    ] {
+        assert!(log.iter().any(|url| url.contains(path)), "{log:?}");
+    }
+
+    let episode = json!({"episode":item("spotify:episode:2123456789012345678901")});
+    let show = json!({"show":{"uri":"spotify:show:3123456789012345678901","name":"Проверка"}});
+    let (api, task) = fixture(vec![(200, json!({"items":[episode,show]})); 2]).await;
+    let podcasts = api.browse(&View::Podcasts, None).await.unwrap();
+    assert_eq!(podcasts.collections.len(), 1);
+    assert_eq!(podcasts.tracks.len(), 1);
+    let log = task.await.unwrap();
+    assert!(log.iter().any(|q| q.contains("/me/episodes?")));
+    assert!(log.iter().any(|q| q.contains("/me/shows?")));
+
+    let (api, task) = fixture(vec![(403, json!({})); 3]).await;
+    assert!(api.browse(&View::Music, None).await.is_err());
+    assert_eq!(task.await.unwrap().len(), 3);
+}
+#[tokio::test]
 async fn playlist_references_survive_partial_metadata_and_single_item_only_access() {
     let ids = [FIRST, SECOND].map(|uri| uri.strip_prefix("spotify:track:").unwrap().to_owned());
     let (api, server) = fixture(vec![

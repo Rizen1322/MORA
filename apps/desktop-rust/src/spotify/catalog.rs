@@ -118,7 +118,12 @@ impl Track {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum View {
     #[default]
+    Home,
+    Music,
+    Podcasts,
     Saved,
+    Episodes,
+    TopArtists,
     Playlists,
     Albums,
     Artists,
@@ -130,10 +135,13 @@ pub enum View {
     Releases(String),
 }
 impl View {
+    pub fn home(&self) -> bool {
+        matches!(self, Self::Home | Self::Music | Self::Podcasts)
+    }
     pub fn query(kind: Kind, text: &str) -> Self {
         let text = text.trim();
         if text.is_empty() {
-            Self::Saved
+            Self::Home
         } else if let Some((kind, id)) = link(text) {
             Self::Open(format!("spotify:{}:{id}", kind.path()))
         } else {
@@ -154,7 +162,7 @@ pub struct Cursor {
     kind: Kind,
     parent: Option<Collection>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Page {
     pub tracks: Vec<Track>,
     pub collections: Vec<Collection>,
@@ -374,6 +382,75 @@ impl Api {
             cursor = page.next.unwrap();
         }
     }
+    async fn section(&self, path: &str, kind: Kind, limit: &str) -> Result<Page> {
+        let body = self.get(path, &[("limit", limit)]).await?;
+        page(&body, kind, None)
+    }
+
+    // Keep the home feed separate from album and playlist pagination.
+    // Recently played can contain the same recording many times.
+    async fn home(&self, view: &View) -> Result<Page> {
+        use Kind::*;
+        let parts = match view {
+            View::Music => {
+                let (albums, artists, songs) = tokio::join!(
+                    self.section("me/albums", Album, "6"),
+                    self.section("me/top/artists", Artist, "5"),
+                    self.section("me/top/tracks", Track, "30")
+                );
+                vec![albums, artists, songs]
+            }
+            View::Podcasts => {
+                let (shows, episodes) = tokio::join!(
+                    self.section("me/shows", Show, "8"),
+                    self.section("me/episodes", Episode, "20")
+                );
+                vec![shows, episodes]
+            }
+            _ => {
+                let (playlists, shows, recent, saved) = tokio::join!(
+                    self.section("me/playlists", Playlist, "4"),
+                    self.section("me/shows", Show, "2"),
+                    self.section("me/player/recently-played", Track, "15"),
+                    self.section("me/tracks", Track, "10")
+                );
+                vec![playlists, shows, recent, saved]
+            }
+        };
+        let mut feed = Page::default();
+        let mut seen = std::collections::HashSet::new();
+        let mut error = None;
+        for result in parts {
+            match result {
+                Ok(items) => {
+                    feed.collections.extend(
+                        items
+                            .collections
+                            .into_iter()
+                            .filter(|c| seen.insert(c.uri.clone())),
+                    );
+                    feed.tracks.extend(
+                        items
+                            .tracks
+                            .into_iter()
+                            .filter(|t| seen.insert(t.id.clone())),
+                    );
+                }
+                Err(e) => {
+                    if error.is_none() {
+                        error = Some(e)
+                    }
+                }
+            }
+        }
+        if seen.is_empty()
+            && let Some(e) = error
+        {
+            return Err(e);
+        }
+        Ok(feed)
+    }
+
     pub async fn browse(&self, view: &View, cursor: Option<Cursor>) -> Result<Page> {
         if let Some(c) = cursor {
             let data = self.get(&c.path, &[]).await?;
@@ -382,6 +459,9 @@ impl Api {
         }
         let limited = &[("limit", "50")];
         let (kind, path) = match view {
+            View::Home | View::Music | View::Podcasts => return self.home(view).await,
+            View::Episodes => (Kind::Episode, "me/episodes"),
+            View::TopArtists => (Kind::Artist, "me/top/artists"),
             View::Saved => (Kind::Track, "me/tracks"),
             View::Playlists => (Kind::Playlist, "me/playlists"),
             View::Albums => (Kind::Album, "me/albums"),
