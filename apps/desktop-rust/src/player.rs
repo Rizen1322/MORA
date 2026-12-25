@@ -6,6 +6,8 @@ use crate::{
     wave::Play,
 };
 mod connect;
+mod queue;
+pub use queue::{Edit, next_index};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,9 @@ pub struct Playback {
     pub error: String,
     pub radio: Option<crate::radio::Session>,
     pub auto_radio_checked: bool,
+    pub repeat: crate::spotify::Repeat,
+    pub shuffled: bool,
+    undo: Option<Vec<Track>>,
     pub mix: Value,
     pub sound: audio::sound::Sound,
     pub last_transition: Option<(i64, Value)>,
@@ -40,6 +45,9 @@ impl Playback {
             error: String::new(),
             radio: None,
             auto_radio_checked: false,
+            repeat: Default::default(),
+            shuffled: false,
+            undo: None,
             mix: audio::mix_settings(&settings["automix"]),
             sound: audio::sound::Sound::read(&settings["sound"]),
             last_transition: None,
@@ -80,7 +88,11 @@ impl Playback {
                 let play = Play {
                     id: t.id.clone(),
                     at: self.started,
-                    played_ms: self.elapsed.as_millis() as i64,
+                    played_ms: if t.duration > 0. {
+                        (self.elapsed.as_millis() as i64).min((t.duration * 1000.).round() as i64)
+                    } else {
+                        self.elapsed.as_millis() as i64
+                    },
                     duration_ms: (t.duration * 1000.).round() as i64,
                     skipped: reason == "skip",
                 };
@@ -113,6 +125,7 @@ impl Playback {
         self.halt("stop");
         self.queue.clear();
         self.radio = None;
+        self.undo = None;
     }
     fn leave_current(&mut self, next: &Source, reason: &'static str) {
         if self.streaming() && matches!(next, Source::Spotify(_)) {
@@ -125,10 +138,13 @@ impl Playback {
         let Some(next) = queue.get(index) else { return };
         self.leave_current(&next.source, "skip");
         self.radio = None;
+        self.shuffled = false;
+        self.repeat = Default::default();
         self.queue = queue;
         self.select(index)
     }
     fn select(&mut self, index: usize) {
+        self.undo = None;
         self.index = index;
         self.auto_radio_checked = false;
         self.error.clear();
@@ -161,12 +177,26 @@ impl Playback {
         if self.streaming() && self.native().is_some_and(|sp| sp.step_remote(delta > 0)) {
             return;
         }
-        if delta == 1 && !self.paused && self.local.as_mut().is_some_and(audio::Session::next) {
+        if delta == 1
+            && !self.paused
+            && self.repeat != crate::spotify::Repeat::One
+            && self.local.as_mut().is_some_and(audio::Session::next)
+        {
             return;
         }
-        let i = (self.index as isize + delta).rem_euclid(self.queue.len() as isize) as usize;
-        self.leave_current(&self.queue[i].source.clone(), "skip");
-        self.select(i)
+        if delta == 1 {
+            if let Some(i) = next_index(&self.queue, self.index, self.repeat, true) {
+                self.jump(i)
+            } else {
+                self.halt("skip");
+                self.queue.clear();
+                self.radio = None;
+            }
+        } else if self.pos > 3. {
+            self.seek(0.);
+        } else {
+            self.jump(self.index.saturating_sub(1));
+        }
     }
     pub fn toggle(&mut self) {
         if self.current().is_none() {
@@ -240,7 +270,7 @@ impl Playback {
             return None;
         }
         let now = Instant::now();
-        if !self.paused && self.started != 0 {
+        if !self.paused && self.started != 0 && !self.loading() {
             self.elapsed += now - self.clock
         }
         self.clock = now;
@@ -255,14 +285,15 @@ impl Playback {
                     &self.sound,
                 )
             });
-            let events = match session.tick(&mut self.queue, store, self.paused, self.pos) {
-                Ok(events) => events,
-                Err(e) => {
-                    self.error = format!("Не удалось воспроизвести трек · {e}");
-                    self.stop();
-                    return None;
-                }
-            };
+            let events =
+                match session.tick(&mut self.queue, store, self.paused, self.pos, self.repeat) {
+                    Ok(events) => events,
+                    Err(e) => {
+                        self.error = format!("Не удалось воспроизвести трек · {e}");
+                        self.stop();
+                        return None;
+                    }
+                };
             for event in events {
                 match event {
                     Event::Position(pos) => {
@@ -273,6 +304,7 @@ impl Playback {
                     }
                     Event::Swapped(i) => {
                         self.auto_radio_checked = false;
+                        self.undo = None;
                         self.record("transition");
                         self.index = i;
                         self.pos = 0.;
@@ -299,9 +331,9 @@ impl Playback {
             }
         }
         if ended {
-            if self.index + 1 < self.queue.len() {
-                self.leave_current(&self.queue[self.index + 1].source.clone(), "finished");
-                self.select(self.index + 1)
+            if let Some(i) = next_index(&self.queue, self.index, self.repeat, false) {
+                self.leave_current(&self.queue[i].source.clone(), "finished");
+                self.select(i)
             } else {
                 self.halt("finished");
                 self.queue.clear();

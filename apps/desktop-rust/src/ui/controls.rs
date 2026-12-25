@@ -4,17 +4,24 @@ use crate::{
     radio::Channel,
     wave::{Diversity, Mode, Mood},
 };
+use crate::{player::Edit, spotify::Repeat};
 use mora_audio::plan::dj::STYLES;
 use serde_json::{Value, json};
 
 pub(super) enum Action {
     React(i8),
     SpotifySave(bool),
-    Enqueue,
+    Enqueue(bool),
+    Queue(Edit),
     Station(bool),
     Save,
 }
-pub(super) fn actions(ui: &mut Ui, t: &Track) -> Option<Action> {
+pub(super) fn actions(
+    ui: &mut Ui,
+    t: &Track,
+    p: &Playback,
+    index: Option<usize>,
+) -> Option<Action> {
     let mut action = None;
     let mut item = |title: &str, cmd: Action| {
         if ui.button(title).clicked() {
@@ -38,7 +45,23 @@ pub(super) fn actions(ui: &mut Ui, t: &Track) -> Option<Action> {
         },
         Action::React(if t.reaction < 0 { 0 } else { -1 }),
     );
-    item("В конец очереди", Action::Enqueue);
+    if p.can_edit() {
+        if let Some(i) = index {
+            if i > p.index + 1 {
+                item("Следующим", Action::Queue(Edit::Move(i, p.index + 1)));
+                item("Выше", Action::Queue(Edit::Move(i, i - 1)));
+            }
+            if i > p.index {
+                if i + 1 < p.queue.len() {
+                    item("Ниже", Action::Queue(Edit::Move(i, i + 1)));
+                }
+                item("Убрать из очереди", Action::Queue(Edit::Remove(i)));
+            }
+        } else {
+            item("Следующим", Action::Enqueue(true));
+        }
+    }
+    item("В конец очереди", Action::Enqueue(false));
     item("В медиатеку", Action::Save);
     if matches!(t.source, Source::Spotify(_)) {
         item("Сохранить в Spotify", Action::SpotifySave(true));
@@ -74,14 +97,45 @@ impl Mora {
                 }
             }
             Action::Station(artist) => self.play_station(t, artist),
-            Action::Enqueue => {
-                if self.player.current().is_none() {
-                    self.player.start(vec![t], 0)
-                } else {
-                    self.player.queue.push(t)
-                }
-            }
+            Action::Enqueue(next) => self.player.enqueue(t, next),
+            Action::Queue(edit) => self.player.edit(edit),
         }
+    }
+    pub(super) fn queue_menu(&mut self, ui: &mut Ui) {
+        let p = &mut self.player;
+        if !p.can_edit() {
+            return;
+        }
+        ui.menu_button("Порядок", |ui| {
+            if p.radio.is_none() {
+                if ui.selectable_label(p.shuffled, "Вперемешку").clicked() {
+                    p.shuffle();
+                }
+                for (value, label) in [
+                    (Repeat::Off, "Без повтора"),
+                    (Repeat::All, "Повторять очередь"),
+                    (Repeat::One, "Повторять трек"),
+                ] {
+                    ui.radio_value(&mut p.repeat, value, label);
+                }
+                ui.separator();
+            }
+            if ui
+                .add_enabled(
+                    p.index + 1 < p.queue.len(),
+                    Button::new("Очистить следующие"),
+                )
+                .clicked()
+            {
+                p.edit(Edit::Clear);
+            }
+            if ui
+                .add_enabled(p.can_undo(), Button::new("Отменить последнее изменение"))
+                .clicked()
+            {
+                p.edit(Edit::Undo);
+            }
+        });
     }
 
     pub(super) fn provider_controls(&mut self, ui: &mut Ui, kind: Catalog) {

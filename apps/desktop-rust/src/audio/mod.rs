@@ -32,6 +32,7 @@ pub fn mix_settings(saved: &Value) -> Value {
 
 struct Deck {
     index: usize,
+    track_id: String,
     token: String,
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
@@ -42,7 +43,9 @@ impl Deck {
         let cached = store.analysis(&t.hash).ok().flatten();
         Self {
             index,
-            token: format!("deck-{index}"),
+            track_id: t.id.clone(),
+            // Stale PCM reads for a removed queue entry must never feed its replacement.
+            token: format!("deck-{}", uuid::Uuid::new_v4()),
             pcm: None,
             job: Preparation::start(t, cached.is_none(), &store.accounts),
             analysis: Arc::new(cached.unwrap_or_default()),
@@ -167,10 +170,18 @@ impl Session {
             deck.index -= count
         }
     }
+    pub fn relocate(&mut self, index: usize) {
+        self.discard_preload();
+        self.index = index;
+        if let Some(deck) = &mut self.decks[self.front] {
+            deck.index = index;
+        }
+    }
     pub fn discard_preload(&mut self) {
         let slot = 1 - self.front;
         self.engine.command(json!({"cmd":"unload","deck":slot}));
         self.decks[slot] = None;
+        self.preferred_style = None;
         self.reset_plan();
     }
     pub fn reset_plan(&mut self) {
@@ -285,8 +296,19 @@ impl Session {
         store: &Store,
         paused: bool,
         mut position: f32,
+        repeat: crate::spotify::Repeat,
     ) -> Result<Vec<Event>, String> {
         let mut out = vec![];
+        // A queue edit can arrive between the last paint and a queued swap.
+        // Invalidate the old token before consuming events for its former index.
+        if !self.transitioning
+            && self.decks[1 - self.front].as_ref().is_some_and(|deck| {
+                crate::player::next_index(queue, self.index, repeat, false) != Some(deck.index)
+                    || queue[deck.index].id != deck.track_id
+            })
+        {
+            self.discard_preload();
+        }
         while let Ok(mut event) = self.engine.events.try_recv() {
             match event["type"].as_str().unwrap_or_default() {
                 "error" => {
@@ -308,7 +330,12 @@ impl Session {
                         out.push(Event::Position(position));
                     }
                 }
-                "transitionStart" => {
+                "transitionStart"
+                    if self
+                        .plan
+                        .as_ref()
+                        .is_some_and(|p| p["id"] == event["planId"]) =>
+                {
                     self.transitioning = true;
                     self.pending = None;
                 }
@@ -351,6 +378,7 @@ impl Session {
                 _ => {}
             }
         }
+        let next = crate::player::next_index(queue, self.index, repeat, false);
         for (slot, deck) in self.decks.iter_mut().enumerate() {
             let Some(d) = deck else { continue };
             let t = &mut queue[d.index];
@@ -397,11 +425,8 @@ impl Session {
             }
         }
         if !self.loading() && self.decks[1 - self.front].is_none() {
-            if let Some(next) = queue
-                .get(self.index + 1)
-                .filter(|t| !matches!(t.source, Source::Spotify(_)))
-            {
-                self.decks[1 - self.front] = Some(Deck::new(self.index + 1, next, store));
+            if let Some(i) = next.filter(|&i| !matches!(queue[i].source, Source::Spotify(_))) {
+                self.decks[1 - self.front] = Some(Deck::new(i, &queue[i], store));
             }
         }
         self.schedule(queue, position, store);

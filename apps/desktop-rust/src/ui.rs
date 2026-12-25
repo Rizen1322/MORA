@@ -224,6 +224,7 @@ impl Mora {
                             ui.label(&self.status);
                         }
                         if self.page == Page::Queue {
+                            self.queue_menu(ui);
                             self.mix_menu(ui);
                         }
                         if self.player.loading() {
@@ -438,7 +439,11 @@ impl Mora {
             if !ui.is_rect_visible(r) {
                 continue;
             }
-            let active = self.player.current().is_some_and(|s| s.source == t.source);
+            let active = if self.page == Page::Queue {
+                i == self.player.index
+            } else {
+                self.player.current().is_some_and(|s| s.source == t.source)
+            };
             let response = control(
                 ui,
                 r,
@@ -449,7 +454,9 @@ impl Mora {
                 play = Some(i)
             }
             response.context_menu(|ui| {
-                if let Some(cmd) = controls::actions(ui, t) {
+                if let Some(cmd) =
+                    controls::actions(ui, t, &self.player, (self.page == Page::Queue).then_some(i))
+                {
                     action = Some(((*t).clone(), cmd));
                 }
             });
@@ -496,6 +503,8 @@ impl Mora {
         } else if let Some(i) = play {
             if self.page == Page::Online(Catalog::Wave) {
                 self.start_wave(i);
+            } else if self.page == Page::Queue {
+                self.player.jump(i);
             } else {
                 self.player.start(visible.into_iter().cloned().collect(), i);
             }

@@ -266,6 +266,7 @@ impl Mora {
         }
         let left = self.player.queue.len().saturating_sub(self.player.index);
         if self.player.radio.is_none()
+            && self.player.repeat == crate::spotify::Repeat::Off
             && self.wave_settings.continue_radio
             && !self.player.auto_radio_checked
             && left == 1
