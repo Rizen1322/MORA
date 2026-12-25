@@ -33,6 +33,8 @@ pub(super) struct Editor {
     preview: bool,
     code: String,
     message: String,
+    message_error: bool,
+    include_profile_in_prompt: bool,
     plugin: String,
     plugin_status: String,
     drag: bool,
@@ -372,24 +374,81 @@ impl Editor {
             if resp.clicked() && self.tab != tab {
                 self.tab = tab;
                 self.message.clear();
+                self.message_error = false;
             }
             p.x += w + 4.;
         }
     }
 
     fn code_editor(&mut self, ui: &mut Ui, cfg: &mut Config) {
-        ui.label("Профиль MORA V2 или CSS для :root, html, body, .app, .home-page и .full-player. Поддерживаются цвета HEX, rgb(), rgba(), переменные палитры и радиусы в px. Произвольные селекторы и анимации CSS не выполняются.");
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        Frame::NONE
+            .fill(c.panel)
+            .corner_radius(16)
+            .stroke(Stroke::new(1_f32, c.accent.gamma_multiply(0.28)))
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width((w - 32.).max(1.));
+                ui.spacing_mut().item_spacing.y = 8.;
+                ui.label(
+                    RichText::new("Оформление через нейросеть")
+                        .strong()
+                        .size(15.)
+                        .color(c.primary),
+                );
+                ui.label(
+                    RichText::new(
+                        "1. Скопируйте промпт и опишите желаемый стиль в любом ИИ-чате.\n2. Вставьте полученный CSS или JSON в поле ниже.\n3. Нажмите «Проверить» или «Применить» (поддерживаются блоки ```css / ```json).",
+                    )
+                    .size(12.5)
+                    .color(c.text),
+                );
+                ui.checkbox(
+                    &mut self.include_profile_in_prompt,
+                    "Прикрепить текущий профиль к промпту",
+                );
+                let btn_w = (ui.available_width()).min(286.);
+                let r = row(ui, btn_w, 36.);
+                if solid_button(
+                    ui,
+                    r,
+                    "copy-ai-prompt",
+                    icon::SPARKLE,
+                    "Скопировать промпт для нейросети",
+                    true,
+                    true,
+                ) {
+                    let mut prompt = String::from(AI_STYLE_PROMPT);
+                    if self.include_profile_in_prompt
+                        && let Ok(json) = serde_json::to_string_pretty(cfg)
+                    {
+                        prompt.push_str("\n\nТЕКУЩИЙ ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ:\n");
+                        prompt.push_str(&json);
+                    }
+                    ui.ctx().copy_text(prompt);
+                    self.message = "Промпт для нейросети скопирован в буфер обмена".into();
+                    self.message_error = false;
+                }
+            });
+
+        ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Загрузить текущий JSON").clicked() {
                 self.code = serde_json::to_string_pretty(cfg).unwrap_or_default();
+                self.message.clear();
+                self.message_error = false;
+            }
+            if ui.button("Открыть CSS").clicked() {
+                self.code = cfg.custom_css.clone();
+                self.message.clear();
+                self.message_error = false;
             }
             if ui.button("Скопировать профиль").clicked() {
                 ui.ctx()
                     .copy_text(serde_json::to_string_pretty(cfg).unwrap_or_default());
                 self.message = "Профиль скопирован".into();
-            }
-            if ui.button("Открыть CSS").clicked() {
-                self.code = cfg.custom_css.clone();
+                self.message_error = false;
             }
         });
         ui.add(
@@ -398,29 +457,128 @@ impl Editor {
                 .desired_rows(12)
                 .desired_width(ui.available_width())
                 .char_limit(262144)
-                .hint_text(":root { --accent: #ff6b8b; }"),
+                .hint_text(":root { --accent: #ff6b8b; --bg: #0c0e14; --mora-radius: 16px; }"),
         );
         ui.horizontal_wrapped(|ui| {
             if ui.button("Применить").clicked() {
-                self.message = match import_style(&self.code, cfg) {
-                    Ok(0) => "Изменения применены".into(),
-                    Ok(n) => format!("Стиль применён частично. Пропущено правил и свойств — {n}"),
-                    Err(e) => e.to_string(),
-                };
+                match import_style(&self.code, cfg) {
+                    Ok(0) => {
+                        self.message = "Стиль применён".into();
+                        self.message_error = false;
+                    }
+                    Ok(n) => {
+                        let details = css::Rules::parse(&cfg.custom_css).skipped_items;
+                        self.message = if details.is_empty() {
+                            format!("Стиль применён частично. Пропущено правил и свойств: {n}")
+                        } else {
+                            format!(
+                                "Стиль применён частично (пропущено {n}): {}",
+                                details.join(", ")
+                            )
+                        };
+                        self.message_error = false;
+                    }
+                    Err(e) => {
+                        self.message = e.into();
+                        self.message_error = true;
+                    }
+                }
+            }
+            if ui.button("Проверить").clicked() {
+                match inspect_style(&self.code) {
+                    Ok((0, kind)) => {
+                        self.message = format!("Проверка пройдена ({kind})");
+                        self.message_error = false;
+                    }
+                    Ok((n, kind)) => {
+                        let details = css::Rules::parse(&self.code).skipped_items;
+                        self.message = if details.is_empty() {
+                            format!("{kind}: будет пропущено правил/свойств — {n}")
+                        } else {
+                            format!("{kind}: будет пропущено {n} ({})", details.join(", "))
+                        };
+                        self.message_error = false;
+                    }
+                    Err(e) => {
+                        self.message = e.into();
+                        self.message_error = true;
+                    }
+                }
             }
             ui.checkbox(&mut cfg.css_enabled, "Использовать CSS");
             if ui.button("Удалить CSS").clicked() {
                 cfg.custom_css.clear();
                 self.code.clear();
                 self.message.clear();
+                self.message_error = false;
             }
         });
-        ui.label(&self.message);
+        if !self.message.is_empty() {
+            ui.label(
+                RichText::new(&self.message)
+                    .size(12.5)
+                    .color(if self.message_error { c.glow } else { c.soft }),
+            );
+        }
     }
 }
 
+const AI_STYLE_PROMPT: &str = r##"Ты дизайнер темы для нативного десктопного музыкального плеера MORA (Rust / egui, редактор оформления V2).
+Ниже пользователь опишет желаемый стиль. Верни ТОЛЬКО один готовый результат — либо чистый CSS, либо JSON-профиль MORA V2, без пояснений.
+
+ФОРМАТ 1 — CSS (если просят цвета, тему, скругления или палитру):
+- Поддерживаемые селекторы: :root, html, body, .app, .home-page, .full-player, .player, .sidebar, .dock, .wave-page, :root[data-theme="dark"], :root[data-theme="amoled"], :root[data-theme="light"], :root[data-theme="dynamic"].
+- Поддерживаемые переменные цветов (HEX #rgb/#rrggbb/#rrggbbaa, rgb(), rgba(), hsl(), hsla(), var(--...)):
+  --accent (основной акцент), --accent-soft (мягкий текст/акцент), --on-accent (текст на акцентных кнопках), --glow (свечение/ошибки),
+  --bg (общий фон, алиас background-color), --line (границы, алиас border-color),
+  --text (основной текст, алиас color), --text-2 (вторичный текст), --text-3 (приглушённый текст, алиас --muted),
+  --surface-1 (карточки, алиас --card), --surface-2 (панели, алиас --panel), --surface-3 (контролы), --surface-4 (hover).
+- Поддерживаемые радиусы (в px или rem, 0..36px): --mora-radius (скругление карточек/панелей), --radius-art (скругление обложек).
+- НЕ используй произвольные селекторы, градиенты, тени, шрифты, @keyframes, url(), display/position/padding — они не выполняются в нативном рендерере.
+
+ФОРМАТ 2 — JSON-профиль MORA V2 (если просят изменить ещё и макет, фон плеера, шрифты или блоки):
+Обязательно "version": 2. Поля (все необязательные, camelCase):
+- "preset": "studio" | "yandex-clean" | "vinyl-club" | "minimal" | "neon-studio" | "warm-analog"
+- "scrubberStyle": "bar" | "waveform" | "minimal"
+- "layout": {
+    "coverPosition": "left" | "right" | "center" | "ambient",
+    "coverRadius": 0..36,
+    "showCover": bool, "showVinyl": bool, "showAutomixPill": bool, "showBackdrop": bool,
+    "backdropStyle": "shader" | "cover" | "amoled" | "spectrum" | "aurora" | "gradient-ascii" | "neon-glyphs" | "pattern-waves" | "micro-slats",
+    "backdropReaction": 0..100, "showVolume": bool, "showControlPanel": bool,
+    "fontFamily": "inherit" | "system" | "grotesk" | "mono" | "serif",
+    "accent": "#rrggbb"
+  }
+- "app": { "fontFamily": "inherit"|"system"|"grotesk"|"mono"|"serif", "radius": 0..36, "glassBlur": 0..32, "ambientIntensity": 0..100 }
+- "customVars": { "--accent": "#...", ... }, "customCss": "...", "cssEnabled": true
+
+ЗАПРОС ПОЛЬЗОВАТЕЛЯ:
+"##;
+
+fn inspect_style(s: &str) -> Result<(usize, &'static str), &'static str> {
+    let s = css::strip_code_fence(s);
+    if s.len() > 256 * 1024 {
+        return Err("Профиль больше 256 КБ");
+    }
+    if !s.starts_with('{') {
+        let rules = css::Rules::parse(s);
+        if rules.is_empty() {
+            return Err("Нет поддерживаемых цветов или радиусов CSS.");
+        }
+        return Ok((rules.skipped, "CSS"));
+    }
+    let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| "Проверьте синтаксис JSON")?;
+    if raw["version"] != 2 {
+        return Err("Нужен профиль MORA версии 2");
+    }
+    let mut profile: Config =
+        serde_json::from_value(raw).map_err(|_| "Неизвестный параметр в профиле")?;
+    profile.normalize();
+    Ok((css::Rules::parse(&profile.custom_css).skipped, "JSON V2"))
+}
+
 fn import_style(s: &str, cfg: &mut Config) -> Result<usize, &'static str> {
-    let s = s.trim();
+    let s = css::strip_code_fence(s);
     if s.len() > 256 * 1024 {
         return Err("Профиль больше 256 КБ");
     }

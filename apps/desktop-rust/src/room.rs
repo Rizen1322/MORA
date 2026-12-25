@@ -77,9 +77,12 @@ pub struct Session {
     pub more: bool,
     pub shared_wave: bool,
     offset: i64,
+    best_rtt: i64,
     tick: Instant,
     command_seq: u64,
     sent: Option<sync::Sent>,
+    was_loading: bool,
+    last_seek: Option<Instant>,
 }
 
 impl View {
@@ -149,12 +152,15 @@ impl Session {
         let (kind, body) = if let Some((kind, body)) = self.actions.pop_front() {
             (kind, Some(body))
         } else {
-            if Instant::now() < self.tick {
+            let urgent = self.host() && self.has_urgent_sync(player);
+            if !urgent && Instant::now() < self.tick {
                 return None;
             }
             self.tick = Instant::now() + Duration::from_millis(330);
             if let Some(sync) = self.sync_body(player) {
                 ("sync", Some(sync))
+            } else if urgent {
+                return None;
             } else {
                 ("", None)
             }
@@ -320,7 +326,7 @@ impl Room {
                     if matches!(kind, "" | "sync") {
                         s.reconnecting = true;
                         s.sent = None;
-                        s.tick = Instant::now() + Duration::from_secs(3);
+                        s.tick = Instant::now() + Duration::from_secs(1);
                     }
                     if matches!(failure, Failure::Status(404)) || matches!(kind, "close" | "leave")
                     {
@@ -333,6 +339,7 @@ impl Room {
             }
         }
         if let Some(s) = &mut self.session {
+            s.follow(player, tracks);
             if let Some((kind, call)) = s.next_call(player) {
                 let relay = s.relay.clone();
                 self.send(ctx, relay, kind, call);
@@ -340,7 +347,7 @@ impl Room {
                 ctx.request_repaint_after(
                     s.tick
                         .saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(250)),
+                        .min(Duration::from_millis(120)),
                 );
             }
         }
@@ -415,7 +422,10 @@ impl Room {
                 actions: VecDeque::new(),
                 ping: reply.rtt_ms,
                 offset: reply.offset.unwrap_or_default(),
+                best_rtt: reply.rtt_ms.max(0),
                 sent: None,
+                was_loading: false,
+                last_seek: None,
                 expanded: false,
                 give_host: None,
                 more: false,
@@ -456,11 +466,12 @@ impl Room {
         s.reconnecting = false;
         s.ping = reply.rtt_ms;
         if let Some(x) = reply.offset {
-            s.offset = (s.offset * 3 + x * 2) / 5
+            s.update_offset(x, reply.rtt_ms);
         }
         s.apply(view, player, tracks);
         if kind.is_empty() {
-            s.tick = Instant::now() + Duration::from_millis(1150)
+            let interval_ms = if s.view.playback.playing { 500 } else { 750 };
+            s.tick = Instant::now() + Duration::from_millis(interval_ms);
         }
         Ok(())
     }

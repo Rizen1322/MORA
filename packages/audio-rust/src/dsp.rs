@@ -57,6 +57,7 @@ fn peaking(sr: f64, f: f64, gain: f64) -> Coefs {
         1. - alpha / a,
     )
 }
+#[allow(dead_code)]
 fn magnitude(c: Coefs, sr: f64, f: f64) -> f64 {
     let w = 2. * PI * f / sr;
     let (cr, ci, c2r, c2i) = (w.cos(), -w.sin(), (2. * w).cos(), -(2. * w).sin());
@@ -93,6 +94,7 @@ struct Splitter {
     b: [Biquad; 11],
 }
 impl Splitter {
+    #[allow(dead_code)]
     fn new(sr: f64) -> Self {
         Self::with_crossover(sr, 180.)
     }

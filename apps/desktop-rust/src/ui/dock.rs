@@ -373,25 +373,37 @@ impl Mora {
                     }
                     let reaction = self.player.current().map_or(0, |t| t.reaction);
                     let dislike = if reaction < 0 {
-                        "Отменить «Не нравится»"
+                        crate::i18n::tr("Отменить «Не нравится»", "Undo dislike")
                     } else {
-                        "Не нравится"
+                        crate::i18n::tr("Не нравится", "Dislike")
                     };
                     if m.item(icon::HEART_BREAK, dislike) {
                         action = Some(controls::Action::React(if reaction < 0 { 0 } else { -1 }));
                     } else if full {
-                        if reaction >= 0 && m.item(icon::RADIO, "Похожее на этот трек")
+                        if reaction >= 0
+                            && m.item(
+                                icon::RADIO,
+                                crate::i18n::tr("Похожее на этот трек", "Similar to this track"),
+                            )
                         {
                             action = Some(controls::Action::Station(false));
                         } else {
                             return None;
                         }
-                    } else if m.item(icon::MICROPHONE_STAGE, "Текст песни") {
+                    } else if m.item(
+                        icon::MICROPHONE_STAGE,
+                        crate::i18n::tr("Текст песни", "Lyrics"),
+                    ) {
                         self.show_lyrics(!self.lyrics.open);
-                    } else if m.item(icon::ENVELOPE_SIMPLE, "Музыкальная открытка")
-                    {
+                    } else if m.item(
+                        icon::ENVELOPE_SIMPLE,
+                        crate::i18n::tr("Музыкальная открытка", "Music postcard"),
+                    ) {
                         self.open_postcard();
-                    } else if m.item(icon::SLIDERS_HORIZONTAL, "Звук") {
+                    } else if m.item(
+                        icon::SLIDERS_HORIZONTAL,
+                        crate::i18n::tr("Звук", "Sound"),
+                    ) {
                         self.toggle_sound();
                     } else {
                         if self.shell.appearance.dock.show_mix_controls != Some(false)
@@ -404,14 +416,22 @@ impl Mora {
                                 Section::Mix,
                             );
                         }
-                        if m.item(icon::USERS_THREE, "Совместное прослушивание")
-                        {
+                        if m.item(
+                            icon::USERS_THREE,
+                            crate::i18n::tr("Совместное прослушивание", "Listen together"),
+                        ) {
                             self.navigate(Page::Room);
                         } else if self.shell.room.active_code().is_some()
-                            && m.item(icon::HEART, "Отправить сердце в комнату")
+                            && m.item(
+                                icon::HEART,
+                                crate::i18n::tr("Отправить сердце в комнату", "Send heart to room"),
+                            )
                         {
                             self.shell.room.react("❤️");
-                        } else if m.item(icon::PICTURE_IN_PICTURE, "Мини-плеер") {
+                        } else if m.item(
+                            icon::PICTURE_IN_PICTURE,
+                            crate::i18n::tr("Мини-плеер", "Mini player"),
+                        ) {
                             self.shell.mini.open(m.ui.ctx());
                         } else {
                             self.widgets(m.ui, "player-bar");
@@ -440,9 +460,9 @@ impl Mora {
             icon::SPEAKER_HIGH
         };
         let tip = if muted {
-            "Включить звук"
+            crate::i18n::tr("Включить звук", "Unmute")
         } else {
-            "Выключить звук"
+            crate::i18n::tr("Выключить звук", "Mute")
         };
         if icon_button(ui, p, tip, icon, 20., muted).clicked() {
             self.toggle_mute();
@@ -485,10 +505,10 @@ impl Mora {
         let wave = pstate.radio.as_ref().is_some_and(|r| !r.starting());
         let mut change = None;
         for (x, name, glyph, active) in [
-            (-90., "Вперемешку", icon::SHUFFLE, shuffle),
+            (-90., crate::i18n::tr("Вперемешку", "Shuffle"), icon::SHUFFLE, shuffle),
             (
                 90.,
-                "Повтор",
+                crate::i18n::tr("Повтор", "Repeat"),
                 if repeat == Repeat::One {
                     icon::REPEAT_ONCE
                 } else {

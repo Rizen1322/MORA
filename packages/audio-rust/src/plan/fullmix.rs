@@ -83,6 +83,7 @@ pub fn lead_band_retention(p: &Value, deck: &str, t: f64) -> f64 {
 struct Power {
     total: f64,
     low: f64,
+    #[allow(dead_code)]
     mid: f64,
 }
 fn deck_power(p: &Value, an: &Value, deck: &str, t: f64) -> Option<Power> {

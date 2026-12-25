@@ -7,8 +7,8 @@ mod recommendations;
 
 fn channel_name(channel: Channel) -> &'static str {
     match channel {
-        Channel::Own => "Моя коллекция",
-        Channel::Yandex => "Яндекс Музыка",
+        Channel::Own => crate::i18n::tr("Моя коллекция", "My Collection"),
+        Channel::Yandex => crate::i18n::tr("Яндекс Музыка", "Yandex Music"),
         _ => channel.name(),
     }
 }
@@ -17,14 +17,18 @@ fn greeting() -> &'static str {
     let now =
         ::time::OffsetDateTime::now_local().unwrap_or_else(|_| ::time::OffsetDateTime::now_utc());
     match now.hour() {
-        0..=4 => "Доброй ночи",
-        5..=11 => "Доброе утро",
-        12..=17 => "Добрый день",
-        _ => "Добрый вечер",
+        0..=4 => crate::i18n::tr("Доброй ночи", "Good night"),
+        5..=11 => crate::i18n::tr("Доброе утро", "Good morning"),
+        12..=17 => crate::i18n::tr("Добрый день", "Good afternoon"),
+        _ => crate::i18n::tr("Добрый вечер", "Good evening"),
     }
 }
 
 pub(super) fn count_text(n: usize) -> String {
+    if crate::i18n::locale() == crate::i18n::Locale::En {
+        let noun = if n == 1 { "track" } else { "tracks" };
+        return format!("{n} {noun}");
+    }
     let noun = match (n % 100, n % 10) {
         (11..=14, _) => "треков",
         (_, 1) => "трек",
@@ -328,7 +332,7 @@ impl Mora {
                 bold(
                     ui,
                     heading.min + vec2(0., 25. + size * 0.57),
-                    "Главная",
+                    crate::i18n::tr("Главная", "Home"),
                     size,
                     c.primary,
                     w,
@@ -359,7 +363,7 @@ impl Mora {
         let empty = self.shell.home.total == 0;
         ui.add_space(if empty { 22. } else { 25. });
         if !empty {
-            section(ui, "Добавить ещё", "");
+            section(ui, crate::i18n::tr("Добавить ещё", "Add more"), "");
             ui.add_space(8.);
         }
         self.import_actions(ui, empty);
@@ -374,7 +378,16 @@ impl Mora {
             0.
         };
         let width = (ui.available_width() - 2. * pad).max(1.);
-        let text=ui.painter().layout("Перетащите сюда аудиофайлы или добавьте папку, чтобы слушать свою коллекцию и сводить треки с AutoMix.".into(),FontId::proportional(14.),c.text,width.min(510.));
+        let text = ui.painter().layout(
+            crate::i18n::tr(
+                "Перетащите сюда аудиофайлы или добавьте папку, чтобы слушать свою коллекцию и сводить треки с AutoMix.",
+                "Drag audio files here or add a folder to listen to your collection and mix tracks with AutoMix.",
+            )
+            .into(),
+            FontId::proportional(14.),
+            c.text,
+            width.min(510.),
+        );
         let y = if empty {
             125_f32.max(84. + text.size().y)
         } else {
@@ -383,13 +396,17 @@ impl Mora {
         let controls = [
             (
                 icon::UPLOAD_SIMPLE,
-                "Выбрать файлы",
+                crate::i18n::tr("Выбрать файлы", "Choose files"),
                 if empty { 178. } else { 156. },
             ),
-            (icon::FOLDER_OPEN, "Папку", if empty { 112. } else { 95. }),
+            (
+                icon::FOLDER_OPEN,
+                crate::i18n::tr("Папку", "Folder"),
+                if empty { 112. } else { 95. },
+            ),
             (
                 icon::HARD_DRIVES,
-                "Папка на диске",
+                crate::i18n::tr("Папка на диске", "Folder on disk"),
                 if empty { 178. } else { 156. },
             ),
         ];
@@ -416,7 +433,7 @@ impl Mora {
             bold(
                 ui,
                 p + vec2(0., 12.),
-                "Добавьте свою музыку",
+                crate::i18n::tr("Добавьте свою музыку", "Add your music"),
                 18.,
                 c.primary,
                 width,

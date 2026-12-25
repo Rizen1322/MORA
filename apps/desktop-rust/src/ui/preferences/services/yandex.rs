@@ -85,30 +85,48 @@ impl Mora {
                     if button(
                         ui,
                         icon::MUSIC_NOTES,
-                        "Открыть каталог Яндекса",
+                        crate::i18n::tr("Открыть каталог Яндекса", "Open Yandex catalog"),
                         true,
                         ready,
                     ) {
                         self.navigate(Page::Online(Catalog::Yandex));
                     }
-                    if button(ui, icon::USERS, "Сменить аккаунт", false, ready) {
+                    if button(
+                        ui,
+                        icon::USERS,
+                        crate::i18n::tr("Сменить аккаунт", "Switch account"),
+                        false,
+                        ready,
+                    ) {
                         self.ya_account.open(self.ya_login.saved);
                     }
                     if self.ya_account.current.is_none()
                         && !self.ya_account.busy()
-                        && button(ui, icon::USER, "Проверить профиль", false, ready)
+                        && button(
+                            ui,
+                            icon::USER,
+                            crate::i18n::tr("Проверить профиль", "Verify profile"),
+                            false,
+                            ready,
+                        )
                     {
                         self.ya_account
                             .verify(self.store.accounts.yandex.as_deref());
                     }
-                    if button(ui, icon::SIGN_OUT, "Выйти", false, ready) {
+                    if button(
+                        ui,
+                        icon::SIGN_OUT,
+                        crate::i18n::tr("Выйти", "Sign out"),
+                        false,
+                        ready,
+                    ) {
                         self.clear_provider(Catalog::Yandex);
                         self.shell.prefs.sources = Default::default();
                         self.store.accounts.yandex = None;
                         self.ya_login.forget();
                         self.save_settings();
                     }
-                } else if button(ui, "", "Подключить", true, ready) {
+                } else if button(ui, "", crate::i18n::tr("Подключить", "Connect"), true, ready) {
                     self.ya_account.open(self.ya_login.saved)
                 }
             });
@@ -117,7 +135,7 @@ impl Mora {
                 let mut remember = self.ya_login.saved;
                 if toggle(
                     ui,
-                    "Запомнить вход на этом устройстве",
+                    crate::i18n::tr("Запомнить вход на этом устройстве", "Remember sign-in on this device"),
                     "",
                     &mut remember,
                     ready,
@@ -157,11 +175,11 @@ impl Mora {
         ui.set_width(ui.available_width());
         let account = &mut self.ya_account;
         let title = if account.candidate.is_some() {
-            "Подтвердите аккаунт"
+            crate::i18n::tr("Подтвердите аккаунт", "Confirm account")
         } else if connected {
-            "Смена аккаунта Яндекса"
+            crate::i18n::tr("Смена аккаунта Яндекса", "Switch Yandex account")
         } else {
-            "Вход в Яндекс Музыку"
+            crate::i18n::tr("Вход в Яндекс Музыку", "Sign in to Yandex Music")
         };
         let r = row(ui, ui.available_width(), 26.);
         bold(ui, r.left_center(), title, 16., c.primary, r.width());

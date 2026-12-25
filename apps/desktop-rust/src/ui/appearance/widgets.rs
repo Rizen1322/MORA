@@ -201,6 +201,10 @@ impl Editor {
             if ui.button("Пример").clicked(){
                 self.plugin=r#"{"id":"track-info","name":"Сейчас играет","widget":{"slot":"home","title":"Сейчас играет","template":"{{artist}} · {{title}} · {{time}} / {{duration}}"}}"#.into();
             }
+            if ui.button("Промпт для ИИ-виджета").clicked() {
+                ui.ctx().copy_text(AI_WIDGET_PROMPT.to_string());
+                self.plugin_status = "Промпт для ИИ-виджета скопирован".into();
+            }
         });
         if !self.plugin_status.is_empty() {
             ui.label(&self.plugin_status);
@@ -225,3 +229,17 @@ impl Editor {
         }
     }
 }
+
+const AI_WIDGET_PROMPT: &str = r#"Создай JSON-виджет для нативного плеера MORA. Верни ТОЛЬКО валидный JSON без Markdown и пояснений:
+{
+  "id": "my-widget",
+  "name": "Название виджета",
+  "version": "1.0.0",
+  "widget": {
+    "slot": "home" | "player" | "dock",
+    "title": "Заголовок",
+    "template": "Текст с переменными: {{title}}, {{artist}}, {{album}}, {{time}}, {{duration}}, {{state}}, {{queue_len}}, {{bpm}}"
+  }
+}
+ЗАДАЧА ПОЛЬЗОВАТЕЛЯ:
+"#;

@@ -132,10 +132,68 @@ pub(super) struct Sent {
     ids: Vec<String>,
     playing: bool,
     position: f32,
+    speed: f32,
     at: Instant,
 }
 
+fn effective_speed(player: &Playback) -> f32 {
+    if player.streaming() {
+        1.
+    } else {
+        player
+            .sound
+            .mode
+            .map(|m| m.playback)
+            .unwrap_or(player.sound.playback)
+            .speed
+            .clamp(0.5, 2.) as f32
+    }
+}
+
 impl Session {
+    pub(super) fn update_offset(&mut self, sample: i64, rtt_ms: i64) {
+        let rtt = rtt_ms.max(0);
+        if self.best_rtt == 0 || rtt <= self.best_rtt + 80 {
+            self.best_rtt = if self.best_rtt == 0 {
+                rtt
+            } else {
+                self.best_rtt.min(rtt)
+            };
+            self.offset = (self.offset * 3 + sample * 2) / 5;
+        } else if rtt <= self.best_rtt + 300 {
+            self.offset = (self.offset * 9 + sample) / 10;
+        } else {
+            // Slowly relax best_rtt so network route changes can still adapt.
+            self.best_rtt = self.best_rtt.saturating_add(5);
+        }
+    }
+
+    pub(super) fn has_urgent_sync(&self, player: &Playback) -> bool {
+        let Some(last) = &self.sent else {
+            return true;
+        };
+        let mut rows = player
+            .queue
+            .iter()
+            .skip(player.index)
+            .take(if self.sync { 7 } else { 0 });
+        let current = rows.next();
+        let playing = current.is_some() && !player.paused;
+        let position = if current.is_some() { player.pos } else { 0. };
+        let speed = effective_speed(player);
+        let ids: Vec<String> = current
+            .into_iter()
+            .chain(rows)
+            .map(|t| t.id.clone())
+            .collect();
+        if last.ids != ids || last.playing != playing || (last.speed - speed).abs() > 0.02 {
+            return true;
+        }
+        let elapsed = last.at.elapsed().as_secs_f32();
+        let expected = last.position + if playing { elapsed * speed } else { 0. };
+        (position - expected).abs() >= 0.30
+    }
+
     pub(super) fn sync_body(&mut self, player: &Playback) -> Option<Value> {
         if !self.host() {
             return None;
@@ -148,6 +206,7 @@ impl Session {
         let current = rows.next();
         let playing = current.is_some() && !player.paused;
         let position = if current.is_some() { player.pos } else { 0. };
+        let speed = effective_speed(player);
         let ids = current
             .iter()
             .copied()
@@ -156,11 +215,12 @@ impl Session {
             .collect::<Vec<_>>();
         if let Some(last) = &self.sent {
             let elapsed = last.at.elapsed().as_secs_f32();
-            let expected = last.position + if playing { elapsed } else { 0. };
+            let expected = last.position + if playing { elapsed * speed } else { 0. };
             if last.ids == ids
                 && playing == last.playing
-                && elapsed < 12.
-                && (position - expected).abs() < 0.45
+                && (last.speed - speed).abs() <= 0.02
+                && elapsed < 5.
+                && (position - expected).abs() < 0.30
             {
                 return None;
             }
@@ -169,6 +229,7 @@ impl Session {
             ids,
             playing,
             position,
+            speed,
             at: Instant::now(),
         });
         let mut body = current
@@ -177,6 +238,7 @@ impl Session {
         let upcoming = rows.filter_map(share).collect::<Vec<_>>();
         body["sharedWave"] = json!(self.shared_wave);
         body["positionSec"] = json!(position);
+        body["speed"] = json!(speed);
         body["playing"] = json!(playing && !body["trackId"].is_null());
         body["nextTrack"] = json!(upcoming.first());
         body["upcoming"] = json!(upcoming);
@@ -243,18 +305,27 @@ impl Session {
         {
             if !player.error.is_empty() {
                 self.unavailable = true;
+                self.was_loading = false;
                 return;
             }
             if player.loading() {
+                self.was_loading = true;
                 return;
             }
-            if (player.pos - position).abs() > 1.2 {
-                player.seek(position)
+            let just_loaded = std::mem::take(&mut self.was_loading);
+            let drift = (player.pos - position).abs();
+            let cooldown_ok = self
+                .last_seek
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500));
+            if (just_loaded && drift > 0.25) || drift > 2.0 || (cooldown_ok && drift > 0.55) {
+                player.seek(position);
+                self.last_seek = Some(Instant::now());
             }
             if player.paused == p.playing {
                 player.toggle()
             }
         } else if p.playing {
+            self.was_loading = true;
             let mut queue = vec![t];
             for song in self
                 .view
@@ -270,6 +341,7 @@ impl Session {
                 }
             }
             player.start_at(queue, 0, position);
+            self.last_seek = Some(Instant::now());
         } else if !player.paused {
             player.toggle();
         }

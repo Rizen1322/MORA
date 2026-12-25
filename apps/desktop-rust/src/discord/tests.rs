@@ -119,3 +119,17 @@ fn timestamps_respect_speed_and_seeking_pause_and_preview_privacy() {
     assert_eq!(display("а", ""), "а ");
     assert!(display(&"🟢".repeat(75), "").len() <= 128);
 }
+
+#[test]
+fn fallback_cover_accepts_itunes_and_deezer_cdn_and_shows_small_logo() {
+    let cfg = Presence::new(&json!({"discordRpc":true})).settings;
+    let mut p = playing();
+    p.queue[0].cover = Some("file:///C:/music/cover.jpg".into());
+    let itunes = "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/ab/cd/ef/600x600bb.jpg";
+    let deezer = "https://e-cdns-images.dzcdn.net/images/cover/abc123/500x500-000000-80-0-0.jpg";
+    for url in [itunes, deezer] {
+        let v = activity_with_cover(&p, cfg, 120000, Some(url));
+        assert_eq!(v["assets"]["large_image"], url);
+        assert_eq!(v["assets"]["small_image"], LOGO);
+    }
+}

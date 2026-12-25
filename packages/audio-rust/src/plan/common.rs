@@ -133,6 +133,7 @@ pub fn output_time_at(p: &[[f64; 2]], delta: f64, limit: f64) -> f64 {
     }
     (lo + hi) / 2.
 }
+#[allow(dead_code)]
 pub fn curve_mean(curve: &[f64], rate: f64, a: f64, b: f64) -> f64 {
     let lo = (a * rate).floor().max(0.).min(curve.len() as f64) as usize;
     let hi = (b * rate)

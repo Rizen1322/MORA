@@ -28,7 +28,7 @@ pub(crate) struct Tray {
     favorite: MenuItem,
     volume: Submenu,
     compact: MenuItem,
-    last: Option<(String, bool, bool, u8, bool)>,
+    last: Option<(String, bool, bool, u8, bool, crate::i18n::Locale)>,
 }
 
 impl Tray {
@@ -56,10 +56,10 @@ impl Tray {
         let icon = Icon::from_rgba(image.to_vec(), image.width(), image.height()).ok()?;
         let item = |id, label| MenuItem::with_id(id, label, true, None);
         let title = MenuItem::new("MORA", false, None);
-        let play = item("play", "Продолжить");
-        let favorite = item("like", "Нравится");
-        let compact = item("mini", "Мини-плеер");
-        let volume = Submenu::new("Громкость", true);
+        let play = item("play", crate::i18n::tr("Продолжить", "Resume"));
+        let favorite = item("like", crate::i18n::tr("Нравится", "Like"));
+        let compact = item("mini", crate::i18n::tr("Мини-плеер", "Mini player"));
+        let volume = Submenu::new(crate::i18n::tr("Громкость", "Volume"), true);
         for n in [100, 75, 50, 25] {
             volume
                 .append(&MenuItem::with_id(
@@ -71,21 +71,24 @@ impl Tray {
                 .ok()?;
         }
         volume
-            .append(&item("mute", "Включить / выключить звук"))
+            .append(&item(
+                "mute",
+                crate::i18n::tr("Включить / выключить звук", "Mute / unmute"),
+            ))
             .ok()?;
         let menu = Menu::with_items(&[
             &title,
             &PredefinedMenuItem::separator(),
             &play,
-            &item("next", "Следующий трек"),
-            &item("prev", "Предыдущий трек"),
+            &item("next", crate::i18n::tr("Следующий трек", "Next track")),
+            &item("prev", crate::i18n::tr("Предыдущий трек", "Previous track")),
             &favorite,
-            &item("dislike", "Не нравится"),
+            &item("dislike", crate::i18n::tr("Не нравится", "Dislike")),
             &volume,
             &PredefinedMenuItem::separator(),
-            &item("show", "Открыть MORA"),
+            &item("show", crate::i18n::tr("Открыть MORA", "Open MORA")),
             &compact,
-            &item("quit", "Выйти из MORA"),
+            &item("quit", crate::i18n::tr("Выйти из MORA", "Quit MORA")),
         ])
         .ok()?;
         let icon = TrayIconBuilder::new()
@@ -148,9 +151,10 @@ impl Mora {
         let liked = current.is_some_and(|t| t.reaction > 0);
         let volume = (self.player.volume * 100.).round() as u8;
         let mini = self.shell.mini.active();
+        let loc = crate::i18n::locale();
         let key = current.map_or("", |t| t.id.as_str());
-        if !tray.last.as_ref().is_some_and(|(id, p, l, v, m)| {
-            (id.as_str(), *p, *l, *v, *m) == (key, paused, liked, volume, mini)
+        if !tray.last.as_ref().is_some_and(|(id, p, l, v, m, lc)| {
+            (id.as_str(), *p, *l, *v, *m, *lc) == (key, paused, liked, volume, mini, loc)
         }) {
             let text = current.map_or("MORA".into(), |t| {
                 format!("{} — {}", t.title, t.artist)
@@ -161,22 +165,25 @@ impl Mora {
             let _ = tray.icon.set_tooltip(Some(&text));
             tray.title.set_text(text.replace('&', "&&"));
             tray.play.set_text(if paused {
-                "Продолжить"
+                crate::i18n::tr("Продолжить", "Resume")
             } else {
-                "Пауза"
+                crate::i18n::tr("Пауза", "Pause")
             });
             tray.favorite.set_text(if liked {
-                "Убрать из любимого"
+                crate::i18n::tr("Убрать из любимого", "Remove from favorites")
             } else {
-                "Нравится"
+                crate::i18n::tr("Нравится", "Like")
             });
-            tray.volume.set_text(format!("Громкость ({volume}%)"));
+            tray.volume.set_text(format!(
+                "{} ({volume}%)",
+                crate::i18n::tr("Громкость", "Volume")
+            ));
             tray.compact.set_text(if mini {
-                "Обычное окно"
+                crate::i18n::tr("Обычное окно", "Normal window")
             } else {
-                "Мини-плеер"
+                crate::i18n::tr("Мини-плеер", "Mini player")
             });
-            tray.last = Some((key.into(), paused, liked, volume, mini));
+            tray.last = Some((key.into(), paused, liked, volume, mini, loc));
         }
         while let Some(action) = self
             .tray

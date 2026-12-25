@@ -9,7 +9,11 @@ mod tests;
 use crate::{Playback, store};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+    time::Duration,
+};
 use tokio::{sync::watch, task::JoinHandle};
 
 // The MORA application does not currently have uploaded Rich Presence assets.
@@ -63,10 +67,15 @@ pub struct Presence {
     sender: Option<watch::Sender<Value>>,
     status: watch::Receiver<&'static str>,
     worker: Option<JoinHandle<()>>,
+    cover_cache: HashMap<String, Option<String>>,
+    cover_pending: HashSet<String>,
+    cover_tx: mpsc::Sender<(String, Option<String>)>,
+    cover_rx: mpsc::Receiver<(String, Option<String>)>,
 }
 
 impl Presence {
     pub fn new(v: &Value) -> Self {
+        let (cover_tx, cover_rx) = mpsc::channel();
         Self {
             settings: Settings {
                 discord_rpc: v["discordRpc"] == true,
@@ -80,6 +89,10 @@ impl Presence {
             sender: None,
             status: watch::channel("Discord отключён").1,
             worker: None,
+            cover_cache: HashMap::new(),
+            cover_pending: HashSet::new(),
+            cover_tx,
+            cover_rx,
         }
     }
 
@@ -88,11 +101,40 @@ impl Presence {
     }
 
     pub fn publish(&mut self, player: &Playback) {
+        while let Ok((key, url)) = self.cover_rx.try_recv() {
+            self.cover_pending.remove(&key);
+            if self.cover_cache.len() >= 256 {
+                self.cover_cache.clear();
+            }
+            self.cover_cache.insert(key, url);
+        }
         if !self.settings.discord_rpc {
             self.sender.take();
             return;
         }
-        let next = activity(player, self.settings, store::now());
+        let mut fallback_cover = None;
+        if !self.settings.discord_logo_only
+            && let Some(t) = player.current()
+        {
+            let existing = t.cover.as_deref().and_then(public_cover);
+            let needs_fallback = existing.is_none()
+                || existing.is_some_and(|u| u.contains("yandex."));
+            if needs_fallback && let Some(key) = cover_key(&t.artist, &t.title) {
+                if let Some(cached) = self.cover_cache.get(&key) {
+                    fallback_cover = cached.as_deref();
+                } else if !self.cover_pending.contains(&key) {
+                    self.cover_pending.insert(key.clone());
+                    let tx = self.cover_tx.clone();
+                    let artist = t.artist.clone();
+                    let title = t.title.clone();
+                    tokio::spawn(async move {
+                        let resolved = resolve_public_cover(&artist, &title).await;
+                        let _ = tx.send((key, resolved));
+                    });
+                }
+            }
+        }
+        let next = activity_with_cover(player, self.settings, store::now(), fallback_cover);
         if let Some(tx) = &self.sender {
             if !same(&tx.borrow(), &next) {
                 tx.send_replace(next);
@@ -139,6 +181,8 @@ fn public_cover(raw: &str) -> Option<&str> {
         "avatars.yandex.net",
         "avatars.mds.yandex.net",
         "avatars.yandex.ru",
+        "mzstatic.com",
+        "dzcdn.net",
     ]
     .iter()
     .any(|h| host == *h || host.ends_with(&format!(".{h}")));
@@ -151,6 +195,98 @@ fn public_cover(raw: &str) -> Option<&str> {
         && url.fragment().is_none()
         && raw.len() <= 256)
         .then_some(raw)
+}
+
+fn cover_key(artist: &str, title: &str) -> Option<String> {
+    let a = artist
+        .split([',', '&'])
+        .next()
+        .unwrap_or(artist)
+        .trim()
+        .to_lowercase();
+    let t = title.trim().to_lowercase();
+    (!a.is_empty() && !t.is_empty()).then(|| format!("{a}|{t}"))
+}
+
+fn loose_match(candidate: &str, expected: &str) -> bool {
+    let c = candidate.trim().to_lowercase();
+    let e = expected.trim().to_lowercase();
+    !c.is_empty() && !e.is_empty() && (c.contains(&e) || e.contains(&c))
+}
+
+async fn resolve_public_cover(artist: &str, title: &str) -> Option<String> {
+    let client = crate::catalog::client().ok()?;
+    let primary_artist = artist
+        .split([',', '&'])
+        .next()
+        .unwrap_or(artist)
+        .trim();
+    let clean_title = title.trim();
+    if primary_artist.is_empty() || clean_title.is_empty() {
+        return None;
+    }
+    let query: String = format!("{primary_artist} {clean_title}")
+        .chars()
+        .take(120)
+        .collect();
+
+    if let Ok(mut url) = reqwest::Url::parse("https://itunes.apple.com/search") {
+        url.query_pairs_mut()
+            .append_pair("term", &query)
+            .append_pair("entity", "song")
+            .append_pair("limit", "5");
+        if let Ok(resp) = client
+            .get(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            && resp.status().is_success()
+            && let Ok(json) = resp.json::<Value>().await
+            && let Some(results) = json["results"].as_array()
+        {
+            for item in results {
+                let a = item["artistName"].as_str().unwrap_or_default();
+                let t = item["trackName"].as_str().unwrap_or_default();
+                if loose_match(a, primary_artist) && loose_match(t, clean_title)
+                    && let Some(art) = item["artworkUrl100"].as_str()
+                {
+                    let hi = art.replace("/100x100bb.", "/600x600bb.");
+                    if let Some(valid) = public_cover(&hi) {
+                        return Some(valid.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(mut url) = reqwest::Url::parse("https://api.deezer.com/search") {
+        url.query_pairs_mut()
+            .append_pair("q", &query)
+            .append_pair("limit", "5");
+        if let Ok(resp) = client
+            .get(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            && resp.status().is_success()
+            && let Ok(json) = resp.json::<Value>().await
+            && let Some(data) = json["data"].as_array()
+        {
+            for item in data {
+                let a = item["artist"]["name"].as_str().unwrap_or_default();
+                let t = item["title"].as_str().unwrap_or_default();
+                if loose_match(a, primary_artist) && loose_match(t, clean_title)
+                    && let Some(art) = item["album"]["cover_big"]
+                        .as_str()
+                        .or_else(|| item["album"]["cover_medium"].as_str())
+                    && let Some(valid) = public_cover(art)
+                {
+                    return Some(valid.to_owned());
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn style(plan: &Value) -> &str {
@@ -167,6 +303,15 @@ pub(crate) fn style(plan: &Value) -> &str {
 }
 
 fn activity(p: &Playback, cfg: Settings, now: i64) -> Value {
+    activity_with_cover(p, cfg, now, None)
+}
+
+fn activity_with_cover(
+    p: &Playback,
+    cfg: Settings,
+    now: i64,
+    fallback_cover: Option<&str>,
+) -> Value {
     let Some(t) = p.current() else {
         return Value::Null;
     };
@@ -193,7 +338,10 @@ fn activity(p: &Playback, cfg: Settings, now: i64) -> Value {
     } else {
         "MORA".to_owned()
     };
-    let assets = match t.cover.as_deref().and_then(public_cover) {
+    let resolved_cover = fallback_cover
+        .and_then(public_cover)
+        .or_else(|| t.cover.as_deref().and_then(public_cover));
+    let assets = match resolved_cover {
         Some(cover) if !cfg.discord_logo_only => {
             json!({"large_image":cover, "large_text":display(&t.album,"MORA"),
             "small_image":LOGO,"small_text":label})

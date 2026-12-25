@@ -297,6 +297,7 @@ pub struct Direct {
     pub period: f64,
     pub support: f64,
     pub jitter_ms: f64,
+    #[allow(dead_code)]
     pub confidence: f64,
     pub stable: bool,
 }

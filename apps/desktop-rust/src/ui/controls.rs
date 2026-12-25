@@ -115,7 +115,7 @@ impl Mora {
         };
         let secret = token.as_ref()?;
         if login.busy() {
-            m.note("Сохраняем изменения…");
+            m.note(crate::i18n::tr("Сохраняем изменения…", "Saving changes…"));
             return None;
         }
         let mut remember = login.saved;
@@ -355,13 +355,21 @@ impl Mora {
                 return;
             }
             if self.store.accounts.soundcloud.is_some() {
-                dropdown(ui, "Аккаунт", 332., |m| {
+                dropdown(ui, crate::i18n::tr("Аккаунт", "Account"), 332., |m| {
                     for (icon, title, view) in [
-                        (icon::HEART, "Любимые треки", soundcloud::View::Likes),
-                        (icon::PLAYLIST, "Мои плейлисты", soundcloud::View::Playlists),
+                        (
+                            icon::HEART,
+                            crate::i18n::tr("Любимые треки", "Liked tracks"),
+                            soundcloud::View::Likes,
+                        ),
+                        (
+                            icon::PLAYLIST,
+                            crate::i18n::tr("Мои плейлисты", "My playlists"),
+                            soundcloud::View::Playlists,
+                        ),
                         (
                             icon::CLOCK_COUNTER_CLOCKWISE,
-                            "Недавние",
+                            crate::i18n::tr("Недавние", "Recent"),
                             soundcloud::View::Recent,
                         ),
                     ] {
@@ -371,7 +379,10 @@ impl Mora {
                         }
                     }
                     if !self.results.is_empty()
-                        && m.item(icon::MUSIC_NOTES_PLUS, "Сохранить показанные в MORA")
+                        && m.item(
+                            icon::MUSIC_NOTES_PLUS,
+                            crate::i18n::tr("Сохранить показанные в MORA", "Save shown in MORA"),
+                        )
                     {
                         self.lists.new_playlist(self.results.clone());
                         return Some(());
@@ -379,7 +390,13 @@ impl Mora {
                     m.separator();
                     self.account_menu(m, kind)
                 });
-            } else if chip(ui, icon::SOUNDCLOUD_LOGO, "Подключить SoundCloud", false).clicked()
+            } else if chip(
+                ui,
+                icon::SOUNDCLOUD_LOGO,
+                crate::i18n::tr("Подключить SoundCloud", "Connect SoundCloud"),
+                false,
+            )
+            .clicked()
             {
                 self.open_sources();
             }
@@ -421,16 +438,16 @@ pub(super) fn genre_rules(
     mut edit: impl FnMut(&mut bool, &str) -> bool,
 ) -> bool {
     let genres = [
-        ("breaks", "Хип-хоп, рэп и трэп"),
-        ("club", "Клубная и электронная"),
-        ("quiet", "Спокойная и акустическая"),
-        ("other", "Другие жанры"),
-        ("unknown", "Жанр неизвестен"),
+        ("breaks", crate::i18n::tr("Хип-хоп, рэп и трэп", "Hip-hop, rap & trap")),
+        ("club", crate::i18n::tr("Клубная и электронная", "Club & electronic")),
+        ("quiet", crate::i18n::tr("Спокойная и акустическая", "Calm & acoustic")),
+        ("other", crate::i18n::tr("Другие жанры", "Other genres")),
+        ("unknown", crate::i18n::tr("Жанр неизвестен", "Unknown genre")),
     ];
     let mut list = mix["djGenreRules"][id].as_array().cloned();
     let mut changed = false;
     let mut auto = list.is_none();
-    if edit(&mut auto, "Жанры автоматически") {
+    if edit(&mut auto, crate::i18n::tr("Жанры автоматически", "Automatic genres")) {
         list = (!auto).then(|| {
             if id == "club-vinyl-brake" {
                 vec![json!("breaks")]

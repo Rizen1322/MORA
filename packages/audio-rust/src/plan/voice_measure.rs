@@ -159,6 +159,7 @@ pub fn lyric_timing(an: &Value) -> Option<Lyrics> {
         verified: false,
     })
 }
+#[allow(dead_code)]
 pub fn splits_word(t: &Lyrics, start: f64, end: f64) -> bool {
     t.words
         .iter()

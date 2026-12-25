@@ -25,7 +25,7 @@ try {
   for (const name of fs.readdirSync(source).filter(s => s.endsWith('.txt') && s !== 'THIRD_PARTY.txt')) {
     fs.copyFileSync(path.join(source, name), path.join(app, name));
   }
-  for (const dir of ['yt-dlp','ffmpeg']) {
+  for (const dir of ['yt-dlp']) {
     fs.cpSync(path.join(resources, dir), path.join(extra, dir), {recursive:true});
   }
   fs.copyFileSync(path.join(resources, 'THIRD_PARTY.md'), path.join(extra, 'THIRD_PARTY.md'));

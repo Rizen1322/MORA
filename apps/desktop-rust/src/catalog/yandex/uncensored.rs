@@ -6,7 +6,10 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex as AsyncMutex;
@@ -15,6 +18,7 @@ const CACHE_VERSION: u32 = 3;
 const CACHE_FILE: &str = "uncensored-catalog-v3.json";
 const CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const FAILURE_TTL_MS: u64 = 10 * 60 * 1000;
+const COLD_START_BUDGET: Duration = Duration::from_millis(2500);
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_AUDIO_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -42,6 +46,16 @@ struct Counts {
     own: usize,
     fck: usize,
     fk: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub ready: bool,
+    pub loading: bool,
+    pub entries: usize,
+    pub fck: usize,
+    pub fk: usize,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -172,10 +186,7 @@ fn now_ms() -> u64 {
 }
 
 fn cache_path(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("remote")
-        .join("yandex")
-        .join(CACHE_FILE)
+    data_dir.join("remote").join("yandex").join(CACHE_FILE)
 }
 
 fn parse_catalog(text: &str, origin: Origin) -> Result<HashMap<String, Vec<Candidate>>> {
@@ -310,6 +321,9 @@ fn write_cache(path: &Path, snapshot: &Snapshot) {
 struct Service {
     snapshot: Mutex<Option<Snapshot>>,
     failed: Mutex<HashMap<String, u64>>,
+    loading: AtomicBool,
+    refreshing: AtomicBool,
+    error: Mutex<Option<String>>,
     load_lock: AsyncMutex<()>,
 }
 
@@ -318,31 +332,52 @@ impl Service {
         Self {
             snapshot: Mutex::new(None),
             failed: Mutex::new(HashMap::new()),
+            loading: AtomicBool::new(false),
+            refreshing: AtomicBool::new(false),
+            error: Mutex::new(None),
             load_lock: AsyncMutex::new(()),
         }
     }
 
-    async fn load(&self, client: &Client, data_dir: Option<&Path>) -> Option<Snapshot> {
-        let now = now_ms();
-        if let Some(snap) = self.snapshot.lock().unwrap().clone() {
-            if now.saturating_sub(snap.at) < CACHE_TTL_MS {
-                return Some(snap);
-            }
+    fn status(&self) -> Status {
+        let snap = self.snapshot.lock().unwrap().clone();
+        let error = self.error.lock().unwrap().clone();
+        Status {
+            ready: snap.is_some(),
+            loading: self.loading.load(Ordering::Relaxed),
+            entries: snap.as_ref().map_or(0, |s| s.entries.len()),
+            fck: snap.as_ref().map_or(0, |s| s.counts.fck),
+            fk: snap.as_ref().map_or(0, |s| s.counts.fk),
+            error,
         }
+    }
+
+    async fn refresh(&self, client: &Client, data_dir: Option<&Path>) -> Option<Snapshot> {
         let _guard = self.load_lock.lock().await;
+        self.loading.store(true, Ordering::Relaxed);
         let now = now_ms();
         let existing = self.snapshot.lock().unwrap().clone();
         if let Some(snap) = &existing {
             if now.saturating_sub(snap.at) < CACHE_TTL_MS {
+                self.loading.store(false, Ordering::Relaxed);
                 return Some(snap.clone());
             }
         }
         let cache = data_dir.map(cache_path);
-        let disk = cache.as_deref().and_then(read_cache);
+        let disk = if let Some(path) = cache.clone() {
+            tokio::task::spawn_blocking(move || read_cache(&path))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         if existing.is_none() {
             if let Some(ref d) = disk {
                 if now.saturating_sub(d.at) < CACHE_TTL_MS {
                     *self.snapshot.lock().unwrap() = Some(d.clone());
+                    *self.error.lock().unwrap() = None;
+                    self.loading.store(false, Ordering::Relaxed);
                     return Some(d.clone());
                 }
             }
@@ -353,11 +388,14 @@ impl Service {
             async { parse_catalog(&read_text(client, FCK_INDEX).await?, Origin::Fck) },
             async { parse_catalog(&read_text(client, FK_INDEX).await?, Origin::Fk) }
         );
-        if fck_res.is_err() && fk_res.is_err() {
+        if let (Err(e1), Err(_)) = (&fck_res, &fk_res) {
+            *self.error.lock().unwrap() = Some(e1.to_string());
             if let Some(d) = disk {
                 *self.snapshot.lock().unwrap() = Some(d.clone());
+                self.loading.store(false, Ordering::Relaxed);
                 return Some(d);
             }
+            self.loading.store(false, Ordering::Relaxed);
             return existing;
         }
 
@@ -393,10 +431,29 @@ impl Service {
         };
         let fresh = snapshot_of(stamped_at, merged);
         *self.snapshot.lock().unwrap() = Some(fresh.clone());
+        *self.error.lock().unwrap() = None;
+        self.loading.store(false, Ordering::Relaxed);
         if let Some(path) = cache {
-            write_cache(&path, &fresh);
+            let snap_copy = fresh.clone();
+            let _ = tokio::task::spawn_blocking(move || write_cache(&path, &snap_copy)).await;
         }
         Some(fresh)
+    }
+
+    async fn load(&self, client: &Client, data_dir: Option<&Path>) -> Option<Snapshot> {
+        let now = now_ms();
+        if let Some(snap) = self.snapshot.lock().unwrap().clone() {
+            if now.saturating_sub(snap.at) >= CACHE_TTL_MS && !self.refreshing.swap(true, Ordering::AcqRel) {
+                let client = client.clone();
+                let dir = data_dir.map(Path::to_path_buf);
+                tokio::spawn(async move {
+                    let _ = service().refresh(&client, dir.as_deref()).await;
+                    service().refreshing.store(false, Ordering::Release);
+                });
+            }
+            return Some(snap);
+        }
+        self.refresh(client, data_dir).await
     }
 
     async fn candidates(
@@ -445,15 +502,23 @@ fn service() -> &'static Service {
     SERVICE.get_or_init(Service::new)
 }
 
+pub fn status() -> Status {
+    service().status()
+}
+
 pub fn warm(data_dir: Option<PathBuf>) {
-    if service().snapshot.lock().unwrap().is_some() {
+    if service().snapshot.lock().unwrap().is_some()
+        || service().refreshing.swap(true, Ordering::AcqRel)
+    {
         return;
     }
     let Ok(client) = crate::catalog::client() else {
+        service().refreshing.store(false, Ordering::Release);
         return;
     };
     tokio::spawn(async move {
-        let _ = service().load(&client, data_dir.as_deref()).await;
+        let _ = service().refresh(&client, data_dir.as_deref()).await;
+        service().refreshing.store(false, Ordering::Release);
     });
 }
 
@@ -462,7 +527,18 @@ pub async fn fetch_audio(
     data_dir: Option<&Path>,
     track_id: &str,
 ) -> Option<Response> {
-    let urls = service().candidates(client, data_dir, track_id).await;
+    let urls = match tokio::time::timeout(
+        COLD_START_BUDGET,
+        service().candidates(client, data_dir, track_id),
+    )
+    .await
+    {
+        Ok(urls) => urls,
+        Err(_) => {
+            warm(data_dir.map(Path::to_path_buf));
+            return None;
+        }
+    };
     for url in urls {
         if validate_media_url(url.as_str(), base_track_id(track_id)).is_err() {
             continue;
@@ -607,6 +683,30 @@ mod tests {
         svc.mark_succeeded(&url);
         let urls = rt.block_on(svc.candidates(&Client::new(), None, "555:99"));
         assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].as_str(), fck_url);
+    }
+
+    #[test]
+    fn stale_snapshot_returns_immediately_without_blocking_and_reports_status() {
+        let svc = Service::new();
+        assert!(!svc.status().ready);
+        let mut entries = HashMap::new();
+        let fck_url = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/777";
+        add_candidate(&mut entries, "777", fck_url, Origin::Fck);
+        // Set snapshot timestamp far in the past (expired), while disabling background spawn via refreshing=true.
+        svc.refreshing.store(true, Ordering::Release);
+        *svc.snapshot.lock().unwrap() = Some(snapshot_of(1, entries));
+
+        let st = svc.status();
+        assert!(st.ready);
+        assert_eq!(st.entries, 1);
+        assert_eq!(st.fck, 1);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let urls = rt.block_on(svc.candidates(&Client::new(), None, "777"));
+        assert_eq!(urls.len(), 1);
         assert_eq!(urls[0].as_str(), fck_url);
     }
 }

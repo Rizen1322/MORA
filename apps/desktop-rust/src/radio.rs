@@ -111,7 +111,7 @@ impl Mora {
             "keybindings":self.shell.shortcut_settings(),
             "watchFolders":self.shell.watched_folders(),
             "globalHotkeys":self.shell.global_hotkeys(),
-            "ui":{"theme":self.shell.mode,"compactTrackRows":self.shell.compact_rows,"showTrackArtwork":self.shell.track_artwork,"showTrackDuration":self.shell.track_duration,"motion":if self.shell.reduced_motion{"reduced"}else{"full"}},"appearance":self.shell.appearance_settings(),"nativePlugins":self.shell.plugin_settings(),
+            "ui":{"theme":self.shell.mode,"language":self.shell.language,"compactTrackRows":self.shell.compact_rows,"showTrackArtwork":self.shell.track_artwork,"showTrackDuration":self.shell.track_duration,"motion":if self.shell.reduced_motion{"reduced"}else{"full"}},"appearance":self.shell.appearance_settings(),"nativePlugins":self.shell.plugin_settings(),
             "scrobble":self.scrobbler.settings(),
             "yandexAutoLogin":self.ya_login.saved,"soundcloudAutoLogin":self.sc_login.saved,
             "subsonicAutoLogin":self.subsonic_login.saved,

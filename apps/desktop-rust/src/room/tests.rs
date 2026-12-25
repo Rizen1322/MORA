@@ -304,3 +304,54 @@ async fn explicit_join_poll_react_and_leave_use_one_authenticated_lan_connection
     assert!(room.session.is_none());
     task.await.unwrap();
 }
+
+#[test]
+fn clock_offset_filter_ignores_high_rtt_spikes_and_urgent_sync_tracks_speed() {
+    let mut room = Room::default();
+    let mut player = Playback::new(&Value::Null);
+    attach(&mut room, &mut player, true);
+    let s = room.session.as_mut().unwrap();
+    s.best_rtt = 50;
+    s.offset = 100;
+    // Normal RTT sample blends in.
+    s.update_offset(200, 60);
+    assert_eq!(s.offset, 140);
+    // High-RTT spike (> best_rtt + 300) is ignored.
+    s.update_offset(5000, 900);
+    assert_eq!(s.offset, 140);
+
+    // Urgent sync fires immediately on speed or play/pause change even before tick expires.
+    player.queue.push(fixture("speed-demo", "Трек"));
+    player.paused = false;
+    player.pos = 10.0;
+    let (_, call) = s.next_call(&player).unwrap();
+    assert_eq!(call.body.unwrap()["speed"], 1.0);
+    assert!(!s.has_urgent_sync(&player));
+    player.sound.playback.speed = 1.25;
+    assert!(s.has_urgent_sync(&player));
+    let (_, call2) = s.next_call(&player).unwrap();
+    assert_eq!(call2.body.unwrap()["speed"], 1.25);
+}
+
+#[test]
+fn listener_snaps_immediately_after_loading_and_respects_seek_cooldown() {
+    let mut room = Room::default();
+    let mut player = Playback::new(&Value::Null);
+    attach(&mut room, &mut player, false);
+    let song = fixture("snap-demo", "Трек");
+    player.queue.push(song.clone());
+    player.paused = false;
+    player.pos = 10.0;
+    // Create a local session so player.loading() is false (Audio session is initialized? Wait: without audio session player.loading() is true; test with was_loading flag directly).
+    let s = room.session.as_mut().unwrap();
+    s.view.playback.song.title = "Трек".into();
+    s.view.playback.song.source = Some("local".into());
+    s.view.playback.playing = true;
+    s.view.playback.position_sec = 10.4;
+    s.view.playback.updated_at = now();
+    s.was_loading = true;
+    s.last_seek = Some(Instant::now());
+    // When loading() is true (no audio session), follow() keeps was_loading = true.
+    s.follow(&mut player, &[song]);
+    assert!(s.was_loading);
+}

@@ -3,6 +3,7 @@ mod audio;
 mod catalog;
 mod credentials;
 mod discord;
+pub mod i18n;
 mod instance;
 use catalog::{Catalog, soundcloud};
 mod library;
@@ -713,6 +714,9 @@ impl eframe::App for Mora {
         self.discord.publish(&self.player);
         #[cfg(windows)]
         if self.tray.as_ref().is_some_and(|tray| tray.hidden) {
+            if !self.player.paused || self.player.loading() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
             return;
         }
         self.draw(ctx);

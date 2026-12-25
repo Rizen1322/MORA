@@ -11,10 +11,12 @@ use std::collections::BTreeMap;
 
 fn length(seconds: f32) -> String {
     let min = ((seconds / 60.).round() as u32).max(u32::from(seconds > 0.));
+    let min_unit = crate::i18n::tr("мин", "min");
+    let hr_unit = crate::i18n::tr("ч", "hr");
     if min < 60 {
-        format!("{min} мин")
+        format!("{min} {min_unit}")
     } else {
-        format!("{} ч {} мин", min / 60, min % 60)
+        format!("{} {hr_unit} {} {min_unit}", min / 60, min % 60)
     }
 }
 impl Mora {
@@ -94,7 +96,7 @@ impl Mora {
                 if icon_button(
                     ui,
                     r.left_center() + vec2(16., 0.),
-                    "Назад к списку",
+                    crate::i18n::tr("Назад к списку", "Back to list"),
                     icon::CARET_LEFT,
                     20.,
                     false,
@@ -158,11 +160,18 @@ impl Mora {
             }
         }
         let p = hero.min + vec2(0., h / 2. - size * 1.32);
-        display(ui, p, "Ваша", size, colors.primary, width);
+        display(
+            ui,
+            p,
+            crate::i18n::tr("Ваша", "Your"),
+            size,
+            colors.primary,
+            width,
+        );
         display(
             ui,
             p + vec2(0., size * 1.12),
-            "коллекция.",
+            crate::i18n::tr("коллекция.", "collection."),
             size,
             colors.soft,
             width,
@@ -170,15 +179,17 @@ impl Mora {
         label(
             ui,
             p + vec2(0., size * 2.08),
-            "Любимое и ваши плейлисты",
+            crate::i18n::tr("Любимое и ваши плейлисты", "Favorites and your playlists"),
             16.,
             colors.text,
             width,
         );
         let stats = if self.shell.collection.tab == Tab::Playlists {
             format!(
-                "Плейлисты · {}     Любимое · {liked}",
-                self.shell.playlists.len()
+                "{} · {}     {} · {liked}",
+                crate::i18n::tr("Плейлисты", "Playlists"),
+                self.shell.playlists.len(),
+                crate::i18n::tr("Любимое", "Favorites"),
             )
         } else {
             format!("{}     {}", home::count_text(n), length(seconds))
@@ -236,11 +247,18 @@ impl Mora {
         }
         let p = hero.min + vec2(offset, if small { 37. } else { 48. });
         let width = w - offset;
-        medium(ui, p, "К О Л Л Е К Ц И Я", 10., colors.muted, width);
+        medium(
+            ui,
+            p,
+            crate::i18n::tr("К О Л Л Е К Ц И Я", "C O L L E C T I O N"),
+            10.,
+            colors.muted,
+            width,
+        );
         playlist::heading(
             ui,
             p + vec2(0., if small { 44. } else { 54. }),
-            "Любимое",
+            crate::i18n::tr("Любимое", "Favorites"),
             (ui.ctx().screen_rect().width() * 0.046)
                 .clamp(30., 64.)
                 .min(width / 5.9),
@@ -250,7 +268,10 @@ impl Mora {
         label(
             ui,
             p + vec2(0., if small { 96. } else { 122. }),
-            "То, что хочется слушать снова.",
+            crate::i18n::tr(
+                "То, что хочется слушать снова.",
+                "What you want to hear again.",
+            ),
             14.,
             colors.text,
             width,
@@ -269,7 +290,10 @@ impl Mora {
         if !enabled {
             ui.multiply_opacity(0.42);
         }
-        for (i, glyph, desc) in [(0, icon::PLAY, "Слушать"), (1, icon::SHUFFLE, "Вперемешку")]
+        for (i, glyph, desc) in [
+            (0, icon::PLAY, crate::i18n::tr("Слушать", "Play")),
+            (1, icon::SHUFFLE, crate::i18n::tr("Вперемешку", "Shuffle")),
+        ]
         {
             let p = hero.left_bottom() + vec2(26. + 60. * i as f32, -46.);
             let area = Rect::from_center_size(p, Vec2::splat(52.));

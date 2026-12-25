@@ -17,6 +17,7 @@ pub struct Shell {
     pub(super) editor: Option<appearance::Editor>,
     pub(super) plugins: Vec<appearance::Plugin>,
     pub(crate) mode: Mode,
+    pub language: crate::i18n::Lang,
     pub(super) appearance: appearance::Config,
     history: navigation::History,
     pub(super) playlists: Vec<Playlist>,
@@ -57,6 +58,10 @@ impl Shell {
         let mut search = service::Search::default();
         search.recent =
             serde_json::from_value(settings["recentSearches"].clone()).unwrap_or_default();
+        let mode: Mode = serde_json::from_value(settings["ui"]["theme"].clone()).unwrap_or_default();
+        let language: crate::i18n::Lang =
+            serde_json::from_value(settings["ui"]["language"].clone()).unwrap_or_default();
+        crate::i18n::set_lang(language);
         Self {
             postcard: None,
             mini: dock::mini::Mini::new(settings["compactOnTop"] != false),
@@ -67,7 +72,8 @@ impl Shell {
             reduced_motion: settings["ui"]["motion"] == "reduced",
             editor: None,
             plugins: appearance::Plugin::load(&settings["nativePlugins"]),
-            mode: serde_json::from_value(settings["ui"]["theme"].clone()).unwrap_or_default(),
+            mode,
+            language,
             appearance,
             history: Default::default(),
             playlists,
@@ -513,7 +519,14 @@ impl Mora {
                 108.,
             );
         }
-        if hit(ui, rect(p + vec2(14., 0.), width, 40.), "logo", "Главная").clicked() {
+        if hit(
+            ui,
+            rect(p + vec2(14., 0.), width, 40.),
+            "logo",
+            crate::i18n::tr("Главная", "Home"),
+        )
+        .clicked()
+        {
             self.navigate(Page::Home)
         }
         let y = r.bottom() - if short { 54. } else { 61. };
@@ -540,9 +553,9 @@ impl Mora {
                             "primary" | "library" => {
                                 let pages = if key=="primary" {
                                     [
-                                        ("",Page::Home,"Главная",icon::HOUSE),
-                                        ("",Page::Search,"Поиск",icon::MAGNIFYING_GLASS),
-                                        ("wave",Page::Online(Catalog::Wave),"Моя волна",icon::WAVEFORM),
+                                        ("",Page::Home,crate::i18n::tr("Главная", "Home"),icon::HOUSE),
+                                        ("",Page::Search,crate::i18n::tr("Поиск", "Search"),icon::MAGNIFYING_GLASS),
+                                        ("wave",Page::Online(Catalog::Wave),crate::i18n::tr("Моя волна", "My Wave"),icon::WAVEFORM),
                                     ]
                                 }else{
                                     let heading = row(ui, width, if short {30.} else {36.});
@@ -550,12 +563,12 @@ impl Mora {
                                         let p=heading.left_center()+vec2(38.,0.);
                                         ui.painter().hline(p.x-14. ..=p.x+14.,p.y,Stroke::new(1_f32,colors.line));
                                     } else {
-                                        medium(ui,heading.left_center()+vec2(26.,-4.),"ВАША МУЗЫКА",11.,colors.muted.gamma_multiply(labels),width);
+                                        medium(ui,heading.left_center()+vec2(26.,-4.),crate::i18n::tr("ВАША МУЗЫКА", "YOUR MUSIC"),11.,colors.muted.gamma_multiply(labels),width);
                                     }
                                     [
-                                        ("",Page::Library,"Коллекция",icon::BOOKS),
-                                        ("liked",Page::Favorites,"Любимое",icon::HEART),
-                                        ("stats",Page::Stats,"Статистика",icon::CHART_BAR),
+                                        ("",Page::Library,crate::i18n::tr("Коллекция", "Collection"),icon::BOOKS),
+                                        ("liked",Page::Favorites,crate::i18n::tr("Любимое", "Favorites"),icon::HEART),
+                                        ("stats",Page::Stats,crate::i18n::tr("Статистика", "Statistics"),icon::CHART_BAR),
                                     ]
                                 };
                                 for (item,page,name,ico) in pages {
@@ -579,11 +592,11 @@ impl Mora {
                                 let heading = row(ui,width,48.*openness);
                                 if !compact {
                                     let title = heading.left_center() + vec2(24.,-1.);
-                                    medium(ui,title,"ПЛЕЙЛИСТЫ",11.,colors.muted,width-72.);
-                                    if icon_button(ui,title + vec2(width - 77., 0.), "Импорт", icon::DOWNLOAD_SIMPLE,17.,false).clicked() {
+                                    medium(ui,title,crate::i18n::tr("ПЛЕЙЛИСТЫ", "PLAYLISTS"),11.,colors.muted,width-72.);
+                                    if icon_button(ui,title + vec2(width - 77., 0.), crate::i18n::tr("Импорт", "Import"), icon::DOWNLOAD_SIMPLE,17.,false).clicked() {
                                         next=Some(Page::Import);
                                     }
-                                    if icon_button(ui,title+vec2(width-39.,0.),"Создать плейлист",icon::PLUS,18.,false).clicked() {
+                                    if icon_button(ui,title+vec2(width-39.,0.),crate::i18n::tr("Создать плейлист", "Create playlist"),icon::PLUS,18.,false).clicked() {
                                         self.lists.new_playlist(vec![]);
                                     }
                                 }
@@ -609,9 +622,12 @@ impl Mora {
                                 }
                                 if empty && !compact && ui.ctx().screen_rect().height() > 760. {
                                     let r=row(ui,width,48.).translate(vec2(24.,1.));
-                                    let resp=hit(ui,r,"pin-prompt","Открыть коллекцию");
+                                    let resp=hit(ui,r,"pin-prompt",crate::i18n::tr("Открыть коллекцию", "Open collection"));
                                     let fg=blend(colors.muted,colors.text,motion::hover(&resp));
-                                    for (i,text) in ["Закрепить плейлисты из","коллекции"].iter().enumerate() {
+                                    for (i,text) in [
+                                        crate::i18n::tr("Закрепить плейлисты из", "Pin playlists from"),
+                                        crate::i18n::tr("коллекции", "your collection"),
+                                    ].iter().enumerate() {
                                         label(ui,r.min+vec2(0.,11.+i as f32*17.),text,12.,fg,width-14.);
                                     }
                                     if resp.clicked(){next=Some(Page::Library);}
@@ -661,7 +677,7 @@ impl Mora {
         if nav_button(
             ui,
             rect(pos2(p.x + 14., y + 6.), width, 44.),
-            "Настройки",
+            crate::i18n::tr("Настройки", "Settings"),
             icon::GEAR_SIX,
             self.page == Page::Settings,
         ) {
@@ -731,7 +747,11 @@ pub(super) fn window_bar(ui: &mut Ui, r: Rect) {
         return;
     }
     for (i, (cmd, icon, tip)) in [
-        (ViewportCommand::Close, icon::X, "Закрыть"),
+        (
+            ViewportCommand::Close,
+            icon::X,
+            crate::i18n::tr("Закрыть", "Close"),
+        ),
         (
             ViewportCommand::Maximized(!maximized),
             if maximized {
@@ -739,9 +759,13 @@ pub(super) fn window_bar(ui: &mut Ui, r: Rect) {
             } else {
                 icon::SQUARE
             },
-            "Развернуть или восстановить",
+            crate::i18n::tr("Развернуть или восстановить", "Maximize or restore"),
         ),
-        (ViewportCommand::Minimized(true), icon::MINUS, "Свернуть"),
+        (
+            ViewportCommand::Minimized(true),
+            icon::MINUS,
+            crate::i18n::tr("Свернуть", "Minimize"),
+        ),
     ]
     .into_iter()
     .enumerate()

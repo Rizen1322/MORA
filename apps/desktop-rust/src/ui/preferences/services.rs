@@ -20,20 +20,30 @@ impl Mora {
         let yandex = a.yandex.is_some();
 
         let sources = [
-            (Page::Import, "Файлы из вашей коллекции", true),
+            (
+                Page::Import,
+                crate::i18n::tr("Файлы из вашей коллекции", "Files from your collection"),
+                true,
+            ),
             (
                 Page::Online(Catalog::YouTube),
-                "Поиск на YouTube и в YouTube Music",
+                crate::i18n::tr(
+                    "Поиск на YouTube и в YouTube Music",
+                    "Search on YouTube and YouTube Music",
+                ),
                 true,
             ),
             (
                 Page::Online(Catalog::SoundCloud),
-                "Поиск на SoundCloud",
+                crate::i18n::tr("Поиск на SoundCloud", "Search on SoundCloud"),
                 true,
             ),
             (
                 Page::Online(Catalog::Subsonic),
-                "Ваш музыкальный сервер и личная коллекция.",
+                crate::i18n::tr(
+                    "Ваш музыкальный сервер и личная коллекция.",
+                    "Your music server and personal collection.",
+                ),
                 a.subsonic.is_some(),
             ),
         ];
@@ -47,7 +57,10 @@ impl Mora {
         self.source(
             ui,
             Page::Spotify,
-            "Поиск, плейлисты и любимые треки. Для воспроизведения нужен Spotify Premium.",
+            crate::i18n::tr(
+                "Поиск, плейлисты и любимые треки. Для воспроизведения нужен Spotify Premium.",
+                "Search, playlists, and liked tracks. Spotify Premium required for playback.",
+            ),
             spotify,
         );
         ui.add_space(16.);
@@ -55,9 +68,15 @@ impl Mora {
             ui,
             Page::Online(Catalog::Yandex),
             if yandex {
-                "Моя волна, любимые треки и плейлисты из Яндекс Музыки."
+                crate::i18n::tr(
+                    "Моя волна, любимые треки и плейлисты из Яндекс Музыки.",
+                    "My Wave, liked tracks, and playlists from Yandex Music.",
+                )
             } else {
-                "Войдите в Яндекс Музыку, чтобы открыть свою коллекцию."
+                crate::i18n::tr(
+                    "Войдите в Яндекс Музыку, чтобы открыть свою коллекцию.",
+                    "Sign in to Yandex Music to open your collection.",
+                )
             },
             yandex,
         );
@@ -89,7 +108,10 @@ impl Mora {
         let stacked = w < 580.;
         let detail = wrapped(
             ui,
-            "Войдите в аккаунт Яндекса в браузере и подтвердите вход с помощью кода.",
+            crate::i18n::tr(
+                "Войдите в аккаунт Яндекса в браузере и подтвердите вход с помощью кода.",
+                "Sign in to your Yandex account in the browser and confirm with a code.",
+            ),
             FontId::proportional(13.),
             c.text,
             w - if stacked { 36. } else { 206. },
@@ -116,7 +138,7 @@ impl Mora {
         bold(
             ui,
             r.min + vec2(18., 27.),
-            "Подключение Яндекс Музыки",
+            crate::i18n::tr("Подключение Яндекс Музыки", "Connect Yandex Music"),
             15.,
             c.primary,
             w - 36.,
@@ -132,7 +154,7 @@ impl Mora {
             rect(p, 152., 34.),
             "yandex-signin",
             icon::ARROW_SQUARE_OUT,
-            "Войти в Яндекс",
+            crate::i18n::tr("Войти в Яндекс", "Sign in to Yandex"),
             false,
             !self.ya_login.busy(),
         ) {
@@ -169,7 +191,11 @@ impl Mora {
         label(
             ui,
             r.left_center(),
-            &format!("Подключено {count} из {total}"),
+            &format!(
+                "{} {count} {} {total}",
+                crate::i18n::tr("Подключено", "Connected"),
+                crate::i18n::tr("из", "of"),
+            ),
             13.,
             c.text,
             w,
@@ -186,9 +212,9 @@ impl Mora {
             "source-check",
             icon::ARROW_CLOCKWISE,
             if busy {
-                "Проверяю…"
+                crate::i18n::tr("Проверяю…", "Checking…")
             } else {
-                "Проверить подключения"
+                crate::i18n::tr("Проверить подключения", "Check connections")
             },
             false,
             !busy,
@@ -221,15 +247,17 @@ impl Mora {
         let name = match page {
             Page::Online(kind) => kind.name(),
             Page::Spotify => "Spotify",
-            _ => "Локальные файлы",
+            _ => crate::i18n::tr("Локальные файлы", "Local files"),
         };
         let meta = match page {
-            Page::Import => "На этом устройстве",
-            Page::Online(Catalog::Yandex | Catalog::YouTube) => "Неофициальный API",
-            Page::Online(Catalog::SoundCloud) if self.store.accounts.soundcloud.is_none() => {
-                "Без входа"
+            Page::Import => crate::i18n::tr("На этом устройстве", "On this device"),
+            Page::Online(Catalog::Yandex | Catalog::YouTube) => {
+                crate::i18n::tr("Неофициальный API", "Unofficial API")
             }
-            _ => "Официальный API",
+            Page::Online(Catalog::SoundCloud) if self.store.accounts.soundcloud.is_none() => {
+                crate::i18n::tr("Без входа", "No sign-in")
+            }
+            _ => crate::i18n::tr("Официальный API", "Official API"),
         };
         Frame::NONE
             .fill(c.card)
@@ -260,13 +288,13 @@ impl Mora {
                 );
                 label(ui, r.min + vec2(inset, 35.), meta, 13., c.muted, w - inset);
                 let (status, len) = if spotify && self.sp.logging_in() {
-                    ("Ожидает входа", 135.)
+                    (crate::i18n::tr("Ожидает входа", "Waiting for sign-in"), 135.)
                 } else if !connected {
-                    ("Требуется подключение", 176.)
+                    (crate::i18n::tr("Требуется подключение", "Connection required"), 176.)
                 } else if spotify {
-                    ("Вход выполнен", 132.)
+                    (crate::i18n::tr("Вход выполнен", "Signed in"), 132.)
                 } else {
-                    ("Подключено", 107.)
+                    (crate::i18n::tr("Подключено", "Connected"), 107.)
                 };
                 let title_width = ui
                     .painter()
@@ -345,7 +373,7 @@ impl Mora {
                 medium(
                     ui,
                     summary.left_center() + vec2(0., 2.),
-                    "Подробнее",
+                    crate::i18n::tr("Подробнее", "Details"),
                     13.,
                     blend(c.text, c.primary, motion::hover(&hit)),
                     w,

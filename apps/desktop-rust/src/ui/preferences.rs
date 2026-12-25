@@ -77,15 +77,19 @@ pub(super) enum Section {
 
 type Item = (Section, &'static str, &'static str);
 use Section::*;
-const TABS: &[Item] = &[
-    (Playback, "Основные", icon::GEAR_SIX),
-    (Transitions, "AutoMix", icon::WAVEFORM),
-    (Scrobble, "Интеграции", icon::SHARE_NETWORK),
-    (Downloads, "Загрузки", icon::DOWNLOAD_SIMPLE),
-    (Sources, "Источники", icon::PLUGS),
-    (History, "История", icon::CLOCK_COUNTER_CLOCKWISE),
-    (Diagnostics, "Диагностика", icon::CHART_LINE),
-];
+
+fn tabs() -> [Item; 7] {
+    [
+        (Playback, crate::i18n::tr("Основные", "General"), icon::GEAR_SIX),
+        (Transitions, "AutoMix", icon::WAVEFORM),
+        (Scrobble, crate::i18n::tr("Интеграции", "Integrations"), icon::SHARE_NETWORK),
+        (Downloads, crate::i18n::tr("Загрузки", "Downloads"), icon::DOWNLOAD_SIMPLE),
+        (Sources, crate::i18n::tr("Источники", "Sources"), icon::PLUGS),
+        (History, crate::i18n::tr("История", "History"), icon::CLOCK_COUNTER_CLOCKWISE),
+        (Diagnostics, crate::i18n::tr("Диагностика", "Diagnostics"), icon::CHART_LINE),
+    ]
+}
+
 impl Section {
     fn tab(self) -> Self {
         match self {
@@ -96,49 +100,61 @@ impl Section {
         }
     }
 
-    fn categories(self) -> &'static [Item] {
+    fn categories(self) -> Vec<Item> {
         match self.tab() {
-            Playback => &[
-                (Playback, "Воспроизведение", icon::SPEAKER_HIGH),
-                (Appearance, "Оформление", icon::PALETTE),
-                (Library, "Медиатека и офлайн", icon::BOOKS),
-                (App, "Приложение", icon::DESKTOP),
-                (System, "Клавиши и система", icon::KEYBOARD),
+            Playback => vec![
+                (Playback, crate::i18n::tr("Воспроизведение", "Playback"), icon::SPEAKER_HIGH),
+                (Appearance, crate::i18n::tr("Оформление", "Appearance"), icon::PALETTE),
+                (Library, crate::i18n::tr("Медиатека и офлайн", "Library & offline"), icon::BOOKS),
+                (App, crate::i18n::tr("Приложение", "Application"), icon::DESKTOP),
+                (System, crate::i18n::tr("Клавиши и система", "Shortcuts & system"), icon::KEYBOARD),
             ],
-            Transitions => &[
-                (Transitions, "Переходы", icon::WAVEFORM),
-                (Styles, "Стили и жанры", icon::SLIDERS_HORIZONTAL),
-                (Techniques, "DJ-приёмы", icon::SPARKLE),
-                (Limits, "Пределы", icon::GAUGE),
+            Transitions => vec![
+                (Transitions, crate::i18n::tr("Переходы", "Transitions"), icon::WAVEFORM),
+                (Styles, crate::i18n::tr("Стили и жанры", "Styles & genres"), icon::SLIDERS_HORIZONTAL),
+                (Techniques, crate::i18n::tr("DJ-приёмы", "DJ techniques"), icon::SPARKLE),
+                (Limits, crate::i18n::tr("Пределы", "Limits"), icon::GAUGE),
             ],
-            Scrobble => &[
-                (Scrobble, "Скробблинг", icon::VINYL_RECORD),
+            Scrobble => vec![
+                (Scrobble, crate::i18n::tr("Скробблинг", "Scrobbling"), icon::VINYL_RECORD),
                 (Discord, "Discord", icon::DISCORD_LOGO),
-                (Together, "Комната", icon::USERS_THREE),
+                (Together, crate::i18n::tr("Комната", "Room"), icon::USERS_THREE),
             ],
-            _ => &[],
+            _ => Vec::new(),
         }
     }
 
     fn heading(self) -> (&'static str, &'static str) {
         match self.tab() {
             Playback => (
-                "Настройки",
-                "Воспроизведение, оформление, медиатека и параметры приложения.",
+                crate::i18n::tr("Настройки", "Settings"),
+                crate::i18n::tr(
+                    "Воспроизведение, оформление, медиатека и параметры приложения.",
+                    "Playback, appearance, library, and application settings.",
+                ),
             ),
             Transitions => (
                 "AutoMix",
-                "Переходы между треками, DJ-приёмы и обычный кроссфейд.",
+                crate::i18n::tr(
+                    "Переходы между треками, DJ-приёмы и обычный кроссфейд.",
+                    "Track transitions, DJ techniques, and standard crossfade.",
+                ),
             ),
             Scrobble => (
-                "Интеграции",
-                "Скробблинг в Last.fm и ListenBrainz, статус воспроизведения в Discord и совместное прослушивание музыки.",
+                crate::i18n::tr("Интеграции", "Integrations"),
+                crate::i18n::tr(
+                    "Скробблинг в Last.fm и ListenBrainz, статус воспроизведения в Discord и совместное прослушивание музыки.",
+                    "Last.fm and ListenBrainz scrobbling, Discord rich presence, and listen-together rooms.",
+                ),
             ),
             Sources => (
-                "Источники",
-                "Подключайте музыкальные сервисы и добавляйте файлы в медиатеку.",
+                crate::i18n::tr("Источники", "Sources"),
+                crate::i18n::tr(
+                    "Подключайте музыкальные сервисы и добавляйте файлы в медиатеку.",
+                    "Connect music services and add files to your library.",
+                ),
             ),
-            Diagnostics => ("Диагностика AutoMix", ""),
+            Diagnostics => (crate::i18n::tr("Диагностика AutoMix", "AutoMix Diagnostics"), ""),
             _ => unreachable!(),
         }
     }
@@ -172,7 +188,10 @@ impl Mora {
         let w = ui.available_width();
         let hint = wrapped(
             ui,
-            "Скачанные треки и локальные файлы играют без интернета. Подготовка к AutoMix идёт отдельно и не мешает слушать.",
+            crate::i18n::tr(
+                "Скачанные треки и локальные файлы играют без интернета. Подготовка к AutoMix идёт отдельно и не мешает слушать.",
+                "Downloaded tracks and local files play offline. AutoMix preparation runs separately and never interrupts playback.",
+            ),
             FontId::proportional(14.),
             c.text,
             w.min(590.),
@@ -186,7 +205,11 @@ impl Mora {
         bold(
             ui,
             r.left_center(),
-            &format!("На устройстве · {}", self.results.len()),
+            &format!(
+                "{} · {}",
+                crate::i18n::tr("На устройстве", "On device"),
+                self.results.len()
+            ),
             20.,
             c.primary,
             w,
@@ -195,9 +218,12 @@ impl Mora {
         if self.results.is_empty() {
             if action(
                 ui,
-                "Нет музыки на устройстве",
-                "Добавьте файлы или выберите папку с музыкой.",
-                "Импорт",
+                crate::i18n::tr("Нет музыки на устройстве", "No music on device"),
+                crate::i18n::tr(
+                    "Добавьте файлы или выберите папку с музыкой.",
+                    "Add files or choose a music folder.",
+                ),
+                crate::i18n::tr("Импорт", "Import"),
                 true,
             ) {
                 self.navigate(Page::Import);
@@ -212,7 +238,8 @@ impl Mora {
         let c = palette(ui.ctx());
         let w = ui.available_width();
         ui.add_space(16.);
-        let (head, selected) = horizontal_nav(ui, TABS, current, true);
+        let tabs = tabs();
+        let (head, selected) = horizontal_nav(ui, &tabs, current, true);
         if let Some(tab) = selected
             && tab != current
         {
@@ -222,8 +249,8 @@ impl Mora {
             }
         }
         let title = match current {
-            History => "История",
-            Downloads => "Загрузки",
+            History => crate::i18n::tr("История", "History"),
+            Downloads => crate::i18n::tr("Загрузки", "Downloads"),
             _ => self.shell.prefs.section.heading().0,
         };
         let size = (ui.ctx().screen_rect().width() * 0.037).clamp(32., 52.);
@@ -287,7 +314,7 @@ impl Mora {
                 }
             }
         } else if !items.is_empty() {
-            let (_, selected) = horizontal_nav(ui, items, self.shell.prefs.section, false);
+            let (_, selected) = horizontal_nav(ui, &items, self.shell.prefs.section, false);
             if let Some(section) = selected {
                 self.shell.prefs.section = section;
             }

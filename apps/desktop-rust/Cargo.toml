@@ -1,6 +1,6 @@
 [package]
 name = "mora-native"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 publish = false
 
@@ -81,6 +81,11 @@ keyring = { version = "3.6", features = ["async-secret-service","crypto-rust","t
 
 [profile.dev]
 debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [patch.crates-io]
 symphonia-format-mkv = { path = "../../packages/decoder-rust/vendor/symphonia-format-mkv" }

@@ -328,7 +328,7 @@ fn all_routes_are_visible_without_horizontal_scrolling_at_desktop_sizes() {
     for (width, height) in [(900., 600.), (1240., 780.), (1440., 1040.)] {
         let (ctx, mut app) = app();
         app.shell.reduced_motion = true;
-        for &(section, _, _) in TABS {
+        for &(section, _, _) in &tabs() {
             app.open_settings(section);
             let output = ctx.run(
                 RawInput {
@@ -367,7 +367,7 @@ fn all_routes_are_visible_without_horizontal_scrolling_at_desktop_sizes() {
                     .unwrap_or_else(|| panic!("{width}×{height}, {section:?}: clipped {name}"))
             };
             let mut buttons = vec![];
-            for &(_, label, _) in TABS {
+            for &(_, label, _) in &tabs() {
                 let r = bounds(label);
                 assert!(
                     buttons.iter().all(|other| !r.intersects(*other)),
@@ -447,7 +447,7 @@ fn nested_settings_navigation_wraps_before_it_clips_a_caption() {
         for section in [Playback, Transitions, Scrobble] {
             app.shell.prefs.section = section;
             let output = frame(&ctx, &mut app, width, vec![]);
-            for &(_, label, _) in TABS.iter().chain(section.categories()) {
+            for (_, label, _) in tabs().into_iter().chain(section.categories()) {
                 let t = output
                     .shapes
                     .iter()
