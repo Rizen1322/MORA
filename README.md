@@ -1,3 +1,5 @@
+> В ветке `native-rust` есть [нативная MORA для ПК](apps/desktop-rust/README.md). Для сборки и запуска достаточно Rust и системных библиотек. Node.js, Tauri, Electron и локальный сервер не нужны. Ниже описана стабильная версия.
+
 <div align="center">
 
 <img src="logo.png" width="116" alt="MORA" />
