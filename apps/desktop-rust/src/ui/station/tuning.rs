@@ -233,7 +233,6 @@ impl Mora {
         if self.choice.channel == Channel::Yandex {
             let top = r.min + vec2(0., if narrow { 56. } else { 35. });
             if self.yandex_tuning(ui, top, w) {
-                self.change_yandex_filter();
                 changed = true;
             }
         } else {
@@ -338,9 +337,7 @@ impl Mora {
         if changed {
             self.shell.home_stamp = None;
             self.save_settings();
-            if self.active_channel() != Some(self.choice.channel) {
-                self.preview();
-            }
+            self.change_wave_filter();
         }
     }
 }

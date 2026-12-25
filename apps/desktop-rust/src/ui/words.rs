@@ -17,6 +17,7 @@ pub struct Lyrics {
     offset: i32,
     data: Option<Sheet>,
     online: bool,
+    retry: bool,
     pending: Option<oneshot::Receiver<anyhow::Result<Option<Sheet>>>>,
     note: String,
     edit: Option<Draft>,
@@ -42,7 +43,10 @@ impl Lyrics {
         {
             self.note = e.to_string()
         }
-        self.poll(ctx, db, track.duration);
+        if std::mem::take(&mut self.retry) {
+            self.search(db, track);
+        }
+        self.poll(ctx, db, track);
     }
 
     fn load(&mut self, db: &Store, t: &Track) -> anyhow::Result<()> {
@@ -56,24 +60,42 @@ impl Lyrics {
         self.note.clear();
         self.pending = None;
         self.online = false;
-        self.offset = db.lyric_offset(&self.key)?;
-        let edit = db.lyric_edit(&self.key)?;
-        let cache = db.lyric_cache(&self.key)?;
-        let dir = db.dir.clone();
-        let track = t.clone();
+        self.retry = false;
+        let (offset, read) = db.lyric_loader(t)?;
+        self.offset = offset;
+        let duration = t.duration;
         let (tx, rx) = oneshot::channel();
         self.pending = Some(rx);
         tokio::task::spawn_blocking(move || {
-            let mut data = lyrics::local(&track, dir.as_deref(), edit, cache);
+            let mut data = read();
             if let Some(sheet) = &mut data {
-                sheet.prepare(track.duration);
+                sheet.prepare(duration);
             }
             let _ = tx.send(Ok(data));
         });
         Ok(())
     }
 
-    fn poll(&mut self, ctx: &Context, db: &Store, duration: f32) {
+    fn search(&mut self, db: &Store, track: &Track) {
+        let track = track.clone();
+        let token = if matches!(track.source, library::Source::Remote(Catalog::Yandex, _)) {
+            db.accounts.yandex.clone()
+        } else {
+            None
+        };
+        let (mut tx, rx) = oneshot::channel();
+        self.online = true;
+        self.pending = Some(rx);
+        self.note.clear();
+        tokio::spawn(async move {
+            tokio::select! {
+                result = lyrics::search(&track, token.as_deref()) => { let _ = tx.send(result); }
+                _ = tx.closed() => {}
+            }
+        });
+    }
+
+    fn poll(&mut self, ctx: &Context, db: &Store, track: &Track) {
         let Some(rx) = &mut self.pending else { return };
         let result = match rx.try_recv() {
             Ok(result) => result,
@@ -90,12 +112,16 @@ impl Lyrics {
                     if let Err(e) = db.save_lyrics(&self.key, Some(&sheet), false) {
                         self.note = e.to_string()
                     }
-                    sheet.prepare(duration);
+                    sheet.prepare(track.duration);
                 }
                 self.centered = None;
                 self.rows = None;
                 self.variant = Variant::Original;
                 self.data = Some(sheet);
+            }
+            Ok(None) if !self.online && lyrics::automatic(track) => {
+                self.search(db, track);
+                ctx.request_repaint();
             }
             Ok(None) => self.note = "Текст не найден".into(),
             Err(e) => self.note = e.to_string(),
@@ -168,7 +194,7 @@ impl Lyrics {
                     self.editor(&mut ui, db, track.duration);
                     return;
                 }
-                if self.pending.is_none() {
+                if self.pending.is_none() && self.data.is_some() {
                     self.tools(&mut ui, db, track);
                 }
                 if !self.note.is_empty() && self.data.is_some() {
@@ -262,6 +288,7 @@ impl Lyrics {
             "lrclib" => "LRCLIB",
             "file" => "Файл",
             "tag" => "Теги",
+            "whisper" => "Whisper",
             "edit" => "Моя правка",
             "yandex" => "Яндекс",
             "netease" => "NetEase",
@@ -273,8 +300,14 @@ impl Lyrics {
                 ui.weak(source_name);
             }
             online = ui
-                .small_button("Найти в LRCLIB")
-                .on_hover_text("Отправить исполнителя, название, альбом и длительность в LRCLIB")
+                .small_button(if lyrics::automatic(track) {
+                    "Поискать снова"
+                } else {
+                    "Найти в LRCLIB"
+                })
+                .on_hover_text(
+                    "При поиске в LRCLIB передаются исполнитель, название, альбом и длительность",
+                )
                 .clicked();
             if source == "edit" && ui.small_button("Вернуть исходный текст").clicked()
             {
@@ -285,17 +318,8 @@ impl Lyrics {
             }
         });
         if online {
-            let track = track.clone();
-            let (mut tx, rx) = oneshot::channel();
-            self.online = true;
-            self.pending = Some(rx);
-            self.note.clear();
-            tokio::spawn(async move {
-                tokio::select! {
-                    result=lyrics::search(&track)=>{let _=tx.send(result);}
-                    _=tx.closed()=>{}
-                }
-            });
+            self.search(db, track);
+            ui.ctx().request_repaint();
         }
         if self
             .data
@@ -454,6 +478,89 @@ fn lyric_time(position: f32, offset_ms: i32) -> f64 {
     // Both LRC and the offset are millisecond based. Round the audio clock
     // before comparing a paused seek with the exact line or word boundary.
     ((position as f64 * 1000.).round() + offset_ms as f64) / 1000.
+}
+
+#[test]
+fn newly_found_sheet_survives_reopen_without_persisting_estimated_timings() {
+    let db = Store::open(None).unwrap();
+    let t = Catalog::Yandex.track("211:33", "Пример").unwrap();
+    let mut lyrics = Lyrics {
+        key: lyrics::key(&t),
+        online: true,
+        ..Default::default()
+    };
+    let (tx, rx) = oneshot::channel();
+    lyrics.pending = Some(rx);
+    tx.send(Ok(lyrics::parse("[00:01]11 22", "yandex")))
+        .unwrap();
+    lyrics.poll(&Context::default(), &db, &t);
+    assert_eq!(lyrics.data.unwrap().lines[0].words.len(), 2);
+    let (_, read) = db.lyric_loader(&t).unwrap();
+    let saved = read().unwrap();
+    assert_eq!(saved.plain, "11 22");
+    assert!(saved.lines[0].words.is_empty());
+}
+
+#[tokio::test]
+async fn old_yandex_edit_and_offset_render_in_both_panel_and_karaoke() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut db = Store::open(None).unwrap();
+    db.accounts = Default::default();
+    let edit = lyrics::parse("[00:01]Первая метка\n[00:04]Вторая метка", "edit").unwrap();
+    db.save_lyrics("remote_yandex_211_33", Some(&edit), true)
+        .unwrap();
+    db.save_lyric_offset("remote_yandex_211_33", 500).unwrap();
+    let mut app = Mora::from_store(db, String::new(), []);
+    let mut t = Catalog::Yandex.track("211:33", "Пример").unwrap();
+    t.duration = 16.;
+    app.lyrics.load(&app.store, &t).unwrap();
+    let local = app
+        .lyrics
+        .pending
+        .take()
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let (tx, rx) = oneshot::channel();
+    tx.send(Ok(Some(local))).unwrap();
+    app.lyrics.pending = Some(rx);
+    app.lyrics.open = true;
+    app.player.start(vec![t], 0);
+    app.player.dormant = true;
+    app.player.pos = 0.8;
+    app.shell.reduced_motion = true;
+    let frame = |app: &mut Mora| {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 1040., 720.)),
+                ..Default::default()
+            },
+            |ctx| {
+                motion::configure(ctx, true);
+                if app.shell.full {
+                    app.full_player(ctx, 1., 1., 0.);
+                }
+                app.lyrics.show(ctx, &app.store, &mut app.player);
+            },
+        )
+    };
+    for party in [false, true] {
+        if party {
+            app.shell.full = true;
+            app.lyrics.open_party();
+        }
+        frame(&mut app);
+        let out = frame(&mut app);
+        assert_eq!(app.lyrics.offset, 500);
+        assert_eq!(app.lyrics.centered, Some(0));
+        assert!(!app.lyrics.online && app.lyrics.pending.is_none());
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+            if t.galley.text() == "Первая метка" && s.clip_rect.intersects(s.shape.visual_bounding_rect()))),
+            "party={party}");
+    }
 }
 
 #[test]

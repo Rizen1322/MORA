@@ -16,6 +16,8 @@ use crate::{
 use engine::Engine;
 use mora_audio::{arm::plan_to_armed, plan::normalization_gain};
 use pcm::{Pcm, Preparation, RATE, Update};
+#[cfg(feature = "discord-voice")]
+pub(crate) const VOICE_RATE: u32 = RATE;
 pub use scan::Scan;
 use serde_json::{Value, json};
 use std::sync::{Arc, mpsc};
@@ -44,10 +46,17 @@ struct Deck {
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
     job: Preparation,
+    #[cfg(feature = "discord-voice")]
+    local_file: bool,
 }
 impl Deck {
-    fn new(index: usize, t: &Track, store: &Store) -> Self {
-        let version = store.version(t).ok().flatten();
+    fn new(
+        index: usize,
+        t: &Track,
+        version: Option<Track>,
+        store: &Store,
+        quality: sound::Quality,
+    ) -> Self {
         let media = version.as_ref().unwrap_or(t);
         let cached = if media.source.mixable() {
             store.analysis(&media.hash).ok().flatten()
@@ -57,6 +66,8 @@ impl Deck {
         Self {
             index,
             track_id: t.id.clone(),
+            #[cfg(feature = "discord-voice")]
+            local_file: file_only(t, media),
             // Stale PCM reads for a removed queue entry must never feed its replacement.
             token: format!("deck-{}", uuid::Uuid::new_v4()),
             pcm: None,
@@ -64,6 +75,7 @@ impl Deck {
                 media,
                 media.source.mixable() && cached.is_none(),
                 &store.accounts,
+                quality,
             ),
             version_hash: version.map(|v| v.hash),
             analysis: Arc::new(cached.unwrap_or_default()),
@@ -90,8 +102,21 @@ pub enum Event {
     Unavailable(usize, String),
 }
 
+#[cfg(feature = "discord-voice")]
+fn file_only(track: &Track, media: &Track) -> bool {
+    matches!(track.source, Source::File(_)) && matches!(media.source, Source::File(_))
+}
+
+#[cfg(feature = "discord-voice")]
+fn can_preload(source: Option<bool>, track: &Track, version: Option<&Track>) -> bool {
+    source.is_none_or(|local| local == file_only(track, version.unwrap_or(track)))
+}
+
 pub struct Session {
     engine: Engine,
+    #[cfg(feature = "discord-voice")]
+    voice_source: Option<bool>,
+    quality: sound::Quality,
     decks: [Option<Deck>; 2],
     front: usize,
     // Both decks can point at the same queue entry during repeat-one.
@@ -118,9 +143,13 @@ impl Session {
         settings: &Value,
         sound: &sound::Sound,
     ) -> Self {
-        let deck = Deck::new(index, &queue[index], store);
+        let version = store.version(&queue[index]).ok().flatten();
+        let deck = Deck::new(index, &queue[index], version, store, sound.quality);
         Self {
             engine: Engine::new(volume, sound),
+            #[cfg(feature = "discord-voice")]
+            voice_source: None,
+            quality: sound.quality,
             decks: [Some(deck), None],
             front: 0,
             main: 0,
@@ -138,6 +167,15 @@ impl Session {
             dirty: true,
         }
     }
+    #[cfg(feature = "discord-voice")]
+    pub fn attach_voice(&mut self, tap: Option<Arc<crate::discord::bot::Tap>>) {
+        let local = self.decks[self.main]
+            .as_ref()
+            .is_some_and(|deck| deck.local_file);
+        self.voice_source = tap.as_ref().map(|_| local);
+        self.engine.voice(tap.filter(|_| local));
+    }
+
     pub fn active_plan(&self) -> Option<&Value> {
         self.plan.as_ref().filter(|_| self.transitioning)
     }
@@ -150,6 +188,13 @@ impl Session {
     pub(crate) fn levels(&self) -> Option<spectrum::Levels> {
         self.engine.meter.read()
     }
+    pub fn seekbar_plan(&self) -> Option<&Value> {
+        // After the deck swap aExit still belongs to the previous track.
+        self.plan.as_ref().filter(|_| {
+            self.main == self.front && (!self.requested || self.settings["mixOnNext"] == true)
+        })
+    }
+
     pub fn next_plan(&self) -> Option<&Value> {
         self.plan.as_ref()
     }
@@ -173,6 +218,20 @@ impl Session {
     }
     pub fn output_fallback(&self) -> bool {
         self.engine.output.fallback()
+    }
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.engine.output.sample_rate()
+    }
+    pub fn quality(&mut self, quality: sound::Quality, queue: &[Track]) {
+        self.quality = quality;
+        if !self.transitioning
+            && self.decks[1 - self.front]
+                .as_ref()
+                .and_then(|deck| queue.get(deck.index))
+                .is_some_and(|t| matches!(t.source, Source::Remote(..)) && t.cached.is_none())
+        {
+            self.discard_preload();
+        }
     }
     pub fn pause(&self, paused: bool) {
         self.engine.command(json!({"cmd":"pause","paused":paused}));
@@ -577,7 +636,19 @@ impl Session {
             && self.decks[1 - self.front].is_none()
             && let Some(i) = next.filter(|&i| !matches!(queue[i].source, Source::Spotify(_)))
         {
-            self.decks[1 - self.front] = Some(Deck::new(i, &queue[i], store));
+            let t = &queue[i];
+            // During voice sync a source change needs a fresh mixer, including
+            // its reverb and transition tails. Check the actual version loaded.
+            #[cfg(feature = "discord-voice")]
+            if !can_preload(self.voice_source, t, None) {
+                return Ok(out);
+            }
+            let version = store.version(t).ok().flatten();
+            #[cfg(feature = "discord-voice")]
+            if !can_preload(self.voice_source, t, version.as_ref()) {
+                return Ok(out);
+            }
+            self.decks[1 - self.front] = Some(Deck::new(i, t, version, store, self.quality));
         }
         self.schedule(queue, position, store)?;
         if let Some(job) = &self.pending {
@@ -595,4 +666,61 @@ impl Session {
         }
         Ok(out)
     }
+}
+
+#[tokio::test]
+async fn skip_highlight_never_projects_the_previous_deck_onto_a_new_track() {
+    let store = Store::open(None).unwrap();
+    let t = Track::new(
+        "x".into(),
+        crate::library::Source::File("fixture.wav".into()),
+        "test".into(),
+    );
+    let mut session = Session::new(
+        0,
+        &[t],
+        &store,
+        0.,
+        &json!({"mixOnNext":false}),
+        &sound::Sound::read(&Value::Null),
+    );
+    session.plan = Some(json!({"aExit":10.}));
+    assert!(session.seekbar_plan().is_some());
+    session.requested = true;
+    assert!(session.seekbar_plan().is_none());
+    session.settings["mixOnNext"] = json!(true);
+    assert!(session.seekbar_plan().is_some());
+    session.main = 1;
+    assert!(session.seekbar_plan().is_none());
+}
+
+#[cfg(feature = "discord-voice")]
+#[test]
+fn discord_boundaries_exclude_cached_streams_and_substituted_versions() {
+    let file = Track::new(
+        "f".into(),
+        Source::File("fixture.wav".into()),
+        "File".into(),
+    );
+    let mut remote = Track::new(
+        "r".into(),
+        Source::Remote(crate::Catalog::Yandex, "1".into()),
+        "Remote".into(),
+    );
+    remote.cached = Some("cache.wav".into());
+    let spotify = Track::new(
+        "s".into(),
+        Source::Spotify("fixture".into()),
+        "Connect".into(),
+    );
+    assert!(can_preload(Some(true), &file, Some(&file)));
+    assert!(can_preload(Some(false), &remote, None));
+    assert!(!can_preload(Some(false), &file, None));
+    for network in [&remote, &spotify] {
+        assert!(!can_preload(Some(true), network, None));
+        assert!(!can_preload(Some(true), &file, Some(network)));
+        assert!(!can_preload(Some(true), network, Some(&file)));
+    }
+    assert!(can_preload(None, &remote, None));
+    assert!(can_preload(None, &file, Some(&remote)));
 }

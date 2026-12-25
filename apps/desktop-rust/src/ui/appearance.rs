@@ -1,5 +1,6 @@
 use super::*;
 mod config;
+pub(in crate::ui) mod css;
 mod fields;
 pub(super) mod glass;
 mod grid;
@@ -376,7 +377,7 @@ impl Editor {
     }
 
     fn code_editor(&mut self, ui: &mut Ui, cfg: &mut Config) {
-        ui.label("Профиль MORA V2 или цвета CSS в :root. Поддерживаются переменные --accent, --bg, --surface-1…4, --text, --text-2, --text-3 и --line в формате #RRGGBB.");
+        ui.label("Профиль MORA V2 или CSS для :root, html, body, .app, .home-page и .full-player. Поддерживаются цвета HEX, rgb(), rgba(), переменные палитры и радиусы в px. Произвольные селекторы и анимации CSS не выполняются.");
         ui.horizontal_wrapped(|ui| {
             if ui.button("Загрузить текущий JSON").clicked() {
                 self.code = serde_json::to_string_pretty(cfg).unwrap_or_default();
@@ -401,11 +402,12 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Применить").clicked() {
                 self.message = match import_style(&self.code, cfg) {
-                    Ok(()) => "Изменения применены".into(),
+                    Ok(0) => "Изменения применены".into(),
+                    Ok(n) => format!("Стиль применён частично. Пропущено правил и свойств — {n}"),
                     Err(e) => e.to_string(),
                 };
             }
-            ui.checkbox(&mut cfg.css_enabled, "Использовать цвета CSS");
+            ui.checkbox(&mut cfg.css_enabled, "Использовать CSS");
             if ui.button("Удалить CSS").clicked() {
                 cfg.custom_css.clear();
                 self.code.clear();
@@ -416,25 +418,19 @@ impl Editor {
     }
 }
 
-fn import_style(s: &str, cfg: &mut Config) -> Result<(), &'static str> {
+fn import_style(s: &str, cfg: &mut Config) -> Result<usize, &'static str> {
     let s = s.trim();
     if s.len() > 256 * 1024 {
         return Err("Профиль больше 256 КБ");
     }
-    if s.starts_with(":root") {
-        if !s.contains('{')
-            || !s.contains('}')
-            || !s.split([';', '{', '}']).any(|decl| {
-                decl.split_once(':').is_some_and(|(key, value)| {
-                    key.trim().starts_with("--") && parse_hex(value).is_some()
-                })
-            })
-        {
-            return Err("Не найден цвет в формате #RRGGBB");
+    if !s.starts_with('{') {
+        let rules = css::Rules::parse(s);
+        if rules.is_empty() {
+            return Err("Нет поддерживаемых цветов или радиусов CSS. Текущий стиль сохранён.");
         }
         cfg.custom_css = s.into();
         cfg.css_enabled = true;
-        return Ok(());
+        return Ok(rules.skipped);
     }
     let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| "Проверьте синтаксис JSON")?;
     if raw["version"] != 2 {
@@ -444,5 +440,5 @@ fn import_style(s: &str, cfg: &mut Config) -> Result<(), &'static str> {
         serde_json::from_value(raw).map_err(|_| "Неизвестный параметр в профиле")?;
     profile.normalize();
     *cfg = profile;
-    Ok(())
+    Ok(css::Rules::parse(&cfg.custom_css).skipped)
 }

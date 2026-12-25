@@ -52,6 +52,40 @@ pub(super) fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+// A one-level JPEG channel difference on nearly black artwork must not
+// become a saturated hue when we raise the lightness for contrast.
+fn dynamic_accent(art: Color32) -> (Color32, Color32) {
+    let rgb = [art.r(), art.g(), art.b()].map(|c| c as f32 / 255.);
+    let (hue, saturation, value) = ecolor::hsv_from_rgb(rgb);
+    let chroma = saturation * value;
+    let presence = ((chroma * 255. - 5.) / 16.).clamp(0., 1.);
+    // Work in sRGB HSL, matching the original dynamic theme's two tones.
+    let light = value - chroma / 2.;
+    let sat = chroma / (1. - (2. * light - 1.).abs()).max(0.001);
+    let sat = sat.clamp(0.55, 0.86) * presence;
+    let tone = |l: f32, s: f32| {
+        let v = l + s * (1. - l);
+        let [r, g, b] = ecolor::rgb_from_hsv((hue, 2. * (1. - l / v), v));
+        Color32::from_rgb(
+            (r * 255.).round() as u8,
+            (g * 255.).round() as u8,
+            (b * 255.).round() as u8,
+        )
+    };
+    let mut l = 0.64;
+    let mut accent = tone(l, sat);
+    // WCAG contrast >= 4.5:1 on the dark surface and under the button ink.
+    while l < 0.85 {
+        let [r, g, b, _] = ecolor::Rgba::from(accent).to_array();
+        if r * 0.2126 + g * 0.7152 + b * 0.0722 >= 0.195 {
+            break;
+        }
+        l += 0.03;
+        accent = tone(l, sat);
+    }
+    (accent, tone((l + 0.14).min(0.88), sat * 0.85))
+}
+
 impl Mode {
     pub(super) fn palette(self, art: Color32) -> Palette {
         let mut p = Palette {
@@ -112,12 +146,8 @@ impl Mode {
                 p.control = rgb(0x1b222a);
                 p.hover = rgb(0x242d37);
                 p.ambient = 156;
-                let mut hsv = ecolor::Hsva::from(art);
-                if hsv.s > 0.08 && art != rgb(0x2a303a) {
-                    hsv.s = hsv.s.clamp(0.35, 0.65);
-                    hsv.v = 0.97;
-                    p.set_accent(hsv.into());
-                }
+                (p.accent, p.soft) = dynamic_accent(art);
+                p.on_accent = rgb(0x080808);
             }
         }
         p
@@ -140,10 +170,10 @@ impl Palette {
         };
     }
     pub(super) fn customize(&mut self, vars: &BTreeMap<String, String>, accent: Option<&str>) {
-        if let Some(c) = accent
-            .and_then(parse_hex)
-            .or_else(|| vars.get("--accent").and_then(|s| parse_hex(s)))
-        {
+        if let Some(c) = accent.and_then(parse_hex).or_else(|| {
+            vars.get("--accent")
+                .and_then(|s| Color32::from_hex(s.trim()).ok())
+        }) {
             self.set_accent(c);
         }
         for (name, target) in [
@@ -160,7 +190,10 @@ impl Palette {
             ("--on-accent", &mut self.on_accent),
             ("--glow", &mut self.glow),
         ] {
-            if let Some(c) = vars.get(name).and_then(|s| parse_hex(s)) {
+            if let Some(c) = vars
+                .get(name)
+                .and_then(|s| Color32::from_hex(s.trim()).ok())
+            {
                 *target = c;
             }
         }
@@ -226,4 +259,20 @@ impl Palette {
 pub(super) fn palette(ctx: &Context) -> Palette {
     ctx.data(|d| d.get_temp(Id::new("mora-palette")))
         .unwrap_or_else(|| Mode::Dark.palette(Color32::BLACK))
+}
+
+#[test]
+fn dynamic_neutrals_do_not_pick_up_the_default_green_accent() {
+    for art in [Color32::BLACK, rgb(0x040504), rgb(0x3e3f3e), Color32::WHITE] {
+        let p = Mode::Dynamic.palette(art);
+        for token in [p.accent, p.soft] {
+            assert_eq!(token.r(), token.g());
+            assert_eq!(token.g(), token.b());
+        }
+        assert!(p.accent.r() > 140 && p.soft.r() > p.accent.r());
+    }
+    let mut red = Mode::Dynamic.palette(rgb(0x420709));
+    assert!(red.accent.r() > red.accent.g() + 80);
+    red.customize(&Default::default(), Some("#ffb8bb"));
+    assert_eq!(red.accent, rgb(0xffb8bb));
 }

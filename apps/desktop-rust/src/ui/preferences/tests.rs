@@ -110,6 +110,22 @@ fn click(ctx: &Context, app: &mut Mora, label: &str) {
 }
 
 #[test]
+fn quality_cards_persist_for_the_next_playback_session() {
+    let (ctx, mut app) = app();
+    for (caption, mode) in [
+        ("Экономия трафика", "economy"),
+        ("Lossless", "lossless"),
+        ("Хорошее", "high"),
+    ] {
+        click(&ctx, &mut app, caption);
+        let settings = app.store.settings().unwrap();
+        assert_eq!(settings["sound"]["quality"], mode);
+        let restored = crate::player::Playback::new(&settings);
+        assert_eq!(restored.sound.quality, app.player.sound.quality);
+    }
+}
+
+#[test]
 fn tab_and_rail_change_real_persisted_options() {
     let (ctx, mut app) = app();
     click(&ctx, &mut app, "Оформление");
@@ -532,4 +548,58 @@ fn global_hotkeys_only_restore_an_explicit_disabled_choice() {
     app.save_settings();
     let app = Mora::from_store(app.store, String::new(), []);
     assert!(!app.shell.global_hotkeys())
+}
+
+#[cfg(feature = "discord-voice")]
+#[test]
+fn voice_form_is_inline_responsive_and_never_renders_or_saves_the_token() {
+    let (ctx, mut app) = app();
+    app.discord_bot.input = "not a credential".into();
+    for width in [340., 440., 560., 740., 980.] {
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, width, 2900.)),
+                ..Default::default()
+            },
+            |ctx| {
+                motion::configure(ctx, true);
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    assert!(!app.integration_options(ui, Discord));
+                    assert!(ui.min_rect().right() <= width + 1.);
+                });
+            },
+        );
+        let mut seen = std::collections::HashSet::new();
+        for shape in &output.shapes {
+            let Shape::Text(text) = &shape.shape else {
+                continue;
+            };
+            let label = text.galley.text();
+            assert!(!label.contains("not a credential"));
+            assert!(!label.contains("use of widget ID"), "{width}: {label}");
+            if [
+                "Включить Discord-бота",
+                "Сохранить и запустить",
+                "Запомнить токен",
+                "Режим 24/7",
+                "Громкость в Discord",
+            ]
+            .contains(&label)
+            {
+                let r = text.visual_bounding_rect();
+                assert!(
+                    r.left() >= -1. && r.right() <= width + 1.,
+                    "{width}: {label} {r:?}"
+                );
+                seen.insert(label.to_owned());
+            }
+        }
+        assert_eq!(seen.len(), 5, "{width}: {seen:?}");
+    }
+    assert!(!app.discord_bot.running());
+    app.save_settings();
+    let saved = app.store.settings().unwrap();
+    assert!(!saved.to_string().contains("not a credential"));
+    assert_eq!(saved["discordBot"]["volume"], 100);
+    assert_eq!(saved["discordBot"]["savedToken"], false);
 }

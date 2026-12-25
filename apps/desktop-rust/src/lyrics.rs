@@ -2,7 +2,7 @@
 mod lookup;
 mod parse;
 mod timing;
-pub use lookup::{local, search};
+pub use lookup::{automatic, local, search};
 pub use parse::parse;
 
 use crate::Track;
@@ -12,8 +12,10 @@ const LIMIT: usize = 1 << 20;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Word {
+    #[serde(alias = "start")]
     pub t: f64,
     pub end: f64,
+    #[serde(alias = "word")]
     pub text: String,
 }
 
@@ -51,9 +53,49 @@ impl Sheet {
 }
 
 pub fn key(t: &Track) -> String {
-    let identity = if t.hash.is_empty() { &t.id } else { &t.hash };
+    safe_key(if t.hash.is_empty() { &t.id } else { &t.hash })
+}
+
+fn safe_key(identity: &str) -> String {
     identity
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+/// Older media entries used remote:<provider>:<external id>, including
+/// Yandex album editions. Native tracks use the recording's base ID.
+pub fn keys(t: &Track) -> Vec<String> {
+    use crate::{catalog::Catalog, library::Source};
+    let mut keys = vec![key(t)];
+    let mut add = |value: &str| {
+        let name = safe_key(value);
+        if !keys.contains(&name) {
+            keys.push(name);
+        }
+    };
+    match &t.source {
+        Source::Remote(Catalog::Yandex, id) => {
+            let base = id.split(':').next().unwrap_or(id);
+            add(&format!("yandex:{base}"));
+            add(&format!("remote:yandex:{id}"));
+            add(&format!("remote:yandex:{base}"));
+        }
+        Source::Remote(Catalog::YouTube | Catalog::Music, id) => {
+            add(&format!("remote:youtube:{id}"))
+        }
+        Source::Remote(Catalog::SoundCloud, id) => {
+            add(&format!("remote:soundcloud:{id}"));
+            add(&format!("remote:soundcloud:soundcloud:tracks:{id}"));
+        }
+        Source::Spotify(uri) => {
+            add(&format!("remote:spotify:{uri}"));
+            add(&format!(
+                "remote:spotify:{}",
+                uri.trim_start_matches("spotify:track:")
+            ));
+        }
+        _ => {}
+    }
+    keys
 }

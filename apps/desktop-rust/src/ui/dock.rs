@@ -621,7 +621,7 @@ impl Mora {
             .player
             .local
             .as_ref()
-            .and_then(|s| s.next_plan())
+            .and_then(audio::Session::seekbar_plan)
             .and_then(|plan| plan["aExit"].as_f64())
             .map_or(0., |start| {
                 (1. - start as f32 / duration.max(0.01)).clamp(0., 1.)

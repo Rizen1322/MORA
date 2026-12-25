@@ -402,15 +402,15 @@ impl Mora {
             let j = indices[i];
             let t = &list[j];
             let x = columns.cover;
-            let active = self.player.current().is_some_and(|s| {
-                if let Some(entry) = &t.entry {
-                    s.entry.as_ref().is_some_and(|playing| {
-                        playing.id == entry.id && playing.playlist == entry.playlist
-                    })
-                } else {
-                    s.source == t.source
-                }
-            });
+            let active = self
+                .player
+                .current()
+                .is_some_and(|s| match (&s.entry, &t.entry) {
+                    (Some(playing), Some(entry)) if playing.playlist == entry.playlist => {
+                        playing.id == entry.id
+                    }
+                    _ => s.source.same_recording(&t.source),
+                });
             let area = hit(ui, r, ("library-track", i, &t.id), "");
             let over = area.contains_pointer();
             let hover = motion::toggle(ui.ctx(), area.id.with("row"), over, 0.2);

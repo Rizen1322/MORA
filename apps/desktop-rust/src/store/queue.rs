@@ -14,6 +14,9 @@ impl Store {
             .iter()
             .map(|t| {
                 let mut item = json!({"trackId":t.id});
+                if t.queued_by_user {
+                    item["queuedByUser"] = json!(true);
+                }
                 if t.heard {
                     item["heard"] = json!(true);
                 }
@@ -82,6 +85,7 @@ impl Store {
             };
             t.entry = serde_json::from_value(item["playlistEntry"].clone()).ok();
             t.heard = item["heard"] == true;
+            t.queued_by_user = item["queuedByUser"] == true;
             if !t.available {
                 continue;
             }
@@ -130,6 +134,7 @@ fn restored_queue_keeps_cursor_and_duplicates_without_a_session_or_credentials()
     t.duration = 30.;
     p.queue = vec![t.clone(), t.clone()];
     p.queue[0].heard = true;
+    p.queue[1].queued_by_user = true;
     p.index = 1;
     p.pos = 12.25;
     p.repeat = crate::spotify::Repeat::One;
@@ -140,6 +145,7 @@ fn restored_queue_keeps_cursor_and_duplicates_without_a_session_or_credentials()
     assert_eq!(fresh.repeat, p.repeat);
     assert_eq!(fresh.index, 1);
     assert_eq!(fresh.queue.len(), 2);
+    assert!(!fresh.queue[0].queued_by_user && fresh.queue[1].queued_by_user);
     assert!(fresh.queue[0].heard && !fresh.queue[1].heard);
     assert_eq!(fresh.pos, 12.25);
     fresh.tick(&store, &mut []);

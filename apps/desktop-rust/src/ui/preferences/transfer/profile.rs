@@ -68,32 +68,18 @@ fn mix_settings(input: &Value) -> Value {
     m
 }
 
-// The native renderer recognises :root colour variables only. Export the
-// effective colours rather than arbitrary user comments or URLs in CSS.
+// Portable profiles keep global colour tokens but never arbitrary CSS text or URLs.
 fn palette_only(mut cfg: appearance::Config) -> appearance::Config {
     cfg.normalize();
-    if cfg.css_enabled {
-        for rule in cfg.custom_css.split('}') {
-            if let Some((selector, body)) = rule.split_once('{')
-                && selector.trim() == ":root"
-            {
-                for decl in body.split(';') {
-                    if let Some((name, value)) = decl.split_once(':')
-                        && parse_hex(value).is_some()
-                    {
-                        cfg.custom_vars
-                            .insert(name.trim().into(), value.trim().into());
-                    }
-                }
-            }
-        }
-    }
+    let mut vars = std::mem::take(&mut cfg.custom_vars);
+    appearance::css::apply(&cfg, &mut vars, None, false, false);
+    cfg.custom_vars = vars;
     cfg.custom_css.clear();
     cfg.custom_vars.retain(|name, value| {
         name.starts_with("--")
             && name.len() < 64
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            && parse_hex(value).is_some()
+            && Color32::from_hex(value).is_ok()
     });
     cfg
 }
@@ -161,6 +147,7 @@ impl Profile {
             sound["deviceProfiles"] = self.device_eq;
             let mut restored = Sound::read(&sound);
             restored.output_device = app.player.sound.output_device.clone();
+            app.player.set_quality(restored.quality);
             app.player.sound = restored;
             if let Some(session) = &app.player.local {
                 session.sound(&app.player.sound);

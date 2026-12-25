@@ -25,6 +25,7 @@ pub struct Shell {
     pub(super) focus_search: bool,
     pub(crate) search: service::Search,
     pub collapsed: bool,
+    expand_narrow_sidebar: bool,
     pub queue: bool,
     // Keep the outgoing panel's contents while its width animates to zero.
     pub(super) sound_drawer: bool,
@@ -79,6 +80,7 @@ impl Shell {
             focus_search: false,
             search,
             collapsed: settings["sidebarCollapsed"] == true,
+            expand_narrow_sidebar: false,
             queue: false,
             sound_drawer: false,
             outputs: Default::default(),
@@ -134,13 +136,8 @@ impl Mora {
     pub fn draw(&mut self, ctx: &Context) {
         appearance::prepare_layout(ctx, self.shell.editor.as_ref());
         motion::configure(ctx, self.shell.reduced_motion);
-        self.shell.tint = artwork_tint(ctx, self.player.current());
-        let colors = self.shell.appearance.palette(
-            self.shell.mode,
-            self.shell.tint,
-            self.shell.full,
-            self.page == Page::Home,
-        );
+        let (art, colors) = window_colors(ctx, &self.player, &self.shell, self.page == Page::Home);
+        self.shell.tint = art;
         colors.apply(ctx);
         let style = &self.shell.appearance;
         let font = if self.shell.full {
@@ -236,16 +233,24 @@ impl Mora {
     fn workspace(&mut self, ctx: &Context, queue: f32) {
         let colors = palette(ctx);
         let w = ctx.screen_rect().width();
+        let drawer = (self.shell.queue || self.sound_open) && w < 1170.;
+        if w > 1024. || drawer || self.shell.collapsed {
+            self.shell.expand_narrow_sidebar = false;
+        }
         let expanded =
-            !(self.shell.collapsed || (self.shell.queue || self.sound_open) && w < 1170.);
-        let width = if w <= 1024. { 76. } else { 232. };
-        let sidebar =
-            (width * motion::toggle(ctx, Id::new("sidebar-slide"), expanded, 0.24)).round();
+            !self.shell.collapsed && !drawer && (w > 1024. || self.shell.expand_narrow_sidebar);
+        let sidebar = motion::slide(
+            ctx,
+            Id::new("sidebar-slide"),
+            if expanded { 232. } else { 76. },
+            0.24,
+        )
+        .round();
         TopBottomPanel::top("titlebar")
             .exact_height(40.)
             .frame(Frame::NONE.fill(colors.bg))
             .show(ctx, |ui| {
-                self.titlebar(ui, sidebar);
+                self.titlebar(ui, sidebar, expanded);
             });
         TopBottomPanel::bottom("transport")
             .exact_height(86.)
@@ -253,21 +258,20 @@ impl Mora {
             .show(ctx, |ui| {
                 self.transport(ui);
             });
-        if sidebar > 0. {
-            SidePanel::left("sidebar")
-                .exact_width(sidebar)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::NONE.fill(colors.bg))
-                .show(ctx, |ui| {
-                    let mut r = ui.max_rect();
-                    ui.set_clip_rect(r);
-                    r.set_left(r.right() - width);
-                    let mut content = ui.new_child(UiBuilder::new().max_rect(r));
-                    content.set_opacity(sidebar / width);
-                    self.sidebar(&mut content);
-                });
-        }
+        SidePanel::left("sidebar")
+            .exact_width(sidebar)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(colors.bg))
+            .show(ctx, |ui| {
+                let mut r = ui.max_rect();
+                ui.set_clip_rect(r);
+                // Clip labels while the rail animates. Icons stay anchored at the left.
+                if sidebar > 76. {
+                    r.set_width(232.);
+                }
+                self.sidebar(&mut ui.new_child(UiBuilder::new().max_rect(r)));
+            });
         if queue > 0. {
             let width = 350.;
             SidePanel::right("queue-panel")
@@ -286,7 +290,7 @@ impl Mora {
         }
         CentralPanel::default()
             .frame(Frame::NONE.fill(colors.bg).inner_margin(Margin {
-                left: if sidebar == 0. { 10 } else { 0 },
+                left: 0,
                 right: 10,
                 top: 0,
                 bottom: 6,
@@ -361,7 +365,7 @@ impl Mora {
             });
     }
 
-    fn titlebar(&mut self, ui: &mut Ui, sidebar: f32) {
+    fn titlebar(&mut self, ui: &mut Ui, sidebar: f32, expanded: bool) {
         let colors = palette(ui.ctx());
         let r = ui.max_rect();
         window_bar(ui, r);
@@ -369,18 +373,19 @@ impl Mora {
         if icon_button(
             ui,
             p + vec2(28., 0.),
-            if sidebar > 0. {
-                "Скрыть меню"
+            if expanded {
+                "Свернуть меню"
             } else {
-                "Показать меню"
+                "Развернуть меню"
             },
             icon::SIDEBAR_SIMPLE,
             18.,
-            sidebar > 0.,
+            expanded,
         )
         .clicked()
         {
-            self.shell.collapsed = sidebar > 0.;
+            self.shell.collapsed = expanded;
+            self.shell.expand_narrow_sidebar = !expanded && r.width() <= 1024.;
             if !self.shell.collapsed && r.width() < 1170. {
                 self.shell.queue = false;
                 self.sound_open = false;
@@ -769,5 +774,60 @@ fn resize(ctx: &Context) {
     ctx.set_cursor_icon(icon);
     if ctx.input(|i| i.pointer.primary_pressed()) {
         ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+    }
+}
+
+#[test]
+fn collapsing_sidebar_keeps_the_same_navigation_as_a_narrow_window() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.page = Page::Library;
+    let mut render = |w, events| {
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, w, 810.)),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                motion::configure(ctx, true);
+                m.workspace(ctx, 0.);
+            },
+        );
+        let text = |label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        (text(icon::HOUSE).unwrap(), text("Главная").is_some())
+    };
+    let narrow = render(900., vec![]);
+    assert!(!narrow.1 && (narrow.0.x - 38.).abs() < 3.);
+    assert!(render(1400., vec![]).1);
+    let pos = pos2(28., 20.);
+    for expected in [false, true] {
+        for pressed in [true, false] {
+            render(
+                1400.,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let (icon, expanded) = render(1400., vec![]);
+        assert_eq!(expanded, expected);
+        if !expanded {
+            assert_eq!(icon, narrow.0);
+        }
     }
 }

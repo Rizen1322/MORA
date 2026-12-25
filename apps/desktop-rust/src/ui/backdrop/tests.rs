@@ -54,6 +54,40 @@ fn dynamic_uses_raw_colour_and_keeps_the_capped_dark_companion() {
 }
 
 #[test]
+fn monochrome_cover_and_bass_reaction_never_inject_green() {
+    let mut image = ColorImage::new([32, 32], Color32::BLACK);
+    for (i, p) in image.pixels.iter_mut().enumerate().skip(512) {
+        *p = Color32::from_gray(if (i / 4) % 2 == 0 { 239 } else { 6 });
+    }
+    for dynamic in [true, false] {
+        let art = Art::new(Id::new("bw"), Some(&image), Color32::GRAY, dynamic);
+        for tint in art.pair {
+            assert!((tint[0] - tint[1]).abs() < 0.001 && (tint[1] - tint[2]).abs() < 0.001);
+        }
+        let field = Field {
+            from: &art,
+            to: &art,
+            fade: 0.,
+            phase: 1.1,
+            aspect: 1.6,
+            pulse: 1.,
+            bass: 1.,
+            mid: 1.,
+            kick: 1.,
+            reduced: false,
+            style: Background::Shader,
+        };
+        assert!(
+            field
+                .render([48, 30])
+                .pixels
+                .iter()
+                .all(|p| p.r() == p.g() && p.g() == p.b())
+        );
+    }
+}
+
+#[test]
 fn shader_and_aurora_move_with_time_and_stop_with_reduced_motion() {
     let img = ColorImage {
         size: [2, 2],

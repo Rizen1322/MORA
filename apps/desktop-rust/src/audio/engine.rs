@@ -121,6 +121,8 @@ impl rodio::Source for Output {
 }
 
 enum Command {
+    #[cfg(feature = "discord-voice")]
+    Voice(Option<Arc<crate::discord::bot::Tap>>),
     Load {
         slot: usize,
         token: String,
@@ -166,6 +168,10 @@ impl Engine {
         self.volume
             .store(value.clamp(0., 1.).to_bits(), Ordering::Relaxed);
     }
+    #[cfg(feature = "discord-voice")]
+    pub fn voice(&self, tap: Option<Arc<crate::discord::bot::Tap>>) {
+        let _ = self.tx.send(Command::Voice(tap));
+    }
     pub fn complete(&self, slot: usize, pcm: Pcm) {
         let _ = self.tx.send(Command::Complete(slot, pcm));
     }
@@ -193,17 +199,23 @@ struct Request {
 }
 struct Renderer {
     mixer: Mixer,
+    #[cfg(feature = "discord-voice")]
+    voice: Option<Arc<crate::discord::bot::Tap>>,
     decks: [Option<(String, Pcm)>; 2],
 }
 impl Renderer {
     fn new() -> Result<Self, String> {
         Ok(Self {
             mixer: Mixer::new(RATE)?,
+            #[cfg(feature = "discord-voice")]
+            voice: None,
             decks: [None, None],
         })
     }
     fn apply(&mut self, cmd: Command) -> Result<(), String> {
         match cmd {
+            #[cfg(feature = "discord-voice")]
+            Command::Voice(tap) => self.voice = tap,
             Command::Load {
                 slot,
                 token,
@@ -474,6 +486,15 @@ fn run(
             drained = None;
             renderer.mixer.process(&mut l, &mut r);
             tap.push(&l, &r, device.queued_delay());
+            #[cfg(feature = "discord-voice")]
+            if renderer
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.push(&l, &r))
+            {
+                l.fill(0.);
+                r.fill(0.);
+            }
             for (&left, &right) in l.iter().zip(&r) {
                 device
                     .output

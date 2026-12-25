@@ -207,15 +207,10 @@ impl Mora {
             );
             let response = hit(ui, area, ("personal", i), &t.reason);
             let over = motion::hover(&response);
-            ui.painter().rect_filled(
-                area,
-                9,
-                if hero {
-                    blend(c.card, c.control, over)
-                } else {
-                    c.card.gamma_multiply(over)
-                },
-            );
+            if hero {
+                ui.painter().rect_filled(area, 9, c.card);
+            }
+            motion::spotlight(ui, area, response.id, 9, self.shell.tint);
             self.cover(
                 ui,
                 t,
@@ -268,4 +263,48 @@ impl Mora {
             }
         }
     }
+}
+
+#[test]
+fn for_you_keeps_card_fill_and_moves_only_the_spotlight() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.shell.home.mix = vec![Catalog::Yandex.track("4:2", "Тест").unwrap()];
+    let mut render = |x, time| {
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 900., 580.)),
+                time: Some(time),
+                events: vec![Event::PointerMoved(pos2(x, 125.))],
+                ..Default::default()
+            },
+            |ctx| {
+                motion::configure(ctx, false);
+                CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ctx, |ui| m.for_you(ui));
+            },
+        );
+        let mut fill = None;
+        let mut uv = None;
+        for s in out.shapes {
+            if let Shape::Rect(p) = s.shape
+                && p.rect.height() == 144.
+            {
+                if let Some(brush) = p.brush {
+                    uv = Some(brush.uv.min.x);
+                } else {
+                    fill = Some(p.fill);
+                }
+            }
+        }
+        (fill.unwrap(), uv)
+    };
+    let (base, none) = render(720., 0.);
+    assert!(none.is_none());
+    let (over, left) = render(40., 0.3);
+    let (moved, right) = render(180., 0.6);
+    assert_eq!((over, moved), (base, base));
+    assert!(left.unwrap() > right.unwrap());
 }

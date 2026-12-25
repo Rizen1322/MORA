@@ -407,7 +407,10 @@ impl Mora {
         for (i, r) in visible_rows(ui, w, items.len().min(limit), height) {
             let t = &items[i];
             let r = r.translate(vec2(0., 6. * (1. - progress)));
-            let active = self.player.current().is_some_and(|v| v.source == t.source);
+            let active = self
+                .player
+                .current()
+                .is_some_and(|v| v.source.same_recording(&t.source));
             let mut cell = ui.new_child(UiBuilder::new().id_salt(id.with((&t.id, i))).max_rect(r));
             let ui = &mut cell;
             ui.multiply_opacity(0.94 + 0.06 * progress);
@@ -431,7 +434,14 @@ impl Mora {
             if response.clicked() {
                 selection = Some(i);
             }
-            let art = if ya {
+            let gutter = if ya { 54. } else { 32. };
+            if active {
+                equalizer(
+                    ui,
+                    r.left_center() + vec2(gutter * 0.5, 0.),
+                    !self.player.paused,
+                );
+            } else if ya {
                 label(
                     ui,
                     r.left_center() + vec2(22., 0.),
@@ -440,13 +450,10 @@ impl Mora {
                     c.text,
                     32.,
                 );
-                rect(r.left_center() + vec2(54., -21.), 42., 42.)
-            } else {
-                rect(r.left_center() + vec2(8., -22.), 44., 44.)
-            };
-            if detail != Some(Kind::Album) {
-                self.cover(ui, t, art.min, art.width());
             }
+            let size = if ya { 42. } else { 44. };
+            let art = rect(r.left_center() + vec2(gutter, -size * 0.5), size, size);
+            self.cover(ui, t, art.min, art.width());
             if over > 0. {
                 ui.painter()
                     .rect_filled(art, 8, Color32::from_black_alpha((95. * over) as u8));
@@ -586,11 +593,7 @@ impl Mora {
                 );
                 dx += 12.;
             }
-            let p = if detail == Some(Kind::Album) {
-                art.left_center()
-            } else {
-                art.right_center() + vec2(12., 0.)
-            };
+            let p = art.right_center() + vec2(12., 0.);
             let mut max = right.x - p.x - dx - 8.;
             if ya && w > 790. && detail != Some(Kind::Album) {
                 let x = r.left() + w * 0.534;
@@ -745,22 +748,29 @@ impl Mora {
                         motion::hover(&response)
                     }),
                 );
-                self.cover(ui, t, r.min + vec2(8., 17.), 44.);
-                let p = r.left_center() + vec2(64., 0.);
+                if self
+                    .player
+                    .current()
+                    .is_some_and(|v| v.source.same_recording(&t.source))
+                {
+                    equalizer(ui, r.left_center() + vec2(16., 0.), !self.player.paused);
+                }
+                self.cover(ui, t, r.min + vec2(32., 17.), 44.);
+                let p = r.left_center() + vec2(88., 0.);
                 if motion::text_link(
                     ui,
                     p - vec2(0., 21.),
                     &t.title,
                     font("medium", 14.),
                     c.primary,
-                    w - 144.,
+                    w - 168.,
                 ) {
                     navigate = Some((t.clone(), Action::Album));
                 }
-                if let Some(name) = motion::artist_links(ui, p, t, 13., c.text, w - 144.) {
+                if let Some(name) = motion::artist_links(ui, p, t, 13., c.text, w - 168.) {
                     navigate = Some((t.clone(), Action::NamedArtist(name)));
                 }
-                label(ui, p + vec2(0., 21.), &line.text, 14., c.soft, w - 144.);
+                label(ui, p + vec2(0., 21.), &line.text, 14., c.soft, w - 168.);
                 symbol(
                     ui,
                     r.right_center() - vec2(65., 0.),

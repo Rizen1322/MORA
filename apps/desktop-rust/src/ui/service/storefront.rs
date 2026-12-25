@@ -387,7 +387,7 @@ impl Mora {
                     && !sp.connecting()
                     && ui.button("Подключить плеер заново").clicked()
                 {
-                    sp.connect_player(self.player.volume);
+                    sp.connect_player(self.player.volume, self.player.sound.quality);
                 }
             });
             ui.add_space(12.);

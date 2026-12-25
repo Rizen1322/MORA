@@ -378,6 +378,7 @@ impl Config {
     }
 
     pub fn palette(&self, mode: Mode, art: Color32, full: bool, home: bool) -> Palette {
+        let theme = mode;
         let mode = if full && mode == Mode::Light {
             Mode::Dark
         } else {
@@ -385,24 +386,7 @@ impl Config {
         };
         let mut p = mode.palette(art);
         let mut vars = self.custom_vars.clone();
-        if self.css_enabled {
-            for rule in self.custom_css.split('}') {
-                let Some((selector, body)) = rule.split_once('{') else {
-                    continue;
-                };
-                if selector.trim() != ":root" {
-                    continue;
-                }
-                for entry in body.split(';') {
-                    if let Some((name, value)) = entry.split_once(':')
-                        && name.trim().starts_with("--")
-                        && parse_hex(value).is_some()
-                    {
-                        vars.insert(name.trim().into(), value.trim().into());
-                    }
-                }
-            }
-        }
+        super::css::apply(self, &mut vars, Some(theme), full, home);
         let accent = if full {
             self.layout.accent.as_deref()
         } else if home {
@@ -411,8 +395,13 @@ impl Config {
             None
         };
         p.customize(&vars, accent);
-        p.radius = self.app.radius;
-        p.cover_radius = self.layout.cover_radius;
+        let radius = |name| {
+            vars.get(name)
+                .and_then(|v| v.parse::<u8>().ok())
+                .map(|r| r.min(36))
+        };
+        p.radius = radius("--mora-radius").or(self.app.radius);
+        p.cover_radius = radius("--radius-art").unwrap_or(self.layout.cover_radius);
         if let Some(power) = self.app.ambient_intensity {
             p.ambient = power;
         }

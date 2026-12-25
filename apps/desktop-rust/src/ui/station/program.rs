@@ -212,12 +212,13 @@ impl Mora {
         let p = r.min + vec2(0., 10.);
         let w = r.width();
         bold(ui, p, "На подходе", 16., c.primary, w);
-        let active = self.active_channel().is_some();
-        let filling = self
-            .player
-            .radio
-            .as_ref()
-            .is_some_and(radio::Session::pending);
+        let active = self.active_channel() == Some(self.choice.channel);
+        let filling = active
+            && self
+                .player
+                .radio
+                .as_ref()
+                .is_some_and(radio::Session::pending);
         if count > 0 || filling {
             ui.painter().text(
                 p + vec2(w, 0.),
@@ -283,9 +284,14 @@ impl Mora {
                 choose = Some(i);
             }
         }
-        if upcoming.is_empty() {
+        if upcoming.is_empty() && !filling {
             let text = ui.painter().layout(
-                "Запустите волну, чтобы увидеть следующие треки.".into(),
+                if active {
+                    "Пока нет следующих треков."
+                } else {
+                    "Запустите волну, чтобы увидеть следующие треки."
+                }
+                .into(),
                 FontId::proportional(12.),
                 c.text,
                 w,

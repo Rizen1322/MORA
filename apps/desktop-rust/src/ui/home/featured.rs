@@ -264,7 +264,8 @@ impl Mora {
         let current = self.player.current();
         let Some(t) = current.or_else(|| self.shell.home.recent.first()) else {
             let response = hit(ui, r, "listen", "");
-            card(ui, r, response.hovered());
+            card(ui, r, false);
+            motion::spotlight(ui, r, response.id, 10, self.shell.tint);
             glyph(
                 ui,
                 r.left_center() + vec2(28., 0.),

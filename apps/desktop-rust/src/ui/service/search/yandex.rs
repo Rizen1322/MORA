@@ -4,10 +4,40 @@ use catalog::yandex::catalogue::{self, Card, Kind, Results, View};
 pub(super) use detail::{link, relation};
 use tokio::sync::oneshot;
 
+type Pending = oneshot::Receiver<Result<Results, String>>;
+
+fn request(work: impl Future<Output = anyhow::Result<Results>> + Send + 'static) -> Pending {
+    let (mut tx, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        tokio::select! {
+            _=tx.closed()=>{},
+            result=work=>{let _=tx.send(result.map_err(|e|e.to_string()));}
+        }
+    });
+    rx
+}
+
+fn receive(ui: &Ui, pending: &mut Option<Pending>) -> Option<Result<Results, String>> {
+    let data = match pending.as_mut()?.try_recv() {
+        Err(oneshot::error::TryRecvError::Empty) => {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return None;
+        }
+        Err(_) => Err("Запрос прерван".into()),
+        Ok(data) => data,
+    };
+    *pending = None;
+    Some(data)
+}
+
 #[derive(Default)]
 pub(super) struct Board {
     pub(super) view: Option<View>,
-    pub(super) pending: Option<oneshot::Receiver<Result<Results, String>>>,
+    pub(super) pending: Option<Pending>,
+    releases: Option<Pending>,
+    release_page: u32,
+    release_error: Option<String>,
+    expanded: bool,
     cards: Vec<Card>,
     best: Option<Kind>,
     previous: Vec<View>,
@@ -19,8 +49,6 @@ pub(super) struct Board {
 
 impl Board {
     fn load(&mut self, accounts: catalog::Accounts, view: View, page: u32) {
-        let (mut tx, rx) = oneshot::channel();
-        self.pending = Some(rx);
         self.view = Some(view.clone());
         self.error = None;
         self.page = page;
@@ -29,35 +57,80 @@ impl Board {
             self.cards.clear();
             self.more = false;
             self.popular = 0;
-        }
-        tokio::spawn(async move {
-            tokio::select! {
-                _=tx.closed()=>{},
-                result=catalogue::load(&accounts,view,page)=>{
-                    let _=tx.send(result.map_err(|e|e.to_string()));
-                }
+            self.expanded = false;
+            self.release_error = None;
+            self.releases = None;
+            if let View::Detail(card) = &view
+                && card.kind == Kind::Artist
+            {
+                self.load_releases(accounts.clone(), card.clone(), 0);
             }
-        });
+        }
+        self.pending = Some(request(async move {
+            catalogue::load(&accounts, view, page).await
+        }));
+    }
+
+    fn load_releases(&mut self, accounts: catalog::Accounts, artist: Card, page: u32) {
+        self.release_page = page;
+        self.release_error = None;
+        self.releases = Some(request(async move {
+            catalogue::releases(&accounts, &artist, page).await
+        }));
+    }
+
+    fn poll_releases(&mut self, ui: &Ui) -> Option<u32> {
+        if self.page == 0 && self.pending.is_some() {
+            return None;
+        }
+        let data = match receive(ui, &mut self.releases)? {
+            Ok(data) => data,
+            Err(error) => {
+                self.release_error = Some(format!("Не удалось загрузить дискографию. {error}"));
+                return None;
+            }
+        };
+        // Keep brief-info covers as a fallback until the first full page arrives.
+        if self.release_page == 0 && !data.cards.is_empty() {
+            self.cards.retain(|c| c.kind != Kind::Album);
+        }
+        let mut known: std::collections::HashSet<_> =
+            self.cards.iter().map(|c| c.url.clone()).collect();
+        let before = self.cards.len();
+        let empty = data.cards.is_empty();
+        self.cards.extend(
+            data.cards
+                .into_iter()
+                .filter(|c| known.insert(c.url.clone())),
+        );
+        (data.more && (empty || before < self.cards.len()) && self.release_page < 999)
+            .then_some(self.release_page + 1)
+    }
+
+    fn next_tracks(&self) -> Option<u32> {
+        (self.expanded && self.more && self.pending.is_none() && self.error.is_none())
+            .then_some(self.page + 1)
     }
 
     fn poll(&mut self, ui: &Ui, tracks: &mut Vec<Track>) {
-        let Some(rx) = &mut self.pending else { return };
-        let result = match rx.try_recv() {
-            Err(oneshot::error::TryRecvError::Empty) => {
-                ui.ctx().request_repaint_after(Duration::from_millis(100));
-                return;
-            }
-            Err(_) => Err("Запрос прерван".into()),
-            Ok(data) => data,
+        let Some(result) = receive(ui, &mut self.pending) else {
+            return;
         };
-        self.pending = None;
         match result {
             Err(error) => self.error = Some(error),
             Ok(mut data) => {
                 if self.page > 0 {
-                    let mut known: std::collections::HashSet<_> =
-                        tracks.iter().map(|t| t.id.clone()).collect();
-                    data.tracks.retain(|t| known.insert(t.id.clone()));
+                    // Local state can replace a catalog id with the library row id.
+                    let known: std::collections::HashSet<_> =
+                        tracks.iter().map(|t| t.source.recording()).collect();
+                    let mut seen = std::collections::HashSet::new();
+                    let had_tracks = !data.tracks.is_empty();
+                    data.tracks.retain(|t| {
+                        !known.contains(&t.source.recording()) && seen.insert(t.id.clone())
+                    });
+                    if self.expanded && had_tracks && data.tracks.is_empty() {
+                        data.more = false;
+                    }
                     let mut known: std::collections::HashSet<_> =
                         self.cards.iter().map(|c| c.url.clone()).collect();
                     data.cards.retain(|c| known.insert(c.url.clone()));
@@ -122,13 +195,22 @@ impl Mora {
             Scope::Likes => return self.load_yandex_likes(false),
             Scope::Playlists => return self.yandex_library(),
             _ if q.is_empty() => View::Home,
+            _ if let Some(item) = catalog::yandex::artist_card(q) => View::Detail(item),
             Scope::Yandex(kind) => View::Query(q.into(), Some(kind)),
             _ => View::Query(q.into(), None),
         };
+        let track_link = matches!(view, View::Detail(_))
+            && q.split(['?', '#'])
+                .next()
+                .is_some_and(|s| s.trim_end_matches('/').ends_with("/tracks"));
+        if matches!(view, View::Detail(_)) {
+            self.query.clear();
+        }
         self.shell
             .search
             .yandex
             .load(self.store.accounts.clone(), view, 0);
+        self.shell.search.yandex.expanded = track_link;
     }
 
     pub(in crate::ui) fn yandex_collection(&mut self, playlists: bool) {
@@ -199,6 +281,11 @@ impl Mora {
         let Some(view) = board.view.clone() else {
             return;
         };
+        if let View::Detail(artist) = &view
+            && let Some(page) = board.poll_releases(ui)
+        {
+            board.load_releases(self.store.accounts.clone(), artist.clone(), page);
+        }
         let action = self.yandex_sections(ui, &board, &view);
         if self.shell.search.yandex.view.is_some() {
             board.previous.push(view);
@@ -245,9 +332,23 @@ impl Mora {
                     return;
                 }
             }
-            Some(Open::AllTracks) => board.popular = 0,
+            Some(Open::AllTracks) | None => {
+                if action.is_some() {
+                    board.expanded = !board.expanded;
+                }
+                if let Some(page) = board.next_tracks() {
+                    board.load(self.store.accounts.clone(), view, page);
+                }
+            }
+            Some(Open::Releases) => {
+                if let View::Detail(card) = view {
+                    board.load_releases(self.store.accounts.clone(), card, board.release_page);
+                }
+            }
             Some(Open::Page(page)) => board.load(self.store.accounts.clone(), view, page),
-            None => {}
+        }
+        if board.pending.is_some() || board.releases.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         self.shell.search.yandex = board;
     }
@@ -260,6 +361,7 @@ enum Open {
     Back,
     Page(u32),
     AllTracks,
+    Releases,
 }
 
 fn more_button(ui: &mut Ui) -> bool {
@@ -319,12 +421,14 @@ impl Mora {
             });
         }
         if !self.results.is_empty() {
-            let n = if b.popular > 0 {
+            let n = if !b.expanded && b.popular > 0 {
                 b.popular.min(self.results.len())
             } else {
                 self.results.len()
             };
-            let title = if b.popular > 0 {
+            let title = if b.expanded {
+                "Все треки"
+            } else if b.popular > 0 {
                 "Популярное"
             } else if home {
                 "Ваши любимые треки"
@@ -343,7 +447,7 @@ impl Mora {
             ) {
                 open = Some(Open::Type(Kind::Track));
             }
-            if b.popular > 0 && (b.popular < self.results.len() || b.more) {
+            if detail == Some(Kind::Artist) && (b.popular < self.results.len() || b.more) {
                 ui.add_space(12.);
                 let r = row(ui, 195., 36.);
                 if solid_button(
@@ -351,12 +455,27 @@ impl Mora {
                     r,
                     "ya-all-tracks",
                     "",
-                    "Показать все треки",
+                    if b.expanded {
+                        "Свернуть"
+                    } else {
+                        "Показать все треки"
+                    },
                     false,
                     true,
                 ) {
                     return Some(Open::AllTracks);
                 }
+            }
+        }
+        if detail == Some(Kind::Artist) {
+            if let Some(msg) = &b.error {
+                if rows::retry_button(ui, msg) {
+                    return Some(Open::Page(b.page));
+                }
+            } else if b.pending.is_some() {
+                ui.weak("Загружаю треки…");
+            } else if self.results.is_empty() && b.more && !b.expanded {
+                return Some(Open::AllTracks);
             }
         }
         let mut kinds = [Kind::Artist, Kind::Album, Kind::Playlist];
@@ -396,15 +515,32 @@ impl Mora {
                 open = Some(Open::Type(kind));
             }
         }
-        if let Some(msg) = &b.error {
+        if let Some(msg) = &b.release_error {
+            ui.add_space(12.);
+            if ui
+                .push_id("discography", |ui| rows::retry_button(ui, msg))
+                .inner
+            {
+                return Some(Open::Releases);
+            }
+        } else if b.releases.is_some() {
+            ui.weak("Загружаю дискографию…");
+        }
+        if detail != Some(Kind::Artist)
+            && let Some(msg) = &b.error
+        {
             ui.add_space(18.);
             if rows::retry_button(ui, msg) {
                 return Some(Open::Page(b.page));
             }
-        } else if b.pending.is_some() {
+        } else if detail != Some(Kind::Artist) && b.pending.is_some() {
             ui.add_space(16.);
             ui.spinner();
-        } else if self.results.is_empty() && b.cards.is_empty() {
+        } else if self.results.is_empty()
+            && b.cards.is_empty()
+            && b.error.is_none()
+            && b.releases.is_none()
+        {
             rows::empty(
                 ui,
                 if home {
@@ -415,7 +551,7 @@ impl Mora {
                 "Введите название трека, имя исполнителя или название альбома.",
                 false,
             );
-        } else if b.popular == 0 && b.more && more_button(ui) {
+        } else if detail != Some(Kind::Artist) && b.popular == 0 && b.more && more_button(ui) {
             return Some(Open::Page(b.page + 1));
         }
         if let View::Detail(card) = view {
@@ -697,6 +833,194 @@ mod tests {
                 let labels = render(&mut m, width);
                 assert!(labels.iter().any(|text| text == "Сохранить"));
                 assert_eq!(m.results.len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn detail_actions_fit_artist_and_album_cards_at_every_breakpoint() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = app();
+        m.results = vec![song("4:2")];
+        for kind in [Kind::Artist, Kind::Album] {
+            let card = detail::relation(&m.results[0], kind).unwrap();
+            for w in [324., 402., 565., 750., 790., 830., 925., 1096.] {
+                let out = ctx.run(
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, w, 800.)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                            m.ya_detail(ui, &card);
+                        });
+                    },
+                );
+                let hero = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Rect(p) if p.rect.width() >= w - 1. && p.rect.height() > 200. => {
+                            Some(p.rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let like = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == "Лайкнуть все" => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing like action at {w}"));
+                assert!(
+                    hero.shrink(14.).contains_rect(like),
+                    "{w}: {hero:?}, {like:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn active_recording_has_three_left_bars_instead_of_a_number() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = app();
+        m.results = vec![song("4:2")];
+        m.player.queue = vec![song("4")];
+        m.player.paused = false;
+        for page in [
+            Page::Online(Catalog::Yandex),
+            Page::Spotify,
+            Page::Search,
+            Page::Settings,
+        ] {
+            m.page = page;
+            let out = ctx.run(RawInput::default(), |ctx| {
+                motion::configure(ctx, true);
+                CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ctx, |ui| m.search_rows(ui, 0..1, 1, false));
+            });
+            assert!(
+                !out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="1"))
+            );
+            let bars=out.shapes.iter().filter(|s| matches!(&s.shape,Shape::Rect(p) if p.rect.right()<40. && p.rect.width()==3.)).count();
+            assert_eq!(bars, 3, "{page:?}");
+        }
+    }
+
+    #[test]
+    fn paged_artist_keeps_tracks_and_discography_independent() {
+        let ctx = Context::default();
+        let mut b = Board::default();
+        let mut tracks = vec![];
+        let ready = |value| {
+            let (tx, rx) = oneshot::channel();
+            assert!(tx.send(value).is_ok());
+            Some(rx)
+        };
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                for page in 0..3 {
+                    let start = 50 * page;
+                    let mut songs: Vec<_> = (start..(start + 50).min(123))
+                        .map(|id| song(&format!("{}:2", id + 1)))
+                        .collect();
+                    if page > 0 {
+                        songs.insert(0, song("1:99"));
+                    }
+                    b.page = page;
+                    b.pending = ready(Ok(Results {
+                        tracks: songs,
+                        more: page < 2,
+                        popular: 5,
+                        ..Default::default()
+                    }));
+                    b.poll(ui, &mut tracks);
+                    if page == 0 {
+                        assert_eq!(b.next_tracks(), None);
+                        tracks[0].id = "local-row".into();
+                        b.expanded = true;
+                    }
+                    assert_eq!(b.next_tracks(), (page < 2).then_some(page + 1));
+                }
+                assert_eq!(tracks.len(), 123);
+                b.cards
+                    .push(detail::relation(&tracks[0], Kind::Artist).unwrap());
+                for page in 0..4 {
+                    b.release_page = page;
+                    let start = page * 20;
+                    if page == 2 {
+                        b.releases = ready(Err("fixture".to_string()));
+                        assert_eq!(b.poll_releases(ui), None);
+                        assert_eq!(b.cards.len(), 41);
+                        assert!(b.release_error.take().is_some());
+                    }
+                    let cards = (start..(start + 20).min(63))
+                        .map(|id| {
+                            detail::relation(&song(&format!("2:{}", id + 1)), Kind::Album).unwrap()
+                        })
+                        .collect();
+                    b.releases = ready(Ok(Results {
+                        cards,
+                        more: page < 3,
+                        ..Default::default()
+                    }));
+                    assert_eq!(b.poll_releases(ui), (page < 3).then_some(page + 1));
+                }
+                assert_eq!(b.cards.len(), 64);
+                assert_eq!(tracks.len(), 123);
+            });
+        });
+    }
+
+    #[test]
+    fn artist_album_and_playlist_cover_never_overlap_track_text() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = app();
+        m.results = vec![song("4:2")];
+        for kind in [Kind::Album, Kind::Artist, Kind::Playlist] {
+            for w in [324., 600., 980.] {
+                let mut render = || {
+                    ctx.run(
+                        RawInput {
+                            screen_rect: Some(rect(Pos2::ZERO, w, 200.)),
+                            events: vec![Event::PointerMoved(pos2(74., 34.))],
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            motion::configure(ctx, true);
+                            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                                m.catalog_rows(ui, 0..1, 1, false, Some(kind));
+                            });
+                        },
+                    )
+                };
+                render();
+                let out = render();
+                let bounds = |txt: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            Shape::Text(t) if t.galley.text() == txt => {
+                                Some(t.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{kind:?} {w}: missing {txt}"))
+                };
+                let play = bounds(icon::PLAY);
+                assert!((play.center().x - 75.).abs() < 3.);
+                assert!(bounds("Проверка").left() >= 106.);
+                assert!(bounds("Тестовый исполнитель").left() >= 106.);
             }
         }
     }

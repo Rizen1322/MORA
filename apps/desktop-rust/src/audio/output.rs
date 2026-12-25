@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::Duration,
@@ -43,11 +43,13 @@ pub(crate) fn devices() -> Vec<String> {
 
 pub(super) struct Selector {
     tx: Sender<String>,
+    rate: Arc<AtomicU32>,
     fallback: Arc<AtomicBool>,
 }
 
 pub(super) struct Route {
     rx: Receiver<String>,
+    rate: Arc<AtomicU32>,
     target: String,
     fallback: Arc<AtomicBool>,
 }
@@ -55,13 +57,16 @@ pub(super) struct Route {
 pub(super) fn channel(target: &str) -> (Selector, Route) {
     let (tx, rx) = mpsc::channel();
     let fallback = Arc::new(AtomicBool::new(false));
+    let rate = Arc::new(AtomicU32::new(0));
     (
         Selector {
             tx,
+            rate: rate.clone(),
             fallback: fallback.clone(),
         },
         Route {
             rx,
+            rate,
             target: target.into(),
             fallback,
         },
@@ -75,6 +80,9 @@ impl Selector {
 
     pub fn fallback(&self) -> bool {
         self.fallback.load(Ordering::Relaxed)
+    }
+    pub fn sample_rate(&self) -> Option<u32> {
+        Some(self.rate.load(Ordering::Relaxed)).filter(|rate| *rate != 0)
     }
 }
 
@@ -111,7 +119,8 @@ impl Route {
     }
 
     pub fn open(&mut self) -> Result<(OutputStream, Arc<AtomicBool>), String> {
-        self.connect(|name| {
+        self.reset_rate();
+        let result = self.connect(|name| {
             let disconnected = Arc::new(AtomicBool::new(false));
             let start = |device: cpal::Device| {
                 let lost = disconnected.clone();
@@ -141,7 +150,13 @@ impl Route {
             stream
                 .map(|stream| (stream, disconnected))
                 .ok_or_else(|| "Нет доступного устройства вывода".into())
-        })
+        })?;
+        self.rate
+            .store(result.0.config().sample_rate(), Ordering::Relaxed);
+        Ok(result)
+    }
+    pub fn reset_rate(&self) {
+        self.rate.store(0, Ordering::Relaxed);
     }
 }
 
@@ -152,6 +167,11 @@ mod tests {
     #[test]
     fn unavailable_request_falls_back_and_new_selection_wakes_the_worker() {
         let (control, mut route) = channel("Disconnected");
+        assert!(control.sample_rate().is_none());
+        route.rate.store(48_000, Ordering::Relaxed);
+        assert_eq!(control.sample_rate(), Some(48_000));
+        route.reset_rate();
+        assert!(control.sample_rate().is_none());
         let open = |s: &str| {
             if s == "Disconnected" {
                 Err("missing".to_owned())

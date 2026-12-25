@@ -8,6 +8,7 @@ mod auth;
 pub use auth::CALLBACK;
 mod catalog;
 mod device;
+use crate::audio::sound::Quality;
 use crate::library::{Source, Track};
 use anyhow::{Context, Result, bail};
 pub use api::Api;
@@ -47,7 +48,7 @@ impl Spotify {
         self.connecting.is_some()
     }
 
-    pub fn connect_player(&mut self, volume: f32) {
+    pub fn connect_player(&mut self, volume: f32, quality: Quality) {
         if self.connecting() || self.native.is_some() {
             return;
         }
@@ -60,7 +61,7 @@ impl Spotify {
         tokio::spawn(async move {
             let connect = async {
                 let token = api.access().await.map_err(|e| e.to_string())?;
-                Native::new(&token, volume, &device_id, &client_id)
+                Native::new(&token, volume, &device_id, &client_id, quality)
                     .await
                     .map_err(|_| {
                         "Для звука на этом компьютере проверьте сеть и Premium.".to_string()
@@ -79,6 +80,7 @@ impl Spotify {
         index: usize,
         volume: f32,
         position_ms: u32,
+        quality: Quality,
     ) -> Result<()> {
         if playable(&queue[index]).is_none() {
             bail!("Некорректный трек Spotify");
@@ -91,6 +93,16 @@ impl Spotify {
                 position_ms,
             });
             return Ok(());
+        }
+        // Librespot fixes the bitrate when constructing the player. Rebuild
+        // only on explicit local playback, never interrupt a Connect device.
+        if self
+            .native
+            .as_ref()
+            .is_some_and(|n| n.bitrate != bitrate(quality))
+        {
+            self.native = None;
+            self.connect_player(volume, quality);
         }
         // The user can browse and select a track before Connect is ready.
         // The UI will resume only the current, still-playing selection.
@@ -132,6 +144,7 @@ impl Spotify {
 }
 
 pub struct Native {
+    bitrate: Bitrate,
     player: Arc<Player>,
     pub output: crate::audio::spotify::Output,
     mixer: Arc<SoftMixer>,
@@ -167,7 +180,19 @@ async fn login(
     })
 }
 
-fn components(volume: f32, device_id: &str, client_id: &str) -> Result<(Native, Session)> {
+fn bitrate(quality: Quality) -> Bitrate {
+    match quality {
+        Quality::Economy => Bitrate::Bitrate96,
+        Quality::High | Quality::Lossless => Bitrate::Bitrate320,
+    }
+}
+
+fn components(
+    volume: f32,
+    device_id: &str,
+    client_id: &str,
+    quality: Quality,
+) -> Result<(Native, Session)> {
     let config = SessionConfig {
         client_id: client_id.into(),
         device_id: device_id.into(),
@@ -182,7 +207,7 @@ fn components(volume: f32, device_id: &str, client_id: &str) -> Result<(Native, 
     let player = Player::new(
         PlayerConfig {
             position_update_interval: Some(Duration::from_millis(500)),
-            bitrate: Bitrate::Bitrate320,
+            bitrate: bitrate(quality),
             normalisation: true,
             ..Default::default()
         },
@@ -193,6 +218,7 @@ fn components(volume: f32, device_id: &str, client_id: &str) -> Result<(Native, 
     let events = player.get_player_event_channel();
     Ok((
         Native {
+            bitrate: bitrate(quality),
             player,
             output,
             mixer,
@@ -240,7 +266,13 @@ fn context(queue: &[Track], index: usize) -> (usize, Vec<String>) {
 }
 
 impl Native {
-    async fn new(token: &str, volume: f32, device_id: &str, client_id: &str) -> Result<Self> {
+    async fn new(
+        token: &str,
+        volume: f32,
+        device_id: &str,
+        client_id: &str,
+        quality: Quality,
+    ) -> Result<Self> {
         let config = ConnectConfig {
             name: "MORA".into(),
             device_type: DeviceType::Computer,
@@ -248,7 +280,7 @@ impl Native {
             ..Default::default()
         };
         {
-            let (mut output, session) = components(volume, device_id, client_id)?;
+            let (mut output, session) = components(volume, device_id, client_id, quality)?;
             let device = Spirc::new(
                 config,
                 session,
@@ -262,7 +294,7 @@ impl Native {
                 return Ok(output);
             }
         }
-        let (output, session) = components(volume, device_id, client_id)?;
+        let (output, session) = components(volume, device_id, client_id, quality)?;
         timeout(
             Duration::from_secs(12),
             session.connect(Credentials::with_access_token(token), false),

@@ -162,12 +162,22 @@ pub(super) async fn search(accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
         .collect())
 }
 
-pub(super) async fn audio(accounts: &Accounts, id: &str, stop: Arc<AtomicBool>) -> Result<Media> {
+pub(super) async fn audio(
+    accounts: &Accounts,
+    id: &str,
+    quality: Quality,
+    stop: Arc<AtomicBool>,
+) -> Result<Media> {
     let server = Server::connected(accounts)?;
-    let request = server
-        .request("download")?
-        .query(&[("id", server.external_id(id)?)])
-        .timeout(Duration::from_secs(120));
+    let request = if quality == Quality::Economy {
+        server
+            .request("stream")?
+            .query(&[("maxBitRate", "96"), ("format", "mp3")])
+    } else {
+        server.request("download")?
+    }
+    .query(&[("id", server.external_id(id)?)])
+    .timeout(Duration::from_secs(120));
     let response = send(request).await?;
     let content = response
         .headers()
@@ -243,7 +253,7 @@ mod tests {
         assert!(config.encode().is_err());
         let job = tokio::spawn(async move {
             let mut salts = std::collections::HashSet::new();
-            for method in ["search3", "getRandomSongs", "download"] {
+            for method in ["search3", "getRandomSongs", "download", "stream"] {
                 let (mut stream, _) = server.accept().await.unwrap();
                 let mut buf = [0; 4096];
                 let n = stream.read(&mut buf).await.unwrap();
@@ -261,7 +271,13 @@ mod tests {
                     args["t"],
                     format!("{:x}", Md5::digest(format!("мой-пароль{}", args["s"])))
                 );
-                if method == "download" {
+                if method == "download" || method == "stream" {
+                    if method == "stream" {
+                        assert_eq!(args["maxBitRate"], "96");
+                        assert_eq!(args["format"], "mp3");
+                    } else {
+                        assert!(!args.contains_key("maxBitRate"));
+                    }
                     assert_eq!(args["id"], "a/b&c");
                     stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://untrusted.invalid/\r\nContent-Length: 0\r\n\r\n").await.unwrap();
                 } else {
@@ -293,11 +309,18 @@ mod tests {
             let json = serde_json::to_string(&list).unwrap();
             assert!(!json.contains("127.0.0.1") && !json.contains("пароль"));
         }
-        let err = audio(&accounts, "a/b&c", Arc::new(AtomicBool::new(false)))
+        for quality in [Quality::Lossless, Quality::Economy] {
+            let err = audio(
+                &accounts,
+                "a/b&c",
+                quality,
+                Arc::new(AtomicBool::new(false)),
+            )
             .await
             .err()
             .unwrap();
-        assert!(err.to_string().contains("Сервер не предоставил"));
+            assert!(err.to_string().contains("Сервер не предоставил"));
+        }
         job.await.unwrap();
     }
 }

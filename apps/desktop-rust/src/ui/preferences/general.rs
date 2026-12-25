@@ -1,10 +1,13 @@
 use super::*;
 use std::path::PathBuf;
 
+mod quality;
+
 impl Mora {
     pub(super) fn playback_options(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         group(ui, "Воспроизведение", |ui| {
+            changed |= self.quality_options(ui);
             changed |= toggle(
                 ui,
                 "Продолжать радио после конца очереди",

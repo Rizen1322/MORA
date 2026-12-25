@@ -1,5 +1,7 @@
 //! An opt-in local IPC connection. Only public artwork and display metadata
 //! leave MORA. File paths and provider credentials never enter the activity.
+#[cfg(feature = "discord-voice")]
+pub(crate) mod bot;
 mod ipc;
 #[cfg(test)]
 mod tests;
@@ -25,6 +27,35 @@ pub struct Settings {
     pub discord_show_paused: bool,
     pub discord_show_timestamps: bool,
     pub discord_show_github: bool,
+}
+
+/// Only non-secret preferences survive a restart. Starting a bot and joining
+/// a voice channel always require two separate actions in this session.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VoiceSettings {
+    pub guild_id: String,
+    pub sync_with_mora: bool,
+    pub mute_local_in_discord: bool,
+    pub stay247: bool,
+    pub volume: u8,
+    pub saved_token: bool,
+}
+impl VoiceSettings {
+    pub fn new(v: &Value) -> Self {
+        Self {
+            guild_id: v["guildId"]
+                .as_str()
+                .and_then(|id| id.parse::<std::num::NonZeroU64>().ok())
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            sync_with_mora: v["syncWithMora"] != false,
+            mute_local_in_discord: v["muteLocalInDiscord"] == true,
+            stay247: v["stay247"] == true,
+            volume: v["volume"].as_u64().unwrap_or(100).min(150) as u8,
+            saved_token: v["savedToken"] == true,
+        }
+    }
 }
 
 pub struct Presence {

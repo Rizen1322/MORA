@@ -200,7 +200,12 @@ impl Drop for Preparation {
 }
 
 impl Preparation {
-    pub fn start(track: &Track, analyze: bool, accounts: &catalog::Accounts) -> Self {
+    pub fn start(
+        track: &Track,
+        analyze: bool,
+        accounts: &catalog::Accounts,
+        quality: super::sound::Quality,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
@@ -220,7 +225,9 @@ impl Preparation {
                         {
                             (Box::new(file), path)
                         } else {
-                            let data = catalog::audio(kind, &item, &accounts, flag.clone()).await?;
+                            let data =
+                                catalog::audio(kind, &item, &accounts, quality, flag.clone())
+                                    .await?;
                             (Box::new(data), Default::default())
                         }
                     }
@@ -302,7 +309,7 @@ async fn cached_provider_track_decodes_without_an_account() {
         "Cached".into(),
     );
     t.cached = Some(path);
-    let job = Preparation::start(&t, false, &Default::default());
+    let job = Preparation::start(&t, false, &Default::default(), Default::default());
     loop {
         match job
             .rx

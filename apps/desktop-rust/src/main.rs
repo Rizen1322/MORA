@@ -76,6 +76,9 @@ struct Mora {
     player: Playback,
     transport: Option<transport::Transport>,
     discord: discord::Presence,
+    discord_voice: discord::VoiceSettings,
+    #[cfg(feature = "discord-voice")]
+    discord_bot: discord::bot::Bot,
     scrobbler: scrobble::Scrobbler,
     sound_open: bool,
     sound_dirty: bool,
@@ -132,6 +135,7 @@ impl Mora {
         for track in &tracks {
             scan.enqueue(track);
         }
+        let discord_voice = discord::VoiceSettings::new(&settings["discordBot"]);
         let mut app = Self {
             page: Page::Home,
             shell: ui::Shell::new(&store, &settings),
@@ -176,6 +180,9 @@ impl Mora {
             player,
             transport: None,
             discord: discord::Presence::new(&settings["desktop"]),
+            #[cfg(feature = "discord-voice")]
+            discord_bot: discord::bot::Bot::new(&discord_voice),
+            discord_voice,
             scrobbler: scrobble::Scrobbler::new(&settings["scrobble"]),
             sound_open: false,
             sound_dirty: false,
@@ -515,6 +522,8 @@ impl Mora {
 impl eframe::App for Mora {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save_settings();
+        #[cfg(feature = "discord-voice")]
+        self.discord_bot.stop();
         self.discord.close();
         if self.player.audition.is_none()
             && let Err(e) = self.store.save_queue(&self.player, &self.tracks)
@@ -528,6 +537,18 @@ impl eframe::App for Mora {
         self.media_keys(ctx);
         self.poll_folder_watch(ctx);
         self.poll_accounts();
+        #[cfg(feature = "discord-voice")]
+        {
+            if self
+                .discord_bot
+                .poll(&mut self.discord_voice, &mut self.player)
+            {
+                self.save_settings();
+            }
+            if self.discord_bot.running() || self.discord_bot.busy() {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
         self.poll_spotify();
         self.poll_yandex();
         if let Err(e) = self.yandex_sync.poll(&self.store) {

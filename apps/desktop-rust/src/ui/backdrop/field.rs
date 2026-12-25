@@ -132,7 +132,7 @@ impl Field<'_> {
         let (sin, cos) = (t * 0.025).sin_cos();
         let warp = 0.7 + self.mid * 0.5;
         let intensity = 0.78 + self.bass * 0.3 + self.kick * 0.4;
-        let glow = mix([0.12, 0.42, 0.29], tint, 0.5);
+        let glow = mix([0.28; 3], tint, 0.5);
         let noise = Noise::new();
         // Mixing the two tiny fields first is equivalent to mixing every
         // bilinear texture fetch in the shader, including mirrored edges.

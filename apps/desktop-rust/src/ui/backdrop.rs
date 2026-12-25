@@ -11,6 +11,7 @@ mod layers;
 #[cfg(test)]
 mod tests;
 use art::{Art, Covers};
+pub(super) use art::{cover_uri, spruce_weight};
 use field::Field;
 
 type Rgb = [f32; 3];

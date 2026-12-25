@@ -46,7 +46,7 @@ pub struct Results {
     pub popular: usize,
 }
 
-fn image(v: &Value) -> Option<String> {
+pub(super) fn image(v: &Value) -> Option<String> {
     [
         &v["cover"]["uri"],
         &v["cover"]["itemsUri"][0],
@@ -124,15 +124,69 @@ fn card(v: &Value, kind: Kind) -> Option<Card> {
     })
 }
 
-fn has_more(section: &Value, page: u32) -> bool {
+fn has_more(section: &Value, page: u32, requested: u32, len: usize) -> bool {
     let count = |key: &str| {
-        section[key]
-            .as_u64()
-            .or_else(|| section["pager"][key].as_u64())
-            .unwrap_or_default()
+        let v = section.get(key).or_else(|| section["pager"].get(key))?;
+        v.as_u64().or_else(|| v.as_str()?.parse().ok())
     };
-    let per_page = count("perPage");
-    per_page > 0 && (u64::from(page) + 1).saturating_mul(per_page) < count("total")
+    let size = count("perPage")
+        .filter(|v| *v > 0)
+        .unwrap_or(requested.into());
+    if size == 0 || len == 0 {
+        return false;
+    }
+    if let Some(total) = count("total") {
+        (u64::from(page) + 1).saturating_mul(size) < total
+    } else {
+        requested > 0 && len as u64 >= size
+    }
+}
+
+const TRACK_PAGE: u32 = 50;
+const ALBUM_PAGE: u32 = 20;
+
+pub(super) async fn artist_tracks(
+    c: &Client,
+    a: &Accounts,
+    id: &str,
+    page: u32,
+) -> Result<Results> {
+    let req = api(c, a, Method::GET, &format!("artists/{id}/tracks"))?
+        .query(&[("page", page), ("page-size", TRACK_PAGE)]);
+    let data = result(req).await?;
+    Ok(artist_page(&data, Kind::Track, page))
+}
+
+pub async fn releases(a: &Accounts, artist: &Card, page: u32) -> Result<Results> {
+    let id = artist_id(artist)?;
+    let c = client()?;
+    let req = api(&c, a, Method::GET, &format!("artists/{id}/direct-albums"))?
+        .query(&[("page", page), ("page-size", ALBUM_PAGE)])
+        .query(&[("sort-by", "year")]);
+    let data = result(req).await?;
+    Ok(artist_page(&data, Kind::Album, page))
+}
+
+fn artist_id(item: &Card) -> Result<&str> {
+    item.url
+        .rsplit('/')
+        .next()
+        .filter(|v| links::number(v))
+        .context("Некорректный ID исполнителя")
+}
+
+fn artist_page(data: &Value, kind: Kind, page: u32) -> Results {
+    let mut out = Results::default();
+    if kind == Kind::Track {
+        let tracks = rows(&data["tracks"]);
+        out.tracks = tracks.iter().filter_map(track).collect();
+        out.more = has_more(data, page, TRACK_PAGE, tracks.len());
+    } else {
+        let albums = rows(&data["albums"]);
+        out.cards = albums.iter().filter_map(|v| card(v, Kind::Album)).collect();
+        out.more = has_more(data, page, ALBUM_PAGE, albums.len());
+    }
+    out
 }
 
 fn parse(v: &Value, filter: Option<Kind>, page: u32) -> Results {
@@ -142,8 +196,8 @@ fn parse(v: &Value, filter: Option<Kind>, page: u32) -> Results {
             continue;
         }
         let section = &v[format!("{}s", kind.key())];
-        out.more |= has_more(section, page);
         let mut values: Vec<_> = rows(&section["results"]).iter().collect();
+        out.more |= has_more(section, page, 0, values.len());
         if matches!(kind, Kind::Album | Kind::Playlist) {
             values.sort_by_key(|r| std::cmp::Reverse(r["likesCount"].as_u64().unwrap_or_default()));
         }
@@ -238,14 +292,7 @@ pub async fn load(accounts: &Accounts, view: View, page: u32) -> Result<Results>
             Ok(parse(&v, kind, page))
         }
         View::Detail(item) if item.kind == Kind::Artist => {
-            let id = item
-                .url
-                .rsplit('/')
-                .next()
-                .filter(|v| links::number(v))
-                .context("Некорректный ID исполнителя")?;
-            let req = api(&c, accounts, Method::GET, &format!("artists/{id}/tracks"))?
-                .query(&[("page", page), ("page-size", 50)]);
+            let id = artist_id(&item)?;
             let brief = async {
                 if page != 0 {
                     return None;
@@ -262,13 +309,8 @@ pub async fn load(accounts: &Accounts, view: View, page: u32) -> Result<Results>
                 .await
                 .ok()
             };
-            let (data, info) = tokio::join!(result(req), brief);
-            let data = data?;
-            let mut out = Results {
-                tracks: rows(&data["tracks"]).iter().filter_map(track).collect(),
-                more: has_more(&data, page),
-                ..Default::default()
-            };
+            let (data, info) = tokio::join!(artist_tracks(&c, accounts, id, page), brief);
+            let mut out = data?;
             if let Some(info) = info {
                 if let Some(mut artist) = card(&info["artist"], Kind::Artist)
                     && artist.url == item.url
@@ -293,19 +335,24 @@ pub async fn load(accounts: &Accounts, view: View, page: u32) -> Result<Results>
                 .take(30)
                 .collect();
                 if !popular.is_empty() {
-                    out.popular = popular.len();
-                    let ids: HashSet<_> = popular.iter().map(|t| t.id.clone()).collect();
-                    popular.extend(out.tracks.into_iter().filter(|t| !ids.contains(&t.id)));
+                    // Brief-info often omits artwork present in the full track list.
+                    for t in popular.iter_mut().filter(|t| t.cover.is_none()) {
+                        if let Some(full) = out.tracks.iter().find(|full| full.id == t.id) {
+                            t.cover.clone_from(&full.cover);
+                        }
+                    }
+                    popular.append(&mut out.tracks);
                     out.tracks = popular;
                 }
                 for (field, kind) in [("albums", Kind::Album), ("similarArtists", Kind::Artist)] {
-                    out.cards.extend(
-                        rows(&info[field])
-                            .iter()
-                            .filter_map(|v| card(v, kind))
-                            .take(20),
-                    );
+                    out.cards
+                        .extend(rows(&info[field]).iter().filter_map(|v| card(v, kind)));
                 }
+            }
+            let mut seen = HashSet::new();
+            out.tracks.retain(|t| seen.insert(t.id.clone()));
+            if page == 0 {
+                out.popular = out.tracks.len().min(5);
             }
             Ok(out)
         }
@@ -319,6 +366,38 @@ pub async fn load(accounts: &Accounts, view: View, page: u32) -> Result<Results>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artist_pages_use_total_with_missing_page_size_and_fall_back_to_full_batches() {
+        let mut count = 0;
+        for page in 0..3 {
+            let start = 50 * page;
+            let tracks: Vec<_> = (start..(start + 50).min(123))
+                .map(|id| json!({"id":id+1,"title":"Test"}))
+                .collect();
+            let data = artist_page(
+                &json!({"tracks":tracks,"pager":{"total":"123"}}),
+                Kind::Track,
+                page,
+            );
+            assert_eq!(data.more, page < 2);
+            count += data.tracks.len();
+        }
+        assert_eq!(count, 123);
+        let albums: Vec<_> = (0..20).map(|id| json!({"id":id+1,"title":"A"})).collect();
+        let data = artist_page(&json!({"albums":albums}), Kind::Album, 0);
+        assert!(data.more);
+        assert_eq!(data.cards.len(), 20);
+        assert!(
+            !artist_page(
+                &json!({"albums":albums,"pager":{"total":60,"perPage":20}}),
+                Kind::Album,
+                2
+            )
+            .more
+        );
+        assert!(!artist_page(&json!({"tracks":[],"pager":{"total":500}}), Kind::Track, 1).more);
+    }
+
     #[test]
     fn search_types_promote_best_without_duplicates_and_use_the_correct_pager() {
         let v = json!({

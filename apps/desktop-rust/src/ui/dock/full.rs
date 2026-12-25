@@ -645,6 +645,9 @@ impl Mora {
 fn player_glow_survives_short_cells_and_small_windows() {
     let ctx = Context::default();
     install_theme(&ctx);
+    let mut white = Mode::Light.palette(Color32::WHITE);
+    white.customize(&Default::default(), Some("#ffffff"));
+    white.apply(&ctx);
     let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
     let viewport = rect(Pos2::ZERO, 900., 600.);
     for height in [42., 64., 95., 168.] {
@@ -665,7 +668,7 @@ fn player_glow_survives_short_cells_and_small_windows() {
         let shadow = out
             .shapes
             .iter()
-            .find(|item| matches!(&item.shape, Shape::Rect(s) if s.blur_width > 8.))
+            .find(|item| matches!(&item.shape, Shape::Rect(s) if s.blur_width > 8. && s.fill == Color32::WHITE.gamma_multiply(0.56)))
             .expect("play button glow");
         assert!(
             shadow

@@ -250,57 +250,86 @@ pub(super) fn row(ui: &mut Ui, w: f32, h: f32) -> Rect {
     ui.allocate_space(vec2(w, h)).1
 }
 
-pub(super) fn artwork_tint(ctx: &Context, t: Option<&Track>) -> Color32 {
-    let fallback = Color32::from_rgb(42, 48, 58);
-    let Some(uri) = t
-        .and_then(|t| t.cover.as_ref())
-        .filter(|s| !s.starts_with("subsonic:"))
-    else {
+fn cover_tint(ctx: &Context, t: Option<&Track>, peer: bool, fallback: Color32) -> Color32 {
+    let Some(uri) = t.and_then(|t| backdrop::cover_uri(ctx, t)) else {
         return fallback;
     };
-    let key = Id::new("cover-tint");
-    let id = Id::new(uri);
-    if let Some((cached, tint)) = ctx.data(|d| d.get_temp::<(Id, Color32)>(key))
+    let key = Id::new(("cover-tint", peer));
+    let id = Id::new(uri.as_ref());
+    let last = ctx.data(|d| d.get_temp::<(Id, Color32)>(key));
+    if let Some((cached, tint)) = last
         && cached == id
     {
         return tint;
     }
-    let Ok(load::ImagePoll::Ready { image }) = ctx.try_load_image(uri, load::SizeHint::default())
-    else {
-        return fallback;
+    let image = match ctx.try_load_image(&uri, load::SizeHint::default()) {
+        Ok(load::ImagePoll::Ready { image }) => image,
+        // A pending download is not a new cover. Retain the previous tint.
+        Ok(load::ImagePoll::Pending { .. }) => return last.map_or(fallback, |(_, c)| c),
+        Err(_) => return fallback,
     };
     let tint = backdrop::artwork_color(&image);
     ctx.data_mut(|d| {
         d.insert_temp(key, (id, tint));
-        d.insert_temp(Id::new("postcard-cover"), (id, image));
+        if !peer {
+            d.insert_temp(Id::new("postcard-cover"), (id, image));
+        }
     });
     tint
 }
 
-// Player.tsx advances --art by 14% every 48 ms. Keep fractional channels
-// between frames so the last few levels settle instead of rounding in place.
-fn glide_art(ctx: &Context, art: Color32) -> Color32 {
-    let now = ctx.input(|i| i.time);
-    let snap = motion::reduced(ctx);
-    let target = [art.r() as f32, art.g() as f32, art.b() as f32];
-    let (rgb, pending) = ctx.data_mut(|data| {
-        let (current, last) =
-            data.get_temp_mut_or_insert_with(Id::new("ambient-color"), || (target, now));
-        if snap {
-            *current = target;
-        } else if now - *last >= 0.048 {
-            for i in 0..3 {
-                current[i] = lerp(current[i]..=target[i], 0.14);
-            }
-            *last = now;
-        }
-        let pending = (0..3).any(|i| (current[i] - target[i]).abs() > 0.5);
-        (current.map(|c| c.round() as u8), pending)
+// Lyrics can be drawn in a separate panel. Read the same animated colour
+// used by the window, without advancing another set of transitions.
+pub(super) fn artwork_tint(ctx: &Context, t: Option<&Track>) -> Color32 {
+    ctx.data(|d| d.get_temp(Id::new("window-art")))
+        .unwrap_or_else(|| cover_tint(ctx, t, false, Color32::from_gray(48)))
+}
+
+fn glide(ctx: &Context, key: &'static str, color: Color32) -> Color32 {
+    let [r, g, b] = [0, 1, 2].map(|i| {
+        motion::slide(ctx, Id::new(("palette", key, i)), color[i] as f32, 1.1).round() as u8
     });
-    if pending {
-        ctx.request_repaint_after(Duration::from_millis(48));
+    Color32::from_rgb(r, g, b)
+}
+
+pub(super) fn window_colors(
+    ctx: &Context,
+    player: &Playback,
+    shell: &Shell,
+    home: bool,
+) -> (Color32, Palette) {
+    let fallback = if shell.mode == Mode::Dynamic {
+        Color32::from_gray(48)
+    } else {
+        rgb(0x1c4a34)
+    };
+    let sample = |track: Option<&Track>, peer| {
+        let art = cover_tint(ctx, track, peer, fallback);
+        let colors = shell.appearance.palette(shell.mode, art, shell.full, home);
+        (art, colors)
+    };
+    let (mut art, mut colors) = sample(player.current(), false);
+    if !shell.reduced_motion
+        && let Some((a, b, k)) = player.local.as_ref().and_then(audio::Session::blend)
+        && let (Some(a), Some(b)) = (player.queue.get(a), player.queue.get(b))
+    {
+        // Decode the opposite deck only. The queue's current track may have
+        // switched to B before the end of the audio transition.
+        let current_is_a = player.current().is_some_and(|t| t.id == a.id);
+        let (other, next) = sample(Some(if current_is_a { b } else { a }), true);
+        let k = k.clamp(0., 1.);
+        let k = k * k * (3. - 2. * k);
+        let k = if current_is_a { k } else { 1. - k };
+        art = blend(art, other, k);
+        colors.accent = blend(colors.accent, next.accent, k);
+        colors.soft = blend(colors.soft, next.soft, k);
     }
-    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+    let art = glide(ctx, "art", art);
+    colors.accent = glide(ctx, "accent", colors.accent);
+    colors.soft = glide(ctx, "soft", colors.soft);
+    colors.glow = glide(ctx, "glow", colors.glow);
+    ctx.data_mut(|d| d.insert_temp(Id::new("window-art"), art));
+    (art, colors)
 }
 
 pub(super) fn page_surface(ui: &Ui, r: Rect, art: Color32, page: Page) {
@@ -343,15 +372,11 @@ fn dock_color(c: Palette, art: Color32, u: f32, v: f32, aspect: f32) -> Color32 
 fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
     let colors = palette(ui.ctx());
     let key = Id::new(("studio-surface", dock, studio));
-    let spruce = rgb(0x1c4a34);
-    let target = if art == rgb(0x2a303a) {
-        spruce
-    } else if colors.dynamic {
+    let art = if colors.dynamic {
         art
     } else {
-        blend(art, spruce, 0.30)
+        blend(art, rgb(0x1c4a34), 0.30 * backdrop::spruce_weight(art))
     };
-    let art = glide_art(ui.ctx(), target);
     let art = if dock {
         art
     } else {
@@ -675,32 +700,55 @@ mod tests {
     }
 
     #[test]
-    fn artwork_glides_only_once_per_tick_for_dock_and_page() {
+    fn window_accent_buttons_and_ambient_share_the_transition_and_reduced_motion() {
         let ctx = Context::default();
-        let sample = |now, target, reduced| {
+        install_theme(&ctx);
+        let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+        app.shell.mode = Mode::Dynamic;
+        app.shell.full = false;
+        let mut t = Track::new(
+            "one".into(),
+            library::Source::File("fixture.wav".into()),
+            "Маяк".into(),
+        );
+        t.cover = Some("bytes://synthetic".into());
+        app.player.start(vec![t], 0);
+        let mut sample = |now, target: Color32, reduced| {
+            let mut observed = None;
             let _ = ctx.run(
                 RawInput {
                     time: Some(now),
                     ..Default::default()
                 },
-                |_| {
-                    motion::configure(&ctx, reduced);
-                    let dock = glide_art(&ctx, target);
-                    let page = glide_art(&ctx, target);
-                    assert_eq!(page, dock);
-                    if reduced || now == 0. {
-                        assert_eq!(page, target);
-                    } else if now < 0.048 {
-                        assert_eq!(page, Color32::BLACK);
-                    } else {
-                        assert_eq!(page, Color32::from_gray(36));
-                    }
+                |ctx| {
+                    app.shell.reduced_motion = reduced;
+                    motion::configure(ctx, reduced);
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            Id::new(("cover-tint", false)),
+                            (Id::new("bytes://synthetic"), target),
+                        )
+                    });
+                    let (tint, colors) = window_colors(ctx, &app.player, &app.shell, false);
+                    colors.apply(ctx);
+                    assert_eq!(artwork_tint(ctx, app.player.current()), tint);
+                    assert_eq!(palette(ctx).accent, colors.accent);
+                    assert_eq!(ctx.style().visuals.hyperlink_color, colors.soft);
+                    observed = Some((tint, colors.accent, colors.soft));
                 },
             );
+            observed.unwrap()
         };
-        sample(0., Color32::BLACK, false);
-        sample(0.02, Color32::WHITE, false);
-        sample(0.05, Color32::WHITE, false);
-        sample(0.06, Color32::WHITE, true);
+        let red = rgb(0x891210);
+        let blue = rgb(0x10228f);
+        let a = sample(0., red, false);
+        assert_eq!(sample(0.1, blue, false), a);
+        let mid = sample(0.23, blue, false);
+        let b = sample(1.3, blue, false);
+        for (start, during, end) in [(a.0, mid.0, b.0), (a.1, mid.1, b.1), (a.2, mid.2, b.2)] {
+            assert!(start.r() > during.r() && during.r() > end.r());
+            assert!(start.b() < during.b() && during.b() < end.b());
+        }
+        assert_eq!(sample(1.4, red, true), a);
     }
 }

@@ -121,7 +121,57 @@ impl Mora {
         let narrow = w < 790.;
         let pad = if narrow { 20. } else { 34. };
         let size = if narrow { (w * 0.25).min(146.) } else { 224. };
-        let r = row(ui, w, if narrow { 286. } else { 310. });
+        let artist = card.kind == Kind::Artist;
+        let album = card.kind == Kind::Album;
+        let gap = if narrow { 20. } else { 36. };
+        let left = if narrow { pad } else { pad + size + gap };
+        let available = (w - left - pad).max(1.);
+        let controls = [
+            (
+                icon::PLAY,
+                if album {
+                    "Слушать альбом"
+                } else {
+                    "Слушать"
+                },
+            ),
+            (
+                icon::SHUFFLE,
+                if artist || narrow {
+                    ""
+                } else {
+                    "Вперемешку"
+                },
+            ),
+            (icon::RADIO, "Радио артиста"),
+            (icon::PLAYLIST, "Сохранить"),
+            (icon::HEART, "Лайкнуть все"),
+        ];
+        let mut offset = vec2(left, if narrow { 182. } else { 234. });
+        let buttons = controls.map(|(ico, text)| {
+            if self.results.is_empty() || (ico == icon::RADIO && !artist) {
+                return None;
+            }
+            let width = if text.is_empty() {
+                44.
+            } else {
+                ui.painter()
+                    .layout_no_wrap(text.into(), font("bold", 13.), c.primary)
+                    .size()
+                    .x
+                    + 56.
+            }
+            .min(available);
+            if offset.x > left && offset.x + width > w - pad {
+                offset.x = left;
+                offset.y += 50.;
+            }
+            let start = offset;
+            offset.x += width + 8.;
+            Some((ico, text, start, width))
+        });
+        let height = (offset.y + 42. + pad).max(if narrow { 286. } else { 310. });
+        let r = row(ui, w, height);
         ui.painter().rect(
             r,
             24,
@@ -135,10 +185,9 @@ impl Mora {
             size,
         );
         art(ui, image, card);
-        let p = image.right_top() + vec2(if narrow { 20. } else { 36. }, 0.);
+        let p = image.right_top() + vec2(gap, 0.);
         let width = r.right() - pad - p.x;
         let scale = if narrow { 0.65 } else { 1. };
-        let artist = card.kind == Kind::Artist;
         label(
             ui,
             p,
@@ -211,68 +260,31 @@ impl Mora {
                 c.text,
                 width,
             );
-            let area = rect(
-                pos2(
-                    if narrow { r.left() + pad } else { p.x },
-                    r.bottom() - if narrow { 104. } else { 76. },
-                ),
-                if narrow { w - pad * 2. } else { width },
-                98.,
-            );
-            let mut actions = ui.new_child(UiBuilder::new().max_rect(area));
-            actions.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(8.);
-                let mut action = |ico: &str, text: &str, primary: bool| {
-                    let width = if text.is_empty() {
-                        44.
-                    } else {
-                        ui.painter()
-                            .layout_no_wrap(text.into(), font("bold", 14.), c.primary)
-                            .size()
-                            .x
-                            + 56.
-                    };
-                    let r = row(ui, width, 42.);
-                    solid_button(ui, r, ico, ico, text, primary, true)
-                };
-                if action(
-                    icon::PLAY,
-                    if card.kind == Kind::Album {
-                        "Слушать альбом"
-                    } else {
-                        "Слушать"
-                    },
-                    true,
-                ) {
-                    self.player.start(self.results.clone(), 0);
+            for (ico, text, start, width) in buttons.into_iter().flatten() {
+                let button = rect(r.min + start, width, 42.);
+                if !solid_button(ui, button, ico, ico, text, ico == icon::PLAY, true) {
+                    continue;
                 }
-                if action(
-                    icon::SHUFFLE,
-                    if artist || narrow {
-                        ""
-                    } else {
-                        "Вперемешку"
-                    },
-                    false,
-                ) {
-                    let mut queue = self.results.clone();
-                    queue.shuffle(&mut rand::rng());
-                    self.player.start(queue, 0);
-                    self.player.shuffled = true;
-                }
-                if artist && action(icon::RADIO, "Радио артиста", false) {
-                    self.play_station(self.results[0].clone(), true);
-                }
-                if action(icon::PLAYLIST, "Сохранить", false) {
-                    self.lists
-                        .copy_playlist(card.title.clone(), self.results.clone());
-                }
-                if action(icon::HEART, "Лайкнуть все", false) {
-                    for track in self.results.clone().into_iter().filter(|t| t.reaction <= 0) {
-                        self.react(track, 1);
+                match ico {
+                    icon::PLAY => self.player.start(self.results.clone(), 0),
+                    icon::SHUFFLE => {
+                        let mut queue = self.results.clone();
+                        queue.shuffle(&mut rand::rng());
+                        self.player.start(queue, 0);
+                        self.player.shuffled = true;
                     }
+                    icon::RADIO => self.play_station(self.results[0].clone(), true),
+                    icon::PLAYLIST => self
+                        .lists
+                        .copy_playlist(card.title.clone(), self.results.clone()),
+                    icon::HEART => {
+                        for track in self.results.clone().into_iter().filter(|t| t.reaction <= 0) {
+                            self.react(track, 1);
+                        }
+                    }
+                    _ => unreachable!(),
                 }
-            });
+            }
         }
         None
     }

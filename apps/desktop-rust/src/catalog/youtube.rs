@@ -179,7 +179,7 @@ pub async fn related(c: &Client, kind: Catalog, id: &str) -> Result<Vec<Track>> 
     .await?;
     Ok(parse(&v, kind, id))
 }
-fn audio_url(v: &Value, kind: Catalog) -> Option<Url> {
+fn audio_url(v: &Value, kind: Catalog, quality: Quality) -> Option<Url> {
     if v["playabilityStatus"]["status"] != "OK" {
         return None;
     }
@@ -193,16 +193,16 @@ fn audio_url(v: &Value, kind: Catalog) -> Option<Url> {
         })
         .filter_map(|f| Some((f["bitrate"].as_u64()?, Url::parse(f["url"].as_str()?).ok()?)))
         .filter(|(_, u)| allowed(u, kind.hosts()))
-        .max_by_key(|(rate, _)| *rate)
+        .max_by_key(|(rate, _)| quality.rank(*rate))
         .map(|(_, u)| u)
 }
-pub async fn stream(c: &Client, kind: Catalog, id: &str) -> Result<Url> {
+pub async fn stream(c: &Client, kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
     if let Ok(v) = request(c, "player", json!({"videoId":id})).await
-        && let Some(url) = audio_url(&v, kind)
+        && let Some(url) = audio_url(&v, kind, quality)
     {
         return Ok(url);
     }
-    public::stream(kind, id).await
+    public::stream(kind, id, quality).await
 }
 #[cfg(test)]
 mod tests {
@@ -224,8 +224,33 @@ mod tests {
         assert!(link("https://notyoutube.com/watch?v=abcdefghijk").is_none());
     }
     #[test]
+    fn quality_is_applied_after_direct_audio_and_host_checks() {
+        let v = json!({"playabilityStatus":{"status":"OK"}, "streamingData":{"adaptiveFormats":[
+            {"url":"https://a.googlevideo.com/low","mimeType":"audio/mp4","bitrate":48000},
+            {"url":"https://a.googlevideo.com/budget","mimeType":"audio/mp4","bitrate":92000},
+            {"url":"https://a.googlevideo.com/full","mimeType":"audio/mp4","bitrate":156000},
+            {"url":"https://fake.invalid/x","mimeType":"audio/mp4","bitrate":96000},
+            {"url":"https://a.googlevideo.com/private","mimeType":"audio/mp4","bitrate":320000,"drmFamilies":["private"]}
+        ]}});
+        for kind in [Catalog::Music, Catalog::YouTube] {
+            assert_eq!(
+                audio_url(&v, kind, Quality::Economy).unwrap().path(),
+                "/budget"
+            );
+            assert_eq!(audio_url(&v, kind, Quality::High).unwrap().path(), "/full");
+            assert_eq!(
+                audio_url(&v, kind, Quality::Lossless).unwrap().path(),
+                "/full"
+            );
+        }
+    }
+
+    #[test]
     fn choose_only_direct_audio() {
         let v = json!({"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"url":"https://a.googlevideo.com/audio","mimeType":"audio/mp4","bitrate":128000},{"url":"https://a.googlevideo.com/video","mimeType":"video/mp4","bitrate":512000},{"url":"https://a.googlevideo.com/protected","mimeType":"audio/mp4","bitrate":320000,"drmFamilies":["x"]}]}});
-        assert_eq!(audio_url(&v, Catalog::Music).unwrap().path(), "/audio");
+        assert_eq!(
+            audio_url(&v, Catalog::Music, Quality::High).unwrap().path(),
+            "/audio"
+        );
     }
 }

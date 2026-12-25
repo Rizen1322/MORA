@@ -33,6 +33,8 @@ pub struct Playback {
     pub sound: audio::sound::Sound,
     pub last_transition: Option<(i64, Value)>,
     pub local: Option<audio::Session>,
+    #[cfg(feature = "discord-voice")]
+    voice: Option<std::sync::Arc<crate::discord::bot::Tap>>,
     pub started: i64,
     elapsed: Duration,
     clock: Instant,
@@ -58,9 +60,11 @@ impl Playback {
             shuffled: false,
             undo: None,
             mix: audio::mix_settings(&settings["automix"]),
-            sound: audio::sound::Sound::read(&settings["sound"]),
+            sound: audio::sound::Sound::read(settings.get("sound").unwrap_or(&settings["audio"])),
             last_transition: None,
             local: None,
+            #[cfg(feature = "discord-voice")]
+            voice: None,
             started: 0,
             elapsed: Duration::ZERO,
             clock: Instant::now(),
@@ -94,6 +98,37 @@ impl Playback {
     }
     pub fn streaming(&self) -> bool {
         matches!(self.current().map(|t| &t.source), Some(Source::Spotify(_)))
+    }
+    #[cfg(feature = "discord-voice")]
+    pub fn set_voice(&mut self, tap: Option<std::sync::Arc<crate::discord::bot::Tap>>) {
+        if tap.is_some() {
+            // Re-open at the current cursor with no previous crossfade or reverb history.
+            self.local = None;
+        } else if let Some(session) = &mut self.local {
+            session.attach_voice(None);
+        }
+        self.voice = tap;
+    }
+    pub fn set_quality(&mut self, quality: audio::sound::Quality) {
+        if self.sound.quality != quality {
+            self.sound.quality = quality;
+            if let Some(session) = &mut self.local {
+                session.quality(quality, &self.queue);
+            }
+        }
+    }
+    pub fn sample_rate(&self) -> Option<u32> {
+        if self.dormant || self.current().is_none() {
+            return None;
+        }
+        if self.streaming() {
+            return self
+                .native()
+                .filter(|n| n.active && self.remote().is_none())?
+                .output
+                .sample_rate();
+        }
+        self.local.as_ref()?.sample_rate()
     }
     pub fn loading(&self) -> bool {
         if self.dormant || self.current().is_none() {
@@ -210,6 +245,7 @@ impl Playback {
                         self.index,
                         self.volume,
                         (self.pos * 1000.).round() as u32,
+                        self.sound.quality,
                     )
                     .map_err(|e| e.to_string()),
             };
@@ -376,6 +412,10 @@ impl Playback {
                     &self.mix,
                     &self.sound,
                 );
+                #[cfg(feature = "discord-voice")]
+                if self.voice.is_some() {
+                    session.attach_voice(self.voice.clone());
+                }
                 session.audition = self.audition.clone();
                 session
             });

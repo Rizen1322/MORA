@@ -532,7 +532,7 @@ impl Mora {
                     self.player.error =
                         "Вход только на этот сеанс. Хранилище паролей недоступно.".into();
                 }
-                sp.connect_player(self.player.volume);
+                sp.connect_player(self.player.volume, self.player.sound.quality);
                 self.player.spotify = Some(sp);
                 if self.page == Page::Library {
                     self.hydrate_playlist();

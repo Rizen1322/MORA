@@ -7,7 +7,16 @@ publish = false
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
+[features]
+discord-voice = ["dep:songbird", "dep:tokio-tungstenite", "dep:futures-util", "dep:async-trait", "dep:symphonia"]
+
 [dependencies]
+# Songbird's RawAdapter uses Symphonia 0.5. The main decoder uses 0.6.
+symphonia = { version = "0.5.5", optional = true, default-features = false, features = ["pcm"] }
+songbird = { version = "0.6.1", optional = true, default-features = false, features = ["driver", "rustls", "tungstenite"] }
+tokio-tungstenite = { version = "0.26", optional = true, default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", optional = true, features = ["sink"] }
+async-trait = { version = "0.1", optional = true }
 anyhow = "1"
 csv = "1.4"
 yamuse = { version = "0.3.2", default-features = false, features = ["rustls-tls"] }

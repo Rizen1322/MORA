@@ -33,6 +33,9 @@ impl Output {
     pub fn output_fallback(&self) -> bool {
         self.selector.fallback()
     }
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.selector.sample_rate()
+    }
     pub fn failed(&self) -> bool {
         self.errors.try_recv().is_ok()
     }
@@ -177,6 +180,7 @@ impl Sink for Streaming {
                 thread::sleep(device.callback_delay());
             }
             self.device = None;
+            self.route.reset_rate();
             self.effects.reset();
             self.tap.reset();
         }

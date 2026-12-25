@@ -25,6 +25,49 @@ impl Store {
         lyric_value(std::iter::once(&self.db).chain(self.legacy.iter()), name)
     }
 
+    /// Resolve database keys here, then let a worker read files and parse tags.
+    pub fn lyric_loader(
+        &self,
+        track: &Track,
+    ) -> Result<(i32, impl FnOnce() -> Option<Sheet> + use<>)> {
+        let mut keys = crate::lyrics::keys(track);
+        let mut track = track.clone();
+        // The previous desktop client could replace remote:yandex:<id> with
+        // the cached recording hash. Match the exact edition before the base id.
+        if let Source::Remote(crate::Catalog::Yandex, id) = &track.source
+            && track.hash.len() != 64
+            && let Some(db) = &self.legacy
+            && let Ok(hash) = db.query_row(
+                "SELECT t.content_hash FROM track_sources s JOIN tracks t ON t.id=s.track_id
+                 WHERE s.provider='yandex' AND s.external_id IN (?1,?2) AND length(t.content_hash)=64
+                 ORDER BY s.external_id=?1 DESC LIMIT 1",
+                params![id, id.split(':').next()], |r| r.get::<_, String>(0),
+            )
+            && hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            keys.push(hash.clone());
+            track.hash = hash;
+        }
+        let first = |prefix: &str| -> Result<Option<String>> {
+            for key in &keys {
+                if let Some(value) = self.lyric_setting(&format!("{prefix}:{key}"))? {
+                    return Ok(Some(value));
+                }
+            }
+            Ok(None)
+        };
+        let offset = first("lyricsOffset")?
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0i32)
+            .clamp(-30000, 30000);
+        let edit = first("lyricsEdit")?;
+        let cache = first("lyricsCache")?;
+        let dir = self.dir.clone();
+        Ok((offset, move || {
+            crate::lyrics::local(&track, dir.as_deref(), edit, cache)
+        }))
+    }
+
     // One read-only connection per database for a background library scan.
     pub fn lyric_reader(
         dir: Option<&std::path::Path>,
@@ -75,6 +118,56 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+#[test]
+fn original_yandex_edition_resolves_its_legacy_transcript_without_touching_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automix.sqlite");
+    let legacy = Connection::open(&path).unwrap();
+    legacy
+        .execute_batch(
+            "CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);
+        CREATE TABLE tracks(id TEXT,content_hash TEXT);
+        CREATE TABLE track_sources(track_id TEXT,provider TEXT,external_id TEXT);
+        INSERT INTO track_sources VALUES('song','yandex','211:33');",
+        )
+        .unwrap();
+    let hash = "b".repeat(64);
+    legacy
+        .execute("INSERT INTO tracks VALUES('song',?)", [&hash])
+        .unwrap();
+    legacy
+        .execute(
+            "INSERT INTO kv VALUES(?,'-500')",
+            [format!("lyricsOffset:{hash}")],
+        )
+        .unwrap();
+    drop(legacy);
+    let before = std::fs::read(&path).unwrap();
+    let folder = dir
+        .path()
+        .join("cache/stems")
+        .join(&hash)
+        .join("hdemucs-v1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("lyrics.json"),
+        r#"{"version":"whisper-words-1",
+        "lines":[{"start":1,"end":2,"text":"11 22"}],
+        "words":[{"start":1,"end":1.25,"word":"11 "},{"start":1.4,"end":1.9,"word":"22"}]}"#,
+    )
+    .unwrap();
+    let db = Store::open(Some(dir.path().into())).unwrap();
+    let track = |id| crate::Catalog::Yandex.track(id, "Пример").unwrap();
+    let (shift, load) = db.lyric_loader(&track("211:33")).unwrap();
+    let sheet = load().unwrap();
+    assert_eq!(shift, -500);
+    assert_eq!(sheet.source.as_deref(), Some("whisper"));
+    assert_eq!(sheet.lines[0].words[1].t, 1.4);
+    let (_, other) = db.lyric_loader(&track("211:34")).unwrap();
+    assert!(other().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[test]

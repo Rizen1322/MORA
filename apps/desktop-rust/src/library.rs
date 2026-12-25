@@ -79,6 +79,8 @@ pub struct Track {
     pub original_index: Option<usize>,
     #[serde(skip)]
     pub heard: bool,
+    #[serde(skip)]
+    pub queued_by_user: bool,
     pub source: Source,
     #[serde(skip)]
     pub reaction: i8,
@@ -117,6 +119,7 @@ impl Track {
         self.entry = None;
         self.original_index = None;
         self.heard = false;
+        self.queued_by_user = false;
         self.reason.clear();
     }
 
@@ -154,6 +157,7 @@ impl Track {
             station: None,
             original_index: None,
             heard: false,
+            queued_by_user: false,
         }
     }
 }

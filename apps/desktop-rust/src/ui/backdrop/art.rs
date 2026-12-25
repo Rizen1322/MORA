@@ -22,20 +22,39 @@ pub(super) struct Covers {
     entries: std::collections::VecDeque<Arc<Art>>,
 }
 
+pub(in crate::ui) fn cover_uri<'a>(
+    ctx: &Context,
+    track: &'a Track,
+) -> Option<std::borrow::Cow<'a, str>> {
+    let source = track.cover.as_deref()?;
+    if !source.starts_with("subsonic:") {
+        return Some(source.into());
+    }
+    // Only read the artwork cached by the authenticated cover loader.
+    let key = Id::new(source);
+    (ctx.data(|data| data.get_temp::<bool>(key)) == Some(true))
+        .then(|| format!("bytes://subsonic-{:x}", key.value()).into())
+}
+
+// The default theme keeps its forest tint on colourful artwork, but on a
+// dark or monochrome image it would overpower the cover's actual colour.
+pub(in crate::ui) fn spruce_weight(c: Color32) -> f32 {
+    let peak = c.r().max(c.g()).max(c.b());
+    let chroma = peak - c.r().min(c.g()).min(c.b());
+    smooth((chroma as f32 - 6.) / 20.) * smooth((peak as f32 - 32.) / 54.)
+}
+
 impl Covers {
     pub fn load(&mut self, ctx: &Context, track: &Track, tint: Color32) -> Arc<Art> {
-        let uri = track.cover.as_deref().and_then(|s| {
-            if s.starts_with("subsonic:") {
-                // Only use the in-memory artwork populated by the authenticated
-                // cover loader. Do not fetch a private URL or send it to egui.
-                let key = Id::new(s);
-                (ctx.data(|data| data.get_temp::<bool>(key)) == Some(true))
-                    .then(|| std::borrow::Cow::Owned(format!("bytes://subsonic-{:x}", key.value())))
-            } else {
-                Some(std::borrow::Cow::Borrowed(s))
-            }
-        });
+        let uri = cover_uri(ctx, track);
         let dynamic = palette(ctx).dynamic;
+        // Keep a pending or missing cover stable during the window's tint transition.
+        let tint = if dynamic || uri.is_some() {
+            Color32::from_gray(48)
+        } else {
+            tint
+        };
+        let placeholder = Id::new(("placeholder", dynamic, tint));
         let (id, source) = if let Some(uri) = uri {
             let id = Id::new((uri.as_ref(), dynamic));
             if let Some(art) = self.entries.iter().find(|art| art.id == id) {
@@ -48,10 +67,10 @@ impl Covers {
             {
                 (id, Some(image))
             } else {
-                (Id::new(("placeholder", tint)), None)
+                (placeholder, None)
             }
         } else {
-            (Id::new(("placeholder", tint)), None)
+            (placeholder, None)
         };
         if let Some(art) = self.entries.iter().find(|art| art.id == id) {
             return art.clone();
@@ -112,17 +131,30 @@ pub(super) fn art_pair(img: &ColorImage) -> (Rgb, [Rgb; 2]) {
 impl Art {
     pub fn new(id: Id, image: Option<&ColorImage>, tint: Color32, dynamic: bool) -> Self {
         let palette = image.map(art_pair);
-        let aurora = palette.map(|(_, pair)| pair).unwrap_or([
-            [69. / 255., 150. / 255., 128. / 255.],
-            [20. / 255., 54. / 255., 60. / 255.],
-        ]);
+        let neutral = tint == Color32::from_gray(48);
+        let fallback = if neutral {
+            [[0.19; 3], [0.07; 3]]
+        } else {
+            SPRUCE
+        };
+        let aurora = palette.map(|(_, pair)| pair).unwrap_or(if neutral {
+            fallback
+        } else {
+            [
+                [69. / 255., 150. / 255., 128. / 255.],
+                [20. / 255., 54. / 255., 60. / 255.],
+            ]
+        });
         let pair = match palette {
-            None => SPRUCE,
+            None => fallback,
             Some((raw, _)) if dynamic => [raw, aurora[1]],
-            Some(_) => [
-                mix(aurora[0], SPRUCE[0], 0.3),
-                mix(aurora[1], SPRUCE[1], 0.45),
-            ],
+            Some(_) => {
+                let weight = spruce_weight(color(aurora[0]));
+                [
+                    mix(aurora[0], SPRUCE[0], 0.3 * weight),
+                    mix(aurora[1], SPRUCE[1], 0.45 * weight),
+                ]
+            }
         };
         let ratio = image.map_or(1., |img| img.width() as f32 / img.height() as f32);
         let mut field = if let Some(img) = image {
@@ -137,6 +169,8 @@ impl Art {
                 .map(|i| {
                     if (i % SIDE < SIDE / 2) == (i / SIDE < SIDE / 2) {
                         base
+                    } else if neutral {
+                        [0.11; 3]
                     } else {
                         [18. / 255., 92. / 255., 62. / 255.]
                     }

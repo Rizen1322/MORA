@@ -1,6 +1,9 @@
 use super::*;
 use crate::scrobble::Service;
 
+#[cfg(feature = "discord-voice")]
+mod bot;
+
 impl Mora {
     pub(super) fn integration_options(&mut self, ui: &mut Ui, section: Section) -> bool {
         if section == Section::Scrobble {
@@ -75,7 +78,23 @@ impl Mora {
                 on,
             );
         });
-        *s != before
+        let changed = *s != before;
+        #[cfg(feature = "discord-voice")]
+        let changed = self.discord_bot_options(ui) || changed;
+        #[cfg(not(feature = "discord-voice"))]
+        group(
+            ui,
+            "Музыкальный бот Discord (как Rythm)",
+            |ui| {
+                setting(
+                    ui,
+                    "Голосовые каналы",
+                    "Для передачи локальной музыки в голосовой канал нужна сборка MORA с функцией discord-voice.",
+                    0.,
+                );
+            },
+        );
+        changed
     }
 
     fn scrobble_options(&mut self, ui: &mut Ui) -> bool {

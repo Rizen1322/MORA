@@ -117,6 +117,7 @@ impl Mora {
                             (t.title.as_str(), t.artist.clone())
                         }
                     };
+                    motion::spotlight(ui, art, response.id, 12, self.shell.tint);
                     let heading = p + vec2(0., side + 31.);
                     let credit = p + vec2(0., side + 52.);
                     let color = blend(c.primary, c.soft, hover * 0.4);

@@ -5,12 +5,15 @@ mod likes;
 pub(crate) use likes::Destination;
 pub use likes::{Likes, LikesPage};
 mod links;
+pub(crate) mod lyrics;
+pub(crate) use links::artist_card;
 mod reactions;
 pub use reactions::Reactions;
 pub mod tuning;
 pub use feedback::Feedback;
 use serde_json::json;
 use std::{collections::HashSet, sync::mpsc};
+use yamuse::models::track::DownloadInfo;
 
 #[derive(Clone, Debug)]
 pub struct Station {
@@ -80,18 +83,7 @@ fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
     t.track_no = album["trackPosition"]["index"].as_u64().map(|n| n as u32);
     t.disc_no = album["trackPosition"]["volume"].as_u64().map(|n| n as u32);
     t.duration = v["durationMs"].as_f64().unwrap_or_default() as f32 / 1000.;
-    let image = v["coverUri"]
-        .as_str()
-        .or_else(|| album["coverUri"].as_str());
-    t.cover = image.and_then(|uri| {
-        cover(
-            &format!(
-                "https://{}",
-                uri.trim_start_matches("https://").replace("%%", "400x400")
-            ),
-            &["yandex.net", "yandex.ru", "yastatic.net"],
-        )
-    });
+    t.cover = catalogue::image(v).or_else(|| catalogue::image(album));
     Some(t)
 }
 async fn details(c: &Client, accounts: &Accounts, ids: &[String]) -> Result<Vec<Track>> {
@@ -324,29 +316,41 @@ async fn collect<F: Future<Output = Result<Value>> + Send>(
     }
     Ok(out)
 }
-pub async fn stream(accounts: &Accounts, id: &str) -> Result<Url> {
+fn select_stream(variants: Vec<DownloadInfo>, quality: Quality) -> Option<(DownloadInfo, Url)> {
+    variants
+        .into_iter()
+        .filter(|s| s.preview == Some(false))
+        .filter(|s| match s.codec.as_deref() {
+            Some("mp3") => true,
+            Some("aac") => s.direct == Some(true),
+            Some("flac") => quality == Quality::Lossless && s.direct == Some(true),
+            _ => false,
+        })
+        .filter_map(|s| {
+            let url = Url::parse(s.download_info_url.as_deref()?).ok()?;
+            allowed(&url, Catalog::Yandex.hosts()).then_some((s, url))
+        })
+        .max_by_key(|(s, _)| {
+            let rate = s.bitrate_in_kbps.unwrap_or(0).max(0) as u64;
+            (
+                s.codec.as_deref() == Some("flac"),
+                quality.rank(rate.saturating_mul(1000)),
+            )
+        })
+}
+
+pub async fn stream(accounts: &Accounts, id: &str, quality: Quality) -> Result<Url> {
     let token = accounts
         .yandex
         .as_deref()
         .context("Войдите в Яндекс Музыку")?;
     let client = yamuse::Client::builder().token(token).build()?;
-    let variant = client
+    let variants = client
         .track_download_info(id)
         .await
-        .map_err(|_| anyhow::anyhow!("Нет доступа к треку Яндекс Музыки"))?
-        .into_iter()
-        .filter(|s| {
-            s.codec.as_deref() == Some("mp3")
-                && s.preview == Some(false)
-                && s.download_info_url.is_some()
-        })
-        .max_by_key(|s| s.bitrate_in_kbps)
-        .context("Для этой записи нет полной версии MP3. Проверьте подписку")?;
-    let info = Url::parse(variant.download_info_url.as_deref().unwrap())?;
-    ensure!(
-        allowed(&info, Catalog::Yandex.hosts()),
-        "Неверный адрес Яндекс Музыки"
-    );
+        .map_err(|_| anyhow::anyhow!("Нет доступа к треку Яндекс Музыки"))?;
+    let (variant, info) = select_stream(variants, quality)
+        .context("Для этой записи нет доступной полной версии. Проверьте подписку")?;
     if variant.direct == Some(true) {
         return Ok(info);
     }
@@ -359,6 +363,48 @@ pub async fn stream(accounts: &Accounts, id: &str) -> Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quality_never_selects_previews_or_untrusted_urls() {
+        let v = |codec: &str, rate: i64| DownloadInfo {
+            preview: Some(false),
+            codec: Some(codec.to_owned()),
+            direct: Some(true),
+            bitrate_in_kbps: Some(rate),
+            download_info_url: Some(format!("https://test.yandex.net/{rate}")),
+            ..Default::default()
+        };
+        let mut variants = vec![
+            v("mp3", 128),
+            v("mp3", 320),
+            v("mp3", 0),
+            DownloadInfo {
+                preview: Some(true),
+                ..v("mp3", 96)
+            },
+            DownloadInfo {
+                download_info_url: Some("https://fake.invalid/x".into()),
+                ..v("mp3", 400)
+            },
+            DownloadInfo {
+                direct: Some(false),
+                ..v("flac", 1024)
+            },
+        ];
+        for (quality, rate) in [
+            (Quality::Economy, 128),
+            (Quality::High, 320),
+            (Quality::Lossless, 320),
+        ] {
+            let (variant, _) = select_stream(variants.clone(), quality).unwrap();
+            assert_eq!(variant.bitrate_in_kbps, Some(rate));
+        }
+        variants.push(v("flac", 860));
+        assert_eq!(
+            select_stream(variants, Quality::Lossless).unwrap().1.path(),
+            "/860"
+        );
+    }
+
     #[tokio::test]
     async fn station_recovers_expiry_and_extends_short_batches_excluding_other_editions() {
         let old = Station {

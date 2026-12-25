@@ -112,25 +112,28 @@ pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Tr
     .filter(|t| t.duration >= 30.)
     .collect())
 }
-fn stream_url(v: &Value) -> Option<(Url, bool)> {
+fn stream_url(v: &Value, quality: Quality) -> Option<(Url, bool)> {
     [
-        "http_mp3_128_url",
-        "progressive_mp3_128_url",
-        "http_aac_160_url",
-        "hls_mp3_128_url",
-        "hls_aac_160_url",
-        "hls_aac_96_url",
+        ("hls_aac_96_url", 96),
+        ("hls_mp3_128_url", 128),
+        ("progressive_mp3_128_url", 128),
+        ("http_mp3_128_url", 128),
+        ("hls_aac_160_url", 160),
+        ("http_aac_160_url", 160),
     ]
     .into_iter()
-    .find_map(|key| {
+    .filter_map(|(key, rate)| {
         let url = Url::parse(v[key].as_str()?).ok()?;
-        allowed(&url, Catalog::SoundCloud.hosts()).then_some((url, key.starts_with("hls_")))
+        allowed(&url, Catalog::SoundCloud.hosts()).then_some((url, key.starts_with("hls_"), rate))
     })
+    .max_by_key(|(_, hls, rate)| (quality.rank(rate * 1000), !hls))
+    .map(|(url, hls, _)| (url, hls))
 }
 pub async fn audio(
     c: Client,
     accounts: &Accounts,
     id: &str,
+    quality: Quality,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
     let (url, playlist) = if let Some(token) = &accounts.soundcloud {
@@ -140,9 +143,12 @@ pub async fn audio(
             &format!("tracks/soundcloud:tracks:{id}/streams"),
         ))
         .await?;
-        stream_url(&streams).context("SoundCloud не вернул доступный полный поток")?
+        stream_url(&streams, quality).context("SoundCloud не вернул доступный полный поток")?
     } else {
-        (public::stream(Catalog::SoundCloud, id).await?, false)
+        (
+            public::stream(Catalog::SoundCloud, id, quality).await?,
+            false,
+        )
     };
     let res = if url.host_str() == Some("api.soundcloud.com")
         && let Some(token) = &accounts.soundcloud
@@ -174,7 +180,7 @@ pub async fn audio(
         || res.url().path().ends_with(".m3u8")
         || content_type.to_ascii_lowercase().contains("mpegurl")
     {
-        hls::open(c, res, stop).await
+        hls::open(c, res, quality, stop).await
     } else {
         Media::new(res, stop)
     }
@@ -196,11 +202,23 @@ mod tests {
             assert!(api_redirect(&api, path).is_err());
         }
         let mut v = json!({"preview_mp3_128_url":"https://a.sndcdn.com/preview","hls_mp3_128_url":"https://a.sndcdn.com/main"});
-        assert!(stream_url(&v).unwrap().1);
+        assert!(stream_url(&v, Quality::High).unwrap().1);
         v["http_mp3_128_url"] = json!("https://a.sndcdn.com/full");
-        assert!(!stream_url(&v).unwrap().1);
+        assert!(!stream_url(&v, Quality::High).unwrap().1);
+        v["http_aac_160_url"] = json!("https://a.sndcdn.com/best");
+        v["hls_aac_96_url"] = json!("https://a.sndcdn.com/budget");
+        assert_eq!(stream_url(&v, Quality::High).unwrap().0.path(), "/best");
+        assert_eq!(stream_url(&v, Quality::Lossless).unwrap().0.path(), "/best");
+        assert_eq!(
+            stream_url(&v, Quality::Economy).unwrap().0.path(),
+            "/budget"
+        );
         assert!(
-            stream_url(&json!({"preview_mp3_128_url":"https://a.sndcdn.com/preview"})).is_none()
+            stream_url(
+                &json!({"preview_mp3_128_url":"https://a.sndcdn.com/preview"}),
+                Quality::High
+            )
+            .is_none()
         );
     }
     #[test]

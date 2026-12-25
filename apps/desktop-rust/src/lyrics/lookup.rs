@@ -1,5 +1,8 @@
 use super::*;
-use crate::{catalog, library::Source};
+use crate::{
+    catalog::{self, Catalog},
+    library::Source,
+};
 use anyhow::{Context, Result, ensure};
 use lofty::{file::TaggedFileExt, tag::ItemKey};
 use regex::Regex;
@@ -55,6 +58,64 @@ fn cached_variants_survive_reparsing_the_original_lrc() {
     assert_eq!(data.romanized.as_deref(), Some("def"));
 }
 
+// Read the word timings created by MORA's existing local transcription cache.
+fn transcript(dir: &Path, track: &Track) -> Option<Sheet> {
+    #[derive(Deserialize)]
+    struct Transcript {
+        version: String,
+        lines: Vec<Word>,
+        words: Vec<Word>,
+    }
+    let hash = &track.hash;
+    if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let file = dir
+        .join("cache/stems")
+        .join(hash)
+        .join("hdemucs-v1/lyrics.json");
+    let raw: Transcript = serde_json::from_str(&read_file(&file, LIMIT * 4)?).ok()?;
+    if raw.version != "whisper-words-1"
+        || !raw.words.is_sorted_by(|a, b| a.t <= b.t)
+        || raw.words.iter().chain(&raw.lines).any(|w| {
+            w.t < 0.
+                || w.end <= w.t
+                || w.text.trim().is_empty()
+                || (track.duration > 0. && w.end > track.duration as f64 + 1.)
+        })
+    {
+        return None;
+    }
+    let mut sheet = Sheet {
+        source: Some("whisper".into()),
+        ..Default::default()
+    };
+    let mut words = raw.words.into_iter().peekable();
+    for row in raw.lines {
+        while words.peek().is_some_and(|w| w.t < row.t - 0.01) {
+            words.next();
+        }
+        let mut line = Line {
+            t: row.t,
+            text: row.text,
+            words: vec![],
+        };
+        while words.peek().is_some_and(|w| w.end <= row.end + 0.01) {
+            line.words.push(words.next()?);
+        }
+        if !line.words.is_empty() {
+            sheet.lines.push(line);
+        }
+    }
+    sheet.plain = sheet
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!sheet.lines.is_empty()).then_some(sheet)
+}
+
 // Runs on a blocking worker, including file tags and large timed documents.
 pub fn local(
     t: &Track,
@@ -78,9 +139,16 @@ pub fn local(
         return Some(data);
     }
     if let Some(dir) = dir {
-        let path = dir.join("cache/lyrics").join(format!("{}.json", key(t)));
-        if let Some(data) = read_file(&path, LIMIT * 4).and_then(|raw| stored(&raw)) {
-            return Some(data);
+        let folder = dir.join("cache/lyrics");
+        for key in keys(t) {
+            if let Some(data) = read_file(&folder.join(format!("{key}.json")), LIMIT * 4)
+                .and_then(|raw| stored(&raw))
+            {
+                return Some(data);
+            }
+        }
+        if let Some(sheet) = transcript(dir, t) {
+            return Some(sheet);
         }
     }
     if let Source::File(path) = &t.source
@@ -106,6 +174,12 @@ fn clean(title: &str) -> String {
     DECORATION.replace_all(title, "").trim().to_owned()
 }
 
+fn lead_artist(name: &str) -> &str {
+    static MORE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)[,;&]|\s+(?:feat|ft)\.?\s+").unwrap());
+    MORE.split(name).next().unwrap_or_default().trim()
+}
+
 fn matched(row: &Value, title: &str, artist: &str, duration: f32) -> Option<Sheet> {
     let normalized = |s: &str| {
         s.chars()
@@ -114,8 +188,7 @@ fn matched(row: &Value, title: &str, artist: &str, duration: f32) -> Option<Shee
             .collect::<String>()
     };
     if normalized(&clean(row["trackName"].as_str()?)) != normalized(title)
-        || normalized(row["artistName"].as_str()?.split([',', ';', '&']).next()?)
-            != normalized(artist)
+        || normalized(lead_artist(row["artistName"].as_str()?)) != normalized(artist)
         || duration > 0.
             && row["duration"]
                 .as_f64()
@@ -128,14 +201,31 @@ fn matched(row: &Value, title: &str, artist: &str, duration: f32) -> Option<Shee
         .find_map(|&k| parse(row[k].as_str()?, "lrclib"))
 }
 
-pub async fn search(t: &Track) -> Result<Option<Sheet>> {
+// A local filename or private Subsonic title must not be sent to a public
+// service simply because the user opened the player.
+pub fn automatic(t: &Track) -> bool {
+    matches!(
+        t.source,
+        Source::Spotify(_)
+            | Source::Remote(
+                Catalog::Yandex | Catalog::SoundCloud | Catalog::Music | Catalog::YouTube,
+                _
+            )
+    )
+}
+
+pub async fn search(t: &Track, token: Option<&str>) -> Result<Option<Sheet>> {
+    if let (Source::Remote(Catalog::Yandex, id), Some(token)) = (&t.source, token)
+        && let Ok(Ok(Some(sheet))) = tokio::time::timeout(
+            Duration::from_secs(7),
+            catalog::yandex::lyrics::lookup(id, token),
+        )
+        .await
+    {
+        return Ok(Some(sheet));
+    }
     let title = clean(&t.title);
-    let artist = t
-        .artist
-        .split([',', ';', '&'])
-        .next()
-        .unwrap_or_default()
-        .trim();
+    let artist = lead_artist(&t.artist);
     ensure!(
         !title.is_empty() && !artist.is_empty() && artist != "Локальный файл",
         "Для поиска нужны название и исполнитель"
@@ -207,9 +297,47 @@ fn sidecars_edits_tags_and_previous_cache_stay_local() {
 }
 
 #[test]
+fn legacy_yandex_album_cache_is_visible_to_a_new_catalogue_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache/lyrics");
+    std::fs::create_dir_all(&cache).unwrap();
+    let t = Catalog::Yandex.track("201:39", "Пример").unwrap();
+    let path = cache.join("remote_yandex_201_39.json");
+    let payload =
+        br#"{"version":4,"lyrics":{"status":"synced","source":"yandex","lrc":"[00:02]123"}}"#;
+    std::fs::write(&path, payload).unwrap();
+    let load = |t| local(t, Some(dir.path()), None, None);
+    let sheet = load(&t).unwrap();
+    assert_eq!(sheet.source.as_deref(), Some("yandex"));
+    assert_eq!(sheet.lines[0].t, 2.);
+    assert!(load(&Catalog::Yandex.track("202:39", "Пример").unwrap()).is_none());
+    assert_eq!(std::fs::read(path).unwrap(), payload);
+}
+
+#[test]
+fn opening_a_public_track_can_lookup_lyrics_but_private_metadata_stays_local() {
+    assert!(automatic(
+        &Catalog::Yandex.track("201:39", "Пример").unwrap()
+    ));
+    assert!(automatic(
+        &Catalog::SoundCloud.track("201", "Пример").unwrap()
+    ));
+    assert!(!automatic(
+        &Catalog::Subsonic.track("201", "Пример").unwrap()
+    ));
+    assert!(!automatic(&Track::new(
+        "one".into(),
+        Source::File("private.wav".into()),
+        "Пример".into()
+    )));
+}
+
+#[test]
 fn lyrics_lookup_rejects_mismatched_names_and_editions() {
     let mut item = serde_json::json!({"artistName":"test","trackName":"A (Official Video)","duration":180,"syncedLyrics":"[00:00]123"});
     assert!(matched(&item, "A", "Test", 184.).is_some());
+    item["artistName"] = Value::String("Test feat. XYZ".into());
+    assert!(matched(&item, "A", "Test", 180.).is_some());
     assert!(matched(&item, "A", "Test", 185.).is_none());
     assert!(matched(&item, "A", "Other", 180.).is_none());
     item["trackName"] = Value::String("A (Live)".into());

@@ -61,7 +61,7 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-pub async fn stream(kind: Catalog, id: &str) -> Result<Url> {
+pub async fn stream(kind: Catalog, id: &str, quality: Quality) -> Result<Url> {
     ensure!(kind.valid_id(id), "Некорректный трек");
     let page = match kind {
         Catalog::Music | Catalog::YouTube => format!("https://www.youtube.com/watch?v={id}"),
@@ -72,7 +72,11 @@ pub async fn stream(kind: Catalog, id: &str) -> Result<Url> {
         &[
             "--no-playlist",
             "-f",
-            "bestaudio[protocol=https]/best[protocol=https]",
+            if quality == Quality::Economy {
+                "bestaudio[protocol=https][abr<=96]/worstaudio[protocol=https]/best[protocol=https]"
+            } else {
+                "bestaudio[protocol=https]/best[protocol=https]"
+            },
             "--get-url",
         ],
         &page,

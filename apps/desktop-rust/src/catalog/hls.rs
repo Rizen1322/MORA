@@ -7,7 +7,7 @@ enum Manifest {
     Segments(Vec<Url>),
 }
 
-fn parse(base: &Url, bytes: &[u8]) -> Result<Manifest> {
+fn parse(base: &Url, bytes: &[u8], quality: Quality) -> Result<Manifest> {
     let url = |path: &str| -> Result<Url> {
         let url = base.join(path)?;
         ensure!(
@@ -34,7 +34,7 @@ fn parse(base: &Url, bytes: &[u8]) -> Result<Manifest> {
                 .variants
                 .iter()
                 .filter(|v| !v.is_i_frame && v.resolution.is_none())
-                .max_by_key(|v| v.bandwidth)
+                .max_by_key(|v| quality.rank(v.bandwidth))
                 .context("Нет звуковой дорожки HLS")?;
             Ok(Manifest::Variant(url(&audio.uri)?))
         }
@@ -65,7 +65,12 @@ fn parse(base: &Url, bytes: &[u8]) -> Result<Manifest> {
     }
 }
 
-pub async fn open(c: Client, mut response: Response, stop: Arc<AtomicBool>) -> Result<Media> {
+pub async fn open(
+    c: Client,
+    mut response: Response,
+    quality: Quality,
+    stop: Arc<AtomicBool>,
+) -> Result<Media> {
     for _ in 0..=2 {
         let mut body = vec![];
         while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
@@ -75,7 +80,7 @@ pub async fn open(c: Client, mut response: Response, stop: Arc<AtomicBool>) -> R
             );
             body.extend_from_slice(&bytes);
         }
-        match parse(response.url(), &body)? {
+        match parse(response.url(), &body, quality)? {
             Manifest::Variant(url) => response = media(&c, Catalog::SoundCloud, url).await?,
             Manifest::Segments(parts) => {
                 let mut parts = parts.into_iter();
@@ -105,8 +110,18 @@ pub async fn open(c: Client, mut response: Response, stop: Arc<AtomicBool>) -> R
 #[test]
 fn finite_segments_stay_on_the_provider_and_encrypted_or_live_streams_are_rejected() {
     let base = Url::parse("https://a.sndcdn.com/s/index.m3u8?temporary=x").unwrap();
+    let master=b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=96000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=160000\nhigh.m3u8\n";
+    for (quality, path) in [
+        (Quality::High, "/s/high.m3u8"),
+        (Quality::Economy, "/s/low.m3u8"),
+    ] {
+        let Manifest::Variant(url) = parse(&base, master, quality).unwrap() else {
+            panic!()
+        };
+        assert_eq!(url.path(), path);
+    }
     let data=b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n0.mp3\n#EXTINF:5,\nhttps://b.sndcdn.com/1.mp3\n#EXT-X-ENDLIST\n";
-    let Manifest::Segments(parts) = parse(&base, data).unwrap() else {
+    let Manifest::Segments(parts) = parse(&base, data, Quality::High).unwrap() else {
         panic!()
     };
     assert_eq!(parts.len(), 2);
@@ -118,6 +133,6 @@ fn finite_segments_stay_on_the_provider_and_encrypted_or_live_streams_are_reject
         text.replace("0.mp3", "http://127.0.0.1/test"),
         text.replace("#EXTM3U", "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"test\""),
     ] {
-        assert!(parse(&base, invalid.as_bytes()).is_err());
+        assert!(parse(&base, invalid.as_bytes(), Quality::High).is_err());
     }
 }

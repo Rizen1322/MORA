@@ -2,6 +2,27 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Economy,
+    #[default]
+    High,
+    Lossless,
+}
+
+impl Quality {
+    // Prefer the best stream within the data budget, or the smallest offered
+    // above it. A missing bitrate must never win over a known one.
+    pub fn rank(self, bits_per_second: u64) -> (bool, u64) {
+        match (self, bits_per_second) {
+            (_, 0) => (false, 0),
+            (Self::Economy, n) if n > 96_000 => (false, u64::MAX - n),
+            (_, n) => (true, n),
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tone {
@@ -35,6 +56,7 @@ pub struct Mode {
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sound {
+    pub quality: Quality,
     pub output_device: String,
     pub device_profiles: BTreeMap<String, Tone>,
     pub tone: Tone,
@@ -114,6 +136,13 @@ impl Sound {
     pub fn read(raw: &Value) -> Self {
         let m = &raw["mode"];
         Self {
+            quality: serde_json::from_value(raw["quality"].clone()).unwrap_or(
+                if raw["hires"] == true {
+                    Quality::Lossless
+                } else {
+                    Quality::High
+                },
+            ),
             output_device: raw["outputDevice"].as_str().unwrap_or_default().into(),
             device_profiles: raw["deviceProfiles"]
                 .as_object()
@@ -170,6 +199,28 @@ impl Sound {
             json!({"cmd":"playback","settings":playback}),
         ]
     }
+}
+
+#[test]
+fn quality_is_portable_and_reads_legacy_hires() {
+    for (mode, quality) in [
+        ("economy", Quality::Economy),
+        ("high", Quality::High),
+        ("lossless", Quality::Lossless),
+    ] {
+        let sound = Sound::read(&json!({"quality":mode, "hires":true}));
+        assert_eq!(sound.quality, quality);
+        assert_eq!(json!(sound)["quality"], mode);
+    }
+    assert_eq!(
+        Sound::read(&json!({"hires":true})).quality,
+        Quality::Lossless
+    );
+    assert_eq!(
+        Sound::read(&json!({"quality":"bad"})).quality,
+        Quality::High
+    );
+    assert_eq!(Sound::read(&Value::Null).quality, Quality::High);
 }
 
 #[test]

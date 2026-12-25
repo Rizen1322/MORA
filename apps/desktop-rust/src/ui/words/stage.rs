@@ -106,6 +106,27 @@ impl Lyrics {
                     .size(if party { 22. } else { 15. })
                     .color(colors.muted),
             );
+            if self.pending.is_none() {
+                ui.add_space(12.);
+                let area = row(ui, ui.available_width().min(190.), 36.);
+                let label = if self.online {
+                    "Поискать снова"
+                } else {
+                    "Найти в LRCLIB"
+                };
+                if solid_button(
+                    ui,
+                    area,
+                    "lyrics-retry",
+                    icon::ARROW_CLOCKWISE,
+                    label,
+                    false,
+                    true,
+                ) {
+                    self.retry = true;
+                    ui.ctx().request_repaint();
+                }
+            }
             return None;
         };
         let (lines, plain) = self.variant.lines(data);

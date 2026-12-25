@@ -56,9 +56,12 @@ impl Mora {
         let id = ui.id().with("player-sleeve");
         let response = ui.interact(r, id, Sense::drag());
         let offset = response
-            .hover_pos()
+            .interact_pointer_pos()
+            .or_else(|| response.hover_pos())
             .filter(|_| !reduced)
-            .map_or(Vec2::ZERO, |p| (p - r.center()) / r.width());
+            .map_or(Vec2::ZERO, |p| {
+                ((p - r.center()) / r.width()).clamp(Vec2::splat(-0.5), Vec2::splat(0.5))
+            });
         let tilt = vec2(
             motion::slide(ui.ctx(), id.with("yaw"), offset.x, 0.15),
             motion::slide(ui.ctx(), id.with("pitch"), offset.y, 0.15),
@@ -66,7 +69,7 @@ impl Mora {
         let shine = motion::toggle(
             ui.ctx(),
             id.with("shine"),
-            response.hovered() && !reduced,
+            (response.hovered() || response.dragged()) && !reduced,
             0.24,
         );
         r = r.expand(0.01 * beat * r.width());
@@ -88,14 +91,19 @@ impl Mora {
             };
             ui.painter().add(glow.as_shape(r, corners));
         }
+        let face = Sleeve::new(r.center(), r.width(), colors.card)
+            .radius(radius as f32)
+            .tilt(tilt.x * 19., -tilt.y * 19.);
         if layout.show_vinyl {
-            vinyl(ui, r, !self.player.paused, reduced, self.lyrics.party);
+            vinyl(
+                ui,
+                face,
+                r.width(),
+                !self.player.paused,
+                reduced,
+                self.lyrics.party,
+            );
         }
-        let sleeve = |color| {
-            Sleeve::new(r.center(), r.width(), color)
-                .radius(radius as f32)
-                .tilt(tilt.x * 19., -tilt.y * 19.)
-        };
         let image = |t: &Track| Cover {
             id: t.id.clone(),
             seed: if t.album.is_empty() { &t.id } else { &t.album }.clone(),
@@ -123,7 +131,6 @@ impl Mora {
             d.get_temp_mut_or_default::<Covers>(id.with("images"))
                 .layers(now, &next, from, reduced)
         });
-        let face = sleeve(colors.card);
         if let Some(old) = previous {
             face.artwork(ui, old.uri.as_deref(), &old.seed, Some(tilt));
             ui.ctx().request_repaint();
@@ -132,7 +139,7 @@ impl Mora {
         layer.multiply_opacity(k);
         face.artwork(&layer, next.uri.as_deref(), &next.seed, Some(tilt));
         if shine > 0. {
-            sleeve(colors.card).reflect(ui, tilt, shine);
+            face.reflect(ui, tilt, shine);
         }
         if response.drag_started() {
             let x = ui
@@ -150,34 +157,46 @@ impl Mora {
     }
 }
 
-fn vinyl(ui: &Ui, r: Rect, playing: bool, reduced: bool, party: bool) {
+fn vinyl(ui: &Ui, face: Sleeve, side: f32, playing: bool, reduced: bool, party: bool) {
     let c = palette(ui.ctx());
     let id = ui.id().with("player-vinyl");
     let lift = motion::toggle(ui.ctx(), id, playing, 0.7);
+    // Draw the whole record behind the projected sleeve. The sleeve itself
+    // occludes the grooves, so there is no horizontal cut during a drag.
     let center = if party {
-        r.center() + vec2(0.221 * r.width(), 0.)
+        vec2(0.221 * side, 0.)
     } else {
-        r.center_top() + vec2(0., r.width() * (0.368 - 0.072 * lift))
+        vec2(0., side * (-0.132 - 0.072 * lift))
     };
-    let radius = r.width() * if party { 0.46 } else { 0.4 };
-    let clip = if party {
-        r.expand(radius)
+    let radius = side * if party { 0.46 } else { 0.4 };
+    let rim: [Vec2; 96] = std::array::from_fn(|i| Vec2::angled(TAU * i as f32 / 96.));
+    let ring = |r: f32| {
+        rim.iter()
+            .map(|&unit| face.project(center + unit * r))
+            .collect()
+    };
+    let painter = ui.painter();
+    let base = if c.dynamic {
+        rgb(0x0d0d0e)
     } else {
-        rect(
-            r.left_top() - vec2(20., radius),
-            r.width() + 40.,
-            radius + 12.,
-        )
+        rgb(0x07100c)
     };
-    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(clip));
-    painter.circle_filled(center, radius, blend(rgb(0x07100c), c.accent, 0.08));
-    let groove = blend(rgb(0x0e1c15), c.accent, 0.18);
+    let ink = if c.dynamic {
+        rgb(0x171719)
+    } else {
+        rgb(0x0e1c15)
+    };
+    painter.add(Shape::convex_polygon(
+        ring(radius),
+        blend(base, c.accent, 0.08),
+        Stroke::NONE,
+    ));
+    let groove = blend(ink, c.accent, 0.18);
     for i in 0..(radius * 0.4 / 3.) as i32 {
-        painter.circle_stroke(
-            center,
-            radius - 3. * i as f32,
+        painter.add(Shape::closed_line(
+            ring(radius - 3. * i as f32),
             Stroke::new(1.25_f32, groove),
-        );
+        ));
     }
     let dt = ui.input(|i| i.stable_dt.min(0.1));
     let angle = ui.data_mut(|d| {
@@ -193,11 +212,11 @@ fn vinyl(ui: &Ui, r: Rect, playing: bool, reduced: bool, party: bool) {
     let mut mesh = Mesh::default();
     for n in 0..2 {
         let start = mesh.vertices.len() as u32;
-        mesh.colored_vertex(center, wash(0));
+        mesh.colored_vertex(face.project(center), wash(0));
         for j in -8..=8_i32 {
             let rad = angle + n as f32 * TAU * 0.5 + j as f32 * TAU / 160.;
             mesh.colored_vertex(
-                center + Vec2::angled(rad) * radius,
+                face.project(center + Vec2::angled(rad) * radius),
                 wash(((8 - j.abs()) * 3) as u8),
             );
             if j > -8 {
@@ -207,6 +226,55 @@ fn vinyl(ui: &Ui, r: Rect, playing: bool, reduced: bool, party: bool) {
         }
     }
     painter.add(Shape::mesh(mesh));
+}
+
+#[test]
+fn record_rim_and_sheen_stay_on_the_cover_plane_even_at_maximum_tilt() {
+    let ctx = Context::default();
+    let center = pos2(450., 310.);
+    for (yaw, pitch, party) in [(9.5, 9.5, false), (-9.5, -9.5, false), (9.5, -9.5, true)] {
+        let face = Sleeve::new(center, 400., Color32::BLACK).tilt(yaw, pitch);
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 900., 650.)),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| vinyl(ui, face, 400., true, true, party));
+            },
+        );
+        let disk = if party {
+            vec2(88.4, 0.)
+        } else {
+            vec2(0., -81.6)
+        };
+        let radius = if party { 184. } else { 160. };
+        let (rim, clip) = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Path(p) if p.fill != Color32::TRANSPARENT => Some((&p.points, s.clip_rect)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(rim.iter().all(|&p| clip.contains(p)));
+        for (i, direction) in [Vec2::RIGHT, Vec2::DOWN, Vec2::LEFT, Vec2::UP]
+            .into_iter()
+            .enumerate()
+        {
+            let projected = face.project(disk + radius * direction);
+            assert!(projected.distance(rim[i * rim.len() / 4]) < 0.001);
+        }
+        let sheen = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Mesh(m) => Some(m.vertices[0].pos),
+                _ => None,
+            })
+            .unwrap();
+        assert!(sheen.distance(face.project(disk)) < 0.001);
+    }
 }
 
 #[test]

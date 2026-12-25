@@ -9,6 +9,7 @@ pub mod soundcloud;
 pub mod yandex;
 mod youtube;
 
+use crate::audio::sound::Quality;
 use crate::library::{Source, Track};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, RequestBuilder, Response, Url};
@@ -255,15 +256,16 @@ pub async fn audio(
     kind: Catalog,
     id: &str,
     accounts: &Accounts,
+    quality: Quality,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
     ensure!(kind.valid_id(id), "Некорректный трек");
     let c = client()?;
     let url = match kind {
-        Catalog::Yandex => yandex::stream(accounts, id).await?,
-        Catalog::Subsonic => return subsonic::audio(accounts, id, stop).await,
-        Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, stop).await,
-        Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id).await?,
+        Catalog::Yandex => yandex::stream(accounts, id, quality).await?,
+        Catalog::Subsonic => return subsonic::audio(accounts, id, quality, stop).await,
+        Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, quality, stop).await,
+        Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id, quality).await?,
         Catalog::Wave => bail!("Не выбран источник"),
     };
     Media::new(media(&c, kind, url).await?, stop)

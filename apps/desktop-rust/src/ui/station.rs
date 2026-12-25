@@ -124,7 +124,7 @@ impl Mora {
             .iter()
             .filter(|(_, _, available)| *available)
             .count();
-        let active = self.active_channel().is_some();
+        let active = self.active_channel() == Some(self.choice.channel);
         let count = if active {
             self.player
                 .queue

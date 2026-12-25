@@ -52,7 +52,7 @@ impl Playback {
                         .is_some_and(|s| !s.shuffle && s.repeat == Repeat::Off)))
             && self.local.as_ref().is_none_or(|s| !s.transitioning)
     }
-    fn sync_order(&mut self) {
+    pub(crate) fn sync_order(&mut self) {
         if !self.streaming() || self.dormant {
             return;
         }
@@ -106,9 +106,23 @@ impl Playback {
         self.undo = Some(previous);
         self.sync_order();
     }
+    pub(crate) fn clear_recommendations(&mut self) {
+        self.undo = None;
+        let mut i = 0;
+        self.queue.retain(|t| {
+            let keep = i <= self.index || t.queued_by_user;
+            i += 1;
+            keep
+        });
+        if let Some(local) = &mut self.local {
+            local.discard_preload();
+        }
+    }
+
     pub fn enqueue(&mut self, mut t: Track, next: bool) {
         self.undo = None;
         t.clear_queue_context();
+        t.queued_by_user = true;
         if self.current().is_none() {
             self.start(vec![t], 0);
         } else if next && self.can_edit() {

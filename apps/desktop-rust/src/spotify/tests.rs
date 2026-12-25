@@ -5,6 +5,13 @@ use tokio::{
     net::TcpListener,
 };
 
+#[test]
+fn local_player_bitrate_follows_quality_with_no_fake_lossless_mode() {
+    assert_eq!(bitrate(Quality::Economy), Bitrate::Bitrate96);
+    assert_eq!(bitrate(Quality::High), Bitrate::Bitrate320);
+    assert_eq!(bitrate(Quality::Lossless), Bitrate::Bitrate320);
+}
+
 const FIRST: &str = "spotify:track:0123456789012345678901";
 const SECOND: &str = "spotify:track:1123456789012345678901";
 fn test_item(uri: &str) -> Track {

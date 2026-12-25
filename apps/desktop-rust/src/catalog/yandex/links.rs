@@ -46,7 +46,9 @@ fn parse(url: &Url) -> Result<Link> {
             Link::Track(format!("{id}:{album}"))
         }
         ["album", album] if number(album) => Link::Album(album.to_string()),
-        ["artist", id] | ["artist", id, "tracks"] if number(id) => Link::Artist(id.to_string()),
+        ["artist", id] | ["artist", id, "tracks" | "albums"] if number(id) => {
+            Link::Artist(id.to_string())
+        }
         ["playlists", id] if playlist_id(id) => Link::Playlist(format!("playlist/{id}")),
         ["users", owner, "playlists", kind]
             if number(kind)
@@ -127,24 +129,76 @@ async fn playlist(c: &Client, accounts: &Accounts, v: Value) -> Result<Vec<Track
     }
     Ok(ids.iter().filter_map(|id| known.get(id).cloned()).collect())
 }
+pub(crate) fn artist_card(query: &str) -> Option<catalogue::Card> {
+    let url = Url::parse(query).ok()?;
+    let Link::Artist(id) = parse(&url).ok()? else {
+        return None;
+    };
+    Some(catalogue::Card {
+        kind: catalogue::Kind::Artist,
+        url: format!("https://music.yandex.ru/artist/{id}"),
+        title: "Исполнитель".into(),
+        caption: "Исполнитель".into(),
+        image: None,
+    })
+}
+
+fn album_tracks(album: &Value, id: &str) -> Vec<Track> {
+    // with-tracks may omit the parent album in individual volume entries.
+    let metadata =
+        json!({"id":id,"title":album["title"],"year":album["year"],"genre":album["genre"]});
+    let image = catalogue::image(album);
+    rows(&album["volumes"])
+        .iter()
+        .flat_map(rows)
+        .filter_map(|row| {
+            let mut t = if rows(&row["albums"])
+                .iter()
+                .any(|a| id_string(&a["id"]).as_deref() == Some(id))
+            {
+                edition(row, Some(id))?
+            } else {
+                let mut item = row.as_object()?.clone();
+                item.insert("albums".into(), json!([metadata]));
+                edition(&Value::Object(item), Some(id))?
+            };
+            if t.album.is_empty() {
+                t.album = album["title"].as_str().unwrap_or_default().into();
+            }
+            if t.cover.is_none() {
+                t.cover = image.clone();
+            }
+            Some(t)
+        })
+        .collect()
+}
+
 pub(super) async fn open(c: &Client, accounts: &Accounts, url: &Url) -> Result<Vec<Track>> {
     let get = |path: &str| api(c, accounts, reqwest::Method::GET, path);
     match parse(url)? {
         Link::Track(id) => details(c, accounts, &[id]).await,
         Link::Album(id) => {
             let album = result(get(&format!("albums/{id}/with-tracks"))?).await?;
-            Ok(rows(&album["volumes"])
-                .iter()
-                .flat_map(rows)
-                .filter_map(|v| edition(v, Some(&id)))
-                .collect())
+            Ok(album_tracks(&album, &id))
         }
         Link::Artist(id) => {
-            let page = result(
-                get(&format!("artists/{id}/tracks"))?.query(&[("page", 0), ("page-size", 100)]),
-            )
-            .await?;
-            Ok(rows(&page["tracks"]).iter().filter_map(track).collect())
+            let mut tracks = Vec::new();
+            let mut known = HashSet::new();
+            for page in 0..1000 {
+                let batch = catalogue::artist_tracks(c, accounts, &id, page).await?;
+                let before = tracks.len();
+                let empty = batch.tracks.is_empty();
+                tracks.extend(
+                    batch
+                        .tracks
+                        .into_iter()
+                        .filter(|t| known.insert(t.id.clone())),
+                );
+                if !batch.more || (!empty && tracks.len() == before) {
+                    break;
+                }
+            }
+            Ok(tracks)
         }
         Link::Playlist(path) => playlist(c, accounts, result(get(&path)?).await?).await,
     }
@@ -152,6 +206,33 @@ pub(super) async fn open(c: &Client, accounts: &Accounts, url: &Url) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn album_volumes_keep_their_parent_cover_and_missing_edition_metadata() {
+        let tracks = album_tracks(
+            &json!({"id":"3","title":"Релиз","coverUri":"avatars.yandex.net/get-test/%%",
+            "volumes":[[{"id":"7","title":"Intro","albums":[{"id":3}]}],
+                [{"id":8,"title":"B"},{"id":"9","title":"C","cover":{"uri":"//avatars.yandex.net/other/%%"}}]]}),
+            "3",
+        );
+        assert_eq!(tracks.len(), 3);
+        for (i, t) in tracks.iter().enumerate() {
+            assert_eq!(t.album, "Релиз");
+            assert_eq!(
+                t.source,
+                Source::Remote(Catalog::Yandex, format!("{}:3", i + 7))
+            );
+            let image = if i < 2 { "get-test" } else { "other" };
+            assert_eq!(
+                t.cover.as_ref().unwrap(),
+                &format!("https://avatars.yandex.net/{image}/400x400")
+            );
+        }
+        for suffix in ["", "/tracks", "/albums/?foo=1"] {
+            let card = artist_card(&format!("https://music.yandex.ru/artist/72{suffix}")).unwrap();
+            assert!(card.url.ends_with("/artist/72"));
+        }
+        assert!(artist_card("https://example.invalid/artist/72").is_none());
+    }
     #[test]
     fn playlist_links_use_the_same_identifiers_as_the_importer() {
         let link = |s: &str| parse(&Url::parse(&format!("https://music.yandex.ru/{s}")).unwrap());
