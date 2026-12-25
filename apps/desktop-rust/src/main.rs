@@ -553,7 +553,7 @@ fn main() -> eframe::Result {
         .with_inner_size([1240., 780.])
         .with_min_inner_size([900., 600.])
         .with_icon(
-            eframe::icon_data::from_png_bytes(include_bytes!("../../web/public/logo-mark.png"))
+            eframe::icon_data::from_png_bytes(include_bytes!("../../desktop/assets/icon.png"))
                 .unwrap(),
         );
     let result = eframe::run_native(
