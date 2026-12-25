@@ -31,6 +31,7 @@ pub struct Playback {
     undo: Option<Vec<Track>>,
     pub mix: Value,
     pub sound: audio::sound::Sound,
+    pub uncensored: bool,
     pub last_transition: Option<(i64, Value)>,
     pub local: Option<audio::Session>,
     #[cfg(feature = "discord-voice")]
@@ -61,6 +62,7 @@ impl Playback {
             undo: None,
             mix: audio::mix_settings(&settings["automix"]),
             sound: audio::sound::Sound::read(settings.get("sound").unwrap_or(&settings["audio"])),
+            uncensored: settings["yandex"]["uncensored"] == true,
             last_transition: None,
             local: None,
             #[cfg(feature = "discord-voice")]
@@ -109,6 +111,13 @@ impl Playback {
         }
         self.voice = tap;
     }
+    pub fn set_uncensored(&mut self, enabled: bool) {
+        self.uncensored = enabled;
+        if let Some(session) = &mut self.local {
+            session.set_uncensored(enabled);
+        }
+    }
+
     pub fn set_quality(&mut self, quality: audio::sound::Quality) {
         if self.sound.quality != quality {
             self.sound.quality = quality;
@@ -411,6 +420,7 @@ impl Playback {
                     self.volume,
                     &self.mix,
                     &self.sound,
+                    self.uncensored,
                 );
                 #[cfg(feature = "discord-voice")]
                 if self.voice.is_some() {

@@ -220,6 +220,9 @@ impl Mora {
         if app.sp.restore {
             app.spotify_login(true);
         }
+        if app.player.uncensored && app.store.accounts.yandex.is_some() {
+            catalog::yandex::uncensored::warm(app.store.dir.clone());
+        }
         app
     }
     fn choose_music(&mut self, ctx: &Context, folders: bool) {

@@ -10,6 +10,7 @@ pub(crate) use links::artist_card;
 mod reactions;
 pub use reactions::Reactions;
 pub mod tuning;
+pub(crate) mod uncensored;
 pub use feedback::Feedback;
 use serde_json::json;
 use std::{collections::HashSet, sync::mpsc};

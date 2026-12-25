@@ -56,6 +56,7 @@ impl Deck {
         version: Option<Track>,
         store: &Store,
         quality: sound::Quality,
+        uncensored: bool,
     ) -> Self {
         let media = version.as_ref().unwrap_or(t);
         let cached = if media.source.mixable() {
@@ -76,6 +77,8 @@ impl Deck {
                 media.source.mixable() && cached.is_none(),
                 &store.accounts,
                 quality,
+                uncensored,
+                store.dir.clone(),
             ),
             version_hash: version.map(|v| v.hash),
             analysis: Arc::new(cached.unwrap_or_default()),
@@ -117,6 +120,7 @@ pub struct Session {
     #[cfg(feature = "discord-voice")]
     voice_source: Option<bool>,
     quality: sound::Quality,
+    uncensored: bool,
     decks: [Option<Deck>; 2],
     front: usize,
     // Both decks can point at the same queue entry during repeat-one.
@@ -142,14 +146,23 @@ impl Session {
         volume: f32,
         settings: &Value,
         sound: &sound::Sound,
+        uncensored: bool,
     ) -> Self {
         let version = store.version(&queue[index]).ok().flatten();
-        let deck = Deck::new(index, &queue[index], version, store, sound.quality);
+        let deck = Deck::new(
+            index,
+            &queue[index],
+            version,
+            store,
+            sound.quality,
+            uncensored,
+        );
         Self {
             engine: Engine::new(volume, sound),
             #[cfg(feature = "discord-voice")]
             voice_source: None,
             quality: sound.quality,
+            uncensored,
             decks: [Some(deck), None],
             front: 0,
             main: 0,
@@ -174,6 +187,15 @@ impl Session {
             .is_some_and(|deck| deck.local_file);
         self.voice_source = tap.as_ref().map(|_| local);
         self.engine.voice(tap.filter(|_| local));
+    }
+
+    pub fn set_uncensored(&mut self, enabled: bool) {
+        if self.uncensored != enabled {
+            self.uncensored = enabled;
+            if !self.transitioning {
+                self.discard_preload();
+            }
+        }
     }
 
     pub fn active_plan(&self) -> Option<&Value> {
@@ -648,7 +670,14 @@ impl Session {
             if !can_preload(self.voice_source, t, version.as_ref()) {
                 return Ok(out);
             }
-            self.decks[1 - self.front] = Some(Deck::new(i, t, version, store, self.quality));
+            self.decks[1 - self.front] = Some(Deck::new(
+                i,
+                t,
+                version,
+                store,
+                self.quality,
+                self.uncensored,
+            ));
         }
         self.schedule(queue, position, store)?;
         if let Some(job) = &self.pending {
@@ -683,6 +712,7 @@ async fn skip_highlight_never_projects_the_previous_deck_onto_a_new_track() {
         0.,
         &json!({"mixOnNext":false}),
         &sound::Sound::read(&Value::Null),
+        false,
     );
     session.plan = Some(json!({"aExit":10.}));
     assert!(session.seekbar_plan().is_some());

@@ -257,12 +257,21 @@ pub async fn audio(
     id: &str,
     accounts: &Accounts,
     quality: Quality,
+    uncensored: bool,
+    data_dir: Option<&std::path::Path>,
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
     ensure!(kind.valid_id(id), "Некорректный трек");
     let c = client()?;
     let url = match kind {
-        Catalog::Yandex => yandex::stream(accounts, id, quality).await?,
+        Catalog::Yandex => {
+            if uncensored
+                && let Some(resp) = yandex::uncensored::fetch_audio(&c, data_dir, id).await
+            {
+                return Media::new(resp, stop);
+            }
+            yandex::stream(accounts, id, quality).await?
+        }
         Catalog::Subsonic => return subsonic::audio(accounts, id, quality, stop).await,
         Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, quality, stop).await,
         Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id, quality).await?,

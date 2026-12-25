@@ -121,6 +121,21 @@ impl Mora {
         {
             self.yandex_sync.retry();
         }
+        heading(ui, "Воспроизведение", false);
+        let mut uncensored = self.player.uncensored;
+        if toggle(
+            ui,
+            "Восстановленные треки",
+            "Сначала искать запись в FckCensorData, затем в FkCensorData. Если подходящей версии нет, играет обычный трек из Яндекс Музыки.",
+            &mut uncensored,
+            true,
+        ) {
+            self.player.set_uncensored(uncensored);
+            if uncensored {
+                catalog::yandex::uncensored::warm(self.store.dir.clone());
+            }
+            self.save_settings();
+        }
     }
 
     pub(super) fn yandex_likes_form(&mut self, ui: &mut Ui) {

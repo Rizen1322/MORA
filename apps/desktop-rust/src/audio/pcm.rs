@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -205,6 +205,8 @@ impl Preparation {
         analyze: bool,
         accounts: &catalog::Accounts,
         quality: super::sound::Quality,
+        uncensored: bool,
+        data_dir: Option<PathBuf>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -225,9 +227,16 @@ impl Preparation {
                         {
                             (Box::new(file), path)
                         } else {
-                            let data =
-                                catalog::audio(kind, &item, &accounts, quality, flag.clone())
-                                    .await?;
+                            let data = catalog::audio(
+                                kind,
+                                &item,
+                                &accounts,
+                                quality,
+                                uncensored,
+                                data_dir.as_deref(),
+                                flag.clone(),
+                            )
+                            .await?;
                             (Box::new(data), Default::default())
                         }
                     }
@@ -309,7 +318,7 @@ async fn cached_provider_track_decodes_without_an_account() {
         "Cached".into(),
     );
     t.cached = Some(path);
-    let job = Preparation::start(&t, false, &Default::default(), Default::default());
+    let job = Preparation::start(&t, false, &Default::default(), Default::default(), false, None);
     loop {
         match job
             .rx

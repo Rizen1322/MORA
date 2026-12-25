@@ -309,3 +309,54 @@ fn import_destination_is_chosen_before_any_music_is_saved() {
     assert_eq!(m.store.playlists().unwrap()[0].count, 0);
     assert_eq!(m.page, Page::Settings);
 }
+
+#[test]
+fn uncensored_toggle_renders_in_yandex_sources_and_persists() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut m = signed_in();
+    assert!(!m.player.uncensored);
+    let out = frame(&ctx, &mut m, vec![]);
+    assert!(
+        out.shapes.iter().any(|s| matches!(
+            &s.shape,
+            Shape::Text(t) if t.galley.text() == "Восстановленные треки"
+        )),
+        "Missing Восстановленные треки label in Yandex Music sources"
+    );
+    let pos = out
+        .shapes
+        .iter()
+        .skip_while(|s| {
+            !matches!(
+                &s.shape,
+                Shape::Text(t) if t.galley.text() == "Воспроизведение"
+            )
+        })
+        .find_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.size() == vec2(46., 28.) => Some(r.rect.center()),
+            _ => None,
+        })
+        .expect("Missing Восстановленные треки toggle");
+    for pressed in [true, false] {
+        frame(
+            &ctx,
+            &mut m,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(m.player.uncensored);
+    assert_eq!(m.store.settings().unwrap()["yandex"]["uncensored"], true);
+}
