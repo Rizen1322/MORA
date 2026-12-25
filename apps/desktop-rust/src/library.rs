@@ -32,6 +32,8 @@ pub struct Track {
     #[serde(skip)]
     pub features: Option<crate::wave::Features>,
     pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_stamp: Option<String>,
     #[serde(skip)]
     pub reason: String,
     #[serde(skip)]
@@ -79,6 +81,7 @@ impl Track {
             available: true,
             features: None,
             hash: String::new(),
+            file_stamp: None,
             reaction: 0,
             artist: String::new(),
             yandex_artist: None,
@@ -257,9 +260,10 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .unwrap_or_default();
     t.hash = format!("{}:{}:{}", t.id, info.len(), modified.as_nanos());
+    let rehash = cached.as_ref().is_some_and(|old| old.file_stamp.is_some());
     if let Some(old) = cached.filter(|old| {
         old.available
-            && old.hash == t.hash
+            && old.file_stamp.as_ref().unwrap_or(&old.hash) == &t.hash
             && old.source == t.source
             && old.id == t.id
             && old
@@ -269,6 +273,9 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
                 .is_none_or(|p| Path::new(p).is_file())
     }) {
         return Some(old);
+    }
+    if rehash {
+        import::identify(&mut t);
     }
     if let Ok(tagged) = lofty::read_from_path(&path) {
         t.duration = tagged.properties().duration().as_secs_f32();

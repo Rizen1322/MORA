@@ -386,7 +386,13 @@ impl eframe::App for Mora {
             let (mut batch, done) = job.poll();
             if !batch.is_empty() {
                 let ids: std::collections::HashSet<_> = self.tracks.iter().map(|t| &t.id).collect();
-                batch.retain(|t| !ids.contains(&t.id));
+                let recordings: std::collections::HashSet<_> = self
+                    .tracks
+                    .iter()
+                    .filter(|t| t.available && matches!(t.source, library::Source::File(_)))
+                    .map(|t| &t.hash)
+                    .collect();
+                batch.retain(|t| !ids.contains(&t.id) && !recordings.contains(&t.hash));
                 if let Err(e) = self.store.remember_files(&batch, job.at) {
                     self.player.error = e.to_string();
                 }

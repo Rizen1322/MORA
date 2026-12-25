@@ -3,6 +3,24 @@ use crate::store;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, io::Cursor, sync::mpsc};
 
+// Keep the cheap path/size/mtime stamp for startup, and share the original
+// desktop's recording identity across imports, analyses and reviewed mixes.
+pub(super) fn identify(t: &mut Track) {
+    let Source::File(path) = &t.source else {
+        return;
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return;
+    };
+    let mut digest = Sha256::new();
+    if std::io::copy(&mut file, &mut digest).is_ok() {
+        t.file_stamp = Some(std::mem::replace(
+            &mut t.hash,
+            format!("{:x}", digest.finalize()),
+        ));
+    }
+}
+
 pub(super) fn embedded_cover(dir: &Path, tag: &lofty::tag::Tag) -> Option<String> {
     let bytes = tag
         .get_picture_type(lofty::picture::PictureType::CoverFront)
@@ -43,6 +61,11 @@ pub struct Import {
 impl Import {
     pub fn start(paths: Vec<PathBuf>, data: Option<PathBuf>, library: &[Track]) -> Self {
         let (tx, rx) = mpsc::sync_channel(64);
+        let mut recordings: HashSet<_> = library
+            .iter()
+            .filter(|t| t.available && matches!(t.source, Source::File(_)))
+            .map(|t| t.hash.clone())
+            .collect();
         let mut seen: HashSet<_> = library
             .iter()
             .filter_map(|t| match &t.source {
@@ -69,9 +92,11 @@ impl Import {
                     if !seen.insert(path.clone()) {
                         continue;
                     }
-                    if let Some(track) = file(path, data.as_deref(), None)
-                        && tx.send(track).is_err()
-                    {
+                    let Some(mut track) = file(path, data.as_deref(), None) else {
+                        continue;
+                    };
+                    identify(&mut track);
+                    if recordings.insert(track.hash.clone()) && tx.send(track).is_err() {
                         return;
                     }
                 }
@@ -101,8 +126,13 @@ fn nested_import_keeps_album_order_skips_duplicates_and_refreshes_changed_files(
     let dir = tempfile::tempdir().unwrap();
     let album = dir.path().join("album");
     std::fs::create_dir(&album).unwrap();
-    for f in ["02.wav", "01.wav", "notes.txt"] {
-        std::fs::write(album.join(f), []).unwrap();
+    for (f, data) in [
+        ("02.wav", 2),
+        ("01.wav", 1),
+        ("copy.wav", 1),
+        ("notes.txt", 3),
+    ] {
+        std::fs::write(album.join(f), [data]).unwrap();
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.path(), album.join("loop")).unwrap();
@@ -115,6 +145,7 @@ fn nested_import_keeps_album_order_skips_duplicates_and_refreshes_changed_files(
     let tracks: Vec<_> = job.rx.into_iter().collect();
     assert_eq!(tracks.len(), 2);
     assert_eq!(tracks[0].title, "01");
+    assert_eq!(tracks[0].hash, format!("{:x}", Sha256::digest([1])));
     store.remember_files(&tracks, job.at).unwrap();
     let saved = store.tracks().unwrap();
     assert_eq!(saved[1].title, "02");
