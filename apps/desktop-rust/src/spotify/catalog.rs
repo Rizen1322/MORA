@@ -62,6 +62,15 @@ fn link(query: &str) -> Option<(Kind, &str)> {
         .map(|(k, _)| (*k, id))
 }
 
+pub fn public_link(track: &Track) -> Option<String> {
+    let Source::Spotify(uri) = &track.source else {
+        return None;
+    };
+    let (kind, id) = link(uri)?;
+    kind.playable()
+        .then(|| format!("https://open.spotify.com/{}/{id}", kind.path()))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum View {
     #[default]

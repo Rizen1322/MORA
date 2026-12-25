@@ -2,6 +2,7 @@
 mod audio;
 mod catalog;
 mod credentials;
+mod discord;
 use catalog::Catalog;
 mod library;
 #[rustfmt::skip]
@@ -55,6 +56,7 @@ struct Mora {
     filter: String,
     player: Playback,
     transport: Option<transport::Transport>,
+    discord: discord::Presence,
     sound_open: bool,
     sound_dirty: bool,
     preset_name: String,
@@ -141,6 +143,7 @@ impl Mora {
             store,
             player,
             transport: None,
+            discord: discord::Presence::new(&settings["desktop"]),
             sound_open: false,
             sound_dirty: false,
             preset_name: String::new(),
@@ -356,6 +359,7 @@ impl Mora {
 impl eframe::App for Mora {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save_settings();
+        self.discord.close();
         if self.player.audition.is_none()
             && let Err(e) = self.store.save_queue(&self.player, &self.tracks)
         {
@@ -467,6 +471,7 @@ impl eframe::App for Mora {
         if let Some(transport) = &mut self.transport {
             transport.publish(&self.player);
         }
+        self.discord.publish(&self.player);
         if self.pending.is_some()
             || self.yandex_login.is_some()
             || self.ya_login.busy()

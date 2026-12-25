@@ -181,6 +181,23 @@ impl Mora {
                 if ui.checkbox(&mut t.mono, "Моно").changed() {
                     t.enabled = true;
                 }
+                ui.separator();
+                ui.collapsing("Discord Rich Presence", |ui| {
+                    let status = self.discord.status();
+                    let cfg = &mut self.discord.settings;
+                    let before = *cfg;
+                    ui.checkbox(&mut cfg.discord_rpc, "Показывать текущий трек в Discord");
+                    if cfg.discord_rpc {
+                        ui.weak(status);
+                        ui.checkbox(&mut cfg.discord_show_style, "Стиль AutoMix");
+                        ui.checkbox(&mut cfg.discord_show_paused, "Статус на паузе");
+                        ui.checkbox(&mut cfg.discord_show_timestamps, "Прогресс трека");
+                        ui.checkbox(&mut cfg.discord_show_github, "Кнопка GitHub");
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs(1));
+                    }
+                    self.sound_dirty |= *cfg != before;
+                });
             });
         if *sound != before {
             if let Some(session) = &self.player.local {

@@ -2855,6 +2855,7 @@ dependencies = [
  "rodio",
  "rtrb",
  "rusqlite",
+ "rustix 1.1.7",
  "serde",
  "serde_json",
  "sha2",

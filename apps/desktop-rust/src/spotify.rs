@@ -10,7 +10,7 @@ mod device;
 use crate::library::{Source, Track};
 use anyhow::{Context, Result, bail};
 pub use api::Api;
-pub use catalog::{Collection, Cursor, KINDS, Kind, Page, View};
+pub use catalog::{Collection, Cursor, KINDS, Kind, Page, View, public_link};
 pub use device::{Control, Device, Remote, Repeat};
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
