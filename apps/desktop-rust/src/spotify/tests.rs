@@ -14,6 +14,44 @@ fn item(uri: &str) -> Value {
     json!({"uri":uri,"name":"Test","artists":[{"name":"A"},{"name":"B"}],"duration_ms":90000})
 }
 #[tokio::test]
+async fn playlist_references_survive_partial_metadata_and_single_item_only_access() {
+    let ids = [FIRST, SECOND].map(|uri| uri.strip_prefix("spotify:track:").unwrap().to_owned());
+    let (api, server) = fixture(vec![
+        (200, json!({"tracks":[null,item(SECOND)]})),
+        (403, Value::Null),
+        (200, item(FIRST)),
+        (404, Value::Null),
+        (200, item(SECOND)),
+    ])
+    .await;
+    let mut bulk = true;
+    assert!(
+        api.reference_page(&["bad?id".into()], &mut bulk)
+            .await
+            .is_err()
+    );
+    let result = api.reference_page(&ids, &mut bulk).await.unwrap();
+    assert_eq!(result.len(), 1);
+    let mut missing = reference(&ids[0]).unwrap();
+    missing.reaction = 1;
+    missing.fill_spotify_metadata(&result[0]);
+    assert_eq!(missing.duration, 0.);
+    let single = api.reference_page(&ids, &mut bulk).await.unwrap();
+    assert!(!bulk);
+    assert_eq!(single.len(), 1);
+    missing.fill_spotify_metadata(&single[0]);
+    assert_eq!(missing.duration, 90.);
+    assert_eq!(missing.reaction, 1);
+    assert_eq!(missing.title, "Test");
+    api.reference_page(&ids[1..], &mut bulk).await.unwrap();
+    let calls = server.await.unwrap();
+    assert!(
+        calls[0].starts_with("GET /v1/tracks?ids=0123456789012345678901%2C1123456789012345678901 ")
+    );
+    assert!(calls[4].starts_with("GET /v1/tracks/1123456789012345678901 "));
+}
+
+#[tokio::test]
 async fn player_connection_failure_preserves_a_selection_and_never_takes_over_local_audio() {
     let mut m =
         crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);

@@ -68,6 +68,7 @@ impl Playback {
         self.dormant = false;
         let same = self.current().is_some_and(|t| t.source == track.source);
         if same && (!new_playback || self.started == 0) {
+            self.queue[self.index].fill_spotify_metadata(&track);
             return;
         }
         self.undo = None;
@@ -101,6 +102,7 @@ impl Playback {
         };
         if let Some(index) = destination {
             self.index = index;
+            self.queue[index].fill_spotify_metadata(&track);
         } else {
             // A transfer from another client owns the queue from this point.
             self.tail = None;

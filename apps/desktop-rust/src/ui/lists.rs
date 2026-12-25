@@ -105,6 +105,7 @@ impl Mora {
             }
         };
         self.lists.view = view;
+        self.hydrate_playlist();
     }
     pub(super) fn edit_playlist(&mut self, change: Change) {
         let View::Playlist(list) = &self.lists.view else {

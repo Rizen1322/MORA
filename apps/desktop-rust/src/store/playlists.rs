@@ -173,6 +173,26 @@ impl Store {
             });
             result.push(t);
         }
+        if !list.native && has_table(db, "spotify_playlist_tracks")? {
+            let mut query = db.prepare(
+                "SELECT id,track_id FROM spotify_playlist_tracks WHERE playlist_id=? ORDER BY id",
+            )?;
+            let mut rows = query.query([&list.id])?;
+            while let Some(row) = rows.next()? {
+                let Some(mut item) = crate::spotify::reference(&row.get::<_, String>(1)?) else {
+                    continue;
+                };
+                if let Some(known) = known.get(item.id.as_str()) {
+                    item = (*known).clone();
+                }
+                item.entry = Some(Occurrence {
+                    playlist: list.id.clone(),
+                    // The two tables have independent, positive row IDs.
+                    id: -row.get::<_, i64>(0)?,
+                });
+                result.push(item);
+            }
+        }
         Ok(result)
     }
 

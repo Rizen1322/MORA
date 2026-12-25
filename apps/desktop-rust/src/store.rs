@@ -387,6 +387,11 @@ mod tests {
         CREATE TABLE plays(id,track_id,started_at,played_ms,duration_ms,end_reason);
         CREATE TABLE playlists(id,name,updated_at);
         CREATE TABLE playlist_tracks(id,playlist_id,track_id,position);
+        CREATE TABLE spotify_playlist_tracks(id,playlist_id,track_id);
+        INSERT INTO spotify_playlist_tracks VALUES
+            (2,'original','1123456789012345678901'),
+            (1,'original','0123456789012345678901'),
+            (3,'original','../bad-id');
         CREATE TABLE transition_recipes(playlist_id,from_entry,to_entry,from_hash,to_hash,recipe);
         INSERT INTO playlists VALUES('original','Mix',1);
         INSERT INTO playlist_tracks VALUES(1,'original','one',0),(2,'original','two',1);
@@ -413,8 +418,24 @@ mod tests {
         assert_eq!(tracks[0].reaction, 1);
         let playlist = store.playlists().unwrap().remove(0);
         let items = store.playlist_tracks(&playlist, &tracks).unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 4);
         assert_eq!(items[1].title, "Restored");
+        assert_eq!(items[2].id, "spotify:track:0123456789012345678901");
+        assert_eq!(items[2].entry.as_ref().unwrap().id, -1);
+        assert_eq!(
+            items[3].source,
+            Source::Spotify("spotify:track:1123456789012345678901".into())
+        );
+        let id = store.append_playlist(None, "Копия", &items).unwrap();
+        let copy = store
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|list| list.id == id)
+            .unwrap();
+        let restored = store.playlist_tracks(&copy, &tracks).unwrap();
+        assert_eq!(restored[2].source, items[2].source);
+        assert_eq!(restored[3].source, items[3].source);
         assert!(store.recipe(&items[0], &items[1]).unwrap().is_some());
         store.set_recipe(&items[0], &items[1], Value::Null).unwrap();
         assert!(store.recipe(&items[0], &items[1]).unwrap().is_none());

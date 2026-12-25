@@ -71,6 +71,40 @@ pub fn public_link(track: &Track) -> Option<String> {
         .then(|| format!("https://open.spotify.com/{}/{id}", kind.path()))
 }
 
+// Older MORA playlists stored only base62 track IDs, in a separate table.
+pub fn reference(id: &str) -> Option<Track> {
+    let uri = format!("spotify:track:{id}");
+    if link(&uri) != Some((Kind::Track, id)) || !SpotifyUri::from_uri(&uri).ok()?.is_playable() {
+        return None;
+    }
+    let mut t = Track::new(
+        uri.clone(),
+        Source::Spotify(uri),
+        format!("Трек Spotify · {id}"),
+    );
+    t.artist = "Spotify".into();
+    Some(t)
+}
+
+impl Track {
+    pub fn fill_spotify_metadata(&mut self, data: &Track) {
+        if self.duration != 0.
+            || self.source != data.source
+            || !matches!(self.source, Source::Spotify(_))
+        {
+            return;
+        }
+        self.duration = data.duration;
+        self.title.clone_from(&data.title);
+        self.artist.clone_from(&data.artist);
+        self.album.clone_from(&data.album);
+        self.album_artist.clone_from(&data.album_artist);
+        self.cover.clone_from(&data.cover);
+        self.track_no = data.track_no;
+        self.disc_no = data.disc_no;
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum View {
     #[default]
@@ -243,6 +277,46 @@ fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
     Ok(page)
 }
 impl Api {
+    pub(super) async fn reference_page(
+        &self,
+        ids: &[String],
+        bulk: &mut bool,
+    ) -> Result<Vec<Track>> {
+        ensure!(
+            ids.len() <= 50 && ids.iter().all(|id| reference(id).is_some()),
+            "Неверные ссылки Spotify"
+        );
+        if *bulk {
+            match self.get("tracks", &[("ids", &ids.join(","))]).await {
+                Ok(data) => {
+                    let items = data["tracks"]
+                        .as_array()
+                        .context("В ответе Spotify нет списка")?;
+                    return Ok(items.iter().filter_map(|v| track(v, None)).collect());
+                }
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<Access>(),
+                        Some(Access::Missing | Access::Forbidden)
+                    ) =>
+                {
+                    // Some Spotify app types can only fetch one track at a time.
+                    *bulk = false;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let mut items = vec![];
+        for id in ids {
+            match self.get(&format!("tracks/{id}"), &[]).await {
+                Ok(v) => items.extend(track(&v, None)),
+                Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(items)
+    }
+
     pub(super) async fn next_playable(&self, mut cursor: Cursor) -> Result<Page> {
         // Regional restrictions and unavailable local entries can leave a whole page empty.
         let mut visited = std::collections::HashSet::new();

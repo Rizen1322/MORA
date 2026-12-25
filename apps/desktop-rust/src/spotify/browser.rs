@@ -44,6 +44,7 @@ pub struct Browser {
     pub restore: bool,
     pub devices: Vec<Device>,
     pub fetching: Option<Receiver<Result<Vec<Device>, String>>>,
+    pub references: Option<tokio::sync::mpsc::Receiver<Result<Vec<Track>, String>>>,
     login: Option<Login>,
     mutation: Option<Receiver<Result<String, String>>>,
     device_queue: Option<Receiver<Result<Vec<Track>, String>>>,
@@ -65,6 +66,7 @@ impl Browser {
     }
     pub fn busy(&self) -> bool {
         self.logging_in()
+            || self.references.is_some()
             || self.device_queue.is_some()
             || self.mutation.is_some()
             || self.fetching.is_some()
@@ -327,7 +329,68 @@ impl Mora {
         }
     }
 
+    pub fn hydrate_playlist(&mut self) {
+        self.sp.references = None;
+        let Some(sp) = &self.player.spotify else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<_> = self
+            .results
+            .iter()
+            .filter_map(|t| {
+                let Source::Spotify(uri) = &t.source else {
+                    return None;
+                };
+                let id = uri.strip_prefix("spotify:track:")?;
+                (t.duration == 0. && t.entry.is_some() && seen.insert(id)).then(|| id.to_owned())
+            })
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let api = sp.api.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        self.sp.references = Some(rx);
+        tokio::spawn(async move {
+            let mut bulk = true;
+            for page in ids.chunks(50) {
+                let result = tokio::select! {
+                    _ = tx.closed() => return,
+                    result = api.reference_page(page, &mut bulk) => result.map_err(|e| e.to_string()),
+                };
+                let stop = result.is_err();
+                if tx.send(result).await.is_err() || stop {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn poll_references(&mut self) {
+        let Some(rx) = &mut self.sp.references else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(items)) => {
+                let data: std::collections::HashMap<_, _> =
+                    items.iter().map(|t| (t.id.as_str(), t)).collect();
+                for t in self.results.iter_mut().chain(&mut self.player.queue) {
+                    if let Source::Spotify(uri) = &t.source
+                        && let Some(meta) = data.get(uri.as_str())
+                    {
+                        t.fill_spotify_metadata(meta);
+                    }
+                }
+            }
+            Ok(Err(message)) => self.player.error = message,
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => self.sp.references = None,
+            Err(_) => {}
+        }
+    }
+
     pub fn poll_spotify(&mut self) {
+        self.poll_references();
         self.poll_connection();
         self.poll_spotify_queue();
         self.poll_device_queue();
@@ -395,6 +458,9 @@ impl Mora {
                 }
                 sp.connect_player(self.player.volume);
                 self.player.spotify = Some(sp);
+                if self.page == Page::Library {
+                    self.hydrate_playlist();
+                }
                 self.save_settings();
                 if self.page == Page::Spotify {
                     self.request();

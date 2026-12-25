@@ -271,6 +271,7 @@ impl Mora {
             return;
         }
         self.page = page;
+        self.sp.references = None;
         self.lists.view = Default::default();
         self.yandex_playlists.clear();
         self.results.clear();
