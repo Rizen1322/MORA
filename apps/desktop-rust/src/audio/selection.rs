@@ -1,7 +1,9 @@
 //! Native transition selection. Render checks may reject a technical failure,
 //! but never replace the planner's geometry with an unrelated audition.
 use super::{engine, pcm::Pcm};
-use mora_audio::plan::{CREATIVE_STYLES, fnv1a, has_material_mix_regression, plan, rating_bias};
+use mora_audio::plan::{
+    CREATIVE_STYLES, dj, fnv1a, has_material_mix_regression, plan, rating_bias,
+};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -111,10 +113,10 @@ fn checked(mut plans: Vec<Value>, a: &Pcm, b: &Pcm, position: f64) -> Value {
 
 fn creative(input: &mut Value, base: &Value) -> Option<Value> {
     let s = &input["settings"];
+    let preferred = input["preferredStyle"].is_string();
     if s["enabled"] != true
-        || s["djPhrasing"] == false
-        || s["entryMode"] == "preserve"
-        || s["style"] == "smooth"
+        || (!preferred
+            && (s["djPhrasing"] == false || s["entryMode"] == "preserve" || s["style"] == "smooth"))
         || base["debug"]["processingAllowed"] == false
         || !base["debug"]["reviewedTransition"].is_null()
         || !base["vocalA"].is_null()
@@ -147,6 +149,10 @@ fn creative(input: &mut Value, base: &Value) -> Option<Value> {
         }
     };
     let floor = bias(input, base).min(0.);
+    if let Some(mut p) = dj::choose(input).filter(|p| preferred || bias(input, p) >= floor) {
+        p["debug"]["creativeSelection"] = json!({"policy":"dj-lab-director-1","baseline":base["id"],"style":p["debug"]["djLab"]["style"]});
+        return Some(p);
+    }
     let seed = u32::from_str_radix(
         &fnv1a(&format!(
             "{}|{}|creative-selection-1",
@@ -179,11 +185,50 @@ fn creative(input: &mut Value, base: &Value) -> Option<Value> {
     Some(selected)
 }
 
-pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
-    if input["mode"] != "normal"
-        || input["from"]["analysis"].is_null()
-        || input["to"]["analysis"].is_null()
+fn requested(input: &mut Value) -> Option<Value> {
+    let preferred = input["preferredStyle"].is_string();
+    if input["settings"]["enabled"] != true
+        || input["settings"]["mixOnNext"] == false
+        || (!preferred && input["settings"]["djPhrasing"] == false)
     {
+        return None;
+    }
+    let position = n(input, "position");
+    let mut try_dj = |target: f64| {
+        input["preferredHandoffA"] = json!(target);
+        if preferred {
+            input["style"] = input["preferredStyle"].clone();
+            dj::plan(input)
+        } else {
+            dj::choose(input)
+        }
+    };
+    let mut p = try_dj(position + 4.)?;
+    let exit = n(&p, "aExit");
+    if exit < position - 0.25 {
+        p = try_dj(position + 5.5 + (position - exit))?;
+    }
+    if !(position - 0.25..=position + 12.).contains(&n(&p, "aExit")) {
+        return None;
+    }
+    if preferred {
+        p["debug"]["djLab"]["directorReasons"] = json!(["выбрано вручную"]);
+    }
+    p["debug"]["requested"] = json!(true);
+    p["debug"]["mixNow"] = json!(true);
+    Some(p)
+}
+
+pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
+    if input["from"]["analysis"].is_null() || input["to"]["analysis"].is_null() {
+        return plan(&input);
+    }
+    if input["mode"] == "requested" {
+        if let Some(p) = requested(&mut input) {
+            return Ok(p);
+        }
+    }
+    if input["mode"] != "normal" {
         return plan(&input);
     }
     input["mode"] = json!("finalists");

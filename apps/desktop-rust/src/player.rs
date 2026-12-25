@@ -21,8 +21,8 @@ pub struct Playback {
     pub radio: Option<crate::radio::Session>,
     pub mix: Value,
     pub sound: Value,
-    pub last_transition: Option<Value>,
-    local: Option<audio::Session>,
+    pub last_transition: Option<(i64, Value)>,
+    pub local: Option<audio::Session>,
     pub started: i64,
     elapsed: Duration,
     clock: Instant,
@@ -277,12 +277,10 @@ impl Playback {
                             entry.duration = t.duration;
                         }
                     }
-                    Event::Transition(plan, outcome) => {
-                        if let Err(e) = store.transition(&plan, &outcome) {
-                            self.error = e.to_string()
-                        }
-                        self.last_transition = Some(plan);
-                    }
+                    Event::Transition(plan, outcome) => match store.transition(&plan, &outcome) {
+                        Ok(id) => self.last_transition = Some((id, plan)),
+                        Err(e) => self.error = e.to_string(),
+                    },
                     Event::Ended => ended = true,
                     Event::Error(e) => self.error = e,
                 }

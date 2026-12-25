@@ -76,6 +76,8 @@ pub struct Session {
     pending: Option<mpsc::Receiver<Result<Value, String>>>,
     pub transitioning: bool,
     requested: bool,
+    catch_up: bool,
+    pub preferred_style: Option<&'static str>,
     dirty: bool,
 }
 impl Session {
@@ -98,6 +100,8 @@ impl Session {
             pending: None,
             transitioning: false,
             requested: false,
+            catch_up: false,
+            preferred_style: None,
             dirty: true,
         }
     }
@@ -159,6 +163,7 @@ impl Session {
         self.pending = None;
         self.transitioning = false;
         self.requested = false;
+        self.catch_up = false;
         self.plan = None;
         self.dirty = true;
     }
@@ -186,7 +191,7 @@ impl Session {
         true
     }
 
-    fn schedule(&mut self, queue: &[Track], pos: f32) {
+    fn schedule(&mut self, queue: &[Track], pos: f32, store: &Store) {
         let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
             return;
         };
@@ -199,7 +204,13 @@ impl Session {
         let pcm_a = a.pcm.as_ref().unwrap().clone();
         let pcm_b = b.pcm.as_ref().unwrap().clone();
         let bb = b.analysis.clone();
-        let settings = self.settings.clone();
+        let mut settings = self.settings.clone();
+        if self.catch_up {
+            settings["mixOnNext"] = json!(true);
+        }
+        let history = store.dj_history();
+        let feedback = store.feedback();
+        let preferred = self.preferred_style;
         let mode = if !self.requested {
             "normal"
         } else if settings["mixOnNext"] == false {
@@ -213,12 +224,13 @@ impl Session {
         tokio::task::spawn_blocking(move || {
             from["analysis"] = (*aa).clone();
             to["analysis"] = (*bb).clone();
-            let input = json!({"from":from,"to":to,"settings":settings,"mode":mode,"position":pos});
+            let input = json!({"from":from,"to":to,"settings":settings,"mode":mode,"position":pos,
+                "feedback":*feedback, "history":history, "preferredStyle":preferred});
             let _ = tx.send(selection::choose(input, &pcm_a, &pcm_b));
         });
     }
 
-    fn arm(&mut self, mut p: Value, pos: f32, queue: &[Track]) -> Result<(), String> {
+    fn arm(&mut self, mut p: Value, pos: f32) -> Result<(), String> {
         let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
             return Ok(());
         };
@@ -228,8 +240,8 @@ impl Session {
         // Seeking past the selected exit requires a fresh handoff from the playhead.
         if !self.requested && p["aExit"].as_f64().unwrap_or_default() + 0.05 < pos as f64 {
             self.requested = true;
+            self.catch_up = true;
             self.dirty = true;
-            self.schedule(queue, pos);
             return Ok(());
         }
         if p["method"] == "gapless" && !self.requested {
@@ -254,7 +266,7 @@ impl Session {
         mut position: f32,
     ) -> Result<Vec<Event>, String> {
         let mut out = vec![];
-        while let Ok(event) = self.engine.events.try_recv() {
+        while let Ok(mut event) = self.engine.events.try_recv() {
             match event["type"].as_str().unwrap_or_default() {
                 "error" => {
                     return Err(event["message"]
@@ -293,8 +305,13 @@ impl Session {
                         .is_some_and(|b| event["token"] == b.token)
                     {
                         if let Some(p) = self.plan.take() {
+                            let a = self.decks[self.front].as_ref().unwrap();
+                            let b = self.decks[1 - self.front].as_ref().unwrap();
+                            event["listenerFeatures"] = json!({"version":4,"features":
+                                mora_audio::plan::rating_features(&p,&a.analysis,&b.analysis)});
                             out.push(Event::Transition(p, event));
                         }
+                        self.preferred_style = None;
                         self.release_front();
                         self.reset_plan();
                     }
@@ -364,12 +381,12 @@ impl Session {
                 self.decks[1 - self.front] = Some(Deck::new(self.index + 1, next, store));
             }
         }
-        self.schedule(queue, position);
+        self.schedule(queue, position, store);
         if let Some(job) = &self.pending {
             match job.try_recv() {
                 Ok(p) => {
                     self.pending = None;
-                    self.arm(p?, position, queue)?;
+                    self.arm(p?, position)?;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;

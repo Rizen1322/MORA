@@ -4,6 +4,7 @@ use crate::{
     radio::Channel,
     wave::{Diversity, Mode, Mood},
 };
+use mora_audio::plan::dj::STYLES;
 use serde_json::{Value, json};
 
 pub(super) enum Action {
@@ -255,6 +256,77 @@ impl Mora {
                         .changed();
                 }
             });
+            ui.menu_button("DJ Lab", |ui| {
+                for (group, title) in [("upgraded", "Клубные"), ("new", "Эффекты")] {
+                    ui.menu_button(title, |ui| {
+                        for &(id, category, name, hint) in STYLES {
+                            if category != group {
+                                continue;
+                            }
+                            ui.menu_button(name, |ui| {
+                                let mut disabled = mix["disabledDjStyles"]
+                                    .as_array()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let mut enabled = !disabled.iter().any(|v| v == id);
+                                if ui.checkbox(&mut enabled, "Включён").changed() {
+                                    if enabled {
+                                        disabled.retain(|v| v != id)
+                                    } else {
+                                        disabled.push(json!(id));
+                                    }
+                                    mix["disabledDjStyles"] = json!(disabled);
+                                    changed = true;
+                                }
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    if let Some(session) =
+                                        self.player.local.as_mut().filter(|s| !s.transitioning)
+                                    {
+                                        let picked = session.preferred_style == Some(id);
+                                        if ui
+                                            .selectable_label(picked, "На следующий переход")
+                                            .clicked()
+                                        {
+                                            session.preferred_style = (!picked).then_some(id);
+                                            changed = true;
+                                        }
+                                    }
+                                    changed |= genre_rules(ui, mix, id);
+                                });
+                            })
+                            .response
+                            .on_hover_text(hint);
+                        }
+                    });
+                }
+            });
+            if let Some((id, plan)) = &self.player.last_transition {
+                ui.menu_button("Оценить последний переход", |ui| {
+                    let style = STYLES
+                        .iter()
+                        .find(|s| plan["debug"]["djLab"]["style"] == s.0);
+                    if let Some(name) = style.map(|s| s.2).or_else(|| plan["method"].as_str()) {
+                        ui.label(name);
+                    }
+                    let mut rate =
+                        |ui: &mut Ui, title: &str, rating: Option<&str>, reason: Option<&str>| {
+                            if ui.button(title).clicked() {
+                                if let Err(e) = self.store.rate(*id, rating, reason) {
+                                    self.player.error = e.to_string()
+                                } else {
+                                    changed = true;
+                                }
+                                ui.close_menu()
+                            }
+                        };
+                    rate(ui, "Понравился", Some("good"), None);
+                    rate(ui, "Не понравился", Some("bad"), None);
+                    for reason in store::REASONS {
+                        rate(ui, reason, Some("bad"), Some(reason));
+                    }
+                    rate(ui, "Снять оценку", None, None);
+                });
+            }
             ui.menu_button("Сведение", |ui| {
                 changed |= number(ui, &mut mix["maxBlendSeconds"], 1..=60, "Перекрытие, с");
                 changed |= number(ui, &mut mix["maxStretchPercent"], 0..=20, "Темп, %");
@@ -313,4 +385,48 @@ fn number(
         return true;
     }
     false
+}
+
+fn genre_rules(ui: &mut Ui, mix: &mut Value, id: &str) -> bool {
+    let genres = [
+        ("breaks", "Хип-хоп, рэп и трэп"),
+        ("club", "Клубная и электронная"),
+        ("quiet", "Спокойная и акустическая"),
+        ("other", "Другие жанры"),
+        ("unknown", "Жанр неизвестен"),
+    ];
+    let mut list = mix["djGenreRules"][id].as_array().cloned();
+    let mut changed = false;
+    let mut auto = list.is_none();
+    if ui.checkbox(&mut auto, "Жанры автоматически").changed() {
+        list = (!auto).then(|| {
+            if id == "club-vinyl-brake" {
+                vec![json!("breaks")]
+            } else {
+                genres.iter().map(|(key, _)| json!(key)).collect()
+            }
+        });
+        changed = true;
+    }
+    if let Some(tags) = &mut list {
+        for (key, name) in genres {
+            let mut active = tags.iter().any(|t| t == key);
+            if ui.checkbox(&mut active, name).changed() {
+                if active {
+                    tags.push(json!(key))
+                } else {
+                    tags.retain(|t| t != key);
+                }
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        if let Some(list) = list {
+            mix["djGenreRules"][id] = json!(list);
+        } else if let Some(rules) = mix["djGenreRules"].as_object_mut() {
+            rules.remove(id);
+        }
+    }
+    changed
 }

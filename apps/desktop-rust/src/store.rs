@@ -4,7 +4,9 @@ use crate::{
     library::{self, ANALYZER, Source, Track},
     wave::{Features, Play},
 };
+mod ratings;
 use anyhow::Result;
+pub use ratings::REASONS;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -18,6 +20,7 @@ pub fn now() -> i64 {
 
 pub struct Store {
     pub accounts: crate::catalog::Accounts,
+    ratings: std::cell::OnceCell<std::sync::Arc<Value>>,
     db: Connection,
     legacy: Option<Connection>,
     dir: Option<PathBuf>,
@@ -58,6 +61,7 @@ impl Store {
         }
         Ok(Self {
             accounts: crate::catalog::Accounts::environment(),
+            ratings: Default::default(),
             db,
             legacy,
             dir,
@@ -226,12 +230,12 @@ impl Store {
         Ok(None)
     }
 
-    pub fn transition(&self, plan: &Value, outcome: &Value) -> Result<()> {
+    pub fn transition(&self, plan: &Value, outcome: &Value) -> Result<i64> {
         self.db.execute(
             "INSERT INTO transition_log(plan,outcome) VALUES(?,?)",
             params![plan.to_string(), outcome.to_string()],
         )?;
-        Ok(())
+        Ok(self.db.last_insert_rowid())
     }
     pub fn remember_analysis(&self, hash: &str, data: &Value) -> Result<()> {
         if hash.is_empty() {
