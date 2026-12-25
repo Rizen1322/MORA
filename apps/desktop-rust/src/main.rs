@@ -10,6 +10,7 @@ mod player;
 mod radio;
 mod spotify;
 mod store;
+mod transport;
 mod ui;
 mod wave;
 use eframe::egui::*;
@@ -49,6 +50,7 @@ struct Mora {
     query: String,
     filter: String,
     player: Playback,
+    transport: Option<transport::Transport>,
     sound_open: bool,
     sound_dirty: bool,
     preset_name: String,
@@ -96,6 +98,7 @@ impl Mora {
             player.error = format!("Не удалось открыть очередь · {e}");
         }
         let mut scan = audio::Scan::default();
+        scan.power.only_idle = settings["analysis"]["onlyWhenIdle"] != false;
         let mut imports = std::collections::VecDeque::new();
         if !folders.is_empty() {
             imports.push_back(library::Import::start(folders, store.dir.clone(), &tracks));
@@ -122,6 +125,7 @@ impl Mora {
             history,
             store,
             player,
+            transport: None,
             sound_open: false,
             sound_dirty: false,
             preset_name: String::new(),
@@ -318,6 +322,7 @@ impl eframe::App for Mora {
         self.flush_history()
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.media_keys(ctx);
         self.poll_spotify();
         self.poll_yandex();
         self.poll();
@@ -327,18 +332,26 @@ impl eframe::App for Mora {
         }
         self.flush_history();
         if self.scan.remaining() > 0 {
+            let allow_new = self.scan.power.allowed(ctx.input(|i| !i.events.is_empty()));
             let decks = self
                 .player
                 .queue
                 .get(self.player.index..)
+                .filter(|_| self.player.local.is_some())
                 .unwrap_or_default();
-            if let Err(e) =
-                self.scan
-                    .tick(&mut self.tracks, &decks[..decks.len().min(2)], &self.store)
-            {
+            if let Err(e) = self.scan.tick(
+                &mut self.tracks,
+                &decks[..decks.len().min(2)],
+                &self.store,
+                allow_new,
+            ) {
                 self.player.error = e.to_string();
             }
-            ctx.request_repaint_after(Duration::from_millis(200));
+            ctx.request_repaint_after(if self.scan.busy() {
+                Duration::from_millis(200)
+            } else {
+                Duration::from_secs(5)
+            });
         }
         let files: Vec<_> = ctx.input(|i| {
             i.raw
@@ -376,7 +389,7 @@ impl eframe::App for Mora {
             ctx.request_repaint_after(Duration::from_millis(32));
         }
         if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Space)) {
-            self.player.toggle()
+            self.play_pause()
         }
         self.draw(ctx);
         if self.sound_open {
@@ -386,6 +399,9 @@ impl eframe::App for Mora {
             self.spotify_playlist_panel(ctx);
         }
         self.playlist_dialog(ctx);
+        if let Some(transport) = &mut self.transport {
+            transport.publish(&self.player);
+        }
         if self.pending.is_some()
             || self.yandex_login.is_some()
             || self.tuning.loading()
@@ -421,7 +437,9 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_fonts(fonts);
             cc.egui_ctx.set_theme(Theme::Dark);
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            Ok(Box::new(Mora::new()))
+            let mut app = Mora::new();
+            app.transport = transport::Transport::open(cc);
+            Ok(Box::new(app))
         }),
     );
     drop(_guard);

@@ -62,6 +62,7 @@ impl Session {
 impl Mora {
     pub fn save_settings(&mut self) {
         let settings = serde_json::json!({"version":2,"yandex":{"waveFeedback":self.feedback.enabled},"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
+            "analysis":{"onlyWhenIdle":self.scan.power.only_idle},
             "waveSource":self.choice.channel,"volume":self.player.volume,"spotifyAutoLogin":self.sp.restore});
         if let Err(e) = self.store.save_settings(&settings) {
             self.player.error = e.to_string()

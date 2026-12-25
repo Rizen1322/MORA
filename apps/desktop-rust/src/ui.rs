@@ -589,10 +589,7 @@ impl Mora {
                 match i {
                     0 => self.player.step(-1),
                     2 => self.player.step(1),
-                    _ if self.player.current().is_none() && !self.tracks.is_empty() => {
-                        self.player.start(self.tracks.clone(), 0)
-                    }
-                    _ => self.player.toggle(),
+                    _ => self.play_pause(),
                 }
             }
         }

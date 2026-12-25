@@ -1,6 +1,7 @@
 mod engine;
 mod pcm;
 pub mod phrase;
+mod power;
 mod scan;
 mod selection;
 pub mod sound;

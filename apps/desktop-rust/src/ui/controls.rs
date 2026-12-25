@@ -366,6 +366,15 @@ impl Mora {
             changed |= toggle(ui, &mut mix["crossfadeEnabled"], "Кроссфейд без AutoMix");
             changed |= toggle(ui, &mut mix["mixOnNext"], "Переход по кнопке «Далее»");
             changed |= toggle(ui, &mut mix["respectAlbums"], "Без пауз внутри альбома");
+            changed |= ui
+                .checkbox(
+                    &mut self.scan.power.only_idle,
+                    "Фоновый анализ только в простое",
+                )
+                .on_hover_text(
+                    "После двух минут простоя. Текущий и следующий треки готовятся сразу.",
+                )
+                .changed();
             ui.menu_button("Стиль", |ui| {
                 for (k, name) in [
                     ("auto", "Авто"),

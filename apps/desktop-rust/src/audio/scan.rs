@@ -30,6 +30,7 @@ impl Drop for Job {
 }
 #[derive(Default)]
 pub struct Scan {
+    pub power: super::power::Power,
     pending: VecDeque<String>,
     active: Option<Job>,
 }
@@ -47,7 +48,17 @@ impl Scan {
         self.pending.len() + usize::from(self.active.is_some())
     }
 
-    pub fn tick(&mut self, tracks: &mut [Track], decks: &[Track], store: &Store) -> Result<()> {
+    pub fn busy(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn tick(
+        &mut self,
+        tracks: &mut [Track],
+        decks: &[Track],
+        store: &Store,
+        allow_new: bool,
+    ) -> Result<()> {
         let reserved = |hash: &str| decks.iter().any(|t| t.hash == hash);
         if let Some(job) = &self.active {
             if reserved(&job.hash) {
@@ -70,6 +81,9 @@ impl Scan {
                 }
             }
             self.active = None;
+        }
+        if !allow_new {
+            return Ok(());
         }
         for _ in 0..self.pending.len() {
             let hash = self.pending.pop_front().unwrap();
@@ -127,11 +141,17 @@ mod tests {
         let mut scan = Scan::default();
         scan.enqueue(&tracks[0]);
         let playing = tracks.clone();
-        scan.tick(&mut tracks, &playing, &store).unwrap();
+        scan.tick(&mut tracks, &[], &store, false).unwrap();
+        assert_eq!(scan.remaining(), 1);
+        assert!(!scan.busy());
+        scan.tick(&mut tracks, &playing, &store, true).unwrap();
         assert!(scan.active.is_none());
+        scan.tick(&mut tracks, &[], &store, true).unwrap();
+        assert!(scan.busy());
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
             while scan.remaining() > 0 {
-                scan.tick(&mut tracks, &[], &store).unwrap();
+                // Power changed while running. The active job still finishes.
+                scan.tick(&mut tracks, &[], &store, false).unwrap();
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
