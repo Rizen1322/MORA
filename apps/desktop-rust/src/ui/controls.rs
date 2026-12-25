@@ -65,7 +65,11 @@ pub(super) fn actions(
             item("Следующим", Action::Enqueue(true));
         }
     }
-    item("В конец очереди", Action::Enqueue(false));
+    if p.external_queue().is_none() {
+        item("В конец очереди", Action::Enqueue(false));
+    } else if matches!(t.source, Source::Spotify(_)) {
+        item("В очередь Spotify Connect", Action::Enqueue(false));
+    }
     item("В медиатеку", Action::Save);
     item("В плейлист MORA", Action::AddPlaylist);
     if matches!(t.source, Source::Spotify(_)) {
@@ -113,7 +117,15 @@ impl Mora {
                 }
             }
             Action::Station(artist) => self.play_station(t, artist),
-            Action::Enqueue(next) => self.player.enqueue(t, next),
+            Action::Enqueue(next) => {
+                if let (Some(device), Source::Spotify(uri)) =
+                    (self.player.external_queue(), &t.source)
+                {
+                    self.enqueue_on_device(device.to_owned(), uri.clone());
+                } else {
+                    self.player.enqueue(t, next)
+                }
+            }
             Action::Queue(edit) => self.player.edit(edit),
         }
     }
@@ -123,7 +135,7 @@ impl Mora {
             return;
         }
         ui.menu_button("Порядок", |ui| {
-            if p.radio.is_none() {
+            if p.radio.is_none() && !(p.streaming() && p.native().is_some_and(|n| n.connected())) {
                 if ui.selectable_label(p.shuffled, "Вперемешку").clicked() {
                     p.shuffle();
                 }

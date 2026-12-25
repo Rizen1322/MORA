@@ -1,5 +1,8 @@
 use super::{Collection, Cursor, Device, Kind, Page as Items, Spotify, View};
-use crate::{Mora, Page, Reply, library::Source};
+use crate::{
+    Mora, Page, Reply,
+    library::{Source, Track},
+};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use tokio::task::JoinHandle;
 
@@ -42,6 +45,8 @@ pub struct Browser {
     pub fetching: Option<Receiver<Result<Vec<Device>, String>>>,
     login: Option<Login>,
     mutation: Option<Receiver<Result<String, String>>>,
+    device_queue: Option<Receiver<Result<Vec<Track>, String>>>,
+    queue_key: Option<(String, String)>,
 }
 impl Browser {
     pub fn new(restore: bool) -> Self {
@@ -56,6 +61,7 @@ impl Browser {
     }
     pub fn busy(&self) -> bool {
         self.logging_in()
+            || self.device_queue.is_some()
             || self.mutation.is_some()
             || self.fetching.is_some()
             || self.playlist.as_ref().is_some_and(|p| p.pending.is_some())
@@ -223,6 +229,27 @@ impl Mora {
         });
     }
 
+    pub fn enqueue_on_device(&mut self, device: String, uri: String) {
+        let Some(sp) = &self.player.spotify else {
+            return;
+        };
+        if self.sp.mutation.is_some() {
+            self.player.error = "Подождите завершения предыдущей команды Spotify".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.sp.mutation = Some(rx);
+        let api = sp.api.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(
+                api.enqueue(&device, &uri)
+                    .await
+                    .map(|_| "Добавлено в очередь Spotify".into())
+                    .map_err(|e| e.to_string()),
+            );
+        });
+    }
+
     pub fn spotify_devices(&mut self) {
         let Some(sp) = &self.player.spotify else {
             return;
@@ -244,6 +271,7 @@ impl Mora {
     }
     pub fn poll_spotify(&mut self) {
         self.poll_spotify_queue();
+        self.poll_device_queue();
         if let Some(rx) = &self.sp.fetching {
             let result = rx.try_recv();
             if !matches!(result, Err(TryRecvError::Empty)) {
@@ -267,6 +295,7 @@ impl Mora {
                     self.sp.mutation = None;
                     match result {
                         Ok(Ok(message)) => {
+                            self.sp.queue_key = None;
                             if self.page == Page::Spotify {
                                 if matches!(
                                     self.sp.current,
@@ -319,6 +348,48 @@ impl Mora {
             }
         }
     }
+    fn poll_device_queue(&mut self) {
+        let p = &self.player;
+        let active = p.external_queue().filter(|_| self.page == Page::Queue);
+        let (Some(device), Some(Source::Spotify(uri)), Some(sp)) =
+            (active, p.current().map(|t| &t.source), &p.spotify)
+        else {
+            self.sp.queue_key = None;
+            self.sp.device_queue = None;
+            return;
+        };
+        if !self
+            .sp
+            .queue_key
+            .as_ref()
+            .is_some_and(|(d, u)| d == device && u == uri)
+        {
+            let (tx, rx) = mpsc::channel();
+            self.sp.device_queue = Some(rx);
+            self.sp.queue_key = Some((device.to_owned(), uri.clone()));
+            let api = sp.api.clone();
+            let current = uri.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(api.upcoming(&current).await.map_err(|e| e.to_string()));
+            });
+        }
+        let Some(rx) = &self.sp.device_queue else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(mut tracks)) => {
+                self.apply_local_state(&mut tracks);
+                self.player.queue.truncate(self.player.index + 1);
+                self.player.queue.extend(tracks);
+                self.player.tail = None;
+            }
+            Ok(Err(message)) => self.player.error = message,
+            Err(_) => self.player.error = "Spotify не вернул очередь".into(),
+        }
+        self.sp.device_queue = None;
+    }
+
     fn poll_spotify_queue(&mut self) {
         let p = &mut self.player;
         let (Some(tail), Some(sp)) = (&mut p.tail, &p.spotify) else {

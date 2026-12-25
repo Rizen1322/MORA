@@ -31,6 +31,11 @@ fn connect_context_preserves_order_and_stops_at_other_sources() {
     assert_eq!(start, 1);
     assert_eq!(uris, [FIRST, SECOND]);
     assert_eq!(context(&queue, 4).1, [FIRST]);
+    let mut tracks = [test_item(FIRST), test_item(SECOND), test_item(FIRST)];
+    tracks[1].reaction = -1;
+    assert_eq!(context(&tracks, 0).1, [FIRST]);
+    assert_eq!(context(&tracks, 2), (2, vec![FIRST.into()]));
+    assert_eq!(context(&tracks, 1).1, [FIRST, SECOND, FIRST]);
 }
 #[test]
 fn accepts_only_spotify_resources() {

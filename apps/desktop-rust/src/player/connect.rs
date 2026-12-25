@@ -154,7 +154,8 @@ impl Playback {
                 PlayerEvent::TrackChanged { audio_item }
                     if self.native().is_some_and(|s| s.active) =>
                 {
-                    self.change_spotify_item(spotify::now_playing(&audio_item), true);
+                    let refresh = std::mem::take(&mut self.native_mut().unwrap().refreshing);
+                    self.change_spotify_item(spotify::now_playing(&audio_item), !refresh);
                     ended = false;
                 }
                 PlayerEvent::TimeToPreloadNextTrack { track_id, .. }

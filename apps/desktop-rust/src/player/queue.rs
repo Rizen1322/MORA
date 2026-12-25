@@ -14,7 +14,7 @@ pub fn next_index(queue: &[Track], index: usize, repeat: Repeat, manual: bool) -
         return Some(index);
     }
     let wrap = if repeat == Repeat::All {
-        index.min(queue.len())
+        (index + 1).min(queue.len())
     } else {
         0
     };
@@ -30,10 +30,42 @@ impl Playback {
             self.select(i);
         }
     }
+    pub fn external_queue(&self) -> Option<&str> {
+        if !self.streaming() || self.dormant {
+            return None;
+        }
+        if let Some(remote) = self.remote() {
+            return Some(&remote.device.id);
+        }
+        self.native()
+            .filter(|n| n.active && n.connected() && n.queue_end.is_none())
+            .map(|n| n.device_id.as_str())
+    }
     pub fn can_edit(&self) -> bool {
         self.current().is_some()
-            && !self.streaming()
+            && (!self.streaming()
+                || self.dormant
+                || (self.external_queue().is_none()
+                    && self
+                        .spotify
+                        .as_ref()
+                        .is_some_and(|s| !s.shuffle && s.repeat == Repeat::Off)))
             && self.local.as_ref().is_none_or(|s| !s.transitioning)
+    }
+    fn sync_order(&mut self) {
+        if !self.streaming() || self.dormant {
+            return;
+        }
+        if let Some(native) = self.spotify.as_mut().and_then(|s| s.native.as_mut())
+            && let Err(e) = native.edit_queue(
+                &self.queue,
+                self.index,
+                (1000. * self.pos).round() as u32,
+                !self.paused,
+            )
+        {
+            self.error = format!("Не удалось обновить очередь Spotify · {e}");
+        }
     }
     pub fn can_undo(&self) -> bool {
         self.undo.is_some()
@@ -45,6 +77,7 @@ impl Playback {
         if let Edit::Undo = op {
             if let Some(previous) = self.undo.take() {
                 self.queue = previous;
+                self.sync_order();
             }
             return;
         }
@@ -65,25 +98,31 @@ impl Playback {
             Edit::Clear => {
                 self.queue.truncate(next);
                 self.radio = None;
+                self.tail = None;
                 self.auto_radio_checked = true;
             }
             _ => return,
         }
         self.undo = Some(previous);
+        self.sync_order();
     }
     pub fn enqueue(&mut self, mut t: Track, next: bool) {
         self.undo = None;
-        t.original_index = None;
+        t.clear_queue_context();
         if self.current().is_none() {
             self.start(vec![t], 0);
         } else if next && self.can_edit() {
             self.queue.insert(self.index + 1, t);
+            self.sync_order();
         } else {
             self.queue.push(t);
         }
     }
     pub fn shuffle(&mut self) {
-        if !self.can_edit() || self.radio.is_some() {
+        if !self.can_edit()
+            || self.radio.is_some()
+            || (self.streaming() && self.native().is_some_and(|n| n.connected()))
+        {
             return;
         }
         self.undo = None;
@@ -142,6 +181,7 @@ mod tests {
         assert_eq!(next_index(&p.queue, 1, Repeat::One, true), Some(3));
         assert_eq!(next_index(&p.queue, 5, Repeat::All, false), Some(0));
         assert_eq!(next_index(&p.queue, 5, Repeat::Off, false), None);
+        assert_eq!(next_index(&p.queue[..1], 0, Repeat::All, false), Some(0));
         for t in &mut p.queue {
             t.reaction = -1;
         }

@@ -102,6 +102,7 @@ pub struct Native {
     pub device_id: String,
     // The phone owns the context when no queue boundary is set.
     pub queue_end: Option<usize>,
+    pub refreshing: bool,
     pub active: bool,
 }
 
@@ -164,6 +165,7 @@ fn components(volume: f32) -> Result<(Native, Session)> {
             session: session.clone(),
             device_id,
             queue_end: None,
+            refreshing: false,
             active: false,
         },
         session,
@@ -174,22 +176,27 @@ fn playable(t: &Track) -> Option<&str> {
     let Source::Spotify(uri) = &t.source else {
         return None;
     };
+    valid_playback_uri(uri).then_some(uri)
+}
+fn valid_playback_uri(uri: &str) -> bool {
     matches!(
         SpotifyUri::from_uri(uri),
         Ok(SpotifyUri::Track { .. } | SpotifyUri::Episode { .. })
     )
-    .then_some(uri)
 }
 fn context(queue: &[Track], index: usize) -> (usize, Vec<String>) {
     // Limit the remote context, and never leak a path or another provider's ID.
     let start = queue[..index]
         .iter()
-        .rposition(|t| playable(t).is_none())
+        .rposition(|t| t.reaction < 0 || playable(t).is_none())
         .map_or(0, |i| i + 1)
         .max(index.saturating_sub(10));
     let uris = queue[start..]
         .iter()
         .take(index - start + 81)
+        .enumerate()
+        .take_while(|(i, t)| start + i <= index || t.reaction >= 0)
+        .map(|(_, track)| track)
         .map_while(playable)
         .map(str::to_owned)
         .collect();
@@ -237,6 +244,46 @@ impl Native {
         }
     }
 
+    fn load_context(
+        &mut self,
+        queue: &[Track],
+        index: usize,
+        position_ms: u32,
+        playing: bool,
+    ) -> Result<()> {
+        let sp = self.connect.as_ref().context("Connect недоступен")?;
+        let (start, uris) = context(queue, index);
+        let end = start + uris.len();
+        let request = LoadRequest::from_tracks(
+            uris,
+            LoadRequestOptions {
+                start_playing: playing,
+                seek_to: position_ms,
+                playing_track: Some(PlayingTrack::Index((index - start) as u32)),
+                ..Default::default()
+            },
+        );
+        sp.load(request)?;
+        self.queue_end = Some(end);
+        Ok(())
+    }
+
+    pub fn edit_queue(
+        &mut self,
+        queue: &[Track],
+        index: usize,
+        position_ms: u32,
+        playing: bool,
+    ) -> Result<()> {
+        if self.connected() && self.queue_end.is_some() {
+            self.load_context(queue, index, position_ms, playing)?;
+            // A context reload reports the current track again. It is not a
+            // second play, even if the same URI occurs twice in the playlist.
+            self.refreshing = true;
+        }
+        Ok(())
+    }
+
     pub fn load(
         &mut self,
         queue: &[Track],
@@ -250,21 +297,10 @@ impl Native {
         let id = SpotifyUri::from_uri(uri).context("Неверная ссылка Spotify")?;
         while self.events.try_recv().is_ok() {}
         self.active = true;
+        self.refreshing = false;
         if let Some(sp) = &self.connect {
-            let (start, uris) = context(queue, index);
-            let end = start + uris.len();
-            let request = LoadRequest::from_tracks(
-                uris,
-                LoadRequestOptions {
-                    start_playing: true,
-                    seek_to: position_ms,
-                    playing_track: Some(PlayingTrack::Index((index - start) as u32)),
-                    ..Default::default()
-                },
-            );
-            if sp.activate().and_then(|_| sp.load(request)).is_ok() {
+            if sp.activate().is_ok() && self.load_context(queue, index, position_ms, true).is_ok() {
                 self.volume(volume);
-                self.queue_end = Some(end);
                 return Ok(());
             }
             self.connect = None;
@@ -280,6 +316,7 @@ impl Native {
         }
         self.player.stop();
         self.active = false;
+        self.refreshing = false;
         self.queue_end = None;
     }
     pub fn pause(&self, paused: bool) {

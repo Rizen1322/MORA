@@ -52,6 +52,33 @@ pub struct State {
 }
 
 impl Api {
+    pub async fn enqueue(&self, device: &str, uri: &str) -> Result<()> {
+        anyhow::ensure!(
+            !device.is_empty() && super::valid_playback_uri(uri),
+            "Нужен трек или выпуск Spotify"
+        );
+        let mut url = self.url("me/player/queue")?;
+        url.query_pairs_mut()
+            .append_pair("device_id", device)
+            .append_pair("uri", uri);
+        self.request(Method::POST, url, None).await?;
+        Ok(())
+    }
+
+    pub async fn upcoming(&self, current: &str) -> Result<Vec<Track>> {
+        let value = self.get("me/player/queue", &[]).await?;
+        // The API queue belongs to the active device and may already have changed.
+        anyhow::ensure!(
+            value["currently_playing"]["uri"] == current,
+            "Очередь Spotify изменилась"
+        );
+        Ok(value["queue"]
+            .as_array()
+            .context("Нет очереди Spotify")?
+            .iter()
+            .filter_map(|v| track(v, None))
+            .collect())
+    }
     pub async fn devices(&self) -> Result<Vec<Device>> {
         let data = self.get("me/player/devices", &[]).await?;
         Ok(data["devices"]
@@ -235,6 +262,36 @@ async fn monitor(
 mod tests {
     use super::*;
     use serde_json::Value;
+    #[tokio::test]
+    async fn queue_is_scoped_to_the_active_context_and_validated_playable_items() {
+        let uri = "spotify:track:0123456789012345678901";
+        let t = json!({"name":"Example","uri":uri,"duration_ms":90000});
+        let (api, server) = super::super::tests::fixture(vec![
+            (204, Value::Null),
+            (
+                200,
+                json!({"currently_playing":t,"queue":[t,{"uri":"invalid"},t]}),
+            ),
+            (
+                200,
+                json!({"currently_playing":{"uri":"other"},"queue":[t]}),
+            ),
+        ])
+        .await;
+        assert!(
+            api.enqueue("d+1", "spotify:album:0123456789012345678901")
+                .await
+                .is_err()
+        );
+        api.enqueue("d+1", uri).await.unwrap();
+        assert_eq!(api.upcoming(uri).await.unwrap().len(), 2);
+        assert!(api.upcoming(uri).await.is_err());
+        let requests = server.await.unwrap();
+        assert!(
+            requests[0]
+                .starts_with("POST /v1/me/player/queue?device_id=d%2B1&uri=spotify%3Atrack%3A")
+        );
+    }
     #[tokio::test]
     async fn commands_target_only_the_selected_device() {
         let (api,server)=super::super::tests::fixture(vec![
