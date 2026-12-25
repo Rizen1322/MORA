@@ -59,15 +59,33 @@ pub(super) fn version(t: &Track, store: &Store, library: Option<&[Track]>) -> Ed
     if let Some(binding) = store.version(t).ok().flatten() {
         return Edition::Bound(binding);
     }
+    let crate::library::Recording::Remote(Catalog::Yandex, id) = t.source.recording() else {
+        return Edition::Original;
+    };
+    if let Some(restored) = store.restored_yandex(id) {
+        if library.is_some() {
+            return Edition::Automatic(restored);
+        }
+        if t.cached == restored.cached
+            && let Some(original) = Catalog::Yandex.track(id, &t.title)
+        {
+            return Edition::Bound(original);
+        }
+    }
     let Some(library) = library else {
         return Edition::Original;
     };
-    if t.explicit
-        || !matches!(t.source, Source::Remote(Catalog::Yandex, _))
-        || !t.duration.is_finite()
-        || t.duration <= 0.
-        || t.artist.trim().is_empty()
-    {
+    if let Some(file) = library.iter().find(|v| {
+        v.available
+            && v.reaction >= 0
+            && matches!(&v.source,Source::File(path)
+            if path.file_stem().is_some_and(|stem| stem == id)
+            && path.parent().and_then(|p| p.file_name()).is_some_and(|dir| dir == "uncensored")
+            && path.is_file())
+    }) {
+        return Edition::Automatic(file.clone());
+    }
+    if t.explicit || !t.duration.is_finite() || t.duration <= 0. || t.artist.trim().is_empty() {
         return Edition::Original;
     }
     let (song, label) = title(&t.title);
@@ -338,4 +356,25 @@ async fn uncensored_catalogue_is_account_bound_and_cancels_with_its_deck() {
     drop(pending);
     tokio::task::yield_now().await;
     assert!(release.is_closed());
+}
+
+#[test]
+fn local_id_map_is_opt_in_and_does_not_depend_on_titles() {
+    let store = Store::open(None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("uncensored/42.flac");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"fixture").unwrap();
+    let local = [Track::new("local".into(), Source::File(path), "42".into())];
+    let track = Catalog::Yandex.track("42:8", "Другая подпись").unwrap();
+    assert!(matches!(
+        version(&track, &store, Some(&local)),
+        Edition::Automatic(_)
+    ));
+    assert!(matches!(version(&track, &store, None), Edition::Original));
+    let other = Catalog::Yandex.track("420:8", "Другая подпись").unwrap();
+    assert!(matches!(
+        version(&other, &store, Some(&local)),
+        Edition::Original
+    ));
 }

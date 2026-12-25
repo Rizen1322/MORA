@@ -225,7 +225,7 @@ pub const ANALYZER: &str = "am-analyzer-14";
 
 // Only use a complete file for this recording, never an arbitrary path or
 // a different edition carrying stale cues. The provider remains its identity.
-fn legacy_audio(dir: &Path, t: &Track, meta: &Value) -> Option<PathBuf> {
+pub(crate) fn legacy_audio(dir: &Path, t: &Track, meta: &Value) -> Option<PathBuf> {
     let Source::Remote(kind, _) = t.source else {
         return None;
     };

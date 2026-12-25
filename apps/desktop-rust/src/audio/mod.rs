@@ -654,7 +654,7 @@ impl Session {
                         *d = Deck::new(
                             d.index,
                             t,
-                            uncensored::Edition::Original,
+                            uncensored::version(t, store, None),
                             store,
                             self.quality,
                         );
