@@ -1,0 +1,57 @@
+name: Windows native upgrade
+on:
+  push:
+    branches: [native-rust]
+    paths: ['.github/workflows/native-update.yml', 'apps/desktop-rust/windows-candidate.sha256']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.5.24 -p '*.exe'
+          if ($LASTEXITCODE) { exit 1 }
+          if (Test-Path apps/desktop-rust/windows-candidate.sha256) {
+            $name = (Get-Content apps/desktop-rust/windows-candidate.sha256).Split(' ')[-1]
+            if ($name -notmatch '^MORA-Setup-(\d+\.\d+\.\d+)\.exe$') { throw 'Invalid installer name' }
+            gh release download "v$($Matches[1])" -p "$name" -p latest.yml
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - name: Check installer and upgrade in a fresh Windows profile
+        shell: pwsh
+        run: |
+          $legacy = "MORA-Setup-0.5.24.exe"
+          if ((Get-FileHash $legacy).Hash -ne 'e2adae4b92a01ea7afb9a96bc6f3a8631408597fb2a083dee387fbaf658a1a81') { throw 'Legacy installer hash' }
+          $dir = "$env:LOCALAPPDATA\Programs\MORA"
+          $p = Start-Process ".\$legacy" -ArgumentList "/S" -PassThru -Wait
+          if ($p.ExitCode -or !(Test-Path "$dir\MORA.exe")) { throw "Legacy installation failed $($p.ExitCode)" }
+          Get-Process MORA -ErrorAction SilentlyContinue | Stop-Process
+          if (!(Test-Path apps/desktop-rust/windows-candidate.sha256)) { exit 0 }
+          $digest, $name = (Get-Content apps/desktop-rust/windows-candidate.sha256) -split '\s+'
+          if ((Get-FileHash $name).Hash -ne $digest) { throw 'Installer hash' }
+          node apps/desktop-rust/check-update.mjs .
+          if ($LASTEXITCODE) { exit 1 }
+          $profile = "$env:LOCALAPPDATA\MORA"
+          New-Item -ItemType Directory -Force "$profile\data" | Out-Null
+          '{"closeToTray":false}' | Set-Content "$profile\desktop.json" -Encoding utf8NoBOM
+          python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table if not exists kv(key text primary key, value text)'); c.commit()" "$profile\data\automix.sqlite"
+          $before = (Get-FileHash "$profile\data\automix.sqlite").Hash
+          $p = Start-Process ".\$name" -ArgumentList '--updated','/S','--force-run' -PassThru
+          if (!$p.WaitForExit(120000) -or $p.ExitCode) { throw 'Upgrade failed' }
+          Start-Sleep 12
+          if ((Get-FileHash "$profile\data\automix.sqlite").Hash -ne $before) { throw 'Modified legacy profile' }
+          if (!(Test-Path "$profile\data\native.sqlite")) { throw 'No sidecar' }
+          if (Test-Path "$dir\resources\node\node.exe") { throw 'Legacy runtime still present' }
+          Get-Process MORA -ErrorAction Stop | Select-Object Name,Path
