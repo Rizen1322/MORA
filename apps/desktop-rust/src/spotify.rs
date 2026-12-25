@@ -5,6 +5,7 @@ mod browser;
 pub use browser::Browser;
 pub use browser::Tail;
 mod auth;
+pub use auth::CALLBACK;
 mod catalog;
 mod device;
 use crate::library::{Source, Track};
@@ -36,6 +37,7 @@ pub struct Spotify {
     pub repeat: Repeat,
     pub remembered: bool,
     pub notice: String,
+    client_id: String,
     device_id: String,
     connecting: Option<tokio::sync::oneshot::Receiver<Result<Native, String>>>,
 }
@@ -54,12 +56,15 @@ impl Spotify {
         self.notice = "Подключение плеера Spotify…".into();
         let api = self.api.clone();
         let device_id = self.device_id.clone();
+        let client_id = self.client_id.clone();
         tokio::spawn(async move {
             let connect = async {
                 let token = api.access().await.map_err(|e| e.to_string())?;
-                Native::new(&token, volume, &device_id).await.map_err(|_| {
-                    "Для звука на этом компьютере проверьте сеть и Premium.".to_string()
-                })
+                Native::new(&token, volume, &device_id, &client_id)
+                    .await
+                    .map_err(|_| {
+                        "Для звука на этом компьютере проверьте сеть и Premium.".to_string()
+                    })
             };
             tokio::select! {
                 _=tx.closed()=>{},
@@ -143,10 +148,11 @@ pub struct Native {
 async fn login(
     restore: bool,
     remember: bool,
+    client_id: String,
     device_id: String,
     link: auth::SignInLink,
 ) -> Result<Spotify> {
-    let (api, remembered) = Api::login(restore, remember, link).await?;
+    let (api, remembered) = Api::login(&client_id, restore, remember, link).await?;
     Ok(Spotify {
         api,
         native: None,
@@ -155,13 +161,15 @@ async fn login(
         repeat: Repeat::Off,
         remembered,
         notice: String::new(),
+        client_id,
         device_id,
         connecting: None,
     })
 }
 
-fn components(volume: f32, device_id: &str) -> Result<(Native, Session)> {
+fn components(volume: f32, device_id: &str, client_id: &str) -> Result<(Native, Session)> {
     let config = SessionConfig {
+        client_id: client_id.into(),
         device_id: device_id.into(),
         autoplay: Some(false),
         ..Default::default()
@@ -232,7 +240,7 @@ fn context(queue: &[Track], index: usize) -> (usize, Vec<String>) {
 }
 
 impl Native {
-    async fn new(token: &str, volume: f32, device_id: &str) -> Result<Self> {
+    async fn new(token: &str, volume: f32, device_id: &str, client_id: &str) -> Result<Self> {
         let config = ConnectConfig {
             name: "MORA".into(),
             device_type: DeviceType::Computer,
@@ -240,7 +248,7 @@ impl Native {
             ..Default::default()
         };
         {
-            let (mut output, session) = components(volume, device_id)?;
+            let (mut output, session) = components(volume, device_id, client_id)?;
             let device = Spirc::new(
                 config,
                 session,
@@ -254,7 +262,7 @@ impl Native {
                 return Ok(output);
             }
         }
-        let (output, session) = components(volume, device_id)?;
+        let (output, session) = components(volume, device_id, client_id)?;
         timeout(
             Duration::from_secs(12),
             session.connect(Credentials::with_access_token(token), false),

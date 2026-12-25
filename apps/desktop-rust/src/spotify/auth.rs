@@ -16,7 +16,7 @@ use tokio::{
     time::timeout,
 };
 
-const CALLBACK: &str = "http://127.0.0.1:5588/login";
+pub const CALLBACK: &str = "http://127.0.0.1:5588/login";
 const SCOPES: &[&str] = &[
     "streaming",
     "user-library-read",
@@ -36,12 +36,19 @@ const SCOPES: &[&str] = &[
 ];
 
 type OAuth = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
-fn client() -> OAuth {
-    let id = std::env::var("MORA_SPOTIFY_CLIENT_ID")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| SessionConfig::default().client_id);
-    BasicClient::new(ClientId::new(id))
+pub(super) fn client_id(input: &str) -> Result<String> {
+    let id = input.trim();
+    if id.is_empty() {
+        return Ok(SessionConfig::default().client_id);
+    }
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("Нужен Client ID из 32 шестнадцатеричных символов");
+    }
+    Ok(id.into())
+}
+
+fn client(id: &str) -> OAuth {
+    BasicClient::new(ClientId::new(id.to_owned()))
         .set_auth_type(AuthType::RequestBody)
         .set_auth_uri(AuthUrl::new("https://accounts.spotify.com/authorize".into()).unwrap())
         .set_token_uri(TokenUrl::new("https://accounts.spotify.com/api/token".into()).unwrap())
@@ -155,11 +162,12 @@ pub struct Token {
 impl Token {
     pub async fn login(
         http: &Client,
+        id: &str,
         restore: bool,
         remember: bool,
         link: SignInLink,
     ) -> Result<Self> {
-        let oauth = client();
+        let oauth = client(id);
         if restore {
             let saved = keychain("spotify", |entry| entry.get_password())
                 .await
@@ -244,7 +252,8 @@ impl Token {
     #[cfg(test)]
     pub fn fixture(base: &str) -> Self {
         Self {
-            oauth: client().set_token_uri(TokenUrl::new(format!("{base}token")).unwrap()),
+            oauth: client("00000000000000000000000000000001")
+                .set_token_uri(TokenUrl::new(format!("{base}token")).unwrap()),
             access: "test".into(),
             expires: Instant::now() + Duration::from_secs(600),
             refresh: RefreshToken::new("test-refresh".into()),
@@ -257,6 +266,14 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_id_is_optional_and_validated_before_opening_a_browser() {
+        assert_eq!(client_id(" ").unwrap(), SessionConfig::default().client_id);
+        let custom = "0123456789abcdef0123456789abcdef";
+        assert_eq!(client_id(&format!(" {custom} ")).unwrap(), custom);
+        assert!(client_id(&custom[1..]).is_err());
+        assert!(client_id(&custom.replace('a', "g")).is_err());
+    }
     #[tokio::test]
     async fn loopback_flow_ignores_stray_requests_and_exchanges_the_code_with_pkce() {
         let (api,server)=super::super::tests::fixture(vec![(200,serde_json::json!({"access_token":"test","token_type":"Bearer","refresh_token":"rotated"}))]).await;
@@ -273,6 +290,7 @@ mod tests {
             let target: Url = rx.borrow().clone().unwrap();
             let params: std::collections::HashMap<_, _> = target.query_pairs().collect();
             assert_eq!(params["code_challenge_method"], "S256");
+            assert_eq!(params["client_id"], "00000000000000000000000000000001");
             assert_eq!(params["redirect_uri"], callback);
             assert!(!params.contains_key("code_verifier"));
             assert_eq!(
@@ -302,6 +320,7 @@ mod tests {
         assert!(rx.borrow().is_none());
         let requests = server.await.unwrap();
         assert!(requests[0].contains("code_verifier=") && requests[0].contains("code=accepted"));
+        assert!(requests[0].contains("client_id=00000000000000000000000000000001"));
         assert!(!requests[0].contains("client_secret"));
     }
 

@@ -43,6 +43,7 @@ pub struct Api {
 
 impl Api {
     pub(super) async fn login(
+        id: &str,
         restore: bool,
         remember: bool,
         link: super::auth::SignInLink,
@@ -51,7 +52,7 @@ impl Api {
             .timeout(Duration::from_secs(16))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let token = Token::login(&http, restore, remember, link).await?;
+        let token = Token::login(&http, id, restore, remember, link).await?;
         let remembered = token.remembered;
         Ok((
             Self {

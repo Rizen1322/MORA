@@ -187,7 +187,10 @@ impl Mora {
             query: String::new(),
             filter: String::new(),
             pending: None,
-            sp: spotify::Browser::new(settings["spotifyAutoLogin"] == true),
+            sp: spotify::Browser::new(
+                settings["spotifyAutoLogin"] == true,
+                settings["spotifyClientId"].as_str().unwrap_or_default(),
+            ),
             status: String::new(),
         };
         if app.sp.restore {

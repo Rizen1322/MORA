@@ -87,6 +87,33 @@ impl Mora {
                         self.spotify_login(false);
                     }
                     ui.checkbox(&mut self.sp.remember, "Запомнить вход");
+                    if self.sp.env_client.is_some() {
+                        ui.label("Client ID из MORA_SPOTIFY_CLIENT_ID");
+                    } else {
+                        ui.menu_button("Свой Client ID", |ui| {
+                            ui.set_width(325.);
+                            ui.hyperlink_to(
+                                "Spotify Developer Dashboard",
+                                "https://developer.spotify.com/dashboard",
+                            );
+                            ui.label("Включите Web API и добавьте Redirect URI");
+                            ui.horizontal(|ui| {
+                                ui.monospace(spotify::CALLBACK);
+                                if ui.button("Копировать").clicked() {
+                                    ui.ctx().copy_text(spotify::CALLBACK.into());
+                                }
+                            });
+                            ui.label("Только Client ID. Client Secret не нужен.");
+                            ui.add(
+                                TextEdit::singleline(&mut self.sp.client_input)
+                                    .desired_width(315.)
+                                    .hint_text("Пусто для стандартного входа"),
+                            );
+                            if ui.button("Сбросить").clicked() {
+                                self.sp.client_input.clear();
+                            }
+                        });
+                    }
                 }
                 ui.label("Требуется Premium");
                 ui.label(&self.status);

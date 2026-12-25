@@ -44,6 +44,9 @@ pub struct Browser {
     pub importing: Option<std::collections::HashSet<String>>,
     pub remember: bool,
     pub restore: bool,
+    pub client_input: String,
+    pub saved_client: String,
+    pub env_client: Option<String>,
     pub devices: Vec<Device>,
     pub fetching: Option<Receiver<Result<Vec<Device>, String>>>,
     pub references: Option<tokio::sync::mpsc::Receiver<Result<Vec<Track>, String>>>,
@@ -54,8 +57,14 @@ pub struct Browser {
     queue_key: Option<(String, String)>,
 }
 impl Browser {
-    pub fn new(restore: bool) -> Self {
+    pub fn new(restore: bool, saved_client: &str) -> Self {
+        let env_client = std::env::var("MORA_SPOTIFY_CLIENT_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
         Self {
+            env_client,
+            saved_client: saved_client.into(),
+            client_input: saved_client.into(),
             remember: restore,
             restore,
             ..Default::default()
@@ -198,6 +207,18 @@ impl Mora {
         if self.sp.busy() {
             return;
         }
+        let id = self
+            .sp
+            .env_client
+            .as_deref()
+            .unwrap_or(&self.sp.client_input);
+        let client_id = match super::auth::client_id(id) {
+            Ok(id) => id,
+            Err(error) => {
+                self.status = error.to_string();
+                return;
+            }
+        };
         self.status = if restore {
             "Вход в Spotify…"
         } else {
@@ -212,7 +233,7 @@ impl Mora {
         let (tx, answer) = mpsc::channel();
         let (url, link) = tokio::sync::watch::channel(None);
         let task = tokio::spawn(async move {
-            let result = super::login(restore, remember, device_id, url)
+            let result = super::login(restore, remember, client_id, device_id, url)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(result);
@@ -224,7 +245,7 @@ impl Mora {
             self.player.stop();
         }
         self.pending = None;
-        self.sp = Browser::default();
+        self.sp = Browser::new(false, &self.sp.saved_client);
         self.query.clear();
         self.results.clear();
         self.status.clear();
@@ -491,6 +512,9 @@ impl Mora {
         match reply {
             Ok(mut sp) => {
                 self.sp.restore = sp.remembered;
+                if self.sp.env_client.is_none() {
+                    self.sp.saved_client = self.sp.client_input.trim().into();
+                }
                 if self.sp.remember && !sp.remembered {
                     self.player.error =
                         "Вход только на этот сеанс. Хранилище паролей недоступно.".into();

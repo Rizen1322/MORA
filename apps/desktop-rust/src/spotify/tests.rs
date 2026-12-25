@@ -106,6 +106,7 @@ fn account(api: Api) -> Spotify {
         repeat: Repeat::Off,
         remembered: false,
         notice: String::new(),
+        client_id: SessionConfig::default().client_id,
         device_id: "local".into(),
         connecting: None,
     }
