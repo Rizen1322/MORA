@@ -168,11 +168,15 @@ impl Mora {
             "Завершите вход в браузере"
         }
         .into();
-        let (remember, volume) = (self.sp.remember, self.player.volume);
+        let remember = self.sp.remember;
+        let device_id = self
+            .store
+            .spotify_device_id()
+            .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
         let (tx, answer) = mpsc::channel();
         let (url, link) = tokio::sync::watch::channel(None);
         let task = tokio::spawn(async move {
-            let result = super::login(restore, remember, volume, url)
+            let result = super::login(restore, remember, device_id, url)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(result);
@@ -265,16 +269,66 @@ impl Mora {
         let (tx, rx) = mpsc::channel();
         self.sp.fetching = Some(rx);
         let api = sp.api.clone();
-        let own = sp.native.as_ref().map(|n| n.device_id.clone());
+        let own = sp.device_id.clone();
         tokio::spawn(async move {
             let result = api.devices().await.map(|mut devices| {
-                devices.retain(|d| Some(&d.id) != own.as_ref());
+                devices.retain(|d| d.id != own);
                 devices
             });
             let _ = tx.send(result.map_err(|e| e.to_string()));
         });
     }
+    fn poll_connection(&mut self) {
+        let p = &mut self.player;
+        if p.native()
+            .is_some_and(|n| n.session.is_invalid() || n.events.is_closed())
+        {
+            if p.remote().is_none() {
+                p.suspend_spotify()
+            }
+            if let Some(sp) = p.spotify.as_mut() {
+                sp.native = None;
+                sp.notice = "Соединение с плеером Spotify потеряно".into();
+            }
+        }
+        let selected = p.streaming() && !p.dormant && p.remote().is_none();
+        let Some(sp) = p.spotify.as_mut() else { return };
+        let Some(rx) = &mut sp.connecting else { return };
+        let answer = match rx.try_recv() {
+            Ok(answer) => answer,
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return,
+            Err(_) => Err("Подключение плеера прервано".into()),
+        };
+        sp.connecting = None;
+        match answer {
+            Ok(native) => {
+                native.output.sound(&p.sound);
+                sp.notice = if native.connected() {
+                    String::new()
+                } else {
+                    "Spotify Connect недоступен. Работает локальный плеер.".into()
+                };
+                sp.native = Some(native);
+                if selected {
+                    if p.paused {
+                        p.dormant = true;
+                    } else {
+                        p.play_at_cursor();
+                    }
+                }
+            }
+            Err(message) => {
+                sp.notice = message.clone();
+                if selected {
+                    p.suspend_spotify();
+                    p.error = message;
+                }
+            }
+        }
+    }
+
     pub fn poll_spotify(&mut self) {
+        self.poll_connection();
         self.poll_spotify_queue();
         self.poll_device_queue();
         if let Some(rx) = &self.sp.fetching {
@@ -333,11 +387,13 @@ impl Mora {
         };
         self.sp.login = None;
         match reply {
-            Ok(sp) => {
+            Ok(mut sp) => {
                 self.sp.restore = sp.remembered;
-                if let Some(native) = &sp.native {
-                    native.output.sound(&self.player.sound);
+                if self.sp.remember && !sp.remembered {
+                    self.player.error =
+                        "Вход только на этот сеанс. Хранилище паролей недоступно.".into();
                 }
+                sp.connect_player(self.player.volume);
                 self.player.spotify = Some(sp);
                 self.save_settings();
                 if self.page == Page::Spotify {

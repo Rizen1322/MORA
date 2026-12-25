@@ -271,6 +271,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn spotify_device_id(&self) -> Result<String> {
+        let current: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM kv WHERE key='spotifyDeviceId'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = current
+            && uuid::Uuid::try_parse(&id).is_ok()
+        {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.db.execute(
+            "INSERT OR REPLACE INTO kv VALUES('spotifyDeviceId',?)",
+            [&id],
+        )?;
+        Ok(id)
+    }
+
     pub fn yandex_sync(&self, account: &str) -> Result<Option<String>> {
         Ok(self
             .db
@@ -336,6 +358,21 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn connect_id_is_random_per_profile_and_survives_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = || {
+            Store::open(Some(dir.path().into()))
+                .unwrap()
+                .spotify_device_id()
+                .unwrap()
+        };
+        assert_eq!(id(), id());
+        assert_ne!(
+            id(),
+            Store::open(None).unwrap().spotify_device_id().unwrap()
+        );
+    }
     #[test]
     fn native_state_never_modifies_the_source_library() {
         let dir = tempfile::tempdir().unwrap();

@@ -14,6 +14,13 @@ impl Playback {
     pub fn remote(&self) -> Option<&Remote> {
         self.spotify.as_ref()?.remote.as_ref()
     }
+    pub(crate) fn suspend_spotify(&mut self) {
+        if self.streaming() {
+            self.record("stop");
+            self.paused = true;
+            self.dormant = true;
+        }
+    }
     pub(super) fn remote_tick(&mut self) {
         if self.remote().is_some() && self.streaming() && !self.paused {
             self.pos = (self.pos + self.clock.elapsed().as_secs_f32())
@@ -25,11 +32,8 @@ impl Playback {
                 Err(message) => {
                     self.error = message;
                     self.spotify.as_mut().unwrap().remote = None;
-                    if self.streaming() && !self.native().is_some_and(|s| s.active) {
-                        self.record("stop");
-                        self.paused = true;
-                        self.radio = None;
-                        self.queue.clear();
+                    if !self.native().is_some_and(|s| s.active) {
+                        self.suspend_spotify();
                     }
                     break;
                 }
@@ -138,11 +142,8 @@ impl Playback {
                     let sp = self.native_mut().unwrap();
                     sp.active = false;
                     sp.queue_end = None;
-                    if self.remote().is_none() && self.streaming() && self.started != 0 {
-                        self.record("stop");
-                        self.paused = true;
-                        self.radio = None;
-                        self.queue.clear();
+                    if self.remote().is_none() {
+                        self.suspend_spotify();
                     }
                 }
                 _ if self.remote().is_some() => continue,
@@ -233,6 +234,25 @@ impl Playback {
         }
         ended
     }
+}
+
+#[test]
+fn losing_the_device_keeps_the_queue_position_for_explicit_resume() {
+    let mut p = Playback::new(&Value::Null);
+    let t = Track::new(
+        "one".into(),
+        Source::Spotify("spotify:track:0123456789012345678901".into()),
+        "Sample".into(),
+    );
+    p.queue = vec![t.clone(), t];
+    p.index = 1;
+    p.started = 1;
+    p.elapsed = Duration::from_secs(8);
+    p.pos = 42.;
+    p.suspend_spotify();
+    assert!(p.dormant && p.paused);
+    assert_eq!((p.index, p.queue.len(), p.pos), (1, 2, 42.));
+    assert_eq!(p.take_history()[0].1, "stop");
 }
 
 #[test]

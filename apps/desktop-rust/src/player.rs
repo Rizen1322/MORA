@@ -84,10 +84,16 @@ impl Playback {
         matches!(self.current().map(|t| &t.source), Some(Source::Spotify(_)))
     }
     pub fn loading(&self) -> bool {
-        !self.dormant
-            && self.current().is_some()
-            && !self.streaming()
-            && self.local.as_ref().is_none_or(audio::Session::loading)
+        if self.dormant || self.current().is_none() {
+            return false;
+        }
+        if self.streaming() {
+            return self
+                .spotify
+                .as_ref()
+                .is_some_and(|s| s.remote.is_none() && s.connecting());
+        }
+        self.local.as_ref().is_none_or(audio::Session::loading)
     }
     fn record(&mut self, reason: &'static str) {
         if let Some(t) = self.current()
@@ -164,7 +170,7 @@ impl Playback {
         self.pos = 0.;
         self.play_at_cursor();
     }
-    fn play_at_cursor(&mut self) {
+    pub(crate) fn play_at_cursor(&mut self) {
         self.dormant = false;
         self.paused = false;
         if self.streaming() {

@@ -157,10 +157,18 @@ impl Mora {
         if let Some(sp) = self
             .player
             .spotify
-            .as_ref()
+            .as_mut()
             .filter(|s| !s.notice.is_empty())
         {
-            ui.label(&sp.notice);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&sp.notice);
+                if sp.native.is_none()
+                    && !sp.connecting()
+                    && ui.button("Подключить плеер заново").clicked()
+                {
+                    sp.connect_player(self.player.volume);
+                }
+            });
         }
     }
 

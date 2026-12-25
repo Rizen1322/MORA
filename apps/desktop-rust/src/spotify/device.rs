@@ -1,6 +1,6 @@
 //! Control an explicitly selected Connect device using the account's Web API.
 //! The actor serializes commands so fast pause/seek/play changes keep order.
-use super::{Api, catalog::track};
+use super::{Api, api::Access, catalog::track};
 use crate::library::Track;
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
@@ -234,12 +234,20 @@ async fn monitor(
             tokio::select! {
                 Some(cmd)=rx.recv()=>cmd,
                 _=timer.tick()=>{
-                    if let Some(state)=api.state(&device.id).await?{
-                        missed=0;
-                        if out.send(Ok(state)).is_err(){break;}
-                    }else{
-                        missed+=1;
-                        if missed>=3{bail!("Воспроизведение на выбранном устройстве завершено");}
+                    match api.state(&device.id).await {
+                        Ok(Some(state))=>{
+                            missed=0;
+                            if out.send(Ok(state)).is_err(){break;}
+                        }
+                        Ok(None)=>{
+                            missed+=1;
+                            if missed>=3{bail!("Воспроизведение на выбранном устройстве завершено");}
+                        }
+                        Err(e)=>match e.downcast_ref::<Access>() {
+                            Some(Access::Limited(delay))=>timer.reset_after(Duration::from_secs((*delay).into())),
+                            Some(Access::Unavailable) if missed<2=>{missed+=1;}
+                            _=>return Err(e),
+                        }
                     }
                     continue;
                 }

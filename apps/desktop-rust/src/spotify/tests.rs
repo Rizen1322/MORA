@@ -13,6 +13,75 @@ fn test_item(uri: &str) -> Track {
 fn item(uri: &str) -> Value {
     json!({"uri":uri,"name":"Test","artists":[{"name":"A"},{"name":"B"}],"duration_ms":90000})
 }
+#[tokio::test]
+async fn player_connection_failure_preserves_a_selection_and_never_takes_over_local_audio() {
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    let (api, _server) = fixture(vec![]).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    m.player.spotify = Some(Spotify {
+        api,
+        native: None,
+        remote: None,
+        shuffle: false,
+        repeat: Repeat::Off,
+        remembered: false,
+        notice: String::new(),
+        device_id: "local".into(),
+        connecting: Some(rx),
+    });
+    m.player.start(vec![test_item(FIRST), test_item(SECOND)], 1);
+    assert!(m.player.loading());
+    assert!(tx.send(Err("offline".to_string())).is_ok());
+    m.poll_spotify();
+    assert!(m.player.paused && m.player.dormant && !m.player.loading());
+    assert_eq!(m.player.index, 1);
+    assert_eq!(m.player.error, "offline");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    m.player.spotify.as_mut().unwrap().connecting = Some(rx);
+    m.player.start(
+        vec![Track::new(
+            "x".into(),
+            Source::File("x.wav".into()),
+            "Local".into(),
+        )],
+        0,
+    );
+    drop(tx);
+    m.poll_spotify();
+    assert!(!m.player.paused && !m.player.dormant);
+    assert_eq!(m.player.current().unwrap().id, "x");
+}
+
+#[tokio::test]
+async fn connect_poll_recovers_from_a_transient_outage_without_replaying_commands() {
+    let status = json!({"device":{"id":"desk","volume_percent":70},"item":item(FIRST),
+        "progress_ms":3200,"is_playing":true,"shuffle_state":false,"repeat_state":"track"});
+    let (api, server) = fixture(vec![(503, Value::Null), (200, status)]).await;
+    let mut remote = Remote::select(
+        api,
+        Device {
+            id: "desk".into(),
+            name: "Test".into(),
+            active: true,
+        },
+        false,
+    );
+    let events = std::mem::replace(&mut remote.events, std::sync::mpsc::channel().1);
+    let state = tokio::task::spawn_blocking(move || events.recv_timeout(Duration::from_secs(8)))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(state.playing && !state.shuffle);
+    assert_eq!(state.pos, 3.2);
+    assert_eq!(state.repeat, Repeat::One);
+    assert_eq!(state.volume, Some(0.7));
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|l| l.starts_with("GET /v1/me/player?")));
+}
+
 #[test]
 fn connect_context_preserves_order_and_stops_at_other_sources() {
     let local = Track::new(

@@ -5,16 +5,22 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, Method, StatusCode, Url};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::Mutex;
+use tokio::{sync::Mutex, time::Instant};
 
 #[derive(Debug)]
 pub(super) enum Access {
     Missing,
     Forbidden,
+    Unavailable,
+    Limited(u32),
 }
 impl std::fmt::Display for Access {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Access::Unavailable => "Spotify недоступен. Проверьте подключение.",
+            Access::Limited(seconds) => {
+                return write!(f, "Лимит запросов Spotify. Повторите через {seconds} с.");
+            }
             Access::Missing => "Объект не найден в Spotify",
             Access::Forbidden => {
                 "Spotify не разрешил доступ. Проверьте права приложения и аккаунт."
@@ -30,6 +36,7 @@ const BASE: &str = "https://api.spotify.com/v1/";
 pub struct Api {
     http: Client,
     token: Arc<Mutex<Token>>,
+    retry_at: Arc<Mutex<Option<Instant>>>,
     #[cfg(test)]
     pub(crate) base: String,
 }
@@ -50,6 +57,7 @@ impl Api {
             Self {
                 http,
                 token: Arc::new(Mutex::new(token)),
+                retry_at: Default::default(),
                 #[cfg(test)]
                 base: BASE.into(),
             },
@@ -94,13 +102,23 @@ impl Api {
             request = request.json(&data);
         }
         for attempt in 0..2 {
-            let response = request
+            if let Some(when) = *self.retry_at.lock().await
+                && when > Instant::now()
+            {
+                bail!(Access::Limited(
+                    when.saturating_duration_since(Instant::now())
+                        .as_secs_f64()
+                        .ceil()
+                        .max(1.) as u32
+                ));
+            }
+            let mut response = request
                 .try_clone()
                 .context("Пустой запрос Spotify")?
                 .bearer_auth(&token)
                 .send()
                 .await
-                .map_err(|_| anyhow::anyhow!("Spotify недоступен. Проверьте подключение."))?;
+                .map_err(|_| Access::Unavailable)?;
             match response.status() {
                 StatusCode::UNAUTHORIZED if attempt == 0 => {
                     token = self
@@ -120,19 +138,28 @@ impl Api {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.parse::<u32>().ok())
-                        .unwrap_or(30);
-                    bail!("Лимит запросов Spotify. Повторите через {delay} с.");
+                        .unwrap_or(30)
+                        .max(1);
+                    let mut retry = self.retry_at.lock().await;
+                    let until = Instant::now() + Duration::from_secs(delay.into());
+                    *retry = Some(retry.map_or(until, |old| old.max(until)));
+                    bail!(Access::Limited(delay));
                 }
+                status if status.is_server_error() => bail!(Access::Unavailable),
                 StatusCode::NO_CONTENT => return Ok(Value::Null),
                 status if !status.is_success() => {
                     bail!("Spotify вернул ошибку {}", status.as_u16())
                 }
                 _ => {}
             }
-            let bytes = response
-                .bytes()
-                .await
-                .context("Не удалось получить ответ Spotify")?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| Access::Unavailable)? {
+                ensure!(
+                    bytes.len() + chunk.len() <= 16 * 1024 * 1024,
+                    "Слишком большой ответ Spotify"
+                );
+                bytes.extend_from_slice(&chunk);
+            }
             return if bytes.is_empty() {
                 Ok(Value::Null)
             } else {
@@ -157,9 +184,23 @@ impl Api {
                 .build()
                 .unwrap(),
             token: Arc::new(Mutex::new(Token::fixture(&base))),
+            retry_at: Default::default(),
             base,
         }
     }
+}
+
+#[tokio::test]
+async fn retry_after_applies_across_ui_queue_and_connect_requests() {
+    let (api, server) = super::tests::fixture(vec![(429, Value::Null)]).await;
+    for session in [api.clone(), api] {
+        let error = session.devices().await.err().unwrap();
+        assert!(matches!(
+            error.downcast_ref::<Access>(),
+            Some(Access::Limited(_))
+        ));
+    }
+    assert_eq!(server.await.unwrap().len(), 1);
 }
 
 #[tokio::test]

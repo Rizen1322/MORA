@@ -36,9 +36,38 @@ pub struct Spotify {
     pub repeat: Repeat,
     pub remembered: bool,
     pub notice: String,
+    device_id: String,
+    connecting: Option<tokio::sync::oneshot::Receiver<Result<Native, String>>>,
 }
 
 impl Spotify {
+    pub fn connecting(&self) -> bool {
+        self.connecting.is_some()
+    }
+
+    pub fn connect_player(&mut self, volume: f32) {
+        if self.connecting() || self.native.is_some() {
+            return;
+        }
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
+        self.connecting = Some(rx);
+        self.notice = "Подключение плеера Spotify…".into();
+        let api = self.api.clone();
+        let device_id = self.device_id.clone();
+        tokio::spawn(async move {
+            let connect = async {
+                let token = api.access().await.map_err(|e| e.to_string())?;
+                Native::new(&token, volume, &device_id).await.map_err(|_| {
+                    "Для звука на этом компьютере проверьте сеть и Premium.".to_string()
+                })
+            };
+            tokio::select! {
+                _=tx.closed()=>{},
+                result=connect=>{let _=tx.send(result);}
+            }
+        });
+    }
+
     pub fn load(
         &mut self,
         queue: &[Track],
@@ -56,6 +85,11 @@ impl Spotify {
                 index: index - start,
                 position_ms,
             });
+            return Ok(());
+        }
+        // The user can browse and select a track before Connect is ready.
+        // The UI will resume only the current, still-playing selection.
+        if self.connecting() {
             return Ok(());
         }
         let native = self.native.as_mut().context(self.notice.clone())?;
@@ -109,37 +143,26 @@ pub struct Native {
 async fn login(
     restore: bool,
     remember: bool,
-    volume: f32,
+    device_id: String,
     link: auth::SignInLink,
 ) -> Result<Spotify> {
     let (api, remembered) = Api::login(restore, remember, link).await?;
-    let token = api.access().await?;
-    let native = Native::new(&token, volume).await.ok();
-    let mut notices = Vec::new();
-    if remember && !remembered {
-        notices.push("Вход только на этот сеанс. Хранилище паролей недоступно.");
-    }
-    match &native {
-        None => notices
-            .push("Каталог подключён. Для звука на этом компьютере проверьте сеть и Premium."),
-        Some(n) if !n.connected() => {
-            notices.push("Spotify Connect недоступен. Работает локальный плеер.")
-        }
-        _ => {}
-    }
     Ok(Spotify {
         api,
-        native,
+        native: None,
         remote: None,
         shuffle: false,
         repeat: Repeat::Off,
         remembered,
-        notice: notices.join(" "),
+        notice: String::new(),
+        device_id,
+        connecting: None,
     })
 }
 
-fn components(volume: f32) -> Result<(Native, Session)> {
+fn components(volume: f32, device_id: &str) -> Result<(Native, Session)> {
     let config = SessionConfig {
+        device_id: device_id.into(),
         autoplay: Some(false),
         ..Default::default()
     };
@@ -209,7 +232,7 @@ fn context(queue: &[Track], index: usize) -> (usize, Vec<String>) {
 }
 
 impl Native {
-    async fn new(token: &str, volume: f32) -> Result<Self> {
+    async fn new(token: &str, volume: f32, device_id: &str) -> Result<Self> {
         let config = ConnectConfig {
             name: "MORA".into(),
             device_type: DeviceType::Computer,
@@ -217,7 +240,7 @@ impl Native {
             ..Default::default()
         };
         {
-            let (mut output, session) = components(volume)?;
+            let (mut output, session) = components(volume, device_id)?;
             let device = Spirc::new(
                 config,
                 session,
@@ -231,7 +254,7 @@ impl Native {
                 return Ok(output);
             }
         }
-        let (output, session) = components(volume)?;
+        let (output, session) = components(volume, device_id)?;
         timeout(
             Duration::from_secs(12),
             session.connect(Credentials::with_access_token(token), false),
