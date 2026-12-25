@@ -22,8 +22,6 @@ impl Mora {
                 (Page::Online(Catalog::YouTube), icon::YOUTUBE_LOGO),
                 (Page::Online(Catalog::SoundCloud), icon::SOUNDCLOUD_LOGO),
                 (Page::Online(Catalog::Subsonic), icon::HARD_DRIVES),
-                (Page::Online(Catalog::Jamendo), icon::HEADPHONES),
-                (Page::Online(Catalog::Audius), icon::WAVEFORM),
             ] {
                 let name = if let Page::Online(k) = page {
                     k.name()

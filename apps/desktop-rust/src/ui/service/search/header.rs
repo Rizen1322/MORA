@@ -351,7 +351,7 @@ mod tests {
                 m.player.spotify = spotify.then(spotify::Spotify::fixture);
                 m.store.accounts = catalog::Accounts {
                     yandex: ya.then(|| "fixture".into()),
-                    jamendo: extras.then(|| "fixture".into()),
+                    subsonic: extras.then(|| "fixture".into()),
                     ..Default::default()
                 };
                 let ctx = Context::default();
@@ -394,7 +394,7 @@ mod tests {
                 let all = sources(&m.store.accounts, spotify).collect::<Vec<_>>();
                 assert_eq!(all.contains(&Page::Online(Catalog::Yandex)), ya);
                 assert_eq!(all.contains(&Page::Spotify), spotify);
-                assert_eq!(all.contains(&Page::Online(Catalog::Jamendo)), extras);
+                assert_eq!(all.contains(&Page::Online(Catalog::Subsonic)), extras);
                 assert!(
                     SOURCES
                         .iter()
@@ -409,7 +409,7 @@ mod tests {
         for page in [
             Page::Spotify,
             Page::Online(Catalog::Yandex),
-            Page::Online(Catalog::Jamendo),
+            Page::Online(Catalog::Subsonic),
         ] {
             let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
             m.store.accounts = Default::default();

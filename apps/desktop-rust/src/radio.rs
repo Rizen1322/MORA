@@ -112,7 +112,7 @@ impl Mora {
             "ui":{"theme":self.shell.mode,"compactTrackRows":self.shell.compact_rows,"showTrackArtwork":self.shell.track_artwork,"showTrackDuration":self.shell.track_duration,"motion":if self.shell.reduced_motion{"reduced"}else{"full"}},"appearance":self.shell.appearance_settings(),"nativePlugins":self.shell.plugin_settings(),
             "scrobble":self.scrobbler.settings(),
             "yandexAutoLogin":self.ya_login.saved,"soundcloudAutoLogin":self.sc_login.saved,
-            "subsonicAutoLogin":self.subsonic_login.saved,"jamendoAutoLogin":self.jamendo_login.saved,
+            "subsonicAutoLogin":self.subsonic_login.saved,
             "spotifyClientId":self.sp.saved_client,"sidebarCollapsed":self.shell.collapsed,
             "waveSource":self.choice.channel,"volume":self.player.volume,"spotifyAutoLogin":self.sp.restore});
         if let Err(e) = self.store.save_settings(&settings) {
@@ -138,9 +138,6 @@ impl Mora {
                             Source::Remote(Catalog::Subsonic, ref id) => {
                                 offline
                                     || scope.as_ref().is_none_or(|s| !subsonic::on_server(s, id))
-                            }
-                            Source::Remote(Catalog::Jamendo, _) => {
-                                offline || self.store.accounts.jamendo.is_none()
                             }
                             _ => offline,
                         }

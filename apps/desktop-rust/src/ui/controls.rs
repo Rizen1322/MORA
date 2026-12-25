@@ -111,7 +111,6 @@ impl Mora {
             Catalog::Yandex => (&mut self.ya_login, &mut self.store.accounts.yandex),
             Catalog::SoundCloud => (&mut self.sc_login, &mut self.store.accounts.soundcloud),
             Catalog::Subsonic => (&mut self.subsonic_login, &mut self.store.accounts.subsonic),
-            Catalog::Jamendo => (&mut self.jamendo_login, &mut self.store.accounts.jamendo),
             _ => return None,
         };
         let secret = token.as_ref()?;
@@ -241,30 +240,16 @@ impl Mora {
                 ui.visuals_mut().widgets.inactive.corner_radius = CornerRadius::same(17);
                 ui.visuals_mut().widgets.hovered.corner_radius = CornerRadius::same(17);
                 ui.visuals_mut().widgets.active.corner_radius = CornerRadius::same(17);
-                if matches!(kind, Catalog::Subsonic | Catalog::Jamendo) {
-                    let subsonic = kind == Catalog::Subsonic;
-                    let (busy, connected) = if subsonic {
-                        (
-                            self.subsonic_login.busy(),
-                            self.store.accounts.subsonic.is_some(),
-                        )
-                    } else {
-                        (
-                            self.jamendo_login.busy(),
-                            self.store.accounts.jamendo.is_some(),
-                        )
-                    };
+                if kind == Catalog::Subsonic {
+                    let busy = self.subsonic_login.busy();
+                    let connected = self.store.accounts.subsonic.is_some();
                     if busy {
                         ui.spinner();
                         return;
                     }
                     if connected {
                         ui.horizontal_wrapped(|ui| {
-                            let title = if subsonic {
-                                "Случайные треки"
-                            } else {
-                                "Популярное"
-                            };
+                            let title = "Случайные треки";
                             if lists::menu::chip(ui, icon::SHUFFLE, title, false).clicked() {
                                 self.query.clear();
                                 self.request();
@@ -319,12 +304,6 @@ impl Mora {
                     "HTTP без шифрования. Используйте доверенную сеть.",
                 );
             }
-        } else {
-            ui.hyperlink_to(
-                "Получить Client ID Jamendo",
-                "https://devportal.jamendo.com/",
-            );
-            field(ui, &mut self.jamendo_key, "Client ID", true);
         }
         let submit = row(ui, 142., 42.);
         if solid_button(
@@ -339,7 +318,7 @@ impl Mora {
                 Catalog::Subsonic => {
                     !self.server.url.trim().is_empty() && !self.server.username.trim().is_empty()
                 }
-                _ => !self.jamendo_key.trim().is_empty(),
+                _ => false,
             },
         ) {
             if kind == Catalog::SoundCloud {
@@ -361,9 +340,6 @@ impl Mora {
                         return;
                     }
                 }
-            } else {
-                self.store.accounts.jamendo = Some(self.jamendo_key.trim().to_owned());
-                self.jamendo_key.clear();
             }
             self.status.clear();
             if self.page != Page::Settings {
@@ -373,14 +349,6 @@ impl Mora {
     }
     pub(super) fn provider_actions(&mut self, ui: &mut Ui, kind: Catalog) {
         use lists::menu::{chip, dropdown};
-        if kind == Catalog::Audius
-            && chip(ui, icon::FIRE, "В тренде", false)
-                .on_hover_text("Audius воспроизводится без анализа и наложения")
-                .clicked()
-        {
-            self.query.clear();
-            self.request()
-        }
         if kind == Catalog::SoundCloud {
             if self.sc_login.busy() {
                 ui.spinner();

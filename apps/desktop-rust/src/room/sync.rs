@@ -46,8 +46,6 @@ pub(super) fn share(t: &Track) -> Option<Value> {
             let code = match k {
                 Catalog::YouTube | Catalog::Music => "youtube",
                 Catalog::Yandex => "yandex",
-                Catalog::Jamendo => "jamendo",
-                Catalog::Audius => "audius",
                 Catalog::SoundCloud => "soundcloud",
                 Catalog::Subsonic | Catalog::Wave => return None,
             };
@@ -78,8 +76,6 @@ impl Song {
                 "youtube" | "youtube-music" => Catalog::YouTube,
                 "yandex" => Catalog::Yandex,
                 "soundcloud" => Catalog::SoundCloud,
-                "audius" => Catalog::Audius,
-                "jamendo" => Catalog::Jamendo,
                 "spotify" if spotify => return crate::spotify::reference(id),
                 _ => return None,
             };

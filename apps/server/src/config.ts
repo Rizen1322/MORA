@@ -36,8 +36,6 @@ export interface AppConfig {
   /** false: analyze only what is about to play (phone: whole-library analysis heats it up). */
   backgroundAnalysis?: boolean;
   webDist: string;
-  jamendoClientId: string | null;
-  audiusApiKey: string | null;
   ffmpeg: string;
   ffprobe: string;
   decoderRust?: string;
@@ -66,8 +64,6 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     stemsCacheBytes: Number(env.STEMS_CACHE_MB ?? 2048) * 1024 * 1024,
     analysisWorkers: Number(env.ANALYSIS_WORKERS ?? 2),
     webDist: env.AUTOMIX_WEB_DIST || path.join(ROOT, 'apps/web/dist'),
-    jamendoClientId: env.JAMENDO_CLIENT_ID || null,
-    audiusApiKey: env.AUDIUS_API_KEY || null,
     ffmpeg: env.FFMPEG_PATH || 'ffmpeg',
     ffprobe: env.FFPROBE_PATH || 'ffprobe',
     decoderRust: env.AUTOMIX_DECODER_RUST || undefined,

@@ -108,9 +108,6 @@ fn public_cover(raw: &str) -> Option<&str> {
         "avatars.yandex.net",
         "avatars.mds.yandex.net",
         "avatars.yandex.ru",
-        "jamendo.com",
-        "audius.co",
-        "audius.org",
     ]
     .iter()
     .any(|h| host == *h || host.ends_with(&format!(".{h}")));

@@ -93,7 +93,7 @@ describe('Yandex reaction synchronization through local API fixtures', () => {
     trackId = seed('yandex', '100:10');
     localId = seed('local', 'fixture-local');
     q(a.services.db, "UPDATE track_sources SET kind='managed' WHERE track_id=?").run(localId);
-    otherId = seed('audius', 'fixture-other');
+    otherId = seed('soundcloud', 'fixture-other');
     unverifiedId = seed('yandex', '999:10', false);
   });
   afterEach(async () => {

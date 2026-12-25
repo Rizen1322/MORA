@@ -275,7 +275,6 @@ describe.skipIf(!haveDemo)('server end to end (demo library)', () => {
     const by = (id: string) => r.find((p) => p.id === id)!;
     expect(by('local').status).toBe('connected');
     expect(by('subsonic').status).toBe('needs_credentials');
-    expect(by('jamendo').status).toBe('needs_credentials');
     expect(by('yandex').status).toBe('needs_credentials');
     // Public sources need no account: working when the resolver is installed, otherwise reported as unavailable.
     for (const id of ['youtube', 'soundcloud']) expect(['connected', 'unavailable']).toContain(by(id).status);

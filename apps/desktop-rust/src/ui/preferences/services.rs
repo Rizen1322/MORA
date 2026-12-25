@@ -34,20 +34,6 @@ impl Mora {
                 "Ваш музыкальный сервер и личная коллекция.",
                 a.subsonic.is_some(),
             ),
-            (
-                Page::Online(Catalog::Jamendo),
-                "Поиск и популярные треки Jamendo.",
-                a.jamendo.is_some(),
-            ),
-            (
-                Page::Online(Catalog::Audius),
-                if a.audius.is_some() {
-                    "Поиск и популярные треки Audius."
-                } else {
-                    "Для входа задайте MORA_AUDIUS_API_KEY и перезапустите MORA."
-                },
-                a.audius.is_some(),
-            ),
         ];
         if !yandex {
             self.yandex_invite(ui);
@@ -172,7 +158,6 @@ impl Mora {
             a.yandex.is_some(),
             self.ya_account.current.as_ref().map(|p| &p.uid),
             a.soundcloud.is_some(),
-            a.jamendo.is_some(),
             a.subsonic.is_some(),
         ));
         let status = ui.data(|d| d.get_temp::<(bool, String)>(key));
@@ -338,10 +323,7 @@ impl Mora {
                     if connected {
                         self.source_search(ui, kind);
                     }
-                    if matches!(
-                        kind,
-                        Catalog::SoundCloud | Catalog::Subsonic | Catalog::Jamendo
-                    ) {
+                    if matches!(kind, Catalog::SoundCloud | Catalog::Subsonic) {
                         if connected {
                             ui.add_space(12.);
                         }
@@ -367,26 +349,18 @@ impl Mora {
                     w,
                 );
                 if open {
-                    let mix = page != Page::Online(Catalog::Audius);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(6.);
-                        for (cap, on) in [
-                            ("поиск", true),
-                            ("воспроизведение", true),
-                            ("анализ", mix),
-                            ("AutoMix", mix),
-                        ] {
-                            ui.add(Label::new(
-                                RichText::new(format!(
-                                    "{} {cap}",
-                                    if on { icon::CHECK } else { icon::X }
-                                ))
-                                .color(if on { c.soft } else { c.muted })
-                                .size(12.),
-                            ));
+                        for cap in ["поиск", "воспроизведение", "анализ", "AutoMix"]
+                        {
+                            ui.label(
+                                RichText::new(format!("{} {cap}", icon::CHECK))
+                                    .color(c.soft)
+                                    .size(12.),
+                            );
                         }
                     });
-                    if yandex || page == Page::Online(Catalog::Audius) && !connected {
+                    if yandex {
                         return;
                     }
                     ui.add_space(12.);
@@ -414,7 +388,6 @@ impl Mora {
         let (login, token) = match kind {
             Catalog::SoundCloud => (&mut self.sc_login, &mut self.store.accounts.soundcloud),
             Catalog::Subsonic => (&mut self.subsonic_login, &mut self.store.accounts.subsonic),
-            Catalog::Jamendo => (&mut self.jamendo_login, &mut self.store.accounts.jamendo),
             _ => return,
         };
         if login.busy() {
@@ -571,7 +544,7 @@ impl Mora {
         .clicked();
         ui.add_space(8.);
         let action = row(ui, 171., 34.);
-        let picks = matches!(kind, Catalog::Jamendo | Catalog::Subsonic | Catalog::Audius)
+        let picks = matches!(kind, Catalog::Subsonic)
             || kind == Catalog::SoundCloud && self.store.accounts.soundcloud.is_some();
         let label = if picks {
             "Показать подборку"
@@ -604,7 +577,7 @@ impl Mora {
 async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> String {
     let mut failed = Vec::new();
     let mut checked = 0;
-    let (sp, ya, sc, sub, jam) = tokio::join!(
+    let (sp, ya, sc, sub) = tokio::join!(
         async {
             if let Some(api) = spotify {
                 Some(api.devices().await.is_ok())
@@ -639,13 +612,6 @@ async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> 
             } else {
                 None
             }
-        },
-        async {
-            if a.jamendo.is_some() {
-                Some(catalog::search(Catalog::Jamendo, "", &a).await.is_ok())
-            } else {
-                None
-            }
         }
     );
     for (name, result) in [
@@ -653,7 +619,6 @@ async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> 
         ("Яндекс Музыка", ya),
         ("SoundCloud", sc),
         ("Navidrome / Subsonic", sub),
-        ("Jamendo", jam),
     ] {
         if let Some(ok) = result {
             checked += 1;

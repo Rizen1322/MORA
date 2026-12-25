@@ -64,9 +64,7 @@ struct Mora {
     ya_login: credentials::Login,
     sc_login: credentials::Login,
     subsonic_login: credentials::Login,
-    jamendo_login: credentials::Login,
     server: catalog::subsonic::Server,
-    jamendo_key: String,
     tuning: catalog::yandex::tuning::Tuning,
     soundcloud_token: String,
     feedback: catalog::yandex::Feedback,
@@ -168,13 +166,7 @@ impl Mora {
                 settings["subsonicAutoLogin"] == true,
                 &store.accounts.subsonic,
             ),
-            jamendo_login: credentials::Login::new(
-                "jamendo",
-                settings["jamendoAutoLogin"] == true,
-                &store.accounts.jamendo,
-            ),
             server: Default::default(),
-            jamendo_key: String::new(),
             tuning: Default::default(),
             feedback: catalog::yandex::Feedback::new(settings["yandex"]["waveFeedback"] != false),
             yandex_sync: Default::default(),
@@ -696,7 +688,6 @@ impl eframe::App for Mora {
             || self.ya_login.busy()
             || self.sc_login.busy()
             || self.subsonic_login.busy()
-            || self.jamendo_login.busy()
             || self.tuning.loading()
             || self.yandex_sync.busy()
             || self.sp.busy()

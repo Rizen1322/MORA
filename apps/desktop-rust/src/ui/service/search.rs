@@ -9,15 +9,13 @@ mod yandex;
 use catalog::yandex::catalogue::Kind;
 
 const SOURCES: [Catalog; 3] = [Catalog::Music, Catalog::YouTube, Catalog::SoundCloud];
-const EXTRA: [Catalog; 3] = [Catalog::Subsonic, Catalog::Jamendo, Catalog::Audius];
+const EXTRA: [Catalog; 1] = [Catalog::Subsonic];
 
 fn available(page: Page, a: &catalog::Accounts, spotify: bool) -> bool {
     match page {
         Page::Spotify => spotify,
         Page::Online(Catalog::Yandex) => a.yandex.is_some(),
-        Page::Online(Catalog::Jamendo) => a.jamendo.is_some(),
         Page::Online(Catalog::Subsonic) => a.subsonic.is_some(),
-        Page::Online(Catalog::Audius) => a.audius.is_some(),
         _ => true,
     }
 }
@@ -386,9 +384,8 @@ impl Mora {
         let load = match page {
             Page::Spotify => self.player.spotify.is_some(),
             Page::Online(Catalog::Yandex) => self.store.accounts.yandex.is_some(),
-            Page::Online(Catalog::Jamendo) => self.store.accounts.jamendo.is_some(),
             Page::Online(Catalog::Subsonic) => self.store.accounts.subsonic.is_some(),
-            Page::Online(Catalog::Audius) | Page::Search => true,
+            Page::Search => true,
             _ => !self.query.trim().is_empty(),
         };
         if load {

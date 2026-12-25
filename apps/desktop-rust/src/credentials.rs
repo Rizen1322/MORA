@@ -123,10 +123,6 @@ impl Mora {
                 Catalog::Subsonic,
                 self.subsonic_login.poll(&mut accounts.subsonic),
             ),
-            (
-                Catalog::Jamendo,
-                self.jamendo_login.poll(&mut accounts.jamendo),
-            ),
         ] {
             match status {
                 Ok(done) => changed |= done,

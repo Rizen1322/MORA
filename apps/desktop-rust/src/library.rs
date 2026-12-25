@@ -21,7 +21,7 @@ pub enum Recording<'a> {
 
 impl Source {
     pub fn mixable(&self) -> bool {
-        !matches!(self, Self::Spotify(_) | Self::Remote(Catalog::Audius, _))
+        !matches!(self, Self::Spotify(_))
     }
     pub fn recording(&self) -> Recording<'_> {
         use Catalog::{Music, Yandex, YouTube};
@@ -329,8 +329,6 @@ fn legacy_rows(
                     "youtube" => Catalog::YouTube,
                     "soundcloud" => Catalog::SoundCloud,
                     "subsonic" => Catalog::Subsonic,
-                    "jamendo" => Catalog::Jamendo,
-                    "audius" => Catalog::Audius,
                     "yandex" => Catalog::Yandex,
                     _ => return Ok(None),
                 };
