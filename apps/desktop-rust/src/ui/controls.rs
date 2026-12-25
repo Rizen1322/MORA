@@ -166,8 +166,70 @@ impl Mora {
         });
     }
 
+    fn account_menu(&mut self, ui: &mut Ui, kind: Catalog) {
+        let (login, token) = match kind {
+            Catalog::Yandex => (&mut self.ya_login, &mut self.store.accounts.yandex),
+            Catalog::SoundCloud => (&mut self.sc_login, &mut self.store.accounts.soundcloud),
+            _ => return,
+        };
+        let Some(secret) = token.as_ref() else { return };
+        if login.busy() {
+            ui.spinner();
+            return;
+        }
+        let mut remember = login.saved;
+        if ui
+            .checkbox(&mut remember, "Запомнить вход на этом устройстве")
+            .changed()
+        {
+            if remember {
+                login.remember(secret)
+            } else {
+                login.forget()
+            }
+            return;
+        }
+        if ui.button("Выйти").clicked() {
+            login.forget();
+            *token = None;
+            if kind == Catalog::Yandex {
+                self.feedback.reset();
+                self.tuning = Default::default();
+            }
+            self.pending = None;
+            self.results.clear();
+            self.status.clear();
+            let belongs = |t: &Track| matches!(t.source,Source::Remote(k,_) if k==kind);
+            let p = &mut self.player;
+            if p.current().is_some_and(belongs) {
+                p.stop()
+            } else {
+                if p.queue.get(p.index + 1).is_some_and(belongs)
+                    && let Some(local) = &mut p.local
+                    && !local.transitioning
+                {
+                    local.discard_preload();
+                }
+                if p.radio.as_ref().is_some_and(|s| {
+                    matches!(
+                        (kind, s.choice.channel),
+                        (Catalog::Yandex, Channel::Yandex) | (Catalog::SoundCloud, Channel::Online)
+                    )
+                }) {
+                    p.radio = None;
+                }
+            }
+            self.save_settings();
+            ui.close_menu();
+        }
+    }
+
     pub(super) fn provider_controls(&mut self, ui: &mut Ui, kind: Catalog) {
         if kind == Catalog::Yandex {
+            if self.ya_login.busy() {
+                ui.spinner();
+                return;
+            }
             if self.store.accounts.yandex.is_some() {
                 if ui.button("Любимые").clicked() {
                     self.query.clear();
@@ -184,22 +246,7 @@ impl Mora {
                         self.feedback.reset();
                         self.save_settings();
                     }
-                    if ui.button("Выйти").clicked() {
-                        self.feedback.reset();
-                        self.store.accounts.yandex = None;
-                        self.tuning = Default::default();
-                        self.pending = None;
-                        self.results.clear();
-                        self.status.clear();
-                        if self
-                            .player
-                            .current()
-                            .is_some_and(|t| matches!(t.source, Source::Remote(Catalog::Yandex, _)))
-                        {
-                            self.player.stop()
-                        }
-                        ui.close_menu();
-                    }
+                    self.account_menu(ui, kind)
                 });
             } else if let Some((link, code)) = &self.yandex_code {
                 ui.hyperlink_to("Открыть Яндекс", link);
@@ -213,16 +260,15 @@ impl Mora {
             }
         }
         if kind == Catalog::SoundCloud {
+            if self.sc_login.busy() {
+                ui.spinner();
+                return;
+            }
             ui.menu_button("Аккаунт", |ui| {
                 if self.store.accounts.soundcloud.is_some() {
-                    if ui.button("Выйти из SoundCloud").clicked() {
-                        self.store.accounts.soundcloud = None;
-                        self.pending = None;
-                        self.results.clear();
-                        ui.close_menu();
-                    }
+                    self.account_menu(ui, kind)
                 } else {
-                    ui.label("Токен OAuth SoundCloud на этот сеанс");
+                    ui.label("Токен OAuth SoundCloud");
                     ui.add(TextEdit::singleline(&mut self.soundcloud_token).password(true));
                     if ui
                         .add_enabled(

@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod audio;
 mod catalog;
+mod credentials;
 use catalog::Catalog;
 mod library;
 #[rustfmt::skip]
@@ -42,6 +43,8 @@ struct Mora {
     choice: radio::Choice,
     yandex_login: Option<mpsc::Receiver<catalog::yandex::Login>>,
     yandex_code: Option<(String, String)>,
+    ya_login: credentials::Login,
+    sc_login: credentials::Login,
     tuning: catalog::yandex::tuning::Tuning,
     soundcloud_token: String,
     feedback: catalog::yandex::Feedback,
@@ -119,6 +122,16 @@ impl Mora {
             },
             yandex_login: None,
             yandex_code: None,
+            ya_login: credentials::Login::new(
+                "yandex",
+                settings["yandexAutoLogin"] == true,
+                &store.accounts.yandex,
+            ),
+            sc_login: credentials::Login::new(
+                "soundcloud",
+                settings["soundcloudAutoLogin"] == true,
+                &store.accounts.soundcloud,
+            ),
             tuning: Default::default(),
             feedback: catalog::yandex::Feedback::new(settings["yandex"]["waveFeedback"] != false),
             soundcloud_token: String::new(),
@@ -323,6 +336,7 @@ impl eframe::App for Mora {
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.media_keys(ctx);
+        self.poll_accounts();
         self.poll_spotify();
         self.poll_yandex();
         self.poll();
@@ -404,6 +418,8 @@ impl eframe::App for Mora {
         }
         if self.pending.is_some()
             || self.yandex_login.is_some()
+            || self.ya_login.busy()
+            || self.sc_login.busy()
             || self.tuning.loading()
             || self.sp.busy()
             || self.player.loading()

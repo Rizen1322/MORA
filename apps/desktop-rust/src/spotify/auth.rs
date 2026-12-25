@@ -1,5 +1,6 @@
 //! OAuth authorization code with PKCE. The loopback listener runs only during
 //! login. Only an opted-in refresh token is stored, in the system keychain.
+use crate::credentials::keychain;
 use anyhow::{Context, Result, bail};
 use librespot_core::config::SessionConfig;
 use oauth2::{
@@ -8,7 +9,6 @@ use oauth2::{
     basic::{BasicClient, BasicTokenResponse},
 };
 use reqwest::{Client, Url};
-use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -124,24 +124,6 @@ async fn interactive(http: &Client) -> Result<BasicTokenResponse> {
         .map_err(|_| anyhow::anyhow!("Spotify не подтвердил вход. Проверьте доступ приложения."))
 }
 
-async fn keychain<T: Send + 'static>(
-    action: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
-) -> Result<T> {
-    tokio::task::spawn_blocking(move || {
-        let path = crate::library::data_dir()
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let user = format!(
-            "spotify-{:x}",
-            Sha256::digest(path.as_os_str().as_encoded_bytes())
-        );
-        action(keyring::Entry::new("MORA Desktop", &user)?)
-    })
-    .await?
-    .context("Системное хранилище паролей недоступно")
-}
-
 pub struct Token {
     access: String,
     expires: Instant,
@@ -153,7 +135,7 @@ pub struct Token {
 impl Token {
     pub async fn login(http: &Client, restore: bool, remember: bool) -> Result<Self> {
         if restore {
-            let saved = keychain(|entry| entry.get_password())
+            let saved = keychain("spotify", |entry| entry.get_password())
                 .await
                 .context("Войдите в Spotify заново")?;
             let mut token = Self {
@@ -185,7 +167,7 @@ impl Token {
     async fn save(&mut self) {
         if self.remembered {
             let value = self.refresh.secret().clone();
-            self.remembered = keychain(move |entry| entry.set_password(&value))
+            self.remembered = keychain("spotify", move |entry| entry.set_password(&value))
                 .await
                 .is_ok();
         }
@@ -196,7 +178,7 @@ impl Token {
         self.access.clear();
         if self.remembered {
             self.remembered = false;
-            keychain(|entry| entry.delete_credential()).await?;
+            keychain("spotify", |entry| entry.delete_credential()).await?;
         }
         Ok(())
     }
