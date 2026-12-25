@@ -51,13 +51,8 @@ async fn playlist_references_survive_partial_metadata_and_single_item_only_acces
     assert!(calls[4].starts_with("GET /v1/tracks/1123456789012345678901 "));
 }
 
-#[tokio::test]
-async fn player_connection_failure_preserves_a_selection_and_never_takes_over_local_audio() {
-    let mut m =
-        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
-    let (api, _server) = fixture(vec![]).await;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    m.player.spotify = Some(Spotify {
+fn account(api: Api) -> Spotify {
+    Spotify {
         api,
         native: None,
         remote: None,
@@ -66,8 +61,18 @@ async fn player_connection_failure_preserves_a_selection_and_never_takes_over_lo
         remembered: false,
         notice: String::new(),
         device_id: "local".into(),
-        connecting: Some(rx),
-    });
+        connecting: None,
+    }
+}
+
+#[tokio::test]
+async fn player_connection_failure_preserves_a_selection_and_never_takes_over_local_audio() {
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    let (api, _server) = fixture(vec![]).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    m.player.spotify = Some(account(api));
+    m.player.spotify.as_mut().unwrap().connecting = Some(rx);
     m.player.start(vec![test_item(FIRST), test_item(SECOND)], 1);
     assert!(m.player.loading());
     assert!(tx.send(Err("offline".to_string())).is_ok());
@@ -279,6 +284,51 @@ async fn playlist_writes_are_explicit_private_and_limited_to_validated_objects()
     assert!(calls[2].contains("/tracks ") && calls[2].contains(FIRST));
     assert!(calls[3].starts_with("PUT /v1/me/library?uris=spotify%3Aplaylist%3A"));
 }
+#[tokio::test]
+async fn importing_uses_all_pages_and_does_not_duplicate_a_second_import() {
+    let (api, server) = fixture(vec![
+        (
+            200,
+            json!({"items":[item(FIRST)],"next":"/v1/me/tracks?offset=50"}),
+        ),
+        (
+            200,
+            json!({"items":[null],"next":"/v1/me/tracks?offset=100"}),
+        ),
+        (200, json!({"items":[item(SECOND),item(SECOND)]})),
+    ])
+    .await;
+    let mut m =
+        crate::Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+    m.page = crate::Page::Spotify;
+    let first = api.browse(&View::Saved, None).await.unwrap();
+    m.player.spotify = Some(account(api));
+    m.show_spotify(first, false);
+    m.import_spotify();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while m.pending.is_some() {
+            tokio::task::yield_now().await;
+            m.poll();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(m.sp.importing.is_none());
+    assert!(m.status.is_empty());
+    assert_eq!(
+        m.results.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        [FIRST, SECOND, SECOND]
+    );
+    assert_eq!(server.await.unwrap().len(), 3);
+    assert!(m.store.playlists().unwrap().is_empty());
+    m.store
+        .import_spotify(None, "Копия", m.results.clone())
+        .unwrap();
+    let copy = m.store.playlists().unwrap().remove(0);
+    m.store.import_spotify(Some(&copy), "", m.results).unwrap();
+    assert_eq!(m.store.playlist_tracks(&copy, &[]).unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn long_queue_continues_across_empty_pages_without_looping_or_losing_duplicates() {
     let (api, server) = fixture(vec![

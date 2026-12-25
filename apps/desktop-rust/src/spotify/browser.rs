@@ -40,6 +40,7 @@ pub struct Browser {
     pub previous: Vec<View>,
     pub collections: Vec<Collection>,
     pub cursor: Option<Cursor>,
+    pub importing: Option<std::collections::HashSet<String>>,
     pub remember: bool,
     pub restore: bool,
     pub devices: Vec<Device>,
@@ -570,6 +571,7 @@ impl Mora {
         };
         let api = sp.api.clone();
         if !more {
+            self.sp.importing = None;
             if push && self.sp.current != view {
                 self.sp.previous.push(self.sp.current.clone());
             }
@@ -596,8 +598,32 @@ impl Mora {
         self.sp.cursor = items.next;
         self.results.extend(items.tracks);
         self.sp.collections.extend(items.collections);
+        if self.sp.importing.is_some() {
+            self.import_spotify();
+            return;
+        }
         if self.results.is_empty() && self.sp.collections.is_empty() {
             self.status = "Ничего не найдено".into();
+        }
+    }
+
+    pub fn import_spotify(&mut self) {
+        if let Some(cursor) = &self.sp.cursor {
+            let visited = self.sp.importing.get_or_insert_with(Default::default);
+            if !visited.insert(cursor.path.clone()) {
+                self.status = "Spotify повторил страницу. Импорт остановлен.".into();
+                self.sp.importing = None;
+                return;
+            }
+            self.browse_spotify(self.sp.current.clone(), true, false);
+            self.status = format!("Загружено треков · {}", self.results.len());
+        } else {
+            self.sp.importing = None;
+            if self.results.is_empty() {
+                self.status = "Нет доступных треков для импорта".into();
+            } else {
+                self.lists.import_spotify(self.results.clone());
+            }
         }
     }
 }

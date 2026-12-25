@@ -271,6 +271,7 @@ impl Mora {
             return;
         }
         self.page = page;
+        self.sp.importing = None;
         self.sp.references = None;
         self.lists.view = Default::default();
         self.yandex_playlists.clear();
@@ -365,6 +366,7 @@ impl Mora {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => {
                 *slot = None;
+                self.sp.importing = None;
                 self.status = "Подключение прервано".into();
                 return;
             }
@@ -380,7 +382,10 @@ impl Mora {
             }
             Reply::YandexPlaylists(Err(message)) => self.status = message,
             Reply::Spotify(Ok(items), more) => self.show_spotify(items, more),
-            Reply::Spotify(Err(message), _) => self.status = message,
+            Reply::Spotify(Err(message), _) => {
+                self.sp.importing = None;
+                self.status = message;
+            }
             Reply::Results(Ok(mut items)) => {
                 self.apply_local_state(&mut items);
                 self.results = items;

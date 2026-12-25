@@ -196,6 +196,28 @@ impl Store {
         Ok(result)
     }
 
+    pub fn import_spotify(
+        &self,
+        list: Option<&Playlist>,
+        name: &str,
+        mut tracks: Vec<Track>,
+    ) -> Result<String> {
+        if let Some(list) = list {
+            let mut query = self
+                .db
+                .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?")?;
+            let existing = query
+                .query_map([&list.id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+            // Preserve repeats within the source, skip tracks already in the target.
+            tracks.retain(|t| !existing.contains(&t.id));
+            if tracks.is_empty() {
+                return Ok(list.id.clone());
+            }
+        }
+        self.append_playlist(list, name, &tracks)
+    }
+
     pub fn append_playlist(
         &self,
         list: Option<&Playlist>,

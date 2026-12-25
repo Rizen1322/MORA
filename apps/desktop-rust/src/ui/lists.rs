@@ -15,6 +15,7 @@ pub(crate) enum View {
 
 enum Dialog {
     Add(Vec<Track>),
+    Spotify(Vec<Track>),
     Rename,
     Delete,
 }
@@ -31,6 +32,10 @@ impl Lists {
     pub fn new_playlist(&mut self, tracks: Vec<Track>) {
         self.name.clear();
         self.dialog = Some(Dialog::Add(tracks));
+    }
+    pub fn import_spotify(&mut self, tracks: Vec<Track>) {
+        self.name.clear();
+        self.dialog = Some(Dialog::Spotify(tracks));
     }
 
     pub fn has_selection(&self) -> bool {
@@ -243,7 +248,7 @@ impl Mora {
                         .add_enabled(!self.lists.name.trim().is_empty(), Button::new(label))
                         .clicked();
                 });
-                if let Dialog::Add(tracks) = dialog
+                if let Dialog::Add(tracks) | Dialog::Spotify(tracks) = dialog
                     && !tracks.is_empty()
                 {
                     ui.label(format!("Выбрано треков · {}", tracks.len()));
@@ -265,11 +270,17 @@ impl Mora {
         }
         if submit {
             let name = self.lists.name.clone();
+            let import = matches!(dialog, Dialog::Spotify(_));
             match self.lists.dialog.take().unwrap() {
                 Dialog::Rename => self.edit_playlist(Change::Rename(name)),
                 Dialog::Delete => self.edit_playlist(Change::Delete),
-                Dialog::Add(tracks) => {
-                    match self.store.append_playlist(choose.as_ref(), &name, &tracks) {
+                Dialog::Add(tracks) | Dialog::Spotify(tracks) => {
+                    let result = if import {
+                        self.store.import_spotify(choose.as_ref(), &name, tracks)
+                    } else {
+                        self.store.append_playlist(choose.as_ref(), &name, &tracks)
+                    };
+                    match result {
                         Ok(id) => self.open_list(&id),
                         Err(e) => self.player.error = e.to_string(),
                     }

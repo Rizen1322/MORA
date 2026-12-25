@@ -113,6 +113,7 @@ impl Mora {
                     ("Подкасты", View::Shows),
                     ("Недавние", View::Recent),
                     ("Мой топ", View::Top),
+                    ("Новинки", View::Search(spotify::Kind::Album, "tag:new".into())),
                 ] {
                     if ui
                         .selectable_label(self.sp.current == view, title)
@@ -144,6 +145,21 @@ impl Mora {
                 self.sp.previous.push(self.sp.current.clone());
             }
             ui.menu_button("Connect", |ui| self.spotify_devices_menu(ui));
+            if self.sp.importing.is_some() {
+                if ui.button("Отменить импорт").clicked() {
+                    self.pending = None;
+                    self.sp.importing = None;
+                    self.status.clear();
+                }
+            } else if self.pending.is_none()
+                && (self.sp.current == View::Saved
+                    || matches!(&self.sp.current, View::Open(uri)
+                        if uri.starts_with("spotify:playlist:") || uri.starts_with("spotify:album:")))
+                && (!self.results.is_empty() || self.sp.cursor.is_some())
+                && ui.button("В плейлист MORA").clicked()
+            {
+                self.import_spotify();
+            }
             if ui.button("Выйти").clicked() {
                 self.spotify_logout();
             }
