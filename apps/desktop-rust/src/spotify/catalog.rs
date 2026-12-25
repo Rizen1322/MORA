@@ -106,6 +106,7 @@ impl Track {
         self.duration = data.duration;
         self.title.clone_from(&data.title);
         self.artist.clone_from(&data.artist);
+        self.artist_links.clone_from(&data.artist_links);
         self.album.clone_from(&data.album);
         self.album_artist.clone_from(&data.album_artist);
         self.cover.clone_from(&data.cover);
@@ -251,6 +252,15 @@ pub(super) fn track(value: &Value, parent: Option<&Collection>) -> Option<Track>
         let (kind, id) = link(uri)?;
         (kind == expected).then(|| format!("spotify:{}:{id}", kind.path()))
     };
+    t.artist_links = value["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|artist| {
+            let uri = related(artist["uri"].as_str()?, Kind::Artist)?;
+            Some((artist["name"].as_str()?.to_string(), uri))
+        })
+        .collect();
     t.spotify_links = Some(Box::new(Links {
         artist: value["artists"][0]["uri"]
             .as_str()

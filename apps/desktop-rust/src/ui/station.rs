@@ -162,11 +162,13 @@ impl Mora {
         } else {
             ((w - 16.) / 2.).round()
         };
-        let measure = |key: &str, width: f32| {
+        let yandex = self.choice.channel == Channel::Yandex;
+        let measure = |ui: &Ui, state: &catalog::yandex::tuning::Tuning, key: &str, width: f32| {
             let inside = width - 2. * pad;
             let side = (container * 0.18).clamp(72., 156.).min(inside * 0.43);
             match key {
                 "source" => 2. * pad + 174. + 44. * (visible - 2) as f32,
+                "tuning" if yandex => 2. * pad + tuning::yandex_height(ui, state, inside),
                 "tuning" => 2. * pad + 358. + if inside < 334. { 21. } else { 0. },
                 "onAir" => {
                     2. * pad
@@ -203,7 +205,7 @@ impl Mora {
                     .find(|&id| k == id && place.visible(k))
             }) {
                 let frame = self.shell.appearance.frame(wave, key);
-                let h = frame.size(measure(key, w)).max(30.);
+                let h = frame.size(measure(ui, &self.tuning, key, w)).max(30.);
                 cards.push((cards.len(), vec![key], row(ui, w, h)));
                 ui.add_space(16.);
             }
@@ -217,7 +219,9 @@ impl Mora {
             let (cells, h) =
                 self.shell
                     .appearance
-                    .grid_rects(wave, keys, w, Vec2::splat(16.), measure);
+                    .grid_rects(wave, keys, w, Vec2::splat(16.), |key, w| {
+                        measure(ui, &self.tuning, key, w)
+                    });
             let area = row(ui, w, h);
             for (i, (key, r)) in cells.into_iter().enumerate() {
                 cards.push((i, vec![key], r.translate(area.min.to_vec2())));
@@ -229,7 +233,7 @@ impl Mora {
                 let heights = [0, 1].map(|i| {
                     columns[i]
                         .iter()
-                        .map(|k| measure(k, widths[i]))
+                        .map(|k| measure(ui, &self.tuning, k, widths[i]))
                         .sum::<f32>()
                 });
                 let area = row(ui, w, heights[0].max(heights[1]));
@@ -258,31 +262,29 @@ impl Mora {
             let mut card = ui.new_child(UiBuilder::new().id_salt(column[0]).max_rect(r));
             card.multiply_opacity(enter);
             let ui = &mut card;
-            let hover = motion::toggle(
-                ui.ctx(),
-                ui.id().with("spotlight"),
-                ui.rect_contains_pointer(r),
-                0.22,
-            );
-            ui.painter().rect(
-                r,
-                c.radius.unwrap_or(18),
-                c.card,
-                Stroke::new(1_f32, c.line.lerp_to_gamma(c.tint(32), hover)),
-                StrokeKind::Inside,
-            );
+            let radius = c.radius.unwrap_or(18);
+            ui.painter()
+                .rect(r, radius, c.card, (1., c.line), StrokeKind::Inside);
+            motion::spotlight(ui, r, ui.id(), radius, self.shell.tint);
             let mut y = r.top();
             for &key in &column {
                 let h = if custom {
                     r.height()
                 } else {
-                    measure(key, r.width())
+                    measure(ui, &self.tuning, key, r.width())
                 };
                 if y > r.top() {
                     ui.painter()
                         .hline(r.x_range(), y, Stroke::new(1_f32, c.line));
                 }
                 let block = rect(pos2(r.left(), y), r.width(), h);
+                let min_w = 220. + 2. * pad;
+                let content_w = block.width().max(min_w);
+                let content_h = if custom {
+                    measure(ui, &self.tuning, key, content_w)
+                } else {
+                    h
+                };
                 let mut draw = |ui: &mut Ui, block: Rect| {
                     let inner = block.shrink(pad);
                     match key {
@@ -296,9 +298,6 @@ impl Mora {
                         _ => {}
                     }
                 };
-                let min_w = 220. + 2. * pad;
-                let content_w = block.width().max(min_w);
-                let content_h = measure(key, content_w);
                 if custom && (block.width() < min_w || block.height() < content_h) {
                     let mut content = ui.new_child(UiBuilder::new().max_rect(block));
                     content.set_clip_rect(block.intersect(ui.clip_rect()));
@@ -365,7 +364,7 @@ impl Mora {
                         for &(ch, ico, _) in remaining {
                             if m.item(ico, source_title(ch)) {
                                 if ch == Channel::Spotify {
-                                    self.navigate(Page::Spotify);
+                                    self.connect_spotify();
                                 } else {
                                     self.connect_yandex();
                                 }
@@ -394,10 +393,37 @@ impl Mora {
                 StrokeKind::Inside,
             );
             let fg = blend(c.text, c.primary, selected.max(over));
-            glyph(ui, area.left_center() + vec2(18., 0.), ico, 16., fg);
+            let yandex = ch == Channel::Yandex;
+            if yandex {
+                let width = ui
+                    .painter()
+                    .layout_no_wrap(source_title(ch).into(), FontId::proportional(13.), fg)
+                    .size()
+                    .x;
+                let p = area.left_center() + vec2(26. + width, 0.);
+                let link = hit(
+                    ui,
+                    Rect::from_center_size(p, Vec2::splat(30.)),
+                    "wave-storefront",
+                    "Открыть Яндекс Музыку",
+                );
+                glyph(
+                    ui,
+                    p,
+                    icon::ARROW_UP_RIGHT,
+                    14.,
+                    blend(fg, c.soft, motion::hover(&link)),
+                );
+                if link.clicked() {
+                    self.navigate(Page::Online(Catalog::Yandex));
+                    return;
+                }
+            } else {
+                glyph(ui, area.left_center() + vec2(18., 0.), ico, 16., fg);
+            }
             label(
                 ui,
-                area.left_center() + vec2(35., 0.),
+                area.left_center() + vec2(if yandex { 11. } else { 35. }, 0.),
                 source_title(ch),
                 13.,
                 fg,

@@ -2,11 +2,47 @@ use super::*;
 use collection::sleeve::Sleeve;
 use std::f32::consts::TAU;
 
+#[derive(Clone, PartialEq)]
+struct Cover {
+    id: String,
+    uri: Option<String>,
+    seed: String,
+}
+
 #[derive(Clone, Default)]
 struct Covers {
-    current: Option<String>,
-    previous: Option<String>,
+    current: Option<Cover>,
+    previous: Option<Cover>,
     since: f64,
+    opacity: f32,
+}
+
+impl Covers {
+    fn layers(
+        &mut self,
+        now: f64,
+        next: &Cover,
+        blend: Option<(Cover, f32)>,
+        reduced: bool,
+    ) -> (Option<Cover>, f32) {
+        if let Some((a, k)) = blend.filter(|(a, _)| !reduced && a.id != next.id) {
+            self.current = Some(next.clone());
+            self.previous = Some(a);
+            self.opacity = k * k * (3. - 2. * k);
+            self.since = now;
+        } else if self.current.as_ref() != Some(next) {
+            self.previous = self.current.replace(next.clone());
+            self.opacity = 0.;
+            self.since = now;
+        }
+        let t = ((now - self.since) as f32 / 0.8).clamp(0., 1.);
+        let opacity = 1. - (1. - self.opacity) * (1. - t).powi(3);
+        if reduced || opacity >= 0.999 || self.previous.is_none() {
+            self.previous = None;
+            return (None, 1.);
+        }
+        (self.previous.clone(), opacity)
+    }
 }
 
 impl Mora {
@@ -60,76 +96,43 @@ impl Mora {
                 .radius(radius as f32)
                 .tilt(tilt.x * 19., -tilt.y * 19.)
         };
-        sleeve(colors.card).paint(ui, None);
-        glyph(
-            ui,
-            r.center(),
-            icon::MUSIC_NOTES,
-            r.width() * 0.32,
-            colors.muted,
-        );
-        let now = ui.input(|i| i.time);
+        let image = |t: &Track| Cover {
+            id: t.id.clone(),
+            seed: if t.album.is_empty() { &t.id } else { &t.album }.clone(),
+            uri: self.cover_uri(ui, t).map(|u| u.into_owned()),
+        };
         let blend = self
             .player
             .local
             .as_ref()
+            .filter(|_| !reduced)
             .and_then(|s| s.blend())
             .and_then(|(a, b, k)| {
                 Some((
-                    self.player.queue.get(a)?,
-                    self.player.queue.get(b)?,
+                    image(self.player.queue.get(a)?),
+                    image(self.player.queue.get(b)?),
                     k.clamp(0., 1.),
                 ))
-            })
-            .filter(|_| !reduced);
-        let (from, to, k) = if let Some((a, b, k)) = blend {
-            (self.cover_uri(ui, a), self.cover_uri(ui, b), k)
-        } else {
-            (None, self.cover_uri(ui, track), 1.)
+            });
+        let (next, from) = match blend {
+            Some((a, b, k)) => (b, Some((a, k))),
+            None => (image(track), None),
         };
+        let now = ui.input(|i| i.time);
         let (previous, k) = ui.data_mut(|d| {
-            let covers = d.get_temp_mut_or_default::<Covers>(id.with("images"));
-            if blend.is_some() || reduced {
-                covers.current = to.as_deref().map(str::to_owned);
-                covers.previous = None;
-                return (None, k);
-            }
-            if covers.current.as_deref() != to.as_deref() {
-                covers.previous =
-                    std::mem::replace(&mut covers.current, to.as_deref().map(str::to_owned));
-                covers.since = now;
-            }
-            let progress = ((now - covers.since) as f32 / 1.1).clamp(0., 1.);
-            if progress >= 1. {
-                covers.previous = None;
-            }
-            (
-                covers.previous.clone(),
-                if covers.previous.is_some() {
-                    progress
-                } else {
-                    1.
-                },
-            )
+            d.get_temp_mut_or_default::<Covers>(id.with("images"))
+                .layers(now, &next, from, reduced)
         });
-        if let Some(uri) = from.as_deref().or(previous.as_deref()) {
-            sleeve(colors.card).paint(ui, Some(uri));
-        }
-        if k < 1. {
+        let face = sleeve(colors.card);
+        if let Some(old) = previous {
+            face.artwork(ui, old.uri.as_deref(), &old.seed, Some(tilt));
             ui.ctx().request_repaint();
         }
-        if let Some(uri) = to {
-            let mut layer = ui.new_child(UiBuilder::new().max_rect(r));
-            layer.multiply_opacity(k * k * (3. - 2. * k));
-            sleeve(if k < 1. {
-                Color32::TRANSPARENT
-            } else {
-                colors.card
-            })
-            .paint(&layer, Some(&uri));
-        }
+        let mut layer = ui.new_child(UiBuilder::new().max_rect(r));
+        layer.multiply_opacity(k);
+        face.artwork(&layer, next.uri.as_deref(), &next.seed, Some(tilt));
         if shine > 0. {
-            sleeve(colors.card).reflect(tilt, shine).paint(ui, None);
+            sleeve(colors.card).reflect(ui, tilt, shine);
         }
         if response.drag_started() {
             let x = ui
@@ -204,4 +207,28 @@ fn vinyl(ui: &Ui, r: Rect, playing: bool, reduced: bool, party: bool) {
         }
     }
     painter.add(Shape::mesh(mesh));
+}
+
+#[test]
+fn placeholder_and_real_artwork_crossfade_even_after_an_early_handoff() {
+    let a = Cover {
+        id: "a".into(),
+        seed: "Альбом".into(),
+        uri: Some("bytes://synthetic".into()),
+    };
+    let b = Cover {
+        id: "b".into(),
+        seed: "Другая запись".into(),
+        uri: None,
+    };
+    let mut state = Covers::default();
+    assert_eq!(state.layers(0., &a, None, false).1, 1.);
+    let (from, k) = state.layers(1., &b, Some((a.clone(), 0.5)), false);
+    assert_eq!(from.unwrap().id, "a");
+    assert_eq!(k, 0.5);
+    let (from, k) = state.layers(1.05, &b, None, false);
+    assert!(from.is_some() && (0.5..0.8).contains(&k));
+    assert_eq!(state.layers(2., &b, None, false).1, 1.);
+    assert_eq!(state.layers(3., &a, None, false).1, 0.);
+    assert_eq!(state.layers(3.2, &a, None, true).1, 1.);
 }

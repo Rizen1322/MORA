@@ -39,6 +39,7 @@ pub fn mix_settings(saved: &Value) -> Value {
 struct Deck {
     index: usize,
     track_id: String,
+    version_hash: Option<String>,
     token: String,
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
@@ -46,8 +47,10 @@ struct Deck {
 }
 impl Deck {
     fn new(index: usize, t: &Track, store: &Store) -> Self {
-        let cached = if t.source.mixable() {
-            store.analysis(&t.hash).ok().flatten()
+        let version = store.version(t).ok().flatten();
+        let media = version.as_ref().unwrap_or(t);
+        let cached = if media.source.mixable() {
+            store.analysis(&media.hash).ok().flatten()
         } else {
             None
         };
@@ -57,7 +60,12 @@ impl Deck {
             // Stale PCM reads for a removed queue entry must never feed its replacement.
             token: format!("deck-{}", uuid::Uuid::new_v4()),
             pcm: None,
-            job: Preparation::start(t, t.source.mixable() && cached.is_none(), &store.accounts),
+            job: Preparation::start(
+                media,
+                media.source.mixable() && cached.is_none(),
+                &store.accounts,
+            ),
+            version_hash: version.map(|v| v.hash),
             analysis: Arc::new(cached.unwrap_or_default()),
         }
     }
@@ -213,6 +221,15 @@ impl Session {
             deck.index = index;
         }
     }
+    pub(crate) fn version_changed(&mut self, id: &str) {
+        if !self.transitioning
+            && self.decks[1 - self.front]
+                .as_ref()
+                .is_some_and(|deck| deck.track_id == id)
+        {
+            self.discard_preload();
+        }
+    }
     pub fn discard_preload(&mut self) {
         let slot = 1 - self.front;
         self.engine.command(json!({"cmd":"unload","deck":slot}));
@@ -290,12 +307,15 @@ impl Session {
         let feedback = store.feedback();
         let preferred = self.preferred_style;
         let allowed = queue[a.index].source.mixable() && queue[b.index].source.mixable();
+        // Saved timings only apply to the pair of recordings they were authored for.
+        let originals = a.version_hash.is_none() && b.version_hash.is_none();
         let recipe = if !allowed {
             None
         } else if !self.requested && self.audition.is_some() && self.index == 0 && b.index == 1 {
             settings["enabled"] = json!(true);
             self.audition.clone()
-        } else if !self.requested && preferred.is_none() && settings["enabled"] == true {
+        } else if originals && !self.requested && preferred.is_none() && settings["enabled"] == true
+        {
             store
                 .recipe(&queue[a.index], &queue[b.index])
                 .ok()
@@ -314,6 +334,7 @@ impl Session {
         self.dirty = false;
         if mode == "normal"
             && allowed
+            && originals
             && preferred.is_none()
             && recipe.is_none()
             && let Some(reviewed) =
@@ -518,12 +539,15 @@ impl Session {
                         }
                     }
                     Update::Analyzed(data) => {
-                        t.features = crate::wave::Features::from_analysis(&data);
-                        if let Err(e) = store.remember_analysis(&t.hash, &data) {
+                        let hash = d.version_hash.as_deref().unwrap_or(&t.hash);
+                        if let Err(e) = store.remember_analysis(hash, &data) {
                             out.push(Event::Error(e.to_string()))
                         }
+                        if d.version_hash.is_none() {
+                            t.features = crate::wave::Features::from_analysis(&data);
+                            out.push(Event::Analyzed(d.index));
+                        }
                         d.analysis = Arc::new(data);
-                        out.push(Event::Analyzed(d.index));
                         if !self.transitioning && !self.requested {
                             self.engine.command(
                                 json!({"cmd":"gain","deck":slot,"gainDb":d.gain(&self.settings)}),

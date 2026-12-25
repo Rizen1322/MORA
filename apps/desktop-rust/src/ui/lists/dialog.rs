@@ -260,6 +260,7 @@ pub(in crate::ui) fn modal(ctx: &Context, id: Id) -> Modal {
 
 impl Mora {
     pub(crate) fn playlist_dialog(&mut self, ctx: &Context) {
+        self.version_picker(ctx);
         self.poll_playlist_backup();
         self.phrase_editor(ctx);
         self.mix_dialog(ctx);

@@ -449,3 +449,87 @@ fn nested_settings_navigation_wraps_before_it_clips_a_caption() {
         }
     }
 }
+
+#[test]
+fn setup_guide_goes_through_all_six_steps_at_the_minimum_size() {
+    let (ctx, mut app) = listened();
+    app.shell.reduced_motion = true;
+    app.shell.prefs.section = App;
+    app.open_guide();
+    let run = |app: &mut Mora, events| {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 900., 600.)),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw(ctx);
+                app.command_palette(ctx);
+            },
+        )
+    };
+    let click = |app: &mut Mora, label: &str| {
+        let _ = run(app, vec![]);
+        let output = run(app, vec![]);
+        let mut spans = vec![];
+        for s in &output.shapes {
+            if let Shape::Text(t) = &s.shape {
+                assert!(
+                    !t.galley.text().contains("use of widget ID"),
+                    "{}",
+                    t.galley.text()
+                );
+                if t.galley.text() == label {
+                    let bounds = t.visual_bounding_rect();
+                    spans.push((bounds, s.clip_rect));
+                }
+            }
+        }
+        let (r, clip) = spans.last().unwrap_or_else(|| panic!("Missing {label}"));
+        assert!(
+            clip.expand(1.).contains_rect(*r),
+            "{label}: {r:?} clipped by {clip:?}"
+        );
+        let pos = r.center();
+        for pressed in [true, false] {
+            let _ = run(
+                app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    click(&mut app, "Начать настройку");
+    click(&mut app, "Не сейчас");
+    click(&mut app, "Продолжить без папки");
+    click(&mut app, "Кроссфейд");
+    click(&mut app, "Продолжить");
+    assert_eq!(app.player.mix["enabled"], false);
+    assert_eq!(app.player.mix["crossfadeEnabled"], true);
+    click(&mut app, icon::HEART);
+    click(&mut app, "Сохранить · 1");
+    assert_eq!(app.tracks[0].reaction, 1);
+    click(&mut app, "Светлая");
+    click(&mut app, "Продолжить");
+    assert_eq!(app.store.settings().unwrap()["ui"]["theme"], "light");
+    click(&mut app, "Открыть плеер");
+    assert!(!app.commands_open());
+}
+
+#[test]
+fn global_hotkeys_only_restore_an_explicit_disabled_choice() {
+    let (_, mut app) = app();
+    assert!(app.shell.global_hotkeys());
+    app.shell.prefs.media_keys = false;
+    app.save_settings();
+    let app = Mora::from_store(app.store, String::new(), []);
+    assert!(!app.shell.global_hotkeys())
+}

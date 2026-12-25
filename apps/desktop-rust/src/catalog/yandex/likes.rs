@@ -1,12 +1,14 @@
 //! Fetch only metadata in service order. A cancelled import cannot leave half
 //! the likes in MORA or write anything back to the provider.
 use super::*;
+mod import;
 use crate::{Mora, Reply, store};
+pub(crate) use import::{Destination, Imports};
 use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Likes {
-    ids: Arc<[String]>,
+    pub(super) ids: Arc<[String]>,
     offset: usize,
     started: i64,
 }
@@ -20,7 +22,7 @@ impl Likes {
     pub fn more(&self) -> bool {
         self.offset < self.ids.len()
     }
-    fn parse(data: &Value, started: i64) -> Result<Self> {
+    pub(super) fn parse(data: &Value, started: i64) -> Result<Self> {
         let entries = data["library"]["tracks"]
             .as_array()
             .context("Нет списка любимых треков")?;
@@ -44,21 +46,25 @@ impl Likes {
         })
     }
 
+    async fn list(c: &Client, accounts: &Accounts) -> Result<Self> {
+        let started = store::now();
+        let uid = user_id(c, accounts).await?;
+        let data = result(api(
+            c,
+            accounts,
+            reqwest::Method::GET,
+            &format!("users/{uid}/likes/tracks"),
+        )?)
+        .await?;
+        Self::parse(&data, started)
+    }
+
     async fn page(accounts: &Accounts, previous: Option<Self>) -> Result<LikesPage> {
         let c = client()?;
         let mut cursor = if let Some(cursor) = previous {
             cursor
         } else {
-            let started = store::now();
-            let uid = user_id(&c, accounts).await?;
-            let data = result(api(
-                &c,
-                accounts,
-                reqwest::Method::GET,
-                &format!("users/{uid}/likes/tracks"),
-            )?)
-            .await?;
-            Self::parse(&data, started)?
+            Self::list(&c, accounts).await?
         };
         let end = (cursor.offset + 100).min(cursor.ids.len());
         let tracks = details(&c, accounts, &cursor.ids[cursor.offset..end]).await?;
@@ -69,12 +75,16 @@ impl Likes {
 
 impl Mora {
     pub fn load_yandex_likes(&mut self, import: bool) {
+        if import && self.yandex_sync.imports.disabled {
+            self.status = "Импорт лайков выключен в настройках источников".into();
+            return;
+        }
         let previous = self.yandex_likes.clone();
         if let Some(cursor) = &previous
             && !cursor.more()
         {
             if import {
-                self.status = match self.import_yandex_likes(cursor.started) {
+                self.status = match self.import_yandex_likes(cursor.started, None) {
                     Ok(n) => format!("Новых лайков в MORA · {n}"),
                     Err(e) => e.to_string(),
                 };
@@ -110,12 +120,13 @@ impl Mora {
         }
     }
 
-    fn import_yandex_likes(&mut self, started: i64) -> Result<usize> {
+    fn import_yandex_likes(&mut self, started: i64, items: Option<&[Track]>) -> Result<usize> {
         let known: HashMap<_, _> = self.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
         let mut changed = Vec::new();
-        for (i, item) in self.results.iter().enumerate() {
+        for (i, item) in items.unwrap_or(&self.results).iter().enumerate() {
             let old = known.get(item.id.as_str()).copied().unwrap_or(item);
             if old.reaction != 0
+                || self.yandex_sync.pending_removal(&old.source)
                 || old.liked_at >= started
                 || !matches!(old.source, Source::Remote(Catalog::Yandex, _))
             {
@@ -213,7 +224,7 @@ mod tests {
         assert!(saved[0].liked_at > saved[1].liked_at);
         assert_eq!(m.player.queue[0].reaction, 1);
         assert_eq!(m.results[1].reaction, -1);
-        assert_eq!(m.import_yandex_likes(100).unwrap(), 0);
+        assert_eq!(m.import_yandex_likes(100, None).unwrap(), 0);
         assert!(!m.yandex_sync.busy());
     }
 }

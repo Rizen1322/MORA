@@ -211,42 +211,26 @@ impl Mora {
             }
             let amount = motion::arrive(ui.ctx(), ui.id().with(("dock-swap", &t.id)), 0., 0.38);
             let p = left + vec2(side + 10., -10. + 6. * (1. - amount));
-            let title = hit(
-                ui,
-                rect(p - vec2(0., 9.), text_width, 18.),
-                "now-title",
-                &t.title,
-            );
-            let artist = hit(
-                ui,
-                rect(p + vec2(0., 10.), text_width, 18.),
-                "now-artist",
-                &t.artist,
-            );
-            bold(
+            let title = motion::text_link(
                 ui,
                 p,
                 &t.title,
-                14.,
-                blend(colors.primary, colors.soft, motion::hover(&title)).gamma_multiply(amount),
+                font("bold", 14.),
+                colors.primary.gamma_multiply(amount),
                 max_width,
             );
-            label(
+            let artist = motion::artist_links(
                 ui,
                 p + vec2(0., 19.),
-                &t.artist,
+                t,
                 12.,
-                blend(colors.text, colors.primary, motion::hover(&artist)).gamma_multiply(amount),
+                colors.text.gamma_multiply(amount),
                 max_width,
             );
-            if title.clicked() && !t.album.is_empty() {
-                self.open_album(t.album.clone(), home::album_artist(t).into());
-            } else if artist.clicked() {
-                let name = t.artist.clone();
-                self.open_tab(collection::Tab::Artists);
-                self.shell.collection.group = Some((name, String::new()));
-            } else if title.clicked() {
-                self.shell.full = true;
+            if title {
+                self.open_track_page(&t.clone());
+            } else if let Some(name) = artist {
+                self.open_track_artist(&t.clone(), &name);
             }
             self.now_actions(ui, left + vec2(side + 29. + text_width, 0.), false);
         } else {
@@ -599,7 +583,7 @@ impl Mora {
             let r = Rect::from_center_size(p, Vec2::splat(2. * radius));
             let glow = epaint::Shadow {
                 offset: [0, 3],
-                blur: (18. + beat * 40.) as u8,
+                blur: ((18. + beat * 40.) * (radius / 32.).min(1.)) as u8,
                 spread: 0,
                 color: colors.accent.gamma_multiply(0.18 + 0.38 * beat),
             };
@@ -609,7 +593,7 @@ impl Mora {
                 ui,
                 p,
                 if playing { icon::PAUSE } else { icon::PLAY },
-                28. * (1. + hover * 0.055 - press * 0.1),
+                radius * 0.875,
                 colors.on_accent,
                 true,
             );

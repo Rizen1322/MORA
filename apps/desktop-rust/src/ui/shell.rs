@@ -59,7 +59,7 @@ impl Shell {
             postcard: None,
             mini: dock::mini::Mini::new(settings["compactOnTop"] != false),
             mix_export: None,
-            prefs: preferences::Preferences::new(&settings["keybindings"]),
+            prefs: preferences::Preferences::from_settings(settings),
             playlist_import: Default::default(),
             reduced_motion: settings["ui"]["motion"] == "reduced",
             editor: None,
@@ -194,6 +194,7 @@ impl Mora {
                 self.history_step(true);
             }
             if !ctx.wants_keyboard_input()
+                && self.lists.versions.is_none()
                 && !self.lyrics.open
                 && !self.lyrics.party
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))

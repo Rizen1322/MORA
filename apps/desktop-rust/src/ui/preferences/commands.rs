@@ -278,7 +278,7 @@ impl Shell {
 impl Mora {
     pub(crate) fn commands_open(&self) -> bool {
         let state = &self.shell.prefs.commands;
-        state.overlay.is_some() || state.editing.is_some()
+        state.overlay.is_some() || state.editing.is_some() || self.shell.prefs.guide.is_some()
     }
 
     pub(in crate::ui) fn queue_shortcut(&self, ctx: &Context) -> Option<bool> {
@@ -295,6 +295,10 @@ impl Mora {
     }
 
     pub(crate) fn command_palette(&mut self, ctx: &Context) {
+        if self.shell.prefs.guide.is_some() {
+            self.guide_panel(ctx);
+            return;
+        }
         let cmd = &mut self.shell.prefs.commands;
         if let Some(index) = cmd.editing {
             if self.page != Page::Settings || self.shell.prefs.section != System {

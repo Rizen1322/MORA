@@ -1,7 +1,7 @@
 use super::*;
 use controls::Action;
 
-fn empty(ui: &mut Ui, title: &str, detail: &str, offer: bool) -> bool {
+pub(super) fn empty(ui: &mut Ui, title: &str, detail: &str, offer: bool) -> bool {
     let c = palette(ui.ctx());
     ui.add_space(26.);
     let pad = (ui.available_width() * 0.06).clamp(16., 32.);
@@ -61,7 +61,28 @@ fn section(ui: &mut Ui, title: &str, action: Option<String>, show: impl FnOnce(&
         .inner
 }
 
-fn waiting(ui: &mut Ui) {
+pub(super) fn retry_button(ui: &mut Ui, message: &str) -> bool {
+    let c = palette(ui.ctx());
+    let w = ui.available_width();
+    let width = (w - 144.).max(60.);
+    let body = ui
+        .painter()
+        .layout(message.into(), FontId::proportional(14.), c.text, width);
+    let r = row(ui, w, body.size().y.max(36.));
+    ui.painter()
+        .galley(r.left_center() - vec2(0., body.size().y / 2.), body, c.text);
+    solid_button(
+        ui,
+        Rect::from_center_size(r.right_center() - vec2(67., 0.), vec2(134., 36.)),
+        "retry",
+        icon::ARROW_CLOCKWISE,
+        "Повторить",
+        false,
+        true,
+    )
+}
+
+pub(super) fn waiting(ui: &mut Ui) {
     let c = palette(ui.ctx());
     let animated = !motion::reduced(ui.ctx());
     let time = ui.input(|i| i.time) as f32;
@@ -192,6 +213,18 @@ impl Mora {
                     c.muted,
                 );
                 if resp.clicked() {
+                    if self.page == Page::Settings {
+                        return self.open_yandex_selection(list.name.clone(), list.url.clone());
+                    }
+                    if self.page == Page::Online(Catalog::Yandex) {
+                        return self.open_yandex_card(catalog::yandex::catalogue::Card {
+                            kind: Kind::Playlist,
+                            title: list.name.clone(),
+                            url: list.url.clone(),
+                            caption: "Мои плейлисты".into(),
+                            image: None,
+                        });
+                    }
                     self.query = list.url.clone();
                     self.request();
                     return;
@@ -272,21 +305,28 @@ impl Mora {
                 break;
             };
             let kind = *kind;
+            let name = match kind {
+                Page::Online(k) => k.name(),
+                Page::Spotify => "Spotify",
+                _ => continue,
+            };
             match slot {
                 Slot::Waiting => {
-                    section(ui, kind.name(), None, waiting);
+                    section(ui, name, None, waiting);
                 }
                 Slot::Failed(msg) => {
                     let mut retry = false;
-                    section(ui, kind.name(), None, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(msg);
-                            retry = ui.button("Повторить").clicked();
-                        });
+                    section(ui, name, None, |ui| {
+                        retry = ui.push_id(kind, |ui| retry_button(ui, msg)).inner;
                     });
                     if retry {
-                        self.run_search(ui.ctx());
-                        return;
+                        self.shell.search.load_source(
+                            kind,
+                            &self.query,
+                            &self.store.accounts,
+                            self.player.spotify.as_ref().map(|s| &s.api),
+                            ui.ctx(),
+                        );
                     }
                 }
                 Slot::Ready(items) => {
@@ -294,7 +334,7 @@ impl Mora {
                     let n = items.len();
                     if section(
                         ui,
-                        kind.name(),
+                        name,
                         (n > 6).then(|| format!("Ещё {}", n - 6)),
                         |ui| {
                             if n == 0 {
@@ -312,7 +352,10 @@ impl Mora {
                             }
                         },
                     ) {
-                        self.choose_scope(ui.ctx(), Page::Online(kind), Scope::All);
+                        if kind == Page::Spotify {
+                            self.sp.kind = spotify::Kind::Track;
+                        }
+                        self.choose_scope(ui.ctx(), kind, Scope::All);
                         return;
                     }
                 }
@@ -320,19 +363,44 @@ impl Mora {
         }
     }
 
-    fn search_rows(&mut self, ui: &mut Ui, range: Range<usize>, limit: usize, local: bool) {
-        let Some(items) = self.results.get(range.clone()) else {
-            return;
-        };
+    pub(in crate::ui) fn search_rows(
+        &mut self,
+        ui: &mut Ui,
+        range: Range<usize>,
+        limit: usize,
+        local: bool,
+    ) {
+        self.catalog_rows(ui, range, limit, local, None);
+    }
+
+    pub(super) fn catalog_rows(
+        &mut self,
+        ui: &mut Ui,
+        range: Range<usize>,
+        limit: usize,
+        local: bool,
+        detail: Option<Kind>,
+    ) -> Option<catalog::yandex::catalogue::Card> {
+        let items = self.results.get(range.clone())?;
         let c = palette(ui.ctx());
         let w = ui.available_width();
         let mut command = None;
         let spotify = self.page == Page::Spotify;
-        let height = if spotify { 57. } else { 62. };
-        let (selected, activate) = self
-            .shell
-            .search
-            .section(ui, items.len().min(limit), height);
+        let ya = self.page == Page::Online(Catalog::Yandex);
+        let height = if ya {
+            68.
+        } else if spotify {
+            57.
+        } else {
+            62.
+        };
+        let (selected, activate) = if self.page == Page::Settings {
+            (None, false)
+        } else {
+            self.shell
+                .search
+                .section(ui, items.len().min(limit), height)
+        };
         let mut selection = selected.filter(|_| activate);
         let id = Id::new(("results", self.page, range.start, &self.query));
         let progress = motion::arrive(ui.ctx(), id, 0., 0.23);
@@ -350,7 +418,7 @@ impl Mora {
                 response.contains_pointer() || response.has_focus() || selected == Some(i),
                 0.14,
             );
-            if i > 0 {
+            if i > 0 && !ya {
                 ui.painter()
                     .hline(r.x_range(), r.top(), Stroke::new(1_f32, c.line));
             }
@@ -363,8 +431,22 @@ impl Mora {
             if response.clicked() {
                 selection = Some(i);
             }
-            let art = rect(r.left_center() + vec2(8., -22.), 44., 44.);
-            self.cover(ui, t, art.min, 44.);
+            let art = if ya {
+                label(
+                    ui,
+                    r.left_center() + vec2(22., 0.),
+                    &(i + 1).to_string(),
+                    14.,
+                    c.text,
+                    32.,
+                );
+                rect(r.left_center() + vec2(54., -21.), 42., 42.)
+            } else {
+                rect(r.left_center() + vec2(8., -22.), 44., 44.)
+            };
+            if detail != Some(Kind::Album) {
+                self.cover(ui, t, art.min, art.width());
+            }
             if over > 0. {
                 ui.painter()
                     .rect_filled(art, 8, Color32::from_black_alpha((95. * over) as u8));
@@ -447,6 +529,24 @@ impl Mora {
                 }
                 dx += 38.;
             }
+            if ya && w > 560. {
+                if icon_button(
+                    ui,
+                    right - vec2(dx, 0.),
+                    "Не нравится",
+                    icon::THUMBS_DOWN,
+                    17.,
+                    t.reaction < 0,
+                )
+                .clicked()
+                {
+                    command = Some((
+                        t.clone(),
+                        Action::React(if t.reaction < 0 { 0 } else { -1 }),
+                    ));
+                }
+                dx += 36.;
+            }
             if w > 255. {
                 let liked = t.reaction > 0;
                 if icon_button(
@@ -486,29 +586,84 @@ impl Mora {
                 );
                 dx += 12.;
             }
-            let p = r.left_center() + vec2(64., 0.);
-            let max = right.x - p.x - dx - 8.;
-            medium(
+            let p = if detail == Some(Kind::Album) {
+                art.left_center()
+            } else {
+                art.right_center() + vec2(12., 0.)
+            };
+            let mut max = right.x - p.x - dx - 8.;
+            if ya && w > 790. && detail != Some(Kind::Album) {
+                let x = r.left() + w * 0.534;
+                if !local
+                    && let Some(card) =
+                        yandex::link(ui, pos2(x, p.y), right.x - dx - x - 10., t, Kind::Album)
+                {
+                    return Some(card);
+                }
+                if local {
+                    label(
+                        ui,
+                        pos2(x, p.y),
+                        &t.album,
+                        13.,
+                        c.text,
+                        right.x - dx - x - 10.,
+                    );
+                }
+                max = x - p.x - 12.;
+            }
+            if self.page == Page::Settings {
+                medium(
+                    ui,
+                    p - vec2(0., 11.),
+                    &t.title,
+                    14.,
+                    if active { c.soft } else { c.primary },
+                    max,
+                );
+                label(ui, p + vec2(0., 11.), &t.artist, 13., c.text, max);
+                continue;
+            }
+            if motion::text_link(
                 ui,
                 p - vec2(0., 11.),
                 &t.title,
-                14.,
+                font("medium", 14.),
                 if active { c.soft } else { c.primary },
                 max,
-            );
-            let artist = if local {
-                format!("{} · В медиатеке", t.artist)
-            } else {
-                t.artist.clone()
-            };
+            ) {
+                command = Some((t.clone(), Action::Album));
+            }
             let byline = p + vec2(0., 11.);
-            if spotify && let Some(links) = t.spotify_links.as_deref() {
-                let next = spotify_byline(ui, byline, max, t, links);
-                if let Some(uri) = next {
+            if spotify
+                && t.artist_links.len() <= 1
+                && let Some(links) = t.spotify_links.as_deref()
+                && (links.artist.is_some() || t.artist == t.album)
+            {
+                if let Some(uri) = spotify_byline(ui, byline, max, t, links) {
                     command = Some((t.clone(), Action::SpotifyOpen(uri)));
                 }
             } else {
-                label(ui, byline, &artist, 13., c.text, max);
+                let extra = if local && max > 190. { 99. } else { 0. };
+                if let Some(name) = motion::artist_links(ui, byline, t, 13., c.text, max - extra) {
+                    command = Some((t.clone(), Action::NamedArtist(name)));
+                }
+                if extra > 0. {
+                    let width = ui
+                        .painter()
+                        .layout_no_wrap(t.artist.clone(), FontId::proportional(13.), c.text)
+                        .size()
+                        .x
+                        .min(max - extra);
+                    label(
+                        ui,
+                        byline + vec2(width, 0.),
+                        " · В медиатеке",
+                        13.,
+                        c.text,
+                        extra,
+                    );
+                }
             }
         }
         if let Some((t, action)) = command {
@@ -523,6 +678,7 @@ impl Mora {
                 self.save_settings();
             }
         }
+        None
     }
 
     pub(super) fn lyric_results(&mut self, ui: &mut Ui) {
@@ -538,8 +694,8 @@ impl Mora {
         };
         let Ok(found) = results else {
             ui.add_space(26.);
-            ui.label("Не удалось выполнить поиск по текстам.");
-            if ui.button("Повторить").clicked() {
+            if retry_button(ui, "Не удалось выполнить поиск по текстам.")
+            {
                 self.run_search(ui.ctx());
             }
             return;
@@ -558,6 +714,7 @@ impl Mora {
             return;
         }
         let mut play = None;
+        let mut navigate = None;
         let count = found.items.len();
         section(ui, "Совпадения в текстах", None, |ui| {
             ui.weak(coverage);
@@ -590,8 +747,19 @@ impl Mora {
                 );
                 self.cover(ui, t, r.min + vec2(8., 17.), 44.);
                 let p = r.left_center() + vec2(64., 0.);
-                medium(ui, p - vec2(0., 21.), &t.title, 14., c.primary, w - 144.);
-                label(ui, p, &t.artist, 13., c.text, w - 144.);
+                if motion::text_link(
+                    ui,
+                    p - vec2(0., 21.),
+                    &t.title,
+                    font("medium", 14.),
+                    c.primary,
+                    w - 144.,
+                ) {
+                    navigate = Some((t.clone(), Action::Album));
+                }
+                if let Some(name) = motion::artist_links(ui, p, t, 13., c.text, w - 144.) {
+                    navigate = Some((t.clone(), Action::NamedArtist(name)));
+                }
                 label(ui, p + vec2(0., 21.), &line.text, 14., c.soft, w - 144.);
                 symbol(
                     ui,
@@ -611,7 +779,9 @@ impl Mora {
                 );
             }
         });
-        if let Some((t, pos)) = play {
+        if let Some((t, action)) = navigate {
+            self.apply_action(t, action);
+        } else if let Some((t, pos)) = play {
             self.player.start_at(vec![t], 0, pos.unwrap_or(0.));
             if pos.is_none() {
                 self.show_lyrics(true);

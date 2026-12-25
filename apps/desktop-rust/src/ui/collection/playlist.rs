@@ -25,7 +25,12 @@ fn actions(
 ) -> Option<Action> {
     menu::show(ui, &list.id, 290., |items| {
         if items.page() != menu::Section::Main {
+            let section = items.page();
             app.mix_items(items, menu::Section::Mix);
+            if section == menu::Section::Mix {
+                items.separator();
+                app.preparation(items, list);
+            }
             return None;
         }
         let mut action = None;
@@ -401,8 +406,7 @@ impl Mora {
             }
             return;
         }
-        self.preparation(ui, &list);
-        ui.add_space(24.);
+        self.refresh_playlist_analysis(ui, &list);
         if arranging {
             if let Some(shuffle) = start {
                 self.player.start(self.results.clone(), 0);
@@ -418,9 +422,7 @@ impl Mora {
         }
     }
 
-    fn preparation(&mut self, ui: &mut Ui, list: &Playlist) {
-        let c = palette(ui.ctx());
-        let w = ui.available_width();
+    fn refresh_playlist_analysis(&mut self, ui: &Ui, list: &Playlist) {
         let id = Id::new(("playlist-revision", &list.id));
         let revision = self.store.changes();
         if ui.data_mut(|d| d.remove_temp::<u64>(id)) != Some(revision) {
@@ -438,98 +440,41 @@ impl Mora {
             }
         }
         ui.data_mut(|d| d.insert_temp(id, revision));
-        let total = self
-            .results
-            .iter()
-            .filter(|t| audio::Scan::eligible(t))
-            .count();
-        let done = self
-            .results
-            .iter()
-            .filter(|t| audio::Scan::eligible(t) && t.features.is_some())
-            .count();
+    }
+
+    fn preparation(&mut self, menu: &mut menu::Menu<'_>, list: &Playlist) {
+        let mut total = 0;
+        let mut done = 0;
+        for t in self.results.iter().filter(|t| audio::Scan::eligible(t)) {
+            total += 1;
+            done += usize::from(t.features.is_some());
+        }
         let active = self.scan.preparing(&list.id);
-        let r = row(ui, w, if w < 660. { 130. } else { 112. });
-        surface_card(ui, r);
-        let p = r.left_top() + vec2(19., 28.);
-        bold(
-            ui,
-            p,
-            "Подготовить к прослушиванию",
-            14.,
-            c.primary,
-            w - 190.,
-        );
-        let sub = if total > 0 {
-            "Анализ локальных треков для AutoMix. Звук перехода проверяется перед воспроизведением."
-        } else {
-            "Для анализа нужны доступные на устройстве треки с поддержкой AutoMix."
-        };
-        let caption = rect(p + vec2(0., 14.), w - 197., 54.);
-        ui.new_child(UiBuilder::new().max_rect(caption)).label(
-            RichText::new(sub)
-                .size(12.)
-                .color(c.text)
-                .line_height(Some(18.)),
-        );
         let action = if active {
-            "Отменить"
-        } else if done == total && done > 0 {
+            "Отменить подготовку"
+        } else if done == total && total > 0 {
             "Проверить ещё раз"
         } else {
-            "Подготовить"
+            "Подготовить плейлист"
         };
-        if solid_button(
-            ui,
-            rect(r.right_top() - vec2(169., -20.), 152., 34.),
-            "prepare",
-            "",
-            action,
-            false,
-            total > 0,
-        ) {
+        let icon = if active { icon::X } else { icon::WAVEFORM };
+        if total == 0 {
+            menu.ui.add_enabled_ui(false, |ui| {
+                ui.label(RichText::new(action).size(14.));
+            });
+            menu.note("Для анализа нужны доступные на устройстве треки с поддержкой AutoMix.");
+            return;
+        }
+        if menu.item(icon, action) {
             if active {
                 self.scan.cancel_playlist(&list.id);
             } else {
                 self.scan
                     .prepare_playlist(&list.id, &self.results, done == total);
             }
-            ui.ctx().request_repaint();
+            menu.ui.ctx().request_repaint();
         }
-        let info = format!(
-            "{} · готово {done} из {total}",
-            if active {
-                "Подготавливается"
-            } else {
-                "Анализ"
-            }
-        );
-        let pos = r.left_bottom() + vec2(19., -25.);
-        let width = ui
-            .painter()
-            .layout_no_wrap(info.clone(), FontId::proportional(12.), c.text)
-            .size()
-            .x;
-        let bar = rect(pos - vec2(0., 3.), (w - width - 54.).max(1.), 6.);
-        ui.painter().rect_filled(bar, 3, c.tint(28));
-        let progress = motion::slide(
-            ui.ctx(),
-            id.with("progress"),
-            done as f32 / total.max(1) as f32,
-            0.32,
-        );
-        if progress > 0. {
-            ui.painter()
-                .rect_filled(rect(bar.min, bar.width() * progress, 6.), 3, c.soft);
-        }
-        label(
-            ui,
-            bar.right_center() + vec2(13., 0.),
-            &info,
-            12.,
-            c.text,
-            width + 2.,
-        );
+        menu.note(&format!("Анализ · готово {done} из {total}"));
     }
 
     fn reorder_rows(&mut self, ui: &mut Ui, list: &Playlist) {
@@ -637,6 +582,7 @@ fn playlist_controls_fit_small_windows_and_keep_filters_out_of_saved_order() {
                 format!("Пример {name}"),
             );
             t.duration = 90.;
+            t.hash = format!("fixture-{name}");
             t
         })
         .collect();
@@ -666,6 +612,8 @@ fn playlist_controls_fit_small_windows_and_keep_filters_out_of_saved_order() {
     };
     for width in [460., 582., 756., 1098.] {
         let output = frame(&mut app, width, vec![]);
+        assert!(output.shapes.iter().all(|s| !matches!(&s.shape,
+            Shape::Text(t) if t.galley.text().starts_with("Подготовить"))));
         let title = output
             .shapes
             .iter()
@@ -713,6 +661,16 @@ fn playlist_controls_fit_small_windows_and_keep_filters_out_of_saved_order() {
             );
         }
     };
+    click(&mut app, "Ещё");
+    frame(&mut app, 1098., vec![]);
+    click(&mut app, "AutoMix");
+    frame(&mut app, 1098., vec![]);
+    click(&mut app, "Подготовить плейлист");
+    assert!(app.scan.preparing(&id));
+    click(&mut app, "Отменить подготовку");
+    assert!(!app.scan.preparing(&id));
+    ctx.memory_mut(|m| m.close_popup());
+    frame(&mut app, 1098., vec![]);
     click(&mut app, icon::PLAY);
     assert_eq!(
         app.player

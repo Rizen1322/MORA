@@ -117,15 +117,34 @@ impl Mora {
                             (t.title.as_str(), t.artist.clone())
                         }
                     };
-                    medium(
-                        ui,
-                        p + vec2(0., side + 31.),
-                        title,
-                        14.,
-                        blend(c.primary, c.soft, hover * 0.4),
-                        side,
-                    );
-                    label(ui, p + vec2(0., side + 52.), &artist, 12., c.text, side);
+                    let heading = p + vec2(0., side + 31.);
+                    let credit = p + vec2(0., side + 52.);
+                    let color = blend(c.primary, c.soft, hover * 0.4);
+                    if playlists {
+                        medium(ui, heading, title, 14., color, side);
+                        label(ui, credit, &artist, 12., c.text, side);
+                    } else {
+                        let t = &items[i];
+                        if motion::text_link(ui, heading, title, font("medium", 14.), color, side) {
+                            action = Some((t.clone(), controls::Action::Album));
+                        }
+                        let name = if shelf == Shelf::Album {
+                            motion::text_link(
+                                ui,
+                                credit,
+                                &artist,
+                                FontId::proportional(12.),
+                                c.text,
+                                side,
+                            )
+                            .then_some(artist)
+                        } else {
+                            motion::artist_links(ui, credit, t, 12., c.text, side)
+                        };
+                        if let Some(name) = name {
+                            action = Some((t.clone(), controls::Action::NamedArtist(name)));
+                        }
+                    }
                     if hover > 0. && !matches!(shelf, Shelf::Album | Shelf::Playlists) {
                         ui.multiply_opacity(hover);
                         play_circle(
@@ -147,7 +166,7 @@ impl Mora {
             match shelf {
                 Shelf::Album => {
                     let t = &items[i];
-                    self.open_album(t.album.clone(), album_artist(t).into());
+                    self.open_track_page(&t.clone());
                 }
                 Shelf::Playlists => {
                     self.select_list(lists::View::Playlist(self.shell.playlists[i].clone()))

@@ -77,14 +77,23 @@ fn visible_rows(
 
 impl Mora {
     fn cover(&self, ui: &Ui, t: &Track, p: Pos2, w: f32) {
-        let colors = palette(ui.ctx());
         let r = rect(p, w, w);
-        ui.painter()
-            .rect_filled(r, if w > 250. { 18 } else { 10 }, colors.card);
-        glyph(ui, r.center(), icon::MUSIC_NOTES, w * 0.35, colors.muted);
-        if let Some(uri) = self.cover_uri(ui, t) {
-            artwork(ui, &uri, r);
+        if !ui.is_rect_visible(r) || w <= 0. {
+            return;
         }
+        let radius = if w > 250. {
+            palette(ui.ctx()).cover_radius as f32
+        } else if w > 85. {
+            12.
+        } else if w < 55. {
+            7.
+        } else {
+            10.
+        };
+        let seed = if t.album.is_empty() { &t.id } else { &t.album };
+        collection::sleeve::Sleeve::new(r.center(), w, Color32::TRANSPARENT)
+            .radius(radius)
+            .artwork(ui, self.cover_uri(ui, t).as_deref(), seed, None);
     }
 
     fn cover_uri<'a>(&self, ui: &Ui, t: &'a Track) -> Option<std::borrow::Cow<'a, str>> {
@@ -123,8 +132,14 @@ impl Mora {
         None
     }
     pub(super) fn browser(&mut self, ui: &mut Ui) {
+        self.reset_unavailable_search();
+        if self.pending_track_route(ui) {
+            return;
+        }
         let w = ui.available_width().min(if self.page == Page::Spotify {
             1240.
+        } else if self.page == Page::Online(Catalog::Yandex) {
+            1096.
         } else {
             1048.
         });
@@ -165,12 +180,6 @@ impl Mora {
             && ui.button("Показать ещё").clicked()
         {
             self.browse_soundcloud(soundcloud::View::More(cursor.clone()));
-        }
-        if self.pending.is_none()
-            && self.yandex_likes.as_ref().is_some_and(|likes| likes.more())
-            && ui.button("Показать ещё").clicked()
-        {
-            self.load_yandex_likes(false);
         }
     }
 }

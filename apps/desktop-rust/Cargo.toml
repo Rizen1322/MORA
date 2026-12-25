@@ -37,7 +37,7 @@ rodio = { version = "0.21", default-features = false, features = ["playback"] }
 rand = "0.9"
 regex = "1"
 uuid = {version = "1", features = ["v4"]}
-rusqlite = { version = "0.33", features = ["bundled"] }
+rusqlite = { version = "0.33", features = ["bundled", "backup"] }
 serde_json = "1"
 egui-phosphor = {version = "0.9", features = ["fill"]}
 ab_glyph = "0.2"

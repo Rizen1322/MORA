@@ -12,14 +12,14 @@ use std::{sync::mpsc, time::Duration};
 
 pub struct Transport {
     controls: MediaControls,
-    events: mpsc::Receiver<Event>,
+    events: Option<mpsc::Receiver<Event>>,
     item: Option<(String, f32)>,
     playback: Option<MediaPlayback>,
     #[cfg(target_os = "linux")]
     volume: Option<f32>,
 }
 impl Transport {
-    pub fn open(cc: &CreationContext<'_>) -> Option<Self> {
+    pub fn open(cc: &CreationContext<'_>, enabled: bool) -> Option<Self> {
         #[cfg(target_os = "linux")]
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
             && !std::env::var_os("XDG_RUNTIME_DIR")
@@ -37,32 +37,57 @@ impl Transport {
         };
         #[cfg(not(windows))]
         let hwnd = None;
-        let mut controls = MediaControls::new(PlatformConfig {
+        let controls = MediaControls::new(PlatformConfig {
             dbus_name: "MORA",
             display_name: "MORA",
             hwnd,
         })
         .ok()?;
-        let (tx, events) = mpsc::channel();
-        let ctx = cc.egui_ctx.clone();
-        controls
-            .attach(move |event| {
-                if tx.send(event).is_ok() {
-                    ctx.request_repaint();
-                }
-            })
-            .ok()?;
-        Some(Self {
+        let mut transport = Self {
             controls,
-            events,
+            events: None,
             item: None,
             playback: None,
             #[cfg(target_os = "linux")]
             volume: None,
-        })
+        };
+        transport.enable(&cc.egui_ctx, enabled).ok()?;
+        Some(transport)
+    }
+
+    pub(crate) fn enable(&mut self, ctx: &Context, enabled: bool) -> Result<(), String> {
+        if enabled == self.events.is_some() {
+            return Ok(());
+        }
+        if enabled {
+            // A fresh channel discards any events still queued before detach.
+            let (tx, events) = mpsc::channel();
+            let ctx = ctx.clone();
+            self.controls
+                .attach(move |event| {
+                    if tx.send(event).is_ok() {
+                        ctx.request_repaint();
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            self.events = Some(events);
+        } else {
+            self.controls.detach().map_err(|e| e.to_string())?;
+            self.events = None;
+            self.item = None;
+            self.playback = None;
+            #[cfg(target_os = "linux")]
+            {
+                self.volume = None;
+            }
+        }
+        Ok(())
     }
 
     pub fn publish(&mut self, player: &Playback) {
+        if self.events.is_none() {
+            return;
+        }
         let track = player.current();
         if self.item.as_ref().map(|(id, d)| (id, *d)) != track.map(|t| (&t.id, t.duration)) {
             self.item = track.map(|t| (t.id.clone(), t.duration));
@@ -129,7 +154,7 @@ impl Mora {
         while let Some(event) = self
             .transport
             .as_ref()
-            .and_then(|t| t.events.try_recv().ok())
+            .and_then(|t| t.events.as_ref()?.try_recv().ok())
         {
             self.media_event(ctx, event)
         }

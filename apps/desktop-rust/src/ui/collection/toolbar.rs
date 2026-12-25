@@ -85,8 +85,6 @@ impl Mora {
         self.search_box(ui, rect(r.min, field, 46.));
         let p = if split {
             r.min + vec2(0., 53.)
-        } else if playlist {
-            r.min + vec2(((w + field) * 0.5 - 97.).max(field + 10.), 6.)
         } else {
             r.min + vec2(field + 10., 6.)
         };

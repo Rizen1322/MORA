@@ -35,7 +35,7 @@ impl Plane {
 
 // Subdivide the plane so affine GPU triangles also follow the perspective
 // across the sleeve, not just at its corners. Rounded corners stay local.
-fn surface(
+pub(super) fn surface(
     ui: &Ui,
     side: f32,
     radius: f32,
@@ -86,14 +86,12 @@ fn surface(
 
 // Rasterize the same bundled Phosphor Fill glyph as the text UI. Padding
 // lets the CSS 7px drop-shadow spread around the actual heart silhouette.
-fn ink_mask(liked: bool, shadow: bool) -> ColorImage {
-    let font = FontRef::try_from_slice(egui_phosphor::Variant::Fill.font_bytes()).unwrap();
-    let glyph = if liked {
-        icon::HEART
-    } else {
-        icon::MUSIC_NOTES
-    };
-    let size = if liked { 184. } else { 160. };
+pub(super) fn glyph_mask(
+    glyph: &str,
+    size: f32,
+    variant: egui_phosphor::Variant,
+) -> ::image::GrayImage {
+    let font = FontRef::try_from_slice(variant.font_bytes()).unwrap();
     let pad = (256. - size) / 2.;
     let glyph = font
         .glyph_id(glyph.chars().next().unwrap())
@@ -104,6 +102,17 @@ fn ink_mask(liked: bool, shadow: bool) -> ColorImage {
     outline.draw(|x, y, a| {
         mask[(x + start.x as u32, y + start.y as u32)] = ::image::Luma([(a * 255.).round() as u8]);
     });
+    mask
+}
+
+fn ink_mask(liked: bool, shadow: bool) -> ColorImage {
+    let glyph = if liked {
+        icon::HEART
+    } else {
+        icon::MUSIC_NOTES
+    };
+    let size = if liked { 184. } else { 160. };
+    let mask = glyph_mask(glyph, size, egui_phosphor::Variant::Fill);
     let blur = shadow.then(|| ::image::imageops::fast_blur(&mask, 14.));
     let pixels = mask
         .enumerate_pixels()

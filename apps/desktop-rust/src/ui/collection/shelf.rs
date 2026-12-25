@@ -1,4 +1,5 @@
 use super::*;
+use lists::menu;
 use sleeve::Sleeve;
 
 impl Mora {
@@ -152,6 +153,40 @@ impl Mora {
                 if button.clicked() {
                     pin = Some(item.id.clone());
                 }
+                resp.context_menu(|ui| {
+                    menu::show::<()>(ui, &item.id, 270., |m| {
+                        if m.page() == menu::Section::Main {
+                            if m.item(icon::ARROW_UP_RIGHT, "Открыть плейлист") {
+                                pick = Some(i);
+                                return Some(());
+                            }
+                            if m.item(icon::PUSH_PIN, if pinned { "Открепить" } else { "Закрепить" }) {
+                                pin = Some(item.id.clone());
+                                return Some(());
+                            }
+                            m.section(icon::WAVEFORM, "AutoMix", menu::Section::Mix);
+                        } else {
+                            m.section(icon::ARROW_LEFT, "Назад", menu::Section::Main);
+                            let active = self.scan.preparing(&item.id);
+                            if m.item(icon::WAVEFORM, if active { "Отменить подготовку" } else { "Подготовить плейлист" }) {
+                                if active {
+                                    self.scan.cancel_playlist(&item.id);
+                                } else {
+                                    match self.store.playlist_tracks(item, &self.tracks) {
+                                        Ok(tracks) if tracks.iter().any(audio::Scan::eligible) => {
+                                            let all = tracks.iter().filter(|t| audio::Scan::eligible(t)).all(|t| t.features.is_some());
+                                            self.scan.prepare_playlist(&item.id, &tracks, all);
+                                        }
+                                        Ok(_) => self.player.error = "Для анализа нужны доступные на устройстве треки с поддержкой AutoMix.".into(),
+                                        Err(e) => self.player.error = e.to_string(),
+                                    }
+                                }
+                                return Some(());
+                            }
+                        }
+                        None
+                    });
+                });
             }
             if resp.clicked() {
                 pick = Some(i);

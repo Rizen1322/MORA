@@ -121,6 +121,7 @@ impl Mora {
                 self.navigate(Page::Import);
             }
         });
+        changed |= self.shell.prefs.folders.show(ui, &self.tracks);
         group(ui, "Медиатека", |ui| {
             self.verify_files(ui);
             changed |= toggle(
@@ -145,6 +146,7 @@ impl Mora {
                 self.scan.request(&self.tracks, false);
             }
         });
+        self.backup_options(ui);
         changed
     }
 
@@ -220,6 +222,28 @@ impl Mora {
     pub(super) fn application_options(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         group(ui, "Приложение", |ui| {
+            let mut active = self.shell.prefs.media_keys && self.transport.is_some();
+            let hint = if self.transport.is_some() {
+                "Управление воспроизведением (Play/Pause, Next, Prev), когда окно MORA свёрнуто."
+            } else {
+                "Системный плеер недоступен на этом устройстве."
+            };
+            if toggle(
+                ui,
+                "Глобальные горячие клавиши",
+                hint,
+                &mut active,
+                self.transport.is_some(),
+            ) && let Some(transport) = &mut self.transport
+            {
+                match transport.enable(ui.ctx(), active) {
+                    Ok(()) => {
+                        self.shell.prefs.media_keys = active;
+                        changed = true;
+                    }
+                    Err(e) => self.player.error = e,
+                }
+            }
             changed |= toggle(
                 ui,
                 "Свернуть боковое меню",
@@ -238,9 +262,10 @@ impl Mora {
             }
             if let Some(dir) = &self.store.dir {
                 let path = dir.to_string_lossy();
-                if action(ui, "Папка медиатеки", &path, "Скопировать путь", true)
+                if action(ui, "Папка медиатеки", &path, "Открыть папку", true)
+                    && let Err(error) = open_folder(dir)
                 {
-                    ui.ctx().copy_text(path.into_owned());
+                    self.player.error = error.to_string();
                 }
             }
             if action(
@@ -260,6 +285,17 @@ impl Mora {
             );
             if action(ui, "Версия", &version, "Скопировать", true) {
                 ui.ctx().copy_text(version);
+            }
+        });
+        group(ui, "Знакомство с MORA", |ui| {
+            if action(
+                ui,
+                "Обучение",
+                "Подключение источника, AutoMix и первые лайки.",
+                "Открыть обучение",
+                true,
+            ) {
+                self.open_guide();
             }
         });
         changed
@@ -304,17 +340,26 @@ impl Mora {
                 );
             }
         });
-        group(ui, "Система", |ui| {
-            let status = if self.transport.is_some() {
-                "Доступно управление воспроизведением через системный плеер."
-            } else {
-                "Системный плеер недоступен."
-            };
-            setting(ui, "Медиаклавиши", status, 0.);
+        group(ui, "Служебные сведения", |ui| {
+            setting(ui, "Декодер", "MORA Decode · Symphonia (Rust)", 0.);
+            let active = usize::from(self.scan.busy());
+            let details = format!(
+                "Анализатор {} · планировщик {}. В работе {active} · в очереди {}",
+                library::ANALYZER,
+                mora_audio::plan::VERSION,
+                self.scan.remaining().saturating_sub(active)
+            );
+            setting(ui, "Анализ звука", &details, 0.);
+            setting(
+                ui,
+                "Звук для переходов (PCM)",
+                "Стерео · 44,1 кГц · 32 бита. Временные файлы удаляются автоматически после воспроизведения.",
+                0.,
+            );
             if action(
                 ui,
-                "Служебные сведения",
-                "Декодер, анализ звука и параметры переходов.",
+                "Переходы AutoMix",
+                "Посмотреть точки входа, выхода и результаты переходов.",
                 "Диагностика",
                 true,
             ) {
@@ -322,6 +367,22 @@ impl Mora {
             }
         });
     }
+}
+
+fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let executable = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let executable = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let executable = "xdg-open";
+    let mut child = std::process::Command::new(executable)
+        .arg(std::path::absolute(dir)?)
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn theme_swatches(ui: &mut Ui, current: &mut Mode) -> bool {

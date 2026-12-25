@@ -1,5 +1,15 @@
 use super::*;
+mod collection;
+mod imports;
 mod yandex;
+use catalog::yandex::Destination;
+
+#[derive(Default)]
+pub(super) struct State {
+    preview: Option<collection::Preview>,
+    target: Destination,
+    jump_to_import: bool,
+}
 
 impl Mora {
     pub(super) fn source_options(&mut self, ui: &mut Ui) -> bool {
@@ -31,8 +41,12 @@ impl Mora {
             ),
             (
                 Page::Online(Catalog::Audius),
-                "Поиск и популярные треки Audius.",
-                true,
+                if a.audius.is_some() {
+                    "Поиск и популярные треки Audius."
+                } else {
+                    "Для входа задайте MORA_AUDIUS_API_KEY и перезапустите MORA."
+                },
+                a.audius.is_some(),
             ),
         ];
         if !yandex {
@@ -59,49 +73,7 @@ impl Mora {
             },
             yandex,
         );
-        let mut changed = false;
-        if yandex {
-            ui.add_space(16.);
-            group(ui, "Яндекс Музыка", |ui| {
-                if toggle(
-                    ui,
-                    "Передавать историю и реакции волны",
-                    "Учитывать прослушивания, пропуски и реакции в рекомендациях Яндекса.",
-                    &mut self.feedback.enabled,
-                    true,
-                ) {
-                    self.feedback.reset();
-                    changed = true;
-                }
-                let mut options = self.yandex_sync.options();
-                toggle(
-                    ui,
-                    "Синхронизировать лайки с Яндексом",
-                    "",
-                    &mut options.likes,
-                    true,
-                );
-                toggle(
-                    ui,
-                    "Синхронизировать дизлайки с Яндексом",
-                    "",
-                    &mut options.dislikes,
-                    true,
-                );
-                if options != self.yandex_sync.options()
-                    && let Err(e) = self.yandex_sync.configure(&self.store, options)
-                {
-                    self.player.error = e.to_string();
-                }
-                if let Some(status) = self.yandex_sync.status()
-                    && action(ui, "Синхронизация", &status, "Повторить сейчас", true)
-                {
-                    self.yandex_sync.retry();
-                }
-            });
-        } else {
-            ui.add_space(16.);
-        }
+        ui.add_space(16.);
         let cols = (((ui.available_width() + 16.) / 376.).floor() as usize).max(1);
         let width = (ui.available_width() + 16.) / cols as f32 - 16.;
         ui.spacing_mut().item_spacing = Vec2::splat(16.);
@@ -120,7 +92,7 @@ impl Mora {
             });
         }
 
-        changed
+        false
     }
 
     fn yandex_invite(&mut self, ui: &mut Ui) {
@@ -183,6 +155,12 @@ impl Mora {
     pub(in crate::ui) fn connect_yandex(&mut self) {
         self.open_sources();
         self.ya_account.open(self.ya_login.saved);
+    }
+
+    pub(crate) fn connect_spotify(&mut self) {
+        self.open_sources();
+        self.sp.source_expanded = true;
+        self.sp.source_scroll = true;
     }
 
     fn connection_status(&self, ui: &mut Ui, count: usize, total: usize) {
@@ -344,43 +322,18 @@ impl Mora {
                 ui.painter().galley(p, hint, c.text);
                 ui.add_space(14.);
                 if spotify {
-                    let button = row(ui, w.min(if connected { 216. } else { 181. }), 42.);
-                    if solid_button(
-                        ui,
-                        button,
-                        name,
-                        "",
-                        if connected {
-                            "Открыть каталог Spotify"
-                        } else {
-                            "Подключить Spotify"
-                        },
-                        true,
-                        true,
-                    ) {
-                        self.navigate(Page::Spotify);
-                    }
-                    if connected {
-                        ui.add_space(10.);
-                        let out = row(ui, 175., 36.);
-                        if solid_button(
-                            ui,
-                            out,
-                            "spotify-source-logout",
-                            icon::SIGN_OUT,
-                            "Выйти из Spotify",
-                            false,
-                            true,
-                        ) {
-                            self.spotify_logout()
-                        }
-                    }
+                    self.spotify_source(ui);
                     return;
                 }
                 if page == Page::Import {
                     self.import_actions(ui, false);
                 } else if yandex {
                     self.yandex_source(ui);
+                    if self.store.accounts.yandex.is_some() && !self.ya_account.expanded {
+                        self.yandex_collection_card(ui);
+                        self.yandex_options(ui);
+                        self.yandex_likes_form(ui);
+                    }
                 } else if let Page::Online(kind) = page {
                     if connected {
                         self.source_search(ui, kind);
@@ -433,6 +386,9 @@ impl Mora {
                             ));
                         }
                     });
+                    if yandex || page == Page::Online(Catalog::Audius) && !connected {
+                        return;
+                    }
                     ui.add_space(12.);
                     let go = row(ui, w.min(194.), 34.);
                     if solid_button(
@@ -658,7 +614,10 @@ async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> 
         },
         async {
             if a.yandex.is_some() {
-                Some(catalog::yandex::playlists(&a).await.is_ok())
+                Some(match catalog::client() {
+                    Ok(c) => catalog::yandex::account::Profile::get(&c, &a).await.is_ok(),
+                    Err(_) => false,
+                })
             } else {
                 None
             }
@@ -713,51 +672,4 @@ async fn check_accounts(a: catalog::Accounts, spotify: Option<spotify::Api>) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn anonymous_checks_have_no_remote_accounts() {
-        let summary = check_accounts(catalog::Accounts::default(), None).await;
-        assert_eq!(summary, "Нет подключённых аккаунтов для проверки.");
-    }
-
-    #[test]
-    fn spotify_card_opens_the_form_before_authorization() {
-        let ctx = Context::default();
-        install_theme(&ctx);
-        let mut store = store::Store::open(None).unwrap();
-        store.accounts = Default::default();
-        let mut app = Mora::from_store(store, String::new(), []);
-        app.open_sources();
-        let pos = pos2(87., 270.);
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        for events in [
-            vec![],
-            vec![Event::PointerMoved(pos), button(true)],
-            vec![button(false)],
-        ] {
-            let _ = ctx.run(
-                RawInput {
-                    screen_rect: Some(rect(Pos2::ZERO, 1096., 2000.)),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        app.source_options(ui);
-                    });
-                },
-            );
-        }
-        assert_eq!(app.page, Page::Spotify);
-        assert!(!app.sp.logging_in());
-        assert!(app.pending.is_none());
-    }
-}
+mod tests;

@@ -430,6 +430,10 @@ pub fn now_playing(item: &AudioItem) -> Track {
                 .map(|a| a.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
+            t.artist_links = artists
+                .iter()
+                .filter_map(|a| Some((a.name.clone(), a.id.to_uri().ok()?)))
+                .collect();
             t.album = album.clone();
             t.album_artist = album_artists.join(", ");
             t.spotify_links = Some(Box::new(Links {

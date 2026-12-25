@@ -97,6 +97,12 @@ async fn playlist_references_survive_partial_metadata_and_single_item_only_acces
     assert!(calls[4].starts_with("GET /v1/tracks/1123456789012345678901 "));
 }
 
+impl Spotify {
+    pub(crate) fn fixture() -> Self {
+        account(Api::fixture("http://127.0.0.1:1/v1/".into()))
+    }
+}
+
 fn account(api: Api) -> Spotify {
     Spotify {
         api,

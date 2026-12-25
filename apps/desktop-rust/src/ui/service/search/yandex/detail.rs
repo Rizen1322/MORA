@@ -1,0 +1,279 @@
+use super::*;
+use rand::seq::SliceRandom;
+
+pub(in crate::ui::service::search) fn relation(t: &Track, kind: Kind) -> Option<Card> {
+    let library::Source::Remote(Catalog::Yandex, id) = &t.source else {
+        return None;
+    };
+    let (path, title, caption, image) = match kind {
+        Kind::Artist => (
+            format!("artist/{}", t.yandex_artist.as_deref()?),
+            &t.artist,
+            "Исполнитель".into(),
+            None,
+        ),
+        Kind::Album => (
+            format!("album/{}", id.split_once(':')?.1),
+            &t.album,
+            t.artist.clone(),
+            t.cover.clone(),
+        ),
+        _ => return None,
+    };
+    if title.trim().is_empty() || !path.split_once('/')?.1.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(Card {
+        kind,
+        url: format!("https://music.yandex.ru/{path}"),
+        title: title.clone(),
+        caption,
+        image,
+    })
+}
+
+pub(in crate::ui::service::search) fn link(
+    ui: &Ui,
+    p: Pos2,
+    w: f32,
+    t: &Track,
+    kind: Kind,
+) -> Option<Card> {
+    let c = palette(ui.ctx());
+    let text = if kind == Kind::Artist {
+        &t.artist
+    } else {
+        &t.album
+    };
+    let Some(item) = relation(t, kind) else {
+        label(ui, p, text, 13., c.text, w);
+        return None;
+    };
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.clone(), FontId::proportional(13.), c.text)
+        .size()
+        .x
+        .min(w);
+    let response = hit(
+        ui,
+        rect(p - vec2(0., 10.), width, 20.),
+        ("ya-link", &item.url),
+        "",
+    );
+    label(
+        ui,
+        p,
+        text,
+        13.,
+        blend(c.text, c.soft, motion::hover(&response)),
+        w,
+    );
+    response.clicked().then_some(item)
+}
+
+impl Mora {
+    pub(super) fn ya_detail(&mut self, ui: &mut Ui, card: &Card) -> Option<Open> {
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        let top = row(ui, w, 38.);
+        if solid_button(
+            ui,
+            rect(top.min, 38., 38.),
+            "ya-back",
+            icon::ARROW_LEFT,
+            "",
+            false,
+            true,
+        ) {
+            return Some(Open::Back);
+        }
+        let search = rect(top.min + vec2(50., 0.), 86., 38.);
+        let resp = hit(ui, search, "ya-return", "Поиск");
+        let text = blend(c.text, c.soft, motion::hover(&resp));
+        glyph(
+            ui,
+            search.left_center() + vec2(14., 0.),
+            icon::MAGNIFYING_GLASS,
+            16.,
+            text,
+        );
+        label(
+            ui,
+            search.left_center() + vec2(30., 0.),
+            "Поиск",
+            13.,
+            text,
+            56.,
+        );
+        if resp.clicked() {
+            return Some(Open::Search);
+        }
+        label(
+            ui,
+            top.right_center() - vec2(89., 0.),
+            "Яндекс Музыка",
+            12.,
+            c.muted,
+            89.,
+        );
+        ui.add_space(26.);
+        let narrow = w < 790.;
+        let pad = if narrow { 20. } else { 34. };
+        let size = if narrow { (w * 0.25).min(146.) } else { 224. };
+        let r = row(ui, w, if narrow { 286. } else { 310. });
+        ui.painter().rect(
+            r,
+            24,
+            c.card,
+            Stroke::new(1_f32, c.line),
+            StrokeKind::Inside,
+        );
+        let image = rect(
+            r.min + vec2(pad, if narrow { pad } else { 43. }),
+            size,
+            size,
+        );
+        art(ui, image, card);
+        let p = image.right_top() + vec2(if narrow { 20. } else { 36. }, 0.);
+        let width = r.right() - pad - p.x;
+        let scale = if narrow { 0.65 } else { 1. };
+        let artist = card.kind == Kind::Artist;
+        label(
+            ui,
+            p,
+            if artist {
+                "Исполнитель"
+            } else if card.kind == Kind::Album {
+                "Альбом"
+            } else {
+                "Плейлист"
+            },
+            13.,
+            c.text,
+            width,
+        );
+        let base = 60_f32 * scale;
+        let measured = ui
+            .painter()
+            .layout_no_wrap(card.title.clone(), font("display", base), c.primary)
+            .size()
+            .x;
+        let fitted = (base * width / measured.max(1.)).clamp(28., base);
+        display(
+            ui,
+            p + vec2(0., 60. * scale),
+            &card.title,
+            fitted,
+            c.primary,
+            width,
+        );
+        let caption = p + vec2(0., 122. * scale);
+        if card.kind == Kind::Album
+            && let Some(t) = self.results.first()
+        {
+            if let Some(item) = link(ui, caption, width, t, Kind::Artist) {
+                return Some(Open::Card(item));
+            }
+        } else if !artist {
+            medium(ui, caption, &card.caption, 15., c.primary, width);
+        } else if card.caption != "Исполнитель" {
+            label(ui, caption, &card.caption, 13., c.text, width);
+        }
+        if let Some(first) = self.results.first() {
+            let duration =
+                (self.results.iter().map(|t| t.duration).sum::<f32>() / 60.).round() as u32;
+            let mut pieces = vec![];
+            if card.kind == Kind::Album
+                && let Some(year) = first.year
+            {
+                pieces.push(year.to_string());
+            }
+            if artist && !first.genre.is_empty() {
+                pieces.push(first.genre.clone());
+            }
+            pieces.push(home::count_text(self.results.len()));
+            if duration > 0 {
+                pieces.push(format!("{duration} мин"));
+            }
+            label(
+                ui,
+                p + vec2(
+                    0.,
+                    if artist && card.caption == "Исполнитель" {
+                        122.
+                    } else {
+                        157.
+                    } * scale,
+                ),
+                &pieces.join(" · "),
+                13.,
+                c.text,
+                width,
+            );
+            let area = rect(
+                pos2(
+                    if narrow { r.left() + pad } else { p.x },
+                    r.bottom() - if narrow { 104. } else { 76. },
+                ),
+                if narrow { w - pad * 2. } else { width },
+                98.,
+            );
+            let mut actions = ui.new_child(UiBuilder::new().max_rect(area));
+            actions.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                let mut action = |ico: &str, text: &str, primary: bool| {
+                    let width = if text.is_empty() {
+                        44.
+                    } else {
+                        ui.painter()
+                            .layout_no_wrap(text.into(), font("bold", 14.), c.primary)
+                            .size()
+                            .x
+                            + 56.
+                    };
+                    let r = row(ui, width, 42.);
+                    solid_button(ui, r, ico, ico, text, primary, true)
+                };
+                if action(
+                    icon::PLAY,
+                    if card.kind == Kind::Album {
+                        "Слушать альбом"
+                    } else {
+                        "Слушать"
+                    },
+                    true,
+                ) {
+                    self.player.start(self.results.clone(), 0);
+                }
+                if action(
+                    icon::SHUFFLE,
+                    if artist || narrow {
+                        ""
+                    } else {
+                        "Вперемешку"
+                    },
+                    false,
+                ) {
+                    let mut queue = self.results.clone();
+                    queue.shuffle(&mut rand::rng());
+                    self.player.start(queue, 0);
+                    self.player.shuffled = true;
+                }
+                if artist && action(icon::RADIO, "Радио артиста", false) {
+                    self.play_station(self.results[0].clone(), true);
+                }
+                if action(icon::PLAYLIST, "Сохранить", false) {
+                    self.lists
+                        .copy_playlist(card.title.clone(), self.results.clone());
+                }
+                if action(icon::HEART, "Лайкнуть все", false) {
+                    for track in self.results.clone().into_iter().filter(|t| t.reaction <= 0) {
+                        self.react(track, 1);
+                    }
+                }
+            });
+        }
+        None
+    }
+}

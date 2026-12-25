@@ -304,12 +304,16 @@ impl Mora {
         }
     }
     fn navigate(&mut self, page: Page) {
+        if page == Page::Spotify && self.player.spotify.is_none() {
+            return self.connect_spotify();
+        }
         if page == self.page {
             return;
         }
         self.switch_page(page);
         if page == Page::Spotify && self.player.spotify.is_some()
             || page == Page::Online(Catalog::Wave)
+            || page == Page::Online(Catalog::Yandex) && self.store.accounts.yandex.is_some()
         {
             self.request();
         }
@@ -393,7 +397,7 @@ impl Mora {
                     false,
                 );
             } else {
-                self.spotify_login(false);
+                self.connect_spotify();
             }
             return;
         }
@@ -409,10 +413,8 @@ impl Mora {
             });
             return;
         }
-        if kind == Catalog::Yandex && self.query.trim().is_empty() {
-            self.results.clear();
-            self.load_yandex_likes(false);
-            return;
+        if kind == Catalog::Yandex {
+            return self.request_yandex();
         }
         self.status = "Загрузка…".into();
         let query = self.query.clone();
@@ -530,11 +532,14 @@ impl eframe::App for Mora {
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.media_keys(ctx);
+        self.poll_folder_watch(ctx);
         self.poll_accounts();
         self.poll_spotify();
         self.poll_yandex();
         if let Err(e) = self.yandex_sync.poll(&self.store) {
             self.player.error = e.to_string();
+        } else {
+            self.poll_yandex_sources(ctx);
         }
         self.poll();
         self.refill_wave();
@@ -680,6 +685,9 @@ impl eframe::App for Mora {
         if let Some(delay) = self.scrobbler.next_poll() {
             ctx.request_repaint_after(delay);
         }
+        if let Some(delay) = self.ya_account.refresh_delay() {
+            ctx.request_repaint_after(delay);
+        }
         if self.pending.is_some()
             || self.ya_account.busy()
             || self.ya_login.busy()
@@ -735,7 +743,7 @@ fn main() -> eframe::Result {
                 let _ = owner.wake.set(cc.egui_ctx.clone());
             }
             app.instance = instance;
-            app.transport = transport::Transport::open(cc);
+            app.transport = transport::Transport::open(cc, app.shell.global_hotkeys());
             Ok(Box::new(app))
         }),
     );

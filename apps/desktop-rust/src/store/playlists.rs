@@ -2,6 +2,8 @@ use super::*;
 use crate::library::Occurrence;
 use anyhow::{Context, ensure};
 use std::collections::HashMap;
+mod backup;
+pub(crate) use backup::Archive;
 mod order;
 
 #[derive(Clone, Default)]
@@ -183,6 +185,7 @@ impl Store {
         };
         known.extend(extra.iter().map(|t| (t.id.as_str(), t)));
         let mut result = Vec::new();
+        let recovered = std::cell::OnceCell::new();
         for (item, id, metadata) in entries {
             let Some(mut t) = known
                 .get(id.as_str())
@@ -199,6 +202,18 @@ impl Store {
                     library::file(path.clone(), self.dir.as_deref(), Some(t.clone()))
             {
                 t = file;
+            }
+            if !t.available && t.id.starts_with("backup:") && !t.hash.is_empty() {
+                let files = recovered.get_or_init(|| {
+                    tracks
+                        .iter()
+                        .filter(|t| t.available && matches!(t.source, Source::File(_)))
+                        .map(|t| (t.hash.as_str(), t))
+                        .collect::<HashMap<_, _>>()
+                });
+                if let Some(record) = files.get(t.hash.as_str()) {
+                    t = (*record).clone();
+                }
             }
             t.entry = Some(Occurrence {
                 playlist: list.id.clone(),

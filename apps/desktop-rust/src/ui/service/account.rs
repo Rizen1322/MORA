@@ -1,4 +1,5 @@
 use super::*;
+use preferences::{button, entry};
 
 const DASHBOARD: &str = "https://developer.spotify.com/dashboard";
 
@@ -60,7 +61,7 @@ fn help(ui: &mut Ui) {
     let w = ui.available_width();
     let summary = row(ui, w, 24.);
     let action = hit(ui, summary, "spotify-setup", "");
-    let mut expanded = ui.data(|d| d.get_temp::<bool>(action.id)).unwrap_or(true);
+    let mut expanded = ui.data(|d| d.get_temp::<bool>(action.id)).unwrap_or(false);
     if action.clicked() {
         expanded = !expanded;
         ui.data_mut(|d| d.insert_temp(action.id, expanded));
@@ -160,7 +161,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
             23.,
         );
     } else {
-        let title = row(ui, w.min(480.), 24.);
+        let title = row(ui, w, 24.);
         label(
             ui,
             title.left_center(),
@@ -180,6 +181,7 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
             .clicked()
         {
             sp.client_input.clear();
+            sp.login_status.clear();
         }
         if !sp.client_input.is_empty() && !waiting {
             label(
@@ -191,50 +193,49 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
                 77.,
             );
         }
-        ui.add_space(81.);
-        let field = row(ui, w.min(480.), 117.);
-        ui.painter().rect(
-            field,
-            8,
-            c.card,
-            Stroke::new(1_f32, c.line),
-            StrokeKind::Inside,
+        ui.add_space(6.);
+        let resp = entry(
+            ui,
+            "Client ID",
+            "Пусто для стандартного входа",
+            &mut sp.client_input,
+            !waiting,
+            false,
         );
-        let resp = ui.new_child(UiBuilder::new().max_rect(field)).put(
-            field,
-            TextEdit::singleline(&mut sp.client_input)
-                .hint_text(RichText::new("Пусто для стандартного входа").color(c.muted))
-                .interactive(!waiting)
-                .font(FontId::proportional(14.))
-                .margin(Margin::symmetric(12, 48))
-                .frame(false)
-                .desired_width(field.width() - 24.),
-        );
-        enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if resp.has_focus() {
-            ui.painter().rect_stroke(
-                field.expand(3.),
-                10,
-                Stroke::new(2_f32, c.accent),
-                StrokeKind::Inside,
-            );
+        if resp.changed() {
+            sp.login_status.clear();
         }
-        ui.add_space(23.);
+        enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        ui.add_space(10.);
         help(ui);
     }
-    ui.add_space(26.);
+    if !sp.login_status.is_empty() {
+        ui.add_space(10.);
+        paragraph(
+            ui,
+            &sp.login_status,
+            0.,
+            13.,
+            if waiting { c.text } else { c.glow },
+            20.,
+        );
+    }
+    ui.add_space(16.);
     if waiting {
-        if let Some(url) = sp.sign_in_link() {
-            ui.horizontal_wrapped(|ui| {
-                ui.hyperlink_to("Открыть вход", url.as_str());
-                if ui.button("Скопировать ссылку").clicked() {
+        let mut cancel = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            if let Some(url) = sp.sign_in_link() {
+                if button(ui, "Открыть вход", true, true) {
+                    ui.ctx().open_url(OpenUrl::new_tab(url.as_str()));
+                }
+                if button(ui, "Скопировать ссылку", false, true) {
                     ui.ctx().copy_text(url.to_string());
                 }
-            });
-            ui.add_space(10.);
-        }
-        let cancel = row(ui, w.min(125.), 42.);
-        return solid_button(ui, cancel, "spotify-cancel", "", "Отменить", false, true);
+            }
+            cancel = button(ui, "Отменить", false, true);
+        });
+        return cancel;
     }
     let r = row(ui, w, 42.);
     let login = solid_button(
@@ -264,12 +265,115 @@ fn login_form(ui: &mut Ui, sp: &mut spotify::Browser) -> bool {
 }
 
 impl Mora {
+    pub(in crate::ui) fn spotify_source(&mut self, ui: &mut Ui) {
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        if std::mem::take(&mut self.sp.source_scroll) {
+            ui.scroll_to_rect(
+                rect(ui.cursor().min - vec2(0., 110.), w, 400.),
+                Some(Align::Min),
+            );
+        }
+        let signed_in = self.player.spotify.is_some();
+        let waiting = self.sp.logging_in();
+        if !waiting {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                if signed_in {
+                    let r = row(ui, w.min(216.), 42.);
+                    if solid_button(
+                        ui,
+                        r,
+                        "spotify-catalog",
+                        "",
+                        "Открыть каталог Spotify",
+                        true,
+                        true,
+                    ) {
+                        self.navigate(Page::Spotify);
+                    }
+                }
+                let title = match (signed_in, self.sp.source_expanded) {
+                    (_, true) => "Скрыть",
+                    (true, _) => "Управление аккаунтом",
+                    (false, _) => "Подключить Spotify",
+                };
+                let width = if self.sp.source_expanded {
+                    112.
+                } else if signed_in {
+                    212.
+                } else {
+                    181.
+                };
+                let r = row(ui, w.min(width), 42.);
+                if solid_button(
+                    ui,
+                    r,
+                    "spotify-source",
+                    "",
+                    title,
+                    !signed_in && !self.sp.source_expanded,
+                    true,
+                ) {
+                    self.sp.source_expanded = !self.sp.source_expanded;
+                }
+            });
+            if !self.sp.source_expanded {
+                if !self.sp.login_status.is_empty() {
+                    ui.add_space(10.);
+                    paragraph(ui, &self.sp.login_status, 0., 13., c.glow, 20.);
+                }
+                return;
+            }
+            ui.add_space(12.);
+        }
+        Frame::NONE
+            .fill(c.panel)
+            .corner_radius(16)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if signed_in {
+                    paragraph(
+                        ui,
+                        if self.sp.restore {
+                            "Вход сохранён в системном хранилище паролей."
+                        } else {
+                            "Вход действует до закрытия MORA."
+                        },
+                        0.,
+                        14.,
+                        c.text,
+                        22.,
+                    );
+                    ui.add_space(12.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                        if button(ui, "Аккаунт Spotify", false, true) {
+                            ui.ctx()
+                                .open_url(OpenUrl::new_tab("https://www.spotify.com/account/"));
+                        }
+                        let link = row(ui, 237., 34.);
+                        dashboard(ui, link);
+                        if button(ui, "Выйти из Spotify", false, !self.sp.busy()) {
+                            self.spotify_logout();
+                        }
+                    });
+                } else if login_form(ui, &mut self.sp) {
+                    if waiting {
+                        self.cancel_spotify_login();
+                    } else {
+                        self.spotify_login(false);
+                    }
+                }
+            });
+    }
+
     pub(in crate::ui) fn spotify_page(&mut self, ui: &mut Ui) {
         let c = palette(ui.ctx());
         let signed_in = self.player.spotify.is_some();
-        if self.shell.focus_search && !signed_in {
-            self.navigate(Page::Search);
-            self.shell.focus_search = true;
+        if !signed_in {
+            self.connect_spotify();
             return;
         }
         let w = ui.available_width();
@@ -298,7 +402,6 @@ impl Mora {
             return;
         }
         ui.add_space(gap);
-        let mut disconnect = false;
         card_frame(ui).show(ui, |ui| {
             let w = ui.available_width();
             let header = row(ui, w, 53.);
@@ -325,11 +428,7 @@ impl Mora {
                 c.muted,
                 w - 40.,
             );
-            let (status, len, tint) = if signed_in {
-                ("Вход выполнен", 138., c.accent)
-            } else {
-                ("Требуется подключение", 176., c.muted)
-            };
+            let (status, len, tint) = ("Вход выполнен", 138., c.accent);
             let pill = if w < len + 205. {
                 ui.add_space(8.);
                 row(ui, len, 28.)
@@ -347,90 +446,8 @@ impl Mora {
                 c.text,
                 len - 26.,
             );
-            if signed_in {
-                ui.add_space(14.);
-                let account = row(ui, w, 28.);
-                let resp = hit(ui, account, "manage-spotify", "");
-                let mut open = ui.data(|d| d.get_temp::<bool>(resp.id)).unwrap_or(false);
-                if resp.clicked() {
-                    open = !open;
-                    ui.data_mut(|d| d.insert_temp(resp.id, open));
-                }
-                let ink = blend(c.text, c.primary, motion::hover(&resp));
-                label(
-                    ui,
-                    account.left_center(),
-                    "Управление аккаунтом",
-                    14.,
-                    ink,
-                    w - 22.,
-                );
-                glyph(
-                    ui,
-                    account.left_center() + vec2(178., 0.),
-                    if open {
-                        icon::CARET_UP
-                    } else {
-                        icon::CARET_DOWN
-                    },
-                    16.,
-                    ink,
-                );
-                if open {
-                    ui.add_space(10.);
-                    let r = row(ui, 237., 34.);
-                    dashboard(ui, r);
-                    let off = if w >= 438. {
-                        rect(r.right_top() + vec2(12., 0.), 189., 34.)
-                    } else {
-                        ui.add_space(8.);
-                        row(ui, 189., 34.)
-                    };
-                    disconnect = solid_button(
-                        ui,
-                        off,
-                        "disconnect-spotify",
-                        "",
-                        "Отключить аккаунт",
-                        false,
-                        !self.sp.busy(),
-                    );
-                }
-            }
         });
-        if disconnect {
-            self.spotify_logout();
-            return;
-        }
-        if signed_in {
-            self.spotify_catalog(ui);
-        } else {
-            if !self.status.is_empty() {
-                ui.add_space(gap);
-                paragraph(
-                    ui,
-                    &self.status,
-                    0.,
-                    14.,
-                    if self.sp.logging_in() { c.text } else { c.glow },
-                    22.,
-                );
-            }
-            ui.add_space(gap);
-            let submit = card_frame(ui)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width().min(504.));
-                    login_form(ui, &mut self.sp)
-                })
-                .inner;
-            if submit {
-                if self.sp.logging_in() {
-                    self.spotify_logout();
-                } else {
-                    self.spotify_login(false);
-                }
-            }
-        }
+        self.spotify_catalog(ui);
     }
 }
 
@@ -458,22 +475,21 @@ fn login_form_fits_the_reference_and_narrow_windows_without_submitting() {
             },
         );
         assert!((size.x - width).abs() < 1., "{size:?}");
-        if width == 540. {
-            assert!((size.y - 618.).abs() < 26., "{size:?}");
-        }
+        assert!(size.y < 380., "{size:?}");
     }
     assert!(sp.client_input.is_empty() && !sp.logging_in());
 }
 
 #[test]
-fn signed_out_search_shortcut_opens_global_search() {
-    let ctx = Context::default();
+fn only_an_explicit_login_action_starts_authorization() {
     let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
     app.navigate(Page::Spotify);
+    assert_eq!(app.page, Page::Settings);
+    assert!(app.sp.source_expanded && app.sp.source_scroll && !app.sp.logging_in());
     app.search_music();
-    let _ = ctx.run(RawInput::default(), |ctx| {
-        CentralPanel::default().show(ctx, |ui| app.spotify_page(ui));
-    });
     assert!(app.page == Page::Search && app.shell.focus_search);
-    assert!(!app.sp.logging_in());
+    app.switch_page(Page::Spotify);
+    app.request();
+    assert_eq!(app.page, Page::Settings);
+    assert!(app.sp.source_expanded && !app.sp.logging_in());
 }

@@ -403,15 +403,16 @@ impl Mora {
         );
         let w = r.width() - 89. - if draggable { 36. } else { 0. };
         let p = left + vec2(if active { 81. } else { 80. }, 0.);
-        medium(
+        let title_color = if active { c.soft } else { c.primary };
+        let open = motion::text_link(
             ui,
             p - vec2(0., 10.),
             &t.title,
-            14.,
-            if active { c.soft } else { c.primary },
+            font("medium", 14.),
+            title_color,
             w,
         );
-        label(ui, p + vec2(0., 11.), &t.artist, 12., c.text, w);
+        let artist = motion::artist_links(ui, p + vec2(0., 11.), t, 12., c.text, w);
         if draggable && over > 0. {
             ui.scope(|ui| {
                 ui.multiply_opacity(over);
@@ -438,6 +439,10 @@ impl Mora {
             self.player.edit(edit);
         } else if let Some(cmd) = cmd {
             self.apply_action(t.clone(), cmd);
+        } else if let Some(name) = artist {
+            self.open_track_artist(&t.clone(), &name);
+        } else if open {
+            self.open_track_page(&t.clone());
         } else if clicked {
             self.player.jump(i);
         } else {

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 pub(super) enum Action {
     Play(Option<usize>),
     Artist,
+    NamedArtist(String),
     Album,
     React(i8),
     SpotifySave(bool),
@@ -19,6 +20,7 @@ pub(super) enum Action {
     Queue(Edit),
     AddPlaylist,
     Postcard,
+    Replace,
     Playlist(store::Change),
     Phrase(usize),
     Station(bool),
@@ -46,16 +48,19 @@ impl Mora {
                 }
             }
             Action::Artist => {
-                self.shell.full = false;
-                self.open_tab(collection::Tab::Artists);
-                self.shell.collection.group = Some((t.artist, String::new()));
+                let name = t
+                    .artist_links
+                    .first()
+                    .map(|(name, _)| name.as_str())
+                    .or_else(|| motion::artist_names(&t.artist).first().copied())
+                    .unwrap_or(&t.artist);
+                self.open_track_artist(&t, name);
             }
-            Action::Album => {
-                self.shell.full = false;
-                self.open_album(t.album.clone(), home::album_artist(&t).into());
-            }
+            Action::NamedArtist(name) => self.open_track_artist(&t, &name),
+            Action::Album => self.open_track_page(&t),
             Action::AddPlaylist => self.lists.new_playlist(vec![t]),
             Action::Postcard => self.open_track_postcard(&t),
+            Action::Replace => self.open_versions(t),
             Action::Playlist(change) => self.edit_playlist(change),
             Action::Phrase(index) => self.edit_phrase(index),
             Action::SpotifySave(add) => self.spotify_save(&t.source, add),
@@ -118,7 +123,11 @@ impl Mora {
         if m.toggle("Запомнить вход на этом устройстве", &mut remember)
         {
             if remember {
-                login.remember(secret)
+                if kind == Catalog::Yandex {
+                    login.remember(&self.ya_account.secret(secret))
+                } else {
+                    login.remember(secret)
+                }
             } else {
                 login.forget()
             }
@@ -139,7 +148,7 @@ impl Mora {
         self.shell.search.leave();
         if kind == Catalog::Yandex {
             self.ya_account.cancel();
-            self.ya_account.current = None;
+            self.ya_account.disconnect();
             self.feedback.reset();
             self.tuning = Default::default();
             self.yandex_likes = None;
@@ -362,7 +371,7 @@ impl Mora {
             }
         }
     }
-    fn provider_actions(&mut self, ui: &mut Ui, kind: Catalog) {
+    pub(super) fn provider_actions(&mut self, ui: &mut Ui, kind: Catalog) {
         use lists::menu::{chip, dropdown};
         if kind == Catalog::Audius
             && chip(ui, icon::FIRE, "В тренде", false)
@@ -371,72 +380,6 @@ impl Mora {
         {
             self.query.clear();
             self.request()
-        }
-        if kind == Catalog::Yandex {
-            if self.ya_login.busy() {
-                ui.spinner();
-                return;
-            }
-            if self.store.accounts.yandex.is_some() {
-                if chip(ui, icon::HEART, "Любимые", false).clicked() {
-                    self.query.clear();
-                    self.request()
-                }
-                dropdown(ui, "Яндекс", 354., |m| {
-                    if self.yandex_likes.is_some() {
-                        if self.pending.is_some() {
-                            if m.item(icon::STOP, "Остановить загрузку") {
-                                self.pending = None;
-                                self.status = format!("Загружено треков · {}", self.results.len());
-                                return Some(());
-                            }
-                        } else if m.item(icon::HEART, "Импортировать любимые в MORA")
-                        {
-                            self.load_yandex_likes(true);
-                            return Some(());
-                        }
-                    }
-                    if m.item(icon::PLAYLIST, "Мои плейлисты") {
-                        self.yandex_library();
-                        return Some(());
-                    }
-                    if !self.results.is_empty()
-                        && m.item(icon::MUSIC_NOTES_PLUS, "Сохранить показанные в MORA")
-                    {
-                        self.lists.new_playlist(self.results.clone());
-                        return Some(());
-                    }
-                    m.separator();
-                    if m.toggle(
-                        "Передавать историю и реакции волны",
-                        &mut self.feedback.enabled,
-                    ) {
-                        self.feedback.reset();
-                        self.save_settings();
-                    }
-                    let mut options = self.yandex_sync.options();
-                    m.toggle("Синхронизировать лайки с Яндексом", &mut options.likes);
-                    m.toggle(
-                        "Синхронизировать дизлайки с Яндексом",
-                        &mut options.dislikes,
-                    );
-                    if options != self.yandex_sync.options()
-                        && let Err(e) = self.yandex_sync.configure(&self.store, options)
-                    {
-                        self.player.error = e.to_string()
-                    }
-                    if let Some(status) = self.yandex_sync.status() {
-                        m.note(&status);
-                        if m.item(icon::ARROW_CLOCKWISE, "Повторить сейчас") {
-                            self.yandex_sync.retry();
-                        }
-                    }
-                    m.separator();
-                    self.account_menu(m, kind)
-                });
-            } else if chip(ui, icon::USER, "Войти в Яндекс", false).clicked() {
-                self.connect_yandex();
-            }
         }
         if kind == Catalog::SoundCloud {
             if self.sc_login.busy() {

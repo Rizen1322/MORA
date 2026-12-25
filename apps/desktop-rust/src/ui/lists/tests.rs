@@ -30,6 +30,52 @@ fn key(k: Key) -> Vec<Event> {
         .into()
 }
 
+fn dialog_frame(ctx: &Context, app: &mut Mora, events: Vec<Event>) -> FullOutput {
+    let output = ctx.run(
+        RawInput {
+            screen_rect: Some(rect(Pos2::ZERO, 900., 600.)),
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            motion::configure(ctx, true);
+            app.playlist_dialog(ctx);
+        },
+    );
+    assert_no_id_clash(&output);
+    output
+}
+
+fn click_text(ctx: &Context, app: &mut Mora, text: &str) {
+    let frame = |app: &mut Mora, events| dialog_frame(ctx, app, events);
+    // The first pass requests the app framebuffer for the blur. Egui
+    // measures the new modal in the second pass before drawing it.
+    frame(app, vec![]);
+    frame(app, vec![]);
+    let pos = frame(app, vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing {text}"));
+    for pressed in [true, false] {
+        frame(
+            app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
 #[test]
 fn create_pick_rename_and_cancel_delete_use_the_real_modal() {
     let ctx = Context::default();
@@ -38,51 +84,8 @@ fn create_pick_rename_and_cancel_delete_use_the_real_modal() {
     let mut store = store::Store::open(None).unwrap();
     store.accounts = Default::default();
     let mut app = Mora::from_store(store, String::new(), []);
-    let frame = |app: &mut Mora, events| {
-        let output = ctx.run(
-            RawInput {
-                screen_rect: Some(rect(Pos2::ZERO, 900., 600.)),
-                events,
-                ..Default::default()
-            },
-            |ctx| {
-                motion::configure(ctx, true);
-                app.playlist_dialog(ctx);
-            },
-        );
-        assert_no_id_clash(&output);
-        output
-    };
-    let click = |app: &mut Mora, text: &str| {
-        // The first pass requests the app framebuffer for the blur. Egui
-        // measures the new modal in the second pass before drawing it.
-        frame(app, vec![]);
-        frame(app, vec![]);
-        let pos = frame(app, vec![])
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == text => {
-                    Some(t.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("Missing {text}"));
-        for pressed in [true, false] {
-            frame(
-                app,
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-    };
+    let frame = |app: &mut Mora, events| dialog_frame(&ctx, app, events);
+    let click = |app: &mut Mora, text: &str| click_text(&ctx, app, text);
     app.lists.new_playlist(vec![]);
     click(&mut app, "Создать");
     assert!(app.store.playlists().unwrap().is_empty());
@@ -112,6 +115,38 @@ fn create_pick_rename_and_cancel_delete_use_the_real_modal() {
     app.lists.delete_playlist(&list);
     click(&mut app, "Удалить");
     assert!(app.store.playlists().unwrap().is_empty());
+}
+
+#[test]
+fn choose_bind_restore_and_play_once_without_opening_network_sources() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    let mut target = fixture();
+    target.title = "Пример (Оригинал)".into();
+    target.artist = "Очень длинное имя".repeat(12);
+    let alt = Catalog::Music
+        .track("aaaaaaaaaaa", "Пример (Live)")
+        .unwrap();
+    app.tracks.push(alt.clone());
+    app.apply_action(target.clone(), Action::Replace);
+    app.lists.versions.as_mut().unwrap().sources = [false; 3];
+    click_text(&ctx, &mut app, &alt.title);
+    click_text(&ctx, &mut app, "Использовать для этого трека");
+    assert_eq!(
+        app.store.version(&target).unwrap().unwrap().source,
+        alt.source
+    );
+    click_text(&ctx, &mut app, "Вернуть исходную запись");
+    assert!(!app.store.has_version(&target).unwrap());
+    click_text(&ctx, &mut app, "Только сейчас");
+    assert!(app.lists.versions.is_none());
+    assert_eq!(app.player.current().unwrap().id, alt.id);
+    app.open_versions(target);
+    app.lists.versions.as_mut().unwrap().sources = [false; 3];
+    dialog_frame(&ctx, &mut app, key(Key::Escape));
+    assert!(app.lists.versions.is_none());
 }
 
 #[test]
@@ -148,6 +183,11 @@ fn track_menu_sections_and_keyboard_return_commands_instead_of_placeholders() {
     assert!(matches!(frame(key(Key::Enter)), Some(Action::AddPlaylist)));
     frame(vec![]);
     for _ in 0..6 {
+        frame(key(Key::ArrowDown));
+    }
+    assert!(matches!(frame(key(Key::Enter)), Some(Action::Replace)));
+    frame(vec![]);
+    for _ in 0..7 {
         frame(key(Key::ArrowDown));
     }
     assert!(frame(key(Key::Enter)).is_none());

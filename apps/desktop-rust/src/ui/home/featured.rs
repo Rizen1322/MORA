@@ -1,65 +1,5 @@
 use super::*;
 
-fn spotlight(ui: &Ui, r: Rect, id: Id, track: Option<&Track>) {
-    if motion::reduced(ui.ctx()) {
-        return;
-    }
-    let hover = motion::toggle(
-        ui.ctx(),
-        id.with("spotlight"),
-        ui.rect_contains_pointer(r),
-        0.22,
-    );
-    if hover <= 0. {
-        return;
-    }
-    let Some(pointer) = ui.ctx().pointer_hover_pos() else {
-        return;
-    };
-    let c = palette(ui.ctx());
-    let tint = blend(artwork_tint(ui.ctx(), track), c.accent, 0.45);
-    let key = Id::new("home-spotlight");
-    let texture = ui
-        .data(|d| d.get_temp::<TextureHandle>(key))
-        .unwrap_or_else(|| {
-            // Same soft core and falloff as SpotlightCard at softness = 0.7.
-            let pixels = (0..64 * 64)
-                .map(|i| {
-                    let d = vec2((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5).length() / 31.5;
-                    let x = ((d - 0.14) / 0.86).clamp(0., 1.);
-                    let smooth = 1. - x * x * (3. - 2. * x);
-                    let glow = (-4.6 * x * x).exp() * (1. - x.powi(6));
-                    Color32::from_white_alpha(((smooth * 0.3 + glow * 0.7) * 255.) as u8)
-                })
-                .collect();
-            let texture = ui.ctx().load_texture(
-                "home-spotlight",
-                ColorImage {
-                    size: [64, 64],
-                    pixels,
-                },
-                TextureOptions::LINEAR,
-            );
-            ui.data_mut(|d| d.insert_temp(key, texture.clone()));
-            texture
-        });
-    let uv = Rect::from_center_size(
-        pos2(0.5, 0.5) + (r.center() - pointer) / 480.,
-        r.size() / 480.,
-    );
-    Image::new(&texture)
-        .uv(uv)
-        .tint(tint.gamma_multiply(0.14 * hover))
-        .corner_radius(10)
-        .paint_at(ui, r);
-    ui.painter().rect_stroke(
-        r,
-        10,
-        Stroke::new(1_f32, tint.gamma_multiply(0.34 * hover)),
-        StrokeKind::Inside,
-    );
-}
-
 impl Mora {
     fn wave_card(&mut self, ui: &mut Ui, r: Rect) {
         let colors = palette(ui.ctx());
@@ -70,8 +10,8 @@ impl Mora {
             .is_some_and(|radio| radio.choice.channel == self.choice.channel);
         let playing = active && !self.player.paused;
         let resp = hit(ui, r, "wave-card", "Моя волна");
-        card(ui, r, resp.hovered());
-        spotlight(ui, r, resp.id, self.player.current());
+        card(ui, r, false);
+        motion::spotlight(ui, r, resp.id, 10, self.shell.tint);
         bold(
             ui,
             r.min + vec2(13., 23.),
@@ -322,9 +262,9 @@ impl Mora {
     fn session_card(&mut self, ui: &mut Ui, r: Rect) {
         let c = palette(ui.ctx());
         let current = self.player.current();
-        let response = hit(ui, r, "listen", "");
-        card(ui, r, response.hovered());
         let Some(t) = current.or_else(|| self.shell.home.recent.first()) else {
+            let response = hit(ui, r, "listen", "");
+            card(ui, r, response.hovered());
             glyph(
                 ui,
                 r.left_center() + vec2(28., 0.),
@@ -358,39 +298,34 @@ impl Mora {
             }
             return;
         };
-        spotlight(ui, r, response.id, Some(t));
+        card(ui, r, false);
+        motion::spotlight(ui, r, ui.id().with("session-card"), 10, self.shell.tint);
         let playing = current.is_some() && !self.player.paused;
+        let play;
         if r.width() < 180. {
             let side = (r.width() - 16.).min(88.);
             self.cover(ui, t, r.center() - Vec2::splat(side * 0.5), side);
-            play_circle(ui, r.center(), 16., playing, response.hovered());
-            response
-                .clone()
-                .on_hover_text(format!("{} — {}", t.artist, t.title));
+            play = r.center();
         } else {
             let side = if r.width() < 328. { 68. } else { 78. };
-            self.cover(ui, t, r.left_center() + vec2(13., -side * 0.5), side);
+            let art = rect(r.left_center() + vec2(13., -side * 0.5), side, side);
+            self.cover(ui, t, art.min, side);
             let p = r.min + vec2(25. + side, 23.);
-            bold(ui, p, &t.title, 16., c.primary, r.right() - p.x - 48.);
-            label(
-                ui,
-                p + vec2(0., 23.),
-                &t.artist,
-                12.,
-                c.text,
-                r.right() - p.x - 12.,
-            );
-            play_circle(ui, p + vec2(16., 56.), 16., playing, response.hovered());
+            let w = r.right() - p.x;
+            if motion::text_link(ui, p, &t.title, font("bold", 16.), c.primary, w - 48.) {
+                self.open_track_page(&t.clone());
+                return;
+            }
+            if let Some(name) = motion::artist_links(ui, p + vec2(0., 23.), t, 12., c.text, w - 12.)
+            {
+                self.open_track_artist(&t.clone(), &name);
+                return;
+            }
+            play = p + vec2(16., 56.);
             if current.is_some() {
-                if response.hovered() {
-                    label(
-                        ui,
-                        p + vec2(40., 56.),
-                        &format!("{} / {}", time(self.player.pos), time(t.duration)),
-                        12.,
-                        c.muted,
-                        r.right() - p.x - 55.,
-                    );
+                if ui.rect_contains_pointer(r) {
+                    let text = format!("{} / {}", time(self.player.pos), time(t.duration));
+                    label(ui, p + vec2(40., 56.), &text, 12., c.muted, w - 55.);
                 }
                 if icon_button(
                     ui,
@@ -406,11 +341,112 @@ impl Mora {
                 }
             }
         }
+        let button = Rect::from_center_size(play, Vec2::splat(35.));
+        let response = hit(
+            ui,
+            button,
+            "session-play",
+            if playing {
+                "Пауза"
+            } else {
+                "Слушать"
+            },
+        );
+        play_circle(ui, play, 16., playing, response.hovered());
         if response.clicked() {
             if current.is_some() {
                 self.player.toggle()
             } else {
                 self.player.start(self.shell.home.recent.clone(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn track_and_individual_credit_links_never_start_or_skip_the_track() {
+    let mut t = Track::new(
+        "synthetic".into(),
+        library::Source::File("fixture.wav".into()),
+        "Маяк".into(),
+    );
+    t.artist = "Проект, А, Б".into();
+    t.artist_links = vec![("Проект, А".into(), "a".into()), ("Б".into(), "b".into())];
+    let mut first = t.clone();
+    first.artist_links.clear();
+    first.artist = "Вводная".into();
+    first.id = "first".into();
+    first.title = "Вступление".into();
+    for scene in ["featured", "station", "queue"] {
+        for text in [&t.title, "Проект, А", "Б"] {
+            let ctx = Context::default();
+            install_theme(&ctx);
+            ctx.options_mut(|o| o.warn_on_id_clash = true);
+            let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+            app.page = if scene == "station" {
+                Page::Online(Catalog::Wave)
+            } else {
+                Page::Home
+            };
+            app.results = vec![t.clone()];
+            let start = usize::from(scene == "featured");
+            app.player.start(vec![first.clone(), t.clone()], start);
+            app.player.toggle();
+            let mut frame = |events| {
+                let output = ctx.run(
+                    RawInput {
+                        events,
+                        screen_rect: Some(rect(Pos2::ZERO, 1130., 990.)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        motion::configure(ctx, true);
+                        CentralPanel::default().show(ctx, |ui| match scene {
+                            "featured" => app.session_card(ui, rect(pos2(32., 32.), 420., 108.)),
+                            "station" => app.wave_page(ui),
+                            _ => app.drawer(ui),
+                        });
+                    },
+                );
+                for item in &output.shapes {
+                    if let Shape::Text(t) = &item.shape {
+                        assert!(
+                            !t.galley.text().contains("use of widget ID"),
+                            "{}",
+                            t.galley.text()
+                        );
+                    }
+                }
+                output
+            };
+            frame(vec![]);
+            let pos = frame(vec![])
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{scene}: missing link {text}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert!(app.player.paused && app.player.index == start);
+            assert_eq!(app.page, Page::Library, "{scene} {text}");
+            if text == t.title {
+                assert_eq!(app.filter, t.title);
+            } else {
+                assert_eq!(app.shell.collection.group.unwrap().0, text);
             }
         }
     }

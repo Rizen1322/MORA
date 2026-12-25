@@ -47,6 +47,9 @@ pub struct Browser {
     pub client_input: String,
     pub saved_client: String,
     pub env_client: Option<String>,
+    pub source_expanded: bool,
+    pub source_scroll: bool,
+    pub login_status: String,
     pub devices: Vec<Device>,
     pub fetching: Option<Receiver<Result<Vec<Device>, String>>>,
     pub references: Option<tokio::sync::mpsc::Receiver<Result<Vec<Track>, String>>>,
@@ -215,11 +218,11 @@ impl Mora {
         let client_id = match super::auth::client_id(id) {
             Ok(id) => id,
             Err(error) => {
-                self.status = error.to_string();
+                self.sp.login_status = error.to_string();
                 return;
             }
         };
-        self.status = if restore {
+        self.sp.login_status = if restore {
             "Вход в Spotify…"
         } else {
             "Завершите вход в браузере"
@@ -240,16 +243,23 @@ impl Mora {
         });
         self.sp.login = Some(Login { task, answer, link });
     }
+    pub fn cancel_spotify_login(&mut self) {
+        self.sp.login = None;
+        self.sp.login_status.clear();
+    }
+
     pub fn spotify_logout(&mut self) {
         self.shell.home_stamp = None;
         if self.player.streaming() {
             self.player.stop();
         }
-        self.pending = None;
+        if self.page == Page::Spotify {
+            self.pending = None;
+            self.query.clear();
+            self.results.clear();
+            self.status.clear();
+        }
         self.sp = Browser::new(false, &self.sp.saved_client);
-        self.query.clear();
-        self.results.clear();
-        self.status.clear();
         self.save_settings();
         if let Some(sp) = self.player.spotify.take() {
             let (tx, rx) = mpsc::channel();
@@ -512,6 +522,8 @@ impl Mora {
         self.sp.login = None;
         match reply {
             Ok(mut sp) => {
+                self.sp.source_expanded = false;
+                self.sp.login_status.clear();
                 self.sp.restore = sp.remembered;
                 if self.sp.env_client.is_none() {
                     self.sp.saved_client = self.sp.client_input.trim().into();
@@ -531,10 +543,9 @@ impl Mora {
                 }
             }
             Err(error) => {
-                if self.page == Page::Spotify {
-                    self.status = error;
-                } else {
-                    self.player.error = error;
+                self.sp.login_status = error;
+                if self.page != Page::Settings {
+                    self.player.error.clone_from(&self.sp.login_status);
                 }
             }
         }

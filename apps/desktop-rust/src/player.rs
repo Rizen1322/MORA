@@ -7,6 +7,7 @@ use crate::{
 };
 mod connect;
 mod queue;
+pub(crate) mod versions;
 pub use queue::{Edit, next_index};
 use serde_json::Value;
 use std::time::{Duration, Instant};

@@ -63,22 +63,23 @@ impl Mora {
         let info = pos2(p.x + side + gap, center + 5. * (1. - enter));
         let text_w = w - side - gap;
         let size = (container * 0.03).clamp(17., 29.);
-        bold(
+        if motion::text_link(
             content,
             info - vec2(0., 49.),
             &t.title,
-            size,
+            font("bold", size),
             c.primary,
             text_w,
-        );
-        label(
-            content,
-            info - vec2(0., 17.),
-            &t.artist,
-            13.,
-            c.text,
-            text_w,
-        );
+        ) {
+            self.open_track_page(&t.clone());
+            return;
+        }
+        if let Some(name) =
+            motion::artist_links(content, info - vec2(0., 17.), t, 13., c.text, text_w)
+        {
+            self.open_track_artist(&t.clone(), &name);
+            return;
+        }
         label(
             content,
             info + vec2(0., 11.),
@@ -260,8 +261,16 @@ impl Mora {
             );
             self.cover(ui, t, row.min + vec2(31., 5.), 44.);
             let info = row.left_center() + vec2(84., -10.);
-            medium(ui, info, &t.title, 13., c.primary, w - 108.);
-            label(ui, info + vec2(0., 21.), &t.artist, 12., c.text, w - 108.);
+            if motion::text_link(ui, info, &t.title, font("medium", 13.), c.primary, w - 108.) {
+                self.open_track_page(&t.clone());
+                return;
+            }
+            if let Some(name) =
+                motion::artist_links(ui, info + vec2(0., 21.), t, 12., c.text, w - 108.)
+            {
+                self.open_track_artist(&t.clone(), &name);
+                return;
+            }
             symbol(
                 ui,
                 row.right_center() - vec2(14., 0.),

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 mod commands;
 mod diagnostics;
+mod folders;
 mod general;
 mod history;
 mod integrations;
@@ -11,14 +12,21 @@ mod mix;
 mod services;
 #[cfg(test)]
 mod tests;
+mod transfer;
+mod welcome;
 mod widgets;
 use widgets::*;
-pub(super) use widgets::{select_at, switch_at, wrapped};
+pub(super) use widgets::{button, entry, select_at, switch_at, wrapped};
 
 #[derive(Default)]
 pub(super) struct Preferences {
     pub(super) section: Section,
     commands: commands::Commands,
+    folders: folders::Folders,
+    sources: services::State,
+    transfer: transfer::Transfer,
+    guide: Option<welcome::Guide>,
+    media_keys: bool,
     timeline: history::Timeline,
     diagnostics: diagnostics::Log,
     genre_style: Option<&'static str>,
@@ -26,6 +34,22 @@ pub(super) struct Preferences {
     checking: Option<mpsc::Receiver<(usize, Vec<PathBuf>)>>,
     verify: String,
     missing: Vec<PathBuf>,
+}
+
+impl Preferences {
+    pub(in crate::ui) fn from_settings(settings: &Value) -> Self {
+        Self {
+            folders: folders::Folders::restore(&settings["watchFolders"]),
+            media_keys: settings["globalHotkeys"] != false,
+            ..Self::new(&settings["keybindings"])
+        }
+    }
+}
+
+impl Shell {
+    pub(crate) fn global_hotkeys(&self) -> bool {
+        self.prefs.media_keys
+    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, Default, PartialEq, Eq)]

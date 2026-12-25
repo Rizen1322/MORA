@@ -42,6 +42,10 @@ pub fn install_theme(ctx: &Context) {
             FontData::from_static(include_bytes!("../../assets/fonts/Onest-500.ttf")),
         ),
         (
+            "semibold",
+            FontData::from_static(include_bytes!("../../assets/fonts/Onest-600.ttf")),
+        ),
+        (
             "bold",
             FontData::from_static(include_bytes!("../../assets/fonts/Onest-700.ttf")),
         ),
@@ -88,6 +92,11 @@ pub fn install_theme(ctx: &Context) {
 }
 
 pub(super) fn font(name: &'static str, size: f32) -> FontId {
+    let name = if name == "bold" && size < 16. {
+        "semibold"
+    } else {
+        name
+    };
     FontId::new(size, FontFamily::Name(name.into()))
 }
 
@@ -104,8 +113,7 @@ pub(super) fn line(ui: &Ui, p: Pos2, text: &str, font: FontId, color: Color32, w
     let mut job = text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
     if let Some(section) = job.sections.first_mut() {
         section.format.extra_letter_spacing = match &font.family {
-            FontFamily::Name(f) if f.as_ref() == "bold" && font.size >= 22. => -font.size * 0.035,
-            FontFamily::Name(f) if f.as_ref() == "bold" => -font.size * 0.02,
+            FontFamily::Name(f) if f.as_ref() == "bold" && font.size >= 22. => -font.size * 0.02,
             FontFamily::Name(f) if f.as_ref() == "display" && font.size >= 50. => {
                 -font.size * 0.065
             }

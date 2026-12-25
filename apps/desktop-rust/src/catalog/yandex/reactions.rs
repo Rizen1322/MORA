@@ -72,6 +72,7 @@ struct Queue {
 }
 #[derive(Default)]
 pub struct Reactions {
+    pub(crate) imports: likes::Imports,
     account: Option<String>,
     queue: Queue,
     active: Option<(Change, oneshot::Receiver<Result<()>>)>,
@@ -105,17 +106,36 @@ impl Reactions {
                 account,
                 ..Default::default()
             };
-            if let Some(key) = &self.account
-                && let Some(data) = store.outbox(key)?
-            {
-                self.queue = serde_json::from_str(&data)?;
+            if let Some(key) = &self.account {
+                self.imports = likes::Imports::restore(store, key)?;
+                if let Some(data) = store.outbox(key)? {
+                    self.queue = serde_json::from_str(&data)?;
+                }
             }
         }
         Ok(())
     }
+    // Called only after checking the refreshed account has the same Yandex ID.
+    pub(crate) fn rotate(&mut self, store: &Store, token: &str) -> Result<()> {
+        self.session(store)?;
+        let key = format!("yandexSync:{:x}", Sha256::digest(token));
+        if self.account.as_ref() != Some(&key) {
+            self.imports.rotate(store, &key)?;
+            let old = self.account.replace(key);
+            self.persist(store)?;
+            if let Some(old) = old {
+                store.save_outbox(&old, None)?;
+            }
+        }
+        self.retry();
+        Ok(())
+    }
+
     pub fn disconnect(&mut self, store: &Store) -> Result<()> {
         let account = self.account.take();
+        let cleanup = self.imports.disconnect(store);
         *self = Self::default();
+        cleanup?;
         if let Some(key) = account {
             store.save_outbox(&key, None)?
         }
@@ -161,6 +181,16 @@ impl Reactions {
         });
         self.retry();
         self.persist(store)
+    }
+
+    pub(super) fn pending_removal(&self, source: &Source) -> bool {
+        let Source::Remote(Catalog::Yandex, id) = source else {
+            return false;
+        };
+        self.queue
+            .pending
+            .iter()
+            .any(|change| change.value != 1 && change.id.split(':').next() == id.split(':').next())
     }
 
     pub fn busy(&self) -> bool {

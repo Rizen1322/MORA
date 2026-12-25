@@ -31,13 +31,13 @@ fn profile(ui: &mut Ui, account: &Profile) {
         w - 57.,
     );
 }
-fn paragraph(ui: &mut Ui, text: &str, color: Color32) {
+pub(super) fn paragraph(ui: &mut Ui, text: &str, color: Color32) {
     let w = ui.available_width();
     let g = wrapped(ui, text, FontId::proportional(13.5), color, w, 20.);
     let r = row(ui, w, g.size().y);
     ui.painter().galley(r.min, g, color);
 }
-fn button(ui: &mut Ui, ico: &str, text: &str, primary: bool, enabled: bool) -> bool {
+pub(super) fn button(ui: &mut Ui, ico: &str, text: &str, primary: bool, enabled: bool) -> bool {
     let w = ui
         .painter()
         .layout_no_wrap(text.into(), font("bold", 14.), Color32::WHITE)
@@ -55,7 +55,7 @@ fn picker(link: &str) -> String {
 }
 
 impl Mora {
-    pub(super) fn yandex_source(&mut self, ui: &mut Ui) {
+    pub(in crate::ui::preferences) fn yandex_source(&mut self, ui: &mut Ui) {
         let connected = self.store.accounts.yandex.is_some();
         let c = palette(ui.ctx());
         let w = ui.available_width();
@@ -66,6 +66,14 @@ impl Mora {
             );
         }
         let ready = !self.ya_login.busy();
+        if std::env::var("MORA_YANDEX_TOKEN").is_ok_and(|value| !value.trim().is_empty()) {
+            paragraph(
+                ui,
+                "При запуске MORA использует MORA_YANDEX_TOKEN. Чтобы оставить выбранный аккаунт после перезапуска, уберите эту переменную окружения.",
+                c.soft,
+            );
+            ui.add_space(10.);
+        }
         if connected && let Some(account) = &self.ya_account.current {
             profile(ui, account);
             ui.add_space(10.);
@@ -95,6 +103,7 @@ impl Mora {
                     }
                     if button(ui, icon::SIGN_OUT, "Выйти", false, ready) {
                         self.clear_provider(Catalog::Yandex);
+                        self.shell.prefs.sources = Default::default();
                         self.store.accounts.yandex = None;
                         self.ya_login.forget();
                         self.save_settings();
@@ -114,8 +123,11 @@ impl Mora {
                     ready,
                 ) {
                     if remember {
-                        self.ya_login
-                            .remember(self.store.accounts.yandex.as_deref().unwrap());
+                        self.ya_login.remember(
+                            &self
+                                .ya_account
+                                .secret(self.store.accounts.yandex.as_deref().unwrap()),
+                        );
                     } else {
                         self.ya_login.forget();
                         self.save_settings()
@@ -277,7 +289,7 @@ impl Mora {
             );
             ui.add_space(12.);
             if account.manual {
-                paragraph(ui, "Токен Яндекс Музыки", c.text);
+                paragraph(ui, "Токен Яндекс Музыки или ссылка после входа", c.text);
                 ui.add_space(7.);
                 ui.add(
                     TextEdit::singleline(&mut account.input)
@@ -324,29 +336,38 @@ impl Mora {
             return;
         };
         let remember = self.ya_account.remember;
-        self.clear_provider(Catalog::Yandex);
+        if self
+            .ya_account
+            .current
+            .as_ref()
+            .is_some_and(|p| p.uid == candidate.profile.uid)
+        {
+            self.ya_account.cancel();
+            if let Err(e) = self.yandex_sync.rotate(&self.store, &candidate.token) {
+                self.player.error = e.to_string();
+            }
+        } else {
+            self.clear_provider(Catalog::Yandex);
+            self.shell.prefs.sources = Default::default();
+        }
+        let token = self.ya_account.install(candidate);
         if remember {
-            self.ya_login.remember(&candidate.token)
+            // Never reopen the previous user if MORA exits before the vault write.
+            self.ya_login.saved = false;
+            self.ya_login.remember(&self.ya_account.secret(&token))
         } else {
             self.ya_login.forget()
         }
-        self.store.accounts.yandex = Some(candidate.token);
-        self.ya_account.current = Some(candidate.profile);
+        self.store.accounts.yandex = Some(token);
         self.save_settings();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{app, click};
     use super::*;
     use crate::catalog::yandex::account::Verified;
-    fn app() -> Mora {
-        let mut store = store::Store::open(None).unwrap();
-        store.accounts = Default::default();
-        let mut app = Mora::from_store(store, String::new(), []);
-        app.open_sources();
-        app
-    }
     fn candidate() -> Verified {
         Verified {
             profile: Profile {
@@ -355,6 +376,7 @@ mod tests {
                 name: "Тестовый пользователь".into(),
             },
             token: "new-synthetic-token".into(),
+            renewal: None,
         }
     }
 
@@ -375,39 +397,76 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn switch_profiles_from_sources_with_mocked_device_responses() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut app = app();
+        let press = |app: &mut Mora, label| click(&ctx, app, label);
+        let choose = |app: &mut Mora, label, uid: u64| {
+            app.ya_account.device_response = Some((
+                format!("synthetic-token-{uid}"),
+                serde_json::json!({"account":{"uid":uid,"login":format!("login-{uid}")}}),
+            ));
+            press(app, label);
+            app.poll_yandex();
+            assert!(app.ya_account.code.is_some());
+            let out = press(app, "Выбрать аккаунт");
+            assert!(out.platform_output.commands.iter().any(|cmd|
+                matches!(cmd, OutputCommand::OpenUrl(target) if target.url == picker("https://ya.ru/device"))));
+            app.poll_yandex();
+            assert!(app.ya_account.verifying);
+            app.poll_yandex();
+            assert!(!app.ya_account.busy());
+            assert_eq!(app.page, Page::Settings);
+        };
+        press(&mut app, "Войти в Яндекс");
+        choose(&mut app, "Получить код", 11);
+        assert!(app.store.accounts.yandex.is_none());
+        press(&mut app, "Подтвердить");
+        assert_eq!(app.ya_account.current.as_ref().unwrap().uid, "11");
+        press(&mut app, "Сменить аккаунт");
+        choose(&mut app, "Получить код", 22);
+        press(&mut app, "Отмена");
+        assert_eq!(
+            app.store.accounts.yandex.as_deref(),
+            Some("synthetic-token-11")
+        );
+        press(&mut app, "Сменить аккаунт");
+        choose(&mut app, "Получить код", 0);
+        assert!(app.ya_account.candidate.is_none() && !app.ya_account.error.is_empty());
+        choose(&mut app, "Получить код", 11);
+        choose(&mut app, "Другой аккаунт", 22);
+        assert_eq!(app.ya_account.candidate.as_ref().unwrap().profile.uid, "22");
+        assert_eq!(
+            app.store.accounts.yandex.as_deref(),
+            Some("synthetic-token-11")
+        );
+        press(&mut app, "Подтвердить");
+        assert_eq!(
+            app.store.accounts.yandex.as_deref(),
+            Some("synthetic-token-22")
+        );
+        assert_eq!(app.ya_account.current.as_ref().unwrap().uid, "22");
+        assert!(
+            !app.store
+                .settings()
+                .unwrap()
+                .to_string()
+                .contains("synthetic-token")
+        );
+        press(&mut app, "Выйти");
+        assert!(app.store.accounts.yandex.is_none() && app.ya_account.current.is_none());
+    }
+
     #[test]
     fn invite_and_connection_buttons_open_in_place_without_network() {
-        for pos in [pos2(980., 38.), pos2(67., 483.)] {
+        for label in ["Войти в Яндекс", "Подключить"] {
             let ctx = Context::default();
             install_theme(&ctx);
             let mut app = app();
-            let button = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            for events in [
-                vec![],
-                vec![Event::PointerMoved(pos), button(true)],
-                vec![button(false)],
-                vec![],
-            ] {
-                let _ = ctx.run(
-                    RawInput {
-                        screen_rect: Some(rect(Pos2::ZERO, 1096., 2000.)),
-                        events,
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.;
-                            app.source_options(ui);
-                        });
-                    },
-                );
-            }
-            assert!(app.ya_account.expanded, "{pos:?}");
+            click(&ctx, &mut app, label);
+            assert!(app.ya_account.expanded, "{label}");
             assert_eq!(app.page, Page::Settings);
             assert!(app.shell.prefs.section == Section::Sources);
             assert!(

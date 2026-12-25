@@ -1,5 +1,196 @@
 use super::*;
 
+// Keep unstructured credits consistent with lib/artists.ts. A catalogue's
+// explicit credits take precedence, since an artist's name can contain commas.
+pub(super) fn artist_names(value: &str) -> Vec<&str> {
+    static DELIMITER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\s*[,;]\s*|\s+(?:feat|ft)\.?\s+").unwrap()
+    });
+    let mut seen = std::collections::HashSet::new();
+    DELIMITER
+        .split(value)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && seen.insert(s.to_lowercase()))
+        .collect()
+}
+
+pub(super) fn text_link(
+    ui: &Ui,
+    p: Pos2,
+    text: &str,
+    face: FontId,
+    color: Color32,
+    width: f32,
+) -> bool {
+    if width <= 1. || text.is_empty() {
+        return false;
+    }
+    let size = ui
+        .painter()
+        .layout_no_wrap(text.into(), face.clone(), color)
+        .size();
+    let r = rect(p - vec2(0., size.y * 0.5), size.x.min(width), size.y);
+    if !ui.is_rect_visible(r) {
+        return false;
+    }
+    let key = ("text-link", text, p.x.round() as i32, p.y.round() as i32);
+    let resp = hit(ui, r, key, if size.x > width { text } else { "" });
+    let amount = hover(&resp);
+    let ink = blend(color, palette(ui.ctx()).primary, amount);
+    line(ui, p, text, face, ink, width);
+    if amount > 0. {
+        ui.painter().hline(
+            r.x_range(),
+            r.bottom() - 1.,
+            (1., ink.gamma_multiply(amount)),
+        );
+    }
+    resp.clicked()
+}
+
+pub(super) fn artist_links(
+    ui: &Ui,
+    mut p: Pos2,
+    t: &Track,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Option<String> {
+    let mut names: Vec<_> = t
+        .artist_links
+        .iter()
+        .map(|(name, _)| name.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.is_empty() {
+        names = artist_names(&t.artist);
+    }
+    if names.is_empty() {
+        label(ui, p, "Неизвестный исполнитель", size, color, width);
+        return None;
+    }
+    let font = FontId::proportional(size);
+    let measure = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), font.clone(), color)
+            .size()
+            .x
+    };
+    let end = p.x + width;
+    let mut clicked = None;
+    for (i, name) in names.into_iter().enumerate() {
+        if i > 0 {
+            label(ui, p, ", ", size, color, end - p.x);
+            p.x += measure(", ");
+        }
+        if text_link(ui, p, name, font.clone(), color, end - p.x) {
+            clicked = Some(name.to_owned());
+        }
+        p.x += measure(name);
+        if p.x >= end {
+            break;
+        }
+    }
+    clicked
+}
+
+#[derive(Clone, Copy, Default)]
+struct Spotlight {
+    local: Vec2,
+    strength: f32,
+}
+
+impl Spotlight {
+    fn follow(&mut self, point: Option<Vec2>, over: bool, dt: f32) -> bool {
+        let target = if over { 1. } else { 0. };
+        let dt = dt.clamp(0.001, 0.05);
+        let point = point.unwrap_or(self.local);
+        if over && self.strength < 0.02 {
+            self.local = point;
+        }
+        self.local += (point - self.local) * (1. - (-dt / 0.081).exp());
+        let decay = if over { 0.1 } else { 0.32 };
+        self.strength += (target - self.strength) * (1. - (-dt / decay).exp());
+        if (target - self.strength).abs() < 0.002 {
+            self.strength = target;
+        }
+        self.strength != target || over && (self.local - point).length_sq() > 0.01
+    }
+}
+
+fn falloff(x: f32) -> f32 {
+    let x = x.clamp(0., 1.);
+    (-4.6 * x * x).exp() * (1. - x.powi(6))
+}
+
+// Same 240px spot and narrower rim as ListeningSpotlight. The pointer is
+// stored in card coordinates so a scroll never displaces the light source.
+pub(super) fn spotlight(ui: &Ui, r: Rect, id: Id, radius: u8, art: Color32) {
+    if reduced(ui.ctx()) || !ui.is_rect_visible(r) {
+        return;
+    }
+    let id = id.with("spotlight");
+    let over = ui.rect_contains_pointer(r);
+    let point = ui.ctx().pointer_hover_pos().map(|p| p - r.min);
+    let mut spot = ui.data(|d| d.get_temp::<Spotlight>(id)).unwrap_or_default();
+    if spot.follow(point, over, ui.input(|i| i.stable_dt)) {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, spot));
+    if spot.strength <= 0. {
+        return;
+    }
+    let pointer = r.min + spot.local;
+    let tint = blend(art, palette(ui.ctx()).accent, 0.45);
+    let key = Id::new("spotlight-mask");
+    let texture = ui
+        .data(|d| d.get_temp::<TextureHandle>(key))
+        .unwrap_or_else(|| {
+            let pixels = (0..64 * 64)
+                .map(|i| {
+                    let d = vec2((i % 64) as f32 - 31.5, (i / 64) as f32 - 31.5).length() / 31.5;
+                    let x = ((d - 0.14) / 0.86).clamp(0., 1.);
+                    let smooth = 1. - x * x * (3. - 2. * x);
+                    wash(((smooth * 0.3 + falloff(x) * 0.7) * 255.) as u8)
+                })
+                .collect();
+            let texture = ui.ctx().load_texture(
+                "Spotlight",
+                ColorImage {
+                    size: [64, 64],
+                    pixels,
+                },
+                TextureOptions::LINEAR,
+            );
+            ui.data_mut(|d| d.insert_temp(key, texture.clone()));
+            texture
+        });
+    let uv = Rect::from_center_size(
+        pos2(0.5, 0.5) + (r.center() - pointer) / 480.,
+        r.size() / 480.,
+    );
+    Image::new(&texture)
+        .uv(uv)
+        .tint(tint.gamma_multiply(0.14 * spot.strength))
+        .corner_radius(radius)
+        .paint_at(ui, r);
+    let mut corners = Vec::new();
+    epaint::tessellator::path::rounded_rectangle(
+        &mut corners,
+        r.shrink(0.5),
+        CornerRadius::same(radius).into(),
+    );
+    let mut outline = Vec::new();
+    for (&a, &b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        let count = (a.distance(b) / 12.).ceil().max(1.) as u32;
+        outline.extend((0..count).map(|i| a.lerp(b, i as f32 / count as f32)));
+    }
+    let edge = epaint::PathStroke::new_uv(1_f32, move |_, p| {
+        tint.gamma_multiply(0.34 * spot.strength * falloff(pointer.distance(p) / 144.))
+    });
+    ui.painter().add(Shape::closed_line(outline, edge));
+}
+
 pub(super) fn configure(ctx: &Context, reduced: bool) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
@@ -152,6 +343,31 @@ mod tests {
                 ..Default::default()
             },
             |_| draw(),
+        );
+    }
+
+    #[test]
+    fn spotlight_tracks_the_pointer_and_fades_without_lighting_other_cards() {
+        let mut spot = Spotlight::default();
+        let a = vec2(16., 32.);
+        let b = vec2(240., 128.);
+        assert!(spot.follow(Some(a), true, 0.04));
+        assert_eq!(spot.local, a);
+        assert!(spot.follow(Some(b), true, 0.04));
+        assert!(spot.local.x > a.x && spot.local.x < b.x);
+        for _ in 0..60 {
+            spot.follow(None, false, 0.05);
+        }
+        assert_eq!(spot.strength, 0.);
+        assert_eq!(falloff(1.), 0.);
+        assert_eq!(falloff(0.), 1.);
+    }
+
+    #[test]
+    fn artist_credits_split_unstructured_lists_and_keep_bands_together() {
+        assert_eq!(
+            artist_names("Лист, Тень feat. Гость; ЛИСТ ft Звук & Свет"),
+            ["Лист", "Тень", "Гость", "Звук & Свет"]
         );
     }
 

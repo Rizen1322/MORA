@@ -345,6 +345,9 @@ pub(in crate::ui) fn track(
                 {
                     action = Some(Action::Postcard);
                 }
+                if m.item(icon::SWAP, "Заменить трек") {
+                    action = Some(Action::Replace);
+                }
                 m.separator();
                 m.section(icon::RADIO, "Найти похожее", Section::Discover);
                 m.section(icon::VINYL_RECORD, "Сведения о треке", Section::Info);

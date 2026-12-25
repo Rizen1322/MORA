@@ -1,5 +1,9 @@
 use super::*;
 
+mod session;
+use session::Renewal;
+
+#[derive(Serialize, Deserialize)]
 pub struct Profile {
     pub uid: String,
     pub name: String,
@@ -38,13 +42,15 @@ impl Profile {
             });
         Ok(Self { uid, name, login })
     }
-    pub(super) async fn get(c: &Client, accounts: &Accounts) -> Result<Self> {
+    pub(crate) async fn get(c: &Client, accounts: &Accounts) -> Result<Self> {
         let status = result(api(c, accounts, reqwest::Method::GET, "account/status")?).await?;
         Self::parse(&status)
     }
 }
 
+#[derive(Deserialize)]
 pub struct Verified {
+    pub(crate) renewal: Option<Renewal>,
     pub profile: Profile,
     pub token: String,
 }
@@ -58,6 +64,7 @@ pub enum Event {
 #[derive(Default)]
 pub struct Authorization {
     pub current: Option<Profile>,
+    session: session::Session,
     pub candidate: Option<Verified>,
     pub expanded: bool,
     pub scroll: bool,
@@ -68,7 +75,36 @@ pub struct Authorization {
     pub error: String,
     pub checking_current: bool,
     pub verifying: bool,
+    #[cfg(test)]
+    pub device_response: Option<(String, Value)>,
     worker: Option<(mpsc::Receiver<Event>, tokio::task::JoinHandle<()>)>,
+}
+
+fn manual_token(input: &str) -> Option<String> {
+    let raw = input.trim();
+    let raw = raw
+        .split_once(char::is_whitespace)
+        .filter(|(kind, _)| kind.eq_ignore_ascii_case("oauth"))
+        .map_or(raw, |(_, value)| value.trim());
+    // Extract the OAuth response locally. Never open the pasted URL.
+    let token = if raw.contains("://") {
+        let mut url = Url::parse(raw).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let query = url.query().unwrap_or_default().to_owned();
+        if let Some(fragment) = url.fragment() {
+            url.set_query(Some(&format!("{fragment}&{query}")));
+        }
+        url.query_pairs()
+            .find(|(k, _)| k == "access_token")?
+            .1
+            .into_owned()
+    } else {
+        raw.to_owned()
+    };
+    ((1..=8192).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic()))
+        .then_some(token)
 }
 
 impl Authorization {
@@ -81,6 +117,7 @@ impl Authorization {
         }
         *self = Self {
             current: self.current.take(),
+            session: std::mem::take(&mut self.session),
             ..Default::default()
         };
     }
@@ -100,12 +137,11 @@ impl Authorization {
             Some(token.to_string())
         } else if self.manual {
             let value = std::mem::take(&mut self.input);
-            let value = value.trim().trim_start_matches("OAuth ").trim();
-            if value.is_empty() || value.chars().any(char::is_whitespace) {
-                self.error = "Проверьте токен Яндекс Музыки.".into();
+            let Some(token) = manual_token(&value) else {
+                self.error = "Проверьте токен Яндекс Музыки или ссылку после входа.".into();
                 return;
-            }
-            Some(value.to_string())
+            };
+            Some(token)
         } else {
             None
         };
@@ -114,6 +150,21 @@ impl Authorization {
         self.checking_current = existing.is_some();
         self.verifying = token.is_some();
         let (tx, rx) = mpsc::channel();
+        #[cfg(test)]
+        if token.is_none() {
+            let (token, status) = self.device_response.take().expect("unmocked device login");
+            let result = Profile::parse(&status).map(|profile| Verified {
+                profile,
+                token,
+                renewal: None,
+            });
+            tx.send(Event::Code("https://ya.ru/device".into(), "1234".into()))
+                .unwrap();
+            tx.send(Event::Checking).unwrap();
+            tx.send(Event::Done(result)).unwrap();
+            self.worker = Some((rx, tokio::spawn(async {})));
+            return;
+        }
         let task = tokio::spawn(async move {
             let result = authorize(token, &tx).await;
             let _ = tx.send(Event::Done(result));
@@ -132,14 +183,18 @@ impl Authorization {
             result => {
                 self.worker = None;
                 self.code = None;
-                match result{
-                    Ok(Event::Done(Ok(auth))) if self.checking_current =>self.current=Some(auth.profile),
-                    Ok(Event::Done(Ok(auth)))=>self.candidate=Some(auth),
-                    _=>self.error=if self.verifying{
-                        "Не удалось проверить профиль Яндекс Музыки. Проверьте доступ и повторите вход."
-                    }else{
-                        "Вход не подтверждён или срок кода истёк. Получите новый код."
-                    }.into()
+                match result {
+                    Ok(Event::Done(Ok(auth))) if self.checking_current => {
+                        self.current = Some(auth.profile);
+                    }
+                    Ok(Event::Done(Ok(auth))) => self.candidate = Some(auth),
+                    _ => {
+                        self.error = if self.verifying {
+                            "Не удалось проверить профиль Яндекс Музыки. Проверьте доступ и повторите вход."
+                        } else {
+                            "Вход не подтверждён или срок кода истёк. Получите новый код."
+                        }.into()
+                    }
                 }
                 self.verifying = false;
                 self.checking_current = false;
@@ -149,8 +204,8 @@ impl Authorization {
 }
 
 async fn authorize(token: Option<String>, tx: &mpsc::Sender<Event>) -> Result<Verified> {
-    let token = match token {
-        Some(token) => token,
+    let (token, renewal) = match token {
+        Some(token) => (token, None),
         None => {
             let client = yamuse::Client::anonymous()?;
             let options = yamuse::DeviceAuthOptions {
@@ -171,9 +226,13 @@ async fn authorize(token: Option<String>, tx: &mpsc::Sender<Event>) -> Result<Ve
                 .await
                 .map_err(|_| anyhow::anyhow!("Вход не подтверждён"))?;
             let _ = tx.send(Event::Checking);
-            grant.access_token.context("Яндекс не вернул токен")?
+            Renewal::from_grant(grant, None)?
         }
     };
+    verify_profile(token, renewal).await
+}
+
+async fn verify_profile(token: String, renewal: Option<Renewal>) -> Result<Verified> {
     let accounts = Accounts {
         yandex: Some(token),
         ..Default::default()
@@ -182,12 +241,34 @@ async fn authorize(token: Option<String>, tx: &mpsc::Sender<Event>) -> Result<Ve
     Ok(Verified {
         profile,
         token: accounts.yandex.unwrap(),
+        renewal,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_credentials_accept_only_the_token_from_an_oauth_callback() {
+        for raw in [
+            "OAuth synthetic+value",
+            "oauth   synthetic+value",
+            "https://example.invalid/?access_token=synthetic%2Bvalue",
+            "https://example.invalid/?access_token=old#access_token=synthetic%2Bvalue&token_type=bearer",
+        ] {
+            assert_eq!(manual_token(raw).as_deref(), Some("synthetic+value"));
+        }
+        for raw in [
+            "",
+            "https://example.invalid/",
+            "https://example.invalid/#access_token=%0Dwrong",
+            "file:///tmp/info?access_token=wrong",
+            "OAuth token two",
+        ] {
+            assert!(manual_token(raw).is_none());
+        }
+    }
+
     #[test]
     fn only_a_valid_profile_can_be_confirmed() {
         for uid in [

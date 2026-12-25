@@ -310,18 +310,25 @@ impl Device {
             diagnostic,
         })
     }
+    // A callback smaller than our 512-frame DSP block can free just enough
+    // slots during recv_timeout. The ring may be full again at every refresh.
+    pub(super) fn ready_for(&mut self, frames: usize) -> bool {
+        let ready = self.output.slots() >= frames;
+        if ready {
+            self.blocked = None;
+        }
+        ready
+    }
+
     // A replacement is fully opened before releasing the old stream. Keep the
     // renderer, active transition, and both decks live across a device change.
     pub fn refresh(&mut self, route: &mut output::Route) -> Result<(), String> {
-        let stalled = if self.output.slots() < 512 {
-            self.blocked
+        let stalled = !self.ready_for(512)
+            && self
+                .blocked
                 .get_or_insert_with(std::time::Instant::now)
                 .elapsed()
-                > Duration::from_secs(2)
-        } else {
-            self.blocked = None;
-            false
-        };
+                > Duration::from_secs(3);
         let lost =
             stalled || self.output.is_abandoned() || self.disconnected.load(Ordering::Relaxed);
         if lost || route.changed() {
@@ -462,7 +469,7 @@ fn run(
         }
         if !renderer.mixer.transport_running() {
             tap.reset();
-        } else if has_pcm && device.output.slots() >= 512 {
+        } else if has_pcm && device.ready_for(512) {
             ending = None;
             drained = None;
             renderer.mixer.process(&mut l, &mut r);

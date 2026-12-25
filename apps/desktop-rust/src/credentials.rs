@@ -99,7 +99,21 @@ impl Login {
 impl Mora {
     pub fn poll_accounts(&mut self) {
         let accounts = &mut self.store.accounts;
-        let yandex = self.ya_login.poll(&mut accounts.yandex);
+        let mut stored = None;
+        let yandex = self.ya_login.poll(&mut stored).and_then(|done| {
+            if accounts.yandex.is_none()
+                && let Some(secret) = stored
+            {
+                match self.ya_account.restore(secret) {
+                    Ok(token) => accounts.yandex = Some(token),
+                    Err(error) => {
+                        self.ya_login.saved = false;
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(done)
+        });
         let soundcloud = self.sc_login.poll(&mut accounts.soundcloud);
         let mut changed = false;
         for (kind, status) in [
@@ -132,6 +146,27 @@ impl Mora {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stored_yandex_sessions_cannot_override_environment_or_leak_into_settings() {
+        let mut m = Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);
+        let secret = r#"mora-yandex-v1:{"token":"vault-access","profile":{"uid":"42","name":"Name","login":"login"},"renewal":{"refresh":"vault-refresh","due":1234}}"#;
+        for previous in [Some("environment"), None] {
+            m.store.accounts.yandex = previous.map(str::to_owned);
+            let (tx, rx) = mpsc::channel();
+            m.ya_login.pending = Some(rx);
+            m.ya_login.saved = true;
+            tx.send(Ok(Change::Read(secret.into()))).unwrap();
+            m.poll_accounts();
+            assert_eq!(
+                m.store.accounts.yandex.as_deref(),
+                previous.or(Some("vault-access"))
+            );
+            assert_eq!(m.ya_account.current.is_some(), previous.is_none());
+            assert_eq!(m.ya_account.refresh_delay().is_some(), previous.is_none());
+            assert!(!m.store.settings().unwrap().to_string().contains("vault-"));
+        }
+    }
+
     #[test]
     fn credential_contents_never_enter_settings_or_replace_an_explicit_login() {
         let mut m = Mora::from_store(crate::store::Store::open(None).unwrap(), String::new(), []);

@@ -1,32 +1,34 @@
 use super::*;
 
-const MORE: [Catalog; 4] = [
-    Catalog::Yandex,
-    Catalog::Subsonic,
-    Catalog::Jamendo,
-    Catalog::Audius,
-];
-
 impl Mora {
     pub(super) fn search_header(&mut self, ui: &mut Ui) {
+        let connected = self.player.spotify.is_some();
         let c = palette(ui.ctx());
         let w = ui.available_width();
+        let ya = self.page == Page::Online(Catalog::Yandex);
         let size = (w * 0.075).clamp(34., 54.);
         let title = row(ui, w, size * 1.11);
         display(
             ui,
             title.left_center() + vec2(0., 1.),
-            "Поиск",
+            if ya {
+                "Яндекс Музыка"
+            } else {
+                "Поиск"
+            },
             size * 0.985,
             c.primary,
             w,
         );
         ui.add_space(24.);
+        let accounts = &self.store.accounts;
+        let enabled = |page| available(page, accounts, connected);
         let more = match self.page {
-            Page::Online(k) if MORE.contains(&k) => Some(k),
+            Page::Online(k) if EXTRA.contains(&k) => Some(k),
             _ => None,
         };
-        let tabs = [
+        let has_menu = !ya && EXTRA.iter().any(|k| enabled(Page::Online(*k)));
+        let mut standard = vec![
             ("Все", 51_f32, Page::Search, Scope::All),
             (
                 "YouTube Music",
@@ -41,32 +43,62 @@ impl Mora {
                 Page::Online(Catalog::SoundCloud),
                 Scope::All,
             ),
+            (
+                "Яндекс Музыка",
+                136.,
+                Page::Online(Catalog::Yandex),
+                Scope::All,
+            ),
             ("Моя музыка", 112., Page::Search, Scope::Local),
             ("По строке", 98., Page::Search, Scope::Lyrics),
             ("Spotify", 78., Page::Spotify, Scope::All),
-            (
+        ];
+        standard.retain(|t| enabled(t.2));
+        if has_menu {
+            standard.push((
                 more.map_or("Ещё", Catalog::name),
                 match more {
                     Some(Catalog::Subsonic) => 208.,
-                    Some(Catalog::Yandex) => 160.,
                     Some(_) => 110.,
                     None => 76.,
                 },
-                Page::Online(more.unwrap_or(Catalog::Yandex)),
+                Page::Online(more.unwrap_or(Catalog::Subsonic)),
                 Scope::All,
-            ),
+            ));
+        }
+        let yandex = [
+            ("Всё", 51., self.page, Scope::All),
+            ("Треки", 67., self.page, Scope::Yandex(Kind::Track)),
+            ("Исполнители", 117., self.page, Scope::Yandex(Kind::Artist)),
+            ("Альбомы", 90., self.page, Scope::Yandex(Kind::Album)),
+            ("Плейлисты", 103., self.page, Scope::Yandex(Kind::Playlist)),
+            ("Медиатека", 102., self.page, Scope::Local),
+            ("Другие источники", 170., Page::Search, Scope::All),
         ];
+        let tabs = if ya {
+            yandex.as_slice()
+        } else {
+            standard.as_slice()
+        };
+        let total = tabs.iter().map(|t| t.1 + 4.).sum::<f32>() + 14.;
+        let shrink = ((total - w) / tabs.len() as f32).ceil().clamp(0., 8.);
         let mut next = vec2(9., 77.);
-        let cells = tabs.map(|(name, width, page, scope)| {
-            let width = width.min(w - 18.);
-            if next.x + width > w - 9. {
-                next.x = 9.;
-                next.y += 48.;
-            }
-            let cell = (name, width, page, scope, next);
-            next.x += width + 4.;
-            cell
-        });
+        let cells: Vec<_> = tabs
+            .iter()
+            .map(|&(name, width, page, scope)| {
+                let width = (width - shrink).min(w - 18.);
+                if next.x + width > w - 9. {
+                    next.x = 9.;
+                    next.y += 48.;
+                }
+                if ya && page == Page::Search {
+                    next.x = w - width - 9.;
+                }
+                let cell = (name, width, page, scope, next);
+                next.x += width + 4.;
+                cell
+            })
+            .collect();
         let area = row(ui, w, next.y + 53.);
         ui.painter().rect(
             area,
@@ -85,7 +117,9 @@ impl Mora {
         );
         let mut input = field.shrink2(vec2(51., 18.));
         input.max.x = input.max.x.max(input.min.x + 8.);
-        let hint = if self.shell.search.scope == Scope::Lyrics {
+        let hint = if ya {
+            "Трек, исполнитель или альбом"
+        } else if self.shell.search.scope == Scope::Lyrics {
             "Введите строчку песни"
         } else {
             "Исполнитель, трек или ссылка"
@@ -100,6 +134,8 @@ impl Mora {
                 .font(FontId::proportional(16.))
                 .char_limit(if self.page == Page::Online(Catalog::SoundCloud) {
                     500
+                } else if ya {
+                    300
                 } else {
                     200
                 })
@@ -157,8 +193,12 @@ impl Mora {
                 Stroke::new(1_f32, c.tint(41).gamma_multiply(selected)),
                 StrokeKind::Inside,
             );
-            let color = blend(c.text, c.primary, hover.max(selected));
-            let menu = i == cells.len() - 1;
+            let color = if ya && page == Page::Search {
+                c.soft
+            } else {
+                blend(c.text, c.primary, hover.max(selected))
+            };
+            let menu = has_menu && i == tabs.len() - 1;
             let text_width = width - if menu { 36. } else { 16. };
             let text = ui
                 .painter()
@@ -182,6 +222,15 @@ impl Mora {
                     c.soft,
                 );
             }
+            if ya && page == Page::Search {
+                glyph(
+                    ui,
+                    r.right_center() - vec2(12., 0.),
+                    icon::ARROW_RIGHT,
+                    15.,
+                    color,
+                );
+            }
             if menu {
                 glyph(
                     ui,
@@ -202,7 +251,7 @@ impl Mora {
                     popup::PopupCloseBehavior::CloseOnClick,
                     |ui| {
                         lists::menu::show(ui, id, 218., |m| {
-                            for kind in MORE {
+                            for kind in EXTRA.into_iter().filter(|k| enabled(Page::Online(*k))) {
                                 if m.choice(kind.name(), Some(kind) == more) {
                                     choice = Some((Page::Online(kind), Scope::All));
                                     return Some(());
@@ -227,7 +276,7 @@ impl Mora {
         let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let search = &mut self.shell.search;
         search.activate = false;
-        if self.page == Page::Search
+        if (self.page == Page::Search || ya)
             && !resp.changed()
             && search.deadline.is_none()
             && search.rows > 0
@@ -248,6 +297,12 @@ impl Mora {
         }
         let submit = button.clicked() || entered;
         let now = ui.input(|i| i.time);
+        if (resp.changed() || clear || submit)
+            && ya
+            && matches!(search.scope, Scope::Likes | Scope::Playlists)
+        {
+            search.scope = Scope::All;
+        }
         if resp.changed() || clear {
             self.shell.search.cancel();
             if self.page != Page::Spotify {
@@ -258,12 +313,13 @@ impl Mora {
                 self.status.clear();
                 self.yandex_likes = None;
             }
-            if !self.query.trim().is_empty()
-                && matches!(
-                    self.page,
-                    Page::Search
-                        | Page::Online(Catalog::Music | Catalog::YouTube | Catalog::SoundCloud)
-                )
+            if ya
+                || !self.query.trim().is_empty()
+                    && matches!(
+                        self.page,
+                        Page::Search
+                            | Page::Online(Catalog::Music | Catalog::YouTube | Catalog::SoundCloud)
+                    )
             {
                 self.shell.search.deadline = Some(now + 0.22);
             }
@@ -273,6 +329,96 @@ impl Mora {
         } else if let Some(at) = self.shell.search.deadline {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(at - now));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_header_uses_only_available_sources_and_wraps_at_desktop_widths() {
+        for desktop in [900., 1240., 1440.] {
+            let width = (desktop - 290_f32).min(1048.);
+            for (ya, spotify, extras) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (true, true, true),
+            ] {
+                let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+                m.switch_page(Page::Search);
+                m.player.spotify = spotify.then(spotify::Spotify::fixture);
+                m.store.accounts = catalog::Accounts {
+                    yandex: ya.then(|| "fixture".into()),
+                    jamendo: extras.then(|| "fixture".into()),
+                    ..Default::default()
+                };
+                let ctx = Context::default();
+                install_theme(&ctx);
+                let out = ctx.run(
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, width, 780.)),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                            m.search_header(ui);
+                            assert!(ui.min_rect().width() <= width + 1.);
+                        });
+                    },
+                );
+                let labels = out
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        Shape::Text(t) if !t.galley.text().is_empty() => {
+                            assert!(
+                                t.visual_bounding_rect().right() <= width + 1.,
+                                "{} overflows {desktop}",
+                                t.galley.text()
+                            );
+                            Some(t.galley.text().to_owned())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let index = |label: &str| labels.iter().position(|v| v == label);
+                assert_eq!(index("Яндекс Музыка").is_some(), ya);
+                assert_eq!(index("Spotify").is_some(), spotify);
+                assert_eq!(index("Ещё").is_some(), extras);
+                if ya {
+                    assert!(index("SoundCloud") < index("Яндекс Музыка"));
+                    assert!(index("Яндекс Музыка") < index("Моя музыка"));
+                }
+                let all = sources(&m.store.accounts, spotify).collect::<Vec<_>>();
+                assert_eq!(all.contains(&Page::Online(Catalog::Yandex)), ya);
+                assert_eq!(all.contains(&Page::Spotify), spotify);
+                assert_eq!(all.contains(&Page::Online(Catalog::Jamendo)), extras);
+                assert!(
+                    SOURCES
+                        .iter()
+                        .all(|kind| all.contains(&Page::Online(*kind)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn logout_clears_the_disabled_scope_without_sending_the_previous_query() {
+        for page in [
+            Page::Spotify,
+            Page::Online(Catalog::Yandex),
+            Page::Online(Catalog::Jamendo),
+        ] {
+            let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+            m.store.accounts = Default::default();
+            m.switch_page(page);
+            m.query = "before".into();
+            m.shell.search.scope = Scope::Likes;
+            m.reset_unavailable_search();
+            assert!(m.page == Page::Search && m.shell.search.scope == Scope::All);
+            assert!(m.query.is_empty() && !m.shell.search.submitted() && m.pending.is_none());
         }
     }
 }

@@ -1,6 +1,8 @@
 use super::*;
+pub mod catalogue;
 mod feedback;
 mod likes;
+pub(crate) use likes::Destination;
 pub use likes::{Likes, LikesPage};
 mod links;
 mod reactions;
@@ -60,6 +62,13 @@ fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
         t.title = format!("{} ({version})", t.title);
     }
     t.yandex_artist = id_string(&v["artists"][0]["id"]).filter(|id| links::number(id));
+    t.artist_links = rows(&v["artists"])
+        .iter()
+        .filter_map(|a| {
+            let id = id_string(&a["id"]).filter(|id| links::number(id))?;
+            Some((a["name"].as_str()?.to_owned(), id))
+        })
+        .collect();
     t.artist = rows(&v["artists"])
         .iter()
         .filter_map(|a| a["name"].as_str())

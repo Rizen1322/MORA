@@ -119,7 +119,7 @@ impl Streaming {
                 let _ = self.error.try_send(());
                 SinkError::OnWrite(e)
             })?;
-            if device.output.slots() >= l.len() {
+            if device.ready_for(l.len()) {
                 break;
             }
             thread::sleep(Duration::from_millis(3));

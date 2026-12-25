@@ -58,6 +58,7 @@ pub(super) fn install(fonts: &mut FontDefinitions) {
     for (base, source) in [
         ("default", FontFamily::Proportional),
         ("default-medium", family("medium")),
+        ("default-semibold", family("semibold")),
         ("default-bold", family("bold")),
         ("default-display", family("display")),
     ] {
@@ -83,6 +84,7 @@ pub(super) fn apply(ctx: &Context, choice: Typeface) {
     for (target, base, heading) in [
         (FontFamily::Proportional, "default", false),
         (family("medium"), "default-medium", false),
+        (family("semibold"), "default-semibold", true),
         (family("bold"), "default-bold", true),
         (family("display"), "default-display", true),
     ] {

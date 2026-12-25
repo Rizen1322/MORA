@@ -2,11 +2,11 @@ use super::*;
 
 // CSS transforms from music-studio.css, with the perspective divide applied
 // after rotating the surface around its local origin.
+#[derive(Clone, Copy)]
 pub(in crate::ui) struct Sleeve {
     center: Pos2,
     side: f32,
     radius: f32,
-    reflection: Option<Vec2>,
     roll: f32,
     yaw: f32,
     pitch: f32,
@@ -20,7 +20,6 @@ impl Sleeve {
             center,
             side,
             radius: 0.08,
-            reflection: None,
             roll: 0.,
             yaw: 0.,
             pitch: 0.,
@@ -31,12 +30,6 @@ impl Sleeve {
 
     pub(in crate::ui) fn radius(mut self, points: f32) -> Self {
         self.radius = (points / self.side).clamp(0., 0.5);
-        self
-    }
-
-    pub(in crate::ui) fn reflect(mut self, p: Vec2, amount: f32) -> Self {
-        self.reflection = Some(p * 0.9);
-        self.start = wash((51. * amount) as u8);
         self
     }
 
@@ -82,10 +75,7 @@ impl Sleeve {
             let depth = -sy * v.x + cy * sx * v.y;
             let position = vec2(cy * v.x + sy * sx * v.y, cx * v.y) * (850. / (850. - depth));
             let shade = (unit.x + unit.y + 1.) * 0.5;
-            let color = if let Some(center) = self.reflection {
-                self.start
-                    .gamma_multiply((1. - (unit - center).length() / 0.59).max(0.))
-            } else if texture.is_some() && self.pitch == 0. {
+            let color = if texture.is_some() && self.pitch == 0. {
                 Color32::WHITE
             } else if texture.is_some() {
                 blend(
@@ -102,8 +92,7 @@ impl Sleeve {
                 color,
             }
         };
-        mesh.vertices
-            .push(vertex(self.reflection.unwrap_or(Vec2::ZERO)));
+        mesh.vertices.push(vertex(Vec2::ZERO));
         for corner in 0..4 {
             let dx = if corner == 0 || corner == 3 { 1. } else { -1. };
             let dy = if corner < 2 { 1. } else { -1. };
@@ -121,5 +110,6 @@ impl Sleeve {
     }
 }
 
+mod artwork;
 mod scene;
 pub(super) use scene::{heart_card, scene};

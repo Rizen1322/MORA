@@ -61,6 +61,7 @@ impl Mora {
         ui.add_space(16.);
         let h = if self.shell.compact_rows { 48. } else { 56. };
         let mut play = None;
+        let mut action = None;
         let records = &self.shell.prefs.timeline.records;
         let show_time = self.shell.track_duration;
         for (i, r) in visible_rows(ui, w, records.len(), h) {
@@ -136,31 +137,44 @@ impl Mora {
                 right -= 158.;
                 label(ui, pos2(right, r.center().y), &rec.date, 13., c.text, 150.);
             }
-            let title = track.map_or("Нет в медиатеке", |t| t.title.as_str());
-            let artist = track.map_or("", |t| t.artist.as_str());
-            let hint = if w < 640. {
-                format!("{artist} · {tag}")
+            let title = pos2(left, r.center().y - 9.);
+            let credit = pos2(left, r.center().y + 10.);
+            let color = if active { c.soft } else { c.primary };
+            let width = right - left - 10.;
+            if let Some(t) = track {
+                if motion::text_link(ui, title, &t.title, font("medium", 14.), color, width) {
+                    action = Some((t.clone(), controls::Action::Album));
+                }
+                if let Some(name) = motion::artist_links(ui, credit, t, 12., c.text, width) {
+                    action = Some((t.clone(), controls::Action::NamedArtist(name)));
+                }
+                if w < 640. && !t.artist.is_empty() {
+                    let offset = ui
+                        .painter()
+                        .layout_no_wrap(t.artist.clone(), FontId::proportional(12.), c.text)
+                        .size()
+                        .x;
+                    if width - offset > 32. {
+                        label(
+                            ui,
+                            credit + vec2(offset, 0.),
+                            &format!(" · {tag}"),
+                            12.,
+                            c.text,
+                            width - offset,
+                        );
+                    }
+                }
             } else {
-                artist.into()
-            };
-            medium(
-                ui,
-                pos2(left, r.center().y - 9.),
-                title,
-                14.,
-                if active { c.soft } else { c.primary },
-                right - left - 10.,
-            );
-            label(
-                ui,
-                pos2(left, r.center().y + 10.),
-                &hint,
-                12.,
-                c.text,
-                right - left - 10.,
-            );
+                medium(ui, title, "Нет в медиатеке", 14., color, width);
+                if w < 640. {
+                    label(ui, credit, tag, 12., c.text, width);
+                }
+            }
         }
-        if let Some(t) = play {
+        if let Some((track, cmd)) = action {
+            self.apply_action(track, cmd);
+        } else if let Some(t) = play {
             self.player.start(vec![t], 0);
         }
         if self.shell.prefs.timeline.confirm {

@@ -225,22 +225,33 @@ impl Mora {
         );
         if let Some(t) = self.player.current() {
             let width = area.width() - if has_mix { 528. } else { 244. };
-            let text = format!("{} — {}", t.title, t.artist);
-            bold(ui, top + vec2(80., 47.), &text, 18., colors.primary, width);
-            if !t.artist.is_empty()
-                && hit(
-                    ui,
-                    rect(top + vec2(80., 36.), width, 24.),
-                    "party-artist",
-                    "Открыть исполнителя",
-                )
-                .clicked()
-            {
-                let artist = t.artist.clone();
+            let start = top + vec2(80., 47.);
+            let face = font("bold", 18.);
+            let title = ui
+                .painter()
+                .layout_no_wrap(t.title.clone(), face.clone(), colors.primary);
+            let max = if t.artist.is_empty() {
+                width
+            } else {
+                width * 0.62
+            };
+            let w = title.size().x.min(max);
+            if motion::text_link(ui, start, &t.title, face, colors.primary, max) {
                 self.lyrics.party = false;
-                self.shell.full = false;
-                self.open_tab(collection::Tab::Artists);
-                self.shell.collection.group = Some((artist, String::new()));
+                self.open_track_page(&t.clone());
+            } else if !t.artist.is_empty() {
+                bold(ui, start + vec2(w + 4., 0.), "—", 18., colors.primary, 21.);
+                if let Some(name) = motion::artist_links(
+                    ui,
+                    start + vec2(w + 26., 0.),
+                    t,
+                    18.,
+                    colors.primary,
+                    width - w - 26.,
+                ) {
+                    self.lyrics.party = false;
+                    self.open_track_artist(&t.clone(), &name);
+                }
             }
         }
     }

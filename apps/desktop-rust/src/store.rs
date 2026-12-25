@@ -7,11 +7,14 @@ use crate::{
 mod lyrics;
 mod playlists;
 mod queue;
+mod upgrade;
+pub(crate) use playlists::Archive;
 pub use playlists::{Change, Playlist};
 mod ratings;
 mod reviewed;
 pub mod smart;
 pub(crate) mod statistics;
+mod versions;
 use anyhow::Result;
 pub use ratings::REASONS;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -67,8 +70,10 @@ impl Store {
         } else {
             (Connection::open_in_memory()?, None)
         };
+        upgrade::before_schema(&db, dir.as_deref())?;
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
+        let schema = db.unchecked_transaction()?;
         db.execute_batch("
-            PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,added_at INTEGER NOT NULL,metadata TEXT);
             CREATE TABLE IF NOT EXISTS reactions(track_id TEXT PRIMARY KEY,value INTEGER NOT NULL,updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS catalog(track_id TEXT PRIMARY KEY,metadata TEXT NOT NULL,added_at INTEGER NOT NULL);
@@ -100,6 +105,8 @@ impl Store {
         )? {
             db.execute("ALTER TABLE files ADD COLUMN metadata TEXT", [])?;
         }
+        db.pragma_update(None, "user_version", upgrade::VERSION)?;
+        schema.commit()?;
         Ok(Self {
             accounts: crate::catalog::Accounts::environment(),
             ratings: Default::default(),
@@ -291,10 +298,10 @@ impl Store {
                         }
                     }
                 }
-                return Ok(settings);
+                return upgrade::folders(settings, self.legacy.as_ref());
             }
         }
-        Ok(json!({}))
+        upgrade::folders(json!({}), self.legacy.as_ref())
     }
 
     pub fn save_settings(&self, settings: &Value) -> Result<()> {
@@ -477,6 +484,13 @@ mod tests {
         INSERT INTO reactions VALUES('hidden',-1,8);
         INSERT INTO plays VALUES(1,'one',120,18000,20000,'finished');
         INSERT INTO kv VALUES('settings','{\"automix\":{\"maxStretchPercent\":6}}');").unwrap();
+        let sound = dir.path().join("old.wav");
+        std::fs::write(&sound, []).unwrap();
+        db.execute(
+            "UPDATE track_sources SET path=? WHERE id=1",
+            [sound.to_str().unwrap()],
+        )
+        .unwrap();
         drop(db);
         let before = std::fs::read(&original).unwrap();
         let store = Store::open(Some(dir.path().into())).unwrap();
@@ -488,6 +502,12 @@ mod tests {
         assert_eq!(tracks[0].source, Source::File("new.wav".into()));
         assert_eq!(tracks[0].hash, "new");
         assert_eq!(tracks[0].reaction, 1);
+        assert!(store.has_version(&tracks[0]).unwrap());
+        store.bind_version(&tracks[0], None).unwrap();
+        assert!(!store.has_version(&tracks[0]).unwrap());
+        let old = store.version(&tracks[0]).unwrap().unwrap();
+        assert_eq!(old.source, Source::File(sound));
+        assert_eq!((old.hash.as_str(), old.reaction), ("old", 1));
         let playlist = store.playlists().unwrap().remove(0);
         let items = store.playlist_tracks(&playlist, &tracks).unwrap();
         assert_eq!(items.len(), 4);

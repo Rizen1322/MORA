@@ -34,7 +34,21 @@ impl Tab {
             ),
             _ => ("", ""),
         };
-        name.split(move |c| self == Tab::Genres && c == ';')
+        let names = if self == Tab::Artists {
+            if t.artist_links.is_empty() {
+                motion::artist_names(name)
+            } else {
+                t.artist_links
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect()
+            }
+        } else {
+            vec![name]
+        };
+        names
+            .into_iter()
+            .flat_map(move |s| s.split(move |c| self == Tab::Genres && c == ';'))
             .map(move |s| if self == Tab::Genres { s.trim() } else { s })
             .filter(|s| !s.trim().is_empty())
             .map(move |s| (s, extra))

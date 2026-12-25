@@ -84,6 +84,8 @@ pub struct Track {
     pub reaction: i8,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_links: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yandex_artist: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +144,7 @@ impl Track {
             file_stamp: None,
             reaction: 0,
             artist: String::new(),
+            artist_links: Vec::new(),
             yandex_artist: None,
             soundcloud_artist: None,
             spotify_links: None,
@@ -263,6 +266,21 @@ pub fn read_legacy(
     dir: &Path,
     ids: Option<&[String]>,
 ) -> rusqlite::Result<Vec<Track>> {
+    legacy_rows(db, dir, ids, true)
+}
+pub(crate) fn legacy_original(
+    db: &Connection,
+    dir: &Path,
+    id: &str,
+) -> rusqlite::Result<Option<Track>> {
+    Ok(legacy_rows(db, dir, Some(&[id.to_owned()]), false)?.pop())
+}
+fn legacy_rows(
+    db: &Connection,
+    dir: &Path,
+    ids: Option<&[String]>,
+    bindings: bool,
+) -> rusqlite::Result<Vec<Track>> {
     // Match Library.mediaId: a replacement recording supplies the sound and analysis,
     // while likes, display metadata and history belong to the original track.
     let year = if db.prepare("SELECT year FROM tracks").is_ok() {
@@ -275,19 +293,23 @@ pub fn read_legacy(
                 t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
                 s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved,{year},t.added_at
          FROM tracks t
-         LEFT JOIN track_bindings b ON b.track_id=t.id
+         LEFT JOIN track_bindings b ON ?3 AND b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
          JOIN track_sources s ON s.id=(
              SELECT id FROM track_sources WHERE track_id=m.id AND (path IS NOT NULL OR external_id IS NOT NULL)
              ORDER BY path IS NULL,id LIMIT 1)
          LEFT JOIN reactions r ON r.track_id=t.id
-         LEFT JOIN analysis a ON a.content_hash=m.content_hash AND a.version=? AND a.status='done'
+         LEFT JOIN analysis a ON a.content_hash=m.content_hash AND a.version=?1 AND a.status='done'
          WHERE (?2 IS NULL AND (t.saved=1 OR r.value!=0 OR t.id IN
              (SELECT track_id FROM plays ORDER BY id DESC LIMIT 800)))
              OR t.id IN (SELECT value FROM json_each(?2))
          ORDER BY t.added_at DESC"))?;
     let rows = stmt.query_map(
-        rusqlite::params![ANALYZER, ids.map(|v| serde_json::json!(v).to_string())],
+        rusqlite::params![
+            ANALYZER,
+            ids.map(|v| serde_json::json!(v).to_string()),
+            bindings
+        ],
         |r| {
             let meta = r
                 .get::<_, Option<String>>(16)?

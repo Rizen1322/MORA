@@ -9,6 +9,7 @@ mod mix;
 mod phrase;
 #[cfg(test)]
 mod tests;
+mod versions;
 
 #[derive(Default, Clone)]
 pub(crate) enum View {
@@ -36,6 +37,7 @@ pub struct Lists {
     pub(crate) view: View,
     dialog: Option<dialog::Dialog>,
     pub(super) spotify_picker: Option<(appearance::glass::Glass, bool)>,
+    pub(super) versions: Option<Box<versions::Versions>>,
     mix: Option<mix::Mix>,
     pub(super) arranging: Option<String>,
     backup: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,

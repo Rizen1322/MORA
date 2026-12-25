@@ -3,9 +3,33 @@ use std::ops::Range;
 use tokio::sync::mpsc::{self as channel, UnboundedReceiver};
 
 mod header;
+mod navigation;
 mod rows;
+mod yandex;
+use catalog::yandex::catalogue::Kind;
 
 const SOURCES: [Catalog; 3] = [Catalog::Music, Catalog::YouTube, Catalog::SoundCloud];
+const EXTRA: [Catalog; 3] = [Catalog::Subsonic, Catalog::Jamendo, Catalog::Audius];
+
+fn available(page: Page, a: &catalog::Accounts, spotify: bool) -> bool {
+    match page {
+        Page::Spotify => spotify,
+        Page::Online(Catalog::Yandex) => a.yandex.is_some(),
+        Page::Online(Catalog::Jamendo) => a.jamendo.is_some(),
+        Page::Online(Catalog::Subsonic) => a.subsonic.is_some(),
+        Page::Online(Catalog::Audius) => a.audius.is_some(),
+        _ => true,
+    }
+}
+
+fn sources(a: &catalog::Accounts, spotify: bool) -> impl Iterator<Item = Page> + '_ {
+    SOURCES
+        .into_iter()
+        .map(Page::Online)
+        .chain([Page::Online(Catalog::Yandex), Page::Spotify])
+        .chain(EXTRA.into_iter().map(Page::Online))
+        .filter(move |page| available(*page, a, spotify))
+}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum Scope {
@@ -13,6 +37,9 @@ pub(in crate::ui) enum Scope {
     All,
     Local,
     Lyrics,
+    Yandex(Kind),
+    Likes,
+    Playlists,
 }
 
 enum Slot {
@@ -33,7 +60,7 @@ struct Matches {
 }
 
 enum Batch {
-    Catalog(Catalog, Result<Vec<Track>, String>),
+    Catalog(Page, Result<Vec<Track>, String>),
     Lyrics(Result<Matches, String>),
 }
 
@@ -48,7 +75,10 @@ pub(crate) struct Search {
     mounted: bool,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     rx: Option<UnboundedReceiver<Batch>>,
-    slots: Vec<(Catalog, Slot)>,
+    yandex: yandex::Board,
+    route: Option<navigation::Lookup>,
+    catalog_tx: Option<channel::UnboundedSender<Batch>>,
+    slots: Vec<(Page, Slot)>,
     local: usize,
     lyrics: Option<Result<Matches, String>>,
 }
@@ -56,6 +86,9 @@ pub(crate) struct Search {
 impl Search {
     fn cancel(&mut self) {
         self.rx = None;
+        self.catalog_tx = None;
+        self.yandex = Default::default();
+        self.route = None;
         for task in self.tasks.drain(..) {
             task.abort();
         }
@@ -81,11 +114,12 @@ impl Search {
     }
 
     pub(in crate::ui) fn submitted(&self) -> bool {
-        self.rx.is_some() || self.deadline.is_some()
+        self.rx.is_some() || self.deadline.is_some() || self.yandex.view.is_some()
     }
 
     pub(in crate::ui) fn loading(&self) -> bool {
         self.deadline.is_some()
+            || self.yandex.pending.is_some()
             || self
                 .slots
                 .iter()
@@ -116,6 +150,46 @@ impl Search {
             ui.scroll_to_rect(rect(top, ui.available_width(), height), None);
         }
         (selected, self.activate)
+    }
+
+    fn load_source(
+        &mut self,
+        kind: Page,
+        q: &str,
+        accounts: &catalog::Accounts,
+        spotify: Option<&spotify::Api>,
+        ctx: &Context,
+    ) {
+        let Some(tx) = self.catalog_tx.clone() else {
+            return;
+        };
+        if let Some((_, slot)) = self.slots.iter_mut().find(|(k, _)| *k == kind) {
+            if !matches!(slot, Slot::Failed(_)) {
+                return;
+            }
+            *slot = Slot::Waiting;
+        } else {
+            self.slots.push((kind, Slot::Waiting));
+        }
+        let ctx = ctx.clone();
+        let spotify = spotify.cloned();
+        let accounts = accounts.clone();
+        let q = q.trim().to_owned();
+        self.tasks.retain(|task| !task.is_finished());
+        self.tasks.push(tokio::spawn(async move {
+            let items = match (kind, spotify) {
+                (Page::Online(catalog), _) => catalog::search(catalog, &q, &accounts).await,
+                (Page::Spotify, Some(api)) => api
+                    .browse(&spotify::View::query(spotify::Kind::Track, &q), None)
+                    .await
+                    .map(|page| page.tracks),
+                _ => return,
+            }
+            .map_err(|e| e.to_string());
+            if tx.send(Batch::Catalog(kind, items)).is_ok() {
+                ctx.request_repaint();
+            }
+        }));
     }
 
     fn poll(&mut self, results: &mut Vec<Track>) {
@@ -277,35 +351,41 @@ impl Mora {
         if search.scope == Scope::Local {
             return;
         }
-        for kind in SOURCES {
-            let tx = tx.clone();
-            let ctx = ctx.clone();
-            let accounts = self.store.accounts.clone();
-            let q = q.to_string();
-            search.slots.push((kind, Slot::Waiting));
-            search.tasks.push(tokio::spawn(async move {
-                let items = catalog::search(kind, &q, &accounts)
-                    .await
-                    .map_err(|e| e.to_string());
-                if tx.send(Batch::Catalog(kind, items)).is_ok() {
-                    ctx.request_repaint();
-                }
-            }));
+        search.catalog_tx = Some(tx);
+        for kind in sources(&self.store.accounts, self.player.spotify.is_some()) {
+            search.load_source(
+                kind,
+                q,
+                &self.store.accounts,
+                self.player.spotify.as_ref().map(|p| &p.api),
+                ctx,
+            );
         }
     }
 
     fn choose_scope(&mut self, ctx: &Context, page: Page, scope: Scope) {
+        if !available(page, &self.store.accounts, self.player.spotify.is_some()) {
+            if page == Page::Online(Catalog::Yandex) {
+                self.connect_yandex();
+            } else if page == Page::Spotify {
+                self.connect_spotify();
+            } else {
+                self.open_sources();
+            }
+            return;
+        }
         if self.page != page {
             let q = self.query.clone();
             self.switch_page(page);
             self.query = q;
         }
+        if self.shell.search.scope != scope && page == Page::Online(Catalog::Yandex) {
+            self.pending = None;
+        }
         self.shell.search.scope = scope;
         let load = match page {
             Page::Spotify => self.player.spotify.is_some(),
-            Page::Online(Catalog::Yandex) => {
-                self.store.accounts.yandex.is_some() && !self.query.trim().is_empty()
-            }
+            Page::Online(Catalog::Yandex) => self.store.accounts.yandex.is_some(),
             Page::Online(Catalog::Jamendo) => self.store.accounts.jamendo.is_some(),
             Page::Online(Catalog::Subsonic) => self.store.accounts.subsonic.is_some(),
             Page::Online(Catalog::Audius) | Page::Search => true,
@@ -316,9 +396,35 @@ impl Mora {
         }
     }
 
+    pub(in crate::ui) fn reset_unavailable_search(&mut self) {
+        if !available(
+            self.page,
+            &self.store.accounts,
+            self.player.spotify.is_some(),
+        ) {
+            self.switch_page(Page::Search);
+            self.shell.search.leave();
+        } else if self
+            .shell
+            .search
+            .slots
+            .iter()
+            .any(|(page, _)| !available(*page, &self.store.accounts, self.player.spotify.is_some()))
+        {
+            self.shell.search.leave();
+            self.results.clear();
+            self.query.clear();
+        }
+    }
+
     pub(in crate::ui) fn search_page(&mut self, ui: &mut Ui) {
-        self.search_header(ui);
+        if self.page != Page::Online(Catalog::Yandex) || !self.yandex_detail_open() {
+            self.search_header(ui);
+        }
         self.shell.search.rows = 0;
+        if self.page == Page::Online(Catalog::Yandex) {
+            return self.yandex_results(ui);
+        }
         if self.page != Page::Search {
             self.provider_results(ui);
             return;
@@ -384,22 +490,78 @@ mod tests {
         let mut search = Search::default();
         let (tx, rx) = channel::unbounded_channel();
         search.rx = Some(rx);
-        search.slots = SOURCES.iter().map(|k| (*k, Slot::Waiting)).collect();
+        search.slots = SOURCES
+            .iter()
+            .map(|k| (Page::Online(*k), Slot::Waiting))
+            .collect();
         let mut results = vec![song()];
-        tx.send(Batch::Catalog(Catalog::SoundCloud, Ok(vec![song()])))
-            .unwrap();
-        tx.send(Batch::Catalog(Catalog::Music, Err("offline".into())))
-            .unwrap();
+        tx.send(Batch::Catalog(
+            Page::Online(Catalog::SoundCloud),
+            Ok(vec![song()]),
+        ))
+        .unwrap();
+        tx.send(Batch::Catalog(
+            Page::Online(Catalog::Music),
+            Err("offline".into()),
+        ))
+        .unwrap();
         search.poll(&mut results);
         assert!(matches!(search.slots[0].1, Slot::Failed(_)));
         assert!(matches!(search.slots[1].1, Slot::Waiting));
         assert!(matches!(&search.slots[2].1,Slot::Ready(r) if *r==(1..2)));
-        tx.send(Batch::Catalog(Catalog::YouTube, Ok(vec![song()])))
-            .unwrap();
+        tx.send(Batch::Catalog(
+            Page::Online(Catalog::YouTube),
+            Ok(vec![song()]),
+        ))
+        .unwrap();
         search.leave();
         search.poll(&mut results);
         assert!(tx.is_closed());
         assert_eq!(results.len(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retry_only_replaces_the_failed_source() {
+        let (tx, rx) = channel::unbounded_channel();
+        let mut search = Search {
+            catalog_tx: Some(tx.clone()),
+            rx: Some(rx),
+            slots: vec![
+                (Page::Online(Catalog::Music), Slot::Ready(1..2)),
+                (
+                    Page::Online(Catalog::YouTube),
+                    Slot::Failed("offline".into()),
+                ),
+                (Page::Online(Catalog::SoundCloud), Slot::Waiting),
+            ],
+            local: 1,
+            ..Default::default()
+        };
+        // Do not yield to the network task. Inject the retry reply and cancel before polling it.
+        for kind in SOURCES {
+            search.load_source(
+                Page::Online(kind),
+                "fixture",
+                &Default::default(),
+                None,
+                &Context::default(),
+            );
+        }
+        assert_eq!(search.tasks.len(), 1);
+        assert!(matches!(search.slots[1].1, Slot::Waiting));
+        let mut results = vec![song(), song()];
+        tx.send(Batch::Catalog(
+            Page::Online(Catalog::YouTube),
+            Ok(vec![song()]),
+        ))
+        .unwrap();
+        search.poll(&mut results);
+        assert_eq!(search.local, 1);
+        assert!(matches!(&search.slots[0].1,Slot::Ready(r) if *r==(1..2)));
+        assert!(matches!(&search.slots[1].1,Slot::Ready(r) if *r==(2..3)));
+        assert!(matches!(search.slots[2].1, Slot::Waiting));
+        search.leave();
+        assert!(tx.is_closed());
     }
 
     #[test]

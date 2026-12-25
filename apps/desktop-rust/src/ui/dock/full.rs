@@ -1,5 +1,16 @@
 use super::*;
 
+// Keep layout and hit targets inside their cells. The glow around Play and
+// the live indicator extends into the padding, even in a shortened row.
+fn block_clip(key: &str, r: Rect, viewport: Rect) -> Rect {
+    let paint = match key {
+        "meta" => r.expand2(vec2(10., 0.)),
+        "transport" => r.expand(36.),
+        _ => r,
+    };
+    paint.intersect(viewport)
+}
+
 impl Mora {
     pub(in crate::ui) fn full_player(&mut self, ctx: &Context, cover: f32, layer: f32, queue: f32) {
         if self.lyrics.party {
@@ -312,7 +323,7 @@ impl Mora {
             for (key, cell) in cells {
                 let r = cell.translate(origin.to_vec2());
                 let mut cell = ui.new_child(UiBuilder::new().id_salt(&key).max_rect(r));
-                cell.set_clip_rect(r.intersect(ui.clip_rect()));
+                cell.set_clip_rect(block_clip(&key, r, ui.clip_rect()));
                 appearance::mark(ui, player, &key, r);
                 let ui = &mut cell;
                 match key.as_str() {
@@ -325,7 +336,10 @@ impl Mora {
                     ),
                     "scrubber" if r.width() < 153. => self.seekbar(ui, r.center(), r.width() - 16.),
                     "scrubber" => self.seekbar(ui, r.center() + vec2(0., 7.), r.width() - 96.),
-                    "transport" => self.playback_keys(ui, r.center() - vec2(0., 2.5), true, beat),
+                    "transport" => {
+                        let lift = ((r.height() - 64.) * 0.5).clamp(0., 2.5);
+                        self.playback_keys(ui, r.center() - vec2(0., lift), true, beat);
+                    }
                     "extras" => {
                         ui.painter()
                             .hline(r.x_range(), r.top(), Stroke::new(1_f32, c.line));
@@ -420,13 +434,9 @@ impl Mora {
         let p = pos2(x, r.top() + 30. + (1. - show) * 9.);
         let title_rect = title.rect.translate(p.to_vec2());
         let album = !t.album.is_empty();
-        let mut album_link = false;
-        let mut color = c.primary;
-        if album {
-            let resp = hit(ui, title_rect, "track-album", "Открыть альбом");
-            album_link = resp.clicked();
-            color = blend(c.primary, c.soft, motion::hover(&resp));
-        }
+        let resp = hit(ui, title_rect, "track-album", "Открыть трек");
+        let mut album_link = resp.clicked();
+        let color = blend(c.primary, c.soft, motion::hover(&resp));
         let mut part = ui.new_child(UiBuilder::new().max_rect(r));
         part.multiply_opacity(show);
         part.painter()
@@ -452,19 +462,12 @@ impl Mora {
         } else {
             x
         };
-        let artist = hit(
-            ui,
-            rect(pos2(x, y - 12.), artist_width, 24.),
-            "track-artist",
-            "Открыть исполнителя",
-        );
-        let text = blend(c.text, c.primary, motion::hover(&artist));
-        label(
+        let artist = motion::artist_links(
             ui,
             pos2(x, y),
-            &t.artist,
+            t,
             size,
-            text.gamma_multiply(late),
+            c.text.gamma_multiply(late),
             artist_width + 1.,
         );
         if album_width > 0. {
@@ -485,13 +488,9 @@ impl Mora {
             );
         }
         if album_link {
-            self.shell.full = false;
-            self.open_album(t.album.clone(), home::album_artist(t).into());
-        } else if artist.clicked() {
-            let artist = t.artist.clone();
-            self.shell.full = false;
-            self.open_tab(collection::Tab::Artists);
-            self.shell.collection.group = Some((artist, String::new()));
+            self.open_track_page(&t.clone());
+        } else if let Some(name) = artist {
+            self.open_track_artist(&t.clone(), &name);
         }
     }
 
@@ -534,22 +533,16 @@ impl Mora {
             if mixing { c.glow } else { c.muted },
             r.width() - 117.,
         );
-        bold(
+        let title = motion::text_link(
             &row,
             p + vec2(0., 21.),
             &next.title,
-            14.,
+            font("bold", 14.),
             c.primary,
             r.width() - 117.,
         );
-        label(
-            &row,
-            p + vec2(0., 43.),
-            &next.artist,
-            12.,
-            c.text,
-            r.width() - 117.,
-        );
+        let artist =
+            motion::artist_links(&row, p + vec2(0., 43.), next, 12., c.text, r.width() - 117.);
         glyph(
             ui,
             r.right_center() - vec2(21. - k * 3., 0.),
@@ -557,7 +550,11 @@ impl Mora {
             14.,
             c.muted,
         );
-        if resp.clicked() {
+        if title {
+            self.open_track_page(&next.clone());
+        } else if let Some(name) = artist {
+            self.open_track_artist(&next.clone(), &name);
+        } else if resp.clicked() {
             self.show_queue(true);
         }
     }
@@ -641,5 +638,41 @@ impl Mora {
             popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| self.mix_menu(ui),
         );
+    }
+}
+
+#[test]
+fn player_glow_survives_short_cells_and_small_windows() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    let viewport = rect(Pos2::ZERO, 900., 600.);
+    for height in [42., 64., 95., 168.] {
+        let r = Rect::from_center_size(viewport.center(), vec2(380., height));
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let mut cell = ui.new_child(UiBuilder::new().max_rect(r));
+                    cell.set_clip_rect(block_clip("transport", r, ui.clip_rect()));
+                    app.playback_keys(&mut cell, r.center(), true, 1.);
+                });
+            },
+        );
+        let shadow = out
+            .shapes
+            .iter()
+            .find(|item| matches!(&item.shape, Shape::Rect(s) if s.blur_width > 8.))
+            .expect("play button glow");
+        assert!(
+            shadow
+                .clip_rect
+                .contains_rect(shadow.shape.visual_bounding_rect())
+        );
+        let dot = Rect::from_center_size(r.min + vec2(3., 10.), Vec2::splat(18.));
+        assert!(block_clip("meta", r, viewport).contains_rect(dot));
     }
 }

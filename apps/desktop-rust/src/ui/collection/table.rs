@@ -124,35 +124,51 @@ impl Columns {
         }
     }
 
-    fn metadata(&self, ui: &Ui, r: Rect, t: &Track, fav: bool, active: bool) {
+    fn metadata(
+        &self,
+        ui: &Ui,
+        r: Rect,
+        t: &Track,
+        fav: bool,
+        active: bool,
+        links: bool,
+    ) -> Option<controls::Action> {
         let colors = palette(ui.ctx());
         let p = r.left_center();
         let x = self.title;
-        medium(
-            ui,
-            p + vec2(x, -10.),
-            &t.title,
-            15.,
-            if active { colors.soft } else { colors.primary },
-            self.album - x - 12.,
-        );
-        label(
-            ui,
-            p + vec2(x, 10.),
-            &t.artist,
-            13.,
-            colors.text,
-            self.album - x - 12.,
-        );
+        let mut action = None;
+        let width = self.album - x - 12.;
+        let title = p + vec2(x, -10.);
+        let artist = p + vec2(x, 10.);
+        let color = if active { colors.soft } else { colors.primary };
+        if links {
+            if motion::text_link(ui, title, &t.title, font("medium", 15.), color, width) {
+                action = Some(controls::Action::Album);
+            }
+            if let Some(name) = motion::artist_links(ui, artist, t, 13., colors.text, width) {
+                action = Some(controls::Action::NamedArtist(name));
+            }
+        } else {
+            medium(ui, title, &t.title, 15., color, width);
+            label(ui, artist, &t.artist, 13., colors.text, width);
+        }
         if self.album < self.beat {
-            label(
-                ui,
-                p + vec2(self.album, 0.),
-                &t.album,
-                13.,
-                colors.text,
-                self.beat - self.album - 15.,
-            );
+            let album = p + vec2(self.album, 0.);
+            let width = self.beat - self.album - 15.;
+            if links {
+                if motion::text_link(
+                    ui,
+                    album,
+                    &t.album,
+                    FontId::proportional(13.),
+                    colors.text,
+                    width,
+                ) {
+                    action = Some(controls::Action::Album);
+                }
+            } else {
+                label(ui, album, &t.album, 13., colors.text, width);
+            }
         }
         if self.beat < self.date {
             let text = if !t.available {
@@ -188,6 +204,7 @@ impl Columns {
                 51.,
             );
         }
+        action
     }
 }
 
@@ -199,8 +216,6 @@ enum Pick {
     Hide,
     One(usize, controls::Action),
     HideOne(usize),
-    Album(usize),
-    Artist(usize),
 }
 
 fn selection(
@@ -473,7 +488,16 @@ impl Mora {
                     true,
                 );
             }
-            columns.metadata(ui, r, t, fav, active);
+            if let Some(action) = columns.metadata(
+                ui,
+                r,
+                t,
+                fav,
+                active,
+                self.shell.collection.selection.is_none(),
+            ) {
+                event = Some(Pick::One(j, action));
+            }
             if area.clicked() {
                 if let Some(ids) = &mut self.shell.collection.selection {
                     if !ids.remove(&t.id) {
@@ -488,47 +512,6 @@ impl Mora {
                         event = Some(if active { Pick::Toggle } else { Pick::Play(i) });
                     } else if area.double_clicked() {
                         event = Some(Pick::Play(i));
-                    }
-                }
-            }
-            if self.shell.collection.selection.is_none() {
-                for (offset, width, top, name, cmd) in [
-                    (
-                        columns.title,
-                        columns.album - columns.title - 12.,
-                        row_height * 0.5,
-                        &t.artist,
-                        Pick::Artist(j),
-                    ),
-                    (
-                        columns.album,
-                        columns.beat - columns.album - 15.,
-                        row_height * 0.5 - 10.,
-                        &t.album,
-                        Pick::Album(j),
-                    ),
-                ] {
-                    if width <= 0. || name.is_empty() {
-                        continue;
-                    }
-                    let width = width.min(
-                        ui.painter()
-                            .layout_no_wrap(name.clone(), FontId::proportional(13.), colors.text)
-                            .size()
-                            .x,
-                    );
-                    let link = rect(r.min + vec2(offset, top), width, 20.);
-                    let resp = hit(ui, link, ("collection-link", i, top as u8), name);
-                    let hover = motion::hover(&resp);
-                    if hover > 0. {
-                        ui.painter().hline(
-                            link.x_range(),
-                            link.bottom(),
-                            Stroke::new(1_f32, colors.soft.gamma_multiply(hover)),
-                        );
-                    }
-                    if resp.clicked() {
-                        event = Some(cmd);
                     }
                 }
             }
@@ -655,14 +638,6 @@ impl Mora {
                     self.player.enqueue(t.clone(), false);
                 }
                 self.shell.collection.selection = None;
-            }
-            Some(Pick::Album(j)) => {
-                self.open_album(list[j].album.clone(), home::album_artist(&list[j]).into())
-            }
-            Some(Pick::Artist(j)) => {
-                let name = list[j].artist.clone();
-                self.open_tab(Tab::Artists);
-                self.shell.collection.group = Some((name, String::new()));
             }
             None => {}
         }
