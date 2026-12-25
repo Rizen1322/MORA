@@ -68,12 +68,12 @@ mod windows {
     use super::*;
     use crate::i18n::tr;
     use crate::ui::{
-        bold, glyph, label,
+        glyph,
         palette::palette,
         rect,
-        theme::{row, solid_button},
+        theme::{bold, row, solid_button},
     };
-    use eframe::egui::{self, Color32, Context, Frame, Id, Key, Modifiers, Modal, Stroke, ViewportCommand, epaint, vec2};
+    use eframe::egui::{self, Color32, Context, Frame, Id, Key, Modifiers, Modal, Rect, Stroke, ViewportCommand, epaint, vec2};
     use egui_phosphor::regular as icon;
     use sha2::{Digest, Sha512};
     use std::{
@@ -189,6 +189,13 @@ mod windows {
     }
 
     impl Updates {
+        pub fn new(auto_update: bool) -> Self {
+            Self {
+                auto_update,
+                ..Default::default()
+            }
+        }
+
         pub fn installed() -> bool {
             std::env::current_exe()
                 .ok()

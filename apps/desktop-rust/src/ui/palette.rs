@@ -13,7 +13,7 @@ pub(crate) enum Mode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Palette {
+pub(crate) struct Palette {
     pub mode: Mode,
     pub bg: Color32,
     pub panel: Color32,

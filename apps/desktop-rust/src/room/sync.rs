@@ -59,8 +59,9 @@ pub(super) fn share(t: &Track) -> Option<Value> {
     } else {
         format!("{source}:{id}")
     };
+    let cover = t.cover.as_deref().and_then(crate::discord::public_cover);
     Some(
-        json!({"trackId":track_id,"title":title,"artist":artist,"album":metadata(&t.album,path),"duration":t.duration,"source":source,"externalId":(!id.is_empty()).then_some(id)}),
+        json!({"trackId":track_id,"title":title,"artist":artist,"album":metadata(&t.album,path),"duration":t.duration,"source":source,"externalId":(!id.is_empty()).then_some(id),"coverUrl":cover}),
     )
 }
 
@@ -108,6 +109,13 @@ impl Song {
             t.artist = self.artist.clone();
             t.album = self.album.clone();
             t.duration = self.duration.unwrap_or_default().clamp(0., 86400.);
+            if t.cover.is_none() {
+                t.cover = self
+                    .cover_url
+                    .as_deref()
+                    .and_then(crate::discord::public_cover)
+                    .map(str::to_owned);
+            }
             t.unsaved = true;
         }
         candidate

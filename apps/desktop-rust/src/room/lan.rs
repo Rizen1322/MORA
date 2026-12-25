@@ -25,6 +25,7 @@ type Shared = Arc<Mutex<state::State>>;
 
 pub(super) struct Server {
     address: String,
+    addresses: Vec<String>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -39,38 +40,67 @@ impl Drop for Server {
 impl Server {
     pub fn start() -> Result<Self, String> {
         // connect() only asks the OS for the outbound interface. No datagram
-        // is sent. Never bind a wildcard, a public interface or a remote port.
-        let private = (|| {
-            let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-            route.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-            match route.local_addr().ok()? {
-                SocketAddr::V4(a) if a.ip().is_private() => Some(*a.ip()),
-                _ => None,
+        // is sent. Probe standard LAN, Radmin VPN (26.x.x.x) and Tailscale (100.64.x.x).
+        let mut extras = Vec::new();
+        for target in [
+            Ipv4Addr::new(192, 0, 2, 1),
+            Ipv4Addr::new(26, 0, 0, 1),
+            Ipv4Addr::new(100, 64, 0, 1),
+        ] {
+            if let Ok(route) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+                && route.connect((target, 9)).is_ok()
+                && let Ok(SocketAddr::V4(a)) = route.local_addr()
+            {
+                let ip = *a.ip();
+                if !ip.is_loopback() && is_lan_or_vpn(ip) && !extras.contains(&ip) {
+                    extras.push(ip);
+                }
             }
-        })();
-        Self::listen(38765, private)
+        }
+        Self::listen(38765, extras)
             .map_err(|_| "Порт локальной комнаты занят или недоступен.".into())
     }
 
-    fn listen(port: u16, private: Option<Ipv4Addr>) -> std::io::Result<Self> {
+    fn listen(port: u16, extras: impl IntoIterator<Item = Ipv4Addr>) -> std::io::Result<Self> {
         let state = Shared::default();
         let mut tasks = Vec::new();
         let mut address = String::new();
+        let mut addresses = Vec::new();
         let mut listeners = Vec::new();
-        for ip in std::iter::once(Ipv4Addr::LOCALHOST).chain(private) {
-            let socket = std::net::TcpListener::bind((ip, port))?;
-            socket.set_nonblocking(true)?;
-            address = format!("http://{}", socket.local_addr()?);
-            listeners.push(TcpListener::from_std(socket)?);
+        let local_sock = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        local_sock.set_nonblocking(true)?;
+        address = format!("http://{}", local_sock.local_addr()?);
+        listeners.push(TcpListener::from_std(local_sock)?);
+        for ip in extras {
+            if let Ok(sock) = std::net::TcpListener::bind((ip, port))
+                && sock.set_nonblocking(true).is_ok()
+                && let Ok(addr) = sock.local_addr()
+                && let Ok(listener) = TcpListener::from_std(sock)
+            {
+                let url = format!("http://{addr}");
+                if addresses.is_empty() {
+                    address = url.clone();
+                }
+                addresses.push(url);
+                listeners.push(listener);
+            }
         }
         for listener in listeners {
             tasks.push(tokio::spawn(serve(listener, state.clone())));
         }
-        Ok(Self { address, tasks })
+        Ok(Self {
+            address,
+            addresses,
+            tasks,
+        })
     }
 
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    pub fn addresses(&self) -> &[String] {
+        &self.addresses
     }
 
     pub fn running(&self) -> bool {
@@ -90,7 +120,7 @@ async fn serve(listener: TcpListener, state: Shared) {
             result = listener.accept(), if connections.len() < 32 => {
                 let Ok((stream, SocketAddr::V4(peer))) = result else { break };
                 let local = peer.ip().is_loopback();
-                if !local && !peer.ip().is_private() { continue; }
+                if !is_lan_or_vpn(*peer.ip()) { continue; }
                 let state = state.clone();
                 connections.spawn(async move {
                     let service = service_fn(move |request| respond(request, state.clone(), local));

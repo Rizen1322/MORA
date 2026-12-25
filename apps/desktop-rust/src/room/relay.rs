@@ -9,6 +9,15 @@ pub fn valid_code(code: &str) -> bool {
     (4..=10).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_alphanumeric())
 }
 
+pub(super) fn is_lan_or_vpn(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || o[0] == 26 // Radmin VPN (26.0.0.0/8)
+        || o[0] == 25 // Hamachi (25.0.0.0/8)
+        || (o[0] == 100 && (64..=127).contains(&o[1])) // Tailscale / CGNAT (100.64.0.0/10)
+}
+
 #[derive(Clone)]
 pub(super) struct Relay {
     base: String,
@@ -33,7 +42,7 @@ impl Relay {
             || host == "[::1]"
             || host
                 .parse::<std::net::Ipv4Addr>()
-                .is_ok_and(|ip| ip.is_loopback() || ip.is_private());
+                .is_ok_and(is_lan_or_vpn);
         if (!local && url.scheme() != "https")
             || (local && (!private || !matches!(url.scheme(), "http" | "https")))
             || !url.username().is_empty()
@@ -208,4 +217,6 @@ pub struct Song {
     pub external_id: Option<String>,
     pub album: String,
     pub duration: Option<f32>,
+    #[serde(alias = "coverUrl", alias = "cover")]
+    pub cover_url: Option<String>,
 }

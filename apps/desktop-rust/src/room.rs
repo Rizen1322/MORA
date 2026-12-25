@@ -69,6 +69,7 @@ pub struct Session {
     pub unavailable: bool,
     pub ping: i64,
     pub reconnecting: bool,
+    consecutive_errors: u8,
     pub expanded: bool,
     pub give_host: Option<String>,
     pub draft: String,
@@ -192,6 +193,40 @@ impl Session {
 }
 
 impl Room {
+    pub fn leave_now(&mut self, transfer: bool) {
+        self.pending = None;
+        self.notice.clear();
+        self.confirm_stop = false;
+        let Some(s) = self.session.take() else {
+            return;
+        };
+        let host = s.host();
+        if host && !transfer && self.uses_local_server() {
+            self.lan = None;
+        }
+        let (kind, mut body) = if host && !transfer {
+            ("close", json!({"memberId": s.member_id, "code": s.view.code}))
+        } else {
+            ("leave", json!({"memberId": s.member_id, "code": s.view.code, "transfer": transfer}))
+        };
+        if kind == "close"
+            && let Some(token) = s.token
+        {
+            body["hostToken"] = json!(token);
+        }
+        let call = Call {
+            path: format!("{}/{kind}", s.view.code),
+            member_id: s.member_id,
+            body: Some(body),
+        };
+        let relay = s.relay;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = relay.request(call).await;
+            });
+        }
+    }
+
     pub fn active_code(&self) -> Option<&str> {
         self.session.as_ref().map(|s| s.view.code.as_str())
     }
@@ -223,6 +258,12 @@ impl Room {
             .as_ref()
             .map(lan::Server::address)
             .filter(|s| !s.starts_with("http://127."))
+    }
+    pub fn addresses(&self) -> &[String] {
+        if !self.uses_local_server() {
+            return &[];
+        }
+        self.lan.as_ref().map_or(&[], lan::Server::addresses)
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
@@ -324,9 +365,17 @@ impl Room {
                 self.notice = failure.message().to_string();
                 if let Some(s) = self.session.as_mut() {
                     if matches!(kind, "" | "sync") {
-                        s.reconnecting = true;
+                        s.consecutive_errors = s.consecutive_errors.saturating_add(1);
+                        if s.consecutive_errors >= 2 {
+                            s.reconnecting = true;
+                        }
                         s.sent = None;
-                        s.tick = Instant::now() + Duration::from_secs(1);
+                        let delay_ms = if matches!(failure, Failure::Status(429)) {
+                            2500
+                        } else {
+                            1200
+                        };
+                        s.tick = Instant::now() + Duration::from_millis(delay_ms);
                     }
                     if matches!(failure, Failure::Status(404)) || matches!(kind, "close" | "leave")
                     {
@@ -433,6 +482,7 @@ impl Room {
                 search: String::new(),
                 suggestions: None,
                 reconnecting: false,
+                consecutive_errors: 0,
                 tick: Instant::now(),
             };
             session.follow(player, tracks);
@@ -464,13 +514,14 @@ impl Room {
             s.token = None
         }
         s.reconnecting = false;
+        s.consecutive_errors = 0;
         s.ping = reply.rtt_ms;
         if let Some(x) = reply.offset {
             s.update_offset(x, reply.rtt_ms);
         }
         s.apply(view, player, tracks);
         if kind.is_empty() {
-            let interval_ms = if s.view.playback.playing { 500 } else { 750 };
+            let interval_ms = if s.view.playback.playing { 800 } else { 1200 };
             s.tick = Instant::now() + Duration::from_millis(interval_ms);
         }
         Ok(())

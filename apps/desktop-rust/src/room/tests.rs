@@ -355,3 +355,34 @@ fn listener_snaps_immediately_after_loading_and_respects_seek_cooldown() {
     s.follow(&mut player, &[song]);
     assert!(s.was_loading);
 }
+
+#[test]
+fn public_cover_shares_and_restores_while_leave_now_exits_immediately() {
+    let mut t = fixture("cover-demo", "Трек");
+    t.source = Source::Remote(Catalog::Yandex, "12345".into());
+    t.cover = Some("https://avatars.yandex.net/get-music-content/1/2/400x400".into());
+    let shared = sync::share(&t).unwrap();
+    assert_eq!(
+        shared["coverUrl"],
+        "https://avatars.yandex.net/get-music-content/1/2/400x400"
+    );
+    let song: Song = serde_json::from_value(shared).unwrap();
+    let resolved = song.resolve(&[], false).unwrap();
+    assert_eq!(
+        resolved.cover.as_deref(),
+        Some("https://avatars.yandex.net/get-music-content/1/2/400x400")
+    );
+
+    let mut room = Room::default();
+    let mut player = Playback::new(&Value::Null);
+    attach(&mut room, &mut player, false);
+    room.pending = Some(pending(""));
+    room.leave_now(false);
+    assert!(room.session.is_none());
+    assert!(!room.busy());
+
+    assert!(Relay::new("http://26.12.34.56:38765", true).is_ok());
+    assert!(Relay::new("26.12.34.56:38765", true).is_ok());
+    assert!(Relay::new("http://100.80.1.2:38765", true).is_ok());
+    assert!(Relay::new("http://8.8.8.8:38765", true).is_err());
+}

@@ -21,6 +21,7 @@ unsafe extern "system" fn tick(hwnd: HWND, _: u32, _: usize, _: u32) {
 pub(crate) struct Tray {
     hwnd: isize,
     pub(crate) hidden: bool,
+    timer_ms: u32,
     icon: TrayIcon,
     events: Receiver<String>,
     title: MenuItem,
@@ -40,6 +41,7 @@ impl Tray {
                 KillTimer(self.hwnd as HWND, Self::TIMER);
             }
             self.hidden = false;
+            self.timer_ms = 0;
         }
     }
 
@@ -122,6 +124,7 @@ impl Tray {
         Some(Self {
             hwnd: handle.hwnd.get(),
             hidden: false,
+            timer_ms: 0,
             icon,
             events,
             title,
@@ -139,11 +142,34 @@ impl Mora {
         let Some(tray) = &mut self.tray else { return };
         if self.close_to_tray && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            tray.hidden = unsafe { SetTimer(tray.hwnd as HWND, Tray::TIMER, 100, Some(tick)) } != 0;
+            let desired = if !self.player.paused
+                || self.player.loading()
+                || self.shell.room.session.is_some()
+            {
+                250
+            } else {
+                1000
+            };
+            tray.hidden = unsafe { SetTimer(tray.hwnd as HWND, Tray::TIMER, desired, Some(tick)) } != 0;
             if tray.hidden {
+                tray.timer_ms = desired;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             } else {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        } else if tray.hidden {
+            let desired = if !self.player.paused
+                || self.player.loading()
+                || self.shell.room.session.is_some()
+            {
+                250
+            } else {
+                1000
+            };
+            if tray.timer_ms != desired
+                && unsafe { SetTimer(tray.hwnd as HWND, Tray::TIMER, desired, Some(tick)) } != 0
+            {
+                tray.timer_ms = desired;
             }
         }
         let current = self.player.current();

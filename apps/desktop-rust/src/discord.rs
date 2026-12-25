@@ -168,7 +168,7 @@ fn display(value: &str, fallback: &str) -> String {
     s
 }
 
-fn public_cover(raw: &str) -> Option<&str> {
+pub(crate) fn public_cover(raw: &str) -> Option<&str> {
     let url = reqwest::Url::parse(raw).ok()?;
     let host = url.host_str()?;
     let public = [

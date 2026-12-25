@@ -11,7 +11,7 @@ mod postcard;
 mod preferences;
 mod room;
 mod shell;
-mod theme;
+pub(crate) mod theme;
 #[cfg(windows)]
 pub(crate) mod tray;
 mod typefaces;
@@ -26,7 +26,7 @@ mod service;
 mod sound;
 use egui_phosphor::regular as icon;
 pub use lists::Lists;
-mod palette;
+pub(crate) mod palette;
 use palette::*;
 mod appearance;
 

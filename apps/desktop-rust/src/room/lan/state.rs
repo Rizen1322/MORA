@@ -49,6 +49,10 @@ fn song(data: &Value) -> Option<Song> {
             .as_str()
             .filter(|s| s.len() <= 128)
             .map(str::to_owned),
+        cover_url: data["coverUrl"]
+            .as_str()
+            .and_then(crate::discord::public_cover)
+            .map(str::to_owned),
     };
     if track.source.as_deref() == Some("local") {
         return Some(Song {

@@ -31,6 +31,14 @@ fn stage(app: &mut Mora, ui: &mut Ui, s: &mut Session) {
         .filter(|t| t.title == p.song.title && t.artist == p.song.artist)
     {
         app.cover(ui, t, r.min, h);
+    } else if let Some(cover) = p.song.cover_url.as_deref().and_then(crate::discord::public_cover) {
+        let mut preview = Track::new(
+            format!("room-art:{}", p.song.title),
+            crate::library::Source::File(Default::default()),
+            p.song.title.clone(),
+        );
+        preview.cover = Some(cover.to_owned());
+        app.cover(ui, &preview, r.min, h);
     } else {
         ui.painter().rect_filled(art, 14, c.control);
         glyph(ui, art.center(), icon::MUSIC_NOTES, h * 0.36, c.text);

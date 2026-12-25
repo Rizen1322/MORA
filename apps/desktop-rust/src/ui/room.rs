@@ -62,11 +62,13 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
     ui.set_max_width(ui.available_width().min(1240.));
     let c = palette(ui.ctx());
     let local = room.local;
-    let address = room.address().map(str::to_owned);
+    let addresses: Vec<String> = room.addresses().to_vec();
+    let address = addresses.first().cloned();
     let Some(s) = room.session.as_mut() else {
         return;
     };
     let host = s.host();
+    let mut leave_action: Option<bool> = None;
     frame(ui, 15).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
@@ -178,7 +180,7 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                 if host { "Закрыть" } else { "Выйти" },
                 false,
             ) {
-                s.action(if host { "close" } else { "leave" }, json!({}))
+                leave_action = Some(false);
             }
         });
         if host
@@ -198,12 +200,14 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                 }
             });
         }
-        if local && let Some(addr) = address {
+        if local && !addresses.is_empty() {
             ui.add_space(8.);
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Адрес для друзей").color(c.text).size(13.));
-                if pill(ui, icon::COPY, &addr, false) {
-                    ui.ctx().copy_text(addr)
+                for addr in &addresses {
+                    if pill(ui, icon::COPY, addr, false) {
+                        ui.ctx().copy_text(addr.clone());
+                    }
                 }
             });
         }
@@ -227,7 +231,7 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                 if s.view.members.len() > 1
                     && pill(ui, icon::CROWN, "Передать права и выйти", false)
                 {
-                    s.action("leave", json!({"transfer":true}))
+                    leave_action = Some(true);
                 }
             }
         }
@@ -239,6 +243,10 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
             );
         }
     });
+    if let Some(transfer) = leave_action {
+        room.leave_now(transfer);
+        return;
+    }
     ui.add_space(16.);
     stage::show(app, ui, s);
     ui.add_space(16.);
