@@ -48,6 +48,24 @@ fn time(seconds: f32) -> String {
     let s = seconds as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }
+fn visible_rows(ui: &mut Ui, w: f32, len: usize) -> impl Iterator<Item = (usize, Rect)> + use<> {
+    let pitch = 60. + ui.spacing().item_spacing.y;
+    let height = if len == 0 {
+        0.
+    } else {
+        pitch * (len - 1) as f32 + 60.
+    };
+    let top = if len == 0 {
+        Pos2::ZERO
+    } else {
+        ui.allocate_space(vec2(w, height)).1.min
+    };
+    let clip = ui.clip_rect();
+    let start = ((clip.top() - top.y) / pitch).floor() as usize;
+    let end = ((clip.bottom() - top.y) / pitch).ceil() as usize;
+    (start..end.min(len)).map(move |i| (i, rect(top + vec2(0., pitch * i as f32), w, 60.)))
+}
+
 fn cover(ui: &Ui, t: &Track, p: Pos2, w: f32) {
     let r = rect(p, w, w);
     ui.painter().rect_filled(r, 9, CARD);
@@ -504,11 +522,8 @@ impl Mora {
                 "Нет треков"
             });
         }
-        for (i, t) in visible.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(vec2(w, 60.), Sense::hover());
-            if !ui.is_rect_visible(r) {
-                continue;
-            }
+        for (i, r) in visible_rows(ui, w, visible.len()) {
+            let t = &visible[i];
             let active = if self.page == Page::Queue {
                 i == self.player.index
             } else {

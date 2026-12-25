@@ -262,11 +262,8 @@ impl Mora {
         let w = ui.available_width() - 12.;
         let mut selection = None;
         let mut save = None;
-        for (i, c) in self.sp.collections.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(vec2(w, 60.), Sense::hover());
-            if !ui.is_rect_visible(r) {
-                continue;
-            }
+        for (i, r) in visible_rows(ui, w, self.sp.collections.len()) {
+            let c = &self.sp.collections[i];
             let response = control(ui, r, ("collection", i), PANEL);
             if response.clicked() {
                 selection = Some(c.uri.clone());
