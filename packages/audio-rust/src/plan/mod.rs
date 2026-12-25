@@ -3,6 +3,7 @@ pub(crate) mod beatmatch;
 pub(crate) mod common;
 pub(crate) mod context;
 mod creative;
+pub mod dj;
 pub(crate) mod entries;
 pub(crate) mod feedback;
 mod fullmix;
