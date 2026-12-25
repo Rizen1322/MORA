@@ -48,6 +48,9 @@ struct Mora {
     query: String,
     filter: String,
     player: Playback,
+    sound_open: bool,
+    sound_dirty: bool,
+    preset_name: String,
     pending: Option<mpsc::Receiver<Reply>>,
     sp: spotify::Browser,
     status: String,
@@ -106,6 +109,9 @@ impl Mora {
             history,
             store,
             player,
+            sound_open: false,
+            sound_dirty: false,
+            preset_name: String::new(),
             results: vec![],
             query: String::new(),
             filter: String::new(),
@@ -354,6 +360,9 @@ impl eframe::App for Mora {
             self.player.toggle()
         }
         self.draw(ctx);
+        if self.sound_open {
+            self.sound_panel(ctx);
+        }
         if self.pending.is_some()
             || self.yandex_login.is_some()
             || self.tuning.loading()

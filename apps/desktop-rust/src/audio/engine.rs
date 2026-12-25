@@ -77,7 +77,7 @@ pub struct Engine {
     pub events: Receiver<Value>,
 }
 impl Engine {
-    pub fn new(volume: f32, sound: Value) -> Self {
+    pub fn new(volume: f32, sound: &super::sound::Sound) -> Self {
         let (tx, rx) = mpsc::channel();
         let (send, events) = mpsc::channel();
         thread::spawn(move || {
@@ -86,11 +86,9 @@ impl Engine {
             }
         });
         let engine = Self { tx, events };
-        engine.batch(vec![
-            json!({"cmd":"volume","value":volume}),
-            json!({"cmd":"tone","settings":sound["tone"]}),
-            json!({"cmd":"playback","settings":sound["playback"]}),
-        ]);
+        let mut commands = sound.commands();
+        commands.push(json!({"cmd":"volume","value":volume}));
+        engine.batch(commands);
         engine
     }
     pub fn complete(&self, slot: usize, pcm: Pcm) {

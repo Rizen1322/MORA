@@ -1,6 +1,7 @@
 use super::*;
 mod controls;
 mod service;
+mod sound;
 use egui_phosphor::regular as icon;
 const BG: Color32 = Color32::from_rgb(12, 13, 15);
 const PANEL: Color32 = Color32::from_rgb(18, 19, 22);
@@ -612,7 +613,19 @@ impl Mora {
                 WHITE
             },
         );
-        glyph(ui, end - vec2(163., 0.), icon::SPEAKER_HIGH, 21., WHITE);
+        let speaker = end - vec2(163., 0.);
+        if control(
+            ui,
+            Rect::from_center_size(speaker, Vec2::splat(35.)),
+            "sound",
+            BG,
+        )
+        .on_hover_text("Звук")
+        .clicked()
+        {
+            self.sound_open = !self.sound_open;
+        }
+        glyph(ui, speaker, icon::SPEAKER_HIGH, 21., WHITE);
         if let Some(f) = bar(ui, end - vec2(138., 0.), 110., self.player.volume, "volume") {
             self.player.volume = f;
             self.player.set_volume();

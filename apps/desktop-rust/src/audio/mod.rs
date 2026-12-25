@@ -2,6 +2,7 @@ mod engine;
 mod pcm;
 mod scan;
 mod selection;
+pub mod sound;
 use crate::{
     library::{Source, Track},
     store::Store,
@@ -89,11 +90,11 @@ impl Session {
         store: &Store,
         volume: f32,
         settings: &Value,
-        sound: &Value,
+        sound: &sound::Sound,
     ) -> Self {
         let deck = Deck::new(index, &queue[index], store);
         Self {
-            engine: Engine::new(volume, sound.clone()),
+            engine: Engine::new(volume, sound),
             decks: [Some(deck), None],
             front: 0,
             index,
@@ -116,6 +117,9 @@ impl Session {
     }
     pub fn volume(&self, v: f32) {
         self.engine.command(json!({"cmd":"volume","value":v}));
+    }
+    pub fn sound(&self, settings: &sound::Sound) {
+        self.engine.batch(settings.commands());
     }
     pub fn pause(&self, paused: bool) {
         self.engine.command(json!({"cmd":"pause","paused":paused}));
