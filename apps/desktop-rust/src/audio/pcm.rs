@@ -205,6 +205,7 @@ impl Preparation {
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let source = track.source.clone();
+        let cached = track.cached.clone();
         let accounts = accounts.clone();
         let task = tokio::spawn(async move {
             let result = async {
@@ -214,8 +215,14 @@ impl Preparation {
                         path,
                     ),
                     Source::Remote(kind, item) => {
-                        let data = catalog::audio(kind, &item, &accounts, flag.clone()).await?;
-                        (Box::new(data), Default::default())
+                        if let Some(path) = cached
+                            && let Ok(file) = File::open(&path)
+                        {
+                            (Box::new(file), path)
+                        } else {
+                            let data = catalog::audio(kind, &item, &accounts, flag.clone()).await?;
+                            (Box::new(data), Default::default())
+                        }
                     }
                     Source::Spotify(_) => bail!("Spotify использует отдельный плеер"),
                 };
@@ -282,6 +289,35 @@ pub fn silence(seconds: u32) -> Vec<u8> {
     wav.resize(44 + bytes as usize, 0);
 
     wav
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cached_provider_track_decodes_without_an_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("offline.wav");
+    std::fs::write(&path, silence(2)).unwrap();
+    let mut t = Track::new(
+        "cached".into(),
+        Source::Remote(catalog::Catalog::Yandex, "55".into()),
+        "Cached".into(),
+    );
+    t.cached = Some(path);
+    let job = Preparation::start(&t, false, &Default::default());
+    loop {
+        match job
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+        {
+            Update::Decoded(pcm) => {
+                assert_eq!(pcm.frames, RATE as usize * 2);
+                break;
+            }
+            Update::Primed(_) => {}
+            Update::Failed(e) => panic!("{e}"),
+            Update::Analyzed(_) => panic!("unexpected analysis"),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

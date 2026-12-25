@@ -10,6 +10,7 @@ pub(crate) enum View {
     Library,
     Playlist(Playlist),
     History,
+    Offline,
     Dislikes,
 }
 
@@ -89,6 +90,12 @@ impl Mora {
                     return;
                 }
             },
+            View::Offline => self
+                .tracks
+                .iter()
+                .filter(|t| t.available && t.collected() && t.local_path().is_some())
+                .cloned()
+                .collect(),
             View::Dislikes => self
                 .tracks
                 .iter()
@@ -179,6 +186,12 @@ impl Mora {
                 .clicked()
             {
                 view = Some(View::Dislikes);
+            }
+            if ui
+                .selectable_label(matches!(self.lists.view, View::Offline), "На устройстве")
+                .clicked()
+            {
+                view = Some(View::Offline)
             }
             if self.scan.remaining() > 0 {
                 ui.weak(format!(

@@ -12,19 +12,32 @@ pub enum Source {
     Remote(Catalog, String),
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub enum Recording<'a> {
+    File(&'a Path),
+    Spotify(&'a str),
+    Remote(Catalog, &'a str),
+}
+
 impl Source {
     pub fn mixable(&self) -> bool {
         !matches!(self, Self::Spotify(_) | Self::Remote(Catalog::Audius, _))
     }
-    pub fn same_recording(&self, other: &Self) -> bool {
+    pub fn recording(&self) -> Recording<'_> {
         use Catalog::{Music, Yandex, YouTube};
-        match (self, other) {
-            (Self::Remote(Yandex, a), Self::Remote(Yandex, b)) => {
-                a.split(':').next() == b.split(':').next()
-            }
-            (Self::Remote(YouTube | Music, a), Self::Remote(YouTube | Music, b)) => a == b,
-            _ => self == other,
+        match self {
+            Self::File(path) => Recording::File(path),
+            Self::Spotify(uri) => Recording::Spotify(uri),
+            Self::Remote(Yandex, id) => Recording::Remote(
+                Yandex,
+                id.split_once(':').map_or(id.as_str(), |(base, _)| base),
+            ),
+            Self::Remote(Music, id) => Recording::Remote(YouTube, id),
+            Self::Remote(kind, id) => Recording::Remote(*kind, id),
         }
+    }
+    pub fn same_recording(&self, other: &Self) -> bool {
+        self.recording() == other.recording()
     }
 }
 
@@ -50,6 +63,8 @@ pub struct Track {
     #[serde(skip)]
     pub features: Option<crate::wave::Features>,
     pub hash: String,
+    #[serde(skip)]
+    pub cached: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_stamp: Option<String>,
     #[serde(skip)]
@@ -79,6 +94,12 @@ pub struct Occurrence {
 }
 
 impl Track {
+    pub fn local_path(&self) -> Option<&Path> {
+        match &self.source {
+            Source::File(path) => Some(path),
+            _ => self.cached.as_deref(),
+        }
+    }
     pub fn collected(&self) -> bool {
         !self.unsaved || self.reaction > 0
     }
@@ -109,6 +130,7 @@ impl Track {
             available: true,
             features: None,
             hash: String::new(),
+            cached: None,
             file_stamp: None,
             reaction: 0,
             artist: String::new(),
@@ -153,6 +175,76 @@ pub fn data_dir() -> Result<Option<PathBuf>, String> {
 }
 
 pub const ANALYZER: &str = "am-analyzer-14";
+
+// Only use a complete file for this recording, never an arbitrary path or
+// a different edition carrying stale cues. The provider remains its identity.
+fn legacy_audio(dir: &Path, t: &Track, meta: &Value) -> Option<PathBuf> {
+    let Source::Remote(kind, _) = t.source else {
+        return None;
+    };
+    let hash = &t.hash;
+    if hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || meta["audioHash"].as_str().is_some_and(|id| id != hash)
+    {
+        return None;
+    }
+    let (provider, ext) = match kind {
+        Catalog::Yandex => ("yandex", "mp3"),
+        Catalog::YouTube | Catalog::SoundCloud => {
+            if meta["audioHash"] != *hash {
+                return None;
+            }
+            let ext = meta["ext"].as_str()?.strip_prefix('.')?;
+            if !EXTENSIONS.contains(&ext) {
+                return None;
+            }
+            (
+                if kind == Catalog::YouTube {
+                    "youtube"
+                } else {
+                    "soundcloud"
+                },
+                ext,
+            )
+        }
+        _ => return None,
+    };
+    let path = dir
+        .join("remote")
+        .join(provider)
+        .join(format!("{hash}.{ext}"));
+    let file = path.symlink_metadata().ok()?;
+    (file.is_file() && file.len() > 0).then_some(path)
+}
+
+#[test]
+fn cached_recording_requires_matching_hash_and_safe_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut t = Track::new(
+        "old".into(),
+        Source::Remote(Catalog::YouTube, "abcdefghijk".into()),
+        "Test".into(),
+    );
+    t.hash = "a".repeat(64);
+    let meta = serde_json::json!({"audioHash":t.hash,"ext":".webm"});
+    let path = dir
+        .path()
+        .join("remote/youtube")
+        .join(format!("{}.webm", t.hash));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(legacy_audio(dir.path(), &t, &meta).is_none());
+    std::fs::write(&path, b"fixture").unwrap();
+    assert_eq!(legacy_audio(dir.path(), &t, &meta), Some(path));
+    for bad in [
+        serde_json::json!({"audioHash":t.hash,"ext":"./../../other"}),
+        serde_json::json!({"audioHash":"b".repeat(64),"ext":".webm"}),
+    ] {
+        assert!(legacy_audio(dir.path(), &t, &bad).is_none())
+    }
+}
 
 pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
     read_legacy(db, dir, None)
@@ -229,6 +321,7 @@ pub fn read_legacy(
             t.plays = r.get(9)?;
             t.duration = r.get(10)?;
             t.hash = r.get(11)?;
+            t.cached = legacy_audio(dir, &t, &meta);
             t.available = r.get::<_, String>(12)? == "ok";
             t.reaction = r.get(17)?;
             t.last_played = r.get(19)?;

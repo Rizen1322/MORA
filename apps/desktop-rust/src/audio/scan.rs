@@ -1,11 +1,7 @@
 //! Analyse imported files serially without storing decoded audio. A deck
 //! always takes priority if playback reaches the same file first.
 use super::pcm::{Analyzer, RATE};
-use crate::{
-    library::{Source, Track},
-    store::Store,
-    wave::Features,
-};
+use crate::{library::Track, store::Store, wave::Features};
 use anyhow::Result;
 use serde_json::Value;
 use std::{
@@ -37,7 +33,8 @@ pub struct Scan {
 impl Scan {
     pub fn enqueue(&mut self, t: &Track) {
         if t.available
-            && matches!(t.source, Source::File(_))
+            && t.local_path().is_some()
+            && t.source.mixable()
             && t.features.is_none()
             && !t.hash.is_empty()
         {
@@ -97,7 +94,7 @@ impl Scan {
                 self.pending.push_back(hash);
                 continue;
             }
-            let Source::File(path) = t.source.clone() else {
+            let Some(path) = t.local_path().map(ToOwned::to_owned) else {
                 continue;
             };
             let (tx, rx) = mpsc::channel();

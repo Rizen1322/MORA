@@ -379,15 +379,27 @@ impl Mora {
         });
     }
     fn apply_local_state(&self, items: &mut [Track]) {
+        if items.is_empty() {
+            return;
+        }
+        let mut ids = std::collections::HashMap::with_capacity(self.tracks.len());
+        let mut recordings = std::collections::HashMap::with_capacity(self.tracks.len());
+        for local in &self.tracks {
+            ids.entry(local.id.as_str()).or_insert(local);
+            recordings.entry(local.source.recording()).or_insert(local);
+        }
         for t in items {
-            if let Some(l) = self
-                .tracks
-                .iter()
-                .find(|l| l.id == t.id || l.source.same_recording(&t.source))
+            if let Some(l) = ids
+                .get(t.id.as_str())
+                .or_else(|| recordings.get(&t.source.recording()))
             {
                 t.id.clone_from(&l.id);
                 t.reaction = l.reaction;
                 t.features.clone_from(&l.features);
+                if l.cached.is_some() && l.source.same_recording(&t.source) {
+                    t.cached.clone_from(&l.cached);
+                    t.hash.clone_from(&l.hash);
+                }
             }
         }
     }

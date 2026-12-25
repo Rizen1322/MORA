@@ -117,19 +117,22 @@ impl Mora {
         let exclude: Vec<_> = self
             .tracks
             .iter()
-            .filter(|t| match t.source {
-                Source::File(_) => false,
-                Source::Spotify(_) => offline || self.player.native().is_none(),
-                Source::Remote(Catalog::Yandex, _) => {
-                    offline || self.store.accounts.yandex.is_none()
-                }
-                Source::Remote(Catalog::Subsonic, _) => {
-                    offline || self.store.accounts.subsonic.is_none()
-                }
-                Source::Remote(Catalog::Jamendo, _) => {
-                    offline || self.store.accounts.jamendo.is_none()
-                }
-                _ => offline,
+            .filter(|t| {
+                t.cached.is_none()
+                    && match t.source {
+                        Source::File(_) => false,
+                        Source::Spotify(_) => offline || self.player.native().is_none(),
+                        Source::Remote(Catalog::Yandex, _) => {
+                            offline || self.store.accounts.yandex.is_none()
+                        }
+                        Source::Remote(Catalog::Subsonic, _) => {
+                            offline || self.store.accounts.subsonic.is_none()
+                        }
+                        Source::Remote(Catalog::Jamendo, _) => {
+                            offline || self.store.accounts.jamendo.is_none()
+                        }
+                        _ => offline,
+                    }
             })
             .map(|t| t.id.clone())
             .collect();
@@ -485,6 +488,37 @@ impl Mora {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_wave_keeps_a_downloaded_edition_and_its_reaction() {
+        let mut m = app();
+        m.store.accounts.yandex = None;
+        m.tracks.clear();
+        for id in ["19", "20"] {
+            let mut t = Track::new(
+                id.into(),
+                Source::Remote(Catalog::Yandex, format!("{id}:5")),
+                id.into(),
+            );
+            if id == "19" {
+                t.cached = Some("remote/yandex/file.mp3".into());
+                t.hash = "asset".into();
+                t.reaction = 1;
+            }
+            m.tracks.push(t)
+        }
+        let picks = m.local_wave(&[], true);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].id, "19");
+        let mut online = [Track::new(
+            "web".into(),
+            Source::Remote(Catalog::Yandex, "19:7".into()),
+            "Title".into(),
+        )];
+        m.apply_local_state(&mut online);
+        assert_eq!(online[0].reaction, 1);
+        assert_eq!(online[0].local_path(), picks[0].local_path());
+        assert_eq!(online[0].hash, "asset");
+    }
     #[test]
     fn station_reserve_preserves_order_and_filters_new_dislikes() {
         let mut radio = Session::new(Choice {
