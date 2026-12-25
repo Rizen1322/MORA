@@ -30,6 +30,13 @@ impl Pcm {
         self.committed.is_some()
     }
 
+    pub fn buffered_seconds(&self) -> f64 {
+        self.committed.as_ref().map_or_else(
+            || self.seconds(),
+            |n| (n.load(Ordering::Acquire) * CHUNK) as f64 / RATE as f64,
+        )
+    }
+
     pub fn chunk(&self, deck: usize, token: &str, chunk: usize) -> PreparedCommand {
         if self
             .committed
@@ -287,7 +294,7 @@ async fn decoder_publishes_audio_while_server_holds_back_the_tail() {
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let _ = socket.read(&mut [0u8; 1024]).await.unwrap();
-        let bytes = silence(12);
+        let bytes = silence(32);
         let half = bytes.len() / 2;
         socket.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",bytes.len()).as_bytes()).await.unwrap();
         socket.write_all(&bytes[..half]).await.unwrap();
@@ -313,10 +320,46 @@ async fn decoder_publishes_audio_while_server_holds_back_the_tail() {
     assert!(source.growing());
     assert!(source.file.as_file().metadata().unwrap().len() >= (PRIME * CHUNK * 8) as u64);
     assert!(!job.is_finished());
+    // Keep the response incomplete while exercising the same two-deck path
+    // used for a slow preload. No request for the withheld frames can succeed.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while source.buffered_seconds() < 10. {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    use crate::library::{Source, Track};
+    let a = test_pcm(9., 0.17);
+    let from = Track::new("one".into(), Source::File("test.wav".into()), "A".into());
+    let to = Track::new(
+        "two".into(),
+        Source::Remote(catalog::Catalog::Music, "abcdefghijk".into()),
+        "B".into(),
+    );
+    let settings = super::mix_settings(&Value::Null);
+    let select = |pos, requested| {
+        super::selection::buffered([&from, &to], [&a, &source], &settings, pos, requested)
+    };
+    assert!(select(0., false).is_none());
+    let plan = select(4., false).unwrap().unwrap();
+    assert_eq!(plan["method"], "fallback_crossfade");
+    let skip = select(4., true).unwrap().unwrap();
+    assert_eq!(skip["method"], "skip_fade");
+    assert_eq!(skip["bEntry"].as_f64(), Some(0.));
+    let metrics = super::engine::measure(
+        &plan,
+        &a,
+        &source,
+        std::time::Instant::now() + Duration::from_secs(30),
+    )
+    .unwrap();
+    assert_eq!(metrics["underruns"], 0, "{metrics}");
+    assert!(!job.is_finished());
     release.send(()).unwrap();
     let complete = job.await.unwrap().unwrap();
     assert!(!complete.growing());
-    assert_eq!(complete.frames, RATE as usize * 12);
+    assert_eq!(complete.frames, RATE as usize * 32);
     assert!(Arc::ptr_eq(&complete.file, &source.file));
     server.await.unwrap();
 }

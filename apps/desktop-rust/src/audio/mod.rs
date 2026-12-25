@@ -211,11 +211,11 @@ impl Session {
             }
             return false;
         }
-        if self.decks.iter().any(|d| {
-            d.as_ref()
-                .and_then(|d| d.pcm.as_ref())
-                .is_none_or(Pcm::growing)
-        }) || self.requested
+        if self
+            .decks
+            .iter()
+            .any(|d| d.as_ref().and_then(|d| d.pcm.as_ref()).is_none())
+            || self.requested
         {
             return false;
         }
@@ -229,18 +229,33 @@ impl Session {
         let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
             return;
         };
-        if self.transitioning
-            || !self.dirty
-            || a.pcm.as_ref().is_none_or(Pcm::growing)
-            || b.pcm.as_ref().is_none_or(Pcm::growing)
-        {
+        if self.transitioning || !self.dirty || self.requested && self.pending.is_some() {
             return;
         }
-        let mut from = planner_track(&queue[a.index], a.pcm.as_ref().unwrap().seconds());
-        let mut to = planner_track(&queue[b.index], b.pcm.as_ref().unwrap().seconds());
+        let (Some(pcm_a), Some(pcm_b)) = (&a.pcm, &b.pcm) else {
+            return;
+        };
+        if pcm_a.growing() || pcm_b.growing() {
+            let Some(plan) = selection::buffered(
+                [&queue[a.index], &queue[b.index]],
+                [pcm_a, pcm_b],
+                &self.settings,
+                pos,
+                self.requested,
+            ) else {
+                return;
+            };
+            self.dirty = false;
+            let (tx, rx) = mpsc::channel();
+            self.pending = Some(rx);
+            let _ = tx.send(plan);
+            return;
+        }
+        let mut from = planner_track(&queue[a.index], pcm_a.seconds());
+        let mut to = planner_track(&queue[b.index], pcm_b.seconds());
         let aa = a.analysis.clone();
-        let pcm_a = a.pcm.as_ref().unwrap().clone();
-        let pcm_b = b.pcm.as_ref().unwrap().clone();
+        let pcm_a = pcm_a.clone();
+        let pcm_b = pcm_b.clone();
         let bb = b.analysis.clone();
         let mut settings = self.settings.clone();
         if self.catch_up {
@@ -422,7 +437,7 @@ impl Session {
             while let Ok(update) = d.job.rx.try_recv() {
                 match update {
                     Update::Primed(pcm) | Update::Decoded(pcm) => {
-                        if pcm.growing() && (slot != self.front || position > 0.) {
+                        if pcm.growing() && slot == self.front && position > 0. {
                             continue;
                         }
                         if !pcm.growing() {
@@ -450,7 +465,9 @@ impl Session {
                             }
                         }
                         d.pcm = Some(pcm);
-                        self.dirty = true;
+                        if !self.requested {
+                            self.dirty = true;
+                        }
                     }
                     Update::Analyzed(data) => {
                         t.features = crate::wave::Features::from_analysis(&data);

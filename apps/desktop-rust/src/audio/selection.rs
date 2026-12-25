@@ -219,6 +219,37 @@ fn requested(input: &mut Value) -> Option<Value> {
     Some(p)
 }
 
+// A progressive deck reports a provisional end to the renderer. Never use
+// that sentinel for planning. Near the end of A a duration-only transition
+// may use the committed prefix of B, without seeking beyond its buffer.
+pub(super) fn buffered(
+    tracks: [&super::Track; 2],
+    pcm: [&Pcm; 2],
+    settings: &Value,
+    pos: f32,
+    requested: bool,
+) -> Option<Result<Value, String>> {
+    let [a, b] = pcm;
+    let duration = a.buffered_seconds();
+    let ready = b.buffered_seconds();
+    if !requested
+        && (a.growing()
+            || duration - f64::from(pos) > n(settings, "fallbackSeconds").clamp(4., 32.) + 2.)
+    {
+        return None;
+    }
+    // The mixer's maximum initial read is 3 s at 1.15x plus 4096 frames.
+    // A user skip uses a 400 ms fade and a shorter pre-roll.
+    if b.growing() && ready < if requested { 1.8 } else { 4. } {
+        return None;
+    }
+    let from = super::planner_track(tracks[0], duration);
+    let to = super::planner_track(tracks[1], ready);
+    Some(plan(
+        &json!({"from":from,"to":to,"settings":settings,"mode":if requested{"skip"}else{"normal"},"position":pos}),
+    ))
+}
+
 pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
     if input["from"]["analysis"].is_null() || input["to"]["analysis"].is_null() {
         return plan(&input);
