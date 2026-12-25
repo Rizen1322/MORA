@@ -70,7 +70,7 @@ struct NativeDownloadsState {
         guard let rows = response["jobs"] as? [[String: Any]] else { throw Failure(message: "Не удалось прочитать фоновые загрузки") }
         nativeJobs = try rows.map { try Job($0, native: true) }
     }
-    func downloaded(in library: [NativeTrack], byId: [String: NativeTrack]) -> [NativeTrack] {
+    func downloaded(in library: [NativeTrack], byId: [String: NativeTrack], readable: (String) -> Bool = { _ in false }) -> [NativeTrack] {
         let done = Set((serverJobs + nativeJobs).filter { $0.state == "done" }.compactMap(\.trackId))
         var tracks = library.filter { $0.pinned || done.contains($0.id) }
         var seen = Set(tracks.map(\.id))
@@ -78,6 +78,9 @@ struct NativeDownloadsState {
             guard let id = job.trackId, seen.insert(id).inserted else { continue }
             if let track = byId[id] ?? NativeTrack(["id": id, "title": job.title, "artist": job.artist,
                 "album": job.album, "duration": job.duration, "offline": true, "ok": false]) { tracks.append(track) }
+        }
+        for i in tracks.indices where !tracks[i].ok && readable(tracks[i].id) {
+            tracks[i].ok = true
         }
         return Self.sorted(tracks)
     }

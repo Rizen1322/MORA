@@ -1,5 +1,5 @@
 import { AnalysisAccumulator } from '../../../packages/core/src/mir/analyzePcm.ts';
-import { isConsecutiveAlbum, planRequestedTransition, planTransition } from '../../../packages/core/src/plan/planner.ts';
+import { isConsecutiveAlbum, normalizationGain, planRequestedTransition, planTransition } from '../../../packages/core/src/plan/planner.ts';
 import { creativeFinalists } from '../../../packages/core/src/plan/creative-selection.ts';
 import { DJ_LAB_STYLES, chooseDjLabTransition, planDjLabTransition, type DjLabStyleId } from '../../../packages/core/src/plan/dj-lab.ts';
 import { fallbackWithoutVocalStems } from '../../../packages/core/src/plan/first-words.ts';
@@ -60,6 +60,8 @@ function pairCacheKey(a: PlannerTrack, b: PlannerTrack, settings: AutoMixSetting
     b.id,
     a.duration,
     b.duration,
+    a.mixingAllowed,
+    b.mixingAllowed,
     a.genre ?? '',
     b.genre ?? '',
     a.analysis?.version ?? '',
@@ -90,6 +92,16 @@ function packPlan(plan: TransitionPlan, sampleRate: number): string {
 export function planJSON(input: string): string {
   const request = JSON.parse(input) as { a: PlannerTrack; b: PlannerTrack; settings?: AutoMixSettings; preferredStyle?: string; sampleRate: number };
   const settings = { ...DEFAULT_AUTOMIX_SETTINGS, ...request.settings };
+  // Crossfade uses duration and loudness only. A partial meter result has no beat grid or curves.
+  if (!settings.enabled) {
+    // Level-only measurements have no beat grid or loudness curves.
+    const plan = planTransition({ ...request.a, analysis: null }, { ...request.b, analysis: null }, settings);
+    if (request.a.mixingAllowed && request.b.mixingAllowed) {
+      plan.gainA = normalizationGain(request.a.analysis, settings.loudnessTarget);
+      plan.gainB = normalizationGain(request.b.analysis, settings.loudnessTarget);
+    }
+    return packPlan(plan, request.sampleRate);
+  }
   const preferredStyle = parsePreferredStyle(request.preferredStyle);
   if (settings.respectAlbums && isConsecutiveAlbum(request.a, request.b)) {
     return packPlan(planTransition(request.a, request.b, settings), request.sampleRate);

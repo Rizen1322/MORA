@@ -261,7 +261,7 @@ it('keeps Yandex tuning groups independent and shows an error when its settings 
 it('connects native queue modes to the real command paths and preserves other AutoMix settings', async () => {
   const { commands, uiState } = await import('../src/lib/native-ui.ts');
   h.app.player = { ...h.app.player, context: { type: 'liked' }, shuffle: false, repeat: 'off' };
-  h.app.settings = { automix: { enabled: true, mixOnNext: false, loudnessTarget: -14 } };
+  h.app.settings = { automix: { enabled: true, crossfadeEnabled: false, fallbackSeconds: 9, mixOnNext: false, loudnessTarget: -14 } };
   h.app.saveSettings = vi.fn(async (patch: any) => { h.app.settings = { ...h.app.settings, ...patch }; });
   h.toggleShuffle.mockImplementation(() => { h.app.player.shuffle = !h.app.player.shuffle; });
   h.cycleRepeat.mockImplementation(() => { h.app.player.repeat = ({ off: 'all', all: 'one', one: 'off' } as any)[h.app.player.repeat]; });
@@ -269,7 +269,9 @@ it('connects native queue modes to the real command paths and preserves other Au
   expect(await commands.playbackMode({ mode: 'shuffle' })).toMatchObject({ shuffle: true });
   for (const repeat of ['all', 'one', 'off']) expect(await commands.playbackMode({ mode: 'repeat' })).toMatchObject({ repeat });
   expect(await commands.playbackMode({ mode: 'automix' })).toMatchObject({ automix: false });
-  expect(h.app.saveSettings).toHaveBeenCalledWith({ automix: { enabled: false, mixOnNext: false, loudnessTarget: -14 } });
+  expect(h.app.saveSettings).toHaveBeenCalledWith({ automix: { enabled: false, crossfadeEnabled: true, fallbackSeconds: 9, mixOnNext: false, loudnessTarget: -14 } });
+  expect(await commands.playbackMode({ mode: 'automix' })).toMatchObject({ automix: true });
+  expect(h.app.settings.automix).toEqual({ enabled: true, crossfadeEnabled: true, fallbackSeconds: 9, mixOnNext: false, loudnessTarget: -14 });
   for (const type of ['wave', 'yandex-wave', 'online-radio']) {
     h.app.player.context = { type };
     expect(uiState().playback.canShuffle).toBe(false);

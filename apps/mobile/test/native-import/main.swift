@@ -83,3 +83,10 @@ require(candidate["provider"] as? String == "youtube" && candidate["audioUrl"] =
 rejects { _ = try NativeImportState.candidate(["playable": false]) }
 require(NativeImportState.handles("/import") && NativeImportState.handles("/yandex-playlists") && !NativeImportState.handles("/settings"), "Only import pages use this state")
 print("Native import: private file copies, originals, bounded text, duplicate rows, partial reports, stale choices and API actions passed")
+
+require(MoraImportService.detect("https://music.yandex.ru/users/me/playlists/12") == .yandex, "Yandex")
+require(MoraImportService.detect("https://soundcloud.com/user/sets/list") == .soundcloud, "SoundCloud")
+require(MoraImportService.detect("spotify:playlist:0123456789012345678901") == .spotify, "Spotify URI")
+require(MoraImportService.detect("https://music.youtube.com/playlist?list=PL123456789") == .youtube, "YouTube Music")
+require(MoraImportService.detect("https://music.apple.com/us/playlist/name/pl.id") == .apple, "Apple Music")
+require(MoraImportService.detect("https://music.yandex.ru.fake.net") == nil, "Ignore misleading hosts")

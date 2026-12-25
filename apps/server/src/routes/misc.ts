@@ -8,7 +8,7 @@ import { kvGet, kvSet, q } from '../db.ts';
 import { hasSecureProviderStorage, isNativeProviderStorage, isOpfsProviderStorage, yandexNativeStorageRequired } from '../providers/base.ts';
 import type { ExternalTrack } from '../providers/types.ts';
 import { PRIORITY } from '../analysis.ts';
-import { hasNativeInternalAuth, resetNativeSourceCache } from '../native-sources.ts';
+import { hasNativeInternalAuth, resetNativeSourceCache, whileConnected } from '../native-sources.ts';
 import { isYandexTrackId } from '../providers/yandex-audio.ts';
 
 const clampNum = (v: unknown, a: number, b: number, d: number) => {
@@ -308,7 +308,16 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
     }
   });
 
-  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
+  app.post<{ Body: { ids: string[] } }>('/api/providers/yandex/warm', async (req, reply) => {
+    const ids = req.body?.ids;
+    if (!Array.isArray(ids) || ids.length > 3 || !ids.every(id => typeof id === 'string' && isYandexTrackId(id))) {
+      return reply.code(400).send({ error: 'Некорректный трек' });
+    }
+    if (getSettings(db).yandex?.uncensored) await providers.yandex.warmCandidates(ids);
+    return { ok: true };
+  });
+
+  app.post<{ Body: { session?: string | null; queue?: string[]; count?: number; seed?: string; batchId?: string | null; fresh?: boolean; warmOnly?: boolean } }>('/api/providers/yandex/wave', async (req, reply) => {
     const body = req.body;
     const validSeed = body?.seed === undefined || (typeof body.seed === 'string' && /^(?:(?:artist|track|album):\d{1,24}|playlist:\d{1,24}:\d{1,24}|genre:[a-z0-9_-]{1,40})$/.test(body.seed));
     const validBatch = body?.batchId === undefined || body?.batchId === null || (typeof body.batchId === 'string' && body.batchId.length > 0 && body.batchId.length <= 256);
@@ -318,6 +327,7 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
       !validSeed || !validBatch) {
       return reply.code(400).send({ error: 'Некорректные параметры пополнения волны' });
     }
+    const nativeQueue = providers.yandex.metadataOnlyImport && hasNativeInternalAuth(req.headers);
     try {
       const queue = [...new Set(body.queue ?? [])];
       const cutoff = Date.now() - 72 * 3600 * 1000;
@@ -332,18 +342,26 @@ export function registerMiscRoutes(app: FastifyInstance, s: Services): void {
         .map((row) => String(row.external_id ?? ''))
         .filter((id) => isYandexTrackId(id));
       const exclude = [...new Set([...queue, ...recentYandexIds])];
-      const wave = await providers.yandex.wave(body.session ?? null, queue, {
+      const load = (signal?: AbortSignal) => providers.yandex.wave(body.session ?? null, queue, {
         count: body.count ?? 2,
         exclude,
         seeds: getSettings(db).wave.yandexSeeds,
         primarySeed: body.seed,
         batchId: body.batchId ?? null,
         fresh: body.fresh === true,
+        ...(body.warmOnly === true ? { warmOnly: true } : {}),
+        ...(signal ? { signal } : {}),
       });
-      const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
-      analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
+      const wave = nativeQueue ? await whileConnected(reply, load) : await load();
+      if (body.warmOnly === true) return { items: wave.items.map(({ yandexId }) => ({ yandexId })) };
+      // The native queue analyzes its own PCM. A server job would download the same track again.
+      if (!nativeQueue) {
+        const ids = wave.items.flatMap((item) => item.trackId ? [item.trackId] : []);
+        analysis.prioritize(ids.slice(0, body.count ?? 2), PRIORITY.wave);
+      }
       return wave;
     } catch (e) {
+      if (nativeQueue && reply.raw.destroyed) return;
       return reply.code(502).send({ error: (e as Error).message });
     }
   });

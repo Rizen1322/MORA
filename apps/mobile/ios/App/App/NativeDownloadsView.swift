@@ -16,6 +16,7 @@ struct NativeDownloadsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var downloads = NativeDownloadsState()
     @State private var analysis: AnalysisStatus?
+    @State private var section = "music"
     @State private var analyzingBatch = false
     @State private var error: String?
     @State private var actionError: String?
@@ -29,140 +30,182 @@ struct NativeDownloadsView: View {
             switch self { case .clear: return "clear"; case .remove(let track): return "remove:" + track.id; case .cancel(let job): return "cancel:" + job.identity }
         }
     }
-    private var pinned: [NativeTrack] { downloads.downloaded(in: store.library, byId: store.byId) }
+    private var pinned: [NativeTrack] { downloads.downloaded(in: store.library, byId: store.byId) { NativeDownloadManager.shared.localFile($0) != nil } }
     private var own: [NativeTrack] { NativeDownloadsState.own(in: store.library) }
 
-    var body: some View {
+    @ViewBuilder private var musicSections: some View {
+        let saved = pinned
+        let files = own
+        if !downloads.active.isEmpty {
+            Button { section = "jobs" } label: {
+                Label("В очереди · \(downloads.active.count)", systemImage: "arrow.down.circle")
+            }.listRowBackground(Color.clear)
+        }
+        Section {
+            Button { perform { try await downloadLiked() } } label: {
+                Label("Скачать всё любимое", systemImage: "heart.fill")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("native-downloads-liked")
+            Button { perform { try await downloadWaveForTrip() } } label: {
+                Label("Волна в дорогу · 20 треков", systemImage: "waveform.badge.plus")
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("native-downloads-wave")
+        } footer: { Text("Скачанные треки играют без интернета. Настройка Wi-Fi применяется к системным фоновым загрузкам.") }
+            .listRowBackground(Color.moraSurface)
+        Section {
+            if saved.isEmpty {
+                Text(files.isEmpty ? "Пока пусто. В меню трека или результата поиска выберите «Скачать»." : "Скачанных из сети пока нет — свои файлы ниже.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(Array(saved.enumerated()), id: \.element.id) { index, track in
+                HStack {
+                    NativeTrackRow(track: track) {
+                        Task { @MainActor in
+                            do { try await store.playDownload(saved, at: index) }
+                            catch { if !NativeShellStore.isCancelled(error) { store.show(error.localizedDescription) } }
+                        }
+                    }
+                    Button(role: .destructive) { confirmation = .remove(track) } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    .accessibilityLabel("Удалить загрузку: " + track.title)
+                }
+            }
+        } header: { Text("Скачано · \(saved.count)") }
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        if !files.isEmpty {
+            Section {
+                ForEach(Array(files.enumerated()), id: \.element.id) { index, track in
+                    NativeTrackRow(track: track) { store.play(files, at: index, type: "library", label: "Свои файлы") }
+                }
+            } header: { Text("Свои файлы · \(files.count)") }
+            footer: { Text("Файлы из «Файлов» и импорта сохранены внутри приложения. Убрать трек из медиатеки можно в его меню.") }
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder private var jobSections: some View {
+        if downloads.active.isEmpty {
+            ContentUnavailableView("Очередь пуста", systemImage: "arrow.down.to.line")
+                .listRowBackground(Color.clear)
+        }
+        if !downloads.active.isEmpty {
+            Section("Скачивается") {
+                ForEach(downloads.active, id: \.identity) { job in jobRow(job) }
+            }.listRowBackground(Color.moraSurface)
+        }
+    }
+
+    @ViewBuilder private var storageSection: some View {
+        if let usage = downloads.usage {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Скачанное", value: NativeDownloadsState.space(usage.pinnedBytes + downloads.nativeBytes))
+                    Text("Не удаляется автоматически").font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Кэш прослушанного", value: NativeDownloadsState.space(usage.cacheBytes))
+                    Text("Старое удаляется само, когда превышен предел. Текущий и следующий трек защищены.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Предел кэша", selection: Binding(
+                    get: { Int((usage.limitBytes / (1024 * 1024)).rounded()) },
+                    set: { value in perform { _ = try await NativeServerApp.request("PUT", "/api/downloads/settings", body: ["cacheLimitMb": value]) } })) {
+                    ForEach(cacheLimits(usage), id: \.self) { value in Text(NativeDownloadsState.space(Double(value) * 1024 * 1024)).tag(value) }
+                }.disabled(busy)
+                Button("Очистить кэш", role: .destructive) { confirmation = .clear }
+                    .disabled(busy)
+                    .accessibilityIdentifier("native-downloads-clear-cache")
+            } header: { Text("Место на диске") }
+            footer: { if let free = usage.freeBytes { Text("Свободно на диске: " + NativeDownloadsState.space(free)) } }
+                .listRowBackground(Color.moraSurface)
+        } else if error == nil { ProgressView("Загрузка сведений о месте на диске…").listRowBackground(Color.clear) }
+    }
+
+    @ViewBuilder private var analysisSection: some View {
+        if let analysis, analysis.total > 0 {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Анализ аудио и BPM", systemImage: "waveform.and.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.moraTextPrimary)
+                        Spacer()
+                        Text("\(analysis.done) / \(analysis.total)")
+                            .font(.caption.monospacedDigit().weight(.bold))
+                            .foregroundStyle(Color.moraMint)
+                    }
+                    ProgressView(value: Double(min(analysis.done, analysis.total)), total: Double(max(1, analysis.total)))
+                        .tint(.moraMint)
+                    HStack(spacing: 10) {
+                        Text(analysis.isWorking
+                             ? "Анализируется… В работе: \(analysis.running + analysis.queued)"
+                             : (analysis.done >= analysis.total ? "Все треки проанализированы" : "Осталось проанализировать: \(max(0, analysis.total - analysis.done))"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if analysis.done < analysis.total || analysis.isWorking {
+                            Button {
+                                Task { await startBatchAnalysis() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if analyzingBatch { ProgressView().controlSize(.mini) }
+                                    Text("Проанализировать всё")
+                                        .font(.caption.weight(.semibold))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.moraMint)
+                            .foregroundStyle(Color.moraOnMint)
+                            .disabled(analyzingBatch || busy)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: { Text("Анализ для AutoMix") }
+                .listRowBackground(Color.moraSurface)
+        }
+    }
+
+    private var downloadList: some View {
         List {
+            MoraSwipePicker(choices: [("music", "Музыка"), ("jobs", "Очередь"), ("space", "Хранилище")], selection: $section)
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets())
             if let error = actionError ?? error {
                 Section {
                     Text(error).foregroundStyle(.red)
                     Button("Повторить") { actionError = nil; Task { await refresh() } }
                 }.listRowBackground(Color.moraSurface)
             }
-            if let analysis, analysis.total > 0 {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Label("Анализ аудио и BPM", systemImage: "waveform.and.magnifyingglass")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.moraTextPrimary)
-                            Spacer()
-                            Text("\(analysis.done) / \(analysis.total)")
-                                .font(.caption.monospacedDigit().weight(.bold))
-                                .foregroundStyle(Color.moraMint)
-                        }
-                        ProgressView(value: Double(min(analysis.done, analysis.total)), total: Double(max(1, analysis.total)))
-                            .tint(.moraMint)
-                        HStack(spacing: 10) {
-                            Text(analysis.isWorking
-                                 ? "Анализируется… В работе: \(analysis.running + analysis.queued)"
-                                 : (analysis.done >= analysis.total ? "Все треки проанализированы" : "Осталось проанализировать: \(max(0, analysis.total - analysis.done))"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if analysis.done < analysis.total || analysis.isWorking {
-                                Button {
-                                    Task { await startBatchAnalysis() }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        if analyzingBatch { ProgressView().controlSize(.mini) }
-                                        Text("Проанализировать всё")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.moraMint)
-                                .foregroundStyle(Color.moraOnMint)
-                                .disabled(analyzingBatch || busy)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } header: { Text("Анализ для AutoMix") }
-                    .listRowBackground(Color.moraSurface)
+            switch section {
+            case "music": musicSections
+            case "jobs": jobSections
+            default:
+                storageSection
+                analysisSection
             }
-            Section {
-                Button { perform { try await downloadLiked() } } label: {
-                    Label("Скачать всё любимое", systemImage: "heart.fill")
-                }
-                .disabled(busy)
-                .accessibilityIdentifier("native-downloads-liked")
-                Button { perform { try await downloadWaveForTrip() } } label: {
-                    Label("Скачать волну в дорогу (20 треков)", systemImage: "waveform.badge.plus")
-                }
-                .disabled(busy)
-                .accessibilityIdentifier("native-downloads-wave")
-            } footer: { Text("Скачанные треки играют без интернета. Настройка Wi-Fi применяется к системным фоновым загрузкам.") }
-                .listRowBackground(Color.moraSurface)
-            if !downloads.active.isEmpty {
-                Section("Скачивается") {
-                    ForEach(downloads.active, id: \.identity) { job in jobRow(job) }
-                }.listRowBackground(Color.moraSurface)
-            }
-            Section {
-                if pinned.isEmpty {
-                    Text(own.isEmpty ? "Пока пусто. В меню трека или результата поиска выберите «Скачать»." : "Скачанных из сети пока нет — свои файлы ниже.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(Array(pinned.enumerated()), id: \.element.id) { index, track in
-                    HStack {
-                        NativeTrackRow(track: track) { store.play(pinned, at: index, type: "library", label: "Загрузки") }
-                        Button(role: .destructive) { confirmation = .remove(track) } label: {
-                            Image(systemName: "trash").frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(busy)
-                        .accessibilityLabel("Удалить загрузку: " + track.title)
-                    }
-                }
-            } header: { Text("Скачано · \(pinned.count)") }
-                .listRowBackground(Color.moraSurface)
-            if !own.isEmpty {
-                Section {
-                    ForEach(Array(own.enumerated()), id: \.element.id) { index, track in
-                        NativeTrackRow(track: track) { store.play(own, at: index, type: "library", label: "Свои файлы") }
-                    }
-                } header: { Text("Свои файлы · \(own.count)") }
-                footer: { Text("Файлы из «Файлов» и импорта сохранены внутри приложения. Убрать трек из медиатеки можно в его меню.") }
-                    .listRowBackground(Color.moraSurface)
-            }
-            if let usage = downloads.usage {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent("Скачанное", value: NativeDownloadsState.space(usage.pinnedBytes + downloads.nativeBytes))
-                        Text("Не удаляется автоматически").font(.caption).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent("Кэш прослушанного", value: NativeDownloadsState.space(usage.cacheBytes))
-                        Text("Старое удаляется само, когда превышен предел. Текущий и следующий трек защищены.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Picker("Предел кэша", selection: Binding(
-                        get: { Int((usage.limitBytes / (1024 * 1024)).rounded()) },
-                        set: { value in perform { _ = try await NativeServerApp.request("PUT", "/api/downloads/settings", body: ["cacheLimitMb": value]) } })) {
-                        ForEach(cacheLimits(usage), id: \.self) { value in Text(NativeDownloadsState.space(Double(value) * 1024 * 1024)).tag(value) }
-                    }.disabled(busy)
-                    Button("Очистить кэш", role: .destructive) { confirmation = .clear }
-                        .disabled(busy)
-                        .accessibilityIdentifier("native-downloads-clear-cache")
-                } header: { Text("Место на диске") }
-                footer: { if let free = usage.freeBytes { Text("Свободно на диске: " + NativeDownloadsState.space(free)) } }
-                    .listRowBackground(Color.moraSurface)
-            } else if error == nil { ProgressView("Загрузка сведений о месте на диске…").listRowBackground(Color.clear) }
         }
         .scrollContentBackground(.hidden)
         .background(Color.moraBackground)
         .tint(Color.moraMint)
         .navigationTitle("Загрузки")
+        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.87), value: section)
         .toolbar {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: downloads.active.count)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: pinned.count)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: downloads.usage != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: error)
         .accessibilityIdentifier("native-downloads-screen")
+    }
+
+    var body: some View {
+        downloadList
         .refreshable { await refresh() }
         .task(id: "\(pollEpoch)|\(scenePhase == .active)") {
             guard scenePhase == .active else { return }
@@ -296,27 +339,20 @@ struct NativeDownloadsView: View {
     @MainActor private func act(_ job: NativeDownloadsState.Job, _ action: String) async throws {
         if job.native {
             if job.canRetry && action != "cancel" && !NativeDownloadManager.shared.hasTask(job.id) {
-                guard let id = job.trackId else { throw NativeDownloadsState.Failure(message: "Трек загрузки не найден") }
-                try await add(id)
-                if NativeDownloadManager.shared.jobs.contains(where: { $0.id == job.id && $0.state != .cancelled }) {
-                    try NativeDownloadManager.shared.action(job.id, "cancel")
-                }
+                try await NativeDownloadManager.shared.retryOrRefresh(job.id)
             } else { try NativeDownloadManager.shared.action(job.id, action) }
         } else {
             _ = try await NativeServerApp.request("POST", "/api/downloads/\(NativeDownloadsState.component(job.id))/\(action)", body: [:])
         }
     }
     @MainActor private func downloadLiked() async throws {
-        let available = Set(pinned.map(\.id))
+        let available = Set(pinned.map(\.id)).union(downloads.active.filter { $0.state != "failed" }.compactMap(\.trackId))
         let ids = store.library.filter { $0.liked && $0.sourceKind == "remote" && !available.contains($0.id) }.map(\.id)
-        let usage = ids.isEmpty ? nil : try await fetchUsage()
-        var failed = 0
-        var lastError = ""
-        for id in ids {
-            do { try await add(id, cachedUsage: usage) } catch { failed += 1; lastError = error.localizedDescription }
+        let result = try await NativeDownloadManager.shared.enqueue(ids)
+        if let message = result.errors.last {
+            throw NativeDownloadsState.Failure(message: "Не удалось добавить загрузки: \(result.errors.count). \(message)")
         }
-        if failed > 0 { throw NativeDownloadsState.Failure(message: "Не удалось добавить загрузки: \(failed). \(lastError)") }
-        store.show(ids.isEmpty ? "Эти треки уже на iPhone или не скачиваются" : "Добавлено загрузок: \(ids.count)")
+        store.show(result.added == 0 ? "Эти треки уже на iPhone или не скачиваются" : "Добавлено загрузок: \(result.added)")
     }
     @MainActor private func downloadWaveForTrip() async throws {
         var candidateIds: [String] = []
@@ -339,7 +375,8 @@ struct NativeDownloadsView: View {
             }
         }
         if store.ui.wave.yandex && !store.offline && candidateIds.count < 20 {
-            if let yRes = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": 10]),
+            let count = min(4, 20 - candidateIds.count)
+            if let yRes = try? await NativeServerApp.request("POST", "/api/providers/yandex/wave", body: ["count": count]),
                let items = yRes["items"] as? [[String: Any]] {
                 for item in items {
                     guard candidateIds.count < 20 else { break }
@@ -362,44 +399,9 @@ struct NativeDownloadsView: View {
             return true
         }.prefix(20))
 
-        let usage = targets.isEmpty ? nil : try? await fetchUsage()
-        var added = 0
-        for id in targets {
-            do {
-                try await add(id, cachedUsage: usage)
-                added += 1
-            } catch {
-                if (try? await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id])) != nil {
-                    added += 1
-                }
-            }
-        }
-        store.show(added > 0 ? "В загрузку добавлено треков: \(added)" : "Треки волны уже скачаны")
-    }
-    @MainActor private func fetchUsage() async throws -> NativeDownloadsState.Usage {
-        let responseUsage = try await NativeServerApp.request("GET", "/api/downloads")
-        guard let raw = responseUsage["usage"] as? [String: Any] else {
-            throw NativeDownloadsState.Failure(message: "Не удалось проверить место для загрузки")
-        }
-        return try NativeDownloadsState.Usage(raw)
-    }
-    @MainActor private func add(_ id: String, cachedUsage: NativeDownloadsState.Usage? = nil) async throws {
-        let response = try await NativeServerApp.request("POST", "/api/mobile/native-sources", body: [
-            "entries": [["trackId": id, "entryId": UUID().uuidString, "file": 0]], "previousId": id])
-        guard let items = response["items"] as? [[String: Any]], let item = items.first,
-              let source = item["source"] as? [String: Any] else { throw NativeDownloadsState.Failure(message: "Источник загрузки недоступен") }
-        let restored = !((source["substitutes"] as? [String])?.isEmpty ?? true)
-        guard ["direct", "yandex"].contains(source["kind"] as? String ?? ""), !restored else {
-            // A restored file is verified (format and duration) by the server downloader.
-            _ = try await NativeServerApp.request("POST", "/api/downloads", body: ["trackId": id]); return
-        }
-        let usage: NativeDownloadsState.Usage
-        if let cachedUsage { usage = cachedUsage }
-        else { usage = try await fetchUsage() }
-        let request = try await NativeMediaLoader(http: NativeMediaHTTP.sharedHTTPS).backgroundRequest(source, ticket: NativePreparationTicket())
-        _ = try NativeDownloadManager.shared.add(trackId: id, title: item["title"] as? String ?? "Трек", artist: item["artist"] as? String ?? "",
-            album: store.byId[id]?.album ?? "", duration: (item["duration"] as? NSNumber)?.doubleValue ?? 0,
-            request: request, limit: Int64(min(1e12, usage.availableForNative)))
+        let result = try await NativeDownloadManager.shared.enqueue(targets, fallbackOnError: true)
+        if result.added == 0, let message = result.errors.last { throw NativeDownloadsState.Failure(message: message) }
+        store.show(result.added > 0 ? "В загрузку добавлено треков: \(result.added)" : "Треки волны уже скачаны")
     }
     @MainActor private func remove(_ track: NativeTrack) async throws {
         try NativeDownloadManager.shared.remove(track.id)

@@ -34,4 +34,36 @@ completion.finish(.failure(CocoaError(.fileWriteOutOfSpace)))
 assert(completion.state == .failed && completion.error != nil, "A successful transfer that cannot be saved is retryable")
 completion.finish(.success(1100))
 assert(completion.state == .done && completion.progress == 1 && completion.receivedBytes == 1100 && completion.error == nil)
+
+@MainActor func checkBatch(automatic: Bool) async throws {
+    let ids = (1...16).map(String.init)
+    var started: [String] = [], working = 0, peak = 0, scans = 0
+    let result = try await NativeDownloadBatch.run(ids + ["3", "7", ""], automatic: automatic, check: {
+        scans += 1
+        return NativeDownloadBatch(active: ["6"], limit: Int64(scans))
+    }) { id, batch in
+        started.append(id)
+        working += 1; peak = max(peak, working)
+        defer { working -= 1 }
+        try await Task.sleep(nanoseconds: 5_000_000)
+        precondition(batch?.limit == (Int(id)! <= 8 ? 1 : 2))
+        if id == "4" { throw CocoaError(.fileWriteOutOfSpace) }
+        return id != "10" // Another request started this transfer while resolving the link.
+    }
+    precondition(scans == 2 && peak == (automatic ? 1 : 2))
+    precondition(result.added == 13 && result.errors.count == 1)
+    precondition(Set(started) == Set(ids).subtracting(["6"]) && started.count == 15)
+    if automatic { precondition(started == ids.filter { $0 != "6" }) }
+}
+
+try await checkBatch(automatic: false)
+try await checkBatch(automatic: true)
+let cancelled = Task { @MainActor in
+    try await NativeDownloadBatch.run(["1", "2"], automatic: false, check: {
+        try await Task.sleep(nanoseconds: 500_000_000)
+        return nil
+    }) { _, _ in preconditionFailure("Cancelled batch scheduled a download") }
+}
+cancelled.cancel()
+do { _ = try await cancelled.value; preconditionFailure("Cancellation ignored") } catch is CancellationError {}
 print("Native download queue passed")

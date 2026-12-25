@@ -183,9 +183,7 @@ jobs:
           swiftc apps/mobile/ios/App/App/NativeServer.swift apps/mobile/test/native-server/main.swift -lsqlite3 -o "$RUNNER_TEMP/mora-server-check"
           "$RUNNER_TEMP/mora-server-check" apps/mobile/www/server-jsc.js
       - name: Test native HTTP preparation transport
-        # The loopback fixture occasionally loses one keep-alive connection on macOS runners (URLError -1001):
-        # retry once, and never let that flake block the unsigned IPA artifact.
-        continue-on-error: true
+        # Retry once for occasional loopback connection timeouts on macOS runners.
         run: |
           node apps/mobile/scripts/check-native-http.mjs --long-analysis || node apps/mobile/scripts/check-native-http.mjs --long-analysis
       - name: Build unsigned device IPA
@@ -298,6 +296,72 @@ jobs:
           path: |
             ${{ runner.temp }}/mora-native-home.png
             ${{ runner.temp }}/mora-ui-console.log
+          if-no-files-found: error
+
+  wave-playback:
+    if: inputs.ui_only != true
+    needs: vitest
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/audio-rust
+          cache-on-failure: true
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.2.app/Contents/Developer ]; then
+            DEV_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          else
+            DEV_DIR=$(python3 -c 'import glob,os,re; ver=lambda p: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"Xcode_(\d+)(?:\.(\d+))?(?:\.(\d+))?",p)) else (0,0,0); cands=sorted([p+"/Contents/Developer" for p in glob.glob("/Applications/Xcode_*.app") if os.path.isdir(p+"/Contents/Developer") and ver(p)[0]>=16], key=ver, reverse=True); cands=cands or (["/Applications/Xcode.app/Contents/Developer"] if os.path.isdir("/Applications/Xcode.app/Contents/Developer") else []); print(cands[0] if cands else "")')
+          fi
+          [ -n "$DEV_DIR" ] || { ls -d /Applications/Xcode*.app 2>/dev/null || true; echo "Xcode >= 16 not found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$DEV_DIR" xcodebuild -version
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Prepare app
+        env:
+          MORA_SIM_ARCH: arm64
+        run: |
+          ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+          npm run build -w @automix/mobile
+          sh apps/mobile/scripts/build-rust-ios.sh iphonesimulator
+          (cd apps/mobile && npx cap sync ios)
+      - name: Build simulator app
+        run: |
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/mora-ui-devices.json"
+          DEVICE=$(python3 -c 'import json,re,sys; devices=json.load(open(sys.argv[1]))["devices"]; ver=lambda r: tuple(int(x or 0) for x in m.groups()) if (m:=re.search(r"iOS-(\d+)(?:-(\d+))?(?:-(\d+))?$",r)) else (0,0,0); ios26=[(r,[d for d in a if "iPhone" in d["name"]]) for r,a in devices.items() if "iOS-26" in r and any("iPhone" in d["name"] for d in a)]; pref=[x for x in ios26 if x[0].endswith("iOS-26-2")]; rows=pref[0][1] if pref else (sorted(ios26,key=lambda x:ver(x[0]),reverse=True)[0][1] if ios26 else []); assert rows, "iOS 26 simulator is required for Liquid Glass verification"; print(next((d["udid"] for d in rows if d["name"] == "iPhone 17 Pro"), rows[0]["udid"]))' "$RUNNER_TEMP/mora-ui-devices.json")
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/mora-ui" \
+            CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES IPHONEOS_DEPLOYMENT_TARGET=18.4 build > "$RUNNER_TEMP/mora-ui-build.log" 2>&1 || { echo '=== xcodebuild errors ==='; grep -nE 'error:|fatal error|Segmentation|signal|Killed|Assertion' "$RUNNER_TEMP/mora-ui-build.log" | tail -80 || true; echo '=== last 300 lines ==='; tail -300 "$RUNNER_TEMP/mora-ui-build.log"; exit 1; }
+      - name: Play downloaded tracks and recover a stalled Wave
+        run: |
+          APP="$RUNNER_TEMP/mora-ui/Build/Products/Debug-iphonesimulator/App.app"
+          codesign --force --deep --sign - "$APP"
+          xcrun simctl install "$DEVICE" "$APP"
+          CONTAINER=$(xcrun simctl get_app_container "$DEVICE" ru.mora.player data)
+          REPORT="$CONTAINER/Documents/wave-network-check.txt"
+          rm -f "$REPORT"
+          xcrun simctl launch --terminate-running-process "$DEVICE" ru.mora.player --wave-network-check --party-check --liked-download-check
+          for _ in $(seq 1 200); do
+            [ -f "$REPORT" ] && break
+            sleep 1
+          done
+          cat "$REPORT"
+          test "$(cat "$REPORT")" = passed
+          cat "$CONTAINER/Documents/liked-playback-check.txt"
+          cp "$CONTAINER"/Documents/native-playback-*.png "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MORA-player-layout
+          path: ${{ runner.temp }}/native-playback-*.png
           if-no-files-found: error
 
   ui:

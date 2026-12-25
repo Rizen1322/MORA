@@ -14,7 +14,7 @@ struct NativeTrack: Equatable, Identifiable {
     var reaction: Int
     let likedAt: Double
     let cover: String?
-    let ok: Bool
+    var ok: Bool
     let binding: String?
     /// Plays without the internet (downloaded, or a file of the library).
     let offline: Bool
@@ -218,12 +218,12 @@ struct NativeUiState: Equatable {
         let search = value["search"] as? [String: Any] ?? [:]
         if let query = search["q"] as? String { searchQuery = String(query.prefix(200)) }
         if let scope = search["type"] as? String, ["all", "track", "artist", "album", "playlist"].contains(scope) { searchScope = scope }
-        if let source = search["source"] as? String, ["all", "local", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
+        if let source = search["source"] as? String, ["all", "local", "duo", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
     }
 }
 
 enum NativeScreen: Equatable { case home, more, liked, library, search, page, web }
-enum NativeTab: String, CaseIterable { case home, library, search }
+enum NativeTab: String, CaseIterable { case home, search, library, settings }
 
 /// The page's hash route decides what is on screen: ported routes are native, the rest stay web.
 enum NativeRoute {
@@ -250,6 +250,7 @@ enum NativeRoute {
     /// The highlighted tab, as in the web TabBar (apps/web/src/components/Layout.tsx).
     static func tab(_ path: String) -> NativeTab {
         func under(_ p: String) -> Bool { path == p || path.hasPrefix(p + "/") }
+        if path == "/settings" { return .settings }
         if path == "/liked" || path == "/downloads" { return .library }
         if path == "/search" || ["/catalog", "/yandex", "/public", "/soundcloud"].contains(where: under) { return .search }
         if under("/library") || under("/playlist") || under("/album") || under("/artist") { return .library }
@@ -260,12 +261,19 @@ enum NativeRoute {
         case .home: return "/"
         case .library: return "/library"
         case .search: return "/search"
+        case .settings: return "/settings"
         }
     }
 }
 
 /// A native page as the page describes it (apps/web/src/lib/native-pages.ts, `Screen`).
 struct NativePageAct {
+    var catalogTrack: [String: Any]? {
+        guard name == "catalogPlay", let tracks = args["tracks"] as? [[String: Any]],
+              let index = args["index"] as? Int, tracks.indices.contains(index) else { return nil }
+        return tracks[index]
+    }
+
     let name: String
     let args: [String: Any]
     init?(_ value: Any?) {
@@ -379,7 +387,10 @@ struct NativeShelfItem: Identifiable {
     init?(_ v: [String: Any]) {
         guard let title = v["title"] as? String, let path = v["path"] as? String else { return nil }
         self.title = title; self.path = path
-        subtitle = v["subtitle"] as? String; cover = v["cover"] as? String; round = v["round"] as? Bool == true
+        let subtitleText = v["subtitle"] as? String ?? ""
+        let detail = v["detail"] as? String ?? ""
+        subtitle = subtitleText.isEmpty ? (detail.isEmpty ? nil : detail) : subtitleText
+        cover = v["cover"] as? String; round = v["round"] as? Bool == true
     }
 }
 
@@ -509,4 +520,134 @@ struct NativeSearchResults {
         more = value["more"] as? Bool == true
     }
     var isEmpty: Bool { tracks.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty }
+}
+
+/// The recommendation catalog is independent of the current playback queue.
+enum MoraFeed: String, CaseIterable {
+    case duo, soundcloud, yandex
+
+    static func choices(linked: Bool) -> [Self] {
+        linked ? [.duo, .soundcloud, .yandex] : [.duo, .soundcloud]
+    }
+
+    static func resolve(_ key: String, linked: Bool) -> Self {
+        choices(linked: linked).first { $0.rawValue == key } ?? .duo
+    }
+
+    var catalogs: [String] {
+        self == .duo ? ["ytmusic", "youtube"] : [rawValue]
+    }
+
+    static func artistPath(_ item: [String: Any], catalog: String) -> String? {
+        let first = (item["artists"] as? [[String: Any]])?.first
+        let raw = item["artistId"] ?? item["artist_id"] ?? first?["id"]
+        guard let id = (raw as? String) ?? (raw as? NSNumber)?.stringValue else { return nil }
+        switch catalog {
+        case "ytmusic", "youtube":
+            guard id.range(of: "^UC[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil else { return nil }
+            return "/public/artist/" + id
+        case "soundcloud", "yandex":
+            guard id.range(of: "^[0-9]{1,20}$", options: .regularExpression) != nil else { return nil }
+            return (catalog == "yandex" ? "/catalog/artist/" : "/soundcloud/artist/") + id
+        default: return nil
+        }
+    }
+
+    /// Interleave before trimming so a full first page cannot hide the second catalog.
+    func combine(_ batches: [String: [[String: Any]]]) -> [[String: Any]] {
+        var seen = Set<String>()
+        var result: [[String: Any]] = []
+        let pages = catalogs.map { key in
+            (key, (batches[key] ?? []).filter { $0["playable"] as? Bool != false })
+        }
+        for index in 0..<(pages.map { $0.1.count }.max() ?? 0) {
+            for (key, items) in pages where items.indices.contains(index) {
+                var item = items[index]
+                guard let id = item["externalId"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+                item["catalogOrigin"] = key
+                if item["audioProvider"] == nil {
+                    item["audioProvider"] = self == .duo ? "youtube" : key
+                }
+                result.append(item)
+                if result.count == 16 { return result }
+            }
+        }
+        return result
+    }
+}
+
+/// Keep the dock stable through small reversals and rubber-banding at either edge.
+struct MoraDockScroll {
+    private var anchor: CGFloat = 0
+    private(set) var compact = false
+
+    mutating func update(_ offset: CGFloat) {
+        if compact {
+            anchor = max(anchor, offset)
+            if offset < 28 || offset < anchor - 18 {
+                compact = false
+                anchor = offset
+            }
+        } else {
+            anchor = min(anchor, offset)
+            if offset > 46 && offset > anchor + 34 {
+                compact = true
+                anchor = offset
+            }
+        }
+    }
+}
+
+/// Live preview is transient. Only a completed horizontal swipe may change a catalog.
+struct MoraFeedSwipe: Equatable {
+    let source: MoraFeed
+    let target: MoraFeed
+    let progress: Double
+    let direction: Double
+    let commits: Bool
+
+    init?(from source: MoraFeed, linked: Bool, dx: Double, dy: Double, projected: Double, width: Double) {
+        let options = MoraFeed.choices(linked: linked)
+        guard let index = options.firstIndex(of: source), width > 0,
+              abs(dx) > max(8, abs(dy) * 1.4) else { return nil }
+        let step = dx < 0 ? 1 : -1
+        self.source = source
+        target = options[(index + step + options.count) % options.count]
+        direction = Double(-step)
+        progress = min(1, abs(dx) / (width * 0.54))
+        commits = abs(dx) >= min(76, width * 0.2) ||
+            (abs(dx) >= 24 && projected * direction >= width * 0.34)
+    }
+
+    func weight(of feed: MoraFeed) -> Double {
+        if feed == source { return 1 - progress }
+        return feed == target ? progress : 0
+    }
+}
+
+struct MoraArtistProfile: Equatable {
+    let path: String
+    let portrait: String?
+
+    static func key(_ name: String) -> String {
+        NativeSearchText.normalize(name).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The uploader owns the SoundCloud ID. Publisher credits can refer to a different person.
+    static func match(_ name: String, feed: MoraFeed, rows: [[String: Any]]) -> Self? {
+        let target = key(name)
+        guard !target.isEmpty else { return nil }
+        var matches: [String: MoraArtistProfile] = [:]
+        for row in rows {
+            let field = feed == .yandex ? "name" : feed == .soundcloud ? "uploader" : "artist"
+            guard let candidate = row[field] as? String, key(candidate) == target else { continue }
+            var item = row
+            if feed == .yandex { item["artistId"] = row["id"] }
+            guard let path = MoraFeed.artistPath(item, catalog: feed.catalogs[0]) else { continue }
+            let image = feed == .yandex ? row["imageUrl"] as? String : nil
+            matches[path] = Self(path: path, portrait: image)
+        }
+        // Ambiguous artist names should lead to the selected catalog's search.
+        return matches.count == 1 ? matches.values.first : nil
+    }
 }

@@ -151,6 +151,25 @@ final class NativeYandexCatalog {
         }
     }
 
+    func discovery(releases: Bool) async throws -> [[String: Any]] {
+        let path = releases ? "/landing3/new-releases" : "/landing3/chart"
+        let page = try await cached(path) { apiBase in
+            let raw = Self.object(try await self.call(method: "GET", path: path))
+            if releases {
+                let ids = Self.list(raw["newReleases"]).compactMap(Self.numericId).prefix(16)
+                guard !ids.isEmpty else { return ["items": []] }
+                let albums = try await self.call(method: "POST", path: "/albums",
+                    formBody: ids.map { ("album-ids", $0) })
+                let items = Self.list(albums).compactMap { Self.album($0, apiBase: apiBase) }
+                return ["items": items.filter { $0["available"] as? Bool != false }]
+            }
+            let rows = Self.list(Self.object(raw["chart"])["tracks"])
+            let tracks = rows.compactMap { Self.track(Self.object($0)["track"] ?? $0, apiBase: apiBase) }
+            return ["items": Array(tracks.filter { $0["playable"] as? Bool != false }.prefix(16))]
+        }
+        return page["items"] as? [[String: Any]] ?? []
+    }
+
     func home() async throws -> [String: Any] {
         try await cached("home") { apiBase in
             let uid: String

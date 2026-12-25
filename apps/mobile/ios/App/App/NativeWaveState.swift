@@ -6,9 +6,113 @@ import Foundation
 final class NativeWaveState {
     typealias Request = (_ method: String, _ path: String, _ body: [String: Any]?) async throws -> [String: Any]
 
+    struct Filters: Equatable {
+        var seeds: [String] = []
+        var mood = "normal"
+        var diversity = "balanced"
+        var mode = "normal"
+        init(_ value: [String: Any] = [:]) {
+            seeds = value["yandexSeeds"] as? [String] ?? []
+            mood = value["mood"] as? String ?? "normal"
+            diversity = value["diversity"] as? String ?? "balanced"
+            mode = value["mode"] as? String ?? "normal"
+        }
+        func patch(yandex: Bool) -> [String: Any] {
+            if yandex { return ["yandexSeeds": seeds] }
+            return ["mood": mood, "diversity": diversity, "mode": mode]
+        }
+        func searchQuery(_ seed: String) -> String {
+            var query = seed
+            if mood == "calm" { query += " chill" }
+            if mood == "energetic" { query += " energetic" }
+            if mode == "mix" { query += " remix" }
+            return query
+        }
+    }
+
+    struct Group: Identifiable {
+        let id: String
+        let title: String
+        let options: [[String]]
+        init?(_ raw: [String: Any]) {
+            guard let id = raw["id"] as? String, !id.isEmpty else { return nil }
+            self.id = id
+            title = raw["name"] as? String ?? id
+            let values = raw["values"] as? [[String: Any]] ?? []
+            var seen = Set<String>()
+            let pairs: [[String]] = values.compactMap {
+                guard let key = $0["seed"] as? String, !key.isEmpty, seen.insert(key).inserted,
+                      let name = $0["name"] as? String else { return nil }
+                return [key, name]
+            }
+            guard !pairs.isEmpty else { return nil }
+            options = [["", "Авто"]] + pairs
+        }
+        func selected(_ filters: Filters) -> String {
+            options.first { filters.seeds.contains($0[0]) }?[0] ?? ""
+        }
+        func choose(_ seed: String, in filters: inout Filters) {
+            let keys = Set(options.map { $0[0] })
+            guard keys.contains(seed) else { return }
+            filters.seeds.removeAll { keys.contains($0) }
+            if !seed.isEmpty { filters.seeds.append(seed) }
+        }
+    }
+
+    func tuning(yandex: Bool, request: Request) async throws -> (Filters, [Group]) {
+        let result = try await request("GET", "/api/settings", nil)
+        guard let raw = result["wave"] as? [String: Any] else { throw URLError(.cannotParseResponse) }
+        guard yandex else { return (Filters(raw), []) }
+        let response = try await request("GET", "/api/providers/yandex/wave/settings", nil)
+        try Task.checkCancellation()
+        let rows = response["groups"] as? [[String: Any]] ?? []
+        let groups = rows.compactMap(Group.init)
+        cachedYandexGroups = rows
+        guard !groups.isEmpty else { throw URLError(.resourceUnavailable) }
+        return (Filters(raw), groups)
+    }
+
+    func save(_ draft: Filters, yandex: Bool, request: Request) async throws {
+        _ = try await request("PUT", "/api/settings", ["wave": draft.patch(yandex: yandex)])
+        changedSources.formUnion(yandex ? ["yandex"] : ["own", "online"])
+        changed = true
+    }
+
+    // Public catalog search returns no reliable BPM. Prefer explicit mixes and
+    // use listening history for familiarity without discarding unknown songs.
+    static func ranked(_ items: [[String: Any]], filters: Filters, library: [String: NativeTrack]) -> [[String: Any]] {
+        let scored = items.enumerated().compactMap { i, item -> (Int, Int, [String: Any])? in
+            let track = library[item["libraryTrackId"] as? String ?? ""]
+            guard (track?.reaction ?? 0) >= 0 else { return nil }
+            let known = track?.liked == true || (track?.playCount ?? 0) > 0
+            var score = known ? (filters.diversity == "discover" ? -2 : filters.diversity == "familiar" ? 2 : 0) : 0
+            let name = (item["title"] as? String ?? "").lowercased()
+            if filters.mode == "mix" && name.contains("mix") { score += 1 }
+            return (score, i, item)
+        }
+        return scored.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.map { $0.2 }
+    }
+
+    func labels(_ filters: Filters, yandex: Bool) -> [String] {
+        if yandex {
+            let options = (cachedYandexGroups ?? []).flatMap { $0["values"] as? [[String: Any]] ?? [] }
+            return filters.seeds.map { seed in
+                options.first(where: { $0["seed"] as? String == seed })?["name"] as? String ?? "Фильтр"
+            }
+        }
+        var labels: [String] = []
+        if filters.mood == "calm" { labels.append("Спокойнее") }
+        if filters.mood == "energetic" { labels.append("Бодрее") }
+        if filters.diversity == "discover" { labels.append("Открытия") }
+        if filters.diversity == "familiar" { labels.append("Любимое") }
+        if filters.mode == "mix" { labels.append("Для микса") }
+        return labels
+    }
+
     private var cachedYandexGroups: [[String: Any]]?
     /// A tuning write happened: the next dismissal must rebuild the wave with these values.
     private var changed = false
+    private(set) var changedSources = Set<String>()
 
     static func handles(_ path: String) -> Bool {
         path == "/wave"
@@ -142,7 +246,7 @@ final class NativeWaveState {
         return page
     }
 
-    func consumeChange() -> Bool { defer { changed = false }; return changed }
+    func consumeChange() -> Bool { defer { changed = false; changedSources.removeAll() }; return changed }
 
     func execute(_ name: String, _ args: [String: Any], request: Request) async throws -> String? {
         if name == "set" {
@@ -155,6 +259,7 @@ final class NativeWaveState {
                 value = mapped
             }
             _ = try await request("PUT", "/api/settings", ["wave": [key: value]])
+            changedSources.formUnion(name == "yandexSeed" ? ["yandex"] : ["own", "online"])
             changed = true
             return nil
         }
@@ -166,6 +271,7 @@ final class NativeWaveState {
             var seeds = (wave["yandexSeeds"] as? [String] ?? []).filter { !group.contains($0) }
             if !picked.isEmpty { seeds.append(picked) }
             _ = try await request("PUT", "/api/settings", ["wave": ["yandexSeeds": seeds]])
+            changedSources.formUnion(name == "yandexSeed" ? ["yandex"] : ["own", "online"])
             changed = true
             return nil
         }
@@ -214,7 +320,7 @@ final class NativeWaveState {
             } else {
                 rows.append(["kind": "text", "title": "Не удалось получить настройки Яндекса.", "tone": "warn"])
             }
-            return ["title": "Подбор Яндекса", "footer": "Настройки вашего аккаунта Яндекса применятся к продолжению волны.", "rows": rows]
+            return ["title": "Подбор Яндекса", "footer": "Активная волна сразу подберёт другой трек по новым настройкам Яндекса.", "rows": rows]
         }
 
         let online = source == "online"
@@ -251,7 +357,7 @@ final class NativeWaveState {
         ]
         return [
             "title": online ? "Радио по вашему вкусу" : "Характер подборки",
-            "footer": "Новые настройки применятся к следующим трекам.",
+            "footer": "Активная волна сразу подберёт другой трек по новым настройкам.",
             "rows": rows,
         ]
     }

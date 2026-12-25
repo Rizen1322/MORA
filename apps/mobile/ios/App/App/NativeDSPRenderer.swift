@@ -2610,9 +2610,13 @@ final class NativeQueueRenderer {
     private var tracks: [Track]
     private var current: Int
     private var advance = false, promote = false, endedLast = false, done = false
-    private var tail = -1, starved = false
+    private var tail = -1
+    private(set) var starved = false
     private var events: [[String: Any]] = []
     private let left = FBuf(8192, 0), right = FBuf(8192, 0) // one host buffer
+    // render() is confined to the serial producer. Reuse its two scratch channels
+    // across host buffers, keeping the returned Data independent of the next render.
+    private let block = FBuf(128, 0), blockR = FBuf(128, 0)
     var trackCount: Int { tracks.count }
     var currentSourceHorizon: Double { core.decks[current % 2].position() / sampleRate }
     var isTransitionOrPromotionActive: Bool { core.isTransitionActive || promote || advance || endedLast || core.main != current % 2 }
@@ -2628,7 +2632,7 @@ final class NativeQueueRenderer {
         current = index
         core.emit = { [unowned self] event in self.handle(event) }
         let position = max(0, min(config["position"] as? Double ?? 0, Double(tracks[index].totalFrames) / sr))
-        try loadTrack(index, 0)
+        core.load(index % 2, "T\(index)", try source(tracks[index]), tracks[index].gainDb)
         core.start(index % 2, "T\(index)", jsRound(position * sr))
         apply(config)
         try loadNext()
@@ -2659,12 +2663,12 @@ final class NativeQueueRenderer {
         default: break
         }
     }
-    private func loadTrack(_ i: Int, _ cue: Double) throws {
-        let t = tracks[i], url = folder.appendingPathComponent("\(t.file).f32le")
-        if t.growing { core.load(i % 2, "T\(i)", try GrowingSource(url: url, frames: t.totalFrames), t.gainDb, cue); return }
+    private func source(_ track: Track) throws -> PcmSource {
+        let url = folder.appendingPathComponent("\(track.file).f32le")
+        if track.growing { return try GrowingSource(url: url, frames: track.totalFrames) }
         let source = try FileSource(url: url)
-        guard source.totalFrames == t.totalFrames else { throw NativeRenderError.invalid("Short native PCM") }
-        core.load(i % 2, "T\(i)", source, t.gainDb, cue)
+        guard source.totalFrames == track.totalFrames else { throw NativeRenderError.invalid("Short native PCM") }
+        return source
     }
     /// More PCM of a growing file was decoded; final also fixes its length, so the song can end.
     func grow(file: Int, frames: Int, final: Bool) {
@@ -2676,11 +2680,17 @@ final class NativeQueueRenderer {
     }
     /// Loads the track after `current` on the free deck and arms its transition when still ahead.
     private func loadNext() throws {
-        core.disarm("queue")
+        try installNext(tracks.indices.contains(current + 1) ? tracks[current + 1] : nil)
+    }
+
+    private func installNext(_ track: Track?) throws {
         let n = current + 1
-        guard n < tracks.count else { core.unload(n % 2); return }
-        let plan = tracks[n].transition
-        try loadTrack(n, plan?.entryFrame ?? 0)
+        guard let track else { core.disarm("queue"); core.unload(n % 2); return }
+        // Validate the replacement before changing either the armed deck or the queue.
+        let audio = try source(track)
+        let plan = track.transition
+        core.disarm("queue")
+        core.load(n % 2, "T\(n)", audio, track.gainDb, plan?.entryFrame ?? 0)
         if var plan, !plan.usesVocals, core.decks[current % 2].position() <= plan.triggerFrame {
             plan.fromToken = "T\(current)"; plan.toToken = "T\(n)"
             core.arm(plan)
@@ -2691,11 +2701,9 @@ final class NativeQueueRenderer {
         let blending = core.isTransitionActive || promote || core.main != current % 2
         if done || from <= current || from > tracks.count || (from == current + 1 && blending) { return false }
         let added = try raw.enumerated().map { try Self.track($0.element, from + $0.offset) }
+        if from == current + 1 { try installNext(added.first) }
         tracks.replaceSubrange(from..<tracks.count, with: added)
-        if from == current + 1 {
-            try loadNext()
-            if endedLast && from < tracks.count { endedLast = false; tail = -1; advance = true }
-        }
+        if from == current + 1 && endedLast && from < tracks.count { endedLast = false; tail = -1; advance = true }
         return true
     }
     /// Changes one future track without replacing or truncating the queue tail.
@@ -2709,10 +2717,9 @@ final class NativeQueueRenderer {
             guard !core.isTransitionActive, !promote, !advance, !endedLast, core.main == current % 2 else { return false }
             if let plan = next.transition,
                plan.triggerFrame <= core.decks[current % 2].position() + sampleRate * 0.35 { return false }
+            try installNext(next)
         }
         tracks[index] = next
-        do { if index == current + 1 { try loadNext() } }
-        catch { tracks[index] = old; try? loadNext(); throw error }
         return true
     }
     func render() throws -> NativeMixBlock {
@@ -2724,7 +2731,7 @@ final class NativeQueueRenderer {
                                        blend: core.transitionProgress.map { NativeMixBlend(index: current + 1, progress: $0) }))
         }
         var length = 0
-        let block = FBuf(128, 0), blockR = FBuf(128, 0)
+        marks.reserveCapacity(left.count / block.count + 1)
         while length < left.count && !done {
             if advance {
                 advance = false; current += 1

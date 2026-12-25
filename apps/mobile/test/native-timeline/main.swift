@@ -1,5 +1,14 @@
 import Foundation
 
+let live: [String: Any] = ["active": true, "entryId": "b", "epoch": 2, "ownership": 4, "controlRevision": 3]
+precondition(NativeMixTimeline.currentHostUpdate(live, latest: live))
+for key in ["epoch", "ownership", "controlRevision", "entryId", "active"] {
+    var late = live
+    if key == "active" { late[key] = false }
+    else if key == "entryId" { late[key] = "a" }
+    else { late[key] = 1 }
+    precondition(!NativeMixTimeline.currentHostUpdate(late, latest: live))
+}
 let exhausted: [String: Any] = ["ended": true, "canContinueWave": true, "playing": false]
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 0, count: 3, repeatMode: "off") == 1)
 precondition(NativeMixTimeline.recoveryTarget(exhausted, current: 2, count: 3, repeatMode: "off") == nil)
@@ -75,6 +84,9 @@ let lanes = transition["lanes"] as! [[String: Any]]
 let outgoing = lanes[0]["points"] as! [[Double]], incoming = lanes[1]["points"] as! [[Double]]
 for i in outgoing.indices { precondition(abs(pow(outgoing[i][1], 2) + pow(incoming[i][1], 2) - 1) < 1e-12) }
 let disabled = NativeMixTimeline.reserve(before: previous, next: candidate, frames: 48000, settings: ["enabled": false])!
+let configuredFade = NativeMixTimeline.reserve(before: previous, next: candidate, frames: 180 * 48000,
+                                               settings: ["enabled": false, "crossfadeEnabled": true, "fallbackSeconds": 9])!
+precondition((configuredFade["transition"] as? [String: Any])?["durationFrames"] as? Double == 9 * 48000)
 let disabledPlan = disabled["plan"] as! [String: Any]
 precondition(disabledPlan["method"] as? String == "crossfade")
 precondition(disabledPlan["fallbackReason"] == nil)

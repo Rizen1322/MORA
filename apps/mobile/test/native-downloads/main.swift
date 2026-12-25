@@ -30,6 +30,8 @@ let downloaded = state.downloaded(in: library, byId: Dictionary(uniqueKeysWithVa
 precondition(Set(downloaded.map(\.id)) == Set(["pinned", "server-done", "native-done", "native-orphan"]))
 precondition(downloaded.first { $0.id == "native-orphan" }!.offline)
 precondition(!downloaded.first { $0.id == "native-orphan" }!.ok)
+let ready = state.downloaded(in: library, byId: [:]) { $0 == "native-orphan" }
+precondition(ready.first { $0.id == "native-orphan" }!.ok)
 precondition(NativeDownloadsState.own(in: library).map(\.id) == ["own"])
 precondition(NativeDownloadsState.component("id/with?query#%.") == "id%2Fwith%3Fquery%23%25%2E")
 precondition(NativeDownloadsState.space(1024 * 1024 * 512) == "512 МБ")

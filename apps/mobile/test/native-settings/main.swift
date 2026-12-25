@@ -23,6 +23,15 @@ require(state.number("automix", "enabled", fallback: 42) == 42, "Boolean is not 
 require(state.picker("automix", "loudnessTarget", fallback: "off") == "-16", "Numeric picker mapping")
 require(state.picker("downloads", "keepWave", fallback: "0") == "0", "Missing numeric picker default")
 
+// The party picker persists a NativeLayoutFont raw value independently of the portrait profile.
+let partyChoices = NativeLayoutFont.allCases
+require(partyChoices == [.system, .rounded, .serif, .monospaced], "Party font options")
+require(Set(partyChoices.map(\.title)).count == partyChoices.count, "Distinct accessible font labels")
+for choice in partyChoices {
+    require(NativeLayoutFont(rawValue: choice.rawValue) == choice, "Stored party font round trip")
+}
+let legacy = NativeScreenAppearance(.home, ["order": ["liked", "wave"]])
+require(legacy.visible.suffix(2) == [.releases, .charts], "Legacy Home gets both discovery shelves at the bottom")
 let originalAppearance = state.nativeAppearance
 require(originalAppearance[.home].order == NativeLayoutScreen.home.blocks, "Legacy Home keeps its original order")
 require(originalAppearance[.player].visible == NativeLayoutScreen.player.blocks, "Legacy player keeps all blocks")
@@ -30,14 +39,16 @@ var profile = NativeAppearance([
     "home": ["order": ["liked", "liked", "unknown"], "hidden": ["greeting", "artwork"], "accent": "blue"],
     "player": ["order": ["transport", "seek"], "hidden": ["transport", "artwork", "volume"], "font": "serif"],
 ])
-require(profile[.home].order.first == .liked && Set(profile[.home].order).count == 11, "Home filters duplicate/unknown blocks and appends missing blocks")
+require(profile[.home].order.first == .liked && Set(profile[.home].order).count == 13, "Home filters duplicate/unknown blocks and appends missing blocks")
 require(profile[.home].hidden == [.greeting] && profile[.home].accent == .blue, "Home supports independent visibility and color")
 require(profile[.player].visible == [.transport, .seek, .track], "Core player actions stay visible")
 profile[.player].move(.track, by: -1)
 profile[.player].move(.track, by: -1)
-profile[.player].setVisible(.volume, true)
+let legacyLayout = NativeScreenAppearance(.player, ["order": ["volume", "track", "seek"], "font": "serif"])
+require(legacyLayout.visible == [.track, .seek, .artwork, .transport] && legacyLayout.font == .serif, "Ignore obsolete volume control without losing saved layout")
+profile[.player].setVisible(.artwork, true)
 profile[.player].setVisible(.seek, false)
-require(profile[.player].visible == [.transport, .track, .seek, .volume], "Player reorder and optional visibility apply together")
+require(profile[.player].visible == [.transport, .track, .seek, .artwork], "Player reorder and optional visibility apply together")
 require(profile[.player].font == .serif && NativeAppearance(profile.wire) == profile, "Appearance survives the wire round trip")
 profile[.player] = NativeScreenAppearance(.player)
 require(profile[.player] == originalAppearance[.player] && profile[.home].accent == .blue, "A screen reset preserves the other screen")

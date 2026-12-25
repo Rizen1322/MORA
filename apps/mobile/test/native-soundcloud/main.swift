@@ -42,6 +42,11 @@ let cloud = NativeSoundCloud { url, limit in
     else if url.host == "a-v2.sndcdn.com", url.path.hasSuffix(".js") { body = Data(asset.utf8) }
     else if url.host == "api-v2.soundcloud.com", url.path == "/users/777" { body = json(user) }
     else if url.host == "api-v2.soundcloud.com", url.path == "/users/777/tracks" { body = json(collection) }
+    else if url.host == "api-v2.soundcloud.com", url.path == "/charts" {
+        var newer = otherArtist
+        newer["created_at"] = "2026-01-02T00:00:00Z"
+        body = json(["collection": [["track": good], ["track": encrypted], ["track": newer]]])
+    }
     else if url.host == "api-v2.soundcloud.com", url.path == "/search/tracks" { body = json(collection) }
     else { body = Data("missing".utf8) }
     if body.count > limit { throw NativeSoundCloud.Failure(message: "SoundCloud: слишком большой ответ") }
@@ -79,6 +84,11 @@ let ids = Set(found.compactMap { $0["id"] as? String })
 check(ids == ["1001", "1005"], "search keeps valid tracks from any artist and drops the rest")
 check(calls.contains { $0.contains("/search/tracks") && $0.contains("client_id=\(clientId)") }, "search uses the cached client id")
 check(!calls.contains("https://soundcloud.com/"), "search reuses the client id")
+
+let releases = try await cloud.discovery(releases: true)
+let charts = try await cloud.discovery(releases: false)
+check(releases.count == 2 && releases.first?["id"] as? String == "1005", "newest trending release first")
+check(charts.count == 2 && charts.first?["id"] as? String == "1001", "chart order retained")
 
 // MARK: rejections
 

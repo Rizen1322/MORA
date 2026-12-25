@@ -266,23 +266,79 @@ final class NativePublicCatalog {
         let coverUrl = thumb(header["thumbnail"])
             ?? thumb(object(object(json["microformat"])["microformatDataRenderer"])["thumbnail"])
 
+        let sections = browseSections(json)
+        let (tracks, albums, limited) = parseSections(sections, type: type, id: id, title: title, artists: artists, coverUrl: coverUrl)
+        let desc = rendererText(header["description"])
+        let secondSub = rendererText(header["secondSubtitle"])
+        var result: [String: Any] = [
+            "id": id,
+            "type": type,
+            "title": title,
+            "source": "ytmusic",
+            "description": desc.isEmpty ? secondSub : desc,
+            "artists": artists,
+            "tracks": tracks,
+            "albums": albums,
+            "limited": limited,
+        ]
+        if let coverUrl { result["coverUrl"] = coverUrl }
+        return result
+    }
+
+    private static func browseSections(_ json: [String: Any]) -> [Any] {
+        let contents = object(json["contents"])
+        let columns = object(contents["twoColumnBrowseResultsRenderer"])
+        let secondary = list(object(object(columns["secondaryContents"])["sectionListRenderer"])["contents"])
+        if !secondary.isEmpty { return secondary }
+        let tabs = list(object(contents["singleColumnBrowseResultsRenderer"])["tabs"] ?? columns["tabs"])
+        let tab = object(object(tabs.first)["tabRenderer"])
+        return list(object(object(tab["content"])["sectionListRenderer"])["contents"])
+    }
+
+    func discovery(releases: Bool) async throws -> [[String: Any]] {
+        let body: [String: Any] = releases ? ["browseId": "FEmusic_new_releases_albums"]
+            : ["browseId": "FEmusic_charts", "formData": ["selectedValues": ["ZZ"]]]
+        let raw = try await requestYtm(endpoint: "browse", body: body)
+        var sections = Self.browseSections(raw)
+        // The global chart usually links to a playlist instead of exposing song rows.
+        if !releases, let playlist = Self.chartPlaylist(sections) {
+            let page = try await requestYtm(endpoint: "browse", body: ["browseId": playlist])
+            sections = Self.browseSections(page)
+        }
+        let result = Self.parseSections(sections, type: releases ? "releases" : "charts")
+        return Array((releases ? result.albums : result.tracks).prefix(16))
+    }
+
+    private static func chartPlaylist(_ sections: [Any]) -> String? {
+        for section in sections {
+            let shelf = object(object(section)["musicCarouselShelfRenderer"])
+            for item in list(shelf["contents"]) {
+                let card = object(object(item)["musicTwoRowItemRenderer"])
+                let title = list(object(card["title"])["runs"]).first
+                if let id = (endpoint(title)["browseId"] ?? endpoint(card)["browseId"]) as? String,
+                   id.range(of: #"^VL[\w-]{10,100}$"#, options: .regularExpression) != nil {
+                    return id
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func parseSections(_ sections: [Any], type: String, id: String = "", title: String = "",
+                                      artists: [[String: Any]] = [], coverUrl: String? = nil)
+        -> (tracks: [[String: Any]], albums: [[String: Any]], limited: Bool) {
         var tracks: [[String: Any]] = []
         var albums: [[String: Any]] = []
         var seenTracks = Set<String>()
         var seenAlbums = Set<String>()
         var limited = type == "artist"
 
-        let singleCol = object(contents["singleColumnBrowseResultsRenderer"])
-        let singleSections = list(object(object(object(object(list(singleCol["tabs"]).first)["tabRenderer"])["content"])["sectionListRenderer"])["contents"])
-        let secondarySections = list(object(object(twoCol["secondaryContents"])["sectionListRenderer"])["contents"])
-        let sections = !singleSections.isEmpty ? singleSections : (!secondarySections.isEmpty ? secondarySections : primarySections)
-
         for rawSection in sections.prefix(30) {
             let sec = object(rawSection)
             let shelf = object(sec["musicShelfRenderer"] ?? sec["musicCarouselShelfRenderer"] ?? sec["musicPlaylistShelfRenderer"])
-            guard !shelf.isEmpty else { continue }
+            let items = shelf["contents"] ?? (type == "releases" ? object(sec["gridRenderer"])["items"] : nil)
             if !list(shelf["continuations"]).isEmpty { limited = true }
-            for rawWrap in list(shelf["contents"], limit: 200) {
+            for rawWrap in list(items, limit: 200) {
                 let wrap = object(rawWrap)
                 let row = object(wrap["musicResponsiveListItemRenderer"])
                 if !row.isEmpty {
@@ -342,7 +398,7 @@ final class NativePublicCatalog {
                 if !card.isEmpty && albums.count < 40 {
                     let titleRuns = list(object(card["title"])["runs"])
                     let ep = endpoint(titleRuns.first).isEmpty ? object(object(card["navigationEndpoint"])["browseEndpoint"]) : endpoint(titleRuns.first)
-                    if pageType(ep) == "MUSIC_PAGE_TYPE_ALBUM",
+                    if pageType(ep) == "MUSIC_PAGE_TYPE_ALBUM" || type == "releases",
                        let aid = ep["browseId"] as? String,
                        validCatalogId(type: "album", id: aid),
                        !seenAlbums.contains(aid) {
@@ -364,21 +420,7 @@ final class NativePublicCatalog {
             if tracks.count >= 100 { break }
         }
 
-        let desc = rendererText(header["description"])
-        let secondSub = rendererText(header["secondSubtitle"])
-        var result: [String: Any] = [
-            "id": id,
-            "type": type,
-            "title": title,
-            "source": "ytmusic",
-            "description": desc.isEmpty ? secondSub : desc,
-            "artists": artists,
-            "tracks": tracks,
-            "albums": albums,
-            "limited": limited,
-        ]
-        if let coverUrl { result["coverUrl"] = coverUrl }
-        return result
+        return (tracks, albums, limited)
     }
 
     static func parseSearch(_ json: [String: Any], kind: String = "song") -> [[String: Any]] {

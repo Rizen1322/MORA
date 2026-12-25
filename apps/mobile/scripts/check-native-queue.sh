@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Swift controller and renderer with fake providers. Five extra cases use HTTP on loopback.
+# Optional argument: full commit SHA for the 30 common baseline scenarios.
+set -eu
+cd "$(dirname "$0")/../../.."
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mora-queue.XXXXXXXX")
+trap 'rm -rf "$dir"' EXIT
+ulimit -c 0
+export TMPDIR="$dir"
+app=apps/mobile/ios/App/App
+sources=()
+flags=(-D MORA_LOOPBACK)
+scenarios=(core downloads restore stale pause pause-manifest pause-own empty edge boundary drop offline-only
+           wifi-next wifi-empty wifi-prepared wifi-burst wifi-concurrent stale-refill wrong-row
+           prepare-loss no-next station-failure artist stale-host tap-liked tap-downloads tap-pinned tap-missing tap-corrupt tap-remote)
+if [[ $# -gt 0 ]]; then
+    [[ "$1" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full baseline commit SHA" >&2; exit 2; }
+    flags=(-D MORA_BASELINE)
+else
+    sources+=("$app/NativeWaveState.swift")
+    scenarios+=(retune retune-paused retune-pause retune-own retune-late retune-failed retune-newer retune-offline retune-online)
+    scenarios+=(cancelled-job stale-job path-loss prepare-timeout prepare-progress empty-window previous)
+    scenarios+=(starved starved-ready starved-path starved-paused starved-resumed interrupted-stream stuck-boundary)
+    scenarios+=(moving-refill prime-wave retune-old-job starved-replay)
+    scenarios+=(dislike missing-first filtered-recovery)
+    scenarios+=(skip-cold skip-pause skip-reverse skip-replace skip-liked)
+fi
+for name in ShellState DSPRenderer MixTimeline MediaHTTP DownloadQueue DownloadsState ProbeWave QueueController; do
+    file="$app/Native$name.swift"
+    if [[ $# -gt 0 ]]; then
+        git show "$1:$file" > "$dir/original"
+        file="$dir/Native$name.swift"
+        if [[ "$name" == MediaHTTP && $(uname) == Linux ]]; then
+            # The unmodified baseline used Darwin Foundation. Only adapt that import and flag.
+            { echo 'import FoundationNetworking'; sed '/config.waitsForConnectivity = true/d' "$dir/original"; } > "$file"
+        else
+            mv "$dir/original" "$file"
+        fi
+    fi
+    sources+=("$file")
+done
+swiftc "${flags[@]}" "${sources[@]}" apps/mobile/test/native-queue/main.swift -o "$dir/check"
+status=0
+for scenario in "${scenarios[@]}"; do
+    samples=1
+    case "$scenario" in tap-liked|tap-downloads|tap-pinned) samples=${TAP_SAMPLES:-1} ;; esac
+    [[ "$samples" =~ ^[1-9][0-9]?$ ]] || { echo "Expected 1–99 samples" >&2; exit 2; }
+    for ((i=1; i<=samples; i++)); do
+        export HOME="$dir/$scenario-$i"
+        export XDG_CONFIG_HOME="$HOME/.config"
+        mkdir -p "$XDG_CONFIG_HOME"
+        if "$dir/check" "$scenario"; then echo "PASS $scenario"; else echo "FAIL $scenario"; status=1; fi
+    done
+done
+if [[ $# -eq 0 ]]; then node apps/mobile/test/native-queue/loopback.mjs "$dir/check"; fi
+exit "$status"

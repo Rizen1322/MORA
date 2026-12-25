@@ -42,6 +42,7 @@ final class NativeServer {
     struct RequestFailure: LocalizedError {
         let message: String
         var status: Int? = nil
+        var timedOut = false
         var errorDescription: String? { message }
     }
     /// Diagnostics (MoraAudioPlugin.diagnosticReport): what each request, download and long JS call cost.
@@ -196,7 +197,7 @@ final class NativeServer {
                     self.timerQueue.asyncAfter(deadline: .now() + timeout) { [weak self] in
                         self?.queue.async {
                             guard let self, self.nativeReplies[id] != nil else { return }
-                            self.finishNative(id, .failure(RequestFailure(message: "Превышено время ожидания ответа")), abort: true)
+                            self.finishNative(id, .failure(RequestFailure(message: "Превышено время ожидания ответа", timedOut: true)), abort: true)
                         }
                     }
                     var headers: [String: String] = ["x-mora-native": self.internalToken]

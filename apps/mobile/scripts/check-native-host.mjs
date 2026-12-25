@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,31 +16,61 @@ const run = (command, args, timeout = 180000) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let device;
 const covers = new Set();
+const listeners = new Set();
+function reportPending() {
+  for (const listener of listeners) listener.end(String(covers.size));
+  listeners.clear();
+}
 const audio = new Set();
 const wave = Buffer.alloc(44 + 48000 * 2 * 2);
 wave.write('RIFF'); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8);
 wave.writeUInt32LE(16, 16); wave.writeUInt16LE(1, 20); wave.writeUInt16LE(2, 22);
 wave.writeUInt32LE(48000, 24); wave.writeUInt32LE(192000, 28); wave.writeUInt16LE(4, 32);
 wave.writeUInt16LE(16, 34); wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
+// Hold the last four seconds until the running player has exhausted the first two.
+const growingWave = Buffer.alloc(44 + 6 * 192000);
+wave.copy(growingWave, 0, 0, 44);
+growingWave.writeUInt32LE(growingWave.length - 8, 4);
+growingWave.writeUInt32LE(growingWave.length - 44, 40);
+const split = 44 + 2 * 192000;
+let streaming, disconnected = false;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const server = createServer((req, res) => {
-  if (req.url === '/cover') { covers.add(res); res.on('close', () => covers.delete(res)); }
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.url.startsWith('/cover/')) { covers.add(res); reportPending(); res.on('close', () => covers.delete(res)); }
   else if (req.url === '/audio-wait') { audio.add(res); res.on('close', () => audio.delete(res)); }
   else if (req.url === '/audio-pending') { res.end(String(audio.size)); }
+  else if (req.url === '/audio-reset') { disconnected = false; res.end('released'); }
   else if (req.url === '/audio-release') { for (const pending of audio) { pending.writeHead(200, { 'Content-Type': 'audio/wav' }); pending.end(wave); } audio.clear(); res.end('released'); }
-  else if (req.url === '/pending') { res.end(String(covers.size)); }
+  else if (req.url === '/audio-starved') {
+    if (disconnected) { res.writeHead(410); res.end(); return; } // Reject any transport retry after the cut.
+    streaming = res;
+    res.on('close', () => { if (streaming === res) streaming = undefined; });
+    res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': growingWave.length });
+    res.write(growingWave.subarray(0, split));
+  }
+  else if (req.url === '/audio-resume' || req.url === '/audio-cut') {
+    if (!streaming) { res.writeHead(409); res.end(); return; }
+    if (req.url === '/audio-cut') { disconnected = true; streaming.destroy(); }
+    else streaming.end(growingWave.subarray(split));
+    res.end('released');
+  }
+  else if (req.url === '/pending') {
+    // Synchronize on the actual request instead of racing a second status poll.
+    listeners.add(res);
+    const timer = setTimeout(reportPending, 15000);
+    res.on('close', () => { clearTimeout(timer); listeners.delete(res); });
+    if (covers.size) reportPending();
+  }
   else if (req.url === '/release') { for (const cover of covers) { cover.writeHead(200, { 'Content-Type': 'image/png' }); cover.end(png); } covers.clear(); res.end('released'); }
   else { res.writeHead(404); res.end(); }
 });
 try {
   assert.equal(process.platform, 'darwin');
-  const devices = JSON.parse(run('xcrun', ['simctl', 'list', 'devices', 'available', '-j']));
-  const candidates = Object.entries(devices.devices).filter(([runtime]) => runtime.includes('iOS'))
-    .flatMap(([, list]) => list).filter(d => d.name.includes('iPhone'));
-  device = candidates.find(d => d.state === 'Booted') ?? candidates[0];
-  assert.ok(device, 'An available iPhone simulator is required');
-  if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
-  run('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], 600000);
+  const selectedSdk = process.env.DEVELOPER_DIR &&
+    join(process.env.DEVELOPER_DIR, 'Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk');
+  const sdk = selectedSdk && existsSync(selectedSdk)
+    ? selectedSdk : run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path'], 300000);
   const app = join(dir, 'HostCheck.app'); await mkdir(join(app, 'public'), { recursive: true });
   const bundle = 'ru.mora.native-host-check';
   await writeFile(join(app, 'Info.plist'), `<?xml version="1.0"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
@@ -48,11 +79,19 @@ try {
   const files = ['NativeMixTimeline', 'NativeDSPRenderer', 'NativeMixHost', 'NativeArtworkImage', 'NativePCMDecoder',
     'NativeMediaHTTP', 'NativeMediaLoader', 'NativeStationFiles', 'NativeStationSnapshot', 'NativePreparationCore', 'NativeQueuePreparation', 'NativeProbeWave', 'NativeLevelMeter']
     .map(name => resolve(root, `apps/mobile/ios/App/App/${name}.swift`));
-  run('xcrun', ['swiftc', '-sdk', run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-path']),
+  run('xcrun', ['swiftc', '-sdk', sdk,
     '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-ios17.4-simulator`,
     ...files, resolve(root, 'apps/mobile/test/native-host/main.swift'), '-o', join(app, 'HostCheck')], 600000);
   run('codesign', ['--force', '--sign', '-', app]);
-  run('xcrun', ['simctl', 'install', device.udid, app]);
+  // Compile before boot so a cold simulator does not compete with SDK discovery and swiftc.
+  const devices = JSON.parse(run('xcrun', ['simctl', 'list', 'devices', 'available', '-j']));
+  const candidates = Object.entries(devices.devices).filter(([runtime]) => runtime.includes('iOS'))
+    .flatMap(([, list]) => list).filter(d => d.name.includes('iPhone'));
+  device = candidates.find(d => d.state === 'Booted') ?? candidates[0];
+  assert.ok(device, 'An available iPhone simulator is required');
+  if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
+  run('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], 600000);
+  run('xcrun', ['simctl', 'install', device.udid, app], 300000);
   const container = run('xcrun', ['simctl', 'get_app_container', device.udid, bundle, 'data']);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   for (const mode of ['natural', 'skip', 'slow-analysis', 'slow-analysis-eof', 'retained-analysis', 'source-start']) {
@@ -60,7 +99,7 @@ try {
       '--fixture-base', `http://127.0.0.1:${server.address().port}`, ...(mode === 'natural' ? [] : [`--${mode}`])]);
     let report;
     // The app bounds itself by playback progress (up to 240 s on a slow runner); this only catches a hung app.
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 420; i++) {
       await sleep(1000);
       try { report = JSON.parse(await readFile(join(container, 'Documents', `${mode}.json`), 'utf8')); } catch { continue; }
       if (report.status === 'failed' || report.status === 'passed') break;

@@ -2,6 +2,41 @@ import AVFoundation
 import Foundation
 import CryptoKit
 
+/// Measure the file the decoder actually received, including user-bound versions.
+/// Entry IDs separate upcoming tracks from the one already on screen.
+enum NativeStreamInfo {
+    static let changed = Notification.Name("MoraStreamFormatChanged")
+    private static let labels: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 96
+        return cache
+    }()
+    static func label(_ entry: String) -> String? { labels.object(forKey: entry as NSString) as String? }
+
+    static func inspect(_ url: URL, entry: String) {
+        guard !entry.isEmpty, let file = try? AVAudioFile(forReading: url) else { return }
+        let sourceFormat = file.fileFormat
+        let format = sourceFormat.streamDescription.pointee
+        let codec: String
+        let lossless: Bool
+        switch format.mFormatID {
+        case kAudioFormatFLAC: codec = "FLAC"; lossless = true
+        case kAudioFormatAppleLossless: codec = "ALAC"; lossless = true
+        case kAudioFormatLinearPCM: codec = "PCM"; lossless = true
+        case kAudioFormatMPEGLayer3: codec = "MP3"; lossless = false
+        case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: codec = "AAC"; lossless = false
+        case kAudioFormatOpus: codec = "Opus"; lossless = false
+        default: return
+        }
+        let rate = format.mSampleRate
+        guard rate.isFinite, rate > 0 else { return }
+        let tier = lossless ? (rate > 48000 ? "Hi-Res Lossless" : "Lossless") : "с потерями"
+        let khz = String(format: "%g", rate / 1000)
+        labels.setObject("\(tier) · \(codec) · \(khz) кГц" as NSString, forKey: entry as NSString)
+        DispatchQueue.main.async { NotificationCenter.default.post(name: changed, object: entry) }
+    }
+}
+
 /// Failures that only the app's server can persist. The preparation and mix-host tests compile
 /// this file without NativeServerApp, so the app installs the real sender and the tests leave it unset.
 enum NativeServerReporting {
@@ -101,31 +136,34 @@ final class NativeQueuePreparation: @unchecked Sendable {
         item = nil
         return current
     }
+    struct InterruptedStream: Error {}
+
     /// Downloads and decodes one song. A progressive source offers itself through early() once
-    /// 4 s are decoded; when the host takes it (owned) it receives grow() up to the final length.
+    /// the startup buffer is decoded; when the host takes it (owned) it receives grow() up to the final length.
     static func produce(_ source: [String: Any], loader: NativeMediaLoader, folder: URL, downloaded: URL, pcm: URL,
-                        ticket: NativePreparationTicket, networkStartTimeout: TimeInterval? = nil,
+                        ticket: NativePreparationTicket, entryID: String = "", networkStartTimeout: TimeInterval? = nil, immediate: Bool = false,
                         early: @escaping (Int) async -> Bool,
                         grow: @escaping (Int, Bool) -> Void) async throws -> (frames: Int, owned: Bool) {
         let deadline = networkStartTimeout.flatMap { timeout -> Task<Void, Never>? in
             guard !["local", "station"].contains(source["kind"] as? String ?? "") else { return nil }
-            return Task {
-                do { try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000)) } catch { return }
-                ticket.cancel()
-            }
+            return ticket.startDeadline(timeout)
         }
         defer { deadline?.cancel() }
         let stream = NativeMixTimeline.progressive(source) ? NativeStreamDecoder(destination: pcm, cancelled: { ticket.cancelled }) : nil
         let load = Task { () async throws -> URL in
             defer { stream?.endInput() }
-            return try await loader.load(source, to: downloaded, folder: folder, ticket: ticket, sink: stream?.feed)
+            let result = try await loader.load(source, to: downloaded, folder: folder, ticket: ticket, sink: stream?.feed)
+            ticket.finishedMedia()
+            return result
         }
+        let fastStart = immediate && source["kind"] as? String == "yandex"
+        let threshold = fastStart ? 24_000 : NativeMixTimeline.progressiveStartFrames
         var owned = false, reported = 0
         while let stream, stream.receiving, !ticket.cancelled {
-            do { try await Task.sleep(nanoseconds: 40_000_000) } catch { ticket.cancel(); break }
+            do { try await Task.sleep(nanoseconds: fastStart && !owned ? 16_000_000 : 40_000_000) } catch { ticket.cancel(); break }
             guard let frames = stream.growingFrames, !ticket.cancelled else { break }
             if owned { if frames - reported >= 12000 { grow(frames, false); reported = frames } }
-            else if frames >= NativeMixTimeline.progressiveStartFrames, await early(frames) {
+            else if frames >= threshold, await early(frames) {
                 deadline?.cancel()
                 owned = true; reported = frames
             }
@@ -133,30 +171,34 @@ final class NativeQueuePreparation: @unchecked Sendable {
         do {
             let media = try await load.value
             guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
+            NativeStreamInfo.inspect(media, entry: entryID)
             if let stream, !stream.refused, let frames = try? stream.finish() { if owned { grow(frames, true) }; return (frames, owned) }
             guard !owned else { throw NativePCMDecoder.Failure.invalid }
             try? FileManager.default.removeItem(at: pcm) // a stream that failed after its first output
             return (try NativePCMDecoder.decode(media, to: pcm, sampleRate: 48000, cancelled: { ticket.cancelled }), false)
         } catch {
-            guard owned, let stream else {
-                if deadline != nil, ticket.cancelled {
-                    throw NativeMediaHTTP.Failure.transport(URLError.timedOut.rawValue)
-                }
+            guard owned else {
+                if let failure = ticket.deadlineFailure { throw failure }
                 throw error
             }
-            // The host already plays this file: the song ends where decoding stopped.
-            let frames = stream.frames; grow(frames, true); return (frames, true)
+            // The renderer owns the PCM. A partial input must never publish an EOF.
+            throw InterruptedStream()
         }
     }
-    private func state(_ code: String, ready: Int, remaining: Int, reason: String = "none") {
+    private func state(_ code: String, ready: Int, remaining: Int, reason: String = "none", mediaProgress: Bool? = nil,
+                       loadingEntryId: String? = nil) {
         lock.lock(); updated = ProcessInfo.processInfo.systemUptime; if code == "failed" { failureCount += 1 }
-        cached = ["state": code, "ready": ready, "remaining": remaining, "reason": reason, "failedCount": failureCount]; lock.unlock()
+        cached = ["state": code, "ready": ready, "remaining": remaining, "reason": reason, "failedCount": failureCount]
+        if let mediaProgress { cached["mediaProgress"] = mediaProgress }
+        if let loadingEntryId { cached["loadingEntryId"] = loadingEntryId }
+        lock.unlock()
     }
     func run(folder: URL, manifest: [String: Any], seed: [String: Any], script: String,
              allocate: @escaping @Sendable () async -> Int?,
              accept: @escaping @Sendable (Int, [String: Any]) async -> Bool,
              early: @escaping @Sendable (Int, [String: Any]) async -> Bool = { _, _ in false },
              grow: @escaping @Sendable (Int, Int, Bool) -> Void = { _, _, _ in },
+             interrupted: @escaping @Sendable (Int) -> Void = { _ in },
              upgrade: @escaping @Sendable (Int, [String: Any]) -> Void = { _, _ in },
              event: @escaping @Sendable (String, String) -> Void) async {
         defer { finished(); event("finished", "none") }
@@ -168,7 +210,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                   let text = source["url"] as? String else { return nil }; return URL(string: text)?.host
         })
         let ownedHTTP = hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: hosts)
-        let http = ownedHTTP ?? NativeMediaHTTP.sharedHTTPS
+        let http = ownedHTTP ?? NativeMediaHTTP.queueHTTPS
         let loader = NativeMediaLoader(http: http)
         defer { ownedHTTP?.invalidate() }
         var produced = 0, processed = 0, retries = 0, wrapped = -1, at = from
@@ -216,7 +258,9 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         try? FileManager.default.removeItem(at: downloaded)
                         if created && !committed { try? FileManager.default.removeItem(at: pcm) }
                     }
-                    state("downloading", ready: produced, remaining: max(0, batch.count - cursor + 1)); event("stage", "downloading")
+                    state("downloading", ready: produced, remaining: max(0, batch.count - cursor + 1),
+                          loadingEntryId: item["entryId"] as? String)
+                    event("stage", "downloading")
                     created = true
                     let index = at
                     func describe(_ frames: Int) -> [String: Any] {
@@ -225,7 +269,7 @@ final class NativeQueuePreparation: @unchecked Sendable {
                             "trackId": item["trackId"] ?? "", "gainDb": 0.0]
                         if let genre = item["genre"] { track["genre"] = genre }
                         if let artwork = item["artwork"] { track["artwork"] = artwork }
-                        else if let text = item["coverUrl"] as? String, let url = URL(string: text) {
+                        if let text = item["coverUrl"] as? String, let url = URL(string: text) {
                             track["coverUrl"] = text
                             if let host = url.host, hosts.contains(host) { track["artworkHTTPHost"] = host }
                         }
@@ -241,10 +285,13 @@ final class NativeQueuePreparation: @unchecked Sendable {
                         decoded = (previousFrames, false)
                     } else {
                         decoded = try await Self.produce(source, loader: loader, folder: folder, downloaded: downloaded, pcm: pcm,
-                            ticket: itemTicket, networkStartTimeout: networkStartTimeout, early: { frames in
+                            ticket: itemTicket, entryID: item["entryId"] as? String ?? "", networkStartTimeout: networkStartTimeout,
+                            immediate: networkStartTimeout != nil, early: { frames in
                                 var track = describe(frames); track["growing"] = true
                                 track["estimatedFrames"] = NativeMixTimeline.estimatedFrames(item, decoded: frames)
-                                return await early(index, track)
+                                let accepted = await early(index, track)
+                                if accepted { committed = true }
+                                return accepted
                             }, grow: { frames, final in grow(fileKey, frames, final) })
                     }
                     let (frames, owned) = decoded
@@ -276,13 +323,30 @@ final class NativeQueuePreparation: @unchecked Sendable {
                                          upgrade: upgrade, event: event)
                     }
                     before = next; previousPCM = track; at += 1; produced += 1; retries = 0
-                    // A progressive stream already owned by the host can end with only a partial decode.
                     reusePreviousPCM = !owned
                     state("ready", ready: produced, remaining: batch.count - cursor); event("ready", "none")
+                } catch is InterruptedStream {
+                    interrupted(fileKey)
+                    return
                 } catch {
                     if ticket.cancelled { break }
-                    if networkStartTimeout != nil, NativeMediaHTTP.Failure.isConnectionLoss(error) {
-                        state("failed", ready: produced, remaining: 0, reason: "connection")
+                    if let timeout = error as? NativePreparationTimeout, !hadRestored {
+                        state("failed", ready: produced, remaining: 0, reason: "preparation_timeout", mediaProgress: timeout.mediaProgress)
+                        event("failed", "preparation_timeout")
+                        return
+                    }
+                    if networkStartTimeout != nil, NativeMediaHTTP.Failure.isConnectionLoss(error), !hadRestored {
+                        // Each attempt gets a fresh ticket. Preserve queue order on transient loss.
+                        if retries < 2 {
+                            retries += 1
+                            cursor -= 1
+                            processed -= 1
+                            state("retrying", ready: produced, remaining: batch.count - cursor, reason: "connection")
+                            event("retry", "connection")
+                            try? await Task.sleep(nanoseconds: UInt64(retries) * 500_000_000)
+                            continue
+                        }
+                        state("failed", ready: produced, remaining: 0, reason: "connection", mediaProgress: itemTicket.requestedMedia ? itemTicket.mediaProgress : nil)
                         event("failed", "connection")
                         return
                     }
@@ -290,7 +354,8 @@ final class NativeQueuePreparation: @unchecked Sendable {
                     // duration is replaced once by the normal account stream.
                     if let entry = item["entryId"] as? String, hadRestored, !restoredFallback.contains(entry) {
                         restoredFallback.insert(entry)
-                        if let bad = (source["substitutes"] as? [String])?.first {
+                        if (error is RestoredMismatch || NativeMediaHTTP.Failure.invalidSubstitute(error)),
+                           let bad = (source["substitutes"] as? [String])?.first {
                             NativeServerReporting.report("/api/mobile/yandex-substitute-failed", body: ["url": bad])
                         }
                         retries = 0
@@ -356,6 +421,10 @@ final class NativeMixAnalysis: @unchecked Sendable {
     /// Set once at launch by the app (NativeRustAnalysis); test hosts without the static library keep the script analyzer.
     static var compiled: (version: String,
         analyze: (Int, @escaping () -> Bool, ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]?)?
+
+    static var levels: ((Int, @escaping () -> Bool, ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]?)?
+    // Serial executor only. Partial measurements must never enter the DJ analysis cache.
+    private static var levelsCache: [PcmIdentity: [String: Any]] = [:]
 
     private struct PcmIdentity: Hashable {
         let device: UInt64, inode: UInt64, bytes: UInt64
@@ -434,6 +503,9 @@ final class NativeMixAnalysis: @unchecked Sendable {
     func enqueue(folder: URL, before: [String: Any], previousPCM: [String: Any], next: [String: Any], pcm: [String: Any],
                  index: Int, script: String, settings: [String: Any],
                  upgrade: @escaping @Sendable (Int, [String: Any]) -> Void, event: @escaping @Sendable (String, String) -> Void) {
+        if let boundary = before["endOfTrackOnly"] as? String, previousPCM["entryId"] as? String == boundary { return }
+        if settings["enabled"] as? Bool == false,
+           settings["loudnessTarget"] is NSNull || settings["loudnessTarget"] as? String == "off" { return }
         // MIR hashes and reads the whole file: never a song that is still decoding.
         guard previousPCM["growing"] as? Bool != true, pcm["growing"] as? Bool != true else { return }
         do {
@@ -488,11 +560,11 @@ final class NativeMixAnalysis: @unchecked Sendable {
                     }
                 }
                 a["analysis"] = try analysis(request.a, role: "seed")
-                if let aid = a["id"] as? String, !aid.isEmpty, let dict = a["analysis"] as? [String: Any] {
+                if let aid = a["id"] as? String, !aid.isEmpty, let dict = a["analysis"] as? [String: Any], dict["version"] != nil {
                     Self.rememberTrackAnalysis(aid, dict)
                 }
                 b["analysis"] = try analysis(request.b, role: "candidate")
-                if let bid = b["id"] as? String, !bid.isEmpty, let dict = b["analysis"] as? [String: Any] {
+                if let bid = b["id"] as? String, !bid.isEmpty, let dict = b["analysis"] as? [String: Any], dict["version"] != nil {
                     Self.rememberTrackAnalysis(bid, dict)
                 }
                 if request.ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
@@ -532,6 +604,21 @@ final class NativeMixAnalysis: @unchecked Sendable {
         if let ready = source.value["analysis"] as? [String: Any], ready["version"] as? String == core.analyzerVersion { return ready }
         pace(request)
         let identity = PcmIdentity(source.url)
+        if request.settings["enabled"] as? Bool == false, let levels = Self.levels {
+            if let identity, let cached = Self.levelsCache[identity] { return cached }
+            guard ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return NSNull() }
+            stage("metering", request, role: role)
+            let measured = try levels(source.frames, { request.ticket.cancelled }) { consume in
+                _ = try NativePCMDecoder.resample(source.url, from: 48000, sampleRate: 44100,
+                    cancelled: { request.ticket.cancelled }, consume: consume)
+            }
+            guard let measured, !request.ticket.cancelled else { return NSNull() }
+            if let identity {
+                if Self.levelsCache.count >= 64 { Self.levelsCache.removeAll(keepingCapacity: true) }
+                Self.levelsCache[identity] = measured
+            }
+            return measured
+        }
         let hash: String
         if let identity, let saved = Self.fingerprints[identity] {
             hash = saved
@@ -599,6 +686,16 @@ final class NativeMixAnalysis: @unchecked Sendable {
         trackAnalysesOrder.append(trackId)
         if trackAnalysesOrder.count > 48 {
             trackAnalyses.removeValue(forKey: trackAnalysesOrder.removeFirst())
+        }
+        DispatchQueue.main.async { NotificationCenter.default.post(name: peaksReady, object: trackId) }
+    }
+    static let peaksReady = Notification.Name("MoraNativePeaksReady")
+    static func cachedPeaks(for trackId: String) async -> [Double] {
+        await withCheckedContinuation { reply in
+            executor.async {
+                let peaks = trackAnalyses[trackId]?["peaks"] as? [NSNumber] ?? []
+                reply.resume(returning: peaks.map(\.doubleValue))
+            }
         }
     }
     static func planMixNow(a: [String: Any], b: [String: Any], settings: [String: Any], position: Double,
@@ -679,7 +776,7 @@ final class NativeQueueArtwork: @unchecked Sendable {
         Task.detached(priority: .utility) {
             defer { self.artworkFinished() }
             guard !self.ticket.cancelled else { return }
-            let ownedHTTP = request.hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: request.hosts, timeout: 8)
+            let ownedHTTP = request.hosts.isEmpty ? nil : NativeMediaHTTP(allowedHTTPHosts: request.hosts, timeout: 15)
             let http = ownedHTTP ?? Self.artworkHTTP
             defer { ownedHTTP?.invalidate() }
             if let data = try? await http.data(request.url, limit: 2 * 1024 * 1024, ticket: self.ticket), !self.ticket.cancelled {

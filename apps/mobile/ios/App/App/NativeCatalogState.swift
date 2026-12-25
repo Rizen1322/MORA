@@ -34,9 +34,13 @@ final class NativeCatalogState {
     }
 
     private let now: () -> Date
+    // Requests resume concurrently. Keep mutations synchronous and never lock across an await.
+    private let stateLock = NSRecursiveLock()
     private var cache: [String: CachedPage] = [:]
-    private var pageGeneration = 0
-    private(set) var yandexGeneration = 0
+    private var _pageGeneration = 0
+    private var pageGeneration: Int { stateLock.withLock { _pageGeneration } }
+    private var _yandexGeneration = 0
+    var yandexGeneration: Int { stateLock.withLock { _yandexGeneration } }
     /// Stage 3: SoundCloud, Public (YouTube Music) and Yandex catalog providers in Swift.
     var soundcloud: NativeSoundCloud? = .live
     var publicCatalog: NativePublicCatalog? = .live
@@ -50,28 +54,46 @@ final class NativeCatalogState {
     private var searchSessions: [String: SearchSession] = [:]
     private var searchSessionOrder: [String] = []
     /// Optimistic reactions for remote catalog tracks not yet imported into local SQLite.
-    private var externalReactions: [String: Int] = [:]
+    private var _externalReactions: [String: Int] = [:]
+    private var externalReactions: [String: Int] { stateLock.withLock { _externalReactions } }
 
     /// Simulator UI check fixtures (never active in production unless explicitly installed).
     private var fixtures: [String: [String: Any]] = [:]
     private var searchFixtures: [String: [String: Any]] = [:]
-    private(set) var recordedSearchQueries: [String] = []
+    private var _recordedSearchQueries: [String] = []
+    var recordedSearchQueries: [String] { stateLock.withLock { _recordedSearchQueries } }
 
-    func installFixture(_ path: String, _ page: [String: Any]) { fixtures[path] = page; cache.removeAll(); pageGeneration += 1 }
-    func removeFixtures() { fixtures.removeAll(); cache.removeAll(); pageGeneration += 1 }
+    private func recordQuery(_ query: String) {
+        stateLock.withLock {
+            if _recordedSearchQueries.count == 24 { _recordedSearchQueries.removeFirst() }
+            _recordedSearchQueries.append(query)
+        }
+    }
+
+    func installFixture(_ path: String, _ page: [String: Any]) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        fixtures[path] = page; cache.removeAll(); _pageGeneration += 1
+    }
+    func removeFixtures() {
+        stateLock.lock(); defer { stateLock.unlock() }
+        fixtures.removeAll(); cache.removeAll(); _pageGeneration += 1
+    }
 
     func installSearchFixture(_ source: String, _ result: [String: Any]) {
+        stateLock.lock(); defer { stateLock.unlock() }
         searchFixtures[source] = result
     }
     func removeSearchFixtures() {
+        stateLock.lock(); defer { stateLock.unlock() }
         searchFixtures.removeAll()
-        recordedSearchQueries.removeAll()
+        _recordedSearchQueries.removeAll()
     }
 
     /// A catalog track action (like/save/queue) or pull-to-refresh invalidated cached state.
     func invalidate() {
+        stateLock.lock(); defer { stateLock.unlock() }
         cache.removeAll()
-        pageGeneration += 1
+        _pageGeneration += 1
         yandex?.invalidate()
         publicCatalog?.invalidate()
     }
@@ -83,20 +105,22 @@ final class NativeCatalogState {
 
     /// Drops Yandex account credentials and cached Yandex pages/sessions when account changes.
     func clearYandex() {
+        stateLock.lock(); defer { stateLock.unlock() }
         for key in cache.keys where key.hasPrefix("yandex/") { cache.removeValue(forKey: key) }
         for (sid, session) in searchSessions where session.source == "yandex" {
             searchSessions.removeValue(forKey: sid)
             searchSessionOrder.removeAll { $0 == sid }
         }
         for key in externalReactions.keys where key.hasPrefix("yandex:") {
-            externalReactions.removeValue(forKey: key)
+            _externalReactions.removeValue(forKey: key)
         }
-        pageGeneration += 1
-        yandexGeneration += 1
+        _pageGeneration += 1
+        _yandexGeneration += 1
         yandex?.clear()
     }
 
     private func cached(_ key: String) -> [String: Any]? {
+        stateLock.lock(); defer { stateLock.unlock() }
         guard let entry = cache[key] else { return nil }
         if entry.expires > now() { return entry.data }
         cache.removeValue(forKey: key)
@@ -104,6 +128,7 @@ final class NativeCatalogState {
     }
 
     private func store(_ key: String, data: [String: Any]) {
+        stateLock.lock(); defer { stateLock.unlock() }
         if cache[key] == nil && cache.count >= 40,
            let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key {
             cache.removeValue(forKey: oldest)
@@ -113,8 +138,9 @@ final class NativeCatalogState {
     }
 
     func setExternalReaction(provider: String, externalId: String, value: Int) {
+        stateLock.lock(); defer { stateLock.unlock() }
         guard !provider.isEmpty, !externalId.isEmpty else { return }
-        externalReactions["\(provider):\(externalId)"] = value
+        _externalReactions["\(provider):\(externalId)"] = value
     }
 
     static func handles(_ path: String) -> Bool {
@@ -168,8 +194,38 @@ final class NativeCatalogState {
         if pageGen == pageGeneration { store(key, data: data) }
     }
 
+    /// One user action drains the provider cursor. Only materialize the SwiftUI rows once.
+    func completeArtistSection(_ name: String, args: [String: Any], request: Request) async throws {
+        guard Self.supports(name), let id = args["id"] as? String, !id.isEmpty else { return }
+        let key = "yandex/artist/" + id
+        let tracks = name == "catalogMoreTracks"
+        let flag = tracks ? "hasMoreTracks" : "hasMoreAlbums"
+        let generation = pageGeneration
+        let account = yandexGeneration
+        if cached(key) == nil {
+            _ = try await page("/catalog/artist/" + Self.enc(id), request: request)
+        }
+        var previousPage: Set<String>?
+        while let data = cached(key), data[flag] as? Bool != false {
+            try Task.checkCancellation()
+            guard generation == pageGeneration, account == yandexGeneration else { throw CancellationError() }
+            if tracks && yandex == nil { throw CancellationError() }
+            let cursor = tracks ? "trackPage" : "page"
+            let before = data[cursor] as? Int ?? (tracks ? -1 : 0)
+            try await execute(name, args, request: request)
+            guard generation == pageGeneration, account == yandexGeneration, let latest = cached(key) else { throw CancellationError() }
+            if latest[flag] as? Bool != true { break }
+            let items = latest[tracks ? "allTracks" : "albums"] as? [[String: Any]] ?? []
+            let tail = Set(items.suffix(10).compactMap { ($0["externalId"] ?? $0["id"]) as? String })
+            guard (latest[cursor] as? Int ?? before) > before, tail != previousPage else {
+                throw NSError(domain: "NativeCatalogState", code: 4, userInfo: [NSLocalizedDescriptionKey: "Сервис повторил страницу. Попробуйте загрузить продолжение позже."])
+            }
+            previousPage = tail
+        }
+    }
+
     func page(_ path: String, request: Request, localLookup: LocalTrackLookup? = nil) async throws -> [String: Any] {
-        if let fixture = fixtures[path] { return fixture }
+        if let fixture = stateLock.withLock({ fixtures[path] }) { return fixture }
         let parts = path.split(separator: "/").map(String.init)
         guard parts.count == 3, ["artist", "album", "playlist"].contains(parts[1]) else {
             throw NSError(domain: "NativeCatalogState", code: 1, userInfo: [NSLocalizedDescriptionKey: "Неизвестная страница каталога"])
@@ -348,7 +404,8 @@ final class NativeCatalogState {
                 var card: [String: Any] = [
                     "id": aid,
                     "title": atitle,
-                    "detail": album["artist"] as? String ?? "",
+                    "detail": [album["artist"] as? String, (album["year"] as? NSNumber)?.stringValue ?? album["year"] as? String]
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
                     "path": "/public/album/\(Self.enc(aid))",
                 ]
                 if let cover = album["coverUrl"] as? String { card["cover"] = cover }
@@ -362,7 +419,7 @@ final class NativeCatalogState {
     // MARK: Native Yandex Search
 
     func searchSession(_ id: String) -> SearchSession? {
-        searchSessions[id]
+        stateLock.withLock { searchSessions[id] }
     }
 
     /// Runs Yandex Music search or Home likes feed directly in Swift (with JSC API fallback),
@@ -370,14 +427,14 @@ final class NativeCatalogState {
     func searchYandex(query: String, scope: String, more: Bool, previousSession: String?,
                       request: Request, localLookup: LocalTrackLookup? = nil) async throws -> [String: Any] {
         let cleanQuery = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
-        if let fixture = searchFixtures["yandex"] {
-            recordedSearchQueries.append(cleanQuery)
+        if let fixture = stateLock.withLock({ searchFixtures["yandex"] }) {
+            recordQuery(cleanQuery)
             return fixture
         }
         let validScope = ["track", "artist", "album", "playlist"].contains(scope) ? scope : "all"
         let previous: SearchSession?
         if more {
-            guard let previousSession, let prev = searchSessions[previousSession] else {
+            guard let previousSession, let prev = searchSession(previousSession) else {
                 throw NSError(domain: "NativeCatalogState", code: 2, userInfo: [NSLocalizedDescriptionKey: "Результаты устарели. Повторите поиск."])
             }
             guard prev.source == "yandex", prev.query == cleanQuery, prev.scope == validScope else {
@@ -448,9 +505,9 @@ final class NativeCatalogState {
         }
         let cleanQuery = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
         if !cleanQuery.isEmpty {
-            recordedSearchQueries.append(cleanQuery)
+            recordQuery(cleanQuery)
         }
-        if let fixture = searchFixtures[source] {
+        if let fixture = stateLock.withLock({ searchFixtures[source] }) {
             return fixture
         }
         let defaultProvider = source == "soundcloud" ? "soundcloud" : "youtube"
@@ -501,7 +558,8 @@ final class NativeCatalogState {
     func updateSearchSessionTrack(sessionId: String, externalId: String, reaction: Int? = nil,
                                   libraryTrackId: String? = nil, saved: Bool? = nil,
                                   lookup: LocalTrackLookup? = nil) -> [String: Any]? {
-        guard var session = searchSessions[sessionId] else { return nil }
+        stateLock.lock()
+        guard var session = searchSessions[sessionId] else { stateLock.unlock(); return nil }
         let defaultProvider = session.source == "soundcloud" ? "soundcloud" : (session.source == "yandex" ? "yandex" : "youtube")
         if let reaction {
             setExternalReaction(provider: defaultProvider, externalId: externalId, value: reaction)
@@ -521,10 +579,12 @@ final class NativeCatalogState {
             if let saved { session.items[i]["saved"] = saved }
         }
         searchSessions[sessionId] = session
+        stateLock.unlock()
         return renderSearchSession(session, lookup: lookup)
     }
 
     private func storeSession(_ session: SearchSession) {
+        stateLock.lock(); defer { stateLock.unlock() }
         searchSessions[session.id] = session
         searchSessionOrder.removeAll { $0 == session.id }
         searchSessionOrder.append(session.id)
@@ -536,6 +596,7 @@ final class NativeCatalogState {
 
     private func renderSearchSession(_ session: SearchSession, lookup: LocalTrackLookup?) -> [String: Any] {
         let defaultProvider = session.source == "soundcloud" ? "soundcloud" : (session.source == "yandex" ? "yandex" : "youtube")
+        let externalReactions = self.externalReactions
         let formattedTracks = session.items.map { item -> [String: Any] in
             let id = Self.trackId(item)
             let provider = (item["audioProvider"] as? String) ?? (item["provider"] as? String) ?? defaultProvider
@@ -640,6 +701,20 @@ final class NativeCatalogState {
         return row
     }
 
+    static func albumPath(for track: [String: Any], provider: String) -> String? {
+        guard let id = track["albumId"] as? String else { return nil }
+        switch provider {
+        case "yandex":
+            guard id.range(of: #"^[0-9]{1,20}$"#, options: .regularExpression) != nil else { return nil }
+            return "/catalog/album/\(id)"
+        case "youtube", "ytmusic":
+            guard NativePublicCatalog.validCatalogId(type: "album", id: id) else { return nil }
+            return "/public/album/\(id)"
+        default:
+            return nil
+        }
+    }
+
     private static func trackRows(_ items: [[String: Any]], numbered: Bool, source: String, context: [String: Any]) -> [[String: Any]] {
         let provider = source == "ytmusic" ? "youtube" : source
         return items.enumerated().map { index, track in
@@ -664,8 +739,10 @@ final class NativeCatalogState {
                 actions.append(["title": "Сохранить в медиатеку", "symbol": "plus", "act": ["name": "catalogTrack", "args": ["kind": "save", "track": canonicalTrack]]])
             }
             actions.append(["title": "Скачать", "symbol": "arrow.down.circle", "act": ["name": "catalogTrack", "args": ["kind": "download", "track": canonicalTrack]]])
-            if provider == "yandex" {
-                actions.append(["title": "Заменить аудио", "symbol": "arrow.triangle.swap", "act": ["name": "catalogTrack", "args": ["kind": "versions", "track": canonicalTrack]]])
+            actions.append(["title": "Версии трека", "symbol": "arrow.triangle.swap", "act": ["name": "catalogTrack", "args": ["kind": "versions", "track": canonicalTrack]]])
+            let trackProvider = (canonicalTrack["audioProvider"] as? String) ?? (canonicalTrack["provider"] as? String) ?? provider
+            if albumPath(for: canonicalTrack, provider: trackProvider) != nil {
+                actions.append(["title": "Перейти к альбому", "symbol": "square.stack", "act": ["name": "catalogTrack", "args": ["kind": "album", "track": canonicalTrack]]])
             }
             var row: [String: Any] = [
                 "kind": "item",
@@ -699,7 +776,7 @@ final class NativeCatalogState {
     private static func albumLink(_ raw: [String: Any]) -> [String: Any] {
         let id = raw["id"] as? String ?? ""
         let title = raw["title"] as? String ?? ""
-        let year = (raw["year"] as? NSNumber).map { String($0.intValue) } ?? ""
+        let year = (raw["year"] as? NSNumber)?.stringValue ?? raw["year"] as? String ?? ""
         var card: [String: Any] = [
             "id": id,
             "title": title,

@@ -16,20 +16,20 @@ struct NativeBackupsView: View {
     private struct Share: Identifiable { let id = UUID(); let url: URL }
 
     var body: some View {
-        List {
+        MoraPreferenceScroll {
             if let failure {
-                Section { Text(failure).foregroundStyle(.red) }
-                    .listRowBackground(Color.moraSurface)
+                MoraPreferenceGroup { Text(failure).foregroundStyle(.red) }
+
             }
             if let message {
-                Section { Text(message).foregroundStyle(.secondary) }
-                    .listRowBackground(Color.moraSurface)
+                MoraPreferenceGroup { Text(message).foregroundStyle(.secondary) }
+
             }
             if !listing.warnings.isEmpty {
-                Section { ForEach(listing.warnings, id: \.self) { Text($0).foregroundStyle(.secondary) } }
-                    .listRowBackground(Color.moraSurface)
+                MoraPreferenceGroup { ForEach(listing.warnings, id: \.self) { Text($0).foregroundStyle(.secondary) } }
+
             }
-            Section {
+            MoraPreferenceGroup {
                 if !loaded {
                     ProgressView("Загружаем копии…")
                 } else if listing.entries.isEmpty {
@@ -61,9 +61,9 @@ struct NativeBackupsView: View {
             } footer: {
                 Text("Последние пять копий в каждом хранилище. Локальные копии удаляются вместе с приложением — сохраните важную через «Поделиться».")
             }
-            .listRowBackground(Color.moraSurface)
+
         }
-        .scrollContentBackground(.hidden).background(Color.moraBackground).tint(Color.moraMint)
+        .moraPreferences(.indigo).tint(Color.moraMint)
         .navigationTitle("Резервные копии")
         .toolbar {
             if busy { ToolbarItem(placement: .topBarTrailing) { ProgressView() } }
@@ -77,22 +77,22 @@ struct NativeBackupsView: View {
         .refreshable { await load() }
         .sheet(item: $selection) { selected in
             NavigationStack {
-                Form {
-                    Section {
+                MoraPreferenceScroll {
+                    MoraPreferenceGroup {
                         Text(selected.backup.name).font(.headline)
                         LabeledContent("Плейлистов", value: String(selected.backup.count))
                         Text(selected.hasLibrary ? "Настройки, плейлисты, лайки и история будут восстановлены. Аудиофайлы и аккаунты в копию не входят." : "Будут восстановлены названия плейлистов и порядок песен. Аудиофайлы и аккаунты в копию не входят.")
                             .font(.footnote).foregroundStyle(.secondary)
                     } header: { Text("Выбранная копия") }
-                        .listRowBackground(Color.moraSurface)
-                    Section {
+
+                    MoraPreferenceGroup {
                         Button("Восстановить") { confirmation = selected }.disabled(busy)
                             .accessibilityIdentifier("native-backups-restore")
                         Button { share(selected) } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }.disabled(busy)
                     }
-                    .listRowBackground(Color.moraSurface)
+
                 }
-                .scrollContentBackground(.hidden).background(Color.moraBackground)
+                .moraPreferences(.indigo)
                 .navigationTitle("Резервная копия").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

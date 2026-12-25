@@ -2,6 +2,10 @@ import AVFoundation
 import Foundation
 func stage(_ name: String) { FileHandle.standardError.write(Data((name + "\n").utf8)) }
 
+// One large HTTP delivery must not reserve its whole size for every MP3 packet.
+precondition(NativeStreamDecoder.packetCapacity(bytes: 524288, count: 512, largest: 1045) == 1045)
+precondition(NativeStreamDecoder.packetCapacity(bytes: 25, count: 3, largest: 8) == 9)
+precondition(NativeStreamDecoder.packetCapacity(bytes: 524288, count: 512, largest: 500000) == nil)
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("mora-native-preparation-\(UUID().uuidString)")
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: root) }

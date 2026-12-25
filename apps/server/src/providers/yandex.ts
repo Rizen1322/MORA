@@ -44,7 +44,7 @@ const PARTS: InfoParts = {
     'Токен вы вставляете сами; он хранится только в локальной базе backend.',
     'Восстановленные треки — необязательный каталог: включается в настройках и подменяет аудио только после проверки формата и длительности.',
   ],
-  docs: ['https://github.com/MarshalX/yandex-music-api', 'https://ym.marshal.dev/'],
+  docs: ['https://github.com/MarshalX/yandex-music-api', 'https://ym-token.marshal.dev/'],
   fields: [{ key: 'token', label: 'OAuth-токен Яндекс Музыки', type: 'password', secret: true, help: 'Токен или ссылка после авторизации с access_token. Вставляйте только в это поле, не в чат.' }],
 };
 
@@ -77,6 +77,8 @@ export interface YandexWaveItem {
   trackId: string | null;
   error?: string;
 }
+
+export class UnavailableYandexTrack extends Error {}
 
 export class YandexProvider implements Provider {
   readonly id = 'yandex';
@@ -224,6 +226,8 @@ export class YandexProvider implements Provider {
   }
 
   private resetReactionConnection(): void {
+    this.waveSettingsCache = undefined;
+    this.resetWaveSession();
     this.reactionGeneration++;
     this.reactionAccounts.clear();
     this.invalidateReactionSnapshot();
@@ -404,6 +408,7 @@ export class YandexProvider implements Provider {
 
   private matcher(): Map<string, string> {
     const m = new Map<string, string>();
+    if (this.metadataOnlyImport) return m;
     for (const t of this.lib.all()) if (t.status === 'ok') m.set(this.matchKey(t.artist, t.title), t.id);
     return m;
   }
@@ -416,9 +421,10 @@ export class YandexProvider implements Provider {
   private item(t: YTrack, m: Map<string, string>): YandexWaveItem {
     const external = this.external(t);
     const artist = external.artist;
-    const albumId = t.albums?.[0]?.id;
-    const yandexId = albumId ? `${t.id}:${albumId}` : String(t.id);
+    const yandexId = external.externalId;
     const remote = this.lib.tracksBySource(this.id, yandexId).find((r) => r.provider === this.id);
+    // Mobile resolves audio later. A title match must never select another provider.
+    if (this.metadataOnlyImport) return { yandexId, title: external.title, artist, trackId: remote?.id ?? null };
     const matched = m.get(this.matchKey(artist, external.title));
     const local = matched ? this.lib.get(matched) : null;
     const matchingDuration = local && external.duration > 0 && Math.abs(local.duration - external.duration) <= Math.max(1, external.duration * 0.02);
@@ -458,7 +464,47 @@ export class YandexProvider implements Provider {
   private waveBuffer = new Map<string, { at: number; batchId: string | null; sequence: { track: YTrack }[] }>();
   private playIds = new Map<string, string>();
 
+  // A speculative rotor response is single-use. Do not register playback,
+  // import library rows or advance the active buffer before Play.
+  private pendingRotor?: { key: string; at: number; response: Promise<{
+    radioSessionId: string; batchId?: string; sequence: { track: YTrack }[]; unknownSession?: boolean;
+  }> };
+
+  private async openRotor(seeds: string[], queue: string[], warm: boolean, signal?: AbortSignal, sid?: string, batchId?: string | null) {
+    const key = JSON.stringify([seeds, queue, sid, batchId]);
+    const generation = this.reactionGeneration;
+    const pending = this.pendingRotor;
+    if (pending?.key === key && Date.now() - pending.at < 45000) {
+      if (!warm) this.pendingRotor = undefined;
+      try {
+        const result = await pending.response;
+        if (generation !== this.reactionGeneration) throw new Error("Аккаунт Яндекса изменился");
+        signal?.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (warm || signal?.aborted || generation !== this.reactionGeneration) throw error;
+      }
+    }
+    const response = this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[]; unknownSession?: boolean }>(
+      'POST', sid ? `/rotor/session/${encodeURIComponent(sid)}/tracks` : '/rotor/session/new',
+      sid ? { queue, ...(batchId ? { batchId } : {}) }
+        : { seeds, includeTracksInResponse: true, interactive: true, ...(queue.length ? { queue } : {}) },
+      undefined, false, warm ? AbortSignal.timeout(3000) : signal);
+    if (warm) {
+      this.pendingRotor = { key, at: Date.now(), response };
+      void response.catch(() => { if (this.pendingRotor?.response === response) this.pendingRotor = undefined; });
+    }
+    return response;
+  }
+
+  async warmCandidates(ids: string[]) {
+    if (!this.uncensoredEnabled()) return;
+    await Promise.all(ids.slice(0, 3).map(id =>
+      this.uncensored.nativeCandidates(id.split(':')[0], AbortSignal.timeout(1800)).catch(() => [])));
+  }
+
   resetWaveSession(): void {
+    this.pendingRotor = undefined;
     this.waveBuffer.clear();
     for (const sid of this.waveActiveSessions) {
       this.waveInvalidatedSessions.add(sid);
@@ -471,7 +517,7 @@ export class YandexProvider implements Provider {
   }
 
   /** «Моя волна» Яндекса, сопоставленная с вашей медиатекой. */
-  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
+  async wave(sessionId?: string | null, queue: string[] = [], options?: { count?: number; exclude?: string[]; seeds?: string[]; primarySeed?: string; batchId?: string | null; fresh?: boolean; warmOnly?: boolean; signal?: AbortSignal }): Promise<{ sessionId: string; batchId: string | null; items: YandexWaveItem[] }> {
     const signal = options?.signal;
     signal?.throwIfAborted();
     const m = this.matcher();
@@ -509,6 +555,8 @@ export class YandexProvider implements Provider {
     };
     const prepare = async (sid: string, batchId: string | null, sequence: { track: YTrack }[]) => {
       const items = filterSequence(sequence);
+      // Start catalogue and file checks while the wave metadata is being saved.
+      if (this.metadataOnlyImport) void this.warmCandidates(items.slice(0, count).map(item => item.yandexId));
       const prepared = await this.prepareWave(items, count, sequence.map(s => s.track), signal);
       saveTail(sid, batchId, sequence, prepared);
       return prepared;
@@ -543,6 +591,16 @@ export class YandexProvider implements Provider {
       return { sequence, batchId };
     };
 
+    if (options?.warmOnly) {
+      const existing = !options.fresh && sessionId && !this.waveInvalidatedSessions.has(sessionId) ? sessionId : null;
+      const buffer = existing ? this.waveBuffer.get(existing) : undefined;
+      const sequence = buffer && Date.now() - buffer.at < 600_000 && filterSequence(buffer.sequence).length
+        ? buffer.sequence
+        : (await this.openRotor(seeds, queue, true, signal, existing ?? undefined, existing ? options.batchId : undefined)).sequence;
+      const items = filterSequence(sequence ?? []).slice(0, 1);
+      void this.warmCandidates(items.map(item => item.yandexId));
+      return { sessionId: '', batchId: null, items };
+    }
     if (options?.fresh && sessionId) this.waveBuffer.delete(sessionId);
     const activeSessionId = !options?.fresh && sessionId && !this.waveInvalidatedSessions.has(sessionId) ? sessionId : null;
     const activeBatchId = options?.batchId ?? null;
@@ -555,14 +613,7 @@ export class YandexProvider implements Provider {
         const usedBatchId = buffered.batchId ?? activeBatchId;
         return { sessionId: activeSessionId, batchId: usedBatchId, items: await prepare(activeSessionId, usedBatchId, buffered.sequence) };
       }
-      const r = await this.call<{ sequence?: { track: YTrack }[]; batchId?: string; unknownSession?: boolean }>(
-        'POST',
-        `/rotor/session/${encodeURIComponent(activeSessionId)}/tracks`,
-        { queue, ...(activeBatchId ? { batchId: activeBatchId } : {}) },
-        undefined,
-        false,
-        signal,
-      );
+      const r = await this.openRotor(seeds, queue, false, signal, activeSessionId, activeBatchId);
       if (!r.unknownSession) {
         const combined = [...(buffered?.sequence ?? []), ...(r.sequence ?? [])];
         const resolved = await fetchMoreTracks(activeSessionId, combined, r.batchId ?? buffered?.batchId ?? activeBatchId, queue, 2);
@@ -571,12 +622,7 @@ export class YandexProvider implements Provider {
       this.waveBuffer.delete(activeSessionId);
       // Sessions expire server-side; preserve exclusions when opening a replacement.
     }
-    const r = await this.call<{ radioSessionId: string; batchId?: string; sequence: { track: YTrack }[] }>('POST', '/rotor/session/new', {
-      seeds,
-      includeTracksInResponse: true,
-      interactive: true,
-      ...(queue.length ? { queue } : {}),
-    }, undefined, false, signal);
+    const r = await this.openRotor(seeds, queue, false, signal);
     if (r.radioSessionId) this.waveInvalidatedSessions.delete(r.radioSessionId);
     const resolved = r.radioSessionId
       ? await fetchMoreTracks(r.radioSessionId, r.sequence ?? [], r.batchId ?? null, queue, 3)
@@ -610,6 +656,7 @@ export class YandexProvider implements Provider {
   /** Labels and serialized seeds belong to the provider, never approximate local moods. */
   async waveSettings(): Promise<{ groups: YandexWaveSetting[] }> {
     if (this.waveSettingsCache && Date.now() - this.waveSettingsCache.at < 300_000) return { groups: this.waveSettingsCache.groups };
+    const generation = this.reactionGeneration;
     const r = await this.call<{ settingRestrictions?: Record<string, { name?: string; possibleValues?: { name?: string; serializedSeed?: string; unspecified?: boolean }[] }> }>(
       'GET', '/rotor/wave/settings?seeds=user%3Aonyourwave');
     const groups = Object.entries(r.settingRestrictions ?? {}).flatMap(([id, group]) => {
@@ -618,6 +665,7 @@ export class YandexProvider implements Provider {
           ? [{ name: v.name.slice(0, 120), seed: v.serializedSeed }] : []);
       return values.length ? [{ id, name: group.name || id, values }] : [];
     });
+    if (generation !== this.reactionGeneration) throw new Error("Аккаунт Яндекса изменился");
     this.waveSettingsCache = { at: Date.now(), groups };
     return { groups };
   }
@@ -757,7 +805,7 @@ export class YandexProvider implements Provider {
   }
 
   /** The likes endpoint returns the library snapshot, not a 60-track recommendation page. */
-  async likeIds(): Promise<{ key: string; ids: string[] }> {
+  async likeIds(): Promise<{ key: string; ids: string[]; duplicates?: number }> {
     const session = this.reactionSession();
     if (!session) throw new Error('Подключите Яндекс Музыку');
     const uid = await session.account();
@@ -771,7 +819,8 @@ export class YandexProvider implements Provider {
       const time = typeof t.timestamp === 'string' ? Date.parse(t.timestamp) : NaN;
       return { id: this.checkedId(t.albumId ? `${t.id}:${t.albumId}` : String(t.id)), time: Number.isFinite(time) ? time : 0 };
     }).sort((a, b) => b.time - a.time).map((t) => t.id);
-    return { key: session.key, ids: [...new Set(ids)] };
+    const unique = [...new Set(ids)];
+    return { key: session.key, ids: unique, duplicates: ids.length - unique.length };
   }
 
   private checkedId(value: string): string {
@@ -801,6 +850,10 @@ export class YandexProvider implements Provider {
   }
 
   private coverUrlFromTrack(t: YTrack, requestedAlbumId?: string): string | null {
+    return this.coverUrlsFromTrack(t, requestedAlbumId)[0] ?? null;
+  }
+
+  private coverUrlsFromTrack(t: YTrack, requestedAlbumId?: string): string[] {
     const requestedAlbum = requestedAlbumId ? t.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : t.albums?.[0];
     const candidates: Array<string | undefined> = [
       requestedAlbum?.coverUri,
@@ -809,11 +862,7 @@ export class YandexProvider implements Provider {
       t.ogImage,
       ...(t.albums ?? []).flatMap((a) => [a.coverUri, a.ogImage]),
     ];
-    for (const candidate of candidates) {
-      const url = this.normalizeCoverUri(candidate);
-      if (url) return url;
-    }
-    return null;
+    return [...new Set(candidates.map(uri => this.normalizeCoverUri(uri)).filter((url): url is string => !!url))];
   }
 
   private external(t: YTrack, requestedAlbumId?: string): ExternalTrack {
@@ -936,14 +985,17 @@ export class YandexProvider implements Provider {
     if (found) return found.id;
     // Trust server-side metadata, not the title/duration/URLs supplied by a browser.
     const [track] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
-    if (!track) throw new Error('Трек Яндекса не найден');
+    if (!track) throw new UnavailableYandexTrack('Трек Яндекса не найден');
     return this.saveTrack(track, id.split(':')[1], metadataOnly);
   }
 
   private async saveTrack(track: YTrack, requestedAlbumId?: string, metadataOnly = this.metadataOnlyImport, saved = true): Promise<string> {
+    if (track.available === false && track.availableForPremiumUsers !== true) {
+      throw new UnavailableYandexTrack('Этот трек недоступен вашему аккаунту');
+    }
     const album = requestedAlbumId ? track.albums?.find((candidate) => String(candidate.id) === requestedAlbumId) : track.albums?.[0];
     const ext = this.external(track, requestedAlbumId);
-    if (!ext.playable || !(ext.duration > 0)) throw new Error('Этот трек недоступен вашему аккаунту');
+    if (!(ext.duration > 0)) throw new Error('Яндекс не вернул длительность трека');
     const canonicalId = this.checkedId(ext.externalId);
     const canonical = this.lib.tracksBySource(this.id, canonicalId).find((t) => t.provider === this.id);
     if (canonical) return canonical.id;
@@ -984,10 +1036,11 @@ export class YandexProvider implements Provider {
       let cover = cachedUrl ? await this.audio.cover(cachedUrl) : null;
       if (!cover) {
         const [remote] = await this.call<YTrack[]>('POST', '/tracks', { 'track-ids': id }, this.token(), true);
-        if (remote) {
-          const freshUrl = this.coverUrlFromTrack(remote, id.split(':')[1]);
-          if (freshUrl && freshUrl !== cachedUrl) {
-            cover = await this.audio.cover(freshUrl);
+        if (remote && String(remote.id).split(':')[0] === id.split(':')[0]) {
+          const urls = this.coverUrlsFromTrack(remote, id.split(':')[1]).filter(url => url !== cachedUrl);
+          for (const url of urls.slice(0, 3)) {
+            cover = await this.audio.cover(url);
+            if (cover) break;
           }
         }
       }
@@ -1106,16 +1159,20 @@ export class YandexProvider implements Provider {
   }
 
   /** Upgrade the recording before choosing a decoder or analysis cache key. */
-  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false, caller?: AbortSignal): Promise<TrackRow> {
+  async restoreSavedAudio(track: TrackRow, priority: 0 | 1 | 2 | 3 = 0, hasNativeFile = false, caller?: AbortSignal,
+                          missingCache = false): Promise<TrackRow> {
     if (!this.uncensoredEnabled() || track.status !== 'ok' || (!hasNativeFile && !/^[a-f\d]{64}$/.test(track.content_hash))) return track;
     const sources = this.lib.sources(track.id);
     const source = sources.find(src => src.provider === 'yandex' && src.kind === 'remote');
     if (!source || !isYandexTrackId(source.external_id ?? '') || sources.some(src => src.kind === 'managed' || src.kind === 'linked')) return track;
     const meta = JSON.parse(source.meta || '{}') as YandexAudioMeta;
-    if (meta.audioOrigin === 'uncensored') return track;
+    if (meta.audioOrigin === 'uncensored' && !missingCache) return track;
     const deadline = AbortSignal.timeout(12000);
     const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
     const media = await this.audio.restoreSaved(String(source.external_id), track.duration, signal, priority).catch(() => null);
+    // restoreSaved writes by SHA-256. Only the original hash can satisfy a cache
+    // lookup for this pinned recording. Never rebind it to a changed download.
+    if (meta.audioOrigin === 'uncensored') return this.lib.get(track.id) ?? track;
     const current = this.lib.get(track.id);
     if (!signal.aborted && media && current?.content_hash === track.content_hash && this.uncensoredEnabled()) {
       const currentSource = this.lib.sources(track.id).find(src => src.id === source.id);

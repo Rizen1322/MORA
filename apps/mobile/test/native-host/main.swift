@@ -3,6 +3,12 @@ import Foundation
 import UIKit
 import MediaPlayer
 
+enum NativeServerApp {
+    static func request(_ method: String, _ path: String, timeout: Double) async throws -> [String: Any] {
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
 // Fixture-only app: deliberately has no WebView, Capacitor or page timers.
 enum MoraPlaybackJournal {
     private static let lock = NSLock()
@@ -154,6 +160,17 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         last = try await call { host.command("previoustrack", source: "fixture", completion: $0) }
         try require(last["index"] as? Int == 1 && last["entryId"] as? String == "second", "Previous across repeat wrap lost the predecessor")
         _ = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
+        let skip = NativePreparationTicket()
+        let obsolete = Task { try await call { host.prepareStart(id: id, item: item("skipped"),
+            config: ["sampleRate": 48000.0, "position": 0.0], networkTimeout: 4, validity: skip, completion: $0) } }
+        try await pending()
+        skip.cancel()
+        host.cancelWaitingSkip()
+        do {
+            _ = try await obsolete.value
+            throw Failure.check("A superseded skip started playing")
+        } catch NativeMediaHTTP.Failure.cancelled {}
+        try require(host.snapshot["entryId"] as? String == "first", "Cancelling a skip replaced the current song")
         do {
             _ = try await call { host.prepareStart(id: id, item: item("stalled"),
                 config: ["sampleRate": 48000.0, "position": 0.0], networkTimeout: 1, completion: $0) }
@@ -213,6 +230,7 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         }
         try require(last["entryId"] as? String == "recovered" && last["playing"] as? Bool == true,
                     "The recovered Wave did not continue after the offline entry finished")
+        try await waveStreamRegression(id: id, base: base, pending: pending)
         let cancelled = Task { try await call { host.prepareStart(id: id, item: item("obsolete"),
             config: ["sampleRate": 48000.0, "position": 0.0], completion: $0) } }
         try await pending()
@@ -223,6 +241,89 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         last = try await call { host.state($0) }
         try require(last["active"] as? Bool == false, "Cancelled native first start kept its owner")
         write("passed")
+    }
+    private func waveStreamRegression(id: String, base: URL, pending: () async throws -> Void) async throws {
+        func start(_ entry: String) async throws {
+            let item: [String: Any] = ["entryId": entry, "trackId": entry, "duration": 6.0, "mixingAllowed": false,
+                "source": ["kind": "direct", "url": base.appendingPathComponent("audio-starved").absoluteString, "allowHTTP": true]]
+            last = try await call { host.prepareStart(id: id, item: item,
+                config: ["sampleRate": 48000.0, "position": 0.0, "waveStart": true], networkTimeout: 4, completion: $0) }
+            try require(last["entryId"] as? String == entry && last["playing"] as? Bool == true &&
+                        (last["currentTrack"] as? [String: Any])?["growing"] as? Bool == true,
+                        "Wave did not start before the HTTP response finished")
+        }
+        func wait(_ message: String, until ready: () -> Bool) async throws {
+            for _ in 0..<160 {
+                last = host.snapshot
+                if ready() { return }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            throw Failure.check(message)
+        }
+        func release(_ path: String) async throws {
+            let (body, _) = try await URLSession.shared.data(from: base.appendingPathComponent(path))
+            try require(body == Data("released".utf8), "No partial HTTP response to release")
+        }
+        var interruption: [String: Any]?
+        let previous = host.onNowPlaying
+        defer { host.onNowPlaying = previous }
+        host.onNowPlaying = { state, ended in
+            if ended, state["streamInterrupted"] as? Bool == true { interruption = state }
+        }
+        try await start("starved")
+        try await wait("Exhausting partial PCM did not signal starvation") {
+            last["streamStarved"] as? Bool == true && last["playing"] as? Bool == true
+        }
+        last = try await call { host.command("pause", source: "fixture", completion: $0) }
+        try require(last["streamStarved"] as? Bool != true && last["playing"] as? Bool == false,
+                    "Paused Wave still reported starvation")
+        _ = try await call { host.command("play", source: "fixture", completion: $0) }
+        try await wait("Playing the incomplete file lost the stall") { last["streamStarved"] as? Bool == true }
+        try await release("audio-resume")
+        try await wait("Wave did not resume beyond the original two seconds") {
+            last["entryId"] as? String == "starved" && last["playing"] as? Bool == true &&
+            last["streamStarved"] as? Bool != true && (last["position"] as? Double ?? 0) > 2.2
+        }
+        try require(interruption == nil, "A temporary stall interrupted the Wave")
+        // Keep the response open. Next must use the partial file already being decoded.
+        let next: [String: Any] = ["entryId": "in-flight", "trackId": "in-flight", "file": 0, "duration": 6.0,
+            "mixingAllowed": false, "source": ["kind": "direct", "url": base.appendingPathComponent("audio-starved").absoluteString, "allowHTTP": true]]
+        _ = try await call { host.prepareQueue(id: id, manifest: [
+            "from": (last["index"] as! Int) + 1, "queueEntryId": "starved", "items": [next], "replaceFuture": true,
+            "previous": ["trackId": "starved", "duration": 6.0, "mixingAllowed": false],
+            "settings": ["enabled": false], "networkStartTimeout": 4.0,
+        ], completion: $0) }
+        try await wait("Upcoming download never started") {
+            (last["preparation"] as? [String: Any])?["state"] as? String == "downloading"
+        }
+        last = try await call { host.skipPrepared(from: "starved", to: "in-flight", completion: $0) }
+        try require(last["entryId"] as? String == "in-flight" && last["playing"] as? Bool == true,
+                    "Next discarded the in-flight download or waited for EOF")
+        _ = try await call { host.command("previoustrack", source: "fixture", completion: $0) }
+        try await release("audio-cut")
+        try await wait("Broken future entry remained in the playback window") {
+            last["entryId"] as? String == "starved" && last["nextEntryId"] == nil
+        }
+        _ = try await call { host.command("seekto", time: 0.1, source: "fixture", completion: $0) }
+        try require(interruption == nil, "A discarded future stream stopped the current song")
+        try await release("audio-reset")
+        try await start("cut")
+        let replacement = Task {
+            let item: [String: Any] = ["entryId": "replacement", "trackId": "replacement", "mixingAllowed": false,
+                "source": ["kind": "direct", "url": base.appendingPathComponent("audio-wait").absoluteString, "allowHTTP": true]]
+            return try await call { host.prepareStart(id: id, item: item,
+                config: ["sampleRate": 48000.0, "position": 0.0, "waveStart": true], completion: $0) }
+        }
+        try await pending()
+        try await release("audio-cut")
+        try await wait("A dropped Wave stream never notified the queue") { interruption != nil }
+        try require(interruption?["entryId"] as? String == "cut" && interruption?["failed"] as? Bool == true &&
+                    NativeMixTimeline.currentHostUpdate(interruption ?? [:], latest: last),
+                    "The interrupted Wave event lost its active entry or playback revision")
+        try await release("audio-release")
+        let replacementState = try await replacement.value
+        try require(replacementState["entryId"] as? String == "replacement" && replacementState["playing"] as? Bool == true,
+                    "The interrupted track cancelled its replacement")
     }
     private func retainedAnalysisRegression(id: String) async throws {
         let pcm = [Float](repeating: 0.1, count: 48000 * 6 * 2).withUnsafeBytes { Data($0) }
@@ -309,20 +410,16 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             let key = (reserved["keys"] as! [Int])[0]
             let wave = NativeProbeWave.make(track: 1, seconds: 3)
             _ = try await call { host.sourceAppend(id: id, key: key, offset: 0, base64: wave.base64EncodedString(), completion: $0) }
-            let item: [String: Any] = ["file": key, "entryId": "cover-track", "trackId": "cover-track", "title": "Cover track",
-                "duration": 3.0, "mixingAllowed": false, "coverUrl": base.appendingPathComponent("cover").absoluteString,
+            var item: [String: Any] = ["file": key, "entryId": "cover-track", "trackId": "cover-track", "title": "Cover track",
+                "duration": 3.0, "mixingAllowed": false, "coverUrl": base.appendingPathComponent("cover").appendingPathComponent(UUID().uuidString).absoluteString,
                 "source": ["kind": "local", "file": key, "url": base.absoluteString, "allowHTTP": true]]
+            if keepPrefix { item["artwork"] = ["base64": "invalid!"] }
             _ = try await call { host.prepareQueue(id: id, manifest: ["from": 1, "items": [item], "settings": ["enabled": false],
                 "previous": ["trackId": "long", "duration": 6.0, "mixingAllowed": false]], completion: $0) }
-            for _ in 0..<100 {
-                last = try await call { host.state($0) }
-                let heldCovers = try await request("pending")
-                if last["count"] as? Int == 2 && heldCovers == "1" { break }
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
-            try require(last["count"] as? Int == 2, "A held cover blocked ready PCM")
             let pending = try await request("pending")
-            try require(pending == "1", "Artwork regression did not start a held request")
+            try require(pending == "1", "Expected one held cover request, got \(pending), retained=\(keepPrefix)")
+            last = try await call { host.state($0) }
+            try require(last["count"] as? Int == 2, "A held cover blocked ready PCM")
             last = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
             try require(last["artworkReady"] as? Bool == false, "Cover arrived before fixture release")
             if keepPrefix {
@@ -332,11 +429,14 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                     "previous": ["trackId": "cover-track", "duration": 3.0, "mixingAllowed": false]], completion: $0) }
             } else { try await startSeed() }
             _ = try await request("release")
-            for _ in 0..<40 {
+            // Keep observing the entire stale window even if the new session starts empty.
+            let deadline = ProcessInfo.processInfo.systemUptime + (keepPrefix ? 8.0 : 0.8)
+            repeat {
                 try await Task.sleep(nanoseconds: 20_000_000)
                 last = try await call { host.state($0) }
                 if keepPrefix && last["artworkReady"] as? Bool == true { break }
-            }
+                if !keepPrefix { try require(last["artworkReady"] as? Bool == false, "A stale cover overwrote the new session") }
+            } while ProcessInfo.processInfo.systemUptime < deadline
             try require(last["artworkReady"] as? Bool == keepPrefix,
                 keepPrefix ? "Manifest replacement lost a retained cover lease" : "A stale cover overwrote the new session")
         }
@@ -422,12 +522,20 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
             }
             try require(analyzing, "Slow MIR fixture never entered its blocked analyzer")
         }
+        // A cold simulator can finish preparing the fixture before UIKit activates its window.
+        for _ in 0..<600 {
+            if UIApplication.shared.applicationState == .active { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try require(UIApplication.shared.applicationState == .active, "Fixture never became active")
         _ = try await call { host.command("play", source: "fixture", completion: $0) }
         write("ready")
-        // Public UIKit app switch; simctl launch of an already-running Settings
-        // process doesn't reliably activate it. No page exists in this app.
-        UIApplication.shared.open(URL(string: "https://example.invalid/mora-native-host-check")!, options: [:], completionHandler: nil)
-        for _ in 0..<600 {
+        // Prefer Settings to avoid Safari first-launch prompts. Still require real background state.
+        UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!, options: [:], completionHandler: nil)
+        for attempt in 0..<600 {
+            if attempt == 100 && UIApplication.shared.applicationState == .active {
+                UIApplication.shared.open(URL(string: "https://example.invalid/mora-native-host-check")!, options: [:], completionHandler: nil)
+            }
             if UIApplication.shared.applicationState == .background { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -451,12 +559,15 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
                 progress = (index, position)
                 stallDeadline = ProcessInfo.processInfo.systemUptime + 30
             }
-            seen.insert(index)
-            if index == 7 && (last["position"] as? Double ?? 0) > 0.1 { break }
+            let advanced = seen.insert(index).inserted
+            // The audible deck changes before transitionEnd. Keep observing the
+            // last crossfade until it completes or the last track actually ends.
+            if index == 7 && position > 0.1 &&
+                (!slowAnalysisEOF || MoraPlaybackJournal.completedTransitions >= 7 || last["ended"] as? Bool == true) { break }
             if skip && count > index + 1 {
                 _ = try await call { host.command("nexttrack", source: "fixture", completion: $0) }
             }
-            write("running")
+            if advanced { write("running") }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         try require(seen.contains(7), "Native refill stopped after index \(seen.max() ?? -1)")
@@ -477,10 +588,10 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         _ = try await call { host.command("pause", source: "fixture", completion: $0) }
         last = try await call { host.command("seekto", time: 0.35, source: "fixture", completion: $0) }
         try require(abs((last["position"] as? Double ?? 0) - 0.35) < 0.02, "Native seek lost its position")
-        // Pruning retains only the immediate predecessor. Going farther must
-        // reject navigation without stopping or failing the working player.
+        // Without a queue controller the host can use only its one retained predecessor.
+        try require(last["previousEntryId"] as? String == "E6", "Host did not expose retained PCM")
         last = try await call { host.command("previoustrack", source: "fixture", completion: $0) }
-        try require(last["index"] as? Int == 6, "Previous did not reach retained PCM")
+        try require(last["index"] as? Int == 6 && last["previousEntryId"] == nil, "Previous did not reach the PCM boundary")
         _ = try await call { host.command("play", source: "fixture", completion: $0) }
         var rejected = false
         do { _ = try await call { host.command("previoustrack", source: "fixture", completion: $0) } }
@@ -489,6 +600,10 @@ final class HostCheck: UIResponder, UIApplicationDelegate {
         try require(rejected && last["failed"] as? Bool == false && last["playing"] as? Bool == true
             && last["index"] as? Int == 6, "Unavailable Previous destroyed current playback")
         try require(!MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled, "Unavailable Previous stays enabled")
+        host.canRemotePrevious = { _ in true }
+        _ = try await call { host.command("pause", source: "fixture", completion: $0) }
+        try require(MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled, "Previous ignored the logical queue")
+        host.canRemotePrevious = nil
         // A six-second fresh seed permits the >3s restart-current behavior even
         // when there is no retained predecessor at all.
         let longPCM = pcm + pcm

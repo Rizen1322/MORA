@@ -50,3 +50,43 @@ struct NativeDownloadJob: Codable, Equatable, Identifiable {
     }
     static func retryDelay(attempt: Int) -> Double { min(300, pow(2, Double(max(0, min(10, attempt)))) * 5) }
 }
+
+/// One /api/downloads scan walks the entire server cache. Share it briefly while
+/// resolving links, without sharing the per-file disk checks or reservations.
+struct NativeDownloadBatch {
+    let active: Set<String>
+    let limit: Int64
+    private let checkedAt = ProcessInfo.processInfo.systemUptime
+    var expired: Bool { ProcessInfo.processInfo.systemUptime - checkedAt >= 2 }
+
+    @MainActor static func run(_ ids: [String], automatic: Bool,
+                               check: () async throws -> Self?,
+                               enqueue: @escaping @MainActor (String, Self?) async throws -> Bool) async throws -> (added: Int, errors: [String]) {
+        var seen = Set<String>(), errors: [String] = []
+        var batch: Self?, remaining = 0, submitted = 0, added = 0
+        let parallel = automatic ? 1 : 2
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for id in ids where !id.isEmpty && seen.insert(id).inserted {
+                try Task.checkCancellation()
+                if remaining == 0 || batch?.expired == true {
+                    batch = try await check()
+                    remaining = 8
+                }
+                remaining -= 1
+                guard batch?.active.contains(id) != true else { continue }
+                if submitted >= parallel { try await group.next() }
+                submitted += 1
+                group.addTask { @MainActor [batch] in
+                    try Task.checkCancellation()
+                    do { if try await enqueue(id, batch) { added += 1 } }
+                    catch {
+                        try Task.checkCancellation()
+                        errors.append(error.localizedDescription)
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        return (added, errors)
+    }
+}

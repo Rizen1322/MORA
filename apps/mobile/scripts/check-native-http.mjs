@@ -11,6 +11,7 @@ import { runInNewContext } from 'node:vm';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const folder = await mkdtemp(join(tmpdir(), 'mora-native-http-'));
 const payload = Buffer.from(Array.from({ length: 1024 }, (_, i) => i % 256));
+const interrupted = new Set();
 const wave = Buffer.alloc(44 + 22050);
 wave.write('RIFF', 0); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8); wave.writeUInt32LE(16, 16);
 wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22); wave.writeUInt32LE(22050, 24); wave.writeUInt32LE(44100, 28);
@@ -39,10 +40,35 @@ const server = createServer((req, res) => {
   } else if (req.url === '/body') {
     assert.equal(req.headers.authorization, undefined);
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': payload.length }); res.end(payload);
+  } else if (req.url === '/prefix' || req.url === '/changed') {
+    if (req.headers.range === 'bytes=0-65535') {
+      res.writeHead(206, { 'Content-Range': 'bytes 0-65535/65540', 'Content-Length': 65536, ETag: '"v1"' });
+      res.end(Buffer.alloc(65536, 1));
+    } else {
+      assert.equal(req.headers.range, 'bytes=65536-');
+      assert.equal(req.headers['if-range'], '"v1"');
+      if (req.url === '/changed') res.writeHead(200, { 'Content-Length': 4, ETag: '"v2"' });
+      else res.writeHead(206, { 'Content-Range': 'bytes 65536-65539/65540', 'Content-Length': 4, ETag: '"v1"' });
+      res.end(Buffer.alloc(4, 2));
+    }
   } else if (req.url === '/range') {
     assert.equal(req.headers.range, 'bytes=8-15');
     res.writeHead(206, { 'Content-Range': 'bytes 8-15/1024', 'Content-Length': 8 });
     res.end(payload.subarray(8, 16));
+  } else if (['/no-tag', '/ignored-range', '/different-bytes'].includes(req.url)) {
+    const tagged = req.url === '/ignored-range';
+    res.writeHead(200, { 'Content-Length': payload.length, ...(tagged ? { ETag: '"v1"' } : {}) });
+    if (!interrupted.has(req.url)) {
+      interrupted.add(req.url);
+      res.write(payload.subarray(0, 512));
+      setTimeout(() => res.destroy(), 100);
+    } else {
+      assert.equal(req.headers.range, tagged ? 'bytes=512-' : undefined);
+      const body = Buffer.from(payload);
+      if (req.url === '/different-bytes') body[400] ^= 1;
+      res.write(body.subarray(0, 128));
+      setTimeout(() => res.end(body.subarray(128)), 50);
+    }
   } else if (req.url === '/resume') {
     const etag = '"audio-v1"';
     const received = 512;
@@ -126,6 +152,11 @@ try {
     moraPreparationProgress: () => {},
   }, { timeout: seconds > 4 ? 300000 : 120000 }));
   console.log(`Node MIR reference: ${seconds}s audio, ${Math.round(performance.now() - referenceStart)}ms wall time`);
+  const station = join(folder, 'station-check');
+  const stationBuild = spawnSync('swiftc', [resolve(root, 'apps/mobile/ios/App/App/NativeYandexStation.swift'),
+    resolve(root, 'apps/mobile/test/native-yandex-station/main.swift'), '-o', station], { stdio: 'inherit' });
+  assert.equal(stationBuild.status, 0, 'Station transport did not compile');
+  assert.equal(spawnSync(station, [], { stdio: 'inherit', timeout: 30000 }).status, 0, 'Station handoff failed');
   const build = spawnSync('swiftc', [...(seconds > 4 ? ['-O'] : []), resolve(root, 'apps/mobile/ios/App/App/NativeMediaHTTP.swift'),
     resolve(root, 'apps/mobile/ios/App/App/NativeMediaLoader.swift'),
     resolve(root, 'apps/mobile/ios/App/App/NativeStationFiles.swift'),

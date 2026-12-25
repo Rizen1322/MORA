@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreText
 
 @MainActor private var searchPlayGeneration = 0
 
@@ -121,12 +122,13 @@ extension NativeShellStore {
         return trackId
     }
 
-    @MainActor private func playSearchTracks(_ rawTracks: [[String: Any]], startIndex: Int, defaultProvider: String,
-                                           context: NativeQueueController.Context) async throws {
+    @MainActor fileprivate func playSearchTracks(_ rawTracks: [[String: Any]], startIndex: Int, defaultProvider: String,
+                                           context: NativeQueueController.Context, replacing: NativeQueueController.Entry? = nil) async throws {
         let playable = rawTracks.filter { $0["playable"] as? Bool != false }
         guard !playable.isEmpty else { return }
         searchPlayGeneration &+= 1
         let gen = searchPlayGeneration
+        let station = NativeQueueController.shared.waveRequestId
 
         let clamped = max(0, min(rawTracks.count - 1, startIndex))
         let tail = rawTracks[clamped...].filter { $0["playable"] as? Bool != false }
@@ -134,9 +136,17 @@ extension NativeShellStore {
 
         let first = ordered.removeFirst()
         let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? defaultProvider
+        if firstProvider == "yandex" { primeYandex([first], tapped: true) }
         let firstId = try await ensureSearchTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
-        guard gen == searchPlayGeneration else { return }
-        try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
+        guard gen == searchPlayGeneration, station == NativeQueueController.shared.waveRequestId else { return }
+        var paused = false
+        if let replacing {
+            let host = NativeMixHost.shared
+            guard !Task.isCancelled, NativeQueueController.shared.currentEntry == replacing, firstId != replacing.trackId,
+                  host.active, host.snapshot["entryId"] as? String == replacing.entryId else { return }
+            paused = host.snapshot["playing"] as? Bool != true
+        }
+        try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context, startPaused: paused)
 
         guard !ordered.isEmpty else { return }
         Task { @MainActor in
@@ -525,8 +535,8 @@ struct NativeAmbientGlow: View {
         GeometryReader { geo in
             RadialGradient(
                 colors: [
-                    color.opacity(playing ? 0.24 : 0.11),
-                    color.opacity(playing ? 0.08 : 0.03),
+                    color.opacity(playing ? 0.38 : 0.16),
+                    color.opacity(playing ? 0.14 : 0.05),
                     .clear,
                 ],
                 center: .top,
@@ -569,13 +579,573 @@ struct NativeBlurredCover: View {
 
 // MARK: Home
 
-struct NativeHomeView: View {
-    private static let headerDateFormat: Date.FormatStyle = .dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "ru_RU"))
+struct MoraSwipePicker: View {
+    let choices: [(String, String)]
+    @Binding var selection: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var highlight
 
+    private func select(_ key: String) {
+        guard selection != key else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(reduceMotion ? nil : .spring(response: 0.39, dampingFraction: 0.83)) { selection = key }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            options.fixedSize(horizontal: true, vertical: false)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) { options }
+                    .onAppear { reader.scrollTo(selection, anchor: .center) }
+                    .onChange(of: selection) { _, key in
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.35)) { reader.scrollTo(key, anchor: .center) }
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            let dx = drag.translation.width
+            guard abs(dx) > max(38, abs(drag.translation.height) * 1.6),
+                  let i = choices.firstIndex(where: { $0.0 == selection }) else { return }
+            let next = i + (dx < 0 ? 1 : -1)
+            if choices.indices.contains(next) { select(choices[next].0) }
+        })
+    }
+
+    private var options: some View {
+        HStack(spacing: 3) {
+            ForEach(choices, id: \.0) { key, name in
+                Button { select(key) } label: {
+                    Text(name).font(.subheadline.weight(.semibold)).fixedSize()
+                        .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(key == selection ? Color.moraBackground : Color.moraTextSecondary)
+                        .background {
+                            if key != selection { Capsule().fill(Color.primary.opacity(0.055)) }
+                            if key == selection {
+                                Capsule().fill(Color.moraTextPrimary).matchedGeometryEffect(id: "selected", in: highlight)
+                            }
+                        }
+                }
+                .buttonStyle(MoraPressStyle())
+                .accessibilityAddTraits(key == selection ? .isSelected : [])
+                .id(key)
+            }
+        }
+    }
+}
+
+struct MoraOrigin: View {
+    let source: String
+    private var identity: (String, String, Color) {
+        switch source {
+        case "youtube": return ("YT", "play.rectangle.fill", .red)
+        case "ytmusic": return ("YT Music", "play.circle.fill", .pink)
+        case "soundcloud": return ("SC", "cloud.fill", .orange)
+        case "yandex": return ("Яндекс", "waveform", .yellow)
+        case "mixed": return ("Разные источники", "square.stack", .secondary)
+        case "local": return ("На устройстве", "internaldrive", .secondary)
+        default: return (source, "music.note", .secondary)
+        }
+    }
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: identity.1).foregroundStyle(identity.2)
+            Text(identity.0).lineLimit(1)
+        }.font(.caption2.weight(.semibold)).foregroundStyle(Color.moraTextSecondary)
+    }
+}
+
+/// Catalog selection never changes the playback queue until the listener presses play.
+private struct MoraHomeGlowKey: PreferenceKey {
+    struct Value {
+        var preview: MoraFeedSwipe?
+        var scroll: CGFloat = 0
+    }
+
+    static var defaultValue: Value { Value() }
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.preview = next.preview ?? value.preview
+        value.scroll = max(value.scroll, next.scroll)
+    }
+}
+
+/// The drag travels up as a render preference. It never writes to the library,
+/// starts a search, or invalidates other tabs until the finger lifts.
+private struct MoraFeedGlow: View {
+    let feed: MoraFeed
+    let preview: MoraFeedSwipe?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shift = CGFloat((preview?.direction ?? 0) * (preview?.progress ?? 0))
+        let colors = feed.blend(preview)
+        let strength = scheme == .dark ? 0.39 : 0.21
+        ZStack {
+            RadialGradient(colors: [colors[0].opacity(strength), .clear],
+                center: UnitPoint(x: 0.88 + shift * 0.42, y: 0.12 + abs(shift) * 0.18), startRadius: 0, endRadius: 405)
+            RadialGradient(colors: [colors[1].opacity(strength * 0.88), .clear],
+                center: UnitPoint(x: 0.06 + shift * 0.32, y: 0.48 - abs(shift) * 0.19), startRadius: 0, endRadius: 360)
+        }
+        .frame(height: 620)
+        .mask(LinearGradient(colors: [.white, .white, .clear], startPoint: .top, endPoint: .bottom))
+        .frame(maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea().allowsHitTesting(false)
+        .animation(reduced || preview != nil ? nil : .spring(response: 0.61, dampingFraction: 0.89), value: preview == nil)
+        .animation(reduced ? nil : .easeInOut(duration: 0.46), value: feed)
+    }
+}
+
+private struct MoraDiscovery: View {
+    var showWave = false
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Binding var saved: String
+
+    init(showWave: Bool = false, saved: Binding<String>) {
+        self.showWave = showWave
+        _saved = saved
+    }
+    @State private var songs: [[String: Any]] = []
+    @State private var loaded: MoraFeed?
+    @State private var error: String?
+    @State private var retry = 0
+    @State private var starting = false
+    @State private var allTracks = false
+    @State private var slideDirection: CGFloat = 1
+    @State private var cache: [MoraFeed: CachedFeed] = [:]
+    @State private var retuneEntry: NativeQueueController.Entry?
+
+    private struct CachedFeed {
+        let query: String
+        let date: Date
+        let items: [[String: Any]]
+    }
+    private var feed: MoraFeed { MoraFeed.resolve(saved, linked: store.ui.wave.yandex) }
+    private var seed: String {
+        store.artistStations.first?.artist ?? store.favoriteArtists.first?.name ?? store.recentlyPlayedTracks.first?.artist ?? ""
+    }
+    private var title: String {
+        feed == .yandex ? "Для вас в Яндекс Музыке" : seed.isEmpty ? "Новая музыка" : "Больше от \(seed)"
+    }
+    private var station: NativeWaveSource? {
+        if store.offline { return .own }
+        return feed == .yandex ? .yandex : nil
+    }
+    private var current: Bool {
+        if let station { return store.ui.wave.active == station }
+        let controller = NativeQueueController.shared
+        return controller.currentEntry != nil && controller.context.id == "discovery-" + feed.rawValue
+    }
+
+    private func select(_ value: MoraFeed) {
+        guard value != feed else { return }
+        let list = MoraFeed.choices(linked: store.ui.wave.yandex)
+        if let old = list.firstIndex(of: feed), let next = list.firstIndex(of: value) {
+            slideDirection = old < next ? 1 : -1
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(reduced ? nil : .spring(duration: 0.4)) { saved = value.rawValue }
+    }
+
+    private func launch() {
+        if let station { store.run("wave", ["source":station.rawValue]); return }
+        if current { store.togglePlayback(); return }
+        guard loaded == feed, !songs.isEmpty else { retry += 1; return }
+        play(0)
+    }
+
+    private func play(_ index: Int) {
+        guard !starting, songs.indices.contains(index), loaded == feed else { return }
+        starting = true
+        let batch = songs, key = feed, label = title
+        Task { @MainActor in
+            defer { starting = false }
+            do {
+                try await store.playSearchTracks(batch, startIndex: index, defaultProvider: key == .duo ? "youtube" : key.rawValue,
+                    context: .init(type: "search", id: "discovery-" + key.rawValue, label: label))
+            } catch { store.show(error.localizedDescription) }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if showWave {
+                NativeWaveHero(feed: feed, playing: current && store.miniPlaying,
+                    busy: starting || store.ui.wave.loading || (station == nil && !current && loaded != feed),
+                    play: launch, select: select)
+                if let message = store.ui.wave.error, !message.isEmpty {
+                    Text(message).font(.footnote).foregroundStyle(Color.moraTextSecondary)
+                }
+            } else {
+                MoraSwipePicker(choices: MoraFeed.choices(linked: store.ui.wave.yandex).map { ($0.rawValue, $0.title) },
+                    selection: Binding(get: { feed.rawValue }, set: { select(MoraFeed(rawValue: $0) ?? .duo) }))
+            }
+            HStack {
+                Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if loaded == feed && error == nil && songs.count > 6 {
+                    Button("Показать ещё") { allTracks = true }.font(.footnote).frame(minHeight: 44)
+                }
+            }
+            .frame(minHeight: 44)
+            if loaded != feed {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 14) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(LinearGradient(colors: [feed.colors[0].opacity(0.18), feed.colors[1].opacity(0.08)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .frame(width: 150, height: 150)
+                        }
+                    }
+                    Color.clear.frame(height: 54)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).clipped()
+                .transition(.opacity)
+                .accessibilityElement(children: .ignore).accessibilityLabel("Загружаем подборку")
+            } else if let error {
+                Text(error).font(.subheadline).foregroundStyle(Color.moraTextSecondary)
+                if !store.offline { Button("Повторить") { retry += 1 } }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(songs.prefix(6).indices), id: \.self) { i in song(songs[i], at: i, compact: false) }
+                    }.scrollTargetLayout()
+                }
+                .id(feed)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                .scrollClipDisabled()
+                .transition(reduced ? .identity : .asymmetric(
+                    insertion: .opacity.combined(with: .offset(x: slideDirection * 24)),
+                    removal: .opacity
+                ))
+            }
+        }
+        .navigationDestination(isPresented: $allTracks) {
+            List {
+                ForEach(Array(songs.indices), id: \.self) { i in
+                    song(songs[i], at: i, compact: true).listRowBackground(Color.clear)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color.moraBackground)
+            .navigationTitle("Все треки")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .onChange(of: store.homeFilters) { old, new in
+            guard feed != .yandex, old.mood != new.mood || old.mode != new.mode || old.diversity != new.diversity else { return }
+            // YouTube and SoundCloud use the visible discovery feed as their Wave queue.
+            retuneEntry = showWave && station == nil && current && NativeMixHost.shared.active ? NativeQueueController.shared.currentEntry : nil
+            cache.removeAll()
+            retry += 1
+        }
+        .task(id: "\(feed.rawValue)-\(store.offline)-\(store.homeFilters.seeds)") {
+            guard showWave, feed == .yandex, !store.offline else { return }
+            do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+            if let id = await NativeQueueController.shared.previewYandexStart(), !Task.isCancelled {
+                store.primeYandex([["externalId": id]], tapped: true, probe: false)
+            }
+        }
+        .task(id: "\(feed.rawValue)-\(retry)-\(store.offline)-\(seed)") { await reload(feed) }
+    }
+
+    private func song(_ item: [String: Any], at i: Int, compact: Bool) -> some View {
+        let title = item["title"] as? String ?? ""
+        let artist = item["artist"] as? String ?? ""
+        let catalog = item["catalogOrigin"] as? String ?? feed.rawValue
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+        return layout {
+            Button { play(i) } label: {
+                NativeCover(url: item["coverUrl"] as? String ?? item["cover"] as? String,
+                    size: compact ? 56 : 150, radius: compact ? 10 : 18, monogram: title)
+            }.buttonStyle(MoraPressStyle()).accessibilityLabel("Слушать " + title)
+            VStack(alignment: .leading, spacing: 4) {
+                Button { play(i) } label: { Text(title).font(.subheadline.weight(.semibold)).lineLimit(1) }
+                    .buttonStyle(.plain)
+                if !artist.isEmpty {
+                    Button {
+                        if let path = MoraFeed.artistPath(item, catalog: catalog) {
+                            store.openCatalog(path, title: artist, isArtist: true)
+                        } else {
+                            store.openArtist(artist, feed: feed)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                            MoraOrigin(source: catalog)
+                        }.frame(minHeight: 44, alignment: .topLeading)
+                    }.buttonStyle(.plain)
+                } else { MoraOrigin(source: catalog) }
+            }
+        }.frame(width: compact ? nil : 150, alignment: .leading)
+    }
+
+    @MainActor private func reload(_ key: MoraFeed) async {
+        let filters = store.homeFilters
+        var query = seed.isEmpty ? "new music" : String(seed.prefix(180))
+        if key != .yandex { query = filters.searchQuery(query) }
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        error = nil
+        if store.offline {
+            cache.removeAll()
+            songs = []
+            error = "Подборки появятся, когда вернётся сеть."
+            loaded = key
+            return
+        }
+        if let entry = cache[key], entry.query == query, Date().timeIntervalSince(entry.date) < 120 {
+            apply(entry.items, for: key)
+            return
+        }
+        loaded = nil
+        var batches: [String: [[String: Any]]] = [:]
+        var failure: String?
+        do {
+            try await Task.sleep(for: .milliseconds(220))
+            for catalog in key.catalogs {
+                try Task.checkCancellation()
+                do {
+                    if catalog == "yandex" {
+                        guard store.ui.wave.yandex, let client = store.catalog.yandex else { throw URLError(.userAuthenticationRequired) }
+                        let home = try await client.home()
+                        batches[catalog] = home["tracks"] as? [[String: Any]]
+                    } else {
+                        let result = try await NativeServerApp.request("GET", "/api/search/\(catalog)?q=\(encoded)", timeout: 15)
+                        batches[catalog] = result["items"] as? [[String: Any]]
+                    }
+                } catch { failure = error.localizedDescription }
+            }
+        } catch { failure = error.localizedDescription }
+        guard !Task.isCancelled, feed == key else { return }
+        let combined = key.combine(batches)
+        if key == .yandex { store.primeYandex(combined) }
+        let items = key == .yandex ? combined : NativeWaveState.ranked(combined, filters: filters, library: store.byId)
+        if items.isEmpty {
+            error = failure ?? "Сейчас нет доступных треков."
+        } else if key != .yandex {
+            cache[key] = CachedFeed(query: query, date: Date(), items: items)
+        }
+        apply(items, for: key)
+        guard let entry = retuneEntry else { return }
+        retuneEntry = nil
+        let queue = NativeQueueController.shared
+        guard current, queue.currentEntry == entry, key != .yandex else { return }
+        let provider = key == .duo ? "youtube" : key.rawValue
+        let picks = items.filter { item in
+            let id = item["libraryTrackId"] as? String ??
+                store.localCatalogTrack(provider: provider, externalId: item["externalId"] as? String ?? "")?.trackId
+            return id != entry.trackId
+        }
+        do {
+            try await store.playSearchTracks(picks, startIndex: 0, defaultProvider: provider, context: queue.context, replacing: entry)
+        } catch {
+            if !Task.isCancelled, queue.currentEntry == entry { store.show(error.localizedDescription) }
+        }
+    }
+
+    private func apply(_ items: [[String: Any]], for key: MoraFeed) {
+        withAnimation(reduced ? nil : .spring(response: 0.4, dampingFraction: 0.83)) {
+            songs = items
+            loaded = key
+        }
+    }
+}
+
+struct MoraMasthead: View {
+    @EnvironmentObject private var store: NativeShellStore
+    var create: (() -> Void)? = nil
+    var settings = false
+
+    var body: some View {
+            HStack {
+                Button { store.go("/more") } label: {
+                    Image(systemName: "person.fill")
+                        .foregroundStyle(Color.black.opacity(0.82))
+                        .frame(width: 36, height: 36)
+                        .background(LinearGradient(colors: [Color.white, Color(red: 0.72, green: 0.81, blue: 1)], startPoint: .top, endPoint: .bottom), in: Circle())
+                        .frame(width: 44, height: 44)
+                }.accessibilityLabel("Профиль")
+                Spacer()
+                HStack(spacing: 8) {
+                    Path { p in
+                        p.move(to: CGPoint(x: 2, y: 17))
+                        p.addLine(to: CGPoint(x: 2, y: 7))
+                        p.addCurve(to: CGPoint(x: 12, y: 7), control1: CGPoint(x: 2, y: 0), control2: CGPoint(x: 12, y: 0))
+                        p.addLine(to: CGPoint(x: 12, y: 14))
+                        p.addCurve(to: CGPoint(x: 18, y: 14), control1: CGPoint(x: 12, y: 19), control2: CGPoint(x: 18, y: 19))
+                        p.addCurve(to: CGPoint(x: 26, y: 11), control1: CGPoint(x: 18, y: 4), control2: CGPoint(x: 26, y: 4))
+                        p.addLine(to: CGPoint(x: 26, y: 16))
+                    }.stroke(style: StrokeStyle(lineWidth: 4.7, lineCap: .round)).frame(width: 28, height: 20)
+                    Text("MORA").font(.subheadline.bold()).tracking(1.6)
+                }.opacity(0.76)
+                Spacer()
+                Button { if let create { create() } else { store.select(settings ? .home : .settings) } } label: {
+                    Image(systemName: settings ? "house" : create == nil ? "slider.horizontal.3" : "plus").frame(width: 44, height: 44).background(.thinMaterial, in: Circle())
+                }.accessibilityLabel(settings ? "Главная" : create == nil ? "Настройки" : "Новый плейлист")
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.92))
+            .foregroundStyle(Color.moraTextPrimary)
+    }
+}
+
+struct MoraPageTitle: View {
+    let title: String
+    var create: (() -> Void)? = nil
+    var isSettings = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            MoraMasthead(create: create, settings: isSettings)
+            Text(title).font(.largeTitle.weight(.semibold)).tracking(-1.25)
+                .foregroundStyle(Color.moraTextPrimary).accessibilityAddTraits(.isHeader)
+        }
+        .padding(.top, 12)
+        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+    }
+}
+
+private struct MoraWaveContext: View {
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let feed: MoraFeed
+
+    var body: some View {
+        let basis = store.homeBasis
+        let source = basis?.source ?? (feed == .yandex ? "yandex" : store.offline ? "own" : "online")
+        let labels = store.wave.labels(store.homeFilters, yandex: source == "yandex")
+        HStack(spacing: 8) {
+            if let basis {
+                chip(basis.title, caption: basis.track ? "Волна по треку" : "Волна по артисту",
+                     symbol: basis.track ? "music.note" : "waveform", source: source, seed: true)
+            }
+            if !labels.isEmpty {
+                let showNames = basis == nil && !labels.contains("Фильтр")
+                chip(showNames ? labels.joined(separator: " · ") : "Фильтры  \(labels.count)",
+                     caption: nil, symbol: nil, source: source, seed: false)
+            }
+        }
+        .disabled(store.waveResetBusy || store.ui.wave.loading)
+        .animation(reduced ? nil : .spring(duration: 0.4), value: basis)
+        .animation(reduced ? nil : .spring(duration: 0.4), value: labels)
+    }
+
+    private func chip(_ title: String, caption: String?, symbol: String?, source: String, seed: Bool) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                store.waveSource = NativeWaveSource(rawValue: source)
+                store.go("/wave")
+            } label: {
+                HStack(spacing: 8) {
+                    if let symbol { Image(systemName: symbol).foregroundStyle(feed.colors[0]) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let caption { Text(caption).font(.caption2).foregroundStyle(.secondary) }
+                        Text(title).font(.subheadline.weight(.semibold))
+                    }.lineLimit(1).minimumScaleFactor(0.82)
+                }.padding(.leading, 14).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            Button { store.resetWave(source, basis: seed, filters: !seed) } label: {
+                Image(systemName: "xmark").font(.caption.weight(.medium)).frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel(seed ? "Снять привязку волны" : "Сбросить фильтры")
+        }
+        .buttonStyle(MoraPressStyle()).foregroundStyle(Color.moraTextPrimary)
+        .background(Color.primary.opacity(0.12), in: Capsule())
+        .transition(.scale(scale: 0.94).combined(with: .opacity))
+    }
+}
+
+private struct MoraCatalogRail: View {
+    let feed: MoraFeed
+    let block: NativeLayoutBlock
+    let font: Font
+    @EnvironmentObject private var store: NativeShellStore
+    @State private var items: [[String: Any]]?
+    @State private var attempt = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(block.title).font(font).accessibilityAddTraits(.isHeader)
+                Spacer()
+                MoraOrigin(source: feed.catalogs[0])
+            }
+            if let items {
+                if items.isEmpty {
+                    Button("Не удалось загрузить. Повторить") { attempt += 1 }
+                        .font(.subheadline).frame(minHeight: 44)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(items.indices, id: \.self) { i in card(items, i) }
+                        }.scrollTargetLayout()
+                    }
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                    .scrollClipDisabled()
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .task(id: attempt, priority: .background) {
+            items = nil
+            let releases = block == .releases
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let rows: [[String: Any]]?
+                switch feed {
+                case .yandex: rows = try await store.catalog.yandex?.discovery(releases: releases)
+                case .duo: rows = try await store.catalog.publicCatalog?.discovery(releases: releases)
+                case .soundcloud: rows = try await store.catalog.soundcloud?.discovery(releases: releases)
+                }
+                if !Task.isCancelled { items = rows ?? [] }
+            } catch {
+                if !Task.isCancelled { items = [] }
+            }
+        }
+    }
+
+    private func card(_ rows: [[String: Any]], _ i: Int) -> some View {
+        let item = rows[i]
+        let title = item["title"] as? String ?? ""
+        let artists = item["artists"] as? [[String: Any]] ?? []
+        let artist = item["artist"] as? String ?? artists.compactMap { $0["name"] as? String }.joined(separator: ", ")
+        let cover = item["coverUrl"] as? String ?? item["imageUrl"] as? String ?? item["thumbnail"] as? String
+        let album = block == .releases && feed != .soundcloud
+        return Button {
+            if album, let id = item["id"] as? String {
+                let prefix = feed == .yandex ? "/catalog/album/" : "/public/album/"
+                store.openCatalog(prefix + id, title: title, detail: artist, cover: cover)
+            } else {
+                Task { @MainActor in
+                    do {
+                        try await store.playSearchTracks(rows, startIndex: i, defaultProvider: feed == .duo ? "youtube" : feed.rawValue,
+                            context: .init(type: "search", id: block.rawValue + "-" + feed.rawValue, label: block.title + " · " + feed.title))
+                    } catch { store.show(error.localizedDescription) }
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                NativeCover(url: cover, size: 150, radius: 18, monogram: title)
+                Text(block == .charts ? "\(i + 1). \(title)" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+            }.frame(width: 150, alignment: .leading)
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityHint(album ? "Открыть альбом" : "Слушать")
+    }
+}
+
+struct NativeHomeView: View {
+    @State private var dockScroll = MoraDockScroll()
+    @State private var topFade: CGFloat = 0
+    @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
+    private var feed: MoraFeed { MoraFeed.resolve(savedCatalog, linked: store.ui.wave.yandex) }
     @EnvironmentObject private var store: NativeShellStore
     @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var headerDateText = Date.now.formatted(NativeHomeView.headerDateFormat)
     @State private var greetingText = NativeText.greeting(hour: Calendar.current.component(.hour, from: .now))
     private var appearance: NativeScreenAppearance { themeManager.appearance[.home] }
     private var accent: Color { appearance.accent.color(light: themeManager.theme == .light) }
@@ -590,40 +1160,98 @@ struct NativeHomeView: View {
 
     private func refreshHeaderClock() {
         let now = Date()
-        headerDateText = now.formatted(Self.headerDateFormat)
         greetingText = NativeText.greeting(hour: Calendar.current.component(.hour, from: now))
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                let blocks = appearance.visible.filter(isAvailable)
-                if blocks.isEmpty {
-                    if store.ui.loaded {
-                        Button("Настроить главную") { store.go("/settings") }
-                            .frame(minHeight: 44)
-                            .foregroundStyle(accent)
-                    }
-                } else {
-                    ForEach(blocks, id: \.rawValue) { block in
-                        homeBlock(block)
+        VStack(spacing: 0) {
+            MoraMasthead()
+                .padding(.horizontal, 22)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    let blocks = appearance.visible.filter(isAvailable)
+                    if !blocks.contains(.greeting) { MoraWaveContext(feed: feed) }
+                    if !blocks.contains(.wave) { MoraDiscovery(saved: $savedCatalog) }
+                    if blocks.isEmpty {
+                        if store.ui.loaded {
+                            Button("Настроить главную") { store.go("/settings") }
+                                .frame(minHeight: 44)
+                                .foregroundStyle(accent)
+                        }
+                    } else {
+                        ForEach(blocks, id: \.rawValue) { block in
+                            homeBlock(block)
+                        }
                     }
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.library.isEmpty)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.ui.loaded)
+                .padding(.horizontal, 22)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .background {
+                    GeometryReader { proxy in
+                        let y = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                        Color.clear.preference(key: MoraHomeGlowKey.self, value: .init(scroll: max(0, -y)))
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    let frame = proxy.frame(in: .scrollView(axis: .vertical))
+                    let height = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
+                    return max(0, min(-frame.minY, frame.height - height))
+                } action: { offset in
+                    topFade = min(offset, 32)
+                    let wasCompact = dockScroll.compact
+                    dockScroll.update(offset)
+                    if wasCompact != dockScroll.compact { store.homeScrolled = dockScroll.compact }
+                }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.library.isEmpty)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: store.ui.loaded)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .scrollContentBackground(.hidden)
-        .background {
-            ZStack {
-                Color.moraBackground
-                NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
+            .scrollClipDisabled()
+            .mask {
+                // At rest only the gap below the masthead fades. Extend the fade as the feed scrolls.
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .white.opacity(0.12), .white.opacity(0.5),
+                                            .white.opacity(0.88), .white], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 20 + topFade)
+                    Color.white
+                }
+                .padding(.top, -8)
+                .padding(.bottom, -240)
             }
-            .ignoresSafeArea()
         }
+        .onDisappear {
+            store.homeScrolled = false
+            dockScroll = MoraDockScroll()
+        }
+        // Keep the entire glow in the viewport. Pulling past the top leaves its origin fixed.
+        .backgroundPreferenceValue(MoraHomeGlowKey.self) { state in
+            let t = min(1.0, Double(state.scroll) / 420.0)
+            ZStack(alignment: .top) {
+                NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing).opacity(0.22)
+                MoraFeedGlow(feed: feed, preview: state.preview).opacity(0.08)
+            }
+            .frame(height: 660)
+            .offset(y: -min(state.scroll, 420))
+            .opacity(1 - t * t * (3 - 2 * t))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+        }
+        .background(Color.moraBackground.ignoresSafeArea())
+        .onChange(of: feed, initial: true) { _, _ in store.prefetchArtistPhotosIfNeeded() }
+        .onChange(of: store.offline) { _, _ in store.prefetchArtistPhotosIfNeeded() }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.7), value: store.ambientColor)
+        .task(id: store.ui.loaded) { if store.ui.loaded { await store.refreshWaveFilters() } }
+        .overlay(alignment: .bottom) {
+            if store.canUndoWave {
+                Button { store.undoWaveReset() } label: {
+                    HStack { Text("Волна обновлена"); Spacer(); Text("Отменить").bold() }
+                        .padding(.horizontal, 18).frame(height: 50).background(.regularMaterial, in: Capsule())
+                }.buttonStyle(MoraPressStyle()).padding(.horizontal, 18).padding(.bottom, 8)
+            }
+        }
         .onAppear { refreshHeaderClock() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshHeaderClock() }
         .toolbar(.hidden, for: .navigationBar)
@@ -638,6 +1266,7 @@ struct NativeHomeView: View {
         case .artists: return !store.favoriteArtists.isEmpty
         case .liked: return !store.liked.isEmpty
         case .playlists: return !store.playlists.isEmpty
+        case .releases, .charts: return store.ui.loaded && !store.offline
         default: return true
         }
     }
@@ -645,7 +1274,8 @@ struct NativeHomeView: View {
     @ViewBuilder private func homeBlock(_ block: NativeLayoutBlock) -> some View {
         switch block {
         case .greeting: header
-        case .wave: NativeWaveHero(wave: store.ui.wave, appearance: appearance)
+        case .wave:
+            MoraDiscovery(showWave: true, saved: $savedCatalog)
         case .yearReview: yearReview
         case .stations: stations
         case .quickLinks: tiles
@@ -655,6 +1285,8 @@ struct NativeHomeView: View {
         case .artists: artistRail
         case .liked: rail("Любимое", Array(store.liked.prefix(16)), type: "liked", all: "/liked")
         case .playlists: playlists
+        case .releases, .charts:
+            MoraCatalogRail(feed: feed, block: block, font: titleFont(.title3)).id(block.rawValue + "-" + feed.rawValue)
         default: EmptyView()
         }
     }
@@ -694,38 +1326,29 @@ struct NativeHomeView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(headerDateText)
-                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraTextSecondary)
-                Text(greetingText)
-                    .font(titleFont(.largeTitle)).accessibilityAddTraits(.isHeader)
-            }
-            Spacer()
-            Button { store.go("/more") } label: {
-                Image(systemName: "person.crop.circle")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Color.moraTextPrimary.opacity(0.9))
-                    .frame(width: 44, height: 44)
-                    .background(Color.moraSurface, in: Circle())
-                    .overlay(Circle().stroke(Color.moraBorder, lineWidth: 0.75))
-            }
-            .buttonStyle(MoraPressStyle())
-            .accessibilityLabel("Профиль и настройки")
-        }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(greetingText).font(.system(.title3, design: appearance.font.design, weight: .medium))
+            MoraWaveContext(feed: feed)
+        }.foregroundStyle(Color.moraTextPrimary)
     }
 
     @ViewBuilder private var stations: some View {
         let items = store.artistStations
-        let selectedSource = (store.waveSource ?? store.ui.wave.preferred).rawValue
+        let selectedSource = store.offline ? "own" : feed == .yandex ? "yandex" : "online"
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Станции для вас").font(titleFont(.title2)).accessibilityAddTraits(.isHeader)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(items) { station in
-                            let portrait = store.artistPhotos[station.artist] ?? station.cover
-                            Button { store.run("artistRadio", ["artist": station.artist, "source": selectedSource]) } label: {
+                            let portrait = store.portrait(station.artist, feed: feed)
+                            Button {
+                                if feed == .soundcloud && !store.offline {
+                                    store.openArtist(station.artist, feed: feed)
+                                } else {
+                                    store.run("artistRadio", ["artist": station.artist, "source": selectedSource])
+                                }
+                            } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -757,18 +1380,19 @@ struct NativeHomeView: View {
                                     .frame(width: 172, height: 172)
                                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.1), lineWidth: 1))
-                                    Text(station.artist + " и похожие").font(.subheadline.weight(.semibold)).lineLimit(2)
-                                    Text("Радиостанция").font(.caption).foregroundStyle(.white.opacity(0.55))
+                                    Text(feed == .soundcloud ? station.artist : station.artist + " и похожие").font(.subheadline.weight(.semibold)).lineLimit(2)
+                                    MoraOrigin(source: feed == .duo ? "ytmusic" : feed.rawValue)
                                 }
                                 .frame(width: 172, alignment: .leading)
                             }
                             .buttonStyle(MoraPressStyle())
                             .disabled(store.offline || store.ui.wave.loading)
                             .accessibilityElement(children: .combine)
-                            .accessibilityHint(store.offline ? "Для станции нужен интернет" : "Слушать артиста и похожую музыку")
+                            .accessibilityHint(store.offline ? "Для станции нужен интернет" : feed == .soundcloud ? "Открыть профиль SoundCloud" : "Слушать артиста и похожую музыку")
                         }
-                    }
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
             }
         }
@@ -786,7 +1410,7 @@ struct NativeHomeView: View {
                 let tint = item.3 ? Color.moraGold : accent
                 Button { store.go(item.0) } label: {
                     HStack(spacing: 12) {
-                        NativeIconBadge(symbol: item.2, size: 38, tint: tint)
+                        Image(systemName: item.2).font(.title3).foregroundStyle(tint).frame(width: 26)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.1).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             if let detail = item.4 { Text(detail).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1) }
@@ -795,8 +1419,7 @@ struct NativeHomeView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
-                    .background(Color.moraSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.moraBorder, lineWidth: 0.75))
+                    .background(LinearGradient(colors: [tint.opacity(0.13), Color.primary.opacity(0.035)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(MoraPressStyle())
@@ -812,15 +1435,17 @@ struct NativeHomeView: View {
                 HStack {
                     Text("Недавно слушали").font(titleFont(.title3)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button { store.go("/history") } label: {
-                        HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                    if tracks.count > 6 {
+                        Button { store.go("/history") } label: {
+                            HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                        }
+                        .buttonStyle(MoraPressStyle())
+                        .accessibilityLabel("Вся история")
                     }
-                    .buttonStyle(MoraPressStyle())
-                    .accessibilityLabel("Вся история")
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                    ForEach(Array(tracks.prefix(6).enumerated()), id: \.element.id) { index, track in
                         let active = store.isCurrentTrack(track.id)
                         Button { store.play(tracks, at: index, type: "history", label: "Недавно слушали") } label: {
                             HStack(spacing: 10) {
@@ -838,6 +1463,7 @@ struct NativeHomeView: View {
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(active ? Color.moraMint : .white)
                                         .lineLimit(1)
+                                    MoraOrigin(source: track.provider)
                                     Text(track.artist)
                                         .font(.caption2)
                                         .foregroundStyle(.white.opacity(0.55))
@@ -870,19 +1496,21 @@ struct NativeHomeView: View {
                 HStack {
                     Text("Ваши исполнители").font(titleFont(.title3)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button { store.go("/library/artists") } label: {
-                        HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                    if artists.count > 6 {
+                        Button { store.go("/library/artists") } label: {
+                            HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                        }
+                        .buttonStyle(MoraPressStyle())
+                        .accessibilityLabel("Все исполнители")
                     }
-                    .buttonStyle(MoraPressStyle())
-                    .accessibilityLabel("Все исполнители")
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 16) {
-                        ForEach(artists, id: \.name) { item in
-                            Button { store.go("/artist/\(Self.encoded(item.name))") } label: {
+                        ForEach(artists.prefix(6), id: \.name) { item in
+                            Button { store.openArtist(item.name, feed: feed) } label: {
                                 VStack(spacing: 8) {
-                                    NativeCover(url: store.artistPhotos[item.name] ?? item.cover, size: 92, radius: 46, monogram: item.name)
+                                    NativeCover(url: store.portrait(item.name), size: 92, radius: 46, monogram: item.name)
                                         .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
                                         .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
                                     Text(item.name)
@@ -893,8 +1521,9 @@ struct NativeHomeView: View {
                             }
                             .buttonStyle(MoraPressStyle())
                         }
-                    }
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
             }
         }
@@ -906,23 +1535,26 @@ struct NativeHomeView: View {
                 HStack {
                     Text(title).font(titleFont(.title3)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button { store.go(all) } label: {
-                        HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                    if tracks.count > 6 {
+                        Button { store.go(all) } label: {
+                            HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                        }
+                        .buttonStyle(MoraPressStyle())
+                        .accessibilityLabel("Показать все: " + title)
                     }
-                    .buttonStyle(MoraPressStyle())
-                    .accessibilityLabel("Показать все: " + title)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                        ForEach(Array(tracks.prefix(6).enumerated()), id: \.element.id) { i, t in
                             Button { store.play(tracks, at: i, type: type, label: title) } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     NativeCover(url: t.cover, size: 152, radius: 12, monogram: t.title)
                                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.75))
                                         .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                     Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                    Text(t.artist).font(.caption).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
+                                    Text(t.artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                                    MoraOrigin(source: t.provider)
                                 }
                                 .frame(width: 152, alignment: .leading)
                             }
@@ -931,151 +1563,380 @@ struct NativeHomeView: View {
                             .accessibilityHint("Играть")
                             .contextMenu { NativeTrackActions(track: t, play: { store.play(tracks, at: i, type: type, label: title) }) }
                         }
-                    }
+                    }.scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollClipDisabled()
             }
         }
     }
 
-    private var playlists: some View {
+    private var playlists: some View { MoraPlaylistRail(headingFont: titleFont(.title3)) }
+}
+
+private struct MoraPlaylistRail: View {
+    var headingFont: Font = .title3.weight(.semibold)
+    @EnvironmentObject private var store: NativeShellStore
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Плейлисты").font(titleFont(.title3)).accessibilityAddTraits(.isHeader)
+                Text("Плейлисты").font(headingFont).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { store.go("/library/playlists") } label: {
-                    HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                if store.playlists.count > 6 {
+                    Button { store.go("/library/playlists") } label: {
+                        HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraTextSecondary).frame(minHeight: 44)
+                    }
+                    .buttonStyle(MoraPressStyle())
+                    .accessibilityLabel("Все плейлисты")
                 }
-                .buttonStyle(MoraPressStyle())
-                .accessibilityLabel("Все плейлисты")
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(store.playlists) { p in
+                    ForEach(store.playlists.prefix(6)) { p in
                         Button { store.go("/playlist/\(p.id)") } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 NativeCollageCover(urls: store.playlistCovers(for: p.id), size: 152, radius: 12, monogram: p.name)
                                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 0.75))
                                     .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                 Text(p.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text(NativeText.tracks(p.count)).font(.caption).foregroundStyle(.white.opacity(0.55))
+                                Text(NativeText.tracks(p.count)).font(.caption).foregroundStyle(Color.moraTextSecondary)
+                                let origins = Set((store.librarySnapshot?.entries[p.id] ?? []).compactMap { store.byId[$0.trackId]?.provider })
+                                MoraOrigin(source: origins.count > 1 ? "mixed" : origins.first ?? "Медиатека")
                             }
                             .frame(width: 152, alignment: .leading)
                         }
                         .buttonStyle(MoraPressStyle())
                         .accessibilityElement(children: .combine)
                     }
-                }
+                }.scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
             .scrollClipDisabled()
         }
     }
 }
 
-/// «Моя волна»: source switch (Коллекция / Радио / Яндекс) and Play, as the web Home hero.
-struct NativeWaveHero: View {
-    let wave: NativeWave
-    let appearance: NativeScreenAppearance
-    @EnvironmentObject private var store: NativeShellStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+extension MoraFeed {
+    var title: String {
+        switch self {
+        case .duo: return "YouTube + YouTube Music"
+        case .soundcloud: return "SoundCloud"
+        case .yandex: return "Яндекс Музыка"
+        }
+    }
+    private var palette: [(Double, Double, Double)] {
+        switch self {
+        case .duo: return [(0.99, 0.53, 0.64), (0.41, 0.68, 1)]
+        case .soundcloud: return [(1, 0.43, 0.12), (0.98, 0.23, 0.48)]
+        case .yandex: return [(1, 0.83, 0.16), (0.98, 0.38, 0.17)]
+        }
+    }
+
+    var colors: [Color] { blend(nil) }
+    func blend(_ swipe: MoraFeedSwipe?) -> [Color] {
+        let amount = swipe?.progress ?? 0
+        let destination = swipe?.target ?? self
+        return zip(palette, destination.palette).map { a, b in
+            Color(red: a.0 + (b.0 - a.0) * amount,
+                  green: a.1 + (b.1 - a.1) * amount,
+                  blue: a.2 + (b.2 - a.2) * amount)
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .duo: return "play.rectangle.fill"
+        case .soundcloud: return "cloud.fill"
+        case .yandex: return "waveform"
+        }
+    }
+}
+
+/// A fixed character grid keeps the scene independent of device scale.
+private struct MoraTide: View {
+    let feed: MoraFeed
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    let active: Bool
+    @State private var visible = true
+    @State private var elapsed = 0.0
+
+    static let skyRows = 12
+    static let sceneRows = 46
+
+    private static let font = CTFontCreateWithName("Menlo-Bold" as CFString, 18, nil)
+    private static let glyphs: [CGGlyph] = {
+        let codes = Array(" .:~+*x=%#@".utf16)
+        var result = [CGGlyph](repeating: 0, count: codes.count)
+        CTFontGetGlyphsForCharacters(font, codes, &result, codes.count)
+        return result
+    }()
+
+    private var palette: [Int] {
+        switch feed {
+        case .duo: return [0x342241, 0x69325b, 0xae4667, 0xf96a70, 0xff9985, 0xffd2b8, 0xfff5dc]
+        case .soundcloud: return [0x1e254a, 0x463c88, 0x765edf, 0xad87fe, 0xd59aff, 0xf8caff, 0xfffaff]
+        case .yandex: return [0x262143, 0x603052, 0xb43c47, 0xff5a2c, 0xff902d, 0xffd060, 0xfff5bf]
+        }
+    }
+
+    private static func noise(_ seed: Int) -> Double {
+        let n = sin(Double(seed) * 12.9898) * 44231
+        return n - floor(n)
+    }
+
+    private func render(_ context: CGContext, size: CGSize, time: Double) {
+        let colors = palette
+        var letters = [[CGGlyph]](repeating: [], count: colors.count)
+        var points = [[CGPoint]](repeating: [], count: colors.count)
+        let center = feed == .yandex ? 50 : feed == .duo ? 59 : 39
+        let radius: Double = feed == .yandex ? 18 : 14
+        for column in 0..<99 {
+            let i = Double(column), x = Double(column - center)
+            let edge = abs(i - 49) / 49
+            let ridge = 30 - 12 * edge * edge + 2 * sin(i * 0.14) + 1.2 * cos(i * 0.28) + Self.noise(column) * 1.6
+            let cliff = 34 - 11 * edge * edge * edge + 2 * sin(i * 0.19 + 2) + Self.noise(column)
+            let city = 31 - floor(Self.noise(column / 4) * 12) * (edge + 0.54)
+            for row in -Self.skyRows..<Self.sceneRows {
+                let j = Double(row), n = Self.noise(column + row * 109)
+                var glyph = 0, color = 0
+                var drift = CGPoint.zero
+                if row < 31 {
+                    let y = j - 18, distance = hypot(x, (j - 18) * 1.5)
+                    // Let the sky rise beside the greeting, with a different falloff in each column.
+                    let height = j + 7 - 3 * cos(i * 0.05) + 1.6 * sin(i * 0.13)
+                    if height > 0 && n > 0.956 && distance > radius + 4 {
+                        let phase = n * 8241
+                        let pulse = sin(time * 2.4 + phase)
+                        glyph = n > 0.992 && pulse > 0.2 ? 4 : 1
+                        color = min(6, Int(min(1, height / 7) * (4.1 + 2.1 * pulse)))
+                        drift = CGPoint(x: 12 * sin(time * 0.55 + phase), y: 9 * cos(time * 0.7 + phase))
+                    }
+                    if distance < radius + 9 && n > (distance - radius) / 9 {
+                        glyph = 1
+                        color = 2
+                    }
+                    if distance < radius {
+                        color = min(6, max(3, 5 - Int(floor(y / 5))))
+                        glyph = 8 + Int(n * 3)
+                        if sin(i * 0.29 + j * 0.42 - time * 1.8) > 0.84 { glyph = 7 }
+                        if feed == .yandex && y > 0 && (row % 3 == 0 || sin(i * 0.3 + j + time * 0.4) > 1.78 - y * 0.08) { glyph = 2 }
+                        if feed == .soundcloud && hypot(x - 5, (y + 2) * 1.5) < radius - 1 { glyph = 0 }
+                    } else if j > 11 {
+                        let cloud = sin(i * 0.1 + j * 1.9 + time * 0.17) + cos(i * 0.22 - j * 0.8 + time * 0.22)
+                        if cloud > 1.24 {
+                            glyph = cloud > 1.62 ? 7 : 2
+                            color = j > 19 ? 3 : 2
+                        }
+                    }
+                    if j >= ridge {
+                        glyph = j >= cliff ? 1 : 2 + Int(n * 5)
+                        color = j >= cliff ? 0 : j - ridge < 1.6 ? 2 : 1
+                    }
+                    if feed == .duo && j >= city {
+                        glyph = n > 0.52 && column % 4 != 0 ? 8 : 6
+                        color = glyph == 8 ? (n > 0.78 ? 5 : 3) : 0
+                    }
+                    if row == 30 && n > 0.7 { glyph = 7; color = n > 0.85 ? 5 : 3 }
+                } else {
+                    let z = j - 31
+                    let wave = sin(i * 0.23 + j * 7 + time * 0.85) + sin(i * 0.067 - j * 2 + time * 1.1)
+                    let light = abs(x + 5 * wave) / (17 - z * 0.54)
+                    let shine = 1 - light + 0.32 * wave + 0.47 * sin(j * 4 + time * 1.8) + n * 0.36 - z * 0.028
+                    color = min(6, max(0, Int(1.7 + shine * 3.65)))
+                    glyph = shine > 0.9 ? 9 : shine > 0.4 ? 7 : shine > 0 ? 5 : wave + n > 1 ? 3 : n > 0.52 ? 1 : 0
+                    if feed == .soundcloud && x > 4 { color = max(0, color - 2) }
+                }
+                guard glyph != 0 else { continue }
+                letters[color].append(Self.glyphs[glyph])
+                let baseline = (Self.sceneRows - row) * 18 - 15
+                points[color].append(CGPoint(x: CGFloat(column * 12) + drift.x, y: CGFloat(baseline) + drift.y))
+            }
+        }
+        // Draw the whole grid in at most seven Core Text calls.
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: size.width / 1188, y: -size.height / CGFloat((Self.sceneRows + Self.skyRows) * 18))
+        context.textMatrix = .identity
+        for (index, rgb) in colors.enumerated() where !letters[index].isEmpty {
+            context.setFillColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            CTFontDrawGlyphs(Self.font, letters[index], points[index], letters[index].count, context)
+        }
+    }
 
     var body: some View {
-        let selected = store.waveSource.flatMap { wave.sources.contains($0) ? $0 : nil } ?? wave.preferred
-        let button = wave.button(selected)
-        let isThisWaveActive = wave.active == selected
-        let isPlaying = isThisWaveActive && wave.playing
-        let isPaused = isThisWaveActive && !wave.playing
-        let accent = appearance.accent.color(light: false)
-        let accentTint = isThisWaveActive && appearance.accent == .theme ? store.ambientColor : accent
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    if isPlaying {
-                        Circle().fill(accent).frame(width: 7, height: 7)
-                        Image(systemName: "waveform")
-                            .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
-                        Text("Сейчас играет")
-                    } else if isPaused {
-                        Circle().fill(Color.moraGold).frame(width: 7, height: 7)
-                        Image(systemName: "pause.fill")
-                        Text("На паузе")
-                    } else if wave.loading {
-                        Image(systemName: "waveform")
-                            .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
-                        Text("Подбираем волну…")
-                    } else {
-                        Image(systemName: "waveform")
-                        Text("Персональный поток")
-                    }
+        let time = reduced ? 0 : elapsed
+        let running = active && visible && !reduced
+        Canvas { graphics, size in
+            graphics.withCGContext { render($0, size: size, time: time) }
+        }
+        // The app embeds SwiftUI in UIKit. Drive the canvas from monotonic time while on Home.
+        .task(id: running ? (playing ? 24 : 13) : 0) {
+            guard running else { return }
+            var last = CACurrentMediaTime()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(playing ? 41 : 76))
+                guard !Task.isCancelled else { return }
+                let now = CACurrentMediaTime()
+                if UIApplication.shared.applicationState == .active {
+                    elapsed += min(now - last, 0.1) * (playing ? 1.65 : 0.65)
                 }
-                .font(.caption.weight(.bold))
-                .foregroundStyle(isPaused ? Color.moraGold : accent)
-                .padding(.horizontal, isThisWaveActive ? 10 : 0)
-                .padding(.vertical, isThisWaveActive ? 4 : 0)
-                .background {
-                    if isThisWaveActive {
-                        Capsule().fill((isPaused ? Color.moraGold : accent).opacity(0.14))
-                    }
-                }
-                (Text("Моя волна") + Text(".").foregroundColor(accent))
-                    .font(.system(.largeTitle, design: appearance.font.design).bold())
-                    .accessibilityAddTraits(.isHeader)
-                Text("Знакомое, любимое и то, что ещё предстоит открыть.").font(.subheadline).foregroundStyle(.white.opacity(0.72))
-            }
-            Picker("Источник волны", selection: Binding(get: { selected }, set: { store.waveSource = $0 })) {
-                ForEach(wave.sources, id: \.self) { s in
-                    Text(s == .own ? "Коллекция" : s == .online ? "Радио" : "Яндекс").tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
-            HStack(spacing: 10) {
-                Button { store.run("wave", ["source": selected.rawValue]) } label: {
-                    Label(button.title, systemImage: button.symbol).font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(appearance.accent == .theme ? Color.moraBackground : .black)
-                        .background(
-                            LinearGradient(
-                                colors: [accent.opacity(button.enabled ? 1 : 0.4), accent.opacity(button.enabled ? 0.85 : 0.35)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ),
-                            in: Capsule()
-                        )
-                        .shadow(color: accent.opacity(button.enabled && isPlaying ? 0.28 : 0.12), radius: 12, y: 4)
-                }
-                .buttonStyle(MoraPressStyle())
-                .disabled(!button.enabled)
-                Button { store.waveSource = selected; store.go("/wave") } label: {
-                    Image(systemName: "slider.horizontal.3").font(.headline).frame(width: 54, height: 54)
-                        .background(Color.white.opacity(0.1), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.75))
-                }
-                .buttonStyle(MoraPressStyle())
-                .accessibilityLabel("Настроить волну").accessibilityIdentifier("wave.settings")
-            }
-            if let error = wave.error, !error.isEmpty {
-                Text(error).font(.footnote).foregroundStyle(Color(red: 1, green: 0.55, blue: 0.5))
+                last = now
             }
         }
-        .padding(20)
+        .onGeometryChange(for: Bool.self) { proxy in
+            let frame = proxy.frame(in: .scrollView(axis: .vertical))
+            guard let bounds = proxy.bounds(of: .scrollView(axis: .vertical)), bounds.height > 0 else { return true }
+            return frame.maxY > 0 && frame.minY < bounds.height
+        } action: { visible = $0 }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct NativeWaveHero: View {
+    let feed: MoraFeed
+    let playing: Bool
+    let busy: Bool
+    let play: () -> Void
+    let select: (MoraFeed) -> Void
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var skyScheme
+    @GestureState private var preview: MoraFeedSwipe?
+    @State private var heroWidth: CGFloat = 340
+    private var displacement: CGFloat {
+        CGFloat((preview?.progress ?? 0) * (preview?.direction ?? 0))
+    }
+
+    private func swipe(_ drag: DragGesture.Value) -> MoraFeedSwipe? {
+        MoraFeedSwipe(from: feed, linked: store.ui.wave.yandex,
+            dx: Double(drag.translation.width), dy: Double(drag.translation.height),
+            projected: Double(drag.predictedEndTranslation.width), width: Double(heroWidth))
+    }
+
+    @ScaledMetric(relativeTo: .largeTitle) private var headingSize: CGFloat = 48
+    private var choices: [MoraFeed] { MoraFeed.choices(linked: store.ui.wave.yandex) }
+    private func accent(_ option: MoraFeed) -> Color {
+        switch option {
+        case .duo: return Color(red: 1, green: 0.52, blue: 0.52)
+        case .soundcloud: return Color(red: 0.76, green: 0.64, blue: 1)
+        case .yandex: return Color(red: 1, green: 0.75, blue: 0.33)
+        }
+    }
+    private var controls: some View {
+        HStack(spacing: 14) {
+            Button {
+                store.waveSource = feed == .yandex ? .yandex : store.offline ? .own : .online
+                store.go("/wave")
+            } label: {
+                Image(systemName: "slider.horizontal.3").font(.body.weight(.medium))
+                    .frame(width: 44, height: 44).background(Color.primary.opacity(0.10), in: Circle())
+            }
+            .accessibilityLabel("Настроить волну").accessibilityIdentifier("wave.settings")
+            Button(action: play) {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.black)
+                    .frame(width: 68, height: 68).background(accent(feed), in: Circle())
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(MoraPressStyle(scale: 0.92)).disabled(busy)
+            .scaleEffect(busy && !reduced ? 0.93 : 1)
+            .opacity(busy ? 0.76 : 1)
+            .animation(reduced ? nil : (busy ? .easeInOut(duration: 0.74).repeatForever(autoreverses: true) : .spring(duration: 0.32)), value: busy)
+            .accessibilityLabel(busy ? "Подготовка воспроизведения" : playing ? "Пауза" : "Слушать")
+        }
+    }
+    private var sourceMenu: some View {
+        Menu {
+            ForEach(choices, id: \.rawValue) { option in
+                Button { select(option) } label: {
+                    Label(option.title, systemImage: option == feed ? "checkmark" : option.symbol)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if feed == .yandex {
+                    Image("YandexMusic").resizable().scaledToFit().frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)).accessibilityHidden(true)
+                } else {
+                    Image(systemName: feed.symbol).foregroundStyle(accent(feed))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                Text(feed == .duo ? "YouTube + Music" : feed.title).lineLimit(1).minimumScaleFactor(0.75).id(feed).transition(reduced ? .identity : .opacity.combined(with: .offset(y: 6)))
+                Image(systemName: "chevron.down").font(.caption2)
+            }.font(.footnote.weight(.medium)).frame(minHeight: 44)
+        }.accessibilityLabel("Источник подборок").accessibilityValue(feed.title)
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                let travel = geo.size.width * displacement
+                ZStack {
+                    ForEach(choices, id: \.rawValue) { option in
+                        if option == feed || option == preview?.target {
+                            let direction = option == feed ? 0 : CGFloat(preview?.direction ?? 0)
+                            MoraTide(feed: option, playing: option == feed && playing,
+                                     active: store.activeTab == .home && store.screen == .home)
+                                .offset(x: travel - direction * geo.size.width)
+                                .transition(.opacity)
+                        }
+                    }
+                }
+                .clipped()
+                .background(skyScheme == .light ? Color.black : Color.clear)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.20),
+                                             .init(color: .white, location: 0.86), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                // Add sky above the existing grid, keeping the horizon and controls in place.
+                .padding(.top, -geo.size.height * CGFloat(MoraTide.skyRows) / CGFloat(MoraTide.sceneRows))
+            }
+            .aspectRatio(99.0 / 69.0, contentMode: .fit)
+            .frame(maxHeight: 340)
+            .padding(.horizontal, -22)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Моя волна")
+                        .font(.system(size: min(headingSize, heroWidth * 0.102), weight: .heavy))
+                        .tracking(-1.4).lineLimit(1).minimumScaleFactor(0.7)
+                        .accessibilityAddTraits(.isHeader)
+                    sourceMenu
+                }
+                Spacer(minLength: 0)
+                controls
+            }
+            HStack(spacing: 6) {
+                ForEach(choices, id: \.rawValue) { choice in
+                    let weight = preview?.weight(of: choice) ?? (choice == feed ? 1.0 : 0.0)
+                    Capsule()
+                        .fill(accent(choice))
+                        .frame(width: 6 + 16 * CGFloat(weight), height: 5)
+                        .opacity(0.35 + weight * 0.65)
+                        .accessibilityHidden(true)
+                }
+            }
+
+        }
+        .contentShape(Rectangle())
         .background {
-            let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-            ZStack(alignment: .topTrailing) {
-                shape.fill(LinearGradient(colors: [Color(red: 14 / 255, green: 45 / 255, blue: 32 / 255), Color(red: 6 / 255, green: 19 / 255, blue: 14 / 255)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                RadialGradient(colors: [accentTint.opacity(isPlaying ? 0.24 : 0.14), .clear], center: .topTrailing, startRadius: 10, endRadius: 250)
-                Image(systemName: "waveform").font(.system(size: 130, weight: .ultraLight))
-                    .foregroundStyle(accent.opacity(isPaused ? 0.06 : 0.1)).offset(x: 28, y: -6).accessibilityHidden(true)
+            GeometryReader { geo in
+                Color.clear.onAppear { heroWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, value in heroWidth = value }
             }
-            .clipShape(shape)
-            .overlay(shape.stroke((isPaused ? Color.moraGold : accentTint).opacity(isThisWaveActive ? 0.34 : 0.22), lineWidth: 1))
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: wave.active)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: wave.playing)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: selected)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: wave.error)
-        .onChange(of: wave.active) { _, active in if active != nil { store.waveSource = nil } } // follow what plays now
+        .preference(key: MoraHomeGlowKey.self, value: .init(preview: preview))
+        .simultaneousGesture(DragGesture(minimumDistance: 14)
+            .updating($preview) { drag, state, transaction in
+                transaction.animation = nil
+                state = reduced ? nil : swipe(drag)
+            }
+            .onEnded { drag in
+                guard let change = swipe(drag), change.commits else { return }
+                select(change.target)
+            })
+        .animation(reduced || preview != nil ? nil : .spring(response: 0.42, dampingFraction: 0.83), value: preview == nil)
+        .animation(reduced ? nil : .spring(response: 0.44, dampingFraction: 0.84), value: playing)
     }
 }
 
@@ -1378,8 +2239,10 @@ struct NativeTrackRow: View {
                                 .foregroundStyle(Color.moraMint)
                                 .accessibilityHidden(true)
                         }
-                        Text(track.artist).font(.subheadline).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                        Text(track.artist).font(.subheadline).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                        if list.compact { MoraOrigin(source: track.provider).fixedSize() }
                     }
+                    if !list.compact { MoraOrigin(source: track.provider) }
                 }
                 Spacer(minLength: 4)
                 if track.liked {
@@ -1445,9 +2308,8 @@ struct NativeTrackActions: View {
         }
         Divider()
         if let url = URL(string: "mora://track/" + track.id) { ShareLink(item: url) { Label("Поделиться треком", systemImage: "square.and.arrow.up") } }
-        // The page's version picker takes over the screen (lib/native-ui.ts `versions`); the shell steps aside.
-        Button { NativeShellStore.shared?.run("versions", ["id": track.id]) } label: { Label("Заменить трек", systemImage: "arrow.triangle.swap") }
         Button { NativeShellStore.shared?.go("/track-edit/\(track.id)") } label: { Label("Сведения о треке", systemImage: "pencil") }
+        Button { NativeShellStore.shared?.presentVersions(id: track.id) } label: { Label("Версии трека", systemImage: "arrow.triangle.swap") }
         if !track.album.isEmpty {
             Button { NativeShellStore.shared?.run("open", ["id": track.id, "to": "album"]) } label: { Label("Перейти к альбому", systemImage: "square.stack") }
         }
@@ -1533,9 +2395,98 @@ struct NativePlaylistPicker: View {
 
 // MARK: Search
 
+/// Retain UIKit search semantics, hardware-keyboard submit, and the system clear button
+/// while placing the field inside the scrollable Arc header.
+private struct MoraSearchInput: UIViewRepresentable {
+    @Binding var text: String
+    let submit: () -> Void
+
+    @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
+        var input: MoraSearchInput
+        init(_ input: MoraSearchInput) { self.input = input }
+
+        @objc func changed(_ field: UISearchTextField) {
+            guard field.markedTextRange == nil else { return }
+            input.text = field.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            input.submit()
+            textField.resignFirstResponder()
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UISearchTextField {
+        let field = UISearchTextField(frame: .zero)
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        field.accessibilityIdentifier = "search.query"
+        field.accessibilityLabel = "Поиск музыки"
+        field.placeholder = "Трек, исполнитель или ссылка"
+        field.borderStyle = .none
+        field.backgroundColor = .clear
+        field.clearButtonMode = .whileEditing
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.returnKeyType = .search
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: UISearchTextField, context: Context) {
+        context.coordinator.input = self
+        if field.markedTextRange == nil && field.text != text { field.text = text }
+    }
+}
+
+
 /// Catalog search: the collection, YouTube Music, SoundCloud and Yandex Music.
 struct NativeSearchView: View {
     private static let publicSources = ["ytmusic", "youtube", "soundcloud"]
+    private static let previewCount = 6
+
+    private enum ResultKind {
+        case local, tracks, artists, albums, playlists
+
+        var title: String {
+            switch self {
+            case .local, .tracks: return "Все треки"
+            case .artists: return "Все артисты"
+            case .albums: return "Все альбомы"
+            case .playlists: return "Все плейлисты"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .artists: return "music.mic"
+            case .albums: return "square.stack"
+            case .playlists: return "music.note.list"
+            case .local, .tracks: return "music.note"
+            }
+        }
+
+        func links(in result: NativeSearchResults) -> [NativeCatalogLink] {
+            switch self {
+            case .artists: return result.artists
+            case .albums: return result.albums
+            case .playlists: return result.playlists
+            case .local, .tracks: return []
+            }
+        }
+    }
+
+    private struct ResultPage {
+        let kind: ResultKind
+        let origin: String
+        let key: String
+    }
+
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var results: [String: NativeSearchResults] = [:]
@@ -1548,16 +2499,22 @@ struct NativeSearchView: View {
     @State private var playGeneration = 0
     @State private var failure: String?
     @State private var localMatches: [NativeTrack] = []
+    @State private var resultPage: ResultPage?
     private var query: String { store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var source: String { store.searchSource }
     private var scope: String { store.searchScope }
     private var key: String { query + "|" + source + "|" + scope }
     private var availableSourceChips: [String] {
-        store.ui.wave.yandex
-            ? ["yandex", "all", "local"] + Self.publicSources
-            : ["all", "local"] + Self.publicSources + ["yandex"]
+        ["all", "local", "duo", "soundcloud"] + (store.ui.wave.yandex ? ["yandex"] : [])
     }
-    private var sources: [String] { source == "all" ? Self.publicSources + (store.ui.wave.yandex ? ["yandex"] : []) : source == "local" ? [] : [source] }
+    private var sources: [String] {
+        switch source {
+        case "all": return Self.publicSources + (store.ui.wave.yandex ? ["yandex"] : [])
+        case "local": return []
+        case "duo": return MoraFeed.duo.catalogs
+        default: return [source]
+        }
+    }
 
     private func refreshLocalMatches() {
         let q = query
@@ -1566,6 +2523,12 @@ struct NativeSearchView: View {
 
     var body: some View {
         List {
+            MoraPageTitle(title: "Поиск")
+            MoraSearchInput(text: $store.searchQuery) { remember() }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 52)
+            .background(Color.primary.opacity(0.075), in: Capsule())
+            .listRowSeparator(.hidden).listRowBackground(Color.clear)
             filters
             if let title = store.ui.preparing {
                 HStack(spacing: 10) {
@@ -1615,15 +2578,13 @@ struct NativeSearchView: View {
                 ForEach(sources, id: \.self) { value in
                     if !query.isEmpty || source == "yandex" { remoteSection(value) }
                 }
-                if query.isEmpty && source != "yandex" { browseGrid }
+                if query.isEmpty && source != "yandex" { searchSuggestions }
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).background(Color.moraBackground)
         .scrollDismissesKeyboard(.interactively)
-        .searchable(text: $store.searchQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Трек, исполнитель, альбом или ссылка")
-        .autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.search)
-        .onSubmit(of: .search) { remember() }
-        .navigationTitle(source == "yandex" ? "Яндекс Музыка" : "Поиск")
+        .autocorrectionDisabled().textInputAutocapitalization(.never)
+        .toolbar(.hidden, for: .navigationBar)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: loadingTrackId)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: searching.count)
         .task(id: "\(key)|\(store.offline)") {
@@ -1636,12 +2597,18 @@ struct NativeSearchView: View {
             await search()
         }
         .refreshable { await search() }
+        .navigationDestination(isPresented: Binding(
+            get: { resultPage != nil },
+            set: { if !$0 { resultPage = nil } }
+        )) {
+            if let resultPage { fullResults(resultPage) }
+        }
         .onChange(of: store.searchSource) { _, value in
             loadingTrackId = nil
             if value != "yandex" { store.searchScope = "all" }
         }
         .onAppear { refreshLocalMatches() }
-        .onChange(of: store.library.count) { _, _ in refreshLocalMatches() }
+        .onChange(of: store.library) { _, _ in refreshLocalMatches() }
         .onChange(of: store.searchQuery) { _, value in
             loadingTrackId = nil
             if value.count > 200 { store.searchQuery = String(value.prefix(200)) }
@@ -1652,6 +2619,7 @@ struct NativeSearchView: View {
     private static func title(_ value: String) -> String {
         switch value {
         case "all": return "Все источники"
+        case "duo": return MoraFeed.duo.title
         case "local": return "Моя музыка"
         case "ytmusic": return "YouTube Music"
         case "youtube": return "YouTube"
@@ -1662,6 +2630,7 @@ struct NativeSearchView: View {
     private static func shortTitle(_ value: String) -> String {
         switch value {
         case "all": return "Все"
+        case "duo": return "YT + YT Music"
         case "local": return "Медиатека"
         case "ytmusic": return "YouTube Music"
         case "youtube": return "YouTube"
@@ -1672,10 +2641,9 @@ struct NativeSearchView: View {
     private var filters: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
-                searchFilters(availableSourceChips.map { ($0, Self.shortTitle($0)) },
-                              selection: source, identifier: "search.source", label: "Источники поиска") { value in
-                    store.pickSearchSource(value)
-                }
+                MoraSwipePicker(choices: availableSourceChips.map { ($0, Self.shortTitle($0)) },
+                    selection: Binding(get: { MoraFeed.duo.catalogs.contains(source) ? "duo" : source }, set: { store.pickSearchSource($0) }))
+                    .accessibilityIdentifier("search.source")
                 if source == "yandex" {
                     searchFilters([("all", "Всё"), ("track", "Треки"), ("artist", "Артисты"), ("album", "Альбомы"), ("playlist", "Плейлисты")],
                                   selection: scope, identifier: "search.scope", label: "Тип результатов", secondary: true) { value in
@@ -1793,44 +2761,67 @@ struct NativeSearchView: View {
             }
         }
     }
-    private var browseGrid: some View {
-        let cards: [(title: String, symbol: String, path: String, gold: Bool)] = [
-            ("Любимое", "heart.fill", "/liked", false),
-            ("Плейлисты", "music.note.list", "/library/playlists", false),
-            ("Артисты", "music.mic", "/library/artists", true),
-            ("Альбомы", "square.stack", "/library/albums", true),
-        ]
-        return Section {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(cards, id: \.path) { card in
-                    let accent = card.gold ? Color.moraGold : Color.moraMint
-                    Button { store.go(card.path) } label: {
-                        ZStack(alignment: .bottomLeading) {
-                            LinearGradient(colors: [accent.opacity(0.2), Color.moraSurface], startPoint: .topLeading, endPoint: .bottomTrailing)
-                            Image(systemName: card.symbol)
-                                .font(.system(size: 32, weight: .semibold))
-                                .foregroundStyle(accent.opacity(0.28))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                                .padding(12)
-                            Text(card.title)
-                                .font(.headline.bold())
-                                .foregroundStyle(.white)
-                                .padding(12)
+    @ViewBuilder private var searchSuggestions: some View {
+        let artists = store.favoriteArtists
+        let tracks = store.recentlyPlayedTracks
+        if !artists.isEmpty {
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 16) {
+                        ForEach(artists.prefix(6), id: \.name) { item in
+                            Button {
+                                if source == "local" {
+                                    let key = item.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                                    store.go("/artist/" + key)
+                                } else {
+                                    store.openArtist(item.name, feed: MoraFeed(rawValue: source))
+                                }
+                            } label: {
+                                VStack(spacing: 8) {
+                                    NativeCover(url: store.portrait(item.name), size: 78, radius: 39, monogram: item.name)
+                                    Text(item.name).font(.caption.weight(.medium)).lineLimit(1)
+                                }.frame(width: 84)
+                            }.buttonStyle(MoraPressStyle())
                         }
-                        .frame(height: 76)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.75))
                     }
-                    .buttonStyle(MoraPressStyle())
-                }
+                }.scrollClipDisabled()
+            } header: {
+                HStack {
+                    Text("Артисты").font(.title3.weight(.semibold))
+                    Spacer()
+                    if artists.count > 6 {
+                        Button("Показать ещё") { store.go("/library/artists") }.font(.footnote).frame(minHeight: 44)
+                    }
+                }.textCase(nil).foregroundStyle(Color.moraTextPrimary)
             }
-            .padding(.top, 4)
-        } header: {
-            Text("Обзор")
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
         }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        if !tracks.isEmpty {
+            Section {
+                ForEach(Array(tracks.prefix(6).enumerated()), id: \.element.id) { index, track in
+                    NativeTrackRow(track: track) { store.play(tracks, at: index, type: "library", label: "Недавно слушали") }
+                }
+            } header: {
+                HStack {
+                    Text("Недавно слушали").font(.title3.weight(.semibold))
+                    Spacer()
+                    if tracks.count > 6 {
+                        Button("Показать ещё") { store.go("/history") }.font(.footnote).frame(minHeight: 44)
+                    }
+                }.textCase(nil).foregroundStyle(Color.moraTextPrimary)
+            }.listRowBackground(Color.clear).listRowSeparator(.hidden)
+        } else if artists.isEmpty && recent.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "waveform").font(.largeTitle).accessibilityHidden(true)
+                Text("Что послушаем?").font(.title2.weight(.semibold))
+                Text("Введите название или вставьте ссылку").font(.subheadline)
+                    .foregroundStyle(Color.moraTextSecondary).multilineTextAlignment(.center)
+            }
+            .padding(.vertical, 60).frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
     }
+
     private var localSection: some View {
         let matches = localMatches
         return Section("Моя музыка") {
@@ -1839,16 +2830,66 @@ struct NativeSearchView: View {
                     .foregroundStyle(.secondary)
                     .listRowBackground(Color.clear)
             }
-            ForEach(Array(matches.prefix(source == "all" ? 4 : matches.count).enumerated()), id: \.element.id) { index, track in
+            ForEach(Array(matches.prefix(Self.previewCount).enumerated()), id: \.element.id) { index, track in
                 NativeTrackRow(track: track) { remember(); store.play(matches, at: index, type: "search", label: query) }
             }
-            if source == "all" && matches.count > 4 {
-                Button("Все треки медиатеки") { store.pickSearchSource("local") }
-                    .foregroundStyle(Color.moraMint)
-                    .listRowBackground(Color.clear)
-            }
+            if matches.count > Self.previewCount { seeMore(.local, origin: "local") }
         }
     }
+
+    private func seeMore(_ kind: ResultKind, origin: String) -> some View {
+        Button {
+            remember()
+            resultPage = ResultPage(kind: kind, origin: origin, key: key)
+        } label: {
+            HStack(spacing: 6) {
+                Text("Показать ещё")
+                Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color.moraMint)
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityLabel("Показать ещё · \(kind.title.lowercased())")
+        .listRowBackground(Color.clear)
+    }
+
+    private func fullResults(_ page: ResultPage) -> some View {
+        List {
+            if page.key == key {
+                if page.kind == .local {
+                    let tracks = localMatches
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        NativeTrackRow(track: track) { remember(); store.play(tracks, at: index, type: "search", label: query) }
+                    }
+                } else if let result = results[page.origin] {
+                    if page.kind == .tracks {
+                        ForEach(result.tracks) { item in hitRow(item, source: page.origin, session: result.session) }
+                    } else {
+                        ForEach(page.kind.links(in: result)) { item in
+                            linkRow(item, symbol: page.kind.symbol, origin: page.origin)
+                        }
+                    }
+                    if result.more && page.origin == "yandex" {
+                        let loading = searching.contains(page.origin)
+                        Button(loading ? "Загружаем…" : "Загрузить ещё") { retry(page.origin, more: true) }
+                            .disabled(loading).foregroundStyle(Color.moraMint).listRowBackground(Color.clear)
+                    }
+                    if let error = errors[page.origin] {
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color.moraBackground)
+        .navigationTitle(page.kind.title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
     private func remoteSection(_ value: String) -> some View {
         let isBusy = searching.contains(value)
         let found = results[value]
@@ -1873,56 +2914,33 @@ struct NativeSearchView: View {
                         .foregroundStyle(.secondary)
                         .listRowBackground(Color.clear)
                 }
-                let shownTracks = Array(found.tracks.prefix(source == "all" ? 6 : found.tracks.count))
-                let shownArtists = Array(found.artists.prefix(source == "all" ? 6 : found.artists.count))
-                let shownAlbums = Array(found.albums.prefix(source == "all" ? 6 : found.albums.count))
-                let shownPlaylists = Array(found.playlists.prefix(source == "all" ? 6 : found.playlists.count))
-
-                // Tracks ALWAYS come first when present.
-                if !shownTracks.isEmpty {
-                    if source == "yandex" && scope == "all" && (!shownArtists.isEmpty || !shownAlbums.isEmpty || !shownPlaylists.isEmpty) {
+                let more = value == "yandex" && found.more
+                if !found.tracks.isEmpty {
+                    if !found.artists.isEmpty || !found.albums.isEmpty || !found.playlists.isEmpty {
                         Text(query.isEmpty ? "Ваши треки" : "Треки")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(Color.moraTextSecondary)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
-                    ForEach(shownTracks) { item in hitRow(item, source: value, session: found.session) }
-                }
-
-                if !shownArtists.isEmpty {
-                    if value == "yandex" && scope == "artist" {
-                        ForEach(shownArtists) { item in linkRow(item, symbol: "music.mic") }
-                    } else {
-                        artistsShelf(shownArtists)
+                    ForEach(found.tracks.prefix(Self.previewCount)) { item in
+                        hitRow(item, source: value, session: found.session)
+                    }
+                    if found.tracks.count > Self.previewCount || (more && (scope == "all" || scope == "track")) {
+                        seeMore(.tracks, origin: value)
                     }
                 }
-
-                if !shownAlbums.isEmpty {
-                    if value == "yandex" && scope == "album" {
-                        ForEach(shownAlbums) { item in linkRow(item, symbol: "square.stack") }
-                    } else {
-                        albumsShelf(shownAlbums)
-                    }
+                if !found.artists.isEmpty {
+                    artistsShelf(Array(found.artists.prefix(Self.previewCount)), origin: value)
+                    if found.artists.count > Self.previewCount || (more && scope == "artist") { seeMore(.artists, origin: value) }
                 }
-
-                if !shownPlaylists.isEmpty {
-                    if value == "yandex" && scope == "playlist" {
-                        ForEach(shownPlaylists) { item in linkRow(item, symbol: "music.note.list") }
-                    } else {
-                        playlistsShelf(shownPlaylists)
-                    }
+                if !found.albums.isEmpty {
+                    albumsShelf(Array(found.albums.prefix(Self.previewCount)), origin: value)
+                    if found.albums.count > Self.previewCount || (more && scope == "album") { seeMore(.albums, origin: value) }
                 }
-
-                if source == "all" && (!found.artists.isEmpty || !found.albums.isEmpty || !found.playlists.isEmpty || found.tracks.count > 6) {
-                    Button("Все результаты · " + Self.title(value)) { store.pickSearchSource(value) }
-                        .foregroundStyle(Color.moraMint)
-                        .listRowBackground(Color.clear)
-                } else if source == "yandex" && found.more {
-                    Button(isBusy ? "Загружаем…" : "Показать ещё") { retry(value, more: true) }
-                        .disabled(isBusy)
-                        .foregroundStyle(Color.moraMint)
-                        .listRowBackground(Color.clear)
+                if !found.playlists.isEmpty {
+                    playlistsShelf(Array(found.playlists.prefix(Self.previewCount)), origin: value)
+                    if found.playlists.count > Self.previewCount || (more && scope == "playlist") { seeMore(.playlists, origin: value) }
                 }
             }
         } header: {
@@ -1935,7 +2953,7 @@ struct NativeSearchView: View {
             }
         }
     }
-    private func artistsShelf(_ items: [NativeCatalogLink]) -> some View {
+    private func artistsShelf(_ items: [NativeCatalogLink], origin: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Исполнители")
                 .font(.subheadline.weight(.semibold))
@@ -1957,6 +2975,7 @@ struct NativeSearchView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                     .frame(width: 84)
+                                MoraOrigin(source: origin)
                             }
                         }
                         .buttonStyle(MoraPressStyle())
@@ -1970,7 +2989,7 @@ struct NativeSearchView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
-    private func albumsShelf(_ items: [NativeCatalogLink]) -> some View {
+    private func albumsShelf(_ items: [NativeCatalogLink], origin: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Альбомы")
                 .font(.subheadline.weight(.semibold))
@@ -1992,9 +3011,10 @@ struct NativeSearchView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                 Text(item.detail.isEmpty ? "Альбом" : item.detail)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .lineLimit(1)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.moraTextSecondary)
+                                    .lineLimit(1)
+                                MoraOrigin(source: origin)
                             }
                             .frame(width: 126, alignment: .leading)
                         }
@@ -2009,7 +3029,7 @@ struct NativeSearchView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
-    private func playlistsShelf(_ items: [NativeCatalogLink]) -> some View {
+    private func playlistsShelf(_ items: [NativeCatalogLink], origin: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Плейлисты")
                 .font(.subheadline.weight(.semibold))
@@ -2032,8 +3052,9 @@ struct NativeSearchView: View {
                                     .lineLimit(1)
                                 Text(item.detail.isEmpty ? "Плейлист" : item.detail)
                                     .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.55))
+                                    .foregroundStyle(Color.moraTextSecondary)
                                     .lineLimit(1)
+                                MoraOrigin(source: origin)
                             }
                             .frame(width: 126, alignment: .leading)
                         }
@@ -2048,7 +3069,7 @@ struct NativeSearchView: View {
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
     }
-    private func linkRow(_ item: NativeCatalogLink, symbol: String) -> some View {
+    private func linkRow(_ item: NativeCatalogLink, symbol: String, origin: String) -> some View {
         let isArtist = symbol == "music.mic"
         return Button {
             remember()
@@ -2071,6 +3092,7 @@ struct NativeSearchView: View {
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(1)
+                        MoraOrigin(source: origin)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
@@ -2102,9 +3124,9 @@ struct NativeSearchView: View {
             }
         }
         actionButton("Скачать", "arrow.down.circle", "download", track, source, session)
-        actionButton("Другая версия", "arrow.triangle.swap", "versions", track, source, session)
+        actionButton("Версии трека", "arrow.triangle.swap", "versions", track, source, session)
         actionButton("Исполнитель", "music.mic", "artist", track, source, session)
-        if !track.album.isEmpty { actionButton("Альбом", "square.stack", "album", track, source, session) }
+        if !track.album.isEmpty { actionButton("Перейти к альбому", "square.stack", "album", track, source, session) }
         actionButton("Радио по треку", "dot.radiowaves.left.and.right", "radio", track, source, session)
     }
     private func hitRow(_ hit: NativeSearchHit, source: String, session: String) -> some View {
@@ -2144,6 +3166,7 @@ struct NativeSearchView: View {
                             }
                         }
                         Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        MoraOrigin(source: source)
                         if !hit.tags.isEmpty { Text(hit.tags).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
@@ -2265,6 +3288,9 @@ struct NativeSearchView: View {
             }
             guard key == requested, !Task.isCancelled else { return }
             guard let found = NativeSearchResults(value) else { throw NativeShellError.page }
+            if source == "yandex", !more, let session = store.catalog.searchSession(found.session) {
+                store.primeYandex(session.items)
+            }
             if reduceMotion { results[source] = found }
             else { withAnimation(.easeOut(duration: 0.18)) { results[source] = found } }
         } catch { if key == requested && !Task.isCancelled { errors[source] = Self.message(error) } }
@@ -2288,12 +3314,15 @@ struct NativeMoreView: View {
                 link("/duplicates", "Дубликаты", "Объединить одинаковые файлы", "square.on.square", tint: .moraMint)
                 link("/smart-playlists", "Умные плейлисты", "Подборки по вашим правилам", "sparkles", tint: .moraGold)
                 link("/downloads", "Загрузки", "Музыка на этом iPhone", "arrow.down.circle.fill", tint: .moraMint)
-                link("/import", "Импорт", "Плейлисты из Spotify, Apple Music, YouTube", "square.and.arrow.down.fill", tint: .moraGold)
+                link("/import", "Импорт", "Spotify, SoundCloud, Яндекс и другие", "square.and.arrow.down.fill", tint: .moraGold)
             }
             if !store.playlists.isEmpty {
                 Section("Плейлисты") {
-                    ForEach(store.playlists) { p in
+                    ForEach(store.playlists.prefix(6)) { p in
                         link("/playlist/\(p.id)", p.name, NativeText.tracks(p.count), "music.note.list", tint: .moraMint)
+                    }
+                    if store.playlists.count > 6 {
+                        link("/library/playlists", "Показать ещё", "Все плейлисты", "chevron.forward", tint: .moraMint)
                     }
                 }
             }
@@ -2353,6 +3382,10 @@ struct NativeMoreView: View {
 
 
 struct NativeLibraryView: View {
+    @State private var filter = "all"
+    @State private var creating = false
+    @State private var playlistName = ""
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var store: NativeShellStore
 
     private static func encoded(_ value: String) -> String {
@@ -2377,26 +3410,46 @@ struct NativeLibraryView: View {
     }
 
     var body: some View {
-        let recentTracks = Array(store.recentLibraryTracks.prefix(12).enumerated())
+        let recentTracks = Array(store.recentLibraryTracks.prefix(6).enumerated())
+        let all = filter == "all"
         List {
-            Section {
-                destination("Любимое", "heart.fill", "/liked", count: store.liked.count)
-                destination("Плейлисты", "music.note.list", "/library/playlists", count: store.playlists.count)
-                destination("Артисты", "music.mic", "/library/artists", count: store.artistCount)
-                destination("Альбомы", "square.stack.fill", "/library/albums", count: store.albumCount)
-                destination("Песни", "music.note", "/library/tracks", count: store.library.count)
-                destination("Загруженные", "arrow.down.circle.fill", "/downloads", count: store.offlineTrackCount)
+            MoraPageTitle(title: "Медиатека", create: { playlistName = ""; creating = true })
+            MoraSwipePicker(choices: [("all", "Всё"), ("lists", "Плейлисты"), ("artists", "Артисты"), ("tracks", "Треки"), ("albums", "Альбомы")], selection: $filter)
+                .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+            if all {
+                HStack(spacing: 12) {
+                    collectionShortcut("Любимое", count: store.liked.count, path: "/liked",
+                                       symbol: "heart.fill", color: Color(red: 0.60, green: 0.22, blue: 0.34))
+                    collectionShortcut("Загрузки", count: store.offlineTrackCount, path: "/downloads",
+                                       symbol: "arrow.down.to.line", color: Color(red: 0.20, green: 0.37, blue: 0.58))
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .listSectionSeparator(.hidden)
-
-            if !likedArtists.isEmpty {
+            if all || filter == "lists" {
+                if !store.playlists.isEmpty {
+                    MoraPlaylistRail().listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                destination("Управление плейлистами", "music.note.list", "/library/playlists", count: store.playlists.count)
+            }
+            if all {
+                destination("Яндекс Музыка", "waveform", "/sources", count: 0)
+            }
+            if all || filter == "albums" {
+                destination("Альбомы", "square.stack", "/library/albums", count: store.albumCount)
+            }
+            if all || filter == "artists" {
+                destination("Все артисты", "music.mic", "/library/artists", count: store.artistCount)
+            }
+            if (all || filter == "artists") && !likedArtists.isEmpty {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 14) {
-                            ForEach(likedArtists, id: \.name) { item in
-                                Button { store.go("/artist/\(Self.encoded(Self.primaryArtist(item.name)))") } label: {
+                            ForEach(likedArtists.prefix(6), id: \.name) { item in
+                                Button { store.openArtist(Self.primaryArtist(item.name)) } label: {
                                     VStack(spacing: 8) {
-                                        NativeCover(url: store.artistPhotos[item.name] ?? item.cover, size: 78, radius: 39, monogram: item.name)
+                                        NativeCover(url: store.portrait(item.name), size: 78, radius: 39, monogram: item.name)
                                             .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
                                             .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
                                         Text(item.name)
@@ -2420,16 +3473,21 @@ struct NativeLibraryView: View {
                     HStack {
                         Text("Любимые артисты").font(.title3.bold()).foregroundStyle(Color.moraTextPrimary).textCase(nil)
                         Spacer()
-                        Button { store.go("/library/artists") } label: {
-                            HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                                .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                        if likedArtists.count > 6 {
+                            Button { store.go("/library/artists") } label: {
+                                HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                            }
+                            .buttonStyle(MoraPressStyle())
                         }
-                        .buttonStyle(MoraPressStyle())
                     }
                 }
             }
 
-            if !recentTracks.isEmpty {
+            if all || filter == "tracks" {
+                destination("Все треки", "music.note", "/library/tracks", count: store.library.count)
+            }
+            if (all || filter == "tracks") && !recentTracks.isEmpty {
                 Section {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 18) {
                         ForEach(recentTracks, id: \.element.id) { index, track in
@@ -2446,6 +3504,7 @@ struct NativeLibraryView: View {
                                         .font(.caption)
                                         .foregroundStyle(Color.moraTextSecondary)
                                         .lineLimit(1)
+                                    MoraOrigin(source: track.provider)
                                 }
                             }
                             .buttonStyle(MoraPressStyle())
@@ -2462,11 +3521,13 @@ struct NativeLibraryView: View {
                     HStack {
                         Text("Недавно добавлено").font(.title3.bold()).foregroundStyle(Color.moraTextPrimary).textCase(nil)
                         Spacer()
-                        Button { store.go("/library/tracks") } label: {
-                            HStack(spacing: 4) { Text("Все"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
-                                .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                        if store.recentLibraryTracks.count > 6 {
+                            Button { store.go("/library/tracks") } label: {
+                                HStack(spacing: 4) { Text("Показать ещё"); Image(systemName: "chevron.forward").font(.caption.weight(.bold)) }
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(Color.moraMint).frame(minHeight: 44)
+                            }
+                            .buttonStyle(MoraPressStyle())
                         }
-                        .buttonStyle(MoraPressStyle())
                     }
                 }
             }
@@ -2480,21 +3541,39 @@ struct NativeLibraryView: View {
             }
             .ignoresSafeArea()
         }
-        .navigationTitle("Медиатека")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { store.go("/more") } label: {
-                    Image(systemName: "ellipsis.circle").foregroundStyle(Color.moraTextPrimary.opacity(0.85))
-                }
-                .accessibilityLabel("Ещё и настройки")
-            }
+        .toolbar(.hidden, for: .navigationBar)
+        .animation(reduced ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: filter)
+        .alert("Новый плейлист", isPresented: $creating) {
+            TextField("Название", text: $playlistName)
+            Button("Отмена", role: .cancel) {}
+            Button("Создать") {
+                let name = playlistName.trimmingCharacters(in: .whitespacesAndNewlines)
+                store.run("act", ["name": "createPlaylist", "args": ["value": name]])
+            }.disabled(playlistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+    }
+
+    private func collectionShortcut(_ title: String, count: Int, path: String, symbol: String, color: Color) -> some View {
+        Button { store.go(path) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Image(systemName: symbol).font(.title3.weight(.semibold)).padding(.bottom, 15)
+                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                Text(NativeText.tracks(count)).font(.caption).foregroundStyle(.white.opacity(0.77))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 106, alignment: .leading)
+            .foregroundStyle(.white)
+            .background(LinearGradient(colors: [color, color.opacity(0.45)], startPoint: .topTrailing, endPoint: .bottomLeading),
+                        in: RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityElement(children: .combine)
     }
 
     private func destination(_ title: String, _ symbol: String, _ path: String, count: Int) -> some View {
         Button { store.go(path) } label: {
             HStack(spacing: 14) {
-                NativeIconBadge(symbol: symbol, size: 30, tint: .moraMint)
+                Image(systemName: symbol).frame(width: 26).foregroundStyle(Color.moraTextPrimary)
                 Text(title).font(.body.weight(.medium)).foregroundStyle(Color.moraTextPrimary)
                 Spacer()
                 if count > 0 {
@@ -2509,6 +3588,293 @@ struct NativeLibraryView: View {
         }
         .buttonStyle(MoraRowPressStyle())
         .listRowBackground(Color.clear)
-        .listRowSeparatorTint(Color.moraBorder)
+        .listRowSeparator(.hidden)
+    }
+}
+
+
+// Only the light field ticks. The sheet, controls and catalog stay outside the timeline.
+private struct MoraAurora: View {
+    let colors: [Color]
+    let strength: Double
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduced || phase != .active)) { frame in
+            Canvas { context, size in
+                let t = frame.date.timeIntervalSinceReferenceDate * 1.35
+                let w = size.width, h = size.height
+                let palette = colors + [.indigo, .cyan, .pink]
+                context.blendMode = .plusLighter
+                for i in palette.indices {
+                    let a = t + Double(i) * 1.26
+                    let y = h * 0.5
+                    let crest = w * (0.50 + 0.16 * sin(a))
+                    let height = h * (0.23 + 0.12 * cos(a * 1.5))
+                    let left = CGPoint(x: 0, y: y)
+                    let right = CGPoint(x: w, y: y)
+                    var ribbon = Path()
+                    ribbon.move(to: left)
+                    for pass in [CGFloat(1), CGFloat(-1)] {
+                        let x = pass > 0 ? 0.0 : w
+                        let peak = y + pass * height + 0.14 * h * sin(a)
+                        ribbon.addCurve(to: CGPoint(x: crest, y: peak),
+                            control1: CGPoint(x: x + pass * w * 0.28, y: y),
+                            control2: CGPoint(x: crest - pass * w * 0.12, y: peak))
+                        ribbon.addCurve(to: pass > 0 ? right : left,
+                            control1: CGPoint(x: crest + pass * w * 0.12, y: peak),
+                            control2: CGPoint(x: w - x - pass * w * 0.28, y: y))
+                    }
+                    var light = context
+                    light.addFilter(.blur(radius: i < 2 ? 14 : 6))
+                    let gradient = Gradient(colors: [.clear, palette[i].opacity(i < 2 ? 0.72 : 0.38), .clear])
+                    light.fill(ribbon, with: .linearGradient(gradient, startPoint: left, endPoint: right))
+                }
+            }
+        }
+        .scaleEffect(x: 1, y: strength)
+        .animation(reduced ? nil : .spring(duration: 0.55), value: strength)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct MoraWaveSegments: View {
+    let options: [[String]]
+    let value: String
+    let choose: (String) -> Void
+    @Namespace private var motion
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private func strip(expand: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.self) { option in
+                let active = option[0] == value
+                Button {
+                    if !active { UISelectionFeedbackGenerator().selectionChanged(); choose(option[0]) }
+                } label: {
+                    Text(option[1]).font(.subheadline.weight(active ? .semibold : .regular))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12).frame(maxWidth: expand ? .infinity : nil, minHeight: 46)
+                        .foregroundStyle(.white.opacity(active ? 1 : 0.68))
+                        .background {
+                            if active { Capsule().fill(.white.opacity(0.13)).matchedGeometryEffect(id: "highlight", in: motion) }
+                        }.contentShape(Capsule())
+                }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).id(option[0])
+            }
+        }.padding(3).background(.white.opacity(0.065), in: Capsule())
+        .animation(reduced ? nil : .spring(duration: 0.36), value: value)
+    }
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            strip(expand: true)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    strip(expand: false)
+                }.onAppear { reader.scrollTo(value, anchor: .center) }
+            }
+        }
+    }
+}
+
+struct MoraGlowWaveSheet: View {
+    @EnvironmentObject private var store: NativeShellStore
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("mora.discovery.source") private var saved = "duo"
+    @State private var catalog = ""
+    @State private var groups: [NativeWaveState.Group] = []
+    @State private var original = NativeWaveState.Filters()
+    @State private var draft = NativeWaveState.Filters()
+    @State private var drafts: [Bool: NativeWaveState.Filters] = [:]
+    @State private var ready = false
+    @State private var saving = false
+    @State private var error: String?
+    @State private var retry = 0
+    @State private var detent = PresentationDetent.fraction(0.84)
+
+    private var own: Bool { catalog == "own" }
+    private var ya: Bool { catalog == "yandex" }
+    private var source: NativeWaveSource { own ? .own : ya ? .yandex : .online }
+    private var feeds: [[String]] {
+        if store.offline { return [["own", "Моя коллекция"]] }
+        return MoraFeed.choices(linked: store.ui.wave.yandex).map {
+            [$0.rawValue, $0 == .duo ? "YouTube" : $0 == .yandex ? "Яндекс" : $0.title]
+        } + [["own", "Коллекция"]]
+    }
+    private var headline: String {
+        if ya {
+            for group in groups {
+                let key = group.selected(draft)
+                if !key.isEmpty, let choice = group.options.first(where: { $0[0] == key }) { return choice[1] }
+            }
+            return "Моя волна"
+        }
+        return draft.diversity == "discover" ? "Открытия" : draft.diversity == "familiar" ? "Знакомое" : "Баланс"
+    }
+    private var caption: String {
+        if ya { return store.homeBasis?.source == "yandex" ? "По мотивам · " + (store.homeBasis?.title ?? "") : "Яндекс Музыка" }
+        return draft.diversity == "discover" ? "Больше новых треков" : draft.diversity == "familiar" ? "Ближе к любимому" : "Любимое и новые находки"
+    }
+    private var spectrum: some View {
+        let colors = MoraFeed(rawValue: catalog)?.colors ?? [.mint, .blue]
+        let intensity = ya ? min(1.2, 0.8 + Double(draft.seeds.count) * 0.12) :
+            (draft.diversity == "familiar" ? 0.65 : draft.diversity == "discover" ? 1.18 : 0.92)
+        return ZStack {
+            MoraAurora(colors: colors, strength: intensity)
+            VStack(spacing: 6) {
+                Text(headline).font(.system(size: 36, weight: .semibold, design: .rounded))
+                    .minimumScaleFactor(0.58).lineLimit(2)
+                Text(caption).font(.subheadline).foregroundStyle(.white.opacity(0.9))
+            }.multilineTextAlignment(.center).shadow(color: .black.opacity(0.85), radius: 8)
+                .padding(.horizontal, 16).contentTransition(.opacity).animation(.easeInOut(duration: 0.24), value: headline)
+        }.frame(minHeight: 176)
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var controls: some View {
+        if ya {
+            ForEach(groups) { group in
+                VStack(spacing: 8) {
+                    title(group.title)
+                    MoraWaveSegments(options: group.options, value: group.selected(draft)) { key in
+                        group.choose(key, in: &draft)
+                    }
+                }
+            }
+        } else {
+            MoraWaveSegments(options: [["familiar","Знакомое"],["balanced","Баланс"],["discover","Открытия"]],
+                             value: draft.diversity) { draft.diversity = $0 }
+            VStack(spacing: 8) {
+                title("Энергия")
+                MoraWaveSegments(options: [["calm","Спокойнее"],["normal","В моём ритме"],["energetic","Бодрее"]],
+                                 value: draft.mood) { draft.mood = $0 }
+            }
+            Toggle(isOn: Binding(get: { draft.mode == "mix" }, set: { draft.mode = $0 ? "mix" : "normal" })) {
+                Text("Для микса").font(.body.weight(.medium))
+                Text(own ? "Ближе по темпу и тональности" : "Больше ремиксов в подборке").font(.footnote).foregroundStyle(.secondary)
+            }.padding(.horizontal, 8).tint(.moraMint)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Настроить волну").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Сбросить") {
+                    if ya { draft.seeds = [] }
+                    else { draft.mood = "normal"; draft.mode = "normal"; draft.diversity = "balanced" }
+                }.font(.subheadline).foregroundStyle(.secondary).disabled(!ready).frame(minHeight: 44)
+            }.padding(.top, 22)
+            ScrollView {
+                VStack(spacing: 20) {
+                    VStack(spacing: 8) {
+                        title(MoraFeed(rawValue: catalog)?.title ?? "Моя коллекция")
+                        MoraWaveSegments(options: feeds, value: catalog) { choice in
+                            if ready { drafts[ya] = draft }
+                            ready = false
+                            catalog = choice
+                        }
+                    }
+                    if ready {
+                        spectrum
+                        controls
+                    } else if error == nil { ProgressView().frame(height: 180) }
+                    if let error {
+                        Text(error).font(.subheadline).foregroundStyle(.secondary)
+                        if !ready { Button("Повторить") { retry += 1 } }
+                    }
+                }.padding(.bottom, 14)
+            }.scrollIndicators(.hidden)
+            Button { Task { await save() } } label: {
+                ZStack {
+                    Text("Применить").font(.headline).opacity(saving ? 0 : 1)
+                    if saving { ProgressView().tint(.black) }
+                }.foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 54)
+                    .background(.white.opacity(ready ? 1 : 0.4), in: Capsule())
+            }.disabled(!ready || store.ui.wave.loading).padding(.bottom, 10)
+        }.disabled(saving).interactiveDismissDisabled(saving)
+        .padding(.horizontal, 18).tint(.white)
+        .presentationDetents([.fraction(0.84), .large], selection: $detent)
+        .onAppear {
+            let initial = store.waveSource ?? store.ui.wave.preferred
+            catalog = store.offline || initial == .own ? "own" : initial == .yandex && store.ui.wave.yandex ? "yandex" : saved == "soundcloud" ? saved : "duo"
+        }
+        .onChange(of: store.ui.wave.yandex) { _, linked in if !linked && ya { catalog = "duo" } }
+        .onChange(of: store.offline) { _, offline in if offline { catalog = "own" } }
+        .task(id: "\(catalog)-\(retry)") {
+            guard !catalog.isEmpty else { return }
+            error = nil
+            ready = false
+            do {
+                let result = try await store.wave.tuning(yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
+                try Task.checkCancellation()
+                original = result.0
+                draft = drafts[ya] ?? original
+                groups = result.1
+                ready = true
+            } catch {
+                if !Task.isCancelled { self.error = "Не удалось загрузить настройки волны." }
+            }
+        }
+    }
+
+    @MainActor private func save() async {
+        guard ready, !saving, !ya || store.ui.wave.yandex else { return }
+        saving = true
+        defer { saving = false }
+        let queue = NativeQueueController.shared
+        let request = queue.waveRequestId
+        do {
+            if draft != original {
+                try await store.wave.save(draft, yandex: ya) { try await NativeServerApp.request($0, $1, body: $2) }
+                store.waveSettingsDismissed(request: request)
+            }
+            if !own { saved = catalog }
+            store.waveSource = source
+            if own, request == queue.waveRequestId, let active = queue.waveSource, active != "own",
+               NativeMixHost.shared.snapshot["playing"] as? Bool == true { store.run("wave", ["source": "own"]) }
+            dismiss()
+        } catch { self.error = "Не удалось сохранить настройки. Попробуйте ещё раз." }
+    }
+}
+
+
+extension NativeShellStore {
+    @MainActor func primeYandex(_ items: [[String: Any]], tapped: Bool = false, probe: Bool = true) {
+        guard !offline, ui.wave.yandex else { return }
+        let ids = items.prefix(2).compactMap { item -> String? in
+            guard item["playable"] as? Bool != false,
+                  let id = (item["externalId"] ?? item["id"]) as? String,
+                  id.range(of: "^[0-9]{1,24}(:[0-9]{1,24})?$", options: .regularExpression) != nil else { return nil }
+            return id
+        }
+        guard !ids.isEmpty else { return }
+        let generation = catalog.yandexGeneration
+        if !tapped { pendingYandexWarm?.cancel() }
+        let job = Task { @MainActor [weak self] in
+            if !tapped {
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+            }
+            guard let self, !self.offline, self.ui.wave.yandex, self.catalog.yandexGeneration == generation,
+                  UIApplication.shared.applicationState == .active else { return }
+            await withTaskGroup(of: Void.self) { group in
+                if probe {
+                    group.addTask {
+                        _ = try? await NativeServerApp.request("POST", "/api/providers/yandex/warm", body: ["ids": ids], timeout: 3)
+                    }
+                }
+                for id in ids {
+                    group.addTask {
+                        guard !Task.isCancelled else { return }
+                        await NativeMediaLoader(http: .sharedHTTPS).warmYandex(id, ticket: NativePreparationTicket())
+                    }
+                }
+            }
+        }
+        if !tapped { pendingYandexWarm = job }
     }
 }

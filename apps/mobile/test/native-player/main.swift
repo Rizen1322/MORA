@@ -6,6 +6,18 @@ precondition(NativePlayerTime.text(3725) == "1:02:05")
 precondition(NativePlayerTime.text(-3) == "0:00" && NativePlayerTime.text(.nan) == "0:00" && NativePlayerTime.text(.infinity) == "0:00")
 print("Native player: time labels")
 
+// Landscape sizes after safe areas and the player's 18/8pt outer insets.
+for size in [CGSize(width: 532, height: 304), CGSize(width: 631, height: 359),
+             CGSize(width: 714, height: 353), CGSize(width: 776, height: 393)] {
+    let layout = NativePartyLayout(size: size)
+    precondition(layout.artwork + 96 <= layout.controlsWidth && layout.artwork + 184 <= size.height)
+    precondition(layout.controlsWidth >= 44 * 4 + 56)
+    precondition(layout.lyricsWidth + layout.gap + layout.controlsWidth == size.width)
+    precondition(layout.lyricsWidth >= 280 && layout.lyricsHeight == size.height - 44)
+    precondition((26...40).contains(layout.lyricSize))
+    print("Native party: \(size.width)×\(size.height), artwork \(layout.artwork), lyrics \(layout.lyricsWidth)pt, type \(layout.lyricSize)pt")
+}
+
 let prepared: [[String: Any]] = [["entryId": "b", "trackId": "track-b", "title": "B", "artist": "Y", "transition": ["triggerFrame": 1.0]],
                                  ["entryId": "c", "title": "C", "artist": "Z"]]
 // The manifest still lists the audible and prepared entries; only its tail is new.
@@ -22,8 +34,19 @@ precondition(NativePlayerState.queue(current: "", prepared: [], manifest: [["ent
 // A stale manifest without known entries is shown whole; duplicates appear once.
 precondition(NativePlayerState.queue(current: "x", prepared: [], manifest: manifest + [["entryId": "e"]]).map(\.id) == ["a", "b", "c", "d", "e"])
 precondition(NativePlayerState.queue(current: "a", prepared: [], manifest: []).isEmpty)
+let waveTrack = NativePlayerState(["currentTrack": ["trackId": "wave-1"]])
+precondition(waveTrack.artworkSources(cover: "https://img/stale", yandex: true) == ["https://img/stale", "/api/tracks/wave-1/cover"])
+precondition(waveTrack.artworkSources(cover: nil, yandex: true) == ["/api/tracks/wave-1/cover"])
+precondition(waveTrack.artworkSources(cover: nil, yandex: false).isEmpty)
+var displayed = NativePlayerState()
+displayed.upcoming = rows
+displayed.alignWaveUpcoming([("b", "track-b"), ("c", "different")])
+precondition(displayed.upcoming.map(\.id) == ["b"] && displayed.upcoming[0].automix)
+displayed.alignWaveUpcoming([])
+precondition(displayed.upcoming.isEmpty && displayed.nextLabel == nil)
 print("Native player: queue rows")
 
+precondition(!NativePlayerState(["active": true, "preparing": true, "entryId": ""]).active)
 var state = NativePlayerState(["active": true, "playing": true, "position": 300.0, "duration": 200.0, "entryId": "a",
     "currentTrack": ["title": "A", "artist": "X", "trackId": "track-a"], "blend": NSNull(), "upcoming": prepared, "manifestItems": manifest])
 precondition(state.active && state.playing && !state.blending && state.title == "A" && state.position == 200)
@@ -63,3 +86,8 @@ sleepState.playing = false
 precondition(NativeSleepStep.evaluate(remaining: 1, entryId: "b", state: sleepState).gain == 1)
 precondition(NativeSleepStep.fade(seconds: .infinity) == 1 && NativeSleepStep.fade(seconds: -1) == 0)
 print("Native sleep: fade, pause, transition and track count")
+
+precondition(NativePlayerState.plannedStyle(["transition": ["method": "gapless"]]) == nil)
+precondition(NativePlayerState.plannedStyle(["transition": ["method": "fallback_crossfade"]]) == nil)
+precondition(NativePlayerState.plannedStyle([:]) == nil)
+precondition(NativePlayerState.plannedStyle(["transition": ["method": "beatmatch_blend"], "plan": ["debug": ["djLab": ["style": "beat-gate-cut"]]]]) == "Бит-гейт")

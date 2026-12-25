@@ -25,7 +25,7 @@ write("""
     CREATE TABLE track_sources(id INTEGER PRIMARY KEY,track_id TEXT,kind TEXT,provider TEXT,meta TEXT);
     CREATE TABLE track_bindings(track_id TEXT PRIMARY KEY,asset_id TEXT);
     CREATE TABLE playlists(id TEXT PRIMARY KEY,name TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
-    CREATE TABLE playlist_tracks(id INTEGER PRIMARY KEY,playlist_id TEXT,track_id TEXT,position INTEGER);
+    CREATE TABLE playlist_tracks(id INTEGER PRIMARY KEY,playlist_id TEXT,track_id TEXT,position INTEGER,added_at INTEGER NOT NULL);
     CREATE TABLE plays(id INTEGER PRIMARY KEY,track_id TEXT,started_at INTEGER,played_ms INTEGER,end_reason TEXT);
     INSERT INTO tracks VALUES('one','Песня ё','Артист','Альбом',180,'ok',10,1,0,'cover','local');
     INSERT INTO tracks VALUES('asset','Recording','Artist','',240,'ok',11,0,0,NULL,'youtube');
@@ -35,7 +35,7 @@ write("""
       (3,'two','remote','yandex','{"coverUrl":"https://avatars.mds.yandex.net/get-music/x"}');
     INSERT INTO track_bindings VALUES('one','asset');
     INSERT INTO playlists VALUES('p','Любимые',10,20),('new','Новый',15,15);
-    INSERT INTO playlist_tracks VALUES(12,'p','one',1),(11,'p','one',0),(13,'p','asset',2),(14,'new','one',0);
+    INSERT INTO playlist_tracks VALUES(12,'p','one',1,20),(11,'p','one',0,10),(13,'p','asset',2,30),(14,'new','one',0,40);
     INSERT INTO plays VALUES(1,'one',1000,5000,'skip'),(2,'asset',2000,10000,'transition');
     ALTER TABLE tracks ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';
     ALTER TABLE tracks ADD COLUMN track_no INTEGER;
@@ -109,6 +109,13 @@ if let artwork = editor.sections.last?.rows.last, case .file(_, _, let types, _,
 } else { fatalError("Track editor has no artwork row") }
 let page = try first.page("/playlist/p")!
 let nativePage = NativePage(page)!
+for (sort, expected) in [("newest", ["asset", "one", "one"]), ("oldest", ["one", "one", "asset"])] {
+    let sortedPage = try first.page("/playlist/p", sort: sort)!
+    let sections = sortedPage["sections"] as! [[String: Any]]
+    let rows = sections.last!["rows"] as! [[String: Any]]
+    require(rows.compactMap { $0["id"] as? String } == expected, "Playlist date order preserves repeated tracks")
+    require(sections.last!["reorder"] == nil, "Sorted view cannot overwrite playlist positions")
+}
 require(nativePage.style == "catalog" && !nativePage.menu.isEmpty, "Playlist page uses catalog style and toolbar menu")
 if let first = nativePage.sections.first?.rows.first, case .hero(let style, let title, _, _, _, let play, let shuffle) = first {
     require(style == "album" && title == "Любимые", "Playlist hero carries title")
@@ -136,4 +143,19 @@ require(cleared.remoteIndex.isEmpty, "Schema without external_id leaves remoteIn
 write("ALTER TABLE track_sources ADD COLUMN external_id TEXT; UPDATE track_sources SET external_id='yt123456789' WHERE id=2; UPDATE track_sources SET external_id='200:600' WHERE id=3;")
 let withRemote = try reader.readIfChanged()!
 require(withRemote.remoteIndex["youtube:yt123456789"] == "asset" && withRemote.remoteIndex["yandex:200:600"] == "two", "Remote external_id index populated when column exists")
+let digest = String(repeating: "5", count: 64)
+write("""
+    ALTER TABLE tracks ADD COLUMN content_hash TEXT;
+    UPDATE tracks SET pinned=1, content_hash='\(digest)' WHERE id IN ('two','asset');
+    UPDATE track_sources SET meta='{"audioHash":"\(digest)","ext":".opus"}' WHERE id=2;
+    """)
+let pinned = try reader.readIfChanged()!
+require(pinned.offlinePaths == ["two": "/data/remote/yandex/\(digest).mp3", "asset": "/data/remote/youtube/\(digest).opus"],
+        "Only pinned, unbound cache names are eligible")
+write("""
+    UPDATE tracks SET content_hash='../\(digest)' WHERE id='two';
+    UPDATE track_sources SET meta='{"audioHash":"\(digest)","ext":"../file"}' WHERE id=2;
+    """)
+let invalidDownload = try reader.readIfChanged()!
+require(invalidDownload.offlinePaths.isEmpty, "Reject unknown cache names")
 print("Native library: read-only WAL, commits, saved tracks, likes, bindings, duplicate entries, history and covers passed")

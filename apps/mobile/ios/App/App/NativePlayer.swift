@@ -9,10 +9,26 @@ import UIKit
 final class NativePlayerHostingController: UIHostingController<NativePlayerView> {
     fileprivate var transitionController: NativePlayerTransitionController?
     fileprivate var dismissGesture: NativePlayerDismissGesture?
+    private(set) weak var rotationWindow: UIWindow?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        rotationWindow = view.window
+        rotationWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil {
+            // Wait for dismissal to complete. A cancelled swipe must keep the player in landscape.
+            if let window = rotationWindow, window.traitCollection.userInterfaceIdiom == .phone {
+                rotationWindow = nil
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                if window.bounds.width > window.bounds.height {
+                    window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+                }
+            }
             rootView.model.finish()
         }
     }
@@ -348,12 +364,16 @@ final class NativePlayerModel: ObservableObject {
     #if DEBUG
     var visualCheck = false
     @Published var visualShowLyrics = false
+    #if targetEnvironment(simulator)
+    var visualHeaderMidX: CGFloat = 0
+    var visualHeadingMidX: CGFloat = 0
+    #endif
     func installVisualFixture() {
         visualCheck = true
         receivedAt = Date()
         state = NativePlayerState(["active": true, "playing": true, "duration": 180.0, "position": 160.0,
             "entryId": "visual-a", "currentTrack": ["title": "MORA · Native Player", "artist": "Проверка интерфейса", "trackId": "visual-a"],
-            "blend": ["index": 1, "progress": 0.4], "upcoming": [["entryId": "visual-b", "title": "Следующий трек", "artist": "Очередь AutoMix", "transition": ["method": "beatmatch_blend"]]]])
+            "blend": ["index": 1, "progress": 0.4], "upcoming": [["entryId": "visual-b", "title": "Следующий трек", "artist": "Очередь", "transition": ["method": "beatmatch_blend"]]]])
         clock.position = state.position
         clock.blendProgress = state.blendProgress
         clock.receivedAt = receivedAt
@@ -378,7 +398,10 @@ final class NativePlayerModel: ObservableObject {
                    let automix = settings["automix"] as? [String: Any] {
                     let enabled = automix["enabled"] as? Bool ?? true
                     let style = automix["style"] as? String ?? "auto"
-                    self.automixStyle = enabled ? style : "off"
+                    if !self.changingMode {
+                        self.automixStyle = style
+                        self.modes.automix = enabled
+                    }
                 }
             }
         }
@@ -407,9 +430,14 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func refresh(then: (() -> Void)? = nil) {
+        #if DEBUG
+        if visualCheck { then?(); return }
+        #endif
+        if let current = NativeShellStore.shared?.offline, current != offline { offline = current }
         host.playerState { [weak self] result in
             defer { then?() }
-            guard let self, case .success(let value) = result else { return }
+            guard let self, case .success(let value) = result,
+                  NativeMixTimeline.currentHostUpdate(value, latest: self.host.snapshot) else { return }
             var next = NativePlayerState(value)
             let restored = !next.active ? NativeShellStore.shared?.ui.now : nil
             if let restored {
@@ -417,15 +445,28 @@ final class NativePlayerModel: ObservableObject {
                     "position": restored.position, "duration": restored.duration,
                     "currentTrack": ["trackId": restored.id, "title": restored.title, "artist": restored.artist]])
             }
+            MainActor.assumeIsolated { StationSelection.shared.apply(to: &next) }
             // Show the requested queue immediately, while native resolves/copies its sources in batches.
             if let store = NativeShellStore.shared, let at = store.queue.firstIndex(where: { $0.entryId == next.entryId }) {
                 let planned = Dictionary(next.upcoming.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 let known = Set(store.queue.dropFirst(at + 1).map(\.entryId))
+                let predecessors = Dictionary(zip(next.upcoming.map(\.id), [next.entryId] + next.upcoming.map(\.id)), uniquingKeysWith: { first, _ in first })
+                var previous = next.entryId
                 next.upcoming = store.queue.dropFirst(at + 1).compactMap { entry in
-                    if let row = planned[entry.entryId] { return row }
+                    defer { previous = entry.entryId }
+                    if var row = planned[entry.entryId] {
+                        if predecessors[entry.entryId] != previous { row.plannedStyle = nil }
+                        return row
+                    }
                     guard let track = store.byId[entry.trackId] else { return nil }
                     return NativePlayerRow(id: entry.entryId, trackId: track.id, title: track.title, artist: track.artist, automix: false, cover: track.cover, artwork: nil)
-                } + next.upcoming.filter { !known.contains($0.id) }
+                } + next.upcoming.filter { !known.contains($0.id) && store.reaction($0.trackId) >= 0 }
+            }
+            MainActor.assumeIsolated {
+                let queue = NativeQueueController.shared
+                if StationSelection.shared.device == nil, queue.handlesWaveNext, queue.currentEntry?.entryId == next.entryId {
+                    next.alignWaveUpcoming(queue.entries.dropFirst(queue.index + 1).map { ($0.entryId, $0.trackId) })
+                }
             }
             let nextReaction = NativeShellStore.shared?.reaction(next.trackId) ?? 0
             if nextReaction != self.reaction { self.reaction = nextReaction }
@@ -460,11 +501,20 @@ final class NativePlayerModel: ObservableObject {
             if next.trackId != self.navigationTrack { self.loadNavigation(next.trackId) }
             if next.trackId != self.peaksTrack { self.loadPeaksIfNeeded(next.trackId) }
             self.loadNextArtworkIfNeeded(next.upcoming.first)
-            let key = "\(next.entryId)|\(next.artworkReady)"
+            let libraryTrack = NativeShellStore.shared?.byId[next.trackId]
+            // NativeMixHost.reply always delivers playerState on DispatchQueue.main.
+            let entryID = next.entryId, trackID = next.trackId
+            let waveEntry = libraryTrack == nil && MainActor.assumeIsolated {
+                NativeQueueController.shared.entries.contains {
+                    $0.entryId == entryID && $0.trackId == trackID && $0.yandexId != nil
+                }
+            }
+            let covers = next.artworkSources(cover: restored?.cover ?? libraryTrack?.cover,
+                                             yandex: waveEntry || libraryTrack?.provider == "yandex")
+            let key = "\(next.entryId)|\(next.trackId)|\(next.artworkReady)|\(covers)"
             if key != self.artworkKey {
                 self.artworkKey = key
                 let itemArtwork = value["artwork"] as? MPMediaItemArtwork
-                let fallbackCover = restored?.cover ?? NativeShellStore.shared?.byId[next.trackId]?.cover
                 Task.detached(priority: .userInitiated) { [weak self] in
                     let rendered = itemArtwork?.image(at: CGSize(width: 600, height: 600))
                     if let rendered {
@@ -478,7 +528,8 @@ final class NativePlayerModel: ObservableObject {
                         }
                         return
                     }
-                    if let fallbackCover, let img = await NativeCovers.image(fallbackCover) {
+                    for cover in covers {
+                        guard let img = await NativeCovers.image(cover) else { continue }
                         _ = NativeCoverPalette.colors(for: img)
                         let blurred = Self.makeBlurredArtwork(img)
                         await MainActor.run {
@@ -487,13 +538,13 @@ final class NativePlayerModel: ObservableObject {
                             self.blurredArtwork = blurred
                             MoraThemeManager.shared.updateDynamic(from: img)
                         }
-                    } else {
-                        await MainActor.run {
-                            guard let self, self.artworkKey == key else { return }
-                            self.artwork = nil
-                            self.blurredArtwork = nil
-                            MoraThemeManager.shared.updateDynamic(from: nil)
-                        }
+                        return
+                    }
+                    await MainActor.run {
+                        guard let self, self.artworkKey == key else { return }
+                        self.artwork = nil
+                        self.blurredArtwork = nil
+                        MoraThemeManager.shared.updateDynamic(from: nil)
                     }
                 }
             }
@@ -503,9 +554,10 @@ final class NativePlayerModel: ObservableObject {
     /// The same command path as the lock screen.
     private func send(_ action: String, time: Double? = nil, style: String? = nil, then: (() -> Void)? = nil) {
         // `then` runs once the post-command state is shown, so a seek target never flashes back to the old position.
-        let nextInWaveRepeat = action == "nexttrack" && MainActor.assumeIsolated { NativeQueueController.shared.repeatsWaveTrack }
+        let queueHandlesNext = action == "nexttrack" && MainActor.assumeIsolated { NativeQueueController.shared.handlesNext }
         let retryPlay = action == "play" && host.snapshot["failed"] as? Bool == true
-        if (!host.active || nextInWaveRepeat || retryPlay), let store = NativeShellStore.shared {
+        if let store = NativeShellStore.shared,
+           !host.active || queueHandlesNext || (action == "previoustrack" && store.sharedLibrary) || retryPlay {
             Task { @MainActor in
                 do {
                     if store.sharedLibrary {
@@ -536,11 +588,13 @@ final class NativePlayerModel: ObservableObject {
         }
     }
     func transport(_ action: String) {
+        if MainActor.assumeIsolated({ StationSelection.shared.route(action) }) { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if action == "play" || action == "pause" { state.playing = action == "play" }
         send(action)
     }
     func mixNow(style: String? = nil) {
+        guard MainActor.assumeIsolated({ StationSelection.shared.device == nil }) else { return }
         guard !mixingNow, !state.blending, !state.upcoming.isEmpty else { return }
         mixingNow = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -575,6 +629,10 @@ final class NativePlayerModel: ObservableObject {
         }
     }
     func seek(to time: Double) {
+        if MainActor.assumeIsolated({ StationSelection.shared.route("seekto", time: time) }) {
+            scrub = nil
+            return
+        }
         scrub = time
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         send("seekto", time: time) { [weak self] in
@@ -622,7 +680,8 @@ final class NativePlayerModel: ObservableObject {
             }
         }
     }
-    private func loadPeaksIfNeeded(_ id: String) {
+    fileprivate func loadPeaksIfNeeded(_ id: String, nativeOnly: Bool = false) {
+        if nativeOnly && (state.trackId != id || !peaks.isEmpty) { return }
         peaksTrack = id
         guard !id.isEmpty else { peaks = []; return }
         if let cached = peaksCache[id] { peaks = cached; return }
@@ -630,12 +689,15 @@ final class NativePlayerModel: ObservableObject {
         guard NativeShellStore.shared?.sharedLibrary == true else { return }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
         Task { @MainActor [weak self] in
-            guard let res = try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis"),
-                  let analysis = res["analysis"] as? [String: Any],
-                  let rawPeaks = analysis["peaks"] as? [NSNumber], !rawPeaks.isEmpty else { return }
-            let doubles = rawPeaks.map(\.doubleValue).filter { $0.isFinite && $0 >= 0 }
-            let downsampled = Self.downsamplePeaks(doubles, targetBars: 72)
-            guard let self else { return }
+            let res = nativeOnly ? nil : try? await NativeServerApp.request("GET", "/api/tracks/\(escaped)/analysis")
+            let analysis = res?["analysis"] as? [String: Any]
+            var doubles = (analysis?["peaks"] as? [NSNumber])?.map(\.doubleValue) ?? []
+            if doubles.isEmpty {
+                doubles = await NativeMixAnalysis.cachedPeaks(for: id)
+                guard self?.state.trackId == id, self?.peaks.isEmpty == true else { return }
+            }
+            guard let self, !doubles.isEmpty else { return }
+            let downsampled = Self.downsamplePeaks(doubles.filter { $0.isFinite && $0 >= 0 }, targetBars: 72)
             self.peaksCache[id] = downsampled
             self.peaksOrder.removeAll { $0 == id }
             self.peaksOrder.append(id)
@@ -700,7 +762,7 @@ final class NativePlayerModel: ObservableObject {
                     modes = NativePlaybackModes([
                         "shuffle": qc.shuffle,
                         "repeat": qc.repeatMode,
-                        "automix": mode == "automix" ? !modes.automix : modes.automix,
+                        "automix": qc.automixEnabled,
                         "canShuffle": qc.entries.count > 1,
                     ])
                 } else {
@@ -716,7 +778,7 @@ final class NativePlayerModel: ObservableObject {
         changingMode = true
         UISelectionFeedbackGenerator().selectionChanged()
         var automix: [String: Any] = ["enabled": style != "off"]
-        if style != "off" { automix["style"] = style }
+        if style != "off" { automix["style"] = style } else { automix["crossfadeEnabled"] = true }
         let body: [String: Any] = ["automix": automix]
         let labels = ["auto": "Авто", "smooth": "Плавное сведение", "tight": "Короткое сведение", "off": "Выключен"]
         let label = labels[style] ?? style
@@ -728,9 +790,9 @@ final class NativePlayerModel: ObservableObject {
                 } else {
                     _ = try await NativeServerApp.request("PUT", "/api/settings", body: body)
                 }
-                automixStyle = style
+                if style != "off" { automixStyle = style }
                 modes.automix = style != "off"
-                store.show("AutoMix: \(label)")
+                store.show("AutoMix · \(label)")
             } catch {
                 if !NativeShellStore.isCancelled(error) { actionError = error.localizedDescription }
             }
@@ -770,7 +832,14 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func navigate(_ path: String) {
-        controller?.presentingViewController?.dismiss(animated: true) { NativeShellStore.shared?.go(path) }
+        controller?.presentingViewController?.dismiss(animated: true) {
+            guard let store = NativeShellStore.shared else { return }
+            if path.hasPrefix("/artist/"), let name = String(path.dropFirst(8)).removingPercentEncoding {
+                store.openArtist(name)
+            } else {
+                store.go(path)
+            }
+        }
     }
 
     func open(_ destination: String) {
@@ -804,8 +873,25 @@ final class NativePlayerModel: ObservableObject {
         }
     }
 
-    func versions() {
-        NativeShellStore.shared?.presentVersions(id: state.trackId, from: controller)
+    func trackWave() {
+        let current = state
+        Task { @MainActor in
+            do { try await NativeQueueController.shared.startTrackWave(current.trackId, title: current.title) }
+            catch { if !NativeShellStore.isCancelled(error) { actionError = error.localizedDescription } }
+        }
+    }
+
+    func versions(trackId: String? = nil) {
+        let id = trackId ?? state.trackId
+        guard !id.isEmpty else { return }
+        NativeShellStore.shared?.presentVersions(id: id, from: controller)
+    }
+
+    func openQueuedAlbum(_ trackId: String) {
+        Task { @MainActor in
+            guard let album = NativeShellStore.shared?.localTrackLinks(id: trackId)?.album else { return }
+            navigate(album)
+        }
     }
 
     func addToPlaylist() {
@@ -813,6 +899,16 @@ final class NativePlayerModel: ObservableObject {
         let track = NativeShellStore.shared?.byId[state.trackId]
             ?? NativeTrack(["id": state.trackId, "title": state.title, "artist": state.artist, "duration": state.duration])
         if let track { playlistTarget = [track] }
+    }
+
+    func dislikeUpcoming(_ entry: String, trackId: String) {
+        guard let store = NativeShellStore.shared else { return }
+        if store.sharedLibrary {
+            editQueue("dislike", entry)
+        } else {
+            store.react(id: trackId, value: -1)
+            editQueue("remove", entry)
+        }
     }
 
     /// The page owns the queue (lib/native-ui.ts `queueEdit`); its next snapshot redraws the list.
@@ -838,6 +934,7 @@ final class NativePlayerModel: ObservableObject {
     }
 
     func react(_ value: Int) {
+        guard MainActor.assumeIsolated({ !StationSelection.shared.changedTrack }) else { return }
         guard let store = NativeShellStore.shared else { return }
         reaction = reaction == value ? 0 : value
         store.react(id: state.trackId, value: reaction)
@@ -966,7 +1063,7 @@ final class MoraThemeStore: @unchecked Sendable {
     var background: UIColor {
         lock.lock(); defer { lock.unlock() }
         switch _theme {
-        case .emerald: return UIColor(red: 5 / 255, green: 13 / 255, blue: 10 / 255, alpha: 1)
+        case .emerald: return UIColor(red: 12 / 255, green: 12 / 255, blue: 15 / 255, alpha: 1)
         case .amoled: return .black
         case .dynamic: return _dynamicBg
         case .light: return UIColor(red: 244 / 255, green: 246 / 255, blue: 245 / 255, alpha: 1)
@@ -976,7 +1073,7 @@ final class MoraThemeStore: @unchecked Sendable {
     var surface: UIColor {
         lock.lock(); defer { lock.unlock() }
         switch _theme {
-        case .emerald: return UIColor(red: 13 / 255, green: 25 / 255, blue: 20 / 255, alpha: 1)
+        case .emerald: return UIColor(red: 22 / 255, green: 22 / 255, blue: 26 / 255, alpha: 1)
         case .amoled: return UIColor(red: 12 / 255, green: 12 / 255, blue: 14 / 255, alpha: 1)
         case .dynamic: return _dynamicSurface
         case .light: return .white
@@ -986,7 +1083,7 @@ final class MoraThemeStore: @unchecked Sendable {
     var elevated: UIColor {
         lock.lock(); defer { lock.unlock() }
         switch _theme {
-        case .emerald: return UIColor(red: 20 / 255, green: 38 / 255, blue: 30 / 255, alpha: 1)
+        case .emerald: return UIColor(red: 31 / 255, green: 31 / 255, blue: 37 / 255, alpha: 1)
         case .amoled: return UIColor(red: 24 / 255, green: 24 / 255, blue: 28 / 255, alpha: 1)
         case .dynamic: return _dynamicElevated
         case .light: return UIColor(red: 232 / 255, green: 238 / 255, blue: 235 / 255, alpha: 1)
@@ -1250,6 +1347,253 @@ private struct IconButton: View {
     }
 }
 
+// Keep a confirmed handoff across closing and reopening the full player.
+// The speaker is queried again before any stop command.
+@MainActor final class StationSelection: ObservableObject {
+    typealias Station = NativeYandexStation
+    static let shared = StationSelection()
+    @Published private(set) var device: Station?
+    @Published private(set) var playback: Station.Playback?
+    @Published var problem: String?
+    private(set) var entry = ""
+    private var original = ""
+    var changedTrack: Bool { playback.map { $0.id != original } ?? false }
+    private var connection: Station.Connection?
+    private var monitor: Task<Void, Never>?
+    private var pending: Task<Void, Never>?
+    private var generation = UUID()
+    private var returning = false
+
+    static func credentials() async throws -> String {
+        let data = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials", timeout: 5)
+        guard let token = data["token"] as? String, !token.isEmpty else { throw Station.Failure.access }
+        return token
+    }
+
+    func clear() {
+        generation = UUID()
+        monitor?.cancel(); monitor = nil
+        pending?.cancel(); pending = nil
+        connection?.close(); connection = nil
+        device = nil; playback = nil; problem = nil
+        entry = ""; original = ""; returning = false
+    }
+
+    func start(_ station: Station, socket: Station.Connection, entry: String, state: Station.Playback) {
+        clear()
+        self.entry = entry
+        original = state.id
+        connection = socket
+        device = station
+        playback = state
+        monitor = Task { @MainActor in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 1_250_000_000) } catch { return }
+                if UIApplication.shared.applicationState == .active, pending == nil, !returning, Date() >= nextPoll {
+                    enqueue(nil)
+                }
+            }
+        }
+    }
+
+    func apply(to state: inout NativePlayerState) {
+        guard let playback, entry == state.entryId else { return }
+        state.playing = playback.playing
+        state.position = playback.position
+        if playback.duration > 0 || changedTrack { state.duration = playback.duration }
+        if changedTrack {
+            state.title = playback.title.isEmpty ? "Яндекс Музыка" : playback.title
+            state.artist = playback.artist
+        }
+        state.blending = false
+        state.mixStart = nil
+    }
+
+    @discardableResult
+    func route(_ action: String, time: Double? = nil) -> Bool {
+        guard device != nil else { return false }
+        if !returning { enqueue(action, time: time) }
+        return true
+    }
+
+    private func enqueue(_ action: String?, time: Double? = nil) {
+        let prior = pending, session = generation
+        let ticket = UUID()
+        last = ticket
+        pending = Task { @MainActor in
+            await prior?.value
+            guard generation == session, let device else { return }
+            defer { if last == ticket { pending = nil } }
+            do {
+                if connection == nil {
+                    let socket = try await device.connect(oauth: Self.credentials())
+                    guard generation == session else { return }
+                    connection = socket
+                }
+                guard let socket = connection else { return }
+                let result: Station.Playback
+                if let action, let current = playback {
+                    result = try await Station.control(action, current: current, time: time, send: socket.send)
+                } else {
+                    guard let fresh = Station.Playback(try await socket.send(["command": "ping"])) else {
+                        throw Station.Failure.unconfirmed
+                    }
+                    result = fresh
+                }
+                guard generation == session else { return }
+                nextPoll = .distantPast
+                playback = result
+                problem = nil
+            } catch {
+                guard generation == session else { return }
+                if !(error is Station.Failure) { connection?.close(); connection = nil }
+                problem = "Станция не подтвердила состояние. Проверьте Wi-Fi или выберите iPhone."
+                if action == nil { nextPoll = Date().addingTimeInterval(5) }
+            }
+        }
+    }
+    private var nextPoll = Date.distantPast
+    private var last = UUID()
+
+    func takeBack(track: String) async throws -> (Double, Bool) {
+        let session = generation
+        returning = true
+        defer { if generation == session { returning = false } }
+        await pending?.value
+        guard generation == session, let socket = connection else { throw Station.Failure.offline }
+        let result = try await Station.takeBack(track: track, send: socket.send)
+        guard generation == session else { throw CancellationError() }
+        return result
+    }
+}
+
+private struct StationPicker: View {
+    @ObservedObject var model: NativePlayerModel
+    @ObservedObject var selection: StationSelection
+    private var selected: NativeYandexStation? { selection.device }
+    @Environment(\.dismiss) private var dismiss
+    @State private var devices: [NativeYandexStation] = []
+    @State private var loading = true
+    @State private var busy = false
+    @State private var message: String?
+    @State private var refresh = 0
+    @State private var operation: Task<Void, Never>?
+
+    private var track: String? {
+        let state = model.state
+        if let entry = NativeQueueController.shared.currentEntry, entry.trackId == state.trackId,
+           entry.entryId == state.entryId, let id = NativeYandexStation.track(entry.yandexId) { return id }
+        let key = NativeShellStore.shared?.librarySnapshot?.remoteIndex.first {
+            $0.key.hasPrefix("yandex:") && $0.value == state.trackId
+        }?.key
+        return NativeYandexStation.track(key.map { String($0.dropFirst(7)) })
+    }
+
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        if let selected { connect(selected, returning: true) } else { dismiss() }
+                    } label: {
+                        row("Этот iPhone", symbol: "iphone", checked: selected == nil)
+                    }
+                    if selected != nil && (selection.problem != nil || selection.changedTrack || message != nil) {
+                        Button("Отключиться без остановки Станции") {
+                            selection.clear()
+                            model.refresh()
+                            dismiss()
+                        }
+                    }
+                    ForEach(devices) { device in
+                        Button { connect(device, returning: false) } label: {
+                            row(device.name, symbol: "hifispeaker.fill", checked: selected?.id == device.id)
+                        }.disabled(track == nil || selected != nil)
+                    }
+                    if loading || busy { ProgressView(busy ? "Подключаемся…" : "Ищем колонки…") }
+                    HStack {
+                        Label("AirPlay и Bluetooth", systemImage: "airplayaudio")
+                        Spacer()
+                        RoutePicker().frame(width: 44, height: 44)
+                    }
+                } footer: {
+                    Text("Станция воспроизводит один трек из Яндекса без AutoMix и замен MORA. Для подключения нужна общая сеть Wi-Fi. Чтобы вернуть звук, снова выберите iPhone.")
+                }
+                if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                if !loading { Button("Обновить список") { refresh += 1 } }
+            }
+            .disabled(busy)
+            .navigationTitle("Выберите устройство")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Закрыть") { dismiss() }.disabled(busy) } }
+        }
+        .interactiveDismissDisabled(busy)
+        .onDisappear { operation?.cancel() }
+        .onChange(of: model.state.entryId) { _, _ in operation?.cancel(); dismiss() }
+        .task(id: refresh) {
+            loading = true; message = nil
+            defer { loading = false }
+            guard track != nil else { message = "Для Станции выберите трек Яндекс Музыки."; return }
+            do {
+                let found = try await NativeYandexStation.discover(oauth: StationSelection.credentials())
+                guard !Task.isCancelled else { return }
+                devices = found
+                if found.isEmpty { message = "Колонки не найдены. Проверьте сеть и аккаунт Яндекса." }
+            } catch NativeYandexStation.Failure.access {
+                message = "Яндекс не разрешил доступ к колонкам. Проверьте подключение в «Источниках»."
+            } catch { message = "Не удалось получить устройства Яндекса. Проверьте подключение и повторите." }
+        }
+    }
+
+    private func row(_ title: String, symbol: String, checked: Bool) -> some View {
+        HStack {
+            Label(title, systemImage: symbol).foregroundStyle(.primary)
+            Spacer()
+            if checked { Image(systemName: "checkmark") }
+        }.contentShape(Rectangle())
+    }
+
+    private func connect(_ device: NativeYandexStation, returning: Bool) {
+        guard !busy, let track else { return }
+        let entry = model.state.entryId
+        busy = true; message = nil
+        operation = Task { @MainActor in
+            defer { busy = false }
+            do {
+                if returning {
+                    let (seconds, resume) = try await selection.takeBack(track: track)
+                    guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                    selection.clear()
+                    model.seek(to: seconds)
+                    if resume { model.transport("play") }
+                } else {
+                    let socket = try await device.connect(oauth: StationSelection.credentials())
+                    guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                    let current = try await socket.launch(track: track)
+                    guard !Task.isCancelled, model.state.entryId == entry, self.track == track else { return }
+                    let seek = NativeYandexStation.resumePosition(model.clock.position, on: current)
+                    if model.state.playing { model.transport("pause") }
+                    selection.start(device, socket: socket, entry: entry, state: current)
+                    if let seek { selection.route("seekto", time: seek) }
+                    model.refresh()
+                }
+                dismiss()
+            } catch NativeYandexStation.LaunchError.local {
+                message = "Нет ответа по Wi-Fi. Проверьте общую сеть и разрешение «Локальная сеть» для MORA в настройках iPhone."
+            } catch NativeYandexStation.LaunchError.playback {
+                message = "Связь со Станцией установлена, но запуск трека не подтверждён. Попробуйте другой трек Яндекса."
+            } catch NativeYandexStation.Failure.changed {
+                message = "На Станции уже другой трек или воспроизведение остановлено."
+            } catch NativeYandexStation.Failure.access {
+                message = "Яндекс не разрешил управление этой колонкой."
+            } catch {
+                message = returning ? "Станция не подтвердила возврат на iPhone." : "Не удалось получить ключ подключения у Яндекса. Проверьте интернет."
+            }
+        }
+    }
+}
+
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
@@ -1336,6 +1680,19 @@ private struct HorizontalCoverSwipe: UIViewRepresentable {
     }
 }
 
+struct StreamQualityLabel: View {
+    let entry: String
+    @State private var detail: String?
+    var body: some View {
+        Text(detail ?? "Формат неизвестен")
+            .font(.caption.weight(.medium))
+            .onChange(of: entry, initial: true) { _, id in detail = NativeStreamInfo.label(id) }
+            .onReceive(NotificationCenter.default.publisher(for: NativeStreamInfo.changed)) { notice in
+                if notice.object as? String == entry { detail = NativeStreamInfo.label(entry) }
+            }
+    }
+}
+
 struct NativePlayerView: View {
     private enum PlayerPanel { case cover, lyrics, queue }
 
@@ -1344,7 +1701,11 @@ struct NativePlayerView: View {
     @ObservedObject private var themeManager = MoraThemeManager.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showDevices = false
+    @ObservedObject private var station = StationSelection.shared
     @State private var panel: PlayerPanel = .cover
+    @State private var partyQueueOpen = false
+    @AppStorage("mora.player.party.lyricsFont") private var partyLyricsFont: NativeLayoutFont = .system
     @State private var lyricsRefreshToken = 0
     @State private var coverDragOffset: CGFloat = 0
     @State private var swipeDirection: Int = 0
@@ -1355,7 +1716,7 @@ struct NativePlayerView: View {
     @Namespace private var playerLayout
 
     private var queueOpen: Bool { panel == .queue }
-    private var showLyrics: Bool { panel == .lyrics }
+    private var showLyrics: Bool { isLandscape ? !partyQueueOpen : panel == .lyrics }
     private var isLandscape: Bool { verticalSizeClass == .compact }
     private var isLight: Bool { themeManager.theme == .light }
     private var primaryInk: Color { isLight ? Color.moraTextPrimary : .white }
@@ -1378,7 +1739,7 @@ struct NativePlayerView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .background { backdrop.ignoresSafeArea() }
         .overlay(alignment: .top) {
-            if let text = model.banner {
+            if let text = station.problem ?? model.banner {
                 Text(text).font(.footnote).padding(12).background(.ultraThinMaterial, in: Capsule())
                     .padding(.horizontal, 20).allowsHitTesting(false)
                     .padding(.top, isLandscape ? 12 : 58)
@@ -1388,6 +1749,10 @@ struct NativePlayerView: View {
         .animation(.easeOut(duration: 0.25), value: model.banner)
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.44, dampingFraction: 0.85), value: panel)
         .onChange(of: panel) { _, next in if next != .cover { coverDragOffset = 0 } }
+        .onChange(of: isLandscape) { _, landscape in
+            coverDragOffset = 0
+            if !landscape { partyQueueOpen = false }
+        }
         .onChange(of: s.entryId) { _, _ in
             if swipeDirection != 0 {
                 Task { @MainActor in
@@ -1403,6 +1768,16 @@ struct NativePlayerView: View {
         .preferredColorScheme(isLight ? .light : .dark)
         .transaction { if reduceMotion { $0.animation = nil; $0.disablesAnimations = true } }
         .alert("Не удалось выполнить действие", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) { Button("Понятно", role: .cancel) {} } message: { Text(model.actionError ?? "") }
+        .sheet(isPresented: $showDevices) {
+            StationPicker(model: model, selection: station)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .tint(accent)
+        }
+        .onChange(of: station.playback, initial: true) { _, _ in model.refresh() }
+        .onChange(of: model.state.entryId) { _, entry in
+            if !entry.isEmpty && station.device != nil && station.entry != entry { station.clear() }
+        }
         .sheet(isPresented: Binding(get: { !model.playlistTarget.isEmpty }, set: { if !$0 { model.playlistTarget = [] } })) {
             if let store = NativeShellStore.shared {
                 NativePlaylistPicker(tracks: model.playlistTarget).environmentObject(store)
@@ -1437,6 +1812,9 @@ struct NativePlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stop() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in model.start() }
+        .onReceive(NotificationCenter.default.publisher(for: NativeMixAnalysis.peaksReady)) { notice in
+            if let id = notice.object as? String { model.loadPeaksIfNeeded(id, nativeOnly: true) }
+        }
     }
 
     @ViewBuilder private func portraitBody(_ s: NativePlayerState) -> some View {
@@ -1448,30 +1826,20 @@ struct NativePlayerView: View {
                 .padding(.bottom, 6)
                 .accessibilityHidden(true)
             if !showLyrics {
-                HStack {
+                HStack(spacing: 8) {
                     IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
                         .buttonStyle(MoraPressStyle(scale: 0.88))
-                    Spacer()
-                    VStack(spacing: 3) {
-                        Text(model.offline ? "Нет сети" : "Сейчас играет").font(.footnote.weight(.semibold)).foregroundStyle(primaryInk.opacity(0.6))
-                            .accessibilityHidden(true)
-                        if let badge = sourceBadge(for: s.trackId) {
-                            Button { model.versions() } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
-                                    Text(badge.text).font(.caption2.weight(.semibold))
-                                }
-                                .foregroundStyle(accent.opacity(0.92))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(accent.opacity(0.14), in: Capsule())
-                                .overlay(Capsule().stroke(accent.opacity(0.24), lineWidth: 0.6))
-                            }
-                            .buttonStyle(MoraPressStyle(scale: 0.94))
-                            .accessibilityLabel("Источник: \(badge.text). Выбрать другую версию")
-                        }
+                        .frame(width: 44 * 2 + 8, alignment: .leading) // Match both trailing controls and their gap.
+                    queueHeading
+                        #if DEBUG && targetEnvironment(simulator)
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { model.visualHeadingMidX = $0 }
+                        #endif
+                        .frame(maxWidth: .infinity)
+                    IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
+                        showDevices = true
                     }
-                    Spacer()
+                    .foregroundStyle(station.device == nil ? primaryInk : accent)
+                    .accessibilityIdentifier("player.devices")
                     Menu {
                         trackMenuItems(s)
                     } label: {
@@ -1481,6 +1849,9 @@ struct NativePlayerView: View {
                     .accessibilityLabel("Действия с треком")
                 }
                 .padding(.horizontal, -10)
+                #if DEBUG && targetEnvironment(simulator)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midX } action: { model.visualHeaderMidX = $0 }
+                #endif
             }
             if showLyrics {
                 compactLyricsHeader(s)
@@ -1492,7 +1863,7 @@ struct NativePlayerView: View {
             } else if queueOpen {
                 Spacer(minLength: 12)
                 HStack(spacing: 12) {
-                    NativeCover(url: nil, radius: 10, image: model.artwork, monogram: s.title, aspectSquare: true)
+                    NativeCover(url: nil, radius: 10, image: station.changedTrack ? nil : model.artwork, monogram: s.title, aspectSquare: true)
                         .frame(width: 64, height: 64)
                         .matchedGeometryEffect(id: "cover", in: playerLayout)
                     metadata.matchedGeometryEffect(id: "metadata", in: playerLayout)
@@ -1504,15 +1875,12 @@ struct NativePlayerView: View {
                 ForEach(appearance.visible, id: \.rawValue) { block in
                     portraitBlock(block, state: s)
                 }
-                if appearance.hidden.contains(.volume) { Spacer(minLength: 6) }
+                Spacer(minLength: 6)
             }
             if showLyrics || queueOpen {
                 scrubber(s).padding(.top, showLyrics ? 8 : 16)
                 transport(playing: s.playing, compact: false).padding(.vertical, showLyrics ? 6 : 10)
                 if !showLyrics { Spacer(minLength: 6) }
-                if !appearance.hidden.contains(.volume) {
-                    NativeSystemVolume().frame(height: 30).padding(.top, showLyrics ? 4 : 8)
-                }
             }
             bottomActionsBar
                 .padding(.top, 8)
@@ -1531,9 +1899,6 @@ struct NativePlayerView: View {
             scrubber(state).padding(.top, 16)
         case .transport:
             transport(playing: state.playing).padding(.vertical, 10)
-        case .volume:
-            Spacer(minLength: 6)
-            NativeSystemVolume().frame(height: 30).padding(.top, 8)
         default:
             EmptyView()
         }
@@ -1544,73 +1909,176 @@ struct NativePlayerView: View {
                        primaryInk: primaryInk, accent: accent) { model.seek(to: $0) }
     }
 
-    @ViewBuilder private func landscapeBody(_ s: NativePlayerState) -> some View {
-        HStack(spacing: 20) {
-            VStack(spacing: 8) {
-                HStack {
-                    IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
-                        .buttonStyle(MoraPressStyle(scale: 0.88))
-                    Spacer()
-                    if let badge = sourceBadge(for: s.trackId) {
-                        Button { model.versions() } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: badge.icon).font(.system(size: 9, weight: .semibold))
-                                Text(badge.text).font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(accent.opacity(0.14), in: Capsule())
-                        }
-                        .buttonStyle(MoraPressStyle(scale: 0.94))
+    /// Rotate the existing full player in place. The portrait panel, host and route survive rotation.
+    private func landscapeBody(_ s: NativePlayerState) -> some View {
+        GeometryReader { geometry in
+            let layout = NativePartyLayout(size: geometry.size)
+            HStack(spacing: layout.gap) {
+                partyControls(s, layout: layout)
+                    .frame(width: layout.controlsWidth)
+                VStack(spacing: 0) {
+                    partyHeader(s)
+                    if partyQueueOpen {
+                        NativeQueueContent(model: model)
+                    } else if station.changedTrack {
+                        Label("Текст другого трека на Станции недоступен", systemImage: "hifispeaker")
+                            .foregroundStyle(primaryInk.opacity(0.75))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        NativeLyricsView(model: model, clockState: model.clock,
+                                         externalRefresh: lyricsRefreshToken, party: layout, partyFont: partyLyricsFont)
                     }
-                    Spacer()
-                    Menu {
-                        trackMenuItems(s)
-                    } label: {
-                        Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 40, height: 40)
-                    }
-                    .buttonStyle(MoraPressStyle(scale: 0.88))
                 }
-                HStack(spacing: 12) {
-                    NativeCover(url: nil, radius: 12, image: model.artwork, monogram: s.title, aspectSquare: true)
-                        .frame(width: 78, height: 78)
-                        .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
-                    metadata
-                }
-                Spacer(minLength: 2)
-                scrubber(s)
-                transport(playing: s.playing, compact: true)
-                bottomActionsBar
+                .frame(width: layout.lyricsWidth, height: geometry.size.height, alignment: .top)
             }
-            .frame(maxWidth: 360)
-
-            Group {
-                if queueOpen {
-                    NativeQueueContent(model: model)
-                } else {
-                    NativeLyricsView(model: model, clockState: model.clock, externalRefresh: lyricsRefreshToken)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("player.party")
+            .accessibilityAction(.escape) { model.close("close") }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: partyQueueOpen)
+    }
+
+    private func partyControls(_ s: NativePlayerState, layout: NativePartyLayout) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                NativeCover(url: nil, radius: 16, image: station.changedTrack ? nil : model.artwork,
+                            monogram: s.title, aspectSquare: true)
+                    .frame(width: layout.artwork, height: layout.artwork)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(primaryInk.opacity(0.14), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(isLight ? 0.15 : 0.4), radius: 12, y: 6)
+                    .accessibilityHidden(true)
+                HStack(spacing: 0) {
+                    IconButton(symbol: "chevron.down", label: "Свернуть плеер") { model.close("close") }
+                        .accessibilityIdentifier("player.party.minimize")
+                    Spacer()
+                    IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart",
+                               label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
+                        .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
+                        .disabled(s.trackId.isEmpty || station.changedTrack)
+                }
+                .buttonStyle(MoraPressStyle(scale: 0.92))
+            }
+            Spacer(minLength: 4)
+            VStack(spacing: 2) {
+                Text(s.title.isEmpty ? "MORA" : s.title)
+                    .font(.system(.headline, design: appearance.font.design).bold())
+                Text(s.artist).font(.subheadline.weight(.medium)).foregroundStyle(primaryInk.opacity(0.72))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("player.party.track")
+            scrubber(s)
+            Spacer(minLength: 4)
+            transport(playing: s.playing, compact: true)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    private var partyFontMenu: some View {
+        Menu {
+            Picker("Шрифт текста", selection: $partyLyricsFont) {
+                ForEach(NativeLayoutFont.allCases, id: \.rawValue) { font in
+                    Text(font.title).font(.system(.body, design: font.design)).tag(font)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "textformat").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Шрифт текста")
+        .accessibilityValue(Text(partyLyricsFont.title))
+        .accessibilityIdentifier("player.party.font")
+    }
+
+    private func partyHeader(_ s: NativePlayerState) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
+                Label(partyQueueOpen ? "Очередь" : "Вечеринка", systemImage: partyQueueOpen ? "music.note.list" : "waveform")
+                    .font(.subheadline.weight(.bold))
+                if let detail = station.device?.name ?? (model.offline ? "Нет сети" : s.nextLabel) {
+                    Text(detail).font(.caption).foregroundStyle(primaryInk.opacity(0.7))
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            if !partyQueueOpen && !station.changedTrack { partyFontMenu }
+            IconButton(symbol: partyQueueOpen ? "quote.bubble" : "music.note.list",
+                       label: partyQueueOpen ? "Показать текст" : "Очередь") { partyQueueOpen.toggle() }
+                .accessibilityIdentifier("player.party.queue")
+            IconButton(symbol: station.device == nil ? "airplayaudio" : "hifispeaker.fill", label: "Выберите устройство") {
+                showDevices = true
+            }
+            .foregroundStyle(station.device == nil ? primaryInk : accent)
+            .accessibilityIdentifier("player.devices")
+            Menu {
+                if !station.changedTrack { trackMenuItems(s) }
+                sleepMenu
+            } label: {
+                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Действия с треком")
+        }
+        .frame(height: 44)
+        .buttonStyle(MoraPressStyle(scale: 0.92))
+    }
+
+    private var queueHeading: some View {
+        let context = NativeQueueController.shared.context.label
+        let title = model.offline ? "Нет сети" : context.isEmpty ? "Сейчас играет" : context
+        return Button {
+            panel = queueOpen ? .cover : .queue
+        } label: {
+            HStack(spacing: 6) {
+                Text(queueOpen ? "Очередь" : title).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                    .rotationEffect(.degrees(queueOpen ? 180 : 0))
+            }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(primaryInk.opacity(0.87))
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityHint(queueOpen ? "Вернуться к обложке" : "Открыть очередь")
     }
 
     private var bottomActionsBar: some View {
         HStack {
-            IconButton(symbol: showLyrics ? "quote.bubble.fill" : "quote.bubble", label: showLyrics ? "Скрыть текст песни" : "Текст песни") {
-                panel = (panel == .lyrics) ? .cover : .lyrics
+            Button {
+                panel = showLyrics ? .cover : .lyrics
+            } label: {
+                VStack(spacing: 2) {
+                    Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble")
+                        .font(.system(size: 19, weight: .semibold))
+                    Text("Текст").font(.caption2.weight(.medium))
+                }
+                .frame(minWidth: 44, minHeight: 44)
+                .foregroundStyle(showLyrics ? primaryInk : primaryInk.opacity(0.72))
             }
-            .buttonStyle(MoraPressStyle(scale: 0.88))
-            .foregroundStyle(showLyrics ? primaryInk : primaryInk.opacity(0.7))
-            .background(Circle().fill(primaryInk.opacity(showLyrics ? 0.16 : 0)).frame(width: 42, height: 42))
+            .buttonStyle(MoraPressStyle(scale: 0.9))
+            .accessibilityLabel(showLyrics ? "Скрыть текст" : "Текст песни")
+            .accessibilityAddTraits(showLyrics ? .isSelected : [])
             Spacer()
-            sleepMenu
+            if queueOpen {
+                sleepMenu
+                Spacer()
+                RoutePicker().frame(width: 44, height: 44)
+            } else {
+                Button { model.trackWave() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform").font(.headline)
+                        Text("Волна по треку").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.78)
+                    }
+                    .padding(.horizontal, 16).frame(minHeight: 44)
+                    .background(primaryInk.opacity(0.11), in: Capsule())
+                }
+                .buttonStyle(MoraPressStyle(scale: 0.94))
+                .disabled(model.state.trackId.isEmpty)
+                .accessibilityIdentifier("player.trackWave")
+            }
             Spacer()
-            RoutePicker().frame(width: 44, height: 44)
-            Spacer()
-            IconButton(symbol: "list.bullet", label: queueOpen ? "Показать обложку" : "Очередь") {
+            IconButton(symbol: "music.note.list", label: queueOpen ? "Показать обложку" : "Очередь") {
                 panel = (panel == .queue) ? .cover : .queue
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
@@ -1619,44 +2087,12 @@ struct NativePlayerView: View {
         }
     }
 
-    private func sourceBadge(for trackId: String) -> (text: String, icon: String)? {
-        guard !trackId.isEmpty, let track = NativeShellStore.shared?.byId[trackId] else { return nil }
-        let isOfflineCopy = track.offline || NativeDownloadManager.shared.localFile(trackId) != nil
-        switch track.provider {
-        case "yandex":
-            return (isOfflineCopy ? "Яндекс · Офлайн" : "Яндекс", isOfflineCopy ? "arrow.down.circle.fill" : "music.note")
-        case "youtube", "ytmusic":
-            return (isOfflineCopy ? "YouTube · Офлайн" : "YouTube", isOfflineCopy ? "arrow.down.circle.fill" : "play.circle")
-        case "soundcloud":
-            return (isOfflineCopy ? "SoundCloud · Офлайн" : "SoundCloud", isOfflineCopy ? "arrow.down.circle.fill" : "cloud")
-        default:
-            return ("Медиатека", "internaldrive")
-        }
-    }
-
     @ViewBuilder private func trackMenuItems(_ s: NativePlayerState) -> some View {
+        Button("Волна по треку", systemImage: "dot.radiowaves.left.and.right") { model.trackWave() }.disabled(s.trackId.isEmpty)
         Button("Добавить в плейлист", systemImage: "text.badge.plus") { model.addToPlaylist() }.disabled(s.trackId.isEmpty)
-        Button("Другая версия", systemImage: "arrow.triangle.swap") { model.versions() }
+        Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions() }.disabled(s.trackId.isEmpty)
         if showLyrics {
             Button("Обновить текст", systemImage: "arrow.clockwise") { lyricsRefreshToken &+= 1 }
-        }
-        Menu("Стиль AutoMix", systemImage: "waveform.path") {
-            ForEach([
-                ("auto", "Авто"),
-                ("smooth", "Длинные и плавные"),
-                ("tight", "Короткие, по фразе"),
-                ("off", "Выключен")
-            ], id: \.0) { value, label in
-                Button {
-                    model.setAutomixStyle(value)
-                } label: {
-                    if model.automixStyle == value {
-                        Label(label, systemImage: "checkmark")
-                    } else {
-                        Text(label)
-                    }
-                }
-            }
         }
         Button("Перейти к исполнителю", systemImage: "music.mic") { model.open("artist") }
         Button("Перейти к альбому", systemImage: "square.stack") { model.open("album") }.disabled(model.albumPath == nil)
@@ -1667,7 +2103,7 @@ struct NativePlayerView: View {
     private func compactLyricsHeader(_ s: NativePlayerState) -> some View {
         HStack(spacing: 12) {
             Button { panel = .cover } label: {
-                NativeCover(url: nil, radius: 10, image: model.artwork, monogram: s.title, aspectSquare: true)
+                NativeCover(url: nil, radius: 10, image: station.changedTrack ? nil : model.artwork, monogram: s.title, aspectSquare: true)
                     .frame(width: 56, height: 56)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(primaryInk.opacity(0.16), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
@@ -1690,7 +2126,7 @@ struct NativePlayerView: View {
             Button { model.react(1) } label: {
                 Image(systemName: model.reaction > 0 ? "heart.fill" : "heart")
                     .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.bounce, value: model.reaction > 0)
+                    .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(model.reaction > 0 ? accent : primaryInk.opacity(0.85))
                     .frame(width: 40, height: 40)
@@ -1747,16 +2183,16 @@ struct NativePlayerView: View {
                     .accessibilityHint("Открыть альбом").accessibilityIdentifier("player.album")
                 artistLine
             }.frame(maxWidth: .infinity, alignment: .leading)
-            IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
+            IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: model.reaction < 0 ? "Убрать дизлайк" : "Не нравится") { model.react(-1) }
                 .buttonStyle(MoraPressStyle(scale: 0.88))
-                .symbolEffect(.bounce, value: model.reaction > 0)
-                .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
-                .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
-            IconButton(symbol: model.reaction < 0 ? "hand.thumbsdown.fill" : "hand.thumbsdown", label: "Не нравится") { model.react(-1) }
-                .buttonStyle(MoraPressStyle(scale: 0.88))
-                .symbolEffect(.bounce, value: model.reaction < 0)
+                .symbolEffect(.bounce, value: !reduceMotion && model.reaction < 0)
                 .foregroundStyle(model.reaction < 0 ? Color.moraGold : primaryInk.opacity(0.7))
                 .accessibilityValue(model.reaction < 0 ? "Включено" : "Выключено")
+            IconButton(symbol: model.reaction > 0 ? "heart.fill" : "heart", label: model.reaction > 0 ? "Убрать лайк" : "Нравится") { model.react(1) }
+                .buttonStyle(MoraPressStyle(scale: 0.88))
+                .symbolEffect(.bounce, value: !reduceMotion && model.reaction > 0)
+                .foregroundStyle(model.reaction > 0 ? accent : primaryInk)
+                .accessibilityValue(model.reaction > 0 ? "Включено" : "Выключено")
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.state.entryId)
     }
@@ -1888,7 +2324,7 @@ struct NativePlayerView: View {
         return Color.clear.aspectRatio(1, contentMode: .fit).frame(maxWidth: 430)
             .overlay {
                 ZStack {
-                    if let image = model.artwork {
+                    if !station.changedTrack, let image = model.artwork {
                         Image(uiImage: image).resizable().scaledToFill().accessibilityHidden(true)
                     } else {
                         ZStack {
@@ -1900,8 +2336,8 @@ struct NativePlayerView: View {
                 }
                 .id(artId)
                 .transition(coverTransition)
-                .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.85), value: artId)
             }
+            .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.88), value: artId)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .shadow(color: .black.opacity(isLight ? 0.22 : 0.6), radius: playing ? 30 : 14, y: playing ? 20 : 10)
@@ -1913,7 +2349,7 @@ struct NativePlayerView: View {
                         enabled: !queueOpen && !showLyrics,
                         onDrag: { dx in
                             guard !reduceMotion else { return }
-                            coverDragOffset = max(-48, min(48, dx * 0.45))
+                            coverDragOffset = dx * 0.72 / (1 + abs(dx) / 160)
                         },
                         onEnd: { dx, vx in
                             if dx < -60 || vx < -420 {
@@ -1927,7 +2363,7 @@ struct NativePlayerView: View {
                                 prevTapCount &+= 1
                                 model.transport("previoustrack")
                             }
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.43, dampingFraction: 0.86)) {
                                 coverDragOffset = 0
                             }
                         },
@@ -1967,47 +2403,66 @@ struct NativePlayerView: View {
             .layoutPriority(-1)
     }
 
+    private func modeButton(_ mode: String, icon: String, label: String, selected: Bool) -> some View {
+        Button { if station.device == nil { model.playbackMode(mode) } } label: {
+            Image(systemName: icon).font(.body.weight(.semibold))
+                .foregroundStyle(selected ? accent : primaryInk.opacity(0.58))
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(MoraPressStyle(scale: 0.88))
+        .disabled(model.changingMode)
+        .accessibilityLabel(label)
+        .accessibilityValue(selected ? "Включено" : "Выключено")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("queue." + mode)
+    }
+
     private func transport(playing: Bool, compact: Bool = false) -> some View {
-        let sideSize: CGFloat = compact ? 26 : 34
-        let playSize: CGFloat = compact ? 38 : 48
-        let sideFrame: CGFloat = compact ? 48 : 64
-        let playFrame: CGFloat = compact ? 60 : 80
-        return HStack {
-            Spacer()
+        let sideSize: CGFloat = compact ? 23 : 28
+        let playSize: CGFloat = compact ? 24 : 30
+        let sideFrame: CGFloat = compact ? 44 : 52
+        let playFrame: CGFloat = compact ? 56 : 68
+        return HStack(spacing: 0) {
+            modeButton("shuffle", icon: "shuffle", label: "Перемешать", selected: model.modes.shuffle)
+                .disabled(!model.modes.canShuffle)
+            Spacer(minLength: 0)
             Button {
                 swipeDirection = -1
                 prevTapCount &+= 1
                 model.transport("previoustrack")
             } label: {
-                Image(systemName: "backward.fill")
+                Image(systemName: "backward.end.fill")
                     .symbolEffect(.bounce, value: prevTapCount)
                     .font(.system(size: sideSize))
                     .frame(width: sideFrame, height: sideFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel("Предыдущий")
-            Spacer()
+            Spacer(minLength: 0)
             Button { model.transport(playing ? "pause" : "play") } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.system(size: playSize, weight: .semibold))
                     .frame(width: playFrame, height: playFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
-            .foregroundStyle(appearance.accent == .theme ? primaryInk : accent)
+            .foregroundStyle(Color.black)
+            .background(.white, in: RoundedRectangle(cornerRadius: playFrame * 0.34, style: .continuous))
             .accessibilityLabel(playing ? "Пауза" : "Играть")
-            Spacer()
+            Spacer(minLength: 0)
             Button {
                 swipeDirection = 1
                 nextTapCount &+= 1
                 model.transport("nexttrack")
             } label: {
-                Image(systemName: "forward.fill")
+                Image(systemName: "forward.end.fill")
                     .symbolEffect(.bounce, value: nextTapCount)
                     .font(.system(size: sideSize))
                     .frame(width: sideFrame, height: sideFrame)
             }
             .buttonStyle(MoraPressStyle(scale: 0.88))
             .accessibilityLabel("Следующий")
-            Spacer()
+            Spacer(minLength: 0)
+            modeButton("repeat", icon: model.modes.repeatMode == "one" ? "repeat.1" : "repeat",
+                       label: model.modes.repeatLabel, selected: model.modes.repeatMode != "off")
         }
     }
 }
@@ -2040,6 +2495,9 @@ private struct NativeLyricsView: View {
     @ObservedObject var model: NativePlayerModel
     @ObservedObject var clockState: NativePlayerClock
     var externalRefresh: Int = 0
+    var party: NativePartyLayout? = nil
+    var partyFont: NativeLayoutFont = .system
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .title) private var lyricFontSize: CGFloat = 29
@@ -2050,13 +2508,22 @@ private struct NativeLyricsView: View {
     @State private var follow = true
     @State private var refreshRequested = false
     @State private var showTimingTools = false
+    @State private var loadedRecording: String?
+    private var fontSize: CGFloat {
+        guard let party else { return min(lyricFontSize, 38) }
+        return min(44, party.lyricSize * lyricFontSize / 29)
+    }
+    private var anchor: UnitPoint { UnitPoint(x: 0.5, y: party == nil ? 0.30 : 0.38) }
 
     private var activeOffset: Double { offsetMs / 1000.0 }
     private func clock() -> Double {
-        return clockState.position + (model.state.playing ? Date().timeIntervalSince(clockState.receivedAt) : 0) + activeOffset
+        let elapsed = model.state.playing && scenePhase == .active ? max(0, Date().timeIntervalSince(clockState.receivedAt)) : 0
+        return (model.scrub ?? (clockState.position + elapsed)) + activeOffset
     }
 
     var body: some View {
+        let id = model.state.trackId
+        let recording = NativeShellStore.shared?.byId[id]?.binding ?? id
         let lines = lyrics?.lines ?? []
         let synced = lyrics?.status == "synced" && !lines.isEmpty
         ScrollViewReader { proxy in
@@ -2066,7 +2533,7 @@ private struct NativeLyricsView: View {
                         VStack(spacing: 12) {
                             Text(failure)
                                 .font(.body)
-                                .foregroundStyle(.white.opacity(0.75))
+                                .foregroundStyle(ink.opacity(0.75))
                                 .multilineTextAlignment(.center)
                             Button("Повторить") { retry &+= 1 }
                                 .buttonStyle(.borderedProminent)
@@ -2077,9 +2544,9 @@ private struct NativeLyricsView: View {
                         .padding(.top, 56)
                     } else if let lyrics {
                         if !lines.isEmpty {
-                            TimelineView(.periodic(from: .now, by: model.state.playing ? 0.15 : 60)) { _ in
+                            TimelineView(.animation(minimumInterval: 0.15, paused: !model.state.playing || scenePhase != .active)) { _ in
                                 let now = clock()
-                                let active = lines.lastIndex { $0.time <= now } ?? -1
+                                let active = lyrics.activeIndex(at: now)
                                 LazyVStack(alignment: .leading, spacing: 24) {
                                     ForEach(lines.indices, id: \.self) { index in
                                         let next = lines.indices.contains(index + 1) ? lines[index + 1].time : nil
@@ -2090,14 +2557,17 @@ private struct NativeLyricsView: View {
                                 .onChange(of: active, initial: true) { _, index in
                                     if follow && index >= 0 {
                                         withAnimation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.9)) {
-                                            proxy.scrollTo(index, anchor: UnitPoint(x: 0.5, y: 0.30))
+                                            proxy.scrollTo(index, anchor: anchor)
                                         }
                                     }
+                                }
+                                .onChange(of: partyFont) { _, _ in
+                                    if follow && active >= 0 { proxy.scrollTo(active, anchor: anchor) }
                                 }
                                 .onChange(of: follow) { _, isFollowing in
                                     if isFollowing && active >= 0 {
                                         withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.88)) {
-                                            proxy.scrollTo(active, anchor: UnitPoint(x: 0.5, y: 0.30))
+                                            proxy.scrollTo(active, anchor: anchor)
                                         }
                                     }
                                 }
@@ -2108,20 +2578,24 @@ private struct NativeLyricsView: View {
                                 .foregroundStyle(Color.moraMint.opacity(0.85))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Text(lyrics.plain)
-                                .font(.title3.weight(.semibold))
+                                .font(party == nil ? .title3.weight(.semibold) : .system(size: fontSize * 0.82, weight: .semibold, design: partyFont.design))
                                 .lineSpacing(7)
-                                .foregroundStyle(.white.opacity(0.9))
+                                .foregroundStyle(ink.opacity(0.9))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             VStack(spacing: 12) {
-                                Text(model.offline ? "Нет сети — текст не удалось загрузить." : "Текст для этой песни не найден.")
+                                Text(model.offline ? "Текст не сохранён на устройстве" : "Текст для этой песни не найден.")
                                     .font(.body)
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(ink.opacity(0.75))
                                     .multilineTextAlignment(.center)
-                                Button("Поискать снова") { refreshRequested = true; retry &+= 1 }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.moraMint)
-                                    .foregroundStyle(Color.moraBackground)
+                                if model.offline {
+                                    Text("Попробуем снова, когда появится сеть.").font(.callout).foregroundStyle(ink.opacity(0.65))
+                                } else {
+                                    Button("Поискать снова") { refreshRequested = true; retry &+= 1 }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(.moraMint)
+                                        .foregroundStyle(Color.moraBackground)
+                                }
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 56)
@@ -2129,21 +2603,21 @@ private struct NativeLyricsView: View {
                         if let attribution = Self.attribution(lyrics) {
                             Text(attribution)
                                 .font(.caption)
-                                .foregroundStyle(.white.opacity(0.42))
+                                .foregroundStyle(ink.opacity(0.60))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.top, 12)
                         }
                     } else {
                         ProgressView("Ищем текст…")
                             .tint(.moraMint)
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(ink.opacity(0.75))
                             .frame(maxWidth: .infinity)
                             .padding(.top, 64)
                     }
                 }
                 .padding(.horizontal, 2)
-                .padding(.top, 28)
-                .padding(.bottom, 96)
+                .padding(.top, synced ? (party.map { $0.lyricsHeight * 0.30 } ?? 28) : 28)
+                .padding(.bottom, synced ? (party.map { $0.lyricsHeight * 0.62 } ?? 96) : 96)
             }
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { _ in if follow { follow = false } })
             .mask(
@@ -2159,7 +2633,7 @@ private struct NativeLyricsView: View {
                 )
             )
             .overlay(alignment: .bottomLeading) {
-                if !follow && !lines.isEmpty {
+                if !follow && !lines.isEmpty && !showTimingTools {
                     Button {
                         follow = true
                     } label: {
@@ -2196,7 +2670,7 @@ private struct NativeLyricsView: View {
                                 Button { shiftOffset(to: 0) } label: {
                                     Text(Self.offsetText(offsetMs))
                                         .font(.caption.monospacedDigit().weight(.semibold))
-                                        .foregroundStyle(.white.opacity(offsetMs == 0 ? 0.65 : 1))
+                                        .foregroundStyle(ink.opacity(offsetMs == 0 ? 0.65 : 1))
                                         .frame(minWidth: 52)
                                 }
                                 .buttonStyle(.plain)
@@ -2233,8 +2707,8 @@ private struct NativeLyricsView: View {
                         } label: {
                             Image(systemName: showTimingTools ? "xmark" : "slider.horizontal.3")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(showTimingTools ? Color.moraMint : .white.opacity(0.9))
-                                .frame(width: 42, height: 42)
+                                .foregroundStyle(showTimingTools ? Color.moraMint : ink.opacity(0.9))
+                                .frame(width: 44, height: 44)
                                 .background {
                                     if reduceTransparency {
                                         Circle().fill(Color.moraSurfaceElevated)
@@ -2252,10 +2726,11 @@ private struct NativeLyricsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(model.state.trackId)|\(retry)") {
+        .task(id: "\(id)|\(recording)|\(model.offline)|\(retry)") {
             let shouldRefresh = refreshRequested
             refreshRequested = false
-            await load(model.state.trackId, refresh: shouldRefresh)
+            if !shouldRefresh, loadedRecording == recording, let lyrics, lyrics.status != "none" { return }
+            await load(id, recording: recording, refresh: shouldRefresh)
         }
         .onChange(of: externalRefresh) { _, _ in
             refreshRequested = true
@@ -2300,7 +2775,7 @@ private struct NativeLyricsView: View {
                         .foregroundStyle(isActive ? ink : ink.opacity(0.95))
                 }
             }
-            .font(.system(size: min(lyricFontSize, 38), weight: .bold))
+            .font(.system(size: fontSize, weight: .bold, design: partyFont.design))
             .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .multilineTextAlignment(.leading)
@@ -2309,6 +2784,9 @@ private struct NativeLyricsView: View {
             .scaleEffect(scaleValue, anchor: .leading)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(line.text.isEmpty ? "Музыка" : line.text)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityHint("Перейти к этой строке")
         .id(index)
     }
 
@@ -2328,7 +2806,7 @@ private struct NativeLyricsView: View {
         guard !id.isEmpty else { return }
         let keyId = NativeShellStore.shared?.byId[id]?.binding ?? id
         NativeLyricsService.shared.saveOffsetMs(clamped, for: keyId)
-        guard NativeShellStore.shared?.sharedLibrary == true else { return }
+        guard !model.offline, NativeShellStore.shared?.sharedLibrary == true else { return }
         let escaped = id.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? id
         Task { _ = try? await NativeServerApp.request("PUT", "/api/tracks/\(escaped)/lyrics/offset", body: ["offsetMs": Int(clamped)]) }
     }
@@ -2351,15 +2829,15 @@ private struct NativeLyricsView: View {
         return base + timing
     }
 
-    @MainActor private func load(_ id: String, refresh: Bool) async {
-        lyrics = nil; failure = nil; follow = true
+    @MainActor private func load(_ id: String, recording: String, refresh: Bool) async {
+        lyrics = nil; failure = nil; follow = true; showTimingTools = false
         guard !id.isEmpty else { failure = "Трек недоступен"; return }
         let track = NativeShellStore.shared?.byId[id]
         let title = track?.title ?? model.state.title
         let artist = track?.artist ?? model.state.artist
         let album = track?.album ?? ""
         let duration = track?.duration ?? model.state.duration
-        let keyId = track?.binding ?? id
+        let keyId = recording
         let cacheDir = NativeServerApp.root.appendingPathComponent("data/cache/lyrics", isDirectory: true)
         let isYandex = track?.provider == "yandex"
         var yandexFallback: (@Sendable () async -> NativeLyricsResult?)? = nil
@@ -2380,9 +2858,12 @@ private struct NativeLyricsView: View {
                 duration: duration,
                 refresh: refresh,
                 cacheDir: cacheDir,
+                localOnly: model.offline,
                 yandexFallback: yandexFallback
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, id == model.state.trackId,
+                  (NativeShellStore.shared?.byId[id]?.binding ?? id) == recording else { return }
+            loadedRecording = recording
             offsetMs = loaded.offsetMs
             lyrics = loaded
         } catch {
@@ -2400,7 +2881,9 @@ private struct NativeQueueContent: View {
                 NativeQueueModes(model: model).padding(.top, 14)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Продолжение").font(.title3.weight(.bold))
-                    if let label = NativeShellStore.shared?.ui.now?.label, !label.isEmpty {
+                    let store = NativeShellStore.shared
+                    let label = store?.sharedLibrary == true ? NativeQueueController.shared.upcomingLabel : store?.ui.now?.label
+                    if let label, !label.isEmpty {
                         Text("Из: \(label)").font(.subheadline).foregroundStyle(.white.opacity(0.55))
                     }
                 }
@@ -2422,9 +2905,15 @@ private struct NativeQueueContent: View {
                                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(row.title).font(.body.weight(.medium)).lineLimit(1)
-                                Text(row.artist).font(.subheadline).foregroundStyle(.white.opacity(0.58)).lineLimit(1)
-                                if let label = row.mixLabel {
-                                    Label(label, systemImage: "sparkles").font(.caption.weight(.medium)).foregroundStyle(Color.moraGold)
+                                Text(row.artist).font(.subheadline).foregroundStyle(.white.opacity(0.68)).lineLimit(1)
+                                HStack(spacing: 7) {
+                                    let provider = NativeShellStore.shared?.byId[row.trackId]?.provider
+                                    if let provider { MoraOrigin(source: provider) }
+                                    if model.modes.automix, let style = row.plannedStyle {
+                                        if provider != nil { Text("|").foregroundStyle(.tertiary) }
+                                        Text(style).font(.caption.weight(.medium)).lineLimit(2)
+                                            .foregroundStyle(.white.opacity(0.8))
+                                    }
                                 }
                             }
                             Spacer(minLength: 0)
@@ -2442,6 +2931,18 @@ private struct NativeQueueContent: View {
                 .accessibilityHint("Играть сейчас")
                 .accessibilityAction(named: "Играть следующим") { model.editQueue("next", row.id) }
                 .accessibilityAction(named: "Убрать из очереди") { model.editQueue("remove", row.id) }
+                .contextMenu {
+                    Button("Играть сейчас", systemImage: "play") { model.editQueue("jump", row.id) }
+                    Button("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward") { model.editQueue("next", row.id) }
+                    if !row.trackId.isEmpty {
+                        Button("Не нравится", systemImage: "hand.thumbsdown") { model.dislikeUpcoming(row.id, trackId: row.trackId) }
+                        Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions(trackId: row.trackId) }
+                        if NativeShellStore.shared?.byId[row.trackId]?.album.isEmpty == false {
+                            Button("Перейти к альбому", systemImage: "square.stack") { model.openQueuedAlbum(row.trackId) }
+                        }
+                    }
+                    Button("Убрать из очереди", systemImage: "minus.circle", role: .destructive) { model.editQueue("remove", row.id) }
+                }
                 .swipeActions(edge: .leading) {
                     Button { model.editQueue("next", row.id) } label: { Label("Следующим", systemImage: "text.line.first.and.arrowtriangle.forward") }
                         .tint(.moraMint)
@@ -2484,64 +2985,45 @@ private struct NativeQueueModes: View {
     @ObservedObject var model: NativePlayerModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 10) {
-            mode("shuffle", symbol: "shuffle", label: "Перемешать", on: model.modes.shuffle, disabled: !model.modes.canShuffle)
-            mode("repeat", symbol: model.modes.repeatMode == "one" ? "repeat.1" : "repeat", label: model.modes.repeatLabel, on: model.modes.repeatMode != "off")
-            mode("automix", symbol: "waveform", label: "AutoMix", on: model.modes.automix)
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Toggle("AutoMix", isOn: Binding(
+                    get: { model.modes.automix },
+                    set: { enabled in
+                        if enabled != model.modes.automix { model.playbackMode("automix") }
+                    }
+                ))
+                .font(.subheadline.weight(.semibold))
+                .tint(.moraMint)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("queue.automix")
+                .accessibilityHint("Если выключить AutoMix, треки сменяются с обычным кроссфейдом")
+                if model.modes.automix {
+                    Menu {
+                        ForEach([
+                            ("auto", "Авто"),
+                            ("smooth", "Длинные и плавные"),
+                            ("tight", "Короткие, по фразе"),
+                        ], id: \.0) { value, label in
+                            Button {
+                                model.setAutomixStyle(value)
+                            } label: {
+                                Label(label, systemImage: model.automixStyle == value ? "checkmark" : "circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Стиль переходов")
+                }
+            }
         }
         .disabled(model.changingMode)
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78), value: model.modes)
     }
-    private func mode(_ mode: String, symbol: String, label: String, on: Bool, disabled: Bool = false) -> some View {
-        Button {
-            model.playbackMode(mode)
-        } label: {
-            modeLabel(mode: mode, symbol: symbol, on: on, disabled: disabled)
-        }
-        .buttonStyle(MoraPressStyle(scale: 0.94)).disabled(disabled)
-        .accessibilityLabel(label).accessibilityValue(on ? "Включено" : "Выключено")
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityHint(disabled ? "В волне порядок подбирается автоматически" : "Изменить режим воспроизведения")
-        .accessibilityIdentifier("queue." + mode)
-    }
-
-    @ViewBuilder
-    private func modeLabel(mode: String, symbol: String, on: Bool, disabled: Bool) -> some View {
-        let tint: Color = on ? .moraMint : Color.moraTextPrimary.opacity(0.72)
-        let fill: Color = on ? Color.moraMint.opacity(0.20) : Color.white.opacity(0.08)
-        let border: Color = on ? Color.moraMint.opacity(0.40) : Color.white.opacity(0.10)
-        Group {
-            if mode == "automix" {
-                HStack(spacing: -7) {
-                    Circle().stroke(lineWidth: 2.2)
-                    Circle().fill().overlay(Circle().fill(on ? Color.moraMint : Color.moraBackground).frame(width: 3.5, height: 3.5))
-                }
-                .frame(width: 26, height: 17)
-            } else {
-                Image(systemName: symbol)
-                    .font(.callout.weight(.semibold))
-                    .contentTransition(.symbolEffect(.replace))
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 40)
-        .foregroundStyle(tint)
-        .background { Capsule().fill(fill) }
-        .overlay { Capsule().stroke(border, lineWidth: 0.5) }
-        .opacity(disabled ? 0.35 : 1)
-    }
 }
-
-private struct NativeSystemVolume: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView()
-        view.showsRouteButton = false
-        view.tintColor = UIColor.white.withAlphaComponent(0.65)
-        view.accessibilityLabel = "Громкость"
-        return view
-    }
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
-}
-
 
 private struct NativeScrubber: View {
     let state: NativePlayerState
@@ -2552,13 +3034,14 @@ private struct NativeScrubber: View {
     let accent: Color
     let seek: (Double) -> Void
     @GestureState private var drag: Double?
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("mora.player.waveformScrubber") private var useWaveformScrubber = false
 
     var body: some View {
         let duration: Double = max(state.duration, 1)
         let isDragging: Bool = drag != nil
-        TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || isDragging || pending != nil)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 8, paused: !state.playing || scenePhase != .active || isDragging || pending != nil)) { context in
             let live: Double = min(state.duration, clock.position + (state.playing ? max(0, context.date.timeIntervalSince(clock.receivedAt)) : 0))
             let shown: Double = drag ?? pending ?? live
             let shownFrac: Double = min(1, max(0, shown / duration))
@@ -2597,12 +3080,6 @@ private struct NativeScrubber: View {
                         Text(NativePlayerTime.text(shown))
                         Spacer()
                         Text("−" + NativePlayerTime.text(max(0, state.duration - shown)))
-                    }
-                    if state.blending {
-                        Text("Микширование").font(.caption2.weight(.medium))
-                            .foregroundStyle(primaryInk.opacity(reduceMotion || !state.playing ? 0.8 : 0.65 + 0.35 * sin(context.date.timeIntervalSinceReferenceDate * 3)))
-                            .shadow(color: primaryInk.opacity(0.25), radius: 3)
-                            .transition(.opacity)
                     }
                 }
                 .font(.caption.monospacedDigit().weight(.medium))

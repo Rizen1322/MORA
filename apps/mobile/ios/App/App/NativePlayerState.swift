@@ -8,6 +8,7 @@ struct NativePlayerRow: Equatable, Identifiable {
     let artist: String
     let automix: Bool
     var mixLabel: String? = nil
+    var plannedStyle: String? = nil
     /// HTTPS, or a library cover (/api/...) that the page serves.
     let cover: String?
     /// Embedded cover from the native queue manifest (local files).
@@ -19,6 +20,14 @@ struct NativePlayerState: Equatable {
     var title = "", artist = "", entryId = "", trackId = ""
     var position = 0.0, duration = 0.0
     var upcoming: [NativePlayerRow] = []
+    func artworkSources(cover: String?, yandex: Bool) -> [String] {
+        var sources = cover.map { [$0] } ?? []
+        if yandex, !trackId.isEmpty, trackId.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil {
+            let path = "/api/tracks/\(trackId)/cover"
+            if !sources.contains(path) { sources.append(path) }
+        }
+        return sources
+    }
     /// Where the AutoMix transition into the next track starts and how long it lasts (seconds), if planned.
     var mixStart: Double?, mixLength = 0.0
     var mixBEntry: Double?
@@ -33,7 +42,7 @@ struct NativePlayerState: Equatable {
     init() {}
     init(_ value: [String: Any]) {
         let current = value["currentTrack"] as? [String: Any] ?? [:]
-        active = value["active"] as? Bool == true
+        active = value["active"] as? Bool == true && !(value["preparing"] as? Bool == true && current.isEmpty && (value["entryId"] as? String ?? "").isEmpty)
         playing = value["playing"] as? Bool == true
         let blendDict = value["blend"] as? [String: Any]
         blending = blendDict != nil
@@ -141,11 +150,29 @@ struct NativePlayerState: Equatable {
         return names[method] ?? (method.isEmpty ? "Плавный переход" : method.replacingOccurrences(of: "_", with: " ").capitalized)
     }
 
+    static func plannedStyle(_ item: [String: Any]) -> String? {
+        guard item["transition"] is [String: Any] else { return nil }
+        let method = mixMethod(item) ?? ""
+        guard !["gapless", "fallback_crossfade", "crossfade", "skip_fade", "none"].contains(method),
+              djStyleId(item) != nil || ["beatmatch_blend", "tempo_bridge", "drop_mix", "phrase_cut", "echo_out"].contains(method) else { return nil }
+        return styleDisplayName(item)
+    }
+
     static func mixLabel(_ item: [String: Any]) -> String {
         "AutoMix · " + styleDisplayName(item)
     }
 
     var automix: Bool { blending || upcoming.first?.automix == true }
+    /// A late host manifest must not advertise entries that Next can no longer select.
+    /// Use the same entry ids as the Wave controller, even for repeated recordings.
+    mutating func alignWaveUpcoming(_ order: [(entryId: String, trackId: String)]) {
+        let rows = Dictionary(upcoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        upcoming = order.compactMap { entry in
+            guard let row = rows[entry.entryId], row.trackId == entry.trackId else { return nil }
+            return row
+        }
+    }
+
     /// The «Далее» pill; nil hides it.
     var nextLabel: String? {
         if blending { return "Уже входит в микс" }
@@ -165,13 +192,34 @@ struct NativePlayerState: Equatable {
         func add(_ item: [String: Any], automix: Bool) {
             guard let id = item["entryId"] as? String, !id.isEmpty, seen.insert(id).inserted else { return }
             rows.append(NativePlayerRow(id: id, trackId: item["trackId"] as? String ?? "", title: item["title"] as? String ?? "", artist: item["artist"] as? String ?? "",
-                                        automix: automix, mixLabel: automix ? Self.mixLabel(item) : nil, cover: covers[id], artwork: artworks[id]))
+                                        automix: automix, mixLabel: automix ? Self.mixLabel(item) : nil, plannedStyle: Self.plannedStyle(item), cover: covers[id], artwork: artworks[id]))
         }
         for track in prepared { add(track, automix: track["transition"] != nil) }
         // The manifest can still list tracks that were played since it was sent.
         let tail = manifest.lastIndex { seen.contains($0["entryId"] as? String ?? "") }.map { $0 + 1 } ?? 0
         for item in manifest[tail...] { add(item, automix: false) }
         return rows
+    }
+}
+
+/// GeometryReader supplies the safe rectangle after the player's outer padding.
+/// Reserve the two 44pt artwork controls and all five transport hit targets.
+struct NativePartyLayout {
+    let controlsWidth: CGFloat
+    let gap: CGFloat
+    let artwork: CGFloat
+    let lyricsWidth: CGFloat
+    let lyricsHeight: CGFloat
+    let lyricSize: CGFloat
+
+    init(size: CGSize) {
+        let width = max(0, size.width)
+        gap = width < 670 ? 16 : 28
+        controlsWidth = min(336, max(232, (width * 0.405).rounded(.down)))
+        lyricsWidth = max(0, width - gap - controlsWidth)
+        lyricsHeight = max(0, size.height - 44)
+        artwork = min(controlsWidth - 96, max(56, size.height - 184))
+        lyricSize = min(40, max(26, (lyricsWidth / 11.5).rounded(.down)))
     }
 }
 

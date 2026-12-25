@@ -1,5 +1,13 @@
 import Foundation
 
+let albumRows = [["title": "Same", "externalId": "11"], ["title": "Same", "externalId": "12"]]
+func albumAct(_ index: Int) -> NativePageAct? {
+    NativePageAct(["name": "catalogPlay", "args": ["tracks": albumRows, "index": index] as [String: Any]])
+}
+precondition(albumAct(1)?.catalogTrack?["externalId"] as? String == "12")
+precondition(albumAct(-1)?.catalogTrack == nil && albumAct(2)?.catalogTrack == nil)
+
+
 let rows: [[String: Any]] = [
     ["id": "a", "title": "Ёлка", "artist": "Звери", "album": "Районы", "duration": 200.0, "reaction": 1, "cover": "/api/tracks/a/cover", "ok": true],
     ["id": "b", "title": "Night Call", "artist": "Kavinsky", "album": "OutRun", "duration": -4.0, "reaction": 0, "ok": false],
@@ -47,6 +55,7 @@ precondition(NativeRoute.screen("/playlist/7/mix") == .web && NativeRoute.screen
 precondition(NativeRoute.screen("/yandex") == .search && NativeRoute.screen("/library/tracks") == .library)
 precondition(NativeRoute.tab("/wave") == .home && NativeRoute.tab("/playlist/1") == .library && NativeRoute.tab("/libraryx") == .home)
 precondition(NativeRoute.tab("/catalog/artist/1") == .search && NativeRoute.tab("/library/albums") == .library && NativeRoute.tab("/liked") == .library)
+precondition(NativeTab.allCases == [.home, .search, .library, .settings])
 precondition(NativeTab.allCases.allSatisfy { NativeRoute.tab(NativeRoute.root($0)) == $0 && NativeRoute.screen(NativeRoute.root($0)) != .web })
 print("Native shell: routes")
 
@@ -167,3 +176,63 @@ let parsedMenuPage = NativePage(["title": "Playlist", "style": "catalog",
              ["kind": "link", "title": "Mix", "symbol": "wand.and.stars", "path": "/playlist/1/mix"]],
     "sections": []])!
 precondition(parsedMenuPage.style == "catalog" && parsedMenuPage.menu.count == 2)
+
+print("MORA discovery: catalog, audio provider, routes and account state")
+precondition(MoraFeed.resolve("yandex", linked: false) == .duo)
+precondition(MoraFeed.resolve("ytmusic", linked: false) == .duo)
+precondition(MoraFeed.choices(linked: true) == [.duo, .soundcloud, .yandex])
+let arcTracks = MoraFeed.duo.combine([
+    "ytmusic": [["externalId":"a"], ["externalId":"b"]],
+    "youtube": [["externalId":"x","playable":false], ["externalId":"c"], ["externalId":"a"]]
+])
+precondition(arcTracks.compactMap { $0["externalId"] as? String } == ["a","c","b"])
+precondition(arcTracks.compactMap { $0["catalogOrigin"] as? String } == ["ytmusic","youtube","ytmusic"])
+precondition(arcTracks.allSatisfy { $0["audioProvider"] as? String == "youtube" })
+precondition(MoraFeed.duo.combine(["youtube":[["externalId":"c"]]]).count == 1)
+precondition(MoraFeed.artistPath(["artistId":"../"], catalog:"youtube") == nil)
+precondition(MoraFeed.artistPath(["artists":[["id":123]]], catalog:"yandex") == "/catalog/artist/123")
+precondition(MoraFeed.artistPath(["artist_id":"55"], catalog:"soundcloud") == "/soundcloud/artist/55")
+precondition(MoraFeed.artistPath(["artistId":"UCabcdefghijklmnopqrstuv"], catalog:"ytmusic") == "/public/artist/UCabcdefghijklmnopqrstuv")
+
+let shortDrag = MoraFeedSwipe(from: .duo, linked: false, dx: -25, dy: 1, projected: -30, width: 360)!
+precondition(!shortDrag.commits && shortDrag.target == .soundcloud)
+precondition(shortDrag.weight(of: .yandex) == 0 && shortDrag.weight(of: .duo) + shortDrag.weight(of: .soundcloud) == 1)
+precondition(MoraFeedSwipe(from: .duo, linked: true, dx: 55, dy: 90, projected: 190, width: 390) == nil)
+let flick = MoraFeedSwipe(from: .duo, linked: true, dx: 35, dy: 0, projected: 220, width: 390)!
+precondition(flick.commits && flick.target == .yandex)
+let wrap = MoraFeedSwipe(from: .soundcloud, linked: false, dx: -480, dy: 0, projected: -500, width: 320)!
+precondition(wrap.commits && wrap.target == .duo && wrap.progress == 1)
+precondition(MoraFeedSwipe(from: .yandex, linked: false, dx: 75, dy: 0, projected: 100, width: 390) == nil)
+print("MORA swipe: drag preview, cancellation, flick, wrap and account disconnect passed")
+
+let yandexProfiles: [[String: Any]] = [
+    ["name": "Soda Luv Tribute", "id": "30", "imageUrl": "wrong"],
+    ["name": "SODA LUV", "id": "51", "imageUrl": "portrait"]
+]
+let exactArtist = MoraArtistProfile.match(" Soda   luv ", feed: .yandex, rows: yandexProfiles)
+precondition(exactArtist?.path == "/catalog/artist/51" && exactArtist?.portrait == "portrait")
+precondition(MoraArtistProfile.match("SODA LUV", feed: .yandex, rows: yandexProfiles + [["name": "SODA LUV", "id": "66"]]) == nil)
+let channelID = "UC" + String(repeating: "A", count: 22)
+let ytProfile = MoraArtistProfile.match("SODA LUV", feed: .duo, rows: [["artist": "SODA LUV", "artistId": channelID, "coverUrl": "album"]])
+precondition(ytProfile?.path == "/public/artist/" + channelID && ytProfile?.portrait == nil)
+let scRows: [[String: Any]] = [["artist": "SODA LUV", "uploader": "Other", "artist_id": "45"]]
+precondition(MoraArtistProfile.match("SODA LUV", feed: .soundcloud, rows: scRows) == nil)
+precondition(MoraArtistProfile.match("Other", feed: .soundcloud, rows: scRows)?.path == "/soundcloud/artist/45")
+print("Artist routing: exact names, images, ambiguous results and provider identities passed")
+
+precondition(NativeShelfItem(["title": "Album", "path": "/catalog/album/1", "detail": "2024"])?.subtitle == "2024")
+
+var dock = MoraDockScroll()
+dock.update(35)
+precondition(!dock.compact)
+dock.update(80)
+dock.update(68)
+precondition(dock.compact)
+dock.update(60)
+precondition(!dock.compact)
+dock.update(87)
+precondition(!dock.compact)
+dock.update(108)
+precondition(dock.compact)
+dock.update(0)
+precondition(!dock.compact)

@@ -50,6 +50,9 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
   options.signal?.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(() => budget.abort(), RESOLVE_TIMEOUT_MS);
   const signal = budget.signal;
+  // Leave time for the rest of the manifest before the iOS wave's 10 s deadline.
+  const restoreSignal = settings.yandex?.uncensored && !offlineOnly
+    ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : undefined;
   let analysisBytes = 0;
   const items: NativePreparationItem[] = new Array(entries.length);
   let next = 0;
@@ -59,8 +62,9 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
       options.signal?.throwIfAborted();
       const index = next++, entry = entries[index], initial = s.lib.media(entry.trackId);
       if (!initial || !(initial.duration > 0)) continue;
-      const track = !offlineOnly && !signal.aborted && initial.provider === 'yandex' && settings.yandex?.uncensored
-        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id), signal)
+      const track = restoreSignal && !restoreSignal.aborted && initial.provider === 'yandex'
+        ? await s.providers.yandex.restoreSavedAudio(initial, index === 0 ? 0 : 1, native.has(initial.id),
+            restoreSignal, !yandexCachedAudio(s, initial))
         : initial;
       options.signal?.throwIfAborted();
       const identity = s.lib.get(entry.trackId) ?? track;
@@ -141,13 +145,16 @@ export async function nativeSources(s: Services, entries: Entry[], previousId: s
     options.signal?.removeEventListener('abort', abort);
   });
   const previous = s.lib.media(previousId);
-  if (!previous) throw Error('Текущий трек не найден');
-  // Dead entries are not handed to native; the page removes them by entryId.
-  const previousIdentity = s.lib.get(previousId) ?? previous;
-  return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: { trackId: previousId, duration: previous.duration,
-    genre: previous.genre || undefined, album: previousIdentity.album,
+  // A downloaded track may still be audible after its library row was removed.
+  // Keep the new tail, but never infer a mix policy or analysis for that recording.
+  if (!previous && !native.has(previousId)) throw Error('Текущий трек не найден');
+  const previousIdentity = previous && (s.lib.get(previousId) ?? previous);
+  const anchor = previous && previousIdentity ? {
+    trackId: previousId, duration: previous.duration, genre: previous.genre || undefined, album: previousIdentity.album,
     albumArtist: previousIdentity.album_artist || previousIdentity.artist, trackNo: previousIdentity.track_no, discNo: previousIdentity.disc_no,
-    mixingAllowed: s.lib.mixingPolicy.get(previous.provider) === true, analysis: s.analysis.get(previous.content_hash) },
+    mixingAllowed: s.lib.mixingPolicy.get(previous.provider) === true, analysis: s.analysis.get(previous.content_hash),
+  } : { trackId: previousId, duration: 0, mixingAllowed: false, analysis: null };
+  return { items: items.filter(item => item && item.source.kind !== 'unavailable'), previous: anchor,
     settings: settings.automix, sound: settings.sound, feedback: s.automix.ratingStats() };
 }
 
@@ -162,7 +169,7 @@ export function hasNativeInternalAuth(headers: Record<string, unknown> | undefin
   return expected !== null && headers?.['x-mora-native'] === expected;
 }
 
-async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   const abort = () => controller.abort();
   reply.raw.once('close', abort);

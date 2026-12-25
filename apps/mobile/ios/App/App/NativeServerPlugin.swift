@@ -19,7 +19,16 @@ enum NativeServerApp {
 
     static func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: Double = 30) async throws -> [String: Any] {
         guard let shared else { throw NativeServer.RequestFailure(message: "Медиатека ещё загружается") }
-        return try await shared.request(method, path, body: body, timeout: timeout)
+        do {
+            return try await shared.request(method, path, body: body, timeout: timeout)
+        } catch let error as NativeServer.RequestFailure where error.timedOut {
+            // Retry only read operations. Never replay a rotor skip or library mutation.
+            guard (method == "POST" && path == "/api/mobile/native-sources") ||
+                  (method == "GET" && path == "/api/mobile/yandex-credentials") else { throw error }
+            try Task.checkCancellation()
+            MoraPlaybackJournal.record("native.source.retry", ["reason": "timeout", "kind": method == "POST" ? "manifest" : "credentials"])
+            return try await shared.request(method, path, body: body, timeout: min(timeout, 5))
+        }
     }
 
     static func start(onMessage: @escaping ([String: Any]) -> Void) throws {

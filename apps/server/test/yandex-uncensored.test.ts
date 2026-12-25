@@ -101,6 +101,34 @@ describe('restored-audio catalog', () => {
     expect(calls).toEqual([FCK_URL, FK_URL, fckTrack(111)]);
   });
 
+  it('retries a transient HEAD failure immediately and reuses a positive probe', async () => {
+    let attempts = 0;
+    const catalog = new YandexUncensored({ dataDir: makeDir(), enabled: () => true, fetchText,
+      head: async () => ++attempts > 1 });
+    expect(await catalog.nativeCandidates('111')).toEqual([]);
+    expect(await catalog.nativeCandidates('111')).toEqual([fckTrack(111)]);
+    expect(await catalog.nativeCandidates('111')).toEqual([fckTrack(111)]);
+    expect(attempts).toBe(2);
+  });
+
+  it('waits for a refresh on stale misses and ignores a probe superseded by a decode failure', async () => {
+    let now = 100, loads = 0;
+    const catalog = new YandexUncensored({ dataDir: makeDir(), enabled: () => true, now: () => now, cacheTtlMs: 10,
+      fetchText: async () => ++loads === 1 ? fckDoc.replace('111', '112') : fckDoc,
+      head: async url => { catalog.failedUrl(url); return true; } });
+    expect(await catalog.candidates('111')).toEqual([]);
+    now += 11;
+    expect(await catalog.candidates('111')).toEqual([fckTrack(111)]);
+    expect(await catalog.nativeCandidates('111')).toEqual([]);
+  });
+
+  it('honours a toggle change during a probe', async () => {
+    let enabled = true;
+    const catalog = new YandexUncensored({ dataDir: makeDir(), enabled: () => enabled, fetchText,
+      head: async () => { enabled = false; return true; } });
+    expect(await catalog.nativeCandidates('111')).toEqual([]);
+  });
+
   it('uses the second source for native playback when the first is unreachable', async () => {
     const catalog = new YandexUncensored({ dataDir: makeDir(), enabled: () => true, fetchText,
       head: async url => url === fkTrack(666) });

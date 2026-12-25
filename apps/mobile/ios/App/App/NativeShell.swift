@@ -62,7 +62,9 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     private var observer: AnyCancellable?
     private var themeObserver: NSObjectProtocol?
     private var barTargetHidden = true
-    private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int)?
+    private var expandedBottom: NSLayoutConstraint!
+    private var compactBottom: NSLayoutConstraint!
+    private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int, compact: Bool)?
     /// The web layer may be the only thing on screen (web mode, or a route the page owns): native must keep a way back.
     private lazy var webExit: UIButton = {
         let button = UIButton(type: .system)
@@ -91,12 +93,31 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
             let page = UIViewController()
             page.view.backgroundColor = .clear
             page.view.isOpaque = false
-            page.tabBarItem = UITabBarItem(title: tab.item.0, image: UIImage(systemName: tab.item.1), tag: index)
+            let symbol = tab.item.1
+            let config = UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)
+            let icon = UIImage(systemName: symbol, withConfiguration: config)
+            let selected = UIImage(systemName: symbol + ".fill", withConfiguration: config) ?? icon
+            let item = UITabBarItem(title: nil, image: icon, selectedImage: selected)
+            item.accessibilityLabel = tab.item.0
+            item.tag = index
+            item.imageInsets = UIEdgeInsets(top: 5, left: 0, bottom: -5, right: 0)
+            page.tabBarItem = item
             return page
         }
         tabs.view.backgroundColor = .clear
         tabs.view.isOpaque = false
-        tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        tabs.tabBar.tintColor = UIColor(Color.moraTextPrimary)
+        let dock = UITabBarAppearance()
+        dock.configureWithOpaqueBackground()
+        dock.backgroundColor = UIColor { traits in
+            UIColor(white: traits.userInterfaceStyle == .light ? 0.97 : 0.065, alpha: 1)
+        }
+        dock.shadowColor = .clear
+        tabs.tabBar.standardAppearance = dock
+        tabs.tabBar.scrollEdgeAppearance = dock
+        tabs.tabBar.layer.cornerRadius = 26
+        tabs.tabBar.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        tabs.tabBar.clipsToBounds = true
         view.addSubview(bottomFade)
         bottomFade.isHidden = true
         tabsOverlay.backgroundColor = .clear
@@ -112,6 +133,9 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         tabs.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         tabsOverlay.isHidden = true
         #if DEBUG
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--wave-network-check") { Task { await checkWaveNetwork() } }
+        #endif
         // Start before bridge installation so a broken web bootstrap still produces a failing report.
         if ProcessInfo.processInfo.arguments.contains("--native-ui-check") { Task { await checkNativeUI() } }
         #endif
@@ -126,7 +150,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         content?.view.backgroundColor = UIColor(Color.moraBackground)
         bar?.overrideUserInterfaceStyle = style
         tabs.tabBar.overrideUserInterfaceStyle = style
-        tabs.tabBar.tintColor = UIColor(Color.moraMint)
+        tabs.tabBar.tintColor = UIColor(Color.moraTextPrimary)
         bottomFade.updateColors()
         presentedViewController?.overrideUserInterfaceStyle = style
     }
@@ -161,10 +185,12 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         bar.safeAreaRegions = []
         embed(bar)
         bar.view.translatesAutoresizingMaskIntoConstraints = false
+        expandedBottom = bar.view.bottomAnchor.constraint(equalTo: tabs.tabBar.topAnchor, constant: -12)
+        compactBottom = bar.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6)
         NSLayoutConstraint.activate([
             bar.view.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             bar.view.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            bar.view.bottomAnchor.constraint(equalTo: tabs.tabBar.topAnchor, constant: -12),
+            expandedBottom,
         ])
         self.content = content; self.bar = bar
         bar.view.isHidden = true
@@ -198,12 +224,24 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         // While native owns the screen the page hides its own navigation: a web-only layer needs a native way back.
         let webOnly = !yearInReview && (!shell.shown || shell.screen == .web)
         let tabIndex = NativeTab.allCases.firstIndex(of: shell.activeTab) ?? tabs.selectedIndex
-        let nextLayout = (contentHidden, tabsHidden, barHidden, webOnly, tabIndex)
+        let compact = !barHidden && shell.compactDock
+        bottomFade.alpha = shell.screen == .home ? 0.32 : 1
+        let nextLayout = (contentHidden, tabsHidden, barHidden, webOnly, tabIndex, compact)
         if let last = lastShellLayout, last == nextLayout { return }
         lastShellLayout = nextLayout
         content.view.isHidden = contentHidden
         tabsOverlay.isHidden = tabsHidden
         let animated = !UIAccessibility.isReduceMotionEnabled && view.window != nil
+        if compactBottom.isActive != compact {
+            (compact ? expandedBottom : compactBottom).isActive = false
+            (compact ? compactBottom : expandedBottom).isActive = true
+            tabsOverlay.isUserInteractionEnabled = !compact
+            tabsOverlay.accessibilityElementsHidden = compact
+            UIView.animate(withDuration: animated ? 0.32 : 0, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.tabsOverlay.alpha = compact ? 0 : 1
+                self.view.layoutIfNeeded()
+            }
+        }
         if barTargetHidden != barHidden {
             barTargetHidden = barHidden
             bar.view.layer.removeAllAnimations()
@@ -282,6 +320,246 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
 #if DEBUG
 // Exercises the real SwiftUI/UIKit field and bridge in the simulator, without external catalog calls.
 extension MoraRootViewController {
+    #if targetEnvironment(simulator)
+    /// Simulate a device rotation with the same full player still on screen.
+    @MainActor private func checkPartyRotation(_ controller: UIViewController, folder: URL, name: String) async throws {
+        guard let window = controller.view.window, let scene = window.windowScene else { throw NativeShellError.page }
+        let portrait = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: .portrait)
+        defer { if window.bounds.width > window.bounds.height { scene.requestGeometryUpdate(portrait) } }
+        for landscape in [true, false] {
+            let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+            scene.requestGeometryUpdate(UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask))
+            func ready() -> Bool {
+                guard controller.view.window === window, !controller.isBeingDismissed else { return false }
+                let size = controller.view.bounds.size
+                return (size.width > size.height) == landscape && (controller.traitCollection.verticalSizeClass == .compact) == landscape
+            }
+            for _ in 0..<60 {
+                if ready() { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard ready() else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(700))
+            guard ready() else { throw NativeShellError.page }
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            guard let data = image.pngData() else { throw NativeShellError.page }
+            try data.write(to: folder.appendingPathComponent(name + (landscape ? "-party.png" : "-portrait.png")))
+        }
+    }
+
+    @MainActor private func checkWaveNetwork() async {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let result = folder.appendingPathComponent("wave-network-check.txt")
+        let downloads = NativeDownloadManager.shared
+        let queue = NativeQueueController.shared
+        let host = NativeMixHost.shared
+        var status = "boot"
+        var detail = ""
+        let observe = shell.$banner.compactMap { $0 }.sink { detail = $0 }
+        defer { observe.cancel() }
+        func wait(_ label: String, _ seconds: Int, _ ready: () -> Bool) async throws {
+            status = label
+            for _ in 0..<(seconds * 10) {
+                if ready() { return }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw URLError(.timedOut)
+        }
+        func checkDoubleNext(_ label: String) async throws {
+            status = label
+            let target = queue.index + 2
+            guard queue.entries.indices.contains(target), let epoch = host.snapshot["epoch"] as? Int else { throw NativeShellError.page }
+            let entry = queue.entries[target].entryId
+            let taps = (0..<2).map { _ in Task { @MainActor in await host.onRemoteNext?() } }
+            for tap in taps { guard await tap.value == true else { throw NativeShellError.page } }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            // Each select rebuilds the audio renderer and increments its epoch.
+            guard queue.index == target, host.snapshot["entryId"] as? String == entry,
+                  host.snapshot["epoch"] as? Int == epoch + 1, host.snapshot["playing"] as? Bool == true else { throw NativeShellError.page }
+        }
+        do {
+            try await wait("native server", 40) { self.shell.sharedLibrary && self.shell.ui.loaded }
+            let file = folder.appendingPathComponent("saved.wav")
+            let fileB = folder.appendingPathComponent("saved-b.wav")
+            let provider = NativeServerApp.root.appendingPathComponent("data/rotor-fixture.wav")
+            try NativeProbeWave.make(track: 0, seconds: 24).write(to: file)
+            try NativeProbeWave.make(track: 1, seconds: 24).write(to: fileB)
+            try NativeProbeWave.make(track: 1, seconds: 8).write(to: provider)
+            let ids = ["edge-a", "edge-b"]
+            for id in ids { downloads.installPlaybackFile(id == ids[0] ? file : fileB, id: id, duration: 24) }
+            let original = shell.offline
+            defer {
+                shell.setNetworkFixture(original)
+                queue.waveFixture = nil
+                for id in ids { downloads.removePlaybackFile(id) }
+                try? FileManager.default.removeItem(at: file)
+                try? FileManager.default.removeItem(at: fileB)
+                try? FileManager.default.removeItem(at: provider)
+            }
+            var rotorCalls = 0, onlineLookups = 0
+            var rotorCancelled = false
+            queue.waveFixture = { path, body in
+                if path == "/api/providers/yandex/wave" {
+                    rotorCalls += 1
+                    if rotorCalls == 1 {
+                        do { try await Task.sleep(nanoseconds: 40_000_000_000) }
+                        catch { rotorCancelled = true; throw error }
+                    }
+                    return ["items": (1...4).map { ["trackId": "rotor-\($0)"] }]
+                }
+                guard path == "/api/mobile/native-sources" else { return nil }
+                let entries = body["entries"] as? [[String: Any]] ?? []
+                let items = entries.map { row -> [String: Any] in
+                    var item = row
+                    let id = row["trackId"] as? String ?? ""
+                    if ids.contains(id) && body["offlineOnly"] as? Bool != true { onlineLookups += 1 }
+                    item["mixingAllowed"] = false
+                    item["duration"] = ids.contains(id) ? 24.0 : 8.0
+                    var source: [String: Any] = ["kind": "upload", "trackId": id]
+                    if !ids.contains(id) { source["serverPath"] = "/data/rotor-fixture.wav" }
+                    item["source"] = source
+                    return item
+                }
+                // Missing library metadata must not hide a completed native job.
+                return ["items": items.filter { !ids.contains($0["trackId"] as? String ?? "") },
+                        "settings": ["enabled": false]]
+            }
+            var state = NativeDownloadsState()
+            try state.receiveNative(downloads.list())
+            let list = state.downloaded(in: [], byId: [:]) { downloads.localFile($0) != nil }.filter { ids.contains($0.id) }
+            guard list.count == 2, list.allSatisfy({ $0.ok }) else { throw NativeShellError.page }
+            for index in [0, 1] {
+                shell.setNetworkFixture(index == 0)
+                status = "start download \(index)"
+                try await shell.playDownload(list, at: index)
+                try await wait("download identity \(index)", 5) {
+                    queue.currentEntry?.trackId == list[index].id && host.snapshot["playing"] as? Bool == true &&
+                    host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+                }
+                guard queue.entries.map(\.trackId) == list.map(\.id), onlineLookups == 0 else { throw NativeShellError.page }
+                if index == 0 && ProcessInfo.processInfo.arguments.contains("--party-check") {
+                    let before = queue.entries.map(\.entryId)
+                    let position = (host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0
+                    NativeLyricsService.shared.installFixture(list[index].id, NativeLyricsResult(
+                        status: "synced", lines: (0..<12).map { NativeLyricLine(time: Double(2 * $0), text: "На волне \($0 + 1)") },
+                        plain: "", source: nil))
+                    defer { NativeLyricsService.shared.removeFixtures() }
+                    try await wait("mini player", 4) { self.shell.miniTitle != nil }
+                    guard let window = view.window, let scene = window.windowScene,
+                          let delegate = UIApplication.shared.delegate as? AppDelegate,
+                          delegate.application(.shared, supportedInterfaceOrientationsFor: window) == .portrait else {
+                        throw NativeShellError.page
+                    }
+                    shell.openPlayer()
+                    try await wait("full player", 4) {
+                        guard let sheet = self.presentedViewController as? NativePlayerHostingController else { return false }
+                        return sheet.view.window != nil && !sheet.isBeingPresented
+                    }
+                    guard let sheet = presentedViewController as? NativePlayerHostingController else { throw NativeShellError.page }
+                    let model = sheet.rootView.model
+                    try await wait("centered offline heading", 4) {
+                        model.offline && model.visualHeadingMidX > 0 && abs(model.visualHeadingMidX - model.visualHeaderMidX) <= 0.5
+                    }
+                    status = "party rotation"
+                    try await checkPartyRotation(sheet, folder: folder, name: "native-playback")
+                    guard presentedViewController === sheet, sheet.rootView.model === model,
+                          host.snapshot["entryId"] as? String == before.first, host.snapshot["playing"] as? Bool == true,
+                          ((host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0) > position,
+                          queue.entries.map(\.entryId) == before else { throw NativeShellError.page }
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeLeft))
+                    try await wait("landscape before closing", 4) { sheet.traitCollection.verticalSizeClass == .compact && sheet.transitionCoordinator == nil }
+                    model.close("close")
+                    try await wait("return to portrait mini player", 4) {
+                        self.presentedViewController == nil && self.shell.miniTitle != nil && window.bounds.height > window.bounds.width &&
+                        delegate.application(.shared, supportedInterfaceOrientationsFor: window) == .portrait
+                    }
+                    guard host.snapshot["playing"] as? Bool == true, host.snapshot["entryId"] as? String == before.first else {
+                        throw NativeShellError.page
+                    }
+                }
+            }
+            try await queue.command("pause")
+            status = "stalled rotor"
+            let start = ProcessInfo.processInfo.systemUptime
+            _ = try await shell.executeNativePlaybackCommand("wave", ["source": "yandex"])
+            guard rotorCancelled, ProcessInfo.processInfo.systemUptime - start < 10,
+                  let local = queue.currentEntry, ids.contains(local.trackId),
+                  queue.waveSource == "yandex", host.snapshot["playing"] as? Bool == true else { throw NativeShellError.page }
+            try await wait("prepared online tail", 19) {
+                queue.entries.dropFirst().first?.trackId == "rotor-1" && rotorCalls >= 2
+            }
+            guard host.snapshot["entryId"] as? String == local.entryId else { throw NativeShellError.page }
+            try await wait("natural transition", 45) {
+                queue.currentEntry?.trackId == "rotor-1" && host.snapshot["playing"] as? Bool == true &&
+                host.snapshot["entryId"] as? String == queue.currentEntry?.entryId
+            }
+            let oldNext = queue.entries.first { $0.trackId == "rotor-2" }?.entryId
+            queue.retuneWave(source: "yandex", basis: queue.waveBasis)
+            try await wait("retuned current track", 4) {
+                queue.currentEntry?.trackId == "rotor-2" && queue.currentEntry?.entryId != oldNext &&
+                host.snapshot["entryId"] as? String == queue.currentEntry?.entryId && host.snapshot["playing"] as? Bool == true
+            }
+            if ProcessInfo.processInfo.arguments.contains("--liked-download-check") {
+                try await checkDoubleNext("wave double next")
+                // Exercise the same shell entry point as the button in NativeTrackListView.
+                let selected = 37
+                var shown = (0..<108).compactMap { NativeTrack(["id": "test-row-\($0)", "title": "Песня \($0)"]) }
+                shown[selected - 2] = list[1]
+                shown[selected - 1] = list[0]
+                shown[selected] = list[1]
+                var waitedForSelection = false
+                var tailRequested = false
+                let fixture = queue.waveFixture
+                queue.waveFixture = { path, body in
+                    if path == "/api/mobile/native-sources",
+                       let row = (body["entries"] as? [[String: Any]])?.first, let id = row["trackId"] as? String {
+                        if id == list[1].id { waitedForSelection = true }
+                        if id.hasPrefix("test-row-") { tailRequested = true }
+                        if id == list[1].id || id.hasPrefix("test-row-") {
+                            try await Task.sleep(nanoseconds: 5_000_000_000)
+                            return ["items": []]
+                        }
+                    }
+                    return try await fixture?(path, body)
+                }
+                let tappedAt = ProcessInfo.processInfo.systemUptime
+                shell.play(shown, at: selected, type: "liked", label: "Любимое")
+                try await wait("liked local playback", 4) {
+                    queue.currentEntry?.trackId == list[1].id && host.snapshot["playing"] as? Bool == true &&
+                    host.snapshot["entryId"] as? String == queue.currentEntry?.entryId &&
+                    ((host.snapshot["position"] as? NSNumber)?.doubleValue ?? 0) > 0.02
+                }
+                let progressMs = Int((ProcessInfo.processInfo.systemUptime - tappedAt) * 1000)
+                guard !waitedForSelection, tailRequested, queue.waveSource == nil, queue.index == selected,
+                      queue.entries.map(\.trackId) == shown.map(\.id) else { throw NativeShellError.page }
+                queue.waveFixture = fixture
+                shell.setNetworkFixture(true)
+                // The second Previous has the same track ID as the first selection, but a different queue entry.
+                for index in [selected - 1, selected - 2] {
+                    status = "liked offline previous \(index)"
+                    guard MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled,
+                          await host.onRemotePrevious?() == true,
+                          queue.index == index, host.snapshot["playing"] as? Bool == true,
+                          host.snapshot["entryId"] as? String == queue.entries[index].entryId else { throw NativeShellError.page }
+                }
+                try await checkDoubleNext("liked offline double next")
+                try Data("passed likedProgressMs=\(progressMs) waveDoubleNext=passed likedDoubleNext=passed".utf8)
+                    .write(to: folder.appendingPathComponent("liked-playback-check.txt"), options: .atomic)
+            }
+            status = "passed"
+        } catch {
+            let snapshot = host.snapshot
+            let progress = ["playing", "preparing", "failed", "count", "position", "ended"].map {
+                "\($0)=\(snapshot[$0] ?? "-")"
+            }.joined(separator: " ")
+            status = "failed at \(status): \(error.localizedDescription) \(detail) queue=\(queue.entries.count) index=\(queue.index) matched=\(snapshot["entryId"] as? String == queue.currentEntry?.entryId) \(progress)"
+        }
+        try? Data(status.utf8).write(to: result, options: .atomic)
+    }
+    #endif
+
     @MainActor private func checkNativeUI() async {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // The empty-library backup fixture must not open the first-run restore alert over later checks.
@@ -300,9 +578,15 @@ extension MoraRootViewController {
         }
         func descendants(_ v: UIView) -> [UIView] { [v] + v.subviews.flatMap(descendants) }
         func capture(_ name: String) throws {
-            let window = view.window!
+            // Full-screen presentation can detach the presenting controller's view.
+            var visible: UIViewController = self
+            while let next = visible.presentedViewController { visible = next }
+            guard let window = visible.viewIfLoaded?.window ?? viewIfLoaded?.window else {
+                throw NSError(domain: "NativeUI", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing window for " + name])
+            }
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-            try image.pngData()!.write(to: folder.appendingPathComponent(name + ".png"))
+            guard let data = image.pngData() else { throw NativeShellError.page }
+            try data.write(to: folder.appendingPathComponent(name + ".png"))
         }
         var report: [String: Any] = [:]
         do {
@@ -320,6 +604,34 @@ extension MoraRootViewController {
             try await wait { self.shell.sharedLibrary }
             try await Task.sleep(for: .seconds(1))
             try capture("native-home")
+            try await Task.sleep(for: .milliseconds(900))
+            try capture("native-home-motion")
+            // Hidden tabs retain full-height scroll views. Follow the actual hit-test path.
+            let surface = content!.view!
+            var target = surface.hitTest(CGPoint(x: surface.bounds.midX, y: surface.bounds.midY), with: nil)
+            var vertical: UIScrollView?
+            while let current = target {
+                if let candidate = current as? UIScrollView, candidate.bounds.height > 300 {
+                    vertical = candidate
+                    break
+                }
+                target = current.superview
+            }
+            guard let scroll = vertical else { throw NativeShellError.page }
+            let rest = scroll.contentOffset
+            for (name, distance) in [("native-home-scroll", 180.0), ("native-home-pull", -210.0)] {
+                scroll.setContentOffset(CGPoint(x: rest.x, y: rest.y + CGFloat(distance)), animated: false)
+                try await Task.sleep(for: .milliseconds(180))
+                try capture(name)
+                report[name] = scroll.contentOffset.y - rest.y
+            }
+            scroll.setContentOffset(rest, animated: false)
+            shell.select(.library)
+            try await wait { self.shell.ui.path == "/library" && self.shell.activeTab == .library }
+            try await Task.sleep(for: .seconds(1))
+            try capture("native-library")
+            shell.select(.home)
+            try await wait { self.shell.ui.path == "/" }
             _ = try await web.evaluateJavaScript("window.__nativePagesOriginal=window.moraNativeUi;window.__nativePageCalls=[];window.moraNativeUi=async(n,a)=>{if(n==='backup'||n==='page'&&/^#\\/(settings|downloads|sound|backups|sources|import|yandex-playlists|smart-playlists|smart-playlist|duplicates|statistics|diagnostics|wave)(?:[?]|$)/.test(location.hash)){window.__nativePageCalls.push(n+':'+location.hash+':'+JSON.stringify(a||{}));throw Error('Native screen requested the page');}return window.__nativePagesOriginal(n,a);};0")
             let originalSettings = try await NativeServerApp.request("GET", "/api/settings")
             let originalAutomix = (originalSettings["automix"] as? [String: Any])?["enabled"] as? Bool ?? true
@@ -439,6 +751,8 @@ extension MoraRootViewController {
             report["search"] = "typed MORA through UIKit into SwiftUI and bridge; no automatic focus"
             try capture("native-search")
             view.endEditing(true)
+            shell.catalogFixtureLinked = true
+            defer { shell.catalogFixtureLinked = false }
             shell.catalog.installSearchFixture("yandex", [
                 "session": "native-yandex-fixture",
                 "tracks": [["id": "fixture", "title": "Native Song", "artist": "Native Artist", "album": "Native Album", "duration": 180.0, "explicit": true, "ok": true]],
@@ -447,6 +761,7 @@ extension MoraRootViewController {
                 "more": false,
             ])
             _ = shell.receive(["path": "/search", "loaded": true, "wave": ["yandex": true]])
+            try require(shell.ui.wave.yandex, "Catalog fixture missing native Yandex connection")
             shell.searchSource = "yandex"; shell.searchQuery = "Каталог"
             try await wait { self.shell.catalog.recordedSearchQueries.contains("Каталог") }
             let yandexPageCalls = try await web.evaluateJavaScript("window.__yandexSearchPageCalls || 0") as? Int ?? -1
@@ -466,6 +781,10 @@ extension MoraRootViewController {
             try await Task.sleep(for: .seconds(1))
             try require(shell.nativeContentVisible && shell.screen == .page, "Artist fell back to a web page")
             try capture("native-catalog-artist")
+            let fixtureURL = "https://example.invalid/fixture-portrait.jpg"
+            shell.rememberPortrait(fixtureURL, name: "Fixture Artist", feed: .yandex, path: "/catalog/artist/77")
+            try require(shell.portrait("fixture artist", feed: .yandex) == fixtureURL, "Profile photo missing in home cache")
+            try require(shell.portrait("fixture artist", feed: .duo) == nil, "Profile photo leaked across catalogs")
             shell.go("/catalog/album/88")
             try await wait { self.shell.ui.path == "/catalog/album/88" }
             try await Task.sleep(for: .seconds(1))
@@ -480,6 +799,7 @@ extension MoraRootViewController {
             try capture("native-versions")
             presentedViewController?.dismiss(animated: false)
             try await wait { self.presentedViewController == nil }
+            shell.catalogFixtureLinked = false
             report["catalog"] = "native Yandex search, artist, album and version sheet rendered with fixtures"
             shell.go("/")
             try await wait { self.shell.ui.path == "/" }
@@ -503,7 +823,7 @@ extension MoraRootViewController {
             report["wavePage"] = "native wave page builder rendered from the queue slice without a page description"
             let player = NativePlayerModel(host: shell.host!)
             player.installVisualFixture()
-            let sheet = UIHostingController(rootView: NativePlayerView(model: player))
+            let sheet = NativePlayerHostingController(rootView: NativePlayerView(model: player))
             sheet.overrideUserInterfaceStyle = .dark
             sheet.modalPresentationStyle = .pageSheet
             player.controller = sheet
@@ -524,6 +844,10 @@ extension MoraRootViewController {
             player.playbackMode("automix")
             try await wait { !player.changingMode }
             try require(player.actionError == nil && !player.modes.automix, "AutoMix did not save settings")
+            let mixSettings = try await NativeServerApp.request("GET", "/api/settings")
+            let savedMix = mixSettings["automix"] as? [String: Any]
+            try require(savedMix?["enabled"] as? Bool == false && savedMix?["crossfadeEnabled"] as? Bool == true,
+                        "Turning AutoMix off must activate ordinary crossfade")
             try capture("native-player-modes")
             NativeLyricsService.shared.installFixture("visual-a", NativeLyricsResult(
                 status: "synced",
@@ -542,6 +866,13 @@ extension MoraRootViewController {
             player.visualShowLyrics = true
             try await Task.sleep(for: .seconds(1))
             try capture("native-player-lyrics")
+            #if targetEnvironment(simulator)
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                try await checkPartyRotation(sheet, folder: folder, name: "native-player")
+                try require(sheet.rootView.model === player && player.visualShowLyrics, "Lost portrait player after rotation")
+                report["party"] = "native landscape lyrics and return to portrait on the same visual fixture"
+            }
+            #endif
             player.visualShowLyrics = false
             NativeLyricsService.shared.removeFixtures()
             report["player"] = "visual mixing fixture, native lyrics panel and animated queue; real shuffle, repeat all/one and AutoMix passed"
@@ -745,6 +1076,7 @@ final class NativeShellStore: ObservableObject {
     let nowPlaying = NativeNowPlayingBadgeState()
     let imports = NativeImportState()
     let smart = NativeSmartState()
+    var pendingYandexWarm: Task<Void, Never>?
     let wave = NativeWaveState()
     let catalog = NativeCatalogState()
     let diagnostics = NativeDiagnosticsState()
@@ -756,13 +1088,13 @@ final class NativeShellStore: ObservableObject {
     /// The route on screen: the page's, or the one native just asked for (until the page confirms it).
     @Published private(set) var path = "/"
     @Published var activeTab: NativeTab = .home
-    @Published var tabPaths: [NativeTab: [String]] = [.home: [], .library: [], .search: []]
+    @Published var tabPaths: [NativeTab: [String]] = [.home: [], .library: [], .search: [], .settings: []]
     @Published private(set) var onlineEpoch = 0
     @Published private(set) var shown = UserDefaults.standard.object(forKey: "mora.nativeShell") as? Bool ?? true
     @Published private(set) var player = NativePlayerState()
     @Published private(set) var artwork: UIImage?
     @Published private(set) var ambientColor: Color = .moraMint
-    @Published private(set) var artistPhotos: [String: String] = [:]
+    @Published private var profiles: [String: MoraArtistProfile] = [:]
     @Published var banner: String?
     @Published var catalogPreview: NativeCatalogPreview?
     weak var webView: WKWebView?
@@ -773,7 +1105,11 @@ final class NativeShellStore: ObservableObject {
     private var userPickedSearchSource = false
     private var artworkKey = ""
     private var ambientKey = ""
-    private var fetchingArtistPhotos = false
+    private var libraryArtistPaths: [String: String] = [:]
+    private var artistRequests: [String: Task<MoraArtistProfile?, Never>] = [:]
+    private var artistNavigation: Task<Void, Never>?
+    private var artistPrefetch: Task<Void, Never>?
+    private var artistMisses: [String: Date] = [:]
     private var bannerTask: DispatchWorkItem?
     private var reactions = NativeReactionOutbox()
     private var sendingReactions = false
@@ -877,11 +1213,26 @@ final class NativeShellStore: ObservableObject {
     @Published var searchScope = "all"
     @Published var waveSource: NativeWaveSource?
     @Published var waveSettingsOpen = false
+    @Published private(set) var homeBasis: NativeQueueController.WaveBasis?
+    @Published private(set) var homeFilters = NativeWaveState.Filters()
+    @Published private(set) var waveResetBusy = false
+    @Published private(set) var canUndoWave = false
+    private var undoWaveTask: Task<Void, Never>?
+    private var priorWave: (source: String, request: Int, basis: NativeQueueController.WaveBasis?, filters: NativeWaveState.Filters?, resetBasis: Bool)?
+    private var filterRead = 0
     /// «Добавить в плейлист» from a track menu or a selection: the sheet picks a playlist for these tracks.
     @Published var playlistTarget: [NativeTrack] = []
     /// No usable network path: online searches and streams fail, downloads still play.
     @Published private(set) var offline = false
     private let network = NWPathMonitor()
+    #if DEBUG
+    // A simulator fixture has no credentials. Keep the override in memory and
+    // scoped to the catalog test, independently of native account polling.
+    fileprivate var catalogFixtureLinked = false
+    #if targetEnvironment(simulator)
+    fileprivate func setNetworkFixture(_ value: Bool) { offline = value }
+    #endif
+    #endif
     private var nativeYandexLinked: Bool?
     private var nativeYandexLinkChecked = false
     private var yandexLinkChecking = false
@@ -898,7 +1249,7 @@ final class NativeShellStore: ObservableObject {
             library
                 .filter { $0.lastPlayedAt > 0 && $0.ok }
                 .sorted { $0.lastPlayedAt == $1.lastPlayedAt ? $0.id < $1.id : $0.lastPlayedAt > $1.lastPlayedAt }
-                .prefix(4)
+                .prefix(24)
         )
         recentLibraryTracks = Array(library.suffix(24).reversed())
         likedArtists = Array(Set(cachedLiked.map { NativeArtistStation.primaryArtist($0.artist).lowercased() }.filter { !$0.isEmpty }))
@@ -921,6 +1272,16 @@ final class NativeShellStore: ObservableObject {
             if artists.count >= 10 { break }
         }
         favoriteArtists = artists
+        var paths: [String: String] = [:]
+        for track in library where !track.catalogArtists.isEmpty {
+            let feed: MoraFeed = track.provider == "yandex" ? .yandex : track.provider == "soundcloud" ? .soundcloud : .duo
+            for link in track.catalogArtists {
+                let key = profileKey(link.title, feed: feed)
+                if let path = paths[key], path != link.path { paths[key] = "" }
+                else { paths[key] = link.path }
+            }
+        }
+        libraryArtistPaths = paths
         artistStations = NativeArtistStation.build(Array(byId.values))
         var coversMap: [String: [String]] = [:]
         for p in playlists {
@@ -938,37 +1299,142 @@ final class NativeShellStore: ObservableObject {
         prefetchArtistPhotosIfNeeded()
     }
 
-    private func prefetchArtistPhotosIfNeeded() {
-        guard ui.wave.yandex, !offline, !fetchingArtistPhotos, let yandex = catalog.yandex else { return }
-        var candidates: [String] = []
-        var seen = Set<String>()
-        for name in artistStations.map(\.artist) + favoriteArtists.map(\.name) {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, artistPhotos[trimmed] == nil, seen.insert(trimmed.lowercased()).inserted else { continue }
-            candidates.append(trimmed)
-            if candidates.count >= 8 { break }
-        }
-        guard !candidates.isEmpty else { return }
-        fetchingArtistPhotos = true
-        Task { @MainActor [weak self] in
-            defer { self?.fetchingArtistPhotos = false }
-            var found: [String: String] = [:]
-            for name in candidates {
-                guard let self, self.ui.wave.yandex, !self.offline else { break }
-                if let res = try? await yandex.search(name, page: 0, type: "artist"),
-                   let first = (res["artists"] as? [[String: Any]])?.first,
-                   let img = first["imageUrl"] as? String, !img.isEmpty {
-                    found[name] = img
+    var discoveryFeed: MoraFeed {
+        MoraFeed.resolve(UserDefaults.standard.string(forKey: "mora.discovery.source") ?? "duo", linked: ui.wave.yandex)
+    }
+
+    private func profileKey(_ name: String, feed: MoraFeed) -> String {
+        feed.rawValue + ":" + MoraArtistProfile.key(name)
+    }
+
+    func portrait(_ name: String, feed: MoraFeed? = nil) -> String? {
+        profiles[profileKey(name, feed: feed ?? discoveryFeed)]?.portrait
+    }
+
+    func rememberPortrait(_ url: String, name: String, feed: MoraFeed, path: String) {
+        guard !url.isEmpty, let id = path.split(separator: "/").last,
+              MoraFeed.artistPath(["artistId": String(id)], catalog: feed.catalogs[0]) == path else { return }
+        let key = profileKey(name, feed: feed)
+        if let known = libraryArtistPaths[key], known != path { return }
+        if let existing = profiles[key], existing.path != path || existing.portrait == url { return }
+        if profiles.count >= 72, let victim = profiles.keys.first { profiles[victim] = nil }
+        profiles[key] = MoraArtistProfile(path: path, portrait: url)
+        artistMisses[key] = nil
+    }
+
+    func prefetchArtistPhotosIfNeeded() {
+        artistPrefetch?.cancel()
+        guard !offline else { return }
+        let feed = discoveryFeed
+        let names = artistStations.prefix(8).map(\.artist) + favoriteArtists.prefix(10).map(\.name)
+        artistPrefetch = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            var seen = Set<String>()
+            let unique = names.filter { seen.insert(MoraArtistProfile.key($0)).inserted }
+            // Limit parallel lookups and avoid blocking the whole arc on one slow catalog call.
+            await withTaskGroup(of: Void.self) { group in
+                for (index, name) in unique.enumerated() {
+                    if index >= 3 { await group.next() }
+                    guard !Task.isCancelled else { break }
+                    group.addTask { @MainActor [weak self] in
+                        guard let self, !Task.isCancelled, self.discoveryFeed == feed, !self.offline else { return }
+                        _ = await self.profile(name, feed: feed)
+                    }
                 }
             }
-            guard let self, !found.isEmpty else { return }
-            var updated = self.artistPhotos
-            var changed = false
-            for (k, v) in found where updated[k] != v {
-                updated[k] = v
-                changed = true
+        }
+    }
+
+    @MainActor private func profile(_ name: String, feed: MoraFeed) async -> MoraArtistProfile? {
+        let key = profileKey(name, feed: feed)
+        let known = libraryArtistPaths[key].flatMap { $0.isEmpty ? nil : $0 }
+        if let hit = profiles[key], hit.portrait != nil, known == nil || hit.path == known { return hit }
+        if let running = artistRequests[key] { return await running.value }
+        if let date = artistMisses[key], Date().timeIntervalSince(date) < 60 { return profiles[key] }
+        let request = Task<MoraArtistProfile?, Never> { @MainActor [weak self] in
+            guard let self, !self.offline else { return nil }
+            do {
+                switch feed {
+                case .yandex:
+                    guard self.ui.wave.yandex, let client = self.catalog.yandex else { return nil }
+                    if let known, let id = known.split(separator: "/").last {
+                        let photos = await client.artistPhotos(ids: [String(id)])
+                        if let url = photos[String(id)] { return MoraArtistProfile(path: known, portrait: url) }
+                    }
+                    let data = try await client.search(name, page: 0, type: "artist")
+                    guard let match = MoraArtistProfile.match(name, feed: feed, rows: data["artists"] as? [[String: Any]] ?? []),
+                          known == nil || known == match.path else { return nil }
+                    if match.portrait == nil, let id = match.path.split(separator: "/").last {
+                        let photos = await client.artistPhotos(ids: [String(id)])
+                        if let url = photos[String(id)] { return MoraArtistProfile(path: match.path, portrait: url) }
+                    }
+                    return match
+                case .duo, .soundcloud:
+                    let rows: [[String: Any]]
+                    if known != nil { rows = [] }
+                    else if feed == .soundcloud {
+                        guard let client = self.catalog.soundcloud else { return nil }
+                        rows = try await client.search(name)
+                    } else {
+                        guard let client = self.catalog.publicCatalog else { return nil }
+                        rows = try await client.search(name, kind: "song")
+                    }
+                    guard let match = known.map({ MoraArtistProfile(path: $0, portrait: nil) }) ?? MoraArtistProfile.match(name, feed: feed, rows: rows),
+                          let id = match.path.split(separator: "/").last else { return nil }
+                    let page: [String: Any]
+                    if feed == .soundcloud, let client = self.catalog.soundcloud {
+                        page = try await client.artist(String(id))
+                    } else if feed == .duo, let client = self.catalog.publicCatalog {
+                        page = try await client.artist(String(id))
+                    } else { return nil }
+                    guard let title = page["title"] as? String,
+                          MoraArtistProfile.key(title) == MoraArtistProfile.key(name) else { return nil }
+                    return MoraArtistProfile(path: match.path, portrait: page["coverUrl"] as? String)
+                }
+            } catch { return nil }
+        }
+        artistRequests[key] = request
+        let result = await request.value
+        artistRequests[key] = nil
+        // A page opened during prefetch can already have supplied the canonical portrait.
+        if let hit = profiles[key], hit.portrait != nil, known == nil || hit.path == known { return hit }
+        if let result {
+            if profiles.count >= 72, let victim = profiles.keys.first { profiles[victim] = nil }
+            profiles[key] = result
+        }
+        if result?.portrait == nil {
+            if artistMisses.count >= 72 { artistMisses.removeAll() }
+            artistMisses[key] = Date()
+        }
+        return result
+    }
+
+    func openArtist(_ name: String, feed: MoraFeed? = nil) {
+        let selected = feed ?? discoveryFeed
+        let initial = discoveryFeed
+        let encoded = Self.catalogPathComponent(name)
+        artistNavigation?.cancel()
+        if offline {
+            go("/artist/" + encoded)
+            return
+        }
+        let key = profileKey(name, feed: selected)
+        if let route = libraryArtistPaths[key], !route.isEmpty {
+            openCatalog(route, title: name, cover: profiles[key]?.path == route ? profiles[key]?.portrait : nil, isArtist: true)
+            return
+        }
+        let origin = path
+        artistNavigation = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await self.profile(name, feed: selected)
+            guard !Task.isCancelled, self.path == origin, self.discoveryFeed == initial,
+                  selected != .yandex || self.ui.wave.yandex else { return }
+            if let result {
+                self.openCatalog(result.path, title: name, cover: result.portrait, isArtist: true)
+            } else {
+                self.pickSearchSource(selected.rawValue)
+                self.go("/search?q=\(encoded)&src=\(selected.rawValue)&type=artist")
             }
-            if changed { self.artistPhotos = updated }
         }
     }
 
@@ -1088,8 +1554,9 @@ final class NativeShellStore: ObservableObject {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.flushReactions() }
         network.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
-                guard let self, (path.status != .satisfied) != self.offline else { return }
-                self.offline.toggle()
+                let offline = path.status != .satisfied
+                guard let self, offline != self.offline else { return }
+                self.offline = offline
                 if !self.offline {
                     self.catalog.resetNetworkBreakers()
                     self.onlineEpoch &+= 1
@@ -1099,7 +1566,7 @@ final class NativeShellStore: ObservableObject {
                     self.show("Сеть снова доступна")
                 }
                 self.sendNetwork()
-                Task { @MainActor in NativeQueueController.shared.handleNetworkChange(offline: self.offline) }
+                NativeQueueController.shared.handleNetworkChange(offline: offline)
             }
         }
         network.start(queue: DispatchQueue(label: "ru.mora.network"))
@@ -1112,6 +1579,7 @@ final class NativeShellStore: ObservableObject {
 
     @MainActor private func syncQueueControllerState() {
         let qc = NativeQueueController.shared
+        if homeBasis != qc.waveBasis { homeBasis = qc.waveBasis }
         let playing = qc.isWave && player.playing && qc.currentEntry?.entryId == player.entryId
         // The page's snapshot knows nothing about the Swift queue: only override what the controller owns.
         if !qc.entries.isEmpty {
@@ -1131,7 +1599,7 @@ final class NativeShellStore: ObservableObject {
             nextUi.wave.active = qc.waveSource.flatMap(NativeWaveSource.init(rawValue:))
             nextUi.wave.playing = playing
         }
-        if let cur = qc.currentEntry, let track = byId[cur.trackId] {
+        if let cur = qc.currentEntry, let track = byId[cur.trackId] ?? qc.downloadedTrack(cur.trackId) {
             let pos = NativeMixHost.shared.active ? player.position : (qc.restoredPosition > 0 ? qc.restoredPosition : player.position)
             nextUi.now = NativeNow(id: track.id, title: track.title, artist: track.artist, label: qc.context.label,
                                    cover: track.cover, playing: player.playing, entryId: cur.entryId,
@@ -1195,18 +1663,77 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    /// The wave sheet closed: a tuning change means the next wave must be built from scratch.
-    @MainActor func waveSettingsDismissed() {
-        guard wave.consumeChange() else { return }
-        if NativeQueueController.shared.resetForNewSettings() {
-            queue = []
-            ui.now = nil
+    @MainActor func refreshWaveFilters() async {
+        filterRead &+= 1
+        let read = filterRead
+        if let result = try? await NativeServerApp.request("GET", "/api/settings"),
+           let value = result["wave"] as? [String: Any], read == filterRead {
+            let filters = NativeWaveState.Filters(value)
+            if homeFilters != filters { homeFilters = filters }
         }
-        ui.wave.active = nil
-        ui.wave.playing = false
-        ui.wave.loading = false
-        ui.wave.error = nil
-        show("Новая волна соберётся с этими настройками")
+    }
+
+    @MainActor func waveSettingsDismissed(request: Int) {
+        let sources = wave.changedSources
+        guard wave.consumeChange() else { return }
+        let qc = NativeQueueController.shared
+        if request == qc.waveRequestId, let source = qc.waveSource, sources.contains(source) {
+            qc.retuneWave(source: source, basis: qc.waveBasis)
+        }
+        canUndoWave = false
+        Task { await refreshWaveFilters() }
+    }
+
+    @MainActor func resetWave(_ source: String, basis: Bool, filters: Bool, undo: Bool = false) {
+        let qc = NativeQueueController.shared
+        guard !waveResetBusy, !qc.waveLoading else { return }
+        let old = priorWave
+        if undo && (old?.request != qc.waveRequestId || old?.source != source) {
+            canUndoWave = false
+            return
+        }
+        let resetBasis = undo ? old?.resetBasis == true : basis
+        let resetFilters = undo ? old?.filters != nil : filters
+        let initialBasis = qc.waveSource == source ? qc.waveBasis : nil
+        let request = qc.waveRequestId
+        waveResetBusy = true
+        Task { @MainActor in
+            defer { waveResetBusy = false }
+            do {
+                var previous: NativeWaveState.Filters?
+                if resetFilters {
+                    await refreshWaveFilters()
+                    previous = homeFilters
+                    let target: NativeWaveState.Filters = undo ? (old?.filters ?? .init()) : .init()
+                    let patch = target.patch(yandex: source == "yandex")
+                    let raw = try await NativeServerApp.request("PUT", "/api/settings", body: ["wave": patch])
+                    filterRead &+= 1
+                    if let updated = raw["wave"] as? [String: Any] { homeFilters = .init(updated) }
+                    else { await refreshWaveFilters() }
+                }
+                guard qc.waveRequestId == request else { return }
+                let nextBasis = resetBasis ? (undo ? old?.basis : nil) : initialBasis
+                qc.retuneWave(source: source, basis: nextBasis)
+                if waveSettingsOpen {
+                    _ = wave.consumeChange()
+                    waveSettingsOpen = false
+                }
+                undoWaveTask?.cancel()
+                canUndoWave = !undo
+                priorWave = undo ? nil : (source, qc.waveRequestId, initialBasis, previous, resetBasis)
+                if !undo {
+                    undoWaveTask = Task { @MainActor in
+                        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                        canUndoWave = false
+                        priorWave = nil
+                    }
+                }
+            } catch { show("Не удалось сбросить настройки волны") }
+        }
+    }
+
+    @MainActor func undoWaveReset() {
+        if let source = priorWave?.source { resetWave(source, basis: false, filters: false, undo: true) }
     }
 
     /// A snapshot from the page (main thread). Returns whether the shell is on screen.
@@ -1216,6 +1743,9 @@ final class NativeShellStore: ObservableObject {
     }
 
     func updateYandexConnection(_ linked: Bool) {
+        #if DEBUG
+        guard !catalogFixtureLinked else { return }
+        #endif
         yandexLinkVersion &+= 1
         if linked && (!nativeYandexLinkChecked || nativeYandexLinked != true) { checkNewYandexLikes() }
         nativeYandexLinkChecked = true
@@ -1226,7 +1756,7 @@ final class NativeShellStore: ObservableObject {
         syncDefaultSearchSource(yandexLinked: linked)
         if !linked && waveSource == .yandex { waveSource = nil }
         catalog.clearYandex()
-        if linked { prefetchArtistPhotosIfNeeded() }
+        prefetchArtistPhotosIfNeeded()
     }
 
     private func refreshYandexLink() {
@@ -1247,7 +1777,24 @@ final class NativeShellStore: ObservableObject {
         return (trackId, savedIds.contains(trackId), reaction(trackId))
     }
 
+    private var pendingCatalogTrack: (provider: String, external: String, id: String)?
+
+    func isCurrentCatalogRow(_ act: NativePageAct?) -> Bool {
+        guard let track = act?.catalogTrack else { return false }
+        if let local = track["libraryTrackId"] as? String, isCurrentTrack(local) { return true }
+        let provider = (track["audioProvider"] as? String) ?? (track["provider"] as? String) ?? "yandex"
+        guard let external = (track["externalId"] ?? track["id"]) as? String else { return false }
+        if let local = localCatalogTrack(provider: provider, externalId: external) {
+            return isCurrentTrack(local.trackId)
+        }
+        guard let pending = pendingCatalogTrack, pending.provider == provider, pending.external == external else { return false }
+        return isCurrentTrack(pending.id)
+    }
+
     @MainActor func registerOptimisticCatalogTrack(id: String, raw: [String: Any], provider: String) {
+        if let external = (raw["externalId"] ?? raw["id"]) as? String {
+            pendingCatalogTrack = (provider, external, id)
+        }
         guard byId[id] == nil else { return }
         var dict: [String: Any] = [
             "id": id,
@@ -1271,7 +1818,7 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
-    @MainActor func ensureCatalogTrack(_ track: [String: Any], provider: String, priority: Int = 0, awaitRefresh: Bool = true) async throws -> String {
+    @MainActor func ensureCatalogTrack(_ track: [String: Any], provider: String, priority: Int = 0, awaitRefresh: Bool = true, batch: Bool = false) async throws -> String {
         let externalId = (track["externalId"] as? String) ?? (track["id"] as? String) ?? ""
         if let known = track["libraryTrackId"] as? String, !known.isEmpty, byId[known]?.ok == true { return known }
         if !externalId.isEmpty, let local = localCatalogTrack(provider: provider, externalId: externalId), byId[local.trackId]?.ok == true {
@@ -1292,6 +1839,7 @@ final class NativeShellStore: ObservableObject {
             guard let id = res["trackId"] as? String, !id.isEmpty else { throw NativeLibraryActions.Failure(message: "Не удалось подготовить трек") }
             trackId = id
         }
+        if batch { return trackId }
         if awaitRefresh {
             try? await refreshLibraryAfterMutation()
         } else {
@@ -1331,6 +1879,7 @@ final class NativeShellStore: ObservableObject {
 
         let first = ordered.removeFirst()
         let firstProvider = (first["audioProvider"] as? String) ?? (first["provider"] as? String) ?? "yandex"
+        if firstProvider == "yandex" { primeYandex([first], tapped: true) }
         let firstId = try await ensureCatalogTrack(first, provider: firstProvider, priority: 0, awaitRefresh: false)
         guard gen == catalogPlayGeneration else { return }
         try await NativeQueueController.shared.play(trackIds: [firstId], at: 0, context: context)
@@ -1356,10 +1905,11 @@ final class NativeShellStore: ObservableObject {
                 for item in chunk {
                     guard gen == self.catalogPlayGeneration else { return }
                     let p = (item["audioProvider"] as? String) ?? (item["provider"] as? String) ?? "yandex"
-                    if let tid = try? await self.ensureCatalogTrack(item, provider: p, priority: 2) {
+                    if let tid = try? await self.ensureCatalogTrack(item, provider: p, priority: 2, batch: true) {
                         ids.append(tid)
                     }
                 }
+                if !ids.isEmpty { try? await self.refreshLibraryAfterMutation() }
                 if !ids.isEmpty,
                    gen == self.catalogPlayGeneration,
                    NativeQueueController.shared.context == context,
@@ -1387,6 +1937,11 @@ final class NativeShellStore: ObservableObject {
         let kind = args["kind"] as? String ?? ""
         let provider = (track["audioProvider"] as? String) ?? (track["provider"] as? String) ?? "yandex"
         let externalId = (track["externalId"] as? String) ?? (track["id"] as? String) ?? ""
+
+        if kind == "album", let path = NativeCatalogState.albumPath(for: track, provider: provider) {
+            go(path)
+            return true
+        }
 
         if (kind == "like" || kind == "dislike"), provider == "yandex",
            localCatalogTrack(provider: "yandex", externalId: externalId) == nil,
@@ -1605,6 +2160,9 @@ final class NativeShellStore: ObservableObject {
         }
         var next = NativeUiState(value)
         if sharedLibrary, let nativeYandexLinked { next.wave.yandex = nativeYandexLinked }
+        #if DEBUG
+        if catalogFixtureLinked { next.wave.yandex = true }
+        #endif
         if next.loaded && !ui.loaded && (!sharedLibrary || librarySnapshot != nil) { offerBackupRestore() }
         let widgetChanged = value["library"] != nil || value["playlists"] != nil || Self.trackChanged(ui.now, next.now)
         if next.loaded && !ui.loaded && offline { sendNetwork() } // a page that (re)loaded without a network
@@ -1703,7 +2261,10 @@ final class NativeShellStore: ObservableObject {
                 _ = try await call(name, args, timeout: 60)
             } catch {
                 if Self.isCancelled(error) { return }
-                MoraPlaybackJournal.record("native.page.failure", ["command": name])
+                var fields: [String: Any] = ["command": name]
+                if case NativeMediaHTTP.Failure.transport(let code) = error { fields["transportCode"] = code }
+                if case NativeMediaHTTP.Failure.http(let status) = error { fields["httpStatus"] = status }
+                MoraPlaybackJournal.record("native.page.failure", fields)
                 show(error.localizedDescription)
             }
         }
@@ -1714,7 +2275,11 @@ final class NativeShellStore: ObservableObject {
         switch name {
         case "wave":
             let source = args["source"] as? String ?? "own"
-            try await qc.startWave(source: source, offline: offline)
+            if qc.waveSource == source, qc.waveBasis != nil, !qc.waveLoading, qc.waveError == nil {
+                try await qc.command("toggle")
+            } else {
+                try await qc.startWave(source: source, offline: offline)
+            }
             return true
         case "artistRadio":
             let artist = (args["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1745,6 +2310,11 @@ final class NativeShellStore: ObservableObject {
             let action = args["action"] as? String ?? ""
             let entry = args["entry"] as? String ?? ""
             try await qc.editQueue(action: action, entryId: entry, after: args["after"] as? String)
+            return true
+        case "open":
+            guard args["to"] as? String == "album", let id = args["id"] as? String,
+                  let album = localTrackLinks(id: id)?.album else { return false }
+            go(album)
             return true
         case "playbackMode":
             let mode = args["mode"] as? String ?? ""
@@ -1781,6 +2351,11 @@ final class NativeShellStore: ObservableObject {
         }
     }
 
+    private func bridgeDestination(_ stack: [String], tab: NativeTab) -> String {
+        guard let last = stack.last else { return NativeRoute.root(tab) }
+        return MoraPreference.resolve(last) == nil ? last : "/settings"
+    }
+
     func navigationBinding(for tab: NativeTab) -> Binding<[String]> {
         Binding(
             get: { self.tabPaths[tab] ?? [] },
@@ -1788,7 +2363,7 @@ final class NativeShellStore: ObservableObject {
                 guard self.tabPaths[tab] != newStack else { return }
                 self.tabPaths[tab] = newStack
                 guard self.activeTab == tab else { return }
-                let next = newStack.last ?? NativeRoute.root(tab)
+                let next = self.bridgeDestination(newStack, tab: tab)
                 if self.path != next {
                     self.catalogPreview = nil
                     self.path = next
@@ -1803,6 +2378,11 @@ final class NativeShellStore: ObservableObject {
         if next.isEmpty || next == "/" {
             activeTab = .home
             tabPaths[.home] = []
+            return
+        }
+        if next == "/settings" {
+            activeTab = .settings
+            tabPaths[.settings] = []
             return
         }
         if next == "/library" {
@@ -1830,12 +2410,13 @@ final class NativeShellStore: ObservableObject {
     }
 
     func go(_ path: String) {
+        artistNavigation?.cancel()
         presenter?.view.endEditing(true)
         if path == "/wave" { waveSettingsOpen = true; return }
         let url = URLComponents(string: path)
         if let query = url?.queryItems?.first(where: { $0.name == "q" })?.value { searchQuery = String(query.prefix(200)) }
         if path.hasPrefix("/yandex") { searchSource = "yandex" }
-        else if let source = url?.queryItems?.first(where: { $0.name == "src" })?.value, ["all", "local", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
+        else if let source = url?.queryItems?.first(where: { $0.name == "src" })?.value, ["all", "local", "duo", "ytmusic", "youtube", "soundcloud", "yandex"].contains(source) { searchSource = source }
         if let scope = url?.queryItems?.first(where: { $0.name == "type" })?.value, ["all", "track", "artist", "album", "playlist"].contains(scope) { searchScope = scope }
         let next = path.components(separatedBy: "?")[0]
         if next != catalogPreview?.path { catalogPreview = nil }
@@ -1853,10 +2434,29 @@ final class NativeShellStore: ObservableObject {
     func select(_ tab: NativeTab) {
         UIAccessibility.post(notification: .screenChanged, argument: nil)
         catalogPreview = nil
+        let resume = tab != activeTab && tab == .settings && tabPaths[tab]?.isEmpty == false
         activeTab = tab
-        tabPaths[tab] = []
         navHistory.removeAll()
-        go(NativeRoute.root(tab))
+        if resume {
+            presenter?.view.endEditing(true)
+            path = bridgeDestination(tabPaths[tab] ?? [], tab: tab)
+            pending = (path, Date())
+            run("go", ["path": path])
+        } else {
+            tabPaths[tab] = []
+            go(NativeRoute.root(tab))
+        }
+    }
+
+    @MainActor func playDownload(_ list: [NativeTrack], at index: Int) async throws {
+        guard list.indices.contains(index), list[index].ok else { throw NativeShellError.page }
+        guard sharedLibrary else {
+            play(list, at: index, type: "library", label: "Загрузки", id: "downloads")
+            return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        try await NativeQueueController.shared.play(trackIds: list.map(\.id), at: index,
+            context: .init(type: "library", id: "downloads", label: "Загрузки"))
     }
 
     func play(_ list: [NativeTrack], at index: Int, type: String, label: String, id: String? = nil) {
@@ -1886,7 +2486,7 @@ final class NativeShellStore: ObservableObject {
         if var stack = tabPaths[activeTab], !stack.isEmpty {
             stack.removeLast()
             tabPaths[activeTab] = stack
-            let previous = stack.last ?? NativeRoute.root(activeTab)
+            let previous = bridgeDestination(stack, tab: activeTab)
             if navHistory.last == self.path || !navHistory.isEmpty { navHistory.removeLast() }
             self.path = previous
             pending = (previous, Date())
@@ -1920,14 +2520,14 @@ final class NativeShellStore: ObservableObject {
         react(id: track.id, value: value)
     }
     func reaction(_ id: String) -> Int { reactions.pending[id] ?? byId[id]?.reaction ?? 0 }
-    func react(id: String, value: Int) {
+    func react(id: String, value: Int, queueEntry: NativeQueueController.Entry? = nil) {
         guard !id.isEmpty, id.utf8.count <= 512, [-1, 0, 1].contains(value) else { return }
         reactions.set(id, value)
         byId[id]?.reaction = value
         if let index = library.firstIndex(where: { $0.id == id }) { library[index].reaction = value }
         rebuildLibraryCaches()
         if sharedLibrary && value != 0 {
-            Task { @MainActor in NativeQueueController.shared.sendYandexReactionFeedback(trackId: id, value: value) }
+            Task { @MainActor in NativeQueueController.shared.sendYandexReactionFeedback(trackId: id, value: value, entry: queueEntry) }
         }
         flushReactions()
     }
@@ -2041,8 +2641,9 @@ final class NativeShellStore: ObservableObject {
             }
             return
         }
-        host.playerState { [weak self] result in
-            guard let self, case .success(let value) = result else { return }
+        host.playerState(includeQueue: false) { [weak self] result in
+            guard let self, case .success(let value) = result,
+                  NativeMixTimeline.currentHostUpdate(value, latest: NativeMixHost.shared.snapshot) else { return }
             Task { @MainActor in NativeQueueController.shared.syncFromHost(value) }
             let next = NativePlayerState(value)
             let metaChanged = next.trackId != self.player.trackId || next.entryId != self.player.entryId || next.title != self.player.title || next.artist != self.player.artist || next.playing != self.player.playing || next.active != self.player.active
@@ -2077,6 +2678,7 @@ final class NativeShellStore: ObservableObject {
     }
 
     @MainActor func nativePlaybackChanged(_ state: [String: Any], ended: Bool) {
+        guard NativeMixTimeline.currentHostUpdate(state, latest: NativeMixHost.shared.snapshot) else { return }
         NativeQueueController.shared.syncFromHost(state)
         // The mini player and the lock-screen widget read `player`: keep them current in the foreground too.
         var next = NativePlayerState(state)
@@ -2123,6 +2725,8 @@ final class NativeShellStore: ObservableObject {
 
     var nativePlaying: Bool { host?.active == true && player.active }
     func isCurrentTrack(_ id: String) -> Bool { nativePlaying ? player.trackId == id : ui.now?.id == id }
+    @Published var homeScrolled = false
+    var compactDock: Bool { homeScrolled && screen == .home && miniTitle != nil }
     var miniTitle: String? { nativePlaying ? player.title : ui.now?.title }
     var miniArtist: String { nativePlaying ? player.artist : ui.now?.artist ?? "" }
     var miniPlaying: Bool { nativePlaying ? player.playing : ui.now?.playing == true }
@@ -2144,12 +2748,12 @@ final class NativeShellStore: ObservableObject {
     func next() {
         if nativePlaying, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            if MainActor.assumeIsolated({ NativeQueueController.shared.repeatsWaveTrack }) { run("next") }
+            if MainActor.assumeIsolated({ NativeQueueController.shared.handlesNext }) { run("next") }
             else { host.command("nexttrack", source: "player") { [weak self] _ in self?.refreshPlayer() } }
         } else { run("next") }
     }
     func previous() {
-        if nativePlaying, let host {
+        if nativePlaying, !sharedLibrary, let host {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             host.command("previoustrack", source: "player") { [weak self] _ in self?.refreshPlayer() }
         } else { run("playerCommand", ["action": "previoustrack"]) }
@@ -2366,6 +2970,7 @@ struct NativeCover: View {
     var embedded: String? = nil
     var monogram: String? = nil
     var aspectSquare: Bool = false
+    var topAligned: Bool = false
     @State private var loaded: UIImage?
     @State private var retryTick = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2401,7 +3006,7 @@ struct NativeCover: View {
                 Color.clear.aspectRatio(1, contentMode: .fit)
                     .overlay { artwork }
             } else {
-                artwork.frame(width: size, height: size)
+                artwork.frame(width: size, height: size, alignment: topAligned ? .top : .center)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -2498,13 +3103,13 @@ struct NativeShellContent: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             screen
-                .overlay(alignment: .bottom) {
+                .overlay(alignment: .top) {
                     if let text = store.banner {
                         Text(text).font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
                             .padding(.horizontal, 16).padding(.vertical, 10)
                             .moraGlass(Capsule())
-                            .padding(.horizontal, 20).padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .padding(.horizontal, 20).padding(.top, 12)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                             .allowsHitTesting(false)
                             .accessibilityHidden(true) // announced when it appears
                     }
@@ -2526,16 +3131,12 @@ struct NativeShellContent: View {
         .preferredColorScheme(scheme)
         .environmentObject(store)
         .sheet(isPresented: $store.waveSettingsOpen) {
-            NavigationStack {
-                NativePageView(waveSource: Binding(get: { store.waveSource ?? store.ui.wave.preferred }, set: { store.waveSource = $0 }))
-                    .onDisappear { store.waveSettingsDismissed() }
-            }
-            .environmentObject(store)
-            .tint(.moraMint)
-            .presentationDetents([.fraction(0.72), .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(Color.moraBackground)
-            .preferredColorScheme(scheme)
+            MoraGlowWaveSheet()
+                .environmentObject(store)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Color.black)
+                .presentationCornerRadius(34)
+                .preferredColorScheme(.dark)
         }
     }
     @ViewBuilder private var screen: some View {
@@ -2548,10 +3149,16 @@ struct NativeShellContent: View {
                     NavigationStack(path: store.navigationBinding(for: tab)) {
                         tabRootView(for: tab)
                             .navigationDestination(for: String.self) { destination in
-                                destinationView(for: destination)
+                                if let section = MoraPreference.resolve(destination) {
+                                    NativeSettingsView(section: section)
+                                } else {
+                                    destinationView(for: destination)
+                                }
                             }
                     }
                     .opacity(active ? 1 : 0)
+                    .offset(y: active || reduceMotion ? 0 : 6)
+                    .animation(reduceMotion ? nil : (active ? .smooth(duration: 0.26).delay(0.085) : .easeOut(duration: 0.095)), value: active)
                     .allowsHitTesting(active)
                     .accessibilityHidden(!active)
                     .zIndex(active ? 1 : 0)
@@ -2564,6 +3171,9 @@ struct NativeShellContent: View {
         case .home: NativeHomeView()
         case .library: NativeLibraryView()
         case .search: NativeSearchView()
+        case .settings:
+            if store.sharedLibrary { MoraSettingsHome() }
+            else if store.activeTab == .settings { NativePageView(routePath: "/settings") }
         }
     }
     @ViewBuilder private func destinationView(for route: String) -> some View {
@@ -2578,7 +3188,7 @@ struct NativeShellContent: View {
         case .page:
             if store.sharedLibrary && NativeShellStore.ownScreens.contains(route) {
                 switch route {
-                case "/settings": NativeSettingsView()
+                case "/settings": MoraSettingsHome()
                 case "/sources": NativeSourcesView()
                 case "/downloads": NativeDownloadsView()
                 case "/sound": NativeSoundView()
@@ -2601,12 +3211,16 @@ extension NativeTab {
         case .home: return ("Главная", "house")
         case .library: return ("Медиатека", "books.vertical")
         case .search: return ("Поиск", "magnifyingglass")
+        case .settings: return ("Настройки", "gearshape")
         }
     }
 }
 
 /// System tabs with the native mini player above them.
 struct NativeShellBar: View {
+    @ObservedObject private var station = StationSelection.shared
+    private var playing: Bool { station.playback?.playing ?? store.miniPlaying }
+    private var artist: String { station.changedTrack ? station.playback?.artist ?? "" : store.miniArtist }
     @ObservedObject var store: NativeShellStore
     @ObservedObject private var themeManager = MoraThemeManager.shared
     @State private var dragOffset: CGFloat = 0
@@ -2614,8 +3228,14 @@ struct NativeShellBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 8) {
-            if let title = store.miniTitle { mini(title) }
+        HStack(spacing: 7) {
+            if store.compactDock { dockButton(.home, "house.fill", "Главная") }
+            if let title = store.miniTitle { mini(station.changedTrack ? station.playback?.title ?? title : title) }
+            if store.compactDock { dockButton(.settings, "gearshape", "Настройки") }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: store.compactDock)
+        .onChange(of: store.player.entryId) { _, id in
+            if station.device != nil && !id.isEmpty && station.entry != id { station.clear() }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // the bar keeps its height; screens scale fully
         .foregroundStyle(Color.moraTextPrimary)
@@ -2624,15 +3244,27 @@ struct NativeShellBar: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: store.miniPlaying)
     }
 
+    private func dockButton(_ tab: NativeTab, _ icon: String, _ label: String) -> some View {
+        Button {
+            store.homeScrolled = false
+            store.select(tab)
+        } label: {
+            Image(systemName: icon).font(.title3).frame(width: 50, height: 50)
+                .background(Color.moraSurface, in: Circle()).moraGlass(Circle())
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityLabel(label)
+    }
+
     private func mini(_ title: String) -> some View {
         HStack(spacing: 10) {
             Button { store.openPlayer() } label: {
                 HStack(spacing: 10) {
-                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 40, radius: 20, image: store.nativePlaying ? store.artwork : nil)
+                    NativeCover(url: store.nativePlaying ? nil : store.ui.now?.cover, size: 42, radius: 9, image: store.nativePlaying && !station.changedTrack ? store.artwork : nil)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title.isEmpty ? "MORA" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if !store.miniArtist.isEmpty {
-                            Text(store.miniArtist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+                        if !artist.isEmpty {
+                            Text(artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
@@ -2641,28 +3273,36 @@ struct NativeShellBar: View {
             }
             .buttonStyle(MoraPressStyle())
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title), \(store.miniArtist)")
+            .accessibilityLabel("\(title), \(artist)")
             .accessibilityHint("Открыть плеер")
-            Button { store.togglePlayback() } label: {
-                Image(systemName: store.miniPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.title3).frame(width: 44, height: 44)
+            Button { if !station.route(playing ? "pause" : "play") { store.togglePlayback() } } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace)).font(.title3).frame(width: 44, height: 44)
             }
             .buttonStyle(MoraPressStyle())
-            .accessibilityLabel(store.miniPlaying ? "Пауза" : "Играть")
-            Button { store.next() } label: {
-                Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+            .accessibilityLabel(playing ? "Пауза" : "Играть")
+            if !store.compactDock {
+                Button { if !station.route("nexttrack") { store.next() } } label: {
+                    Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+                }
+                .buttonStyle(MoraPressStyle())
+                .accessibilityLabel("Следующий")
             }
-            .buttonStyle(MoraPressStyle())
-            .accessibilityLabel("Следующий")
         }
         .padding(.leading, 8).padding(.trailing, 6)
         .frame(minHeight: 56)
         .overlay(alignment: .bottom) {
-            if store.nativePlaying {
+            if let remote = station.playback {
+                if remote.duration > 0 {
+                    ProgressView(value: min(remote.duration, remote.position), total: remote.duration).tint(.moraMint)
+                }
+            } else if store.nativePlaying {
                 NativeMiniProgressBar(progress: store.playbackProgress)
             }
         }
-        .clipShape(Capsule())
-        .moraGlass(Capsule())
+        .background(LinearGradient(colors: [store.ambientColor.opacity(0.32), Color.moraSurface.opacity(0.95)], startPoint: .leading, endPoint: .trailing))
+        .background(Color.moraBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .moraGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .offset(x: dragOffset, y: verticalDrag)
         .highPriorityGesture(
             DragGesture(minimumDistance: 16, coordinateSpace: .global)
@@ -2677,8 +3317,8 @@ struct NativeShellBar: View {
                 }
                 .onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) {
-                        if value.translation.width < -55 { store.next() }
-                        else if value.translation.width > 55 { store.previous() }
+                        if value.translation.width < -55 { if !station.route("nexttrack") { store.next() } }
+                        else if value.translation.width > 55 { if !station.route("previoustrack") { store.previous() } }
                     } else if value.translation.height < -24 {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         store.openPlayer()

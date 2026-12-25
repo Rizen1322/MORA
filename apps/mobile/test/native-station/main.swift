@@ -1,6 +1,7 @@
 import Foundation
 
-let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+// Match NativeStationFiles.root, including the directory flag on Foundation for Linux.
+let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
 defer { try? FileManager.default.removeItem(at: root) }
 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 let file = root.appendingPathComponent("one.media")

@@ -41,6 +41,7 @@ export interface YandexAudioSubstitutes {
  * This implementation does not use the newer encrypted-file endpoint. */
 const LEGACY_MP3_SALT = 'XGRlBW9FXlekgbPrRHuSiA';
 const MAX_AUDIO_BYTES = 128 * 1024 * 1024;
+class InvalidSubstitute extends Error {}
 
 export const isYandexTrackId = (id: string): boolean => /^(?:\d+|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})(?::\d+)?$/i.test(id);
 
@@ -266,7 +267,7 @@ export class YandexAudio {
         return media;
       } catch (error) {
         if (signal?.aborted) throw error;
-        resolver.failed(url);
+        if (error instanceof InvalidSubstitute) resolver.failed(url);
       }
     }
     return null;
@@ -288,7 +289,7 @@ export class YandexAudio {
           for (;;) {
             const { done, value } = await reader.read(); if (done) break;
             bytes += value.length;
-            if (bytes > MAX_AUDIO_BYTES) throw new Error('Восстановленный трек слишком большой');
+            if (bytes > MAX_AUDIO_BYTES) throw new InvalidSubstitute('Восстановленный трек слишком большой');
             await out.writeFile(value);
           }
         } finally { await out.close(); await reader.cancel().catch(() => {}); }
@@ -323,7 +324,9 @@ export class YandexAudio {
       }
       if (!r.ok || !r.body) {
         await r.body?.cancel();
-        throw new Error(`Восстановленный трек недоступен (HTTP ${r.status})`);
+        const message = `Восстановленный трек недоступен (HTTP ${r.status})`;
+        if (r.status === 404 || r.status === 410) throw new InvalidSubstitute(message);
+        throw new Error(message);
       }
       return r;
     }
@@ -336,7 +339,11 @@ export class YandexAudio {
     if (format.status === 'rejected') throw new Error(origin === 'yandex'
       ? 'Яндекс вернул файл, который не удалось декодировать' : 'Восстановленный трек не удалось декодировать');
     const probe = format.value;
-    this.validateAudio(probe, duration);
+    try { this.validateAudio(probe, duration); }
+    catch (error) {
+      if (origin === 'uncensored' && error instanceof Error) throw new InvalidSubstitute(error.message);
+      throw error;
+    }
     if (bytes.status === 'rejected') throw bytes.reason;
     const content = bytes.value;
     signal?.throwIfAborted();

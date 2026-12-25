@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { YandexProvider } from '../src/providers/yandex.ts';
 import { YandexCatalog } from '../src/providers/yandex-catalog.ts';
 import type { ProviderStore } from '../src/providers/base.ts';
-import type { Library } from '../src/library.ts';
+import type { Library, TrackRow } from '../src/library.ts';
 import type { AppConfig } from '../src/config.ts';
 
 function makeTrack(id: number, title = `Track ${id}`) {
@@ -35,6 +35,20 @@ function makeProvider(libOverrides: Partial<Library> = {}) {
 }
 
 describe('Yandex wave, feedback, and catalog improvements', () => {
+  it('scans for title matches only when the Wave can use a local recording', async () => {
+    const local = { id: 'existing', artist: 'Artist', title: 'Track 1', duration: 180, status: 'ok' } as TrackRow;
+    const all = vi.fn(() => [local]);
+    const { provider } = makeProvider({ all, get: id => id === local.id ? local : null });
+    vi.spyOn(provider as unknown as { call: (...args: unknown[]) => Promise<unknown> }, 'call')
+      .mockResolvedValue({ radioSessionId: 'sid', sequence: [{ track: makeTrack(1) }] });
+
+    expect((await provider.wave(null, [], { count: 1 })).items[0].trackId).toBe('local-1');
+    expect(all).not.toHaveBeenCalled();
+    provider.metadataOnlyImport = false;
+    expect((await provider.wave(null, [], { count: 1 })).items[0].trackId).toBe(local.id);
+    expect(all).toHaveBeenCalledTimes(1);
+  });
+
   it('previews recommendations without importing or modifying the active Wave buffer', async () => {
     const { provider, library } = makeProvider();
     const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
@@ -139,7 +153,8 @@ describe('Yandex wave, feedback, and catalog improvements', () => {
   });
 
   it('batches likes() /tracks requests in chunks of 100', async () => {
-    const { provider } = makeProvider();
+    const all = vi.fn(() => []);
+    const { provider } = makeProvider({ all });
     const internals = provider as unknown as { call: (...args: unknown[]) => Promise<unknown> };
     const trackBatches: number[] = [];
     vi.spyOn(internals, 'call').mockImplementation(async (_m, path, body) => {
@@ -158,6 +173,7 @@ describe('Yandex wave, feedback, and catalog improvements', () => {
     const items = await provider.likes();
     expect(items).toHaveLength(250);
     expect(trackBatches).toEqual([100, 100, 50]);
+    expect(all).not.toHaveBeenCalled();
   });
 
   it('skips /tracks/{id}/lyrics HTTP call when meta.lyricsInfo reports no lyrics available', async () => {
@@ -218,4 +234,31 @@ describe('Yandex wave, feedback, and catalog improvements', () => {
       imageUrl: 'https://avatars.yandex.net/1/400x400',
     }]);
   });
+});
+
+it('warms a single matching rotor without importing, consuming feedback or sharing across settings', async () => {
+  const { provider, library } = makeProvider();
+  const api = vi.spyOn(provider as unknown as { call: (...args: unknown[]) => Promise<unknown> }, 'call')
+    .mockResolvedValue({ radioSessionId: 'sid', sequence: [{ track: makeTrack(42) }] });
+  await provider.wave(null, [], { warmOnly: true });
+  expect(library.addRemote).not.toHaveBeenCalled();
+  await provider.wave(null, [], { count: 1 });
+  expect(api).toHaveBeenCalledTimes(1);
+  await provider.wave(null, [], { warmOnly: true });
+  await provider.wave(null, [], { count: 1, seeds: ['settingMood:happy'] });
+  expect(api).toHaveBeenCalledTimes(3);
+  provider.resetWaveSession();
+  await provider.wave(null, [], { count: 1 });
+  expect(api).toHaveBeenCalledTimes(4);
+});
+
+it('reuses the first saved-session response only for the same continuation', async () => {
+  const { provider } = makeProvider();
+  const api = vi.spyOn(provider as unknown as { call: (...args: unknown[]) => Promise<unknown> }, 'call')
+    .mockResolvedValue({ batchId: 'batch2', sequence: [{ track: makeTrack(42) }] });
+  await provider.wave('saved', ['1'], { warmOnly: true, batchId: 'batch1' });
+  const result = await provider.wave('saved', ['1'], { count: 1, batchId: 'batch1' });
+  expect(result.sessionId).toBe('saved');
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api.mock.calls[0][1]).toBe('/rotor/session/saved/tracks');
 });

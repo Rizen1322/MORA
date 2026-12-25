@@ -11,6 +11,8 @@ private func moraFreeString(_ value: UnsafeMutablePointer<CChar>?)
 
 @_silgen_name("mora_plan_json")
 private func moraPlan(_ bytes: UnsafePointer<UInt8>?, _ length: Int) -> UnsafeMutablePointer<CChar>?
+@_silgen_name("mora_levels_new")
+private func moraLevelsNew() -> UnsafeMutableRawPointer?
 @_silgen_name("mora_analysis_new")
 private func moraAnalysisNew(_ expectedFrames: Int) -> UnsafeMutableRawPointer?
 @_silgen_name("mora_analysis_push")
@@ -45,7 +47,18 @@ enum NativeRustAnalysis {
 
     static func analyzePCM(expectedFrames: Int, cancelled: @escaping () -> Bool = { false },
                            produce: ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]? {
-        guard !cancelled(), expectedFrames > 0, let handle = moraAnalysisNew(expectedFrames) else { return nil }
+        try stream(expectedFrames, cancelled, produce, levelsOnly: false)
+    }
+
+    static func levelsPCM(_ expectedFrames: Int, _ cancelled: @escaping () -> Bool,
+                          _ produce: ((UnsafeRawPointer, Int) throws -> Void) throws -> Void) throws -> [String: Any]? {
+        try stream(expectedFrames, cancelled, produce, levelsOnly: true)
+    }
+
+    private static func stream(_ expectedFrames: Int, _ cancelled: @escaping () -> Bool,
+                               _ produce: ((UnsafeRawPointer, Int) throws -> Void) throws -> Void,
+                               levelsOnly: Bool) throws -> [String: Any]? {
+        guard !cancelled(), expectedFrames > 0, let handle = levelsOnly ? moraLevelsNew() : moraAnalysisNew(expectedFrames) else { return nil }
         defer { moraAnalysisFree(handle) }
         try produce { buffer, count in
             guard moraAnalysisPush(handle, buffer.assumingMemoryBound(to: Float.self), count) else { throw Failure.invalidPCM }

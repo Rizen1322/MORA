@@ -16,7 +16,7 @@ state.soundcloud = nil // the fixtures below replace the native providers
 state.publicCatalog = nil
 state.yandex = nil
 var requests: [(String, String)] = []
-let track: [String: Any] = ["id": "tr1", "title": "Song", "artist": "Artist", "duration": 185.0, "coverUrl": "https://img/1"]
+let track: [String: Any] = ["id": "tr1", "title": "Song", "artist": "Artist", "duration": 185.0, "coverUrl": "https://img/1", "albumId": "43"]
 let request: NativeCatalogState.Request = { method, path, _ in
     requests.append((method, path))
     if path == "/api/catalog/yandex/artists/42?page=0&sort=year" {
@@ -71,6 +71,11 @@ check((firstTrackAct?["args"] as? [String: Any])?["index"] as? Int == 0, "track 
 let actions = popular[0]["actions"] as? [[String: Any]] ?? []
 check(actions.contains { ($0["act"] as? [String: Any]).flatMap { ($0["args"] as? [String: Any])?["kind"] as? String } == "queue" }, "queue action")
 check(actions.contains { ($0["act"] as? [String: Any]).flatMap { ($0["args"] as? [String: Any])?["kind"] as? String } == "save" }, "save action for unsaved tracks")
+check(actions.contains { $0["title"] as? String == "Версии трека" }, "track versions are available from the menu")
+check(actions.contains { $0["title"] as? String == "Перейти к альбому" }, "track menu can open a known album")
+check(NativeCatalogState.albumPath(for: track, provider: "yandex") == "/catalog/album/43", "the album action routes to its catalog entry")
+check(NativeCatalogState.albumPath(for: ["albumId": "MPREabcd1234"], provider: "youtube") == "/public/album/MPREabcd1234", "public album route")
+check(!((popular[1]["actions"] as? [[String: Any]] ?? []).contains { $0["title"] as? String == "Перейти к альбому" }), "tracks with no album do not get an album action")
 let albumsSection = rows(artistSections[2])
 check(albumsSection.count == 2, "album shelf and the more button")
 check((albumsSection[1]["act"] as? [String: Any])?["name"] as? String == "catalogMore", "more albums button")
@@ -277,7 +282,7 @@ let withPending = try await nativeState.page("/catalog/artist/42", request: fail
 let unsavedAfterReact = (rows(sections(withPending)[1])[1]["actions"] as? [[String: Any]] ?? []).map { ($0["title"] as? String) ?? "" }
 check(yandexFetchCount == fetchesAfterArtist && unsavedAfterReact.contains("Убрать лайк"), "external reaction applies from cache without refetch")
 
-try await nativeState.execute("catalogMore", ["id": "42"], request: failRequest)
+try await nativeState.completeArtistSection("catalogMore", args: ["id": "42"], request: failRequest)
 let afterMore = try await nativeState.page("/catalog/artist/42", request: failRequest, localLookup: lookup)
 let afterMoreAlbumRows = rows(sections(afterMore)[2])
 check(afterMoreAlbumRows.count == 1 && (afterMoreAlbumRows[0]["items"] as? [[String: Any]])?.count == 2, "native yandex catalogMore merges without duplicates")
@@ -453,3 +458,21 @@ do {
 } catch {}
 
 print("Native catalog: yandex/public/soundcloud native & JSC pages, public search, search pagination, local lookup, fixtures and id encoding passed")
+
+let parallelCatalog = NativeCatalogState()
+let sessions = try await withThrowingTaskGroup(of: String.self) { group in
+    for i in 0..<128 {
+        group.addTask {
+            let result = try await parallelCatalog.searchPublic(source: "youtube", query: "q-\(i)", request: { _, _, _ in
+                await Task.yield()
+                return ["items": []]
+            })
+            return result["session"] as? String ?? ""
+        }
+    }
+    var ids = Set<String>()
+    for try await id in group { ids.insert(id) }
+    return ids
+}
+check(sessions.count == 128 && !sessions.contains(""), "concurrent searches get independent sessions")
+check(sessions.filter { parallelCatalog.searchSession($0) != nil }.count == 24, "concurrent eviction stays bounded")

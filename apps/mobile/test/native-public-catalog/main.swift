@@ -157,6 +157,15 @@ let publicCatalog = NativePublicCatalog { req, _ in
     let body = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: Any]) ?? [:]
     if req.url?.path.contains("/browse") == true {
         let bid = body["browseId"] as? String ?? ""
+        if bid == "FEmusic_new_releases_albums" || bid == "FEmusic_charts" {
+            let releases = bid == "FEmusic_new_releases_albums"
+            let run: [String: Any] = ["text": "New", "navigationEndpoint": ["browseEndpoint": ["browseId": releases ? albumId : "VLPL1234567890"]]]
+            let card: [String: Any] = ["musicTwoRowItemRenderer": ["title": ["runs": [run]]]]
+            let section = releases ? ["gridRenderer": ["items": [card]]] : ["musicCarouselShelfRenderer": ["contents": [card]]]
+            let tabs = [["tabRenderer": ["content": ["sectionListRenderer": ["contents": [section]]]]]]
+            return (200, jsonData(["contents": ["singleColumnBrowseResultsRenderer": ["tabs": tabs]]]))
+        }
+        if bid == "VLPL1234567890" { return (200, jsonData(albumJson)) }
         if bid == artistId { return (200, jsonData(artistJson)) }
         if bid == albumId { return (200, jsonData(albumJson)) }
     }
@@ -165,6 +174,11 @@ let publicCatalog = NativePublicCatalog { req, _ in
     }
     return (404, Data())
 }
+
+let releases = try await publicCatalog.discovery(releases: true)
+let charts = try await publicCatalog.discovery(releases: false)
+check(releases.first?["id"] as? String == albumId, "release grid opens album")
+check(charts.first?["externalId"] as? String == "xyz12345678", "chart playlist expanded")
 
 let artist = try await publicCatalog.artist(artistId)
 check(artist["title"] as? String == "Test Artist", "artist title")

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { YandexLikesImport } from '../src/yandex-likes-import.ts';
 import { kvGet, kvSet, q } from '../src/db.ts';
+import { UnavailableYandexTrack } from '../src/providers/yandex.ts';
 import type { ExternalTrack } from '../src/providers/types.ts';
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -23,6 +24,8 @@ async function fixture(count = 6) {
       calls.push(track.externalId); active++; peak = Math.max(peak, active);
       try {
         await (gate ?? new Promise<void>((r) => setImmediate(r)));
+        if (track.externalId === 'unavailable') throw new UnavailableYandexTrack();
+        if (track.externalId === 'fault') throw new Error('network');
         if (failures) throw new Error('offline');
         if (!known.has(track.externalId)) known.set(track.externalId, a.services.lib.addRemote({ provider: 'yandex', externalId: track.externalId, title: track.externalId, artist: 'Fixture', duration: 180, meta: {} }).id);
         return known.get(track.externalId)!;
@@ -38,6 +41,15 @@ async function fixture(count = 6) {
 }
 
 describe('durable complete Yandex likes import', () => {
+  it('separates duplicate recordings, unavailable tracks and retryable failures', async () => {
+    const f = await fixture(1);
+    f.ids.push(f.ids[0], 'unavailable', 'fault');
+    f.job.start(); await f.job.settled();
+    expect(f.job.status()).toMatchObject({ total: 4, done: 1, skipped: 2, unavailable: 1, duplicates: 1, failed: 1 });
+    f.job.resume(true); await f.job.settled();
+    expect(f.calls.slice(4)).toEqual(['fault']);
+  });
+
   it('checks only new likes per account, retries failed metadata and queues downloads once', async () => {
     const f = await fixture(2);
     const enable = (autoLiked: boolean) => kvSet(f.a.services.db, 'settings', { version: 2, yandex: { autoImportLikes: true, importLikes: false }, downloads: { autoLiked } });

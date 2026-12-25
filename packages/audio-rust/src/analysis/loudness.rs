@@ -185,6 +185,7 @@ impl Decimator {
     }
 }
 pub struct AnalysisAccumulator {
+    levels_only: bool,
     meter: Meter,
     dec: Decimator,
     side_dec: Decimator,
@@ -204,6 +205,7 @@ impl AnalysisAccumulator {
     pub fn new(expected_seconds: f64) -> Self {
         let c = filter(SR, 150., false);
         Self {
+            levels_only: false,
             meter: Meter::new(),
             dec: Decimator::new(),
             side_dec: Decimator::new(),
@@ -221,6 +223,11 @@ impl AnalysisAccumulator {
             frames: 0,
             guard: false,
         }
+    }
+    pub(crate) fn for_levels() -> Self {
+        let mut acc = Self::new(0.);
+        acc.levels_only = true;
+        acc
     }
     pub fn push(&mut self, l: &[f32], r: &[f32]) -> Result<(), String> {
         if l.len() != r.len() {
@@ -245,6 +252,12 @@ impl AnalysisAccumulator {
     fn flush(&mut self) {
         let n = self.l.len();
         if n == 0 {
+            return;
+        }
+        if self.levels_only {
+            self.meter.push(&self.l, &self.r);
+            self.l.clear();
+            self.r.clear();
             return;
         }
         let (mut mp, mut lp, mut rp) = (0., 0., 0.);
@@ -294,6 +307,9 @@ impl AnalysisAccumulator {
         if self.frames == 0 {
             return Err("PCM contains no frames".into());
         }
+        if self.levels_only {
+            return Ok(json!({"loudness": self.meter.result()}));
+        }
         let per = |sums: &[f64]| {
             sums.iter()
                 .enumerate()
@@ -341,6 +357,13 @@ mod tests {
         let mut whole = AnalysisAccumulator::new(2.);
         whole.push(&l, &r).unwrap();
         let mut expected = whole.finish().unwrap();
+        let mut levels = AnalysisAccumulator::for_levels();
+        for (left, right) in l.chunks(8191).zip(r.chunks(8191)) {
+            levels.push(left, right).unwrap();
+        }
+        let measured = levels.finish().unwrap();
+        assert_eq!(measured["loudness"], expected["loudness"]);
+        assert!(measured.get("beat").is_none());
         expected.as_object_mut().unwrap().remove("elapsedMs");
         assert!(
             expected["warnings"]

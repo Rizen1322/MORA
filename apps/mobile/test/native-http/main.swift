@@ -1,5 +1,12 @@
 import Foundation
 
+enum NativeServerApp {
+    static func request(_ method: String, _ path: String, timeout: Double) async throws -> [String: Any] {
+        precondition(method == "GET" && path == "/api/mobile/yandex-credentials")
+        return ["token": "fixture", "apiBase": "https://api.music.yandex.net"]
+    }
+}
+
 actor PreparedQueueCheck {
     private var key = 700000
     private var entries: [String] = []
@@ -82,11 +89,48 @@ Task.detached {
             to: hlsFile, folder: root, ticket: NativePreparationTicket())
         let hls = try Data(contentsOf: hlsFile)
         precondition(hls == Data([1, 2, 3, 4, 5, 6]))
+        let windowFile = root.appendingPathComponent("hls-window.aac")
+        _ = try await loader.load(["kind": "hls", "url": base.appendingPathComponent("list-window.m3u8").absoluteString],
+            to: windowFile, folder: root, ticket: NativePreparationTicket())
+        let windowBytes = try Data(contentsOf: windowFile)
+        precondition(windowBytes == Data((0..<12).map { UInt8($0) }), "HLS segments must keep playlist order")
+        try FileManager.default.removeItem(at: windowFile)
+        let cancelledHLS = root.appendingPathComponent("hls-cancelled.aac")
+        do {
+            _ = try await loader.load(["kind": "hls", "url": base.appendingPathComponent("list-cancel.m3u8").absoluteString],
+                to: cancelledHLS, folder: root, ticket: NativePreparationTicket())
+            fatalError("A failed HLS segment did not fail its playlist")
+        } catch NativeMediaHTTP.Failure.http(404) {}
+        let media = root.appendingPathComponent("progressive.wav")
+        let pcm = root.appendingPathComponent("progressive.f32le")
+        let progressive = try await NativeQueuePreparation.produce(
+            ["kind": "direct", "url": base.appendingPathComponent("wave-progressive").absoluteString],
+            loader: loader, folder: root, downloaded: media, pcm: pcm, ticket: NativePreparationTicket(),
+            early: { _ in
+                let release = try? await client.data(base.appendingPathComponent("progressive-release"), ticket: NativePreparationTicket())
+                return release == Data("early".utf8)
+            }, grow: { _, _ in })
+        precondition(progressive.owned && progressive.frames == 6 * 48000, "Progressive WAV must start before EOF and decode every frame")
+        try FileManager.default.removeItem(at: media)
+        try FileManager.default.removeItem(at: pcm)
         let first = root.appendingPathComponent("first.bin")
         try await client.download(base.appendingPathComponent("body"), to: first, ticket: NativePreparationTicket())
         let expected = Data((0..<1024).map { UInt8($0 % 256) })
         let actual = try Data(contentsOf: first)
         precondition(actual == expected)
+        for path in ["prefix", "changed"] {
+            let url = base.appendingPathComponent(path)
+            let prefix = try await client.prefix(url, ticket: NativePreparationTicket())
+            precondition(prefix?.bytes.count == 65536)
+            let destination = root.appendingPathComponent("warm.bin")
+            var received = Data()
+            try await client.download(url, to: destination, ticket: NativePreparationTicket(),
+                                      sink: { received.append($0) }, prefix: prefix)
+            let bytes = try Data(contentsOf: destination)
+            let head = path == "changed" ? Data() : Data(repeating: 1, count: 65536)
+            precondition(received == bytes && bytes == head + Data(repeating: 2, count: 4))
+            try FileManager.default.removeItem(at: destination)
+        }
         let rangeFile = root.appendingPathComponent("range.bin")
         try await client.download(base.appendingPathComponent("range"), to: rangeFile,
             headers: ["Range": "bytes=8-15"], limit: 8, ticket: NativePreparationTicket())
@@ -99,6 +143,19 @@ Task.detached {
         let resumed = try Data(contentsOf: resumeFile)
         precondition(resumed == expected)
         try FileManager.default.removeItem(at: resumeFile)
+        for path in ["no-tag", "ignored-range", "different-bytes"] {
+            var decoded = Data()
+            do {
+                try await client.download(base.appendingPathComponent(path), to: resumeFile,
+                    limit: expected.count, ticket: NativePreparationTicket(), sink: { decoded.append($0) })
+                let bytes = try Data(contentsOf: resumeFile)
+                precondition(path != "different-bytes" && decoded == expected && bytes == expected)
+                try FileManager.default.removeItem(at: resumeFile)
+            } catch NativeMediaHTTP.Failure.invalidRange {
+                precondition(path == "different-bytes" && decoded == expected.prefix(512))
+                precondition(!FileManager.default.fileExists(atPath: resumeFile.path))
+            }
+        }
         let redirect = try await client.data(base.appendingPathComponent("redirect"), headers: ["Authorization": "Bearer fixture"], ticket: NativePreparationTicket())
         precondition(redirect == expected)
         do { _ = try await client.data(base.appendingPathComponent("missing"), ticket: NativePreparationTicket()); fatalError("HTTP status ignored") }
@@ -252,6 +309,9 @@ Task.detached {
         }
         let normalization = await upgradedGain.result()
         precondition(normalization == 8.0, "Disabling AutoMix removed loudness normalization")
+        let peaks = await NativeMixAnalysis.cachedPeaks(for: "B")
+        precondition(!peaks.isEmpty && peaks == (known["peaks"] as? [NSNumber])?.map(\.doubleValue),
+                     "The player must reuse the waveform from the native analysis")
         gainJob.cancel()
         let coverFolder = root.appendingPathComponent("cover")
         try FileManager.default.createDirectory(at: coverFolder, withIntermediateDirectories: true)

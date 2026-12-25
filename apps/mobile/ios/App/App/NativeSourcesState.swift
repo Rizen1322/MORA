@@ -54,12 +54,13 @@ struct NativeSourceAccount {
 struct NativeSourceLikes {
     let state: String, message: String
     let busy: Bool
-    let total: Int, done: Int, failed: Int, skipped: Int
+    let total: Int, done: Int, failed: Int, skipped: Int, duplicates: Int, unavailable: Int
     var active: Bool { state == "running" || state == "listing" }
     var finished: Bool { state == "done" || state == "cancelled" }
     var progress: Double? { total > 0 ? min(1, Double(done + failed + skipped) / Double(total)) : nil }
     var title: String {
         switch state {
+        case "running": return "Импортируем…"
         case "listing": return "Получаем коллекцию…"
         case "paused": return "На паузе"
         case "done": return "Готово"
@@ -75,6 +76,7 @@ struct NativeSourceLikes {
         self.state = state; message = raw["message"] as? String ?? ""; busy = raw["busy"] as? Bool == true
         func count(_ key: String) -> Int { max(0, (raw[key] as? NSNumber)?.intValue ?? 0) }
         total = count("total"); done = count("done"); failed = count("failed"); skipped = count("skipped")
+        duplicates = count("duplicates"); unavailable = count("unavailable")
     }
 }
 

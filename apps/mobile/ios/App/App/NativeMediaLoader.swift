@@ -1,6 +1,58 @@
 import CryptoKit
 import Foundation
 
+// Signed URLs stay in process and are never placed in the queue, logs or defaults.
+private actor YandexStartCache {
+    static let shared = YandexStartCache()
+    struct Key: Hashable {
+        let account: SHA256.Digest
+        let endpoint: URL
+        let quality: String
+    }
+    struct Entry {
+        let created: TimeInterval
+        let job: Task<URL, Error>
+        let ticket: NativePreparationTicket
+        var prefix: NativeMediaHTTP.Prefix?
+    }
+    private var entries: [Key: Entry] = [:]
+    private func prune() {
+        let cutoff = ProcessInfo.processInfo.systemUptime - 45
+        entries = entries.filter { $0.value.created > cutoff }
+    }
+    func warm(_ key: Key, http: NativeMediaHTTP, ticket: NativePreparationTicket,
+              resolve: @escaping () async throws -> URL) async {
+        prune()
+        guard entries[key] == nil else { return }
+        if entries.count >= 6, let oldest = entries.min(by: { $0.value.created < $1.value.created }) {
+            entries[oldest.key] = nil
+        }
+        let job = Task { try await resolve() }
+        let start = ProcessInfo.processInfo.systemUptime
+        entries[key] = Entry(created: start, job: job, ticket: ticket)
+        do {
+            let url = try await job.value
+            guard entries[key]?.created == start, !ticket.cancelled else { return }
+            let prefix = try? await http.prefix(url, ticket: ticket)
+            if entries[key]?.created == start { entries[key]?.prefix = prefix }
+        } catch {
+            if entries[key]?.created == start { entries[key] = nil }
+        }
+    }
+    func take(_ key: Key) async -> (url: URL, prefix: NativeMediaHTTP.Prefix?)? {
+        prune()
+        guard let entry = entries.removeValue(forKey: key) else { return nil }
+        // Join a recent lookup, but don't inherit a stalled prefetch's retries or connectivity wait.
+        let deadline = Task {
+            try await Task.sleep(nanoseconds: 750_000_000)
+            entry.job.cancel()
+        }
+        defer { deadline.cancel(); entry.ticket.cancel() } // Stop any unfinished prefix transfer.
+        guard let url = try? await entry.job.value else { return nil }
+        return (url, entry.prefix)
+    }
+}
+
 /// Source resolution and finite HLS assembly on the preparation queue only.
 final class NativeMediaLoader {
     enum Failure: Error { case source, encrypted, playlist }
@@ -22,15 +74,16 @@ final class NativeMediaLoader {
     }
     /// Exact, audited GitHub paths only. The server validates them too; this is defence in depth.
     static func substituteURLs(_ source: [String: Any]) -> [URL] {
-        guard let list = source["substitutes"] as? [String] else { return [] }
+        guard let list = source["substitutes"] as? [String],
+              let external = source["externalId"] as? String,
+              let base = external.components(separatedBy: ":").first, !base.isEmpty else { return [] }
         return list.compactMap { text in
             guard let url = URL(string: text), url.scheme == "https", url.user == nil, url.password == nil,
                   url.host == "raw.githubusercontent.com", url.port == nil || url.port == 443,
                   url.query == nil, url.fragment == nil else { return nil }
             let path = url.path
-            let allowed = path.range(of: "^/(?:Iakovyt/Yandex-Music-UnCensored-Data|Hazzz895/FckCensorData)/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
-                || path.range(of: "^/fcensor-data/FkCensorData_[0-9]{2}/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
-            return allowed ? url : nil
+            let allowed = path.range(of: "^/(?:Hazzz895/FckCensorData|fcensor-data/FkCensorData_[0-9]{2})/refs/heads/main/tracks/[0-9]{1,24}(?:\\.mp3)?$", options: .regularExpression) != nil
+            return allowed && url.deletingPathExtension().lastPathComponent == base ? url : nil
         }
     }
     func backgroundRequest(_ source: [String: Any], ticket: NativePreparationTicket) async throws -> URLRequest {
@@ -62,55 +115,94 @@ final class NativeMediaLoader {
         }
         let headers = source["headers"] as? [String: String] ?? [:]
         if kind == "yandex" {
-            // The server already verified the exact path with HEAD. If the transfer
-            // fails before any bytes reach a progressive sink, the normal stream still wins.
-            var delivered = false
-            var wrappedSink: ((Data) -> Void)?
-            if let sink { wrappedSink = { data in delivered = true; sink(data) } }
-            for candidate in Self.substituteURLs(source) {
-                do {
-                    try await http.download(candidate, to: destination, headers: [:], ticket: ticket, sink: wrappedSink)
-                    return destination
-                } catch {
-                    if ticket.cancelled { throw NativeMediaHTTP.Failure.cancelled }
-                    try? FileManager.default.removeItem(at: destination)
-                    if delivered { throw error }
-                }
+            // The host owns fallback so the original uses progressive decoding and
+            // never inherits the duration checks for a restored recording.
+            if let candidate = Self.substituteURLs(source).first {
+                try await http.download(candidate, to: destination, headers: [:], ticket: ticket, sink: sink)
+                return destination
             }
         }
         let url: URL
-        if kind == "yandex" { url = try await yandex(source, ticket: ticket) }
+        if kind == "yandex" {
+            let key = try await connection(source, ticket: ticket)
+            if let warm = await YandexStartCache.shared.take(key.cacheKey) {
+                var sent = false
+                var relay: ((Data) -> Void)?
+                if let sink { relay = { sent = true; sink($0) } }
+                do {
+                    try await http.download(warm.url, to: destination, headers: [:], ticket: ticket, sink: relay, prefix: warm.prefix)
+                    return destination
+                } catch {
+                    // A stale signature or changed representation can restart only before decoder input.
+                    guard !sent, !ticket.cancelled else { throw error }
+                }
+            }
+            guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
+            url = try await resolve(key, ticket: ticket, timeout: sink == nil ? 12 : 3)
+        }
         else { guard let value = source["url"] as? String, let parsed = URL(string: value) else { throw Failure.source }; url = parsed }
         if kind == "hls" { try await hls(url, headers: headers, to: destination, ticket: ticket, depth: 0, sink: sink) }
         else { try await http.download(url, to: destination, headers: kind == "yandex" ? [:] : headers, ticket: ticket, sink: sink) }
         return destination
     }
+    private struct Connection {
+        let cacheKey: YandexStartCache.Key
+        let token: String
+        let base: URL
+    }
+
+    func warmYandex(_ id: String, ticket: NativePreparationTicket) async {
+        guard let key = try? await connection(["externalId": id], ticket: ticket) else { return }
+        await YandexStartCache.shared.warm(key.cacheKey, http: http, ticket: ticket) { [self] in
+            try await resolve(key, ticket: ticket, timeout: 3)
+        }
+    }
+
     private func yandex(_ source: [String: Any], ticket: NativePreparationTicket) async throws -> URL {
+        let key = try await connection(source, ticket: ticket)
+        return try await resolve(key, ticket: ticket)
+    }
+
+    private func connection(_ source: [String: Any], ticket: NativePreparationTicket) async throws -> Connection {
+        guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
+        // Only the native client can request credentials. Never forward them to a mirror.
+        let credentials = try await NativeServerApp.request("GET", "/api/mobile/yandex-credentials", timeout: 8)
+        guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
         guard let id = source["externalId"] as? String,
               id.range(of: "^[A-Za-z0-9:-]+$", options: .regularExpression) != nil,
-              let token = source["token"] as? String, !token.isEmpty,
-              let base = URL(string: source["apiBase"] as? String ?? "https://api.music.yandex.net"),
+              let token = credentials["token"] as? String, !token.isEmpty,
+              let base = URL(string: credentials["apiBase"] as? String ?? "https://api.music.yandex.net"),
               (base.scheme == "https" && base.host == "api.music.yandex.net")
                 || (allowLoopback && ["127.0.0.1", "localhost"].contains(base.host ?? "")) else { throw Failure.source }
         let endpoint = base.appendingPathComponent("tracks").appendingPathComponent(id).appendingPathComponent("download-info")
-        let data = try await http.data(endpoint, headers: [
+        let quality = source["quality"] as? String ?? UserDefaults.standard.string(forKey: "mora.yandex.quality") ?? "high"
+        let cacheKey = YandexStartCache.Key(account: SHA256.hash(data: Data(token.utf8)), endpoint: endpoint, quality: quality)
+        return Connection(cacheKey: cacheKey, token: token, base: base)
+    }
+    private func resolve(_ key: Connection, ticket: NativePreparationTicket, timeout: Double = 12) async throws -> URL {
+        let base = key.base, token = key.token, quality = key.cacheKey.quality
+        let data = try await http.data(key.cacheKey.endpoint, headers: [
             "Authorization": "OAuth \(token)",
             "Accept": "application/json",
             "X-Yandex-Music-Client": "YandexMusicAndroid/24023621",
-        ], ticket: ticket, timeout: 12)
-        let economy = (source["quality"] as? String) == "economy"
+        ], ticket: ticket, timeout: timeout)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let variants = object["result"] as? [[String: Any]],
-              let chosen = variants.filter({ ($0["codec"] as? String) == "mp3" && ($0["preview"] as? Bool) == false
+              let chosen = variants.filter({
+                  let codec = $0["codec"] as? String
+                  let lossless = quality == "lossless" && codec == "flac" && $0["direct"] as? Bool == true
+                      && ($0["downloadInfoUrl"] as? String).flatMap(URL.init(string:)).map { mediaURL($0, base: base) } == true
+                  return (codec == "mp3" || lossless) && ($0["preview"] as? Bool) == false
                   && (($0["transport"] as? String) == nil || ($0["transport"] as? String) == "raw") })
                 .sorted(by: {
+                    if ($0["codec"] as? String) != ($1["codec"] as? String) { return $0["codec"] as? String == "flac" }
                     let a = $0["bitrateInKbps"] as? Int ?? 0
                     let b = $1["bitrateInKbps"] as? Int ?? 0
-                    return economy ? a < b : a > b
+                    return quality == "economy" ? a < b : a > b
                 }).first,
               let value = chosen["downloadInfoUrl"] as? String, let info = URL(string: value), mediaURL(info, base: base) else { throw Failure.source }
         if chosen["direct"] as? Bool == true { return info }
-        let xml = try await http.data(info, limit: 65536, ticket: ticket, timeout: 12)
+        let xml = try await http.data(info, limit: 65536, ticket: ticket, timeout: timeout)
         guard let text = String(data: xml, encoding: .utf8) else { throw Failure.source }
         return try yandexXML(text, base: base)
     }
