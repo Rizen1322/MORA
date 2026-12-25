@@ -1,0 +1,601 @@
+use super::*;
+use egui_phosphor::regular as icon;
+const BG: Color32 = Color32::from_rgb(12, 13, 15);
+const PANEL: Color32 = Color32::from_rgb(18, 19, 22);
+const CARD: Color32 = Color32::from_rgb(27, 29, 33);
+const MINT: Color32 = Color32::from_rgb(74, 222, 154);
+const MUTED: Color32 = Color32::from_rgb(165, 172, 184);
+const WHITE: Color32 = Color32::from_rgb(242, 244, 247);
+
+fn label(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
+    let mut job =
+        text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    let galley = ui.painter().layout_job(job);
+    ui.painter()
+        .galley(p - vec2(0., galley.size().y / 2.), galley, color);
+}
+fn button(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> bool {
+    let response = ui
+        .interact(r, ui.id().with(key), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(r, 12, bg);
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(r, 12, Color32::from_white_alpha(16));
+    }
+    response.clicked()
+}
+fn glyph(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32) {
+    ui.painter()
+        .text(p, Align2::CENTER_CENTER, s, FontId::proportional(size), c);
+}
+fn rect(p: Pos2, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(p, vec2(w, h))
+}
+fn time(seconds: f32) -> String {
+    let s = seconds as u32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+fn cover(ui: &Ui, t: &Track, p: Pos2, w: f32) {
+    let r = rect(p, w, w);
+    ui.painter().rect_filled(r, 9, CARD);
+    glyph(ui, r.center(), icon::MUSIC_NOTES, w * 0.35, MUTED);
+    if let Some(src) = &t.cover {
+        Image::new(src).corner_radius(9).paint_at(ui, r)
+    }
+}
+impl Mora {
+    pub fn draw(&mut self, ctx: &Context) {
+        TopBottomPanel::bottom("transport")
+            .exact_height(102.)
+            .frame(Frame::NONE.fill(BG))
+            .show(ctx, |ui| self.transport(ui));
+        SidePanel::left("sidebar")
+            .exact_width(218.)
+            .resizable(false)
+            .frame(Frame::NONE.fill(BG))
+            .show(ctx, |ui| {
+                let p = ui.max_rect().min;
+                Image::new(include_image!("../../web/public/logo-mark.png"))
+                    .paint_at(ui, rect(p + vec2(24., 24.), 35., 35.));
+                label(ui, p + vec2(67., 41.), "MORA", 23., WHITE, 130.);
+                for (i, (page, name, symbol)) in [
+                    (Page::Home, "Главная", icon::HOUSE),
+                    (
+                        Page::Online(Catalog::YouTube),
+                        "Поиск",
+                        icon::MAGNIFYING_GLASS,
+                    ),
+                    (Page::Online(Catalog::Wave), "Моя волна", icon::WAVEFORM),
+                    (Page::Library, "Медиатека", icon::MUSIC_NOTES),
+                    (Page::Queue, "Очередь", icon::QUEUE),
+                    (Page::Spotify, "Spotify", icon::SPOTIFY_LOGO),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let active = page == self.page
+                        || page == Page::Online(Catalog::YouTube)
+                            && matches!(self.page,Page::Online(k) if k!=Catalog::Wave);
+                    let r = rect(
+                        p + vec2(
+                            12.,
+                            94. + i as f32 * 50.
+                                + if i >= 5 {
+                                    100.
+                                } else if i >= 3 {
+                                    50.
+                                } else {
+                                    0.
+                                },
+                        ),
+                        188.,
+                        43.,
+                    );
+                    if button(
+                        ui,
+                        r,
+                        name,
+                        if active {
+                            Color32::from_rgb(23, 47, 40)
+                        } else {
+                            BG
+                        },
+                    ) {
+                        self.navigate(page)
+                    }
+                    let col = if active || page == Page::Spotify {
+                        MINT
+                    } else {
+                        MUTED
+                    };
+                    glyph(ui, r.left_center() + vec2(25., 0.), symbol, 21., col);
+                    label(
+                        ui,
+                        r.left_center() + vec2(48., 0.),
+                        name,
+                        15.,
+                        if active { MINT } else { WHITE },
+                        138.,
+                    );
+                }
+                label(ui, p + vec2(26., 268.), "ВАША МУЗЫКА", 11., MUTED, 150.);
+                label(ui, p + vec2(26., 418.), "ИСТОЧНИКИ", 11., MUTED, 150.);
+            });
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(BG).inner_margin(Margin::same(8)))
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(PANEL)
+                    .corner_radius(22)
+                    .inner_margin(Margin::symmetric(36, 24))
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        let w = ui.available_width();
+                        let spotify = self.page == Page::Spotify;
+                        let online = matches!(self.page, Page::Online(_));
+                        let wave = self.page == Page::Online(Catalog::Wave);
+                        let query = if spotify || online {
+                            &mut self.query
+                        } else {
+                            &mut self.filter
+                        };
+                        if self.page != Page::Queue && !wave {
+                            let mut submit = false;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(icon::MAGNIFYING_GLASS).size(20.).color(MUTED),
+                                );
+                                let response = ui.add(
+                                    TextEdit::singleline(query)
+                                        .hint_text(if spotify {
+                                            "Поиск в Spotify"
+                                        } else if online {
+                                            "Поиск музыки"
+                                        } else {
+                                            "Поиск по медиатеке"
+                                        })
+                                        .font(FontId::proportional(16.))
+                                        .margin(Margin::symmetric(14, 9))
+                                        .desired_width(w * 0.58),
+                                );
+                                submit = response.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                                if online {
+                                    submit |= ui.button("Найти").clicked();
+                                }
+                                if spotify && self.player.spotify.is_some() {
+                                    submit |= ui.button("Найти").clicked();
+                                    if ui.button("Любимые").clicked() {
+                                        query.clear();
+                                        submit = true
+                                    }
+                                }
+                            });
+                            if (online || spotify) && submit {
+                                self.request()
+                            }
+                        }
+                        ui.add_space(24.);
+                        let title = match self.page {
+                            Page::Home if !self.filter.is_empty() => "Результаты",
+                            Page::Home => "Главная",
+                            Page::Library => "Медиатека",
+                            Page::Queue => "Очередь",
+                            Page::Spotify => "Spotify",
+                            Page::Online(kind) => kind.name(),
+                        };
+                        ui.heading(RichText::new(title).size(32.).color(WHITE).strong());
+                        ui.add_space(18.);
+                        if let Page::Online(kind) = self.page {
+                            if wave {
+                                if ui.button("Обновить подборку").clicked() {
+                                    self.request()
+                                }
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    for k in [
+                                        Catalog::Yandex,
+                                        Catalog::YouTube,
+                                        Catalog::Music,
+                                        Catalog::SoundCloud,
+                                    ] {
+                                        if ui.selectable_label(kind == k, k.name()).clicked()
+                                            && k != kind
+                                        {
+                                            let query = self.query.clone();
+                                            self.navigate(Page::Online(k));
+                                            self.query = query;
+                                            if !self.query.trim().is_empty() {
+                                                self.request()
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                            ui.label(&self.status);
+                        }
+                        if self.player.loading.is_some() {
+                            ui.label("Загрузка трека…");
+                        }
+                        if !self.player.error.is_empty() {
+                            ui.colored_label(Color32::LIGHT_RED, &self.player.error);
+                        }
+                        if spotify {
+                            ui.horizontal(|ui| {
+                                if self.player.spotify.is_none() {
+                                    if ui
+                                        .add_enabled(
+                                            self.pending.is_none(),
+                                            Button::new(
+                                                RichText::new("Войти в Spotify")
+                                                    .color(BG)
+                                                    .size(16.),
+                                            )
+                                            .fill(MINT)
+                                            .corner_radius(16)
+                                            .min_size(vec2(166., 40.)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.request()
+                                    }
+                                    ui.label("Требуется Premium");
+                                } else if ui
+                                    .add_enabled(self.pending.is_none(), Button::new("Выйти"))
+                                    .clicked()
+                                {
+                                    if self.player.streaming() {
+                                        self.player.stop()
+                                    }
+                                    self.player.spotify = None;
+                                    self.results.clear();
+                                    self.status.clear();
+                                    self.query.clear();
+                                }
+                                ui.label(&self.status);
+                            });
+                            ui.add_space(16.);
+                        }
+                        ScrollArea::vertical()
+                            .id_salt(title)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.content(ui));
+                    });
+            });
+    }
+    fn content(&mut self, ui: &mut Ui) {
+        let w = ui.available_width() - 12.;
+        let home = self.page == Page::Home && self.filter.is_empty();
+        let filter = self.filter.to_lowercase();
+        let list = match self.page {
+            Page::Spotify | Page::Online(_) => &self.results,
+            Page::Queue => &self.player.queue,
+            _ => &self.tracks,
+        };
+        let mut play = None;
+        if home {
+            ui.heading(
+                RichText::new(if self.player.current().is_some() {
+                    "Продолжить прослушивание"
+                } else {
+                    "Из медиатеки"
+                })
+                .size(20.)
+                .color(WHITE),
+            );
+            ui.add_space(10.);
+            let (r, _) = ui.allocate_exact_size(vec2(w, 112.), Sense::hover());
+            let split = w * 0.66;
+            let left = rect(r.min, split - 12., 112.);
+            let right = rect(r.min + vec2(split, 0.), w - split, 112.);
+            let current = self.player.current();
+            let track = current.or_else(|| list.first());
+            let click = button(ui, left, "resume", CARD);
+            if let Some(t) = track {
+                cover(ui, t, left.min + vec2(14., 14.), 84.);
+                let p = left.min + vec2(114., 25.);
+                label(ui, p, &t.title, 18., WHITE, left.width() - 145.);
+                label(
+                    ui,
+                    p + vec2(0., 24.),
+                    &t.artist,
+                    14.,
+                    MUTED,
+                    left.width() - 145.,
+                );
+                let play_pos = p + vec2(16., 56.);
+                ui.painter().circle_filled(play_pos, 16., WHITE);
+                glyph(
+                    ui,
+                    play_pos,
+                    if self.player.paused {
+                        icon::PLAY
+                    } else {
+                        icon::PAUSE
+                    },
+                    16.,
+                    BG,
+                );
+                label(
+                    ui,
+                    p + vec2(42., 56.),
+                    &format!("{} / {}", time(self.player.pos), time(t.duration)),
+                    13.,
+                    MUTED,
+                    left.width() - 162.,
+                );
+                if click {
+                    if current.is_some() {
+                        self.player.toggle();
+                        return;
+                    } else {
+                        play = Some(0)
+                    }
+                }
+            } else {
+                glyph(
+                    ui,
+                    left.left_center() + vec2(48., 0.),
+                    icon::FOLDER_OPEN,
+                    37.,
+                    MINT,
+                );
+                label(
+                    ui,
+                    left.min + vec2(92., 42.),
+                    "Перетащите музыку в окно",
+                    20.,
+                    WHITE,
+                    left.width() - 104.,
+                );
+                label(
+                    ui,
+                    left.min + vec2(92., 74.),
+                    "MP3, FLAC, WAV, OGG, M4A, AAC",
+                    13.,
+                    MUTED,
+                    left.width() - 104.,
+                );
+            }
+            if button(ui, right, "wave_home", CARD) {
+                self.navigate(Page::Online(Catalog::Wave));
+                return;
+            }
+            label(
+                ui,
+                right.min + vec2(16., 25.),
+                "Моя волна",
+                18.,
+                WHITE,
+                right.width() - 45.,
+            );
+            glyph(
+                ui,
+                right.right_top() + vec2(-24., 25.),
+                icon::RADIO,
+                19.,
+                MUTED,
+            );
+            label(
+                ui,
+                right.min + vec2(16., 49.),
+                "Моя коллекция",
+                14.,
+                MUTED,
+                right.width() - 26.,
+            );
+            let pos = right.min + vec2(32., 81.);
+            ui.painter().circle_filled(pos, 16., WHITE);
+            glyph(ui, pos, icon::PLAY, 16., BG);
+            if list.is_empty() {
+                return;
+            }
+            ui.add_space(28.);
+            ui.heading(RichText::new("Недавно добавленные").size(21.).color(WHITE));
+            ui.add_space(12.);
+            let n = if w > 790. { 5 } else { 4 };
+            let side = (w - 16. * (n - 1) as f32) / n as f32;
+            let (row, _) = ui.allocate_exact_size(vec2(w, side + 56.), Sense::hover());
+            for (i, t) in list.iter().take(n).enumerate() {
+                let p = row.min + vec2(i as f32 * (side + 16.), 0.);
+                if button(
+                    ui,
+                    rect(p, side, side + 55.),
+                    ("album", i),
+                    Color32::TRANSPARENT,
+                ) {
+                    play = Some(i)
+                }
+                cover(ui, t, p, side);
+                label(ui, p + vec2(0., side + 18.), &t.title, 16., WHITE, side);
+                label(ui, p + vec2(0., side + 40.), &t.artist, 14., MUTED, side);
+            }
+            ui.add_space(18.);
+            ui.heading(RichText::new("Медиатека").size(21.).color(WHITE));
+            ui.add_space(10.);
+        }
+        let visible: Vec<_> = list
+            .iter()
+            .filter(|t| {
+                matches!(self.page, Page::Queue | Page::Spotify | Page::Online(_))
+                    || filter.is_empty()
+                    || t.title.to_lowercase().contains(&filter)
+                    || t.artist.to_lowercase().contains(&filter)
+            })
+            .collect();
+        if visible.is_empty() && !matches!(self.page, Page::Spotify | Page::Online(_)) {
+            ui.label(if self.page == Page::Queue {
+                "Очередь пуста"
+            } else {
+                "Нет треков"
+            });
+        }
+        for (i, t) in visible.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 60.), Sense::hover());
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let active = self.player.current().is_some_and(|s| s.source == t.source);
+            if button(ui, r, ("track", i), if active { CARD } else { PANEL }) {
+                play = Some(i)
+            }
+            cover(ui, t, r.min + vec2(8., 6.), 48.);
+            label(
+                ui,
+                r.left_center() + vec2(72., 0.),
+                &t.title,
+                16.,
+                if active { MINT } else { WHITE },
+                w * 0.5 - 82.,
+            );
+            label(
+                ui,
+                r.left_center() + vec2(w * 0.52, 0.),
+                &t.artist,
+                14.,
+                MUTED,
+                w * 0.48 - 100.,
+            );
+            if t.duration > 0. {
+                label(
+                    ui,
+                    r.right_center() - vec2(80., 0.),
+                    &time(t.duration),
+                    14.,
+                    MUTED,
+                    48.,
+                );
+            }
+            glyph(
+                ui,
+                r.right_center() - vec2(19., 0.),
+                if active { icon::WAVEFORM } else { icon::PLAY },
+                17.,
+                if active { MINT } else { MUTED },
+            );
+        }
+        if let Some(i) = play {
+            self.player.start(visible.into_iter().cloned().collect(), i)
+        }
+    }
+    fn transport(&mut self, ui: &mut Ui) {
+        let r = ui.max_rect();
+        let center = r.center();
+        let p = r.left_center() + vec2(22., 0.);
+        ui.painter()
+            .hline(r.x_range(), r.top(), Stroke::new(1_f32, CARD));
+        if let Some(t) = self.player.current() {
+            cover(ui, t, p - vec2(0., 31.), 62.);
+            label(
+                ui,
+                p + vec2(76., -11.),
+                &t.title,
+                16.,
+                WHITE,
+                r.width() * 0.26 - 100.,
+            );
+            label(
+                ui,
+                p + vec2(76., 12.),
+                &t.artist,
+                14.,
+                MUTED,
+                r.width() * 0.26 - 100.,
+            );
+        } else {
+            label(ui, p, "Нет воспроизведения", 15., MUTED, 210.)
+        }
+        for (i, s) in [
+            icon::SKIP_BACK,
+            if self.player.paused {
+                icon::PLAY
+            } else {
+                icon::PAUSE
+            },
+            icon::SKIP_FORWARD,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pos = center + vec2((i as f32 - 1.) * 56., -13.);
+            let clicked = button(
+                ui,
+                Rect::from_center_size(pos, Vec2::splat(42.)),
+                ("control", i),
+                BG,
+            );
+            if i == 1 {
+                ui.painter().circle_filled(pos, 20., WHITE);
+            }
+            glyph(ui, pos, s, 22., if i == 1 { BG } else { WHITE });
+            if clicked {
+                match i {
+                    0 => self.player.step(-1),
+                    2 => self.player.step(1),
+                    _ if self.player.current().is_none() && !self.tracks.is_empty() => {
+                        self.player.start(self.tracks.clone(), 0)
+                    }
+                    _ => self.player.toggle(),
+                }
+            }
+        }
+        let duration = self.player.current().map_or(0., |t| t.duration);
+        let width = r.width() * 0.36;
+        let start = center + vec2(-width / 2., 23.);
+        label(
+            ui,
+            start - vec2(43., 0.),
+            &time(self.player.pos),
+            12.,
+            MUTED,
+            41.,
+        );
+        label(
+            ui,
+            start + vec2(width + 13., 0.),
+            &time(duration),
+            12.,
+            MUTED,
+            50.,
+        );
+        if let Some(f) = bar(
+            ui,
+            start,
+            width,
+            self.player.pos / duration.max(0.01),
+            "position",
+        ) {
+            if duration > 0. {
+                self.player.seek(f * duration)
+            }
+        }
+        let end = r.right_center();
+        glyph(ui, end - vec2(163., 0.), icon::SPEAKER_HIGH, 21., WHITE);
+        if let Some(f) = bar(ui, end - vec2(138., 0.), 110., self.player.volume, "volume") {
+            self.player.volume = f;
+            self.player.set_volume()
+        }
+    }
+}
+fn bar(ui: &mut Ui, start: Pos2, w: f32, f: f32, key: &str) -> Option<f32> {
+    let resp = ui
+        .interact(
+            rect(start - vec2(0., 10.), w, 20.),
+            ui.id().with(key),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let end = start + vec2(w * f.clamp(0., 1.), 0.);
+    ui.painter().line_segment(
+        [start, start + vec2(w, 0.)],
+        Stroke::new(4_f32, Color32::from_gray(60)),
+    );
+    ui.painter()
+        .line_segment([start, end], Stroke::new(4_f32, MINT));
+    ui.painter().circle_filled(end, 5., WHITE);
+    resp.interact_pointer_pos()
+        .map(|pos| ((pos.x - start.x) / w).clamp(0., 1.))
+}
