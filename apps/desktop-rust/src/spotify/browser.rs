@@ -540,7 +540,7 @@ impl Mora {
     }
     fn poll_device_queue(&mut self) {
         let p = &self.player;
-        let active = p.external_queue().filter(|_| self.page == Page::Queue);
+        let active = p.external_queue().filter(|_| self.shell.queue);
         let (Some(device), Some(Source::Spotify(uri)), Some(sp)) =
             (active, p.current().map(|t| &t.source), &p.spotify)
         else {

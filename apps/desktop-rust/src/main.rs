@@ -23,11 +23,14 @@ use library::Track;
 use player::Playback;
 use std::{sync::mpsc, time::Duration};
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Clone, Copy, Hash, Debug)]
 enum Page {
     Home,
     Library,
     Favorites,
+    Stats,
+    Settings,
+    Import,
     Spotify,
     Online(Catalog),
     Queue,
@@ -41,6 +44,7 @@ enum Reply {
 }
 struct Mora {
     page: Page,
+    shell: ui::Shell,
     instance: Option<instance::Instance>,
     tracks: Vec<Track>,
     lists: ui::Lists,
@@ -131,6 +135,7 @@ impl Mora {
         }
         let mut app = Self {
             page: Page::Home,
+            shell: ui::Shell::new(&store, &settings),
             instance: None,
             tracks,
             lists: Default::default(),
@@ -273,6 +278,7 @@ impl Mora {
     }
 
     fn react(&mut self, t: Track, value: i8) {
+        self.shell.home_stamp = None;
         if !self.remember_track(&t, value > 0) {
             return;
         }
@@ -310,6 +316,7 @@ impl Mora {
         }
     }
     fn switch_page(&mut self, page: Page) {
+        self.shell.navigate(self.page, page);
         self.page = page;
         self.sp.importing = None;
         self.sp.references = None;
@@ -702,6 +709,7 @@ fn main() -> eframe::Result {
     let viewport = ViewportBuilder::default()
         .with_inner_size([1240., 780.])
         .with_min_inner_size([900., 600.])
+        .with_decorations(cfg!(target_os = "macos"))
         .with_icon(
             eframe::icon_data::from_png_bytes(include_bytes!("../../desktop/assets/icon.png"))
                 .unwrap(),
@@ -713,10 +721,7 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |cc| {
-            let mut fonts = FontDefinitions::default();
-            egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-            cc.egui_ctx.set_fonts(fonts);
-            cc.egui_ctx.set_theme(Theme::Dark);
+            ui::install_theme(&cc.egui_ctx);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = Mora::new();
             if let Some(owner) = &instance {

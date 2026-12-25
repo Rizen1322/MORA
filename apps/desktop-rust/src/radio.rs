@@ -106,7 +106,7 @@ impl Mora {
             "scrobble":self.scrobbler.settings(),
             "yandexAutoLogin":self.ya_login.saved,"soundcloudAutoLogin":self.sc_login.saved,
             "subsonicAutoLogin":self.subsonic_login.saved,"jamendoAutoLogin":self.jamendo_login.saved,
-            "spotifyClientId":self.sp.saved_client,
+            "spotifyClientId":self.sp.saved_client,"sidebarCollapsed":self.shell.collapsed,
             "waveSource":self.choice.channel,"volume":self.player.volume,"spotifyAutoLogin":self.sp.restore});
         if let Err(e) = self.store.save_settings(&settings) {
             self.player.error = e.to_string()

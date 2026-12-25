@@ -128,6 +128,9 @@ impl Session {
     pub fn active_plan(&self) -> Option<&Value> {
         self.plan.as_ref().filter(|_| self.transitioning)
     }
+    pub fn next_plan(&self) -> Option<&Value> {
+        self.plan.as_ref()
+    }
     pub fn loading(&self) -> bool {
         self.buffering
             || self.decks[self.front]

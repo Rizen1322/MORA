@@ -125,7 +125,7 @@ fn public_cover(raw: &str) -> Option<&str> {
         .then_some(raw)
 }
 
-fn style(plan: &Value) -> &str {
+pub(crate) fn style(plan: &Value) -> &str {
     plan["debug"]["djLab"]["name"]
         .as_str()
         .unwrap_or_else(|| match plan["method"].as_str() {

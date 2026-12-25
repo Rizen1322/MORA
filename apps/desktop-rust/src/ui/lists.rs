@@ -79,7 +79,7 @@ impl Lists {
 }
 
 impl Mora {
-    fn select_list(&mut self, view: View) {
+    pub(super) fn select_list(&mut self, view: View) {
         self.navigate(Page::Library);
         self.filter.clear();
         self.results = match &view {
@@ -132,15 +132,19 @@ impl Mora {
         }
         self.open_list(&id);
     }
-    fn open_list(&mut self, id: &str) {
+    pub(super) fn open_list(&mut self, id: &str) {
         match self.store.playlists() {
-            Ok(lists) => self.select_list(
-                lists
-                    .into_iter()
+            Ok(lists) => {
+                self.shell.playlists = lists;
+                let view = self
+                    .shell
+                    .playlists
+                    .iter()
                     .find(|p| p.id == id)
-                    .map(View::Playlist)
-                    .unwrap_or_default(),
-            ),
+                    .cloned()
+                    .map_or(View::Library, View::Playlist);
+                self.select_list(view);
+            }
             Err(e) => self.player.error = e.to_string(),
         }
     }
