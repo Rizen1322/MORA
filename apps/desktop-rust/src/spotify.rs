@@ -230,6 +230,12 @@ impl Native {
         self.connect.is_some()
     }
 
+    pub fn preload(&self, track: &Track) {
+        if let Some(uri) = playable(track).and_then(|s| SpotifyUri::from_uri(s).ok()) {
+            self.player.preload(uri);
+        }
+    }
+
     pub fn load(
         &mut self,
         queue: &[Track],

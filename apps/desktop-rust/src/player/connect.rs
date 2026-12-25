@@ -37,7 +37,11 @@ impl Playback {
             if !state.playing && self.local.is_some() {
                 continue;
             }
-            self.change_spotify_item(state.item);
+            let restarted = state.playing
+                && state.pos < 5.
+                && self.pos > 5.
+                && self.pos + 4. >= state.item.duration;
+            self.change_spotify_item(state.item, restarted);
             self.pos = state.pos;
             self.paused = !state.playing;
             if state.playing && self.started == 0 {
@@ -56,23 +60,40 @@ impl Playback {
         matches!(self.current().map(|t|&t.source), Some(Source::Spotify(uri)) if id.to_uri().as_ref().ok()==Some(uri))
     }
 
-    fn change_spotify_item(&mut self, track: Track) {
+    fn change_spotify_item(&mut self, track: Track, new_playback: bool) {
         self.dormant = false;
+        let same = self.current().is_some_and(|t| t.source == track.source);
+        if same && (!new_playback || self.started == 0) {
+            return;
+        }
         self.undo = None;
-        if self.current().is_some_and(|t| t.source == track.source) {
+        if same
+            && self
+                .spotify
+                .as_ref()
+                .is_some_and(|s| s.repeat == Repeat::One)
+        {
+            self.record("finished");
+            self.pos = 0.;
             return;
         }
         let next = self
             .queue
             .get(self.index + 1)
             .is_some_and(|t| t.source == track.source);
-        self.record(if next { "finished" } else { "skip" });
+        self.record(if next || same { "finished" } else { "skip" });
         self.local = None;
         self.pos = 0.;
         let destination = if next {
             Some(self.index + 1)
         } else {
-            self.queue.iter().position(|t| t.source == track.source)
+            self.queue
+                .iter()
+                .enumerate()
+                .skip(self.index + 1)
+                .find(|(_, t)| t.source == track.source)
+                .map(|(i, _)| i)
+                .or_else(|| self.queue.iter().position(|t| t.source == track.source))
         };
         if let Some(index) = destination {
             self.index = index;
@@ -128,8 +149,18 @@ impl Playback {
                 PlayerEvent::TrackChanged { audio_item }
                     if self.native().is_some_and(|s| s.active) =>
                 {
-                    self.change_spotify_item(spotify::now_playing(&audio_item));
+                    self.change_spotify_item(spotify::now_playing(&audio_item), true);
                     ended = false;
+                }
+                PlayerEvent::TimeToPreloadNextTrack { track_id, .. }
+                    if self.matches_spotify(&track_id) =>
+                {
+                    if let Some(native) = self.native().filter(|n| !n.connected())
+                        && let Some(i) =
+                            super::next_index(&self.queue, self.index, self.repeat, false)
+                    {
+                        native.preload(&self.queue[i]);
+                    }
                 }
                 PlayerEvent::PositionChanged {
                     track_id,
@@ -196,4 +227,24 @@ impl Playback {
         }
         ended
     }
+}
+
+#[test]
+fn fresh_spotify_playback_advances_duplicates_but_polling_does_not() {
+    let mut p = Playback::new(&Value::Null);
+    let item = Track::new(
+        "x".into(),
+        Source::Spotify("spotify:track:0123456789012345678901".into()),
+        "Test".into(),
+    );
+    p.queue = vec![item.clone(), item.clone(), item.clone()];
+    p.started = 1;
+    p.elapsed = Duration::from_secs(8);
+    p.change_spotify_item(item.clone(), false);
+    assert_eq!(p.index, 0);
+    p.change_spotify_item(item.clone(), true);
+    assert_eq!(p.index, 1);
+    assert_eq!(p.take_history()[0].1, "finished");
+    p.change_spotify_item(item, true);
+    assert_eq!(p.index, 1);
 }
