@@ -110,6 +110,11 @@ pub(super) struct Home {
     loaded: bool,
     newest: Vec<Track>,
     top: Vec<Track>,
+    ya_releases: Vec<crate::catalog::yandex::catalogue::Card>,
+    ya_chart: Vec<Track>,
+    ya_discovery_pending: Option<mpsc::Receiver<Result<crate::catalog::yandex::catalogue::Discovery, String>>>,
+    ya_discovery_loaded: bool,
+    ya_discovery_failed: bool,
     total: usize,
     likes: usize,
 }
@@ -225,16 +230,24 @@ impl Mora {
         {
             // A new history entry updates Recent and Top, but must not start
             // another station or replace the recommendations under the pointer.
-            let keep_mix = self.shell.home_stamp.is_some()
+            let same_channel = self.shell.home_stamp.is_some()
                 && self.shell.home.channel == self.choice.channel
-                && self.shell.home.connected == self.home_connected()
+                && self.shell.home.connected == self.home_connected();
+            let keep_mix = same_channel
                 && (!self.shell.home.mix.is_empty() || self.shell.home.pending.is_some());
             let mut next = Home::new(self, keep_mix);
-            if keep_mix {
+            if same_channel {
                 let old = &mut self.shell.home;
-                next.mix = std::mem::take(&mut old.mix);
-                next.pending = old.pending.take();
-                next.loaded = old.loaded;
+                if keep_mix {
+                    next.mix = std::mem::take(&mut old.mix);
+                    next.pending = old.pending.take();
+                    next.loaded = old.loaded;
+                }
+                next.ya_releases = std::mem::take(&mut old.ya_releases);
+                next.ya_chart = std::mem::take(&mut old.ya_chart);
+                next.ya_discovery_pending = old.ya_discovery_pending.take();
+                next.ya_discovery_loaded = old.ya_discovery_loaded;
+                next.ya_discovery_failed = old.ya_discovery_failed;
             }
             self.shell.home = next;
             self.shell.home_stamp = Some(stamp);
@@ -309,6 +322,10 @@ impl Mora {
         if self.choice.channel == Channel::Own {
             self.home_rail(ui, Shelf::Newest);
             self.home_rail(ui, Shelf::Top);
+        } else if self.choice.channel == Channel::Yandex && self.shell.home.connected {
+            self.home_yandex_discovery(ui.ctx());
+            self.home_yandex_releases(ui);
+            self.home_rail(ui, Shelf::YandexChart);
         }
         self.widgets(ui, "home");
     }
@@ -479,6 +496,7 @@ enum Shelf {
     Forgotten,
     Newest,
     Top,
+    YandexChart,
 }
 
 #[test]

@@ -55,6 +55,48 @@ impl Mora {
         self.shell.home.pending = None;
     }
 
+    pub(super) fn home_yandex_discovery(&mut self, ctx: &Context) {
+        let home = &self.shell.home;
+        if home.channel != Channel::Yandex
+            || !home.connected
+            || home.ya_discovery_loaded
+            || home.ya_discovery_failed
+        {
+            return;
+        }
+        if home.ya_discovery_pending.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let accounts = self.store.accounts.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(
+                    crate::catalog::yandex::catalogue::discovery(&accounts)
+                        .await
+                        .map_err(|e| e.to_string()),
+                );
+            });
+            self.shell.home.ya_discovery_pending = Some(rx);
+        }
+        let Some(rx) = self.shell.home.ya_discovery_pending.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+                return;
+            }
+            Ok(Ok(mut d)) => {
+                self.apply_local_state(&mut d.tracks);
+                d.tracks
+                    .retain(|t| t.reaction >= 0 && !self.shell.hidden.contains(&t.id));
+                self.shell.home.ya_releases = d.albums;
+                self.shell.home.ya_chart = d.tracks;
+                self.shell.home.ya_discovery_loaded = true;
+            }
+            _ => self.shell.home.ya_discovery_failed = true,
+        }
+        self.shell.home.ya_discovery_pending = None;
+    }
+
     pub(super) fn for_you(&mut self, ui: &mut Ui) {
         self.home_recommendations(ui.ctx());
         let c = palette(ui.ctx());

@@ -271,6 +271,92 @@ async fn home(c: &Client, a: &Accounts) -> Result<Results> {
     })
 }
 
+#[derive(Default)]
+pub struct Discovery {
+    pub albums: Vec<Card>,
+    pub tracks: Vec<Track>,
+}
+
+fn parse_new_releases(raw: &Value, albums_raw: &Value) -> Vec<Card> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for v in rows(&raw["newReleases"]) {
+        if let Some(id) = number(v)
+            && seen.insert(id.clone())
+        {
+            ids.push(id);
+            if ids.len() >= 16 {
+                break;
+            }
+        }
+    }
+    let mut by_id = std::collections::HashMap::new();
+    for v in rows(albums_raw) {
+        if let Some(id) = number(&v["id"])
+            && let Some(c) = card(v, Kind::Album)
+        {
+            by_id.insert(id, c);
+        }
+    }
+    ids.into_iter().filter_map(|id| by_id.remove(&id)).collect()
+}
+
+fn parse_chart(raw: &Value) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    let mut tracks = Vec::new();
+    for row in rows(&raw["chart"]["tracks"]) {
+        let item = row.get("track").filter(|v| v.is_object()).unwrap_or(row);
+        if let Some(t) = track(item)
+            && seen.insert(t.id.clone())
+        {
+            tracks.push(t);
+            if tracks.len() >= 20 {
+                break;
+            }
+        }
+    }
+    tracks
+}
+
+pub async fn discovery(accounts: &Accounts) -> Result<Discovery> {
+    let c = client()?;
+    let releases_fut = async {
+        let req = api(&c, accounts, Method::GET, "landing3/new-releases")?;
+        let raw = result(req).await?;
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        for v in rows(&raw["newReleases"]) {
+            if let Some(id) = number(v)
+                && seen.insert(id.clone())
+            {
+                ids.push(id);
+                if ids.len() >= 16 {
+                    break;
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Ok::<_, anyhow::Error>(Vec::new());
+        }
+        let albums_req =
+            api(&c, accounts, Method::POST, "albums")?.form(&[("album-ids", ids.join(","))]);
+        let albums_raw = result(albums_req).await?;
+        Ok(parse_new_releases(&raw, &albums_raw))
+    };
+    let chart_fut = async {
+        let req = api(&c, accounts, Method::GET, "landing3/chart")?;
+        let raw = result(req).await?;
+        Ok::<_, anyhow::Error>(parse_chart(&raw))
+    };
+    let (albums, tracks) = tokio::join!(releases_fut, chart_fut);
+    let albums = albums.unwrap_or_default();
+    let tracks = tracks.unwrap_or_default();
+    if albums.is_empty() && tracks.is_empty() {
+        anyhow::bail!("Яндекс Музыка не вернула новинки и чарт");
+    }
+    Ok(Discovery { albums, tracks })
+}
+
 pub async fn load(accounts: &Accounts, view: View, page: u32) -> Result<Results> {
     let c = client()?;
     match view {
@@ -441,5 +527,30 @@ mod tests {
             Some("https://avatars.yandex.net/get-test/400x400")
         );
         assert!(cards[1].image.is_none() && cards[2].image.is_none());
+    }
+
+    #[test]
+    fn discovery_parses_new_releases_and_chart_with_dedup_and_order() {
+        let raw = json!({"newReleases": [12, 10, 12, "bad", "../"]});
+        let albums = json!([
+            {"id": 10, "title": "First", "artists": [{"name": "A"}], "year": 2025},
+            {"id": 12, "title": "Second", "artists": [{"name": "B"}], "year": 2026}
+        ]);
+        let cards = parse_new_releases(&raw, &albums);
+        assert_eq!(
+            cards.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+            ["Second", "First"]
+        );
+
+        let chart = json!({"chart": {"tracks": [
+            {"track": {"id": 101, "title": "One", "artists": [{"name": "X"}]}},
+            {"id": 100, "title": "Two", "artists": [{"name": "Y"}]},
+            {"track": {"id": 101, "title": "One Dup", "artists": [{"name": "X"}]}}
+        ]}});
+        let tracks = parse_chart(&chart);
+        assert_eq!(
+            tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["One", "Two"]
+        );
     }
 }
