@@ -287,6 +287,28 @@ export class YandexCatalog {
     return { ...result, tracks: await this.markKnown(result.tracks) };
   }
 
+  async discovery(signal?: AbortSignal) {
+    const result = await this.cached('discovery', signal, async upstream => {
+      const releases = async () => {
+        const raw = object(await this.api('GET', '/landing3/new-releases', undefined, false, upstream));
+        const ids = [...new Set(compact(list(raw.newReleases, 30).map(numericId)))].slice(0, 16);
+        if (!ids.length) return [];
+        const albums = await this.api('POST', '/albums', { 'album-ids': ids.join(',') }, true, upstream);
+        const byId = new Map(compact(list(albums, 30).map(value => this.album(value))).map(album => [album.id, album]));
+        return ids.flatMap(id => byId.get(id) ?? []);
+      };
+      const [albums, chart] = await Promise.all([
+        releases().catch(() => []),
+        this.api('GET', '/landing3/chart', undefined, false, upstream).catch(() => null),
+      ]);
+      const rows = list(object(object(chart).chart).tracks, 50);
+      const tracks = unique(compact(rows.map(row => this.track(object(row).track ?? row))), track => track.externalId, 20);
+      if (!tracks.length && !albums.length) throw new CatalogError(502, 'Яндекс Музыка не вернула новинки и чарт');
+      return { albums, tracks };
+    });
+    return { ...result, tracks: await this.markKnown(result.tracks) };
+  }
+
   async home(signal?: AbortSignal): Promise<CatalogSearchResult> {
     const result = await this.cached('home', signal, async (upstream) => {
       const account = object(await this.api('GET', '/account/status', undefined, false, upstream));

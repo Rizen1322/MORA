@@ -10,7 +10,7 @@ const LOGIN_TIMEOUT = 180_000;
 const CLIENT_ID = /^[a-f0-9]{32}$/i;
 const ID = /^[A-Za-z0-9]{22}$/;
 const TRACK_URI = /^spotify:track:[A-Za-z0-9]{22}$/;
-const PLAYLIST_URI = /^spotify:playlist:[A-Za-z0-9]{22}$/;
+const CONTEXT_URI = /^spotify:(?:playlist|album):[A-Za-z0-9]{22}$/;
 const SCOPES = 'streaming user-read-email user-read-private user-modify-playback-state playlist-read-private playlist-read-collaborative user-library-read user-top-read';
 
 type TokenResponse = { access_token: string; refresh_token?: string; expires_in: number };
@@ -257,6 +257,12 @@ export function registerSpotify(app: FastifyInstance, store: ProviderStore, getP
       });
       return { items, more: !!page.next };
     });
+    routes.get('/releases', async () => {
+      const { albums } = await webApi<{ albums: Page<Playlist & { artists: Track['artists'] }> }>('/search?q=tag%3Anew&type=album&limit=10');
+      return { items: albums.items.filter(album => album && ID.test(album.id)).map(album => ({
+        ...playlistView(album), artist: album.artists.map(artist => artist.name).join(', '),
+      })) };
+    });
     routes.get('/top', async () => {
       const page = await webApi<Page<Track>>('/me/top/tracks?time_range=short_term&limit=50');
       return { items: page.items.filter(catalogTrack).map(trackView) };
@@ -332,7 +338,7 @@ export function registerSpotify(app: FastifyInstance, store: ProviderStore, getP
     routes.post<{ Body: { deviceId?: string; uris?: string[]; contextUri?: string; position?: number } }>('/play', async (request, reply) => {
       const { deviceId, uris, contextUri, position } = request.body ?? {};
       if (typeof deviceId !== 'string' || !/^[\w-]{1,128}$/.test(deviceId)) throw failure(400, 'Плеер Spotify ещё не подключён.');
-      const body = typeof contextUri === 'string' && PLAYLIST_URI.test(contextUri) && typeof position === 'number' && Number.isSafeInteger(position) && position >= 0
+      const body = typeof contextUri === 'string' && CONTEXT_URI.test(contextUri) && typeof position === 'number' && Number.isSafeInteger(position) && position >= 0
         ? { context_uri: contextUri, offset: { position } }
         : Array.isArray(uris) && uris.length > 0 && uris.length <= 100 && uris.every(uri => typeof uri === 'string' && TRACK_URI.test(uri))
           ? { uris } : null;

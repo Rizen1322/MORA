@@ -62,6 +62,14 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
       if (![TOKEN, SECOND_TOKEN].some((token) => req.headers.authorization === `OAuth ${token}`)) {
         return json(res, null, 401);
       }
+      if (url.pathname === '/landing3/chart') return json(res, { chart: { tracks: [{ track: track(101) }, { track: track(100) }] } });
+      if (url.pathname === '/landing3/new-releases') return json(res, { newReleases: [12, 10, 12, 'bad'] });
+      if (url.pathname === '/albums' && req.method === 'POST') {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => json(res, new URLSearchParams(body).get('album-ids') === '12,10' ? [album(10), album(12)] : []));
+        return;
+      }
       if (url.pathname === '/account/status') return json(res, { account: { uid: 42, displayName: 'Catalog Fixture' } });
       if (url.pathname === '/users/42/likes/tracks') return json(res, { library: { tracks: Array.from({ length: 25 }, (_, index) => ({ id: String(100 + index), albumId: '10' })) } });
       if (url.pathname === '/users/42/dislikes/tracks') return json(res, { library: { tracks: [{ id: '200', albumId: '10' }] } });
@@ -287,6 +295,16 @@ describe('Yandex catalog metadata through a local authenticated API fixture', ()
     expect(first.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['100:10', '101:10']);
     expect(next.json()).toMatchObject({ page: 1, total: 3, hasMore: false });
     expect(next.json().tracks.map((t: { externalId: string }) => t.externalId)).toEqual(['102:10']);
+  });
+
+  it('keeps Yandex release and chart order without importing tracks or loading account likes', async () => {
+    const before = countTracks(), start = seen.length;
+    const response = await a.app.inject(`${CATALOG}/discovery`);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ albums: [{ id: '12' }, { id: '10' }], tracks: [{ externalId: '101:10' }, { externalId: '100:10' }] });
+    await a.app.inject(`${CATALOG}/discovery`);
+    expect(seen.slice(start).map(r => r.path).sort()).toEqual(['/albums', '/landing3/chart', '/landing3/new-releases']);
+    expect(countTracks()).toBe(before);
   });
 
   it('builds a bounded home catalog from account likes without preparing audio or importing songs', async () => {

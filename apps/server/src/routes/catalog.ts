@@ -49,6 +49,7 @@ export function registerCatalogRoutes(app: FastifyInstance, services: Services):
     services.events.emit({ type: 'playlists' }); services.events.emit({ type: 'library', reason: 'yandex-playlist' });
     return { id, count: playlist.ids.length, unavailable: playlist.unavailable };
   }));
+  app.get('/api/catalog/yandex/discovery', async (_req, reply) => readCatalog(reply, signal => catalog.discovery(signal)));
   app.get('/api/catalog/yandex/home', async (_req, reply) => readCatalog(reply, signal => catalog.home(signal)));
   app.get('/api/providers/yandex/reactions/sync', async (_req, reply) => { reply.header('Cache-Control', 'private, no-store'); return services.yandexReactions.stats(); });
   app.post<{ Params: { id: string }; Body: { value?: unknown } }>('/api/catalog/yandex/tracks/:id/reaction', async (req, reply) => respond(reply, async () => {

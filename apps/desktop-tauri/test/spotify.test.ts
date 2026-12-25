@@ -19,6 +19,7 @@ it('checks OAuth state, stores the refresh token securely, and plays via the sel
   const spotifyTrack = { id, uri, type: 'track', name: 'Song', artists: [{ name: 'Artist' }], duration_ms: 20_000 };
   const requests = vi.fn(async (url: string, _init: RequestInit) => {
     if (url.endsWith('/api/token')) return Response.json({ access_token: 'access-token', refresh_token: 'refresh-token', expires_in: 3600 });
+    if (url.endsWith('/search?q=tag%3Anew&type=album&limit=10')) return Response.json({ albums: { items: [{ id, name: 'Release', artists: spotifyTrack.artists }] } });
     if (url.includes('/search?')) return Response.json({ tracks: { items: [spotifyTrack], next: null } });
     if (url.endsWith('/me/top/tracks?time_range=short_term&limit=50')) return Response.json({ items: [spotifyTrack], next: null });
     if (url.endsWith('?limit=50&offset=0')) return Response.json({ items: [null, { item: spotifyTrack }], next: null });
@@ -50,6 +51,9 @@ it('checks OAuth state, stores the refresh token securely, and plays via the sel
     expect((await app.inject(`${root}/search?q=song`)).json().items[0]).toMatchObject({ uri, artist: 'Artist' });
     expect((await app.inject(`${root}/top`)).json().items[0]).toMatchObject({ uri, title: 'Song' });
     expect((await app.inject(`${root}/playlists/${id}`)).json().items[0]).toMatchObject({ uri, position: 1 });
+    expect((await app.inject(`${root}/releases`)).json().items).toEqual([{ id, title: 'Release', cover: null, artist: 'Artist' }]);
+    const album = await app.inject({ method: 'POST', url: `${root}/play`, payload: { deviceId: 'mora-device', contextUri: `spotify:album:${id}`, position: 0 } });
+    expect(album.statusCode).toBe(204);
     const played = await app.inject({ method: 'POST', url: `${root}/play`, payload: { deviceId: 'mora-device', uris: [uri] } });
     expect(played.statusCode).toBe(204);
     expect(requests).toHaveBeenLastCalledWith('https://api.spotify.com/v1/me/player/play?device_id=mora-device',

@@ -1,6 +1,6 @@
 import { TrackArtists } from '../components/TrackArtists.tsx';
 import { useShallow } from 'zustand/react/shallow';
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CustomLayoutBlock } from '../components/CustomLayoutBlock.tsx';
 import { blockFrameStyle, resolveBlockGrid } from '../lib/responsive-layout.ts';
 import { usePlayerCustom, type HomeBlockId } from '../lib/player-custom.ts';
@@ -9,8 +9,11 @@ import { HomeForYou } from '../components/HomeForYou.tsx';
 import { useDragScroll } from '../lib/dragScroll.ts';
 import { startRadio, useRadio } from '../lib/radio.ts';
 import { ArrowUpRight, ChartBar, Heart, MagnifyingGlass, Play, Pause, Radio, SlidersHorizontal, Stack, Books } from '@phosphor-icons/react';
-import type { Track } from '../lib/api.ts';
-import { albumHref } from '../lib/router.ts';
+import { api, type Track } from '../lib/api.ts';
+import { albumHref, catalogAlbumHref, publicAlbumHref } from '../lib/router.ts';
+import { asCatalog } from '../lib/public-tracks.ts';
+import { playSpotify } from '../lib/spotify-player.ts';
+import { catalogPlayer, publicPlayer } from '../store/catalog.ts';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { Cover } from '../components/common.tsx';
 import { ListeningSpotlight } from '../components/ListeningSpotlight.tsx';
@@ -111,6 +114,86 @@ function MoraWaveHero({ source }: { source: MoraWaveSource }) {
 function HomeSessionTime() {
   const time = useApp(({ player }) => `${fmtTime(player.position)} / ${fmtTime(player.duration)}`);
   return <span className="caption dim tnum">{time}</span>;
+}
+
+type DiscoveryItem = { title: string; artist: string; cover: string | null } & ({ href: string } | { play: () => void; disabled?: boolean });
+type Discovery = { albums: DiscoveryItem[]; tracks: DiscoveryItem[] };
+
+async function loadDiscovery(source: 'yandex' | 'online' | 'spotify', signal: AbortSignal, label: string): Promise<Discovery> {
+  if (source === 'spotify') {
+    const [releases, top] = await Promise.all([
+      api.spotifyReleases(signal).catch(() => ({ items: [] })),
+      api.spotifyTop(signal).catch(() => ({ items: [] })),
+    ]);
+    const tracks = top.items.filter(track => track.playable).slice(0, 20);
+    return {
+      albums: releases.items.map(album => ({ ...album, play: () => void playSpotify({ contextUri: `spotify:album:${album.id}`, position: 0 }) })),
+      tracks: tracks.map((track, i) => ({ ...track, play: () => void playSpotify({ uris: tracks.slice(i).map(item => item.uri) }) })),
+    };
+  }
+  const data = source === 'yandex' ? await api.yandexDiscovery(signal) : await api.publicDiscovery(signal);
+  const player = source === 'yandex' ? catalogPlayer : publicPlayer;
+  const tracks = data.tracks.map(track => 'audioProvider' in track ? asCatalog(track) : track);
+  return {
+    albums: data.albums.map(album => 'artists' in album
+      ? { title: album.title, artist: album.artists.map(a => a.name).join(', '), cover: album.imageUrl, href: catalogAlbumHref(album.id) }
+      : { ...album, cover: album.coverUrl, href: publicAlbumHref(album.id) }),
+    tracks: tracks.map((track, i) => ({ ...track, cover: track.coverUrl, disabled: !track.playable && !track.libraryTrackId, play: async () => {
+      await player.play(tracks, i, { type: 'library', label });
+      if (player.state.error) useApp.getState().toast(player.state.error, 'error');
+    } })),
+  };
+}
+
+function HomeDiscovery({ all }: { all: Track[] }) {
+  const { tr } = useT();
+  const [source] = useWaveSource();
+  if (source === 'own') {
+    const library = all.filter(t => t.saved !== false && t.status === 'ok' && t.reaction >= 0);
+    const newest = library.filter(t => t.year).sort((a, b) => b.year! - a.year! || b.addedAt - a.addedAt).slice(0, 16);
+    const top = library.filter(t => t.playCount).sort((a, b) => b.playCount - a.playCount).slice(0, 20);
+    return <>{[newest, top].map((list, i) => {
+      const label = i ? tr('Ваш чарт', 'Your chart') : tr('Свежие релизы в медиатеке', 'Latest releases in your library');
+      return list.length > 0 && <Rail key={label} title={label}>{list.map((t, index) =>
+        <TrackCard key={t.id} t={t} list={list} index={index} label={label} />)}</Rail>;
+    })}</>;
+  }
+  return <RemoteDiscovery key={source} source={source} />;
+}
+
+function RemoteDiscovery({ source }: { source: 'yandex' | 'online' | 'spotify' }) {
+  const { tr } = useT();
+  const online = useApp(s => s.serverOnline && s.loaded);
+  const account = useApp(s => source === 'yandex' ? s.providers.find(p => p.id === 'yandex')?.account : undefined);
+  const name = source === 'yandex' ? tr('Яндекс Музыка', 'Yandex Music') : source === 'online' ? 'YouTube Music' : 'Spotify';
+  const releases = tr('Новые релизы', 'New releases');
+  const chart = source === 'spotify' ? tr('Ваш чарт', 'Your chart') : tr('Чарт', 'Chart');
+  const [data, setData] = useState<Discovery>();
+  useEffect(() => {
+    setData(undefined);
+    if (!online) return;
+    const abort = new AbortController();
+    void loadDiscovery(source, abort.signal, `${chart} · ${name}`).then(result => {
+      if (!abort.signal.aborted) setData(result);
+    }).catch(() => { /* Keep the rest of Home usable if the catalog is unavailable. */ });
+    return () => abort.abort();
+  }, [source, online, account, chart, name]);
+
+  if (!data) return null;
+  return <>{[data.albums, data.tracks].map((list, i) => list.length > 0 &&
+    <Rail key={i} title={`${i ? chart : releases} · ${name}`}>
+      {list.map((item, index) => {
+        const cover = <Cover url={item.cover} seed={item.title} />;
+        return <div key={index} className="card">
+          {'href' in item ? <a className="art-wrap" href={item.href} aria-label={item.title}>{cover}</a>
+            : <button className="art-wrap" aria-label={`${tr('Играть', 'Play')}: ${item.title}`} disabled={item.disabled} onClick={item.play}>
+              {cover}<span className="play-circle" aria-hidden="true"><Play size={20} weight="fill" /></span>
+            </button>}
+          <div className="card-title ellipsis">{i ? `${index + 1}. ` : ''}{item.title}</div>
+          <div className="card-sub ellipsis">{item.artist}</div>
+        </div>;
+      })}
+    </Rail>)}</>;
 }
 
 export function HomePage() {
@@ -274,6 +357,7 @@ export function HomePage() {
           data-layout-row={positions?.[id]?.row} data-layout-column={positions?.[id]?.column} data-layout-span={positions?.[id]?.span}
           style={blockFrameStyle(positions?.[id])}>{content}</div>)}
       </div>
+      <HomeDiscovery all={all} />
       <PluginWidgets slot="home" />
     </div>
   );

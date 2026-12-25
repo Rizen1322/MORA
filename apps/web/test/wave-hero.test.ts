@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({
   app: { player: { context: null as { type: string } | null, status: 'playing', waveLoading: false, waveLoadingSource: null as 'own' | 'yandex' | 'online' | null, error: null }, order: [] as string[], providers: [] },
   radio: { active: false, loading: false },
 }));
-vi.mock('../src/store/app.ts', () => ({ controller: {}, trackOf: vi.fn(), useApp: Object.assign((select: any) => select(h.app), { subscribe: vi.fn() }) }));
+vi.mock('../src/store/app.ts', () => ({ controller: { subscribe: vi.fn() }, trackOf: vi.fn(), useApp: Object.assign((select: any) => select(h.app), { subscribe: vi.fn() }) }));
 vi.mock('../src/lib/radio.ts', () => ({ startRadio: vi.fn(), useRadio: () => h.radio }));
 vi.mock('../src/components/HomeForYou.tsx', () => ({ HomeForYou: () => null }));
 vi.mock('../src/components/RadioTuning.tsx', () => ({ RadioTuning: () => null }));

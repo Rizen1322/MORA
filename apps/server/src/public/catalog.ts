@@ -54,14 +54,19 @@ export function parsePublicCatalog(json: Json, type: 'artist' | 'album', id: str
   const artists = refs([...(header?.straplineTextOne?.runs ?? []), ...(header?.subtitle?.runs ?? [])]);
   if (type === 'artist') artists.unshift({ id, name: title });
   const coverUrl = thumb(header?.thumbnail) ?? thumb(json?.microformat?.microformatDataRenderer?.thumbnail);
+  return { id, type, title, source: 'ytmusic', coverUrl, description: text(header?.description) || text(header?.secondSubtitle), artists,
+    ...parseShelves(json, type, id, title, artists, coverUrl) };
+}
+
+function parseShelves(json: Json, type: 'artist' | 'album' | 'discovery', id = '', title = '', artists: PublicCatalogRef[] = [], coverUrl: string | null = null) {
   const tracks: YtmItem[] = [], albums: PublicCatalogAlbum[] = [];
   const seen = new Set<string>(), seenAlbums = new Set<string>();
   let limited = type === 'artist'; // Artist shelves are previews, not the complete discography.
   for (const section of sectionsOf(json).slice(0, 30)) {
-    const shelf = section.musicShelfRenderer ?? section.musicCarouselShelfRenderer ?? section.musicPlaylistShelfRenderer;
+    const shelf = section.musicShelfRenderer ?? section.musicCarouselShelfRenderer ?? section.musicPlaylistShelfRenderer ?? (type === 'discovery' ? section.gridRenderer : null);
     if (!shelf) continue;
     if (shelf.continuations?.length) limited = true;
-    for (const wrap of (shelf.contents ?? []).slice(0, 200)) {
+    for (const wrap of (shelf.contents ?? shelf.items ?? []).slice(0, 200)) {
       const row = wrap.musicResponsiveListItemRenderer;
       if (row) {
         const columns = (row.flexColumns ?? []).map((x: Json) => x.musicResponsiveListItemFlexColumnRenderer?.text?.runs ?? []);
@@ -88,13 +93,35 @@ export function parsePublicCatalog(json: Json, type: 'artist' | 'album', id: str
     }
     if (tracks.length >= 100) break;
   }
-  return { id, type, title, source: 'ytmusic', coverUrl, description: text(header?.description) || text(header?.secondSubtitle), artists, tracks, albums, limited };
+  return { tracks, albums, limited };
 }
 
 export class PublicCatalog {
   private cache = new Map<string, { until: number; data: ParsedPublicCatalog }>();
   private jobs = new SharedPreparation<ParsedPublicCatalog>();
   constructor(private request: typeof requestYtm = requestYtm) {}
+  async discovery(signal: AbortSignal) {
+    const browse = async (browseId: string): Promise<Json> => await this.request('browse',
+      browseId === 'FEmusic_charts' ? { browseId, formData: { selectedValues: ['ZZ'] } } : { browseId }, signal) as Json;
+    const chart = async () => {
+      const page = await browse('FEmusic_charts');
+      // Public charts link to a ranked video playlist. Artist carousels are not track rankings.
+      for (const section of sectionsOf(page)) {
+        const card = section.musicCarouselShelfRenderer?.contents?.[0]?.musicTwoRowItemRenderer;
+        const id = (endpoint(card?.title?.runs?.[0]) ?? endpoint(card))?.browseId;
+        if (/^VLPL[\w-]{10,80}$/.test(id ?? '')) return parseShelves(await browse(id), 'discovery').tracks;
+      }
+      return parseShelves(page, 'discovery').tracks;
+    };
+    const [albums, tracks] = await Promise.all([
+      browse('FEmusic_new_releases_albums').then(page => parseShelves(page, 'discovery').albums).catch(() => []),
+      chart().catch(() => []),
+    ]);
+    signal.throwIfAborted();
+    if (!albums.length && !tracks.length) throw new PublicCatalogError('YouTube Music не вернул новинки и чарт', 502);
+    return { albums: albums.slice(0, 16), tracks: tracks.slice(0, 20) };
+  }
+
   async get(type: 'artist' | 'album', id: string, signal?: AbortSignal): Promise<ParsedPublicCatalog> {
     if (!validCatalogId(type, id)) throw new PublicCatalogError('Некорректный ID каталога', 400);
     if (signal?.aborted) throw new Error('Отменено');

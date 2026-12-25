@@ -649,6 +649,7 @@ export const api = {
     req<SpotifyPage<SpotifyPlaylist>>('GET', `/api/desktop/spotify/playlists?offset=${offset}`, undefined, signal),
   spotifyPlaylist: (id: string, offset: number, signal?: AbortSignal) =>
     req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/playlists/${encodeURIComponent(id)}?offset=${offset}`, undefined, signal),
+  spotifyReleases: (signal?: AbortSignal) => req<{ items: (SpotifyPlaylist & { artist: string })[] }>('GET', '/api/desktop/spotify/releases', undefined, signal),
   spotifyTop: (signal?: AbortSignal) => req<{ items: SpotifyTrack[] }>('GET', '/api/desktop/spotify/top', undefined, signal),
   spotifyLikes: (offset: number, signal?: AbortSignal) =>
     req<SpotifyPage<SpotifyTrack>>('GET', `/api/desktop/spotify/likes?offset=${offset}`, undefined, signal),
@@ -716,6 +717,8 @@ export const api = {
   setCacheLimit: (mb: number) => req<{ usage: DownloadUsage }>('PUT', '/api/downloads/settings', { cacheLimitMb: mb }),
   clearAudioCache: () => req<{ removed: number; usage: DownloadUsage }>('POST', '/api/downloads/clear-cache', {}),
   bindRecording: (id: string, assetId: string | null) => req<{ ok: true; mediaId: string }>('POST', `/api/tracks/${id}/binding`, { assetId }),
+  yandexDiscovery: (signal: AbortSignal) => req<Pick<CatalogSearchResult, 'tracks' | 'albums'>>('GET', '/api/catalog/yandex/discovery', undefined, signal),
+  publicDiscovery: (signal: AbortSignal) => req<Pick<PublicCatalogPage, 'tracks' | 'albums'>>('GET', '/api/catalog/public/discovery', undefined, signal),
   catalogHome: (signal?: AbortSignal) => req<CatalogSearchResult>('GET', '/api/catalog/yandex/home', undefined, signal),
   catalogSearch: (q: string, type: CatalogSearchType = 'all', page = 0, signal?: AbortSignal) =>
     req<CatalogSearchResult>('GET', `/api/catalog/yandex/search?${new URLSearchParams({ q, type, page: String(page) })}`, undefined, signal),

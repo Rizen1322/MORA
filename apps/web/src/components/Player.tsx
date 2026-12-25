@@ -7,7 +7,6 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   CaretDown,
   CaretRight,
-  ChartLine,
   Heart,
   HeartBreak,
   Pause,
@@ -42,7 +41,7 @@ import { useSwipe } from '../lib/swipe.ts';
 import { systemVolume, type PlayerSnapshot } from '../audio/controller.ts';
 import { artColors, deriveDynamicAccent, rawArtColors } from '../lib/color.ts';
 import { fmtTime, methodShort } from '../lib/format.ts';
-import { trackAlbumHref, go } from '../lib/router.ts';
+import { trackAlbumHref } from '../lib/router.ts';
 import { CoverStack, useBlend } from './CoverTransition.tsx';
 import { controller, trackOf, useApp } from '../store/app.ts';
 import { api, type Track } from '../lib/api.ts';
@@ -468,12 +467,14 @@ export function PlayerBar() {
             {moreOpen && <div className="pb-more-panel" role="group" aria-label={tr('Действия плеера', 'Player actions')} onClick={(event) => {
               if ((event.target as Element).closest('[data-dismiss]')) closeMore();
             }}>
+              <button className="pb-action" data-dismiss disabled={!t} onClick={() => t && void react(t, t.reaction < 0 ? 0 : -1)}>
+                <HeartBreak size={18} weight={t && t.reaction < 0 ? 'fill' : 'regular'} /> {t && t.reaction < 0 ? tr('Отменить «Не нравится»', 'Remove Dislike') : tr('Не нравится', 'Dislike')}
+              </button>
               <button className="pb-action" data-dismiss aria-pressed={panel === 'lyrics'} disabled={!t} onClick={() => setPanel(panel === 'lyrics' ? null : 'lyrics')}><MicrophoneStage size={18} /> {tr('Текст песни', 'Lyrics')}</button>
               <button className="pb-action" data-dismiss disabled={!t} onClick={() => t && setPostcard(t)}>
                 <EnvelopeSimple size={18} /> {tr('Музыкальная открытка', 'Music postcard')}
               </button>
               <button className="pb-action" data-dismiss aria-pressed={panel === 'sound'} onClick={() => setPanel(panel === 'sound' ? null : 'sound')}><SlidersHorizontal size={18} /> {tr('Звук', 'Sound')}</button>
-              <button className="pb-action" data-dismiss onClick={() => go('/diagnostics')}><ChartLine size={18} /> {tr('Диагностика AutoMix', 'AutoMix diagnostics')}</button>
               {dock.showMixControls && t && <MixActions p={p} compact />}
               {!desktop && <SleepMenu />}
               <a className="pb-action" data-dismiss href="#/room"><UsersThree size={18} /> {room ? tr(`Комната ${room.code} · ${room.members.length}`, `Room ${room.code} · ${room.members.length}`) : tr('Совместное прослушивание', 'Listen Together')}</a>

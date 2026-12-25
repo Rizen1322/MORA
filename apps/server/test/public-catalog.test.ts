@@ -25,6 +25,27 @@ const artistPage = () => ({ header: { musicImmersiveHeaderRenderer: { title: { r
   ] } } } }] } } });
 
 describe('public musical catalog', () => {
+  it('reads release grids and follows the chart playlist in rank order, independently of release failures', async () => {
+    const page = (section: unknown) => ({ contents: { singleColumnBrowseResultsRenderer: { tabs: [
+      { tabRenderer: { content: { sectionListRenderer: { contents: [section] } } } },
+    ] } } });
+    const card = (run: unknown) => ({ musicTwoRowItemRenderer: { title: { runs: [run] } } });
+    const playlistId = 'VLPL12345678901234';
+    const request = vi.fn(async (_: string, { browseId }: Record<string, unknown>) => {
+      if (browseId === 'FEmusic_new_releases_albums') return page({ gridRenderer: { items: [card(run('Альбом', albumId, 'MUSIC_PAGE_TYPE_ALBUM'))] } });
+      if (browseId === 'FEmusic_charts') return page({ musicCarouselShelfRenderer: { contents: [card(run('Top', playlistId, 'MUSIC_PAGE_TYPE_PLAYLIST'))] } });
+      if (browseId === playlistId) return page({ musicPlaylistShelfRenderer: { contents: [row(), row('fAbCGcOZNFo')] } });
+      throw new Error('unexpected browse id');
+    });
+    const catalog = new PublicCatalog(request);
+    const signal = new AbortController().signal;
+    const data = await catalog.discovery(signal);
+    expect(data.albums).toMatchObject([{ id: albumId, title: 'Альбом' }]);
+    expect(data.tracks.map(t => t.videoId)).toEqual(['5IC-IHxp8lU', 'fAbCGcOZNFo']);
+    request.mockRejectedValueOnce(new Error('offline'));
+    expect(await catalog.discovery(signal)).toEqual({ albums: [], tracks: data.tracks });
+  });
+
   it('reads current two-column album layout, fixed-column duration and authoritative header artist', () => {
     const data = parsePublicCatalog(album(), 'album', albumId);
     expect(data).toMatchObject({ title: 'Альбом', type: 'album', limited: false, artists: [{ id: artistId, name: 'Исполнитель' }] });
