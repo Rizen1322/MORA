@@ -3,6 +3,7 @@ mod audio;
 mod catalog;
 mod credentials;
 mod discord;
+mod instance;
 use catalog::Catalog;
 mod library;
 mod lyrics;
@@ -39,6 +40,7 @@ enum Reply {
 }
 struct Mora {
     page: Page,
+    instance: Option<instance::Instance>,
     tracks: Vec<Track>,
     lists: ui::Lists,
     lyrics: ui::Lyrics,
@@ -123,6 +125,7 @@ impl Mora {
         }
         let mut app = Self {
             page: Page::Home,
+            instance: None,
             tracks,
             lists: Default::default(),
             lyrics: Default::default(),
@@ -492,6 +495,28 @@ impl eframe::App for Mora {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
+        if let Some(instance) = &self.instance {
+            let mut temporary = vec![];
+            for paths in instance.launches.try_iter() {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                for path in paths {
+                    if path.is_dir() {
+                        files.push(path);
+                    } else {
+                        temporary.push(path);
+                    }
+                }
+            }
+            if !temporary.is_empty() {
+                let mut job =
+                    library::Import::start(temporary, self.store.dir.clone(), &self.tracks);
+                job.temporary = true;
+                self.imports.push_back(job);
+                self.navigate(Page::Home);
+            }
+        }
         if let Some(rx) = &self.picker {
             match rx.try_recv() {
                 Ok(selected) => {
@@ -521,7 +546,9 @@ impl eframe::App for Mora {
                     .map(|t| &t.hash)
                     .collect();
                 batch.retain(|t| !ids.contains(&t.id) && !recordings.contains(&t.hash));
-                if let Err(e) = self.store.remember_files(&batch, job.at) {
+                if !job.temporary
+                    && let Err(e) = self.store.remember_files(&batch, job.at)
+                {
                     self.player.error = e.to_string();
                 }
                 for track in &batch {
@@ -580,6 +607,18 @@ impl eframe::App for Mora {
 fn main() -> eframe::Result {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
+    let mut instance = None;
+    if let Ok(Some(dir)) = library::data_dir() {
+        let paths: Vec<_> = std::env::args_os()
+            .skip(1)
+            .filter_map(|p| std::path::absolute(p).ok())
+            .collect();
+        match runtime.block_on(instance::acquire(&dir, &paths)) {
+            Ok(None) => return Ok(()),
+            Ok(owner) => instance = owner,
+            Err(e) => eprintln!("Ошибка регистрации окна MORA · {e}"),
+        }
+    }
     let viewport = ViewportBuilder::default()
         .with_inner_size([1240., 780.])
         .with_min_inner_size([900., 600.])
@@ -593,13 +632,17 @@ fn main() -> eframe::Result {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let mut fonts = FontDefinitions::default();
             egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
             cc.egui_ctx.set_fonts(fonts);
             cc.egui_ctx.set_theme(Theme::Dark);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = Mora::new();
+            if let Some(owner) = &instance {
+                let _ = owner.wake.set(cc.egui_ctx.clone());
+            }
+            app.instance = instance;
             app.transport = transport::Transport::open(cc);
             Ok(Box::new(app))
         }),

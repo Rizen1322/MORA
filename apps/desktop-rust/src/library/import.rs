@@ -54,6 +54,7 @@ pub(super) fn embedded_cover(dir: &Path, tag: &lofty::tag::Tag) -> Option<String
 
 pub struct Import {
     pub at: i64,
+    pub temporary: bool,
     pub count: usize,
     rx: mpsc::Receiver<Track>,
 }
@@ -104,6 +105,7 @@ impl Import {
         });
         Self {
             at: store::now(),
+            temporary: false,
             count: 0,
             rx,
         }
