@@ -5,6 +5,7 @@ mod power;
 mod scan;
 mod selection;
 pub mod sound;
+pub mod spotify;
 use crate::{
     library::{Source, Track},
     store::Store,

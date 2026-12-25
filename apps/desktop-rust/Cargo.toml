@@ -22,7 +22,7 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
-librespot-playback = { version = "0.8", default-features = false, features = ["rodio-backend"] }
+librespot-playback = { version = "0.8", default-features = false }
 librespot-metadata = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
 oauth2 = "5"
 webbrowser = "1"

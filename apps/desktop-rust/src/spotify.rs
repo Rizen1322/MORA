@@ -1,5 +1,5 @@
-//! Spotify audio stays in the authenticated player. No Spotify audio files
-//! are passed to MORA's decoder, analyser, cache or transition renderer.
+//! Librespot delivers audio directly to the system output with MORA's listening
+//! effects. The library, analyser and transition renderer only see metadata.
 mod api;
 mod browser;
 pub use browser::Browser;
@@ -21,7 +21,6 @@ use librespot_core::{
 };
 use librespot_metadata::audio::{AudioItem, UniqueFields};
 use librespot_playback::{
-    audio_backend,
     config::{Bitrate, PlayerConfig},
     mixer::{Mixer, softmixer::SoftMixer},
     player::{Player, PlayerEventChannel},
@@ -95,6 +94,7 @@ impl Spotify {
 
 pub struct Native {
     player: Arc<Player>,
+    pub output: crate::audio::spotify::Output,
     mixer: Arc<SoftMixer>,
     pub events: PlayerEventChannel,
     connect: Option<Spirc>,
@@ -141,7 +141,7 @@ fn components(volume: f32) -> Result<(Native, Session)> {
     let session = Session::new(config, None);
     let mixer = Arc::new(SoftMixer::open(Default::default())?);
     mixer.set_volume((volume * 65535.) as u16);
-    let backend = audio_backend::find(Some("rodio".into())).context("Нужен аудиовыход")?;
+    let (output, backend) = crate::audio::spotify::output();
     let player = Player::new(
         PlayerConfig {
             position_update_interval: Some(Duration::from_millis(500)),
@@ -151,12 +151,13 @@ fn components(volume: f32) -> Result<(Native, Session)> {
         },
         session.clone(),
         mixer.get_soft_volume(),
-        move || backend(None, Default::default()),
+        backend,
     );
     let events = player.get_player_event_channel();
     Ok((
         Native {
             player,
+            output,
             mixer,
             events,
             connect: None,

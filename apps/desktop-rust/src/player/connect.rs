@@ -110,6 +110,11 @@ impl Playback {
     }
 
     pub(super) fn spotify_tick(&mut self) -> bool {
+        if self.native().is_some_and(|sp| sp.output.failed()) {
+            self.error =
+                "Нет звука Spotify. Проверьте устройство вывода и возобновите воспроизведение"
+                    .into();
+        }
         let mut ended = false;
         while let Some(event) = self.native_mut().and_then(|sp| sp.events.try_recv().ok()) {
             match event {

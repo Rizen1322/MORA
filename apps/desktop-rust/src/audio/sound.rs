@@ -123,11 +123,9 @@ impl Sound {
         }
     }
 
-    pub(super) fn commands(&self) -> Vec<Value> {
+    pub(super) fn effective_tone(&self) -> Value {
         let mut tone = self.tone.clone();
-        let mut playback = self.playback;
         if let Some(mode) = self.mode {
-            playback = mode.playback;
             // A listening mode must never re-enable a bypassed EQ.
             if tone.enabled || mode.room > 0. {
                 if !tone.enabled {
@@ -138,8 +136,13 @@ impl Sound {
                 tone.preamp_db = (tone.preamp_db - 15. * (1. - mode.room).log10()).min(6.);
             }
         }
+        json!(tone)
+    }
+
+    pub(super) fn commands(&self) -> Vec<Value> {
+        let playback = self.mode.map_or(self.playback, |m| m.playback);
         vec![
-            json!({"cmd":"tone","settings":tone}),
+            json!({"cmd":"tone","settings":self.effective_tone()}),
             json!({"cmd":"playback","settings":playback}),
         ]
     }

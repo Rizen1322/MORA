@@ -18,7 +18,16 @@ impl Mora {
                     .get(self.player.index)
                     .is_some_and(|t| matches!(t.source, library::Source::Spotify(_)))
                 {
-                    ui.weak("На отдельный плеер Spotify настройки микшера не действуют.");
+                    if self
+                        .player
+                        .spotify
+                        .as_ref()
+                        .is_some_and(|s| s.remote.is_some())
+                    {
+                        ui.weak("При воспроизведении на другом устройстве звук настраивается там.");
+                    } else {
+                        ui.weak("В Spotify скорость и высота тона остаются исходными.");
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut sound.mode, None, "Мои настройки");
@@ -177,6 +186,9 @@ impl Mora {
         if *sound != before {
             if let Some(session) = &self.player.local {
                 session.sound(sound);
+            }
+            if let Some(native) = self.player.spotify.as_ref().and_then(|s| s.native.as_ref()) {
+                native.output.sound(sound);
             }
             self.sound_dirty = true;
         }

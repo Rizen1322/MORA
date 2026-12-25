@@ -192,6 +192,62 @@ impl Renderer {
     }
 }
 
+const CAPACITY: usize = 6144;
+
+pub(crate) struct Device {
+    stream: rodio::OutputStream,
+    pub output: rtrb::Producer<[f32; 2]>,
+    pending: Option<Output>,
+    missed: Arc<AtomicUsize>,
+    diagnostic: bool,
+}
+impl Device {
+    pub fn open() -> Result<Self, String> {
+        let (output, frames) = rtrb::RingBuffer::new(CAPACITY);
+        let mut stream = OutputStreamBuilder::from_default_device()
+            .and_then(|b| {
+                b.with_buffer_size(rodio::cpal::BufferSize::Fixed(4096))
+                    .open_stream()
+            })
+            .or_else(|_| OutputStreamBuilder::open_default_stream())
+            .map_err(|e| e.to_string())?;
+        let diagnostic = std::env::var_os("MORA_AUDIO_TRACE").is_some();
+        if diagnostic {
+            eprintln!(
+                "audio device {:?}, queue {CAPACITY} frames",
+                stream.config()
+            );
+        }
+        stream.log_on_drop(false);
+        let missed = Arc::new(AtomicUsize::new(0));
+        let pending = Some(Output {
+            frames,
+            right: None,
+            empty: 0,
+            missed: missed.clone(),
+        });
+
+        Ok(Self {
+            stream,
+            output,
+            pending,
+            missed,
+            diagnostic,
+        })
+    }
+    // Prime the device callback with one full block, including short sources
+    // that finish before a complete block is available.
+    pub fn activate(&mut self, finished: bool) {
+        if self.pending.is_some() && (finished || self.output.slots() <= CAPACITY - 4096) {
+            self.stream.mixer().add(self.pending.take().unwrap());
+        }
+    }
+
+    pub fn callback_delay(&self) -> Duration {
+        Duration::from_secs_f64(4096. / self.stream.config().sample_rate() as f64)
+    }
+}
+
 fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
     let mut renderer = Renderer::new()?;
     let (reader, requests) = mpsc::channel::<Request>();
@@ -208,30 +264,7 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
             }
         }
     });
-    const CAPACITY: usize = 6144;
-    let (mut output, frames) = rtrb::RingBuffer::new(CAPACITY);
-    let mut stream = OutputStreamBuilder::from_default_device()
-        .and_then(|b| {
-            b.with_buffer_size(rodio::cpal::BufferSize::Fixed(4096))
-                .open_stream()
-        })
-        .or_else(|_| OutputStreamBuilder::open_default_stream())
-        .map_err(|e| e.to_string())?;
-    let diagnostic = std::env::var_os("MORA_AUDIO_TRACE").is_some();
-    if diagnostic {
-        eprintln!(
-            "audio device {:?}, queue {CAPACITY} frames",
-            stream.config()
-        );
-    }
-    stream.log_on_drop(false);
-    let missed = Arc::new(AtomicUsize::new(0));
-    stream.mixer().add(Output {
-        frames,
-        right: None,
-        empty: 0,
-        missed: missed.clone(),
-    });
+    let mut device = Device::open()?;
     let (render_tx, render_rx) = mpsc::channel();
     let mut has_pcm = false;
     let mut ending = None;
@@ -242,7 +275,7 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
             Duration::from_millis(1)
         } else if !renderer.mixer.transport_running() {
             Duration::from_millis(10)
-        } else if output.slots() < 512 {
+        } else if device.output.slots() < 512 {
             Duration::from_millis(3)
         } else {
             Duration::ZERO
@@ -261,7 +294,7 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
         has_pcm |= renderer.mixer.transport_primed();
         renderer.pending(&render_tx, &reader)?;
         for event in render_rx.try_iter() {
-            if diagnostic && event["type"] == "underrun" {
+            if device.diagnostic && event["type"] == "underrun" {
                 eprintln!("PCM input underrun");
             }
             if event["type"] == "ended" && !renderer.mixer.transport_running() {
@@ -270,30 +303,31 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
                 events.send(event).map_err(|_| "player closed")?;
             }
         }
-        if diagnostic {
-            let count = missed.swap(0, Ordering::Relaxed);
+        if device.diagnostic {
+            let count = device.missed.swap(0, Ordering::Relaxed);
             if count > 0 {
                 eprintln!("audio queue resumed after {count} empty frames");
             }
         }
         // The UI closes the device at EOF. Keep it alive until both the ring
         // and the device callback have played the last block.
-        if ending.is_some() && output.slots() == CAPACITY {
+        device.activate(ending.is_some());
+        if ending.is_some() && device.output.slots() == CAPACITY {
             let at = drained.get_or_insert_with(std::time::Instant::now);
-            if at.elapsed() >= Duration::from_secs_f64(4096. / stream.config().sample_rate() as f64)
-            {
+            if at.elapsed() >= device.callback_delay() {
                 events
                     .send(ending.take().unwrap())
                     .map_err(|_| "player closed")?;
                 drained = None;
             }
         }
-        if has_pcm && renderer.mixer.transport_running() && output.slots() >= 512 {
+        if has_pcm && renderer.mixer.transport_running() && device.output.slots() >= 512 {
             ending = None;
             drained = None;
             renderer.mixer.process(&mut l, &mut r);
             for (&left, &right) in l.iter().zip(&r) {
-                output
+                device
+                    .output
                     .push([left, right])
                     .map_err(|_| "PCM queue overflow")?;
             }

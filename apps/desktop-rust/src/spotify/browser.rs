@@ -301,6 +301,9 @@ impl Mora {
         match reply {
             Ok(sp) => {
                 self.sp.restore = sp.remembered;
+                if let Some(native) = &sp.native {
+                    native.output.sound(&self.player.sound);
+                }
                 self.player.spotify = Some(sp);
                 self.save_settings();
                 if self.page == Page::Spotify {
