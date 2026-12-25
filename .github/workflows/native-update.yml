@@ -29,24 +29,64 @@ jobs:
             gh release download "v$($Matches[1])" -p "$name" -p latest.yml
             if ($LASTEXITCODE) { exit 1 }
           }
+      - name: Provide OpenGL for the virtual Windows display
+        uses: ssciwr/setup-mesa-dist-win@6657792673a5d162d5f244db991ba45b4b68989f
       - name: Check installer and upgrade in a fresh Windows profile
         shell: pwsh
         run: |
+          function Measure-MoraIdle($app, $version) {
+            $processes = Get-CimInstance Win32_Process
+            $ids = @($app.Id)
+            do {
+              $more = @($processes | Where-Object { $_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId)
+              $ids += $more
+            } while ($more.Count)
+            $group = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
+            $before = ($group | Measure-Object CPU -Sum).Sum
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            Start-Sleep 10
+            $after = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
+            if ($group.Count -ne $after.Count) { Write-Warning "Process count changed during $version"; return }
+            $cpu = [Math]::Round(100 * (($after | Measure-Object CPU -Sum).Sum - $before) / $timer.Elapsed.TotalSeconds, 2)
+            $mem = [Math]::Round(($after | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB, 1)
+            Write-Host "$version idle $mem MiB private bytes, $cpu percent of one CPU, $($after.Name -join ', ')"
+          }
           $legacy = "MORA-Setup-0.5.24.exe"
           if ((Get-FileHash $legacy).Hash -ne 'e2adae4b92a01ea7afb9a96bc6f3a8631408597fb2a083dee387fbaf658a1a81') { throw 'Legacy installer hash' }
           $dir = "$env:LOCALAPPDATA\Programs\MORA"
           $p = Start-Process ".\$legacy" -ArgumentList "/S" -PassThru -Wait
           if ($p.ExitCode -or !(Test-Path "$dir\MORA.exe")) { throw "Legacy installation failed $($p.ExitCode)" }
           Get-Process MORA -ErrorAction SilentlyContinue | Stop-Process
+          $old = Start-Process "$dir\MORA.exe" -PassThru
+          Start-Sleep 20
+          $old.Refresh()
+          if (!$old.HasExited) {
+            Measure-MoraIdle $old "0.5.24"
+            taskkill /PID $old.Id /T /F
+            Start-Sleep 3
+          }
+          $profile = "$env:LOCALAPPDATA\MORA"
+          New-Item -ItemType Directory -Force "$profile\data" | Out-Null
+          if (!(Test-Path "$profile\desktop.json")) {
+            '{"closeToTray":true}' | Set-Content "$profile\desktop.json" -Encoding utf8NoBOM
+          }
+          @'
+          from pathlib import Path
+          import sqlite3, sys
+          db = sqlite3.connect(sys.argv[1])
+          schema = Path("apps/server/src/db.ts").read_text(encoding="utf-8").split("const BASELINE = `")[1].split("`;")[0]
+          db.executescript(schema)
+          db.execute("INSERT OR REPLACE INTO playlists(id,name,created_at,updated_at) VALUES('mix','Test',1,1)")
+          db.commit()
+          db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+          db.close()
+          '@ | python - "$profile\data\automix.sqlite"
+          if ($LASTEXITCODE) { exit 1 }
           if (!(Test-Path apps/desktop-rust/windows-candidate.sha256)) { exit 0 }
           $digest, $name = (Get-Content apps/desktop-rust/windows-candidate.sha256) -split '\s+'
           if ((Get-FileHash $name).Hash -ne $digest) { throw 'Installer hash' }
           node apps/desktop-rust/check-update.mjs .
           if ($LASTEXITCODE) { exit 1 }
-          $profile = "$env:LOCALAPPDATA\MORA"
-          New-Item -ItemType Directory -Force "$profile\data" | Out-Null
-          '{"closeToTray":false}' | Set-Content "$profile\desktop.json" -Encoding utf8NoBOM
-          python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table if not exists kv(key text primary key, value text)'); c.commit()" "$profile\data\automix.sqlite"
           $before = (Get-FileHash "$profile\data\automix.sqlite").Hash
           $p = Start-Process ".\$name" -ArgumentList '--updated','/S','--force-run' -PassThru
           if (!$p.WaitForExit(120000) -or $p.ExitCode) { throw 'Upgrade failed' }
@@ -54,4 +94,15 @@ jobs:
           if ((Get-FileHash "$profile\data\automix.sqlite").Hash -ne $before) { throw 'Modified legacy profile' }
           if (!(Test-Path "$profile\data\native.sqlite")) { throw 'No sidecar' }
           if (Test-Path "$dir\resources\node\node.exe") { throw 'Legacy runtime still present' }
-          Get-Process MORA -ErrorAction Stop | Select-Object Name,Path
+          $app = Get-Process MORA -ErrorAction Stop
+          Measure-MoraIdle $app "0.6.0"
+          if ($app.Path -ne "$dir\MORA.exe" -or !$app.CloseMainWindow()) { throw 'No native window' }
+          Start-Sleep 3
+          $app.Refresh()
+          if ($app.HasExited -or $app.MainWindowHandle -ne 0) { throw 'Close to tray failed' }
+          Measure-MoraIdle $app "0.6.0 tray"
+          Start-Process "$dir\MORA.exe"
+          Start-Sleep 5
+          $app.Refresh()
+          if ($app.HasExited -or !$app.MainWindowHandle -or @(Get-Process MORA).Count -ne 1) { throw 'Restore failed' }
+          Write-Host "Restored the original window from the tray"
