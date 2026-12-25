@@ -377,6 +377,9 @@ impl eframe::App for Mora {
         if self.sound_open {
             self.sound_panel(ctx);
         }
+        if self.sp.playlist.is_some() {
+            self.spotify_playlist_panel(ctx);
+        }
         if self.pending.is_some()
             || self.yandex_login.is_some()
             || self.tuning.loading()

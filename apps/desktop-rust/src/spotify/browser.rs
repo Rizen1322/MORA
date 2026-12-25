@@ -30,6 +30,7 @@ impl Tail {
 
 #[derive(Default)]
 pub struct Browser {
+    pub playlist: Option<PlaylistPicker>,
     pub kind: Kind,
     pub current: View,
     pub previous: Vec<View>,
@@ -54,10 +55,99 @@ impl Browser {
         self.login.is_some()
     }
     pub fn busy(&self) -> bool {
-        self.logging_in() || self.mutation.is_some() || self.fetching.is_some()
+        self.logging_in()
+            || self.mutation.is_some()
+            || self.fetching.is_some()
+            || self.playlist.as_ref().is_some_and(|p| p.pending.is_some())
+    }
+}
+#[derive(Default)]
+pub struct PlaylistPicker {
+    pub track: Option<String>,
+    pub name: String,
+    pub lists: Vec<Collection>,
+    pub cursor: Option<Cursor>,
+    pub error: String,
+    pub pending: Option<Receiver<Result<Items, String>>>,
+}
+impl PlaylistPicker {
+    pub fn fetch(&mut self, api: super::Api) {
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        let cursor = self.cursor.clone();
+        self.error.clear();
+        tokio::spawn(async move {
+            let _ = tx.send(
+                api.browse(&View::Playlists, cursor)
+                    .await
+                    .map_err(|e| e.to_string()),
+            );
+        });
+    }
+    pub fn poll(&mut self) {
+        let Some(rx) = &self.pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(Ok(page)) => {
+                self.cursor = page.next;
+                self.lists.extend(page.collections);
+            }
+            Ok(Err(message)) => self.error = message,
+            _ => self.error = "Не удалось загрузить плейлисты".into(),
+        }
+        self.pending = None;
     }
 }
 impl Mora {
+    pub fn choose_spotify_playlist(&mut self, track: Option<String>) {
+        let Some(sp) = &self.player.spotify else {
+            self.player.error = "Войдите в Spotify".into();
+            return;
+        };
+        if self.sp.mutation.is_some() {
+            return;
+        }
+        let mut picker = PlaylistPicker {
+            track,
+            ..Default::default()
+        };
+        if picker.track.is_some() {
+            picker.fetch(sp.api.clone());
+        }
+        self.sp.playlist = Some(picker);
+    }
+    pub fn update_spotify_playlist(&mut self, list: Option<String>) {
+        let (Some(sp), Some(picker)) = (&self.player.spotify, self.sp.playlist.take()) else {
+            return;
+        };
+        let api = sp.api.clone();
+        let (tx, rx) = mpsc::channel();
+        self.sp.mutation = Some(rx);
+        tokio::spawn(async move {
+            let update = async {
+                let new_list = list.is_none();
+                let uri = match list {
+                    Some(uri) => uri,
+                    None => api.create_playlist(&picker.name).await?,
+                };
+                if let Some(track) = picker.track {
+                    if let Err(e) = api.add_to_playlist(&uri, &track).await {
+                        if new_list {
+                            anyhow::bail!("Плейлист создан, но трек не добавлен · {e}");
+                        }
+                        return Err(e);
+                    }
+                    Ok("Добавлено в плейлист Spotify".into())
+                } else {
+                    Ok("Приватный плейлист создан".into())
+                }
+            }
+            .await;
+            let _ = tx.send(update.map_err(|e| e.to_string()));
+        });
+    }
     pub fn spotify_login(&mut self, restore: bool) {
         if self.sp.busy() {
             return;
@@ -178,11 +268,21 @@ impl Mora {
                     match result {
                         Ok(Ok(message)) => {
                             if self.page == Page::Spotify {
-                                if self.sp.current == View::Saved && self.player.spotify.is_some() {
-                                    self.browse_spotify(View::Saved, false, false);
+                                if matches!(
+                                    self.sp.current,
+                                    View::Saved
+                                        | View::Albums
+                                        | View::Playlists
+                                        | View::Shows
+                                        | View::Artists
+                                ) && self.player.spotify.is_some()
+                                {
+                                    self.browse_spotify(self.sp.current.clone(), false, false);
                                 } else {
                                     self.status = message;
                                 }
+                            } else if !message.is_empty() {
+                                self.status = message;
                             }
                         }
                         Ok(Err(message)) => self.player.error = message,

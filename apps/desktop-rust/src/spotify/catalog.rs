@@ -3,7 +3,7 @@ use crate::library::{Source, Track};
 use anyhow::{Context, Result, bail, ensure};
 use librespot_core::SpotifyUri;
 use reqwest::Method;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Kind {
@@ -342,19 +342,73 @@ impl Api {
     }
 
     pub async fn set_saved(&self, uri: &str, save: bool) -> Result<()> {
-        let (kind, id) = link(uri).context("Неверный трек Spotify")?;
-        ensure!(kind.playable(), "Неверный трек Spotify");
+        let (kind, id) = link(uri).context("Неверный объект Spotify")?;
+        let uri = format!("spotify:{}:{id}", kind.path());
         let method = if save { Method::PUT } else { Method::DELETE };
         let mut url = self.url("me/library")?;
-        url.query_pairs_mut().append_pair("uris", uri);
+        url.query_pairs_mut().append_pair("uris", &uri);
         match self.request(method.clone(), url, None).await {
             Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {
-                let mut url = self.url(&format!("me/{}s", kind.path()))?;
-                url.query_pairs_mut().append_pair("ids", id);
+                let mut url = match kind {
+                    Kind::Artist => self.url("me/following?type=artist")?,
+                    Kind::Playlist => self.url(&format!("playlists/{id}/followers"))?,
+                    _ => self.url(&format!("me/{}s", kind.path()))?,
+                };
+                if kind != Kind::Playlist {
+                    url.query_pairs_mut().append_pair("ids", id);
+                }
                 self.request(method, url, None).await?;
             }
             result => {
                 result?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn create_playlist(&self, name: &str) -> Result<String> {
+        let name = name.trim();
+        ensure!(
+            (1..=100).contains(&name.chars().count()),
+            "Введите название плейлиста"
+        );
+        let info = self
+            .request(
+                Method::POST,
+                self.url("me/playlists")?,
+                Some(json!({"name":name,"public":false})),
+            )
+            .await?;
+        let uri = info["uri"]
+            .as_str()
+            .context("Spotify не вернул созданный плейлист")?;
+        ensure!(
+            matches!(link(uri), Some((Kind::Playlist, _))),
+            "Неверная ссылка на плейлист"
+        );
+        Ok(uri.into())
+    }
+
+    pub async fn add_to_playlist(&self, list: &str, track: &str) -> Result<()> {
+        let Some((Kind::Playlist, id)) = link(list) else {
+            bail!("Неверная ссылка на плейлист")
+        };
+        let (kind, track_id) = link(track)
+            .filter(|(k, _)| k.playable())
+            .context("Нужен трек или выпуск Spotify")?;
+        let body = json!({"uris":[format!("spotify:{}:{track_id}",kind.path())]});
+        let url = self.url(&format!("playlists/{id}/items"))?;
+        match self.request(Method::POST, url, Some(body.clone())).await {
+            Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {
+                self.request(
+                    Method::POST,
+                    self.url(&format!("playlists/{id}/tracks"))?,
+                    Some(body),
+                )
+                .await?;
+            }
+            other => {
+                other?;
             }
         }
         Ok(())

@@ -2,6 +2,64 @@ use super::*;
 use crate::spotify::{Control, KINDS, Remote, Repeat, View};
 
 impl Mora {
+    pub(crate) fn spotify_playlist_panel(&mut self, ctx: &Context) {
+        let (Some(picker), Some(sp)) = (&mut self.sp.playlist, &self.player.spotify) else {
+            return;
+        };
+        picker.poll();
+        let mut open = true;
+        let mut target = None;
+        let mut create = false;
+        Window::new("Плейлист Spotify")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Новый приватный плейлист");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut picker.name)
+                            .hint_text("Название")
+                            .char_limit(100),
+                    );
+                    let text = if picker.track.is_some() {
+                        "Создать и добавить"
+                    } else {
+                        "Создать"
+                    };
+                    create = ui
+                        .add_enabled(!picker.name.trim().is_empty(), Button::new(text))
+                        .clicked();
+                });
+                if picker.track.is_some() {
+                    ui.separator();
+                    ui.label("Добавить в существующий плейлист");
+                    ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                        for c in &picker.lists {
+                            if ui.button(&c.name).clicked() {
+                                target = Some(c.uri.clone());
+                            }
+                        }
+                        if picker.pending.is_some() {
+                            ui.spinner();
+                        } else if picker.cursor.is_some() && ui.button("Показать ещё").clicked()
+                        {
+                            picker.fetch(sp.api.clone());
+                        }
+                    });
+                    if !picker.error.is_empty() {
+                        ui.colored_label(Color32::LIGHT_RED, &picker.error);
+                    }
+                }
+            });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.sp.playlist = None;
+        } else if create || target.is_some() {
+            self.update_spotify_playlist(target);
+        }
+    }
+
     pub(super) fn spotify_controls(&mut self, ui: &mut Ui) {
         if self.player.spotify.is_none() {
             ui.horizontal_wrapped(|ui| {
@@ -36,6 +94,11 @@ impl Mora {
                 go = self.sp.previous.pop();
             }
             ui.menu_button("Библиотека", |ui| {
+                if ui.button("Создать плейлист").clicked() {
+                    self.choose_spotify_playlist(None);
+                    ui.close_menu();
+                }
+                ui.separator();
                 for (title, view) in [
                     ("Любимые треки", View::Saved),
                     ("Мои плейлисты", View::Playlists),
@@ -146,14 +209,25 @@ impl Mora {
     pub(super) fn spotify_collections(&mut self, ui: &mut Ui) {
         let w = ui.available_width() - 12.;
         let mut selection = None;
+        let mut save = None;
         for (i, c) in self.sp.collections.iter().enumerate() {
             let (r, _) = ui.allocate_exact_size(vec2(w, 60.), Sense::hover());
             if !ui.is_rect_visible(r) {
                 continue;
             }
-            if button(ui, r, ("collection", i), PANEL) {
+            let response = control(ui, r, ("collection", i), PANEL);
+            if response.clicked() {
                 selection = Some(c.uri.clone());
             }
+            response.context_menu(|ui| {
+                for (title, add) in [("Сохранить в Spotify", true), ("Убрать из Spotify", false)]
+                {
+                    if ui.button(title).clicked() {
+                        save = Some((c.uri.clone(), add));
+                        ui.close_menu();
+                    }
+                }
+            });
             let art = rect(r.min + vec2(8., 6.), 48., 48.);
             ui.painter().rect_filled(art, 9, CARD);
             glyph(ui, art.center(), icon::MUSIC_NOTES, 18., MUTED);
@@ -186,6 +260,9 @@ impl Mora {
         }
         if let Some(uri) = selection {
             self.browse_spotify(View::Open(uri), false, true);
+        }
+        if let Some((uri, add)) = save {
+            self.spotify_save(&library::Source::Spotify(uri), add);
         }
     }
 }

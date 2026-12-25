@@ -84,9 +84,22 @@ pub(super) async fn fixture(
                 assert!(read > 0);
                 n += read;
             }
-            let request = std::str::from_utf8(&buf[..n]).unwrap();
+            let end = buf[..n].windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let length = std::str::from_utf8(&buf[..end])
+                .unwrap()
+                .lines()
+                .find_map(|s| s.strip_prefix("content-length: ")?.parse::<usize>().ok())
+                .unwrap_or_default();
+            if n < end + length {
+                socket.read_exact(&mut buf[n..end + length]).await.unwrap();
+            }
+            let request = std::str::from_utf8(&buf[..end + length]).unwrap();
             assert!(request.contains("authorization: Bearer test"));
-            lines.push(request.lines().next().unwrap().to_string());
+            let mut line = request.lines().next().unwrap().to_string();
+            if length > 0 {
+                line.push_str(&request[end..]);
+            }
+            lines.push(line);
             let body = data.to_string();
             socket.write_all(format!("HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
         }
@@ -95,6 +108,33 @@ pub(super) async fn fixture(
     (Api::fixture(base), task)
 }
 
+#[tokio::test]
+async fn playlist_writes_are_explicit_private_and_limited_to_validated_objects() {
+    let list = "spotify:playlist:0123456789012345678901";
+    let (api, server) = fixture(vec![
+        (201, json!({"uri":list})),
+        (404, Value::Null),
+        (201, json!({"snapshot_id":"s"})),
+        (204, Value::Null),
+    ])
+    .await;
+    assert!(api.create_playlist("   ").await.is_err());
+    assert!(
+        api.add_to_playlist("https://example.com/x", FIRST)
+            .await
+            .is_err()
+    );
+    assert!(api.add_to_playlist(list, list).await.is_err());
+    let uri = api.create_playlist("  Тест  ").await.unwrap();
+    api.add_to_playlist(&uri, FIRST).await.unwrap();
+    api.set_saved(list, true).await.unwrap();
+    let calls = server.await.unwrap();
+    assert!(calls[0].starts_with("POST /v1/me/playlists "));
+    assert!(calls[0].contains("\"public\":false") && calls[0].contains("\"name\":\"Тест\""));
+    assert!(calls[1].contains("/items ") && calls[1].contains(FIRST));
+    assert!(calls[2].contains("/tracks ") && calls[2].contains(FIRST));
+    assert!(calls[3].starts_with("PUT /v1/me/library?uris=spotify%3Aplaylist%3A"));
+}
 #[tokio::test]
 async fn long_queue_continues_across_empty_pages_without_looping_or_losing_duplicates() {
     let (api, server) = fixture(vec![
