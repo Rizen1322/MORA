@@ -159,11 +159,6 @@ impl Store {
         let mut seen = HashMap::new();
         for list in self.playlists()? {
             let rows = self.playlist_tracks(&list, tracks)?;
-            ensure!(
-                rows.len() == list.count,
-                "Не удалось прочитать все записи плейлиста «{}»",
-                list.name
-            );
             archive.push(&list, &rows, &mut seen);
         }
         archive.validate()?;

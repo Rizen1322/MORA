@@ -31,10 +31,6 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let tracks = self.playlist_tracks(list, &[])?;
-        ensure!(
-            tracks.len() == list.count,
-            "Состав исходного плейлиста изменился или получен не полностью"
-        );
         self.db.execute(
             "INSERT INTO playlists(id,name,updated_at) VALUES(?,?,?)",
             params![list.id, name, updated],

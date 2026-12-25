@@ -163,7 +163,8 @@ pub async fn acquire(dir: &Path, paths: &[PathBuf]) -> io::Result<Option<Instanc
             }
             #[cfg(windows)]
             if pipe.connect().await.is_err() {
-                break;
+                let _ = pipe.disconnect();
+                continue;
             }
             let _ = timeout(Duration::from_secs(2), receive(&mut pipe, &tx, &ctx)).await;
             #[cfg(windows)]

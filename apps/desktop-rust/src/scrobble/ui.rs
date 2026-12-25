@@ -75,6 +75,9 @@ impl Service {
     }
 
     pub(crate) fn authorize(&mut self) {
+        if self.busy() {
+            return;
+        }
         let (key, secret) = self.keys();
         if key.is_empty() || secret.is_empty() {
             self.error = "Для входа укажите API-ключ и секрет приложения Last.fm.".into();

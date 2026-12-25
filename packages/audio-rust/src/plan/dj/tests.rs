@@ -130,3 +130,56 @@ fn reject_invalid_analysis_and_non_mixable_sources() {
     input["from"]["analysis"]["curves"]["lowDb"] = json!([]);
     assert!(choose(&input).is_none());
 }
+
+#[test]
+fn incompatible_and_relaxed_pairs_rotate_styles_without_space_reverb_spam() {
+    let mut history: Vec<Value> = vec![];
+    let mut chosen = vec![];
+    let pairs = [
+        (100., 132., false, true),
+        (132., 96., true, false),
+        (96., 128., false, false),
+        (128., 88., false, true),
+        (88., 118., true, false),
+        (118., 145., false, false),
+        (145., 102., false, true),
+        (102., 136., true, false),
+    ];
+    for (idx, &(bpm_a, bpm_b, stable_a, stable_b)) in pairs.iter().enumerate() {
+        let mut from = track(&format!("A{idx}"), bpm_a);
+        let mut to = track(&format!("B{idx}"), bpm_b);
+        from["analysis"]["beat"]["stable"] = json!(stable_a);
+        to["analysis"]["beat"]["stable"] = json!(stable_b);
+        let input = json!({
+            "from": from,
+            "to": to,
+            "settings": {
+                "enabled": true,
+                "maxBlendSeconds": 32,
+                "maxStretchPercent": 12,
+                "loudnessTarget": -16,
+                "entryMode": "smart",
+                "djProfile": "balanced"
+            },
+            "history": history
+        });
+        let plan = choose(&input).expect("director should pick a relaxed/incompatible style");
+        let style = plan["debug"]["djLab"]["style"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        chosen.push(style.clone());
+        history.push(json!(style));
+    }
+    let unique: std::collections::BTreeSet<_> = chosen.iter().collect();
+    let wash_count = chosen
+        .iter()
+        .filter(|s| s.as_str() == "space-reverb-wash")
+        .count();
+    assert!(unique.len() >= 3, "expected >=3 distinct styles, got {chosen:?}");
+    assert!(
+        wash_count * 4 <= chosen.len(),
+        "space-reverb-wash picked too often ({wash_count}/{}): {chosen:?}",
+        chosen.len()
+    );
+}

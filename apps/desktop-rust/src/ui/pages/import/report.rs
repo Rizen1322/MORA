@@ -160,13 +160,52 @@ impl Report {
 
     fn pick(&mut self, ctx: &Context, library: &Library<'_>) {
         let Some(i) = self.picking else { return };
+        let c = palette(ctx);
         let mut open = true;
         let mut selected = None;
-        Window::new("Найти в медиатеке")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(430.)
+        let frame = Frame::NONE
+            .fill(c.card)
+            .inner_margin(24)
+            .corner_radius(c.radius.unwrap_or(20))
+            .stroke(Stroke::new(1_f32, c.line))
+            .shadow(epaint::Shadow {
+                offset: [0, 24],
+                blur: 64,
+                spread: 0,
+                color: Color32::from_black_alpha(125),
+            });
+        let response = Modal::new(Id::new("import-pick"))
+            .frame(frame)
+            .backdrop_color(if c.light {
+                Color32::from_rgba_unmultiplied(16, 32, 24, 97)
+            } else {
+                Color32::from_rgba_unmultiplied(6, 7, 9, 184)
+            })
             .show(ctx, |ui| {
+                let width = (ctx.screen_rect().width() - 72.).clamp(280., 460.);
+                ui.set_width(width);
+                let top = row(ui, width, 34.);
+                bold(
+                    ui,
+                    top.left_center(),
+                    "Найти в медиатеке",
+                    18.,
+                    c.primary,
+                    width - 36.,
+                );
+                if icon_button(
+                    ui,
+                    top.right_center() - vec2(16., 0.),
+                    "Закрыть",
+                    icon::X,
+                    18.,
+                    false,
+                )
+                .clicked()
+                {
+                    open = false;
+                }
+                ui.add_space(6.);
                 ui.label(format!(
                     "{} · {}",
                     self.rows[i].item.artist, self.rows[i].item.title
@@ -203,7 +242,7 @@ impl Report {
             self.rows[i].choice = Some(Choice::Manual(id));
             open = false;
         }
-        if !open || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if !open || response.should_close() {
             self.picking = None;
         }
     }

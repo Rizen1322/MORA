@@ -26,6 +26,15 @@ pub struct Pcm {
     committed: Option<Arc<AtomicUsize>>,
 }
 impl Pcm {
+    #[cfg(test)]
+    pub(crate) fn empty(frames: usize) -> Self {
+        Self {
+            file: Arc::new(NamedTempFile::new().unwrap()),
+            frames,
+            committed: None,
+        }
+    }
+
     pub fn growing(&self) -> bool {
         self.committed.is_some()
     }

@@ -297,7 +297,7 @@ impl State {
                 if !voters.iter().any(|id| id == member) {
                     voters.push(member.into());
                 }
-                if voters.len() >= self.room.members.len().div_ceil(2) {
+                if voters.len() >= (self.room.members.len() / 2) + 1 {
                     voters.clear();
                     self.command("next", None);
                 }

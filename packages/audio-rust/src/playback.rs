@@ -249,5 +249,12 @@ impl Playback {
                 self.warm_left = 0;
             }
         }
+        if (self.target_speed - 1.0).abs() < 1e-4
+            && self.semitones.abs() < 1e-4
+            && (self.speed - 1.0).abs() < 1e-4
+            && (self.pitch - 1.0).abs() < 1e-4
+        {
+            self.reset();
+        }
     }
 }

@@ -75,7 +75,7 @@ impl Store {
             (Connection::open_in_memory()?, None)
         };
         upgrade::before_schema(&db, dir.as_deref())?;
-        db.execute_batch("PRAGMA journal_mode=WAL;")?;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let schema = db.unchecked_transaction()?;
         db.execute_batch("
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,added_at INTEGER NOT NULL,metadata TEXT);
@@ -83,6 +83,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS catalog(track_id TEXT PRIMARY KEY,metadata TEXT NOT NULL,added_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY,track_id TEXT NOT NULL,started_at INTEGER NOT NULL,played_ms INTEGER NOT NULL,duration_ms INTEGER NOT NULL,end_reason TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
+            CREATE INDEX IF NOT EXISTS plays_started ON plays(started_at);
+            CREATE INDEX IF NOT EXISTS files_added ON files(added_at);
+            CREATE INDEX IF NOT EXISTS catalog_added ON catalog(added_at);
             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS smart_playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,rules TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -91,6 +94,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS transition_recipes(playlist_id TEXT NOT NULL,from_entry INTEGER NOT NULL,to_entry INTEGER NOT NULL,from_hash TEXT NOT NULL,to_hash TEXT NOT NULL,recipe TEXT NOT NULL,PRIMARY KEY(playlist_id,from_entry,to_entry));
             CREATE TABLE IF NOT EXISTS analysis(content_hash TEXT NOT NULL,version TEXT NOT NULL,summary TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(content_hash,version));
             CREATE TABLE IF NOT EXISTS transition_log(id INTEGER PRIMARY KEY,plan TEXT NOT NULL,rating TEXT,rating_reason TEXT,outcome TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS transition_rating ON transition_log(rating);
         ")?;
         if !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('reactions') WHERE name='updated_at')",
@@ -122,6 +126,7 @@ impl Store {
 
     pub fn tracks(&self) -> Result<Vec<Track>> {
         let mut tracks = vec![];
+        let mut updates = vec![];
         let mut paths = self
             .db
             .prepare("SELECT path,metadata,added_at FROM files ORDER BY added_at DESC,rowid")?;
@@ -140,13 +145,20 @@ impl Store {
             if let Some(mut t) = library::file(path.clone().into(), self.dir.as_deref(), cached) {
                 t.added_at = added_at;
                 if t.available && hash.as_ref() != Some(&t.hash) {
-                    self.db.execute(
-                        "UPDATE files SET metadata=? WHERE path=?",
-                        params![serde_json::to_string(&t)?, path],
-                    )?;
+                    updates.push((serde_json::to_string(&t)?, path));
                 }
                 tracks.push(t)
             }
+        }
+        if !updates.is_empty() {
+            let tx = self.db.unchecked_transaction()?;
+            {
+                let mut update = tx.prepare("UPDATE files SET metadata=? WHERE path=?")?;
+                for (meta, path) in updates {
+                    update.execute(params![meta, path])?;
+                }
+            }
+            tx.commit()?;
         }
         let mut catalog = self.db.prepare(
             "SELECT metadata,added_at FROM catalog WHERE json_valid(metadata) AND (
@@ -281,6 +293,9 @@ impl Store {
 
     pub fn settings(&self) -> Result<Value> {
         for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            if !playlists::has_table(db, "kv")? {
+                continue;
+            }
             let raw: Option<String> = db
                 .query_row("SELECT value FROM kv WHERE key='settings'", [], |r| {
                     r.get(0)
@@ -343,6 +358,9 @@ impl Store {
 
     pub fn hidden_tracks(&self) -> Result<HashSet<String>> {
         for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            if !playlists::has_table(db, "kv")? {
+                continue;
+            }
             let raw: Option<String> = db
                 .query_row("SELECT value FROM kv WHERE key='library:hidden'", [], |r| {
                     r.get(0)
@@ -385,6 +403,9 @@ impl Store {
             return Ok(None);
         }
         for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            if !playlists::has_table(db, "analysis")? {
+                continue;
+            }
             let data:Option<String>=db.query_row("SELECT data FROM analysis WHERE content_hash=? AND version=? AND data IS NOT NULL",params![hash,ANALYZER],|r|r.get(0)).optional()?;
             if let Some(mut analysis) = data
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -538,7 +559,8 @@ mod tests {
         assert!(store.recipe(&items[0], &items[1]).unwrap().is_some());
         store.set_recipe(&items[0], &items[1], Value::Null).unwrap();
         assert!(store.recipe(&items[0], &items[1]).unwrap().is_none());
-        assert!(store.change_playlist(&playlist, Change::Delete).is_err());
+        store.change_playlist(&playlist, Change::Delete).unwrap();
+        assert!(!store.playlists().unwrap().iter().any(|list| list.id == playlist.id));
         assert_eq!(
             store.settings().unwrap()["automix"]["maxStretchPercent"],
             12

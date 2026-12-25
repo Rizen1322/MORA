@@ -40,11 +40,12 @@ impl Drop for Server {
 impl Server {
     pub fn start() -> Result<Self, String> {
         // connect() only asks the OS for the outbound interface. No datagram
-        // is sent. Probe standard LAN, Radmin VPN (26.x.x.x) and Tailscale (100.64.x.x).
+        // is sent. Probe standard LAN, Radmin VPN (26.x.x.x), Hamachi (25.x.x.x) and Tailscale (100.64.x.x).
         let mut extras = Vec::new();
         for target in [
             Ipv4Addr::new(192, 0, 2, 1),
             Ipv4Addr::new(26, 0, 0, 1),
+            Ipv4Addr::new(25, 0, 0, 1),
             Ipv4Addr::new(100, 64, 0, 1),
         ] {
             if let Ok(route) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
@@ -64,12 +65,11 @@ impl Server {
     fn listen(port: u16, extras: impl IntoIterator<Item = Ipv4Addr>) -> std::io::Result<Self> {
         let state = Shared::default();
         let mut tasks = Vec::new();
-        let mut address = String::new();
-        let mut addresses = Vec::new();
-        let mut listeners = Vec::new();
         let local_sock = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         local_sock.set_nonblocking(true)?;
-        address = format!("http://{}", local_sock.local_addr()?);
+        let mut address = format!("http://{}", local_sock.local_addr()?);
+        let mut addresses = Vec::new();
+        let mut listeners = Vec::new();
         listeners.push(TcpListener::from_std(local_sock)?);
         for ip in extras {
             if let Ok(sock) = std::net::TcpListener::bind((ip, port))
@@ -118,7 +118,7 @@ async fn serve(listener: TcpListener, state: Shared) {
             }
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             result = listener.accept(), if connections.len() < 32 => {
-                let Ok((stream, SocketAddr::V4(peer))) = result else { break };
+                let Ok((stream, SocketAddr::V4(peer))) = result else { continue };
                 let local = peer.ip().is_loopback();
                 if !is_lan_or_vpn(*peer.ip()) { continue; }
                 let state = state.clone();

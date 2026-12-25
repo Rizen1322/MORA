@@ -548,6 +548,7 @@ impl Mora {
 }
 impl eframe::App for Mora {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.shell.room.leave_now(false);
         self.save_settings();
         #[cfg(feature = "discord-voice")]
         self.discord_bot.stop();
@@ -719,6 +720,9 @@ impl eframe::App for Mora {
         if self.tray.as_ref().is_some_and(|tray| tray.hidden) {
             return;
         }
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            return;
+        }
         self.draw(ctx);
         #[cfg(windows)]
         if self.updates.poll(ctx) {
@@ -798,6 +802,7 @@ fn main() -> eframe::Result {
             #[cfg(windows)]
             {
                 app.tray = ui::tray::Tray::new(cc);
+                update::cleanup_background(app.store.dir.clone());
                 if update::Updates::installed() && app.auto_update {
                     app.updates.check();
                 }

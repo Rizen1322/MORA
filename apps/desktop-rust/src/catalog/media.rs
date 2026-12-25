@@ -17,6 +17,8 @@ pub struct Media {
     spool: File,
     length: Option<u64>,
     received: u64,
+    head: [u8; 8],
+    head_len: usize,
     mp4: bool,
     position: u64,
     stop: Arc<AtomicBool>,
@@ -34,6 +36,8 @@ impl Media {
             spool: tempfile::tempfile()?,
             length,
             received: 0,
+            head: [0; 8],
+            head_len: 0,
             mp4: false,
             position: 0,
             stop,
@@ -92,6 +96,14 @@ impl Media {
         if self.received + bytes.len() as u64 > LIMIT {
             return Err(io::Error::other("Слишком большой трек"));
         }
+        if self.head_len < 8 {
+            let take = bytes.len().min(8 - self.head_len);
+            self.head[self.head_len..self.head_len + take].copy_from_slice(&bytes[..take]);
+            self.head_len += take;
+            if self.head_len == 8 {
+                self.mp4 = &self.head[4..8] == b"ftyp";
+            }
+        }
         self.spool.seek(SeekFrom::End(0))?;
         self.spool.write_all(&bytes)?;
         self.received += bytes.len() as u64;
@@ -111,9 +123,6 @@ impl Read for Media {
         }
         self.spool.seek(SeekFrom::Start(self.position))?;
         let n = self.spool.read(buf)?;
-        if self.position == 0 && n >= 8 {
-            self.mp4 = &buf[4..8] == b"ftyp";
-        }
         self.position += n as u64;
         Ok(n)
     }

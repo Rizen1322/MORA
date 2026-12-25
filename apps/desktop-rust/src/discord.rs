@@ -214,7 +214,7 @@ fn loose_match(candidate: &str, expected: &str) -> bool {
     !c.is_empty() && !e.is_empty() && (c.contains(&e) || e.contains(&c))
 }
 
-async fn resolve_public_cover(artist: &str, title: &str) -> Option<String> {
+pub(crate) async fn resolve_public_cover(artist: &str, title: &str) -> Option<String> {
     let client = crate::catalog::client().ok()?;
     let primary_artist = artist
         .split([',', '&'])

@@ -947,6 +947,7 @@ impl Limiter {
     }
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         let thr = 10f64.powf(-1. / 20.);
+        let peak_boost = 10f64.powf(0.05 / 20.);
         let clip_knee = thr * 0.708;
         let clip_head = thr * 0.5;
         for i in 0..l.len() {
@@ -1006,9 +1007,8 @@ impl Limiter {
             .fold(0., f64::max);
             self.prev_cl = cl;
             self.prev_cr = cr;
-            let peak = seg.max(self.prev_seg) * 10f64.powf(0.05 / 20.);
+            let peak = seg.max(self.prev_seg) * peak_boost;
             self.prev_seg = seg;
-            let thr = 10f64.powf(-1. / 20.);
             let req = if peak > thr { thr / peak } else { 1. };
             let c = self.counter;
             self.counter += 1;

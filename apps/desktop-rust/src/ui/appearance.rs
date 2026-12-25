@@ -137,7 +137,7 @@ impl Editor {
                         r,
                         "return",
                         icon::PAINT_BRUSH,
-                        "Вернуться в редактор",
+                        crate::i18n::tr("Вернуться в редактор", "Back to editor"),
                         true,
                         true,
                     ) {
@@ -181,7 +181,14 @@ impl Editor {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let head = row(ui, width, 106.);
                 let p = head.min + vec2(22., 32.);
-                bold(ui, p, "Оформление приложения", 18., c.primary, width - 142.);
+                bold(
+                    ui,
+                    p,
+                    crate::i18n::tr("Оформление приложения", "App appearance"),
+                    18.,
+                    c.primary,
+                    width - 142.,
+                );
                 if width > 430. {
                     let badge = rect(p + vec2(244., -10.), 27., 21.);
                     ui.painter()
@@ -198,13 +205,23 @@ impl Editor {
                 label(
                     ui,
                     p + vec2(0., 35.),
-                    "Открыть редактор в любой момент · Ctrl+Shift+,",
+                    crate::i18n::tr(
+                        "Открыть редактор в любой момент · Ctrl+Shift+,",
+                        "Open editor anytime · Ctrl+Shift+,",
+                    ),
                     12.,
                     c.text,
                     width - 150.,
                 );
                 let eye = head.right_center() - vec2(84., 0.);
-                let peek = icon_button(ui, eye, "Предпросмотр", icon::EYE, 21., false);
+                let peek = icon_button(
+                    ui,
+                    eye,
+                    crate::i18n::tr("Предпросмотр", "Preview"),
+                    icon::EYE,
+                    21.,
+                    false,
+                );
                 if peek.hovered() || peek.has_focus() {
                     ui.painter().rect_stroke(
                         Rect::from_center_size(eye, Vec2::splat(44.)),
@@ -219,7 +236,7 @@ impl Editor {
                 if icon_button(
                     ui,
                     head.right_center() - vec2(41., 0.),
-                    "Закрыть",
+                    crate::i18n::tr("Закрыть", "Close"),
                     icon::X,
                     22.,
                     false,
@@ -264,8 +281,18 @@ impl Editor {
                     .hline(footer.x_range(), footer.top(), Stroke::new(1_f32, c.line));
                 let p = footer.left_center();
                 for (name, ico, offset, redo) in [
-                    ("Отменить", icon::ARROW_COUNTER_CLOCKWISE, 40., false),
-                    ("Вернуть", icon::ARROW_CLOCKWISE, 84., true),
+                    (
+                        crate::i18n::tr("Отменить", "Undo"),
+                        icon::ARROW_COUNTER_CLOCKWISE,
+                        40.,
+                        false,
+                    ),
+                    (
+                        crate::i18n::tr("Вернуть", "Redo"),
+                        icon::ARROW_CLOCKWISE,
+                        84.,
+                        true,
+                    ),
                 ] {
                     let (from, to) = if redo {
                         (&mut self.redo, &mut self.undo)
@@ -287,7 +314,7 @@ impl Editor {
                     rect(footer.center() - vec2(69., 17.), 138., 34.),
                     "reset-config",
                     icon::ARROW_COUNTER_CLOCKWISE,
-                    "Сбросить всё",
+                    crate::i18n::tr("Сбросить всё", "Reset all"),
                     false,
                     true,
                 ) {
@@ -299,7 +326,7 @@ impl Editor {
                     rect(footer.right_center() - vec2(94., 17.), 72., 34.),
                     "editor-done",
                     "",
-                    "Готово",
+                    crate::i18n::tr("Готово", "Done"),
                     true,
                     true,
                 ) {
@@ -329,11 +356,31 @@ impl Editor {
             .hline(r.x_range(), r.bottom(), Stroke::new(1_f32, c.line));
         let mut p = r.min + vec2(22., 13.);
         for (tab, name, ico, w) in [
-            (Tab::Style, "Стиль", icon::PAINT_BRUSH, 91.),
-            (Tab::Layout, "Редактор макета", icon::SLIDERS, 156.),
-            (Tab::Backdrops, "Фоны", icon::SPARKLE, 87.),
+            (
+                Tab::Style,
+                crate::i18n::tr("Стиль", "Style"),
+                icon::PAINT_BRUSH,
+                91.,
+            ),
+            (
+                Tab::Layout,
+                crate::i18n::tr("Редактор макета", "Layout editor"),
+                icon::SLIDERS,
+                156.,
+            ),
+            (
+                Tab::Backdrops,
+                crate::i18n::tr("Фоны", "Backdrops"),
+                icon::SPARKLE,
+                87.,
+            ),
             (Tab::Code, "CSS / JSON", icon::CODE, 117.),
-            (Tab::Plugins, "Плагины", icon::PUZZLE_PIECE, 109.),
+            (
+                Tab::Plugins,
+                crate::i18n::tr("Плагины", "Plugins"),
+                icon::PUZZLE_PIECE,
+                109.,
+            ),
         ] {
             let area = rect(p, w, 40.);
             let resp = hit(ui, area, ("theme", tab), "");
@@ -392,21 +439,28 @@ impl Editor {
                 ui.set_width((w - 32.).max(1.));
                 ui.spacing_mut().item_spacing.y = 8.;
                 ui.label(
-                    RichText::new("Оформление через нейросеть")
-                        .strong()
-                        .size(15.)
-                        .color(c.primary),
+                    RichText::new(crate::i18n::tr(
+                        "Оформление через нейросеть",
+                        "AI-assisted styling",
+                    ))
+                    .strong()
+                    .size(15.)
+                    .color(c.primary),
                 );
                 ui.label(
-                    RichText::new(
+                    RichText::new(crate::i18n::tr(
                         "1. Скопируйте промпт и опишите желаемый стиль в любом ИИ-чате.\n2. Вставьте полученный CSS или JSON в поле ниже.\n3. Нажмите «Проверить» или «Применить» (поддерживаются блоки ```css / ```json).",
-                    )
+                        "1. Copy the prompt and describe the desired style in any AI chat.\n2. Paste the resulting CSS or JSON below.\n3. Click \"Validate\" or \"Apply\" (```css / ```json code blocks are supported).",
+                    ))
                     .size(12.5)
                     .color(c.text),
                 );
                 ui.checkbox(
                     &mut self.include_profile_in_prompt,
-                    "Прикрепить текущий профиль к промпту",
+                    crate::i18n::tr(
+                        "Прикрепить текущий профиль к промпту",
+                        "Attach current profile to prompt",
+                    ),
                 );
                 let btn_w = (ui.available_width()).min(286.);
                 let r = row(ui, btn_w, 36.);
@@ -415,7 +469,7 @@ impl Editor {
                     r,
                     "copy-ai-prompt",
                     icon::SPARKLE,
-                    "Скопировать промпт для нейросети",
+                    crate::i18n::tr("Скопировать промпт для нейросети", "Copy AI prompt"),
                     true,
                     true,
                 ) {
@@ -427,27 +481,41 @@ impl Editor {
                         prompt.push_str(&json);
                     }
                     ui.ctx().copy_text(prompt);
-                    self.message = "Промпт для нейросети скопирован в буфер обмена".into();
+                    self.message = crate::i18n::tr(
+                        "Промпт для нейросети скопирован в буфер обмена",
+                        "AI prompt copied to clipboard",
+                    )
+                    .into();
                     self.message_error = false;
                 }
             });
 
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Загрузить текущий JSON").clicked() {
+            if ui
+                .button(crate::i18n::tr("Загрузить текущий JSON", "Load current JSON"))
+                .clicked()
+            {
                 self.code = serde_json::to_string_pretty(cfg).unwrap_or_default();
                 self.message.clear();
                 self.message_error = false;
             }
-            if ui.button("Открыть CSS").clicked() {
+            if ui
+                .button(crate::i18n::tr("Открыть CSS", "Open CSS"))
+                .clicked()
+            {
                 self.code = cfg.custom_css.clone();
                 self.message.clear();
                 self.message_error = false;
             }
-            if ui.button("Скопировать профиль").clicked() {
+            if ui
+                .button(crate::i18n::tr("Скопировать профиль", "Copy profile"))
+                .clicked()
+            {
                 ui.ctx()
                     .copy_text(serde_json::to_string_pretty(cfg).unwrap_or_default());
-                self.message = "Профиль скопирован".into();
+                self.message =
+                    crate::i18n::tr("Профиль скопирован", "Profile copied").into();
                 self.message_error = false;
             }
         });
@@ -460,19 +528,33 @@ impl Editor {
                 .hint_text(":root { --accent: #ff6b8b; --bg: #0c0e14; --mora-radius: 16px; }"),
         );
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Применить").clicked() {
+            if ui
+                .button(crate::i18n::tr("Применить", "Apply"))
+                .clicked()
+            {
                 match import_style(&self.code, cfg) {
                     Ok(0) => {
-                        self.message = "Стиль применён".into();
+                        self.message =
+                            crate::i18n::tr("Стиль применён", "Style applied").into();
                         self.message_error = false;
                     }
                     Ok(n) => {
                         let details = css::Rules::parse(&cfg.custom_css).skipped_items;
                         self.message = if details.is_empty() {
-                            format!("Стиль применён частично. Пропущено правил и свойств: {n}")
+                            format!(
+                                "{}: {n}",
+                                crate::i18n::tr(
+                                    "Стиль применён частично. Пропущено правил и свойств",
+                                    "Style partially applied. Skipped rules/properties",
+                                )
+                            )
                         } else {
                             format!(
-                                "Стиль применён частично (пропущено {n}): {}",
+                                "{} ({n}): {}",
+                                crate::i18n::tr(
+                                    "Стиль применён частично (пропущено)",
+                                    "Style partially applied (skipped)",
+                                ),
                                 details.join(", ")
                             )
                         };
@@ -484,18 +566,34 @@ impl Editor {
                     }
                 }
             }
-            if ui.button("Проверить").clicked() {
+            if ui
+                .button(crate::i18n::tr("Проверить", "Validate"))
+                .clicked()
+            {
                 match inspect_style(&self.code) {
                     Ok((0, kind)) => {
-                        self.message = format!("Проверка пройдена ({kind})");
+                        self.message = format!(
+                            "{} ({kind})",
+                            crate::i18n::tr("Проверка пройдена", "Validation passed")
+                        );
                         self.message_error = false;
                     }
                     Ok((n, kind)) => {
                         let details = css::Rules::parse(&self.code).skipped_items;
                         self.message = if details.is_empty() {
-                            format!("{kind}: будет пропущено правил/свойств — {n}")
+                            format!(
+                                "{kind}: {} — {n}",
+                                crate::i18n::tr(
+                                    "будет пропущено правил/свойств",
+                                    "rules/properties will be skipped",
+                                )
+                            )
                         } else {
-                            format!("{kind}: будет пропущено {n} ({})", details.join(", "))
+                            format!(
+                                "{kind}: {} {n} ({})",
+                                crate::i18n::tr("будет пропущено", "will be skipped"),
+                                details.join(", ")
+                            )
                         };
                         self.message_error = false;
                     }
@@ -505,8 +603,14 @@ impl Editor {
                     }
                 }
             }
-            ui.checkbox(&mut cfg.css_enabled, "Использовать CSS");
-            if ui.button("Удалить CSS").clicked() {
+            ui.checkbox(
+                &mut cfg.css_enabled,
+                crate::i18n::tr("Использовать CSS", "Use CSS"),
+            );
+            if ui
+                .button(crate::i18n::tr("Удалить CSS", "Delete CSS"))
+                .clicked()
+            {
                 cfg.custom_css.clear();
                 self.code.clear();
                 self.message.clear();

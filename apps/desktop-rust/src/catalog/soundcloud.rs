@@ -155,8 +155,7 @@ pub async fn audio(
     {
         let res = send(
             c.get(url.clone())
-                .header("Authorization", format!("OAuth {token}"))
-                .timeout(Duration::from_secs(120)),
+                .header("Authorization", format!("OAuth {token}")),
         )
         .await?;
         if res.status().is_redirection() {

@@ -381,13 +381,13 @@ impl Mora {
                     ui.spacing_mut().item_spacing.x = if w >= 680. { 26. } else { 18. };
                     ui.horizontal(|ui| {
                         for (tab, name) in [
-                            (Tab::Playlists, "Плейлисты"),
-                            (Tab::Tracks, "Сохранённые"),
-                            (Tab::Albums, "Альбомы"),
-                            (Tab::Artists, "Исполнители"),
-                            (Tab::Genres, "Жанры"),
-                            (Tab::Folders, "Папки"),
-                            (Tab::Hidden, "Скрытые"),
+                            (Tab::Playlists, crate::i18n::tr("Плейлисты", "Playlists")),
+                            (Tab::Tracks, crate::i18n::tr("Сохранённые", "Saved")),
+                            (Tab::Albums, crate::i18n::tr("Альбомы", "Albums")),
+                            (Tab::Artists, crate::i18n::tr("Исполнители", "Artists")),
+                            (Tab::Genres, crate::i18n::tr("Жанры", "Genres")),
+                            (Tab::Folders, crate::i18n::tr("Папки", "Folders")),
+                            (Tab::Hidden, crate::i18n::tr("Скрытые", "Hidden")),
                         ] {
                             let selected = tab == self.shell.collection.tab;
                             let size = if w < 680. { 13. } else { 14. };
@@ -459,7 +459,7 @@ impl Mora {
         display(
             ui,
             p,
-            "Нет сохранённых треков",
+            crate::i18n::tr("Нет сохранённых треков", "No saved tracks"),
             (width / 17.).clamp(17., 44.),
             colors.primary,
             width,
@@ -467,7 +467,10 @@ impl Mora {
         label(
             ui,
             p + vec2(0., 49.),
-            "Перетащите сюда файлы или папку, либо выберите их кнопками ниже.",
+            crate::i18n::tr(
+                "Перетащите сюда файлы или папку, либо выберите их кнопками ниже.",
+                "Drag and drop files or a folder here, or choose them below.",
+            ),
             14.,
             colors.text,
             width,
@@ -478,7 +481,7 @@ impl Mora {
             files,
             "import-files",
             icon::UPLOAD_SIMPLE,
-            "Выбрать файлы",
+            crate::i18n::tr("Выбрать файлы", "Choose files"),
             true,
             true,
         ) {
@@ -494,7 +497,7 @@ impl Mora {
             rect(folder, 144., 42.),
             "import-folder",
             icon::FOLDER_OPEN,
-            "Папка на диске",
+            crate::i18n::tr("Папка на диске", "Folder on disk"),
             false,
             true,
         ) {
@@ -537,11 +540,17 @@ impl Mora {
         }
         if groups.is_empty() {
             let message = if tab == Tab::Folders {
-                "Здесь появятся папки с локальными треками."
+                crate::i18n::tr(
+                    "Здесь появятся папки с локальными треками.",
+                    "Folders with local tracks will appear here.",
+                )
             } else if tab == Tab::Albums {
-                "У треков нет сведений об альбомах."
+                crate::i18n::tr(
+                    "У треков нет сведений об альбомах.",
+                    "Tracks have no album metadata.",
+                )
             } else {
-                "По этому запросу треков нет"
+                crate::i18n::tr("По этому запросу треков нет", "No tracks match this query")
             };
             let r = row(ui, w, 64.);
             let text = ui.painter().layout(

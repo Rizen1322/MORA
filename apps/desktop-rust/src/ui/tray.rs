@@ -26,10 +26,26 @@ pub(crate) struct Tray {
     events: Receiver<String>,
     title: MenuItem,
     play: MenuItem,
+    next: MenuItem,
+    prev: MenuItem,
     favorite: MenuItem,
+    dislike: MenuItem,
     volume: Submenu,
+    mute: MenuItem,
+    show: MenuItem,
     compact: MenuItem,
+    quit: MenuItem,
     last: Option<(String, bool, bool, u8, bool, crate::i18n::Locale)>,
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        if self.timer_ms != 0 {
+            unsafe {
+                KillTimer(self.hwnd as HWND, Self::TIMER);
+            }
+        }
+    }
 }
 
 impl Tray {
@@ -59,8 +75,17 @@ impl Tray {
         let item = |id, label| MenuItem::with_id(id, label, true, None);
         let title = MenuItem::new("MORA", false, None);
         let play = item("play", crate::i18n::tr("Продолжить", "Resume"));
+        let next = item("next", crate::i18n::tr("Следующий трек", "Next track"));
+        let prev = item("prev", crate::i18n::tr("Предыдущий трек", "Previous track"));
         let favorite = item("like", crate::i18n::tr("Нравится", "Like"));
+        let dislike = item("dislike", crate::i18n::tr("Не нравится", "Dislike"));
+        let mute = item(
+            "mute",
+            crate::i18n::tr("Включить / выключить звук", "Mute / unmute"),
+        );
+        let show = item("show", crate::i18n::tr("Открыть MORA", "Open MORA"));
         let compact = item("mini", crate::i18n::tr("Мини-плеер", "Mini player"));
+        let quit = item("quit", crate::i18n::tr("Выйти из MORA", "Quit MORA"));
         let volume = Submenu::new(crate::i18n::tr("Громкость", "Volume"), true);
         for n in [100, 75, 50, 25] {
             volume
@@ -72,25 +97,20 @@ impl Tray {
                 ))
                 .ok()?;
         }
-        volume
-            .append(&item(
-                "mute",
-                crate::i18n::tr("Включить / выключить звук", "Mute / unmute"),
-            ))
-            .ok()?;
+        volume.append(&mute).ok()?;
         let menu = Menu::with_items(&[
             &title,
             &PredefinedMenuItem::separator(),
             &play,
-            &item("next", crate::i18n::tr("Следующий трек", "Next track")),
-            &item("prev", crate::i18n::tr("Предыдущий трек", "Previous track")),
+            &next,
+            &prev,
             &favorite,
-            &item("dislike", crate::i18n::tr("Не нравится", "Dislike")),
+            &dislike,
             &volume,
             &PredefinedMenuItem::separator(),
-            &item("show", crate::i18n::tr("Открыть MORA", "Open MORA")),
+            &show,
             &compact,
-            &item("quit", crate::i18n::tr("Выйти из MORA", "Quit MORA")),
+            &quit,
         ])
         .ok()?;
         let icon = TrayIconBuilder::new()
@@ -100,6 +120,7 @@ impl Tray {
             .with_icon(icon)
             .build()
             .ok()?;
+        let hwnd = handle.hwnd.get();
         let (tx, events) = mpsc::channel();
         let wake = ctx.clone();
         let click = tx.clone();
@@ -113,25 +134,37 @@ impl Tray {
                 }
             ) {
                 let _ = click.send("show".into());
+                unsafe {
+                    PostMessageW(hwnd as HWND, WM_PAINT, 0, 0);
+                }
                 wake.request_repaint();
             }
         }));
         let wake = ctx.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let _ = tx.send(event.id.0);
+            unsafe {
+                PostMessageW(hwnd as HWND, WM_PAINT, 0, 0);
+            }
             wake.request_repaint();
         }));
         Some(Self {
-            hwnd: handle.hwnd.get(),
+            hwnd,
             hidden: false,
             timer_ms: 0,
             icon,
             events,
             title,
             play,
+            next,
+            prev,
             favorite,
+            dislike,
             volume,
+            mute,
+            show,
             compact,
+            quit,
             last: None,
         })
     }
@@ -195,20 +228,29 @@ impl Mora {
             } else {
                 crate::i18n::tr("Пауза", "Pause")
             });
+            tray.next.set_text(crate::i18n::tr("Следующий трек", "Next track"));
+            tray.prev.set_text(crate::i18n::tr("Предыдущий трек", "Previous track"));
             tray.favorite.set_text(if liked {
                 crate::i18n::tr("Убрать из любимого", "Remove from favorites")
             } else {
                 crate::i18n::tr("Нравится", "Like")
             });
+            tray.dislike.set_text(crate::i18n::tr("Не нравится", "Dislike"));
             tray.volume.set_text(format!(
                 "{} ({volume}%)",
                 crate::i18n::tr("Громкость", "Volume")
             ));
+            tray.mute.set_text(crate::i18n::tr(
+                "Включить / выключить звук",
+                "Mute / unmute",
+            ));
+            tray.show.set_text(crate::i18n::tr("Открыть MORA", "Open MORA"));
             tray.compact.set_text(if mini {
                 crate::i18n::tr("Обычное окно", "Normal window")
             } else {
                 crate::i18n::tr("Мини-плеер", "Mini player")
             });
+            tray.quit.set_text(crate::i18n::tr("Выйти из MORA", "Quit MORA"));
             tray.last = Some((key.into(), paused, liked, volume, mini, loc));
         }
         while let Some(action) = self

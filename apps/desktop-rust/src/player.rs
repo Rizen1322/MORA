@@ -325,6 +325,7 @@ impl Playback {
         }
     }
     pub fn seek(&mut self, pos: f32) {
+        let pos = pos.max(0.);
         self.end_deferred = false;
         if self.loading() {
             return;

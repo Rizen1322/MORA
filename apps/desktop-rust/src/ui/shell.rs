@@ -3,7 +3,7 @@ use crate::store::Playlist;
 mod navigation;
 
 pub struct Shell {
-    pub(super) room: crate::room::Room,
+    pub(crate) room: crate::room::Room,
     pub(super) mix_export: Option<mix_export::Dialog>,
     pub(super) postcard: Option<postcard::Postcard>,
     pub(super) mini: dock::mini::Mini,
@@ -357,7 +357,11 @@ impl Mora {
                             ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
                                 ui.set_width(width);
                                 if let Some(job) = self.imports.front() {
-                                    ui.label(format!("Импортировано треков · {}", job.count));
+                                    ui.label(format!(
+                                        "{} · {}",
+                                        crate::i18n::tr("Импортировано треков", "Imported tracks"),
+                                        job.count
+                                    ));
                                 }
                                 if !self.player.error.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
@@ -401,9 +405,9 @@ impl Mora {
             ui,
             p + vec2(28., 0.),
             if expanded {
-                "Свернуть меню"
+                crate::i18n::tr("Свернуть меню", "Collapse sidebar")
             } else {
-                "Развернуть меню"
+                crate::i18n::tr("Развернуть меню", "Expand sidebar")
             },
             icon::SIDEBAR_SIMPLE,
             18.,
@@ -423,14 +427,14 @@ impl Mora {
             (
                 62.,
                 icon::CARET_LEFT,
-                "Назад",
+                crate::i18n::tr("Назад", "Back"),
                 false,
                 self.shell.history.can_step(false),
             ),
             (
                 96.,
                 icon::CARET_RIGHT,
-                "Вперёд",
+                crate::i18n::tr("Вперёд", "Forward"),
                 true,
                 self.shell.history.can_step(true),
             ),
@@ -450,7 +454,10 @@ impl Mora {
             32.,
         );
         let binding = self.shell.search_shortcut();
-        let tip = format!("Поиск музыки · {binding}");
+        let tip = format!(
+            "{} · {binding}",
+            crate::i18n::tr("Поиск музыки", "Search music")
+        );
         let resp = hit(ui, search, "title-search", &tip);
         ui.painter().rect(
             search,
@@ -474,7 +481,7 @@ impl Mora {
         label(
             ui,
             search.left_center() + vec2(35., 0.),
-            "Поиск музыки",
+            crate::i18n::tr("Поиск музыки", "Search music"),
             13.,
             colors.text,
             search.width() - 45. - if fits { width } else { 0. },

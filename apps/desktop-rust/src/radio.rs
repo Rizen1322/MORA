@@ -395,6 +395,14 @@ impl Mora {
             if self.player.streaming() {
                 choice.channel = Channel::Spotify;
                 choice.seed = self.player.current().cloned();
+            } else if let Some(current) = self
+                .player
+                .current()
+                .filter(|t| matches!(t.source, Source::Remote(Catalog::Yandex, _)))
+                && self.store.accounts.yandex.is_some()
+            {
+                choice.channel = Channel::Yandex;
+                choice.seed = Some(current.clone());
             } else if !seeds.is_empty() {
                 choice.channel = Channel::Online;
                 choice.seed = seeds
@@ -487,6 +495,9 @@ impl Mora {
                 if fallback.is_empty() {
                     // A tiny library must not retry on every paint.
                     self.player.auto_radio_checked = true;
+                    if radio.choice.channel != Channel::Own {
+                        self.player.radio = Some(radio);
+                    }
                     return;
                 }
                 self.player.queue.extend(fallback);

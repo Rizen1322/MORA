@@ -70,11 +70,12 @@ pub(super) fn decode(
             samples.clear();
             let scale = 2f32.powi(1 - pcm.bits_per_sample as i32);
             samples.extend(pcm.samples.into_iter().map(|s| {
-                if pcm.is_float {
+                let sample = if pcm.is_float {
                     f32::from_bits(s as u32)
                 } else {
                     s as f32 * scale
-                }
+                };
+                if sample.is_finite() { sample } else { 0.0 }
             }));
             Ok(true)
         },

@@ -93,9 +93,7 @@ impl Store {
             };
             for row in rows {
                 limit -= 1;
-                if let Ok(Some(style)) = row
-                    && history.last() != Some(&style)
-                {
+                if let Ok(Some(style)) = row {
                     history.push(style);
                 }
             }
@@ -140,6 +138,6 @@ mod tests {
         s.transition(&plan, &outcome).unwrap();
         s.transition(&json!({"debug":{"djLab":{"style":"blend"}}}), &outcome)
             .unwrap();
-        assert_eq!(s.dj_history(), vec!["echo", "blend"]);
+        assert_eq!(s.dj_history(), vec!["echo", "echo", "blend"]);
     }
 }

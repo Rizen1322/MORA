@@ -128,7 +128,11 @@ impl Route {
                     .and_then(|b| {
                         b.with_buffer_size(cpal::BufferSize::Fixed(1024))
                             .with_error_callback(move |e| {
-                                if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+                                if matches!(
+                                    e,
+                                    cpal::StreamError::DeviceNotAvailable
+                                        | cpal::StreamError::BackendSpecific { .. }
+                                ) {
                                     lost.store(true, Ordering::Relaxed);
                                 }
                             })

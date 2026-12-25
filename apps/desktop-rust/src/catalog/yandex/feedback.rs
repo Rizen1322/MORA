@@ -52,12 +52,12 @@ impl Feedback {
         self.active = Some((at, t.clone()));
     }
     pub fn finish(&mut self, accounts: &Accounts, at: i64, reason: &str, ms: i64) {
-        let Some((started, t)) = self.active.take() else {
-            return;
-        };
-        if started != at {
+        if !self.active.as_ref().is_some_and(|(s, _)| *s == at) {
             return;
         }
+        let Some((_, t)) = self.active.take() else {
+            return;
+        };
         let complete = matches!(reason, "transition" | "finished");
         if t.station.is_some() || complete || (reason == "skip" && ms >= 3000) {
             self.submit(
@@ -82,21 +82,18 @@ impl Feedback {
             return;
         }
         let (tx, _) = self.worker.get_or_insert_with(|| {
-            let auth = Accounts {
-                yandex: Some(token.clone()),
-                ..Default::default()
-            };
             // The provider requires radioStarted before trackStarted and skip before the next start.
             let (tx, mut rx) = channel::<Report>(64);
             let task = tokio::spawn(async move {
                 let Ok(c) = client() else { return };
                 while let Some(report) = rx.recv().await {
-                    let _ = report.send(&c, &auth).await;
+                    let _ = report.send(&c).await;
                 }
             });
             (tx, task)
         });
         let _ = tx.try_send(Report {
+            token: token.clone(),
             station: t.station.clone(),
             id: id.clone(),
             duration: t.duration,
@@ -110,6 +107,7 @@ impl Feedback {
 }
 
 struct Report {
+    token: String,
     station: Option<Station>,
     id: String,
     duration: f32,
@@ -151,12 +149,16 @@ impl Report {
         }
         Some(data)
     }
-    async fn send(&self, c: &Client, auth: &Accounts) -> Result<()> {
+    async fn send(&self, c: &Client) -> Result<()> {
+        let auth = Accounts {
+            yandex: Some(self.token.clone()),
+            ..Default::default()
+        };
         if let Some(st) = &self.station {
             send(
                 api(
                     c,
-                    auth,
+                    &auth,
                     reqwest::Method::POST,
                     &session_path(&st.session, "feedback")?,
                 )?
@@ -165,7 +167,7 @@ impl Report {
             .await?;
         }
         if let Some(payload) = self.play_audio() {
-            send(api(c, auth, reqwest::Method::POST, "play-audio")?.form(&payload)).await?;
+            send(api(c, &auth, reqwest::Method::POST, "play-audio")?.form(&payload)).await?;
         }
         Ok(())
     }

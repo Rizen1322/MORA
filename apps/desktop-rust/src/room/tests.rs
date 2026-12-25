@@ -54,7 +54,8 @@ fn private_data_and_untrusted_locations_never_become_room_tracks() {
     ] {
         assert!(!payload.contains(sensitive))
     }
-    assert!(sync::share(&fixture("secret-name", "secret-name")).is_none());
+    assert!(sync::share(&fixture("secret-name", "secret-name")).is_some());
+    assert!(sync::share(&fixture("secret-name", "secret-name.wav")).is_none());
     let mut private = t.clone();
     private.source = Source::Remote(Catalog::Subsonic, "private-id".into());
     assert!(sync::share(&private).is_none());
@@ -78,7 +79,7 @@ fn host_pushes_only_changes_and_users_post_only_explicit_actions() {
     let mut player = Playback::new(&Value::Null);
     attach(&mut room, &mut player, true);
     player.queue.push(fixture("private-demo", "Тест"));
-    player.queue.push(fixture("hidden-file", "hidden-file"));
+    player.queue.push(fixture("hidden-file", "hidden-file.wav"));
     player.pos = 13.0;
     let s = room.session.as_mut().unwrap();
     assert!(s.actions.is_empty());

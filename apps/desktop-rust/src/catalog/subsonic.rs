@@ -30,6 +30,22 @@ pub fn on_server(scope: &str, id: &str) -> bool {
     }
 }
 
+fn client() -> Result<Client> {
+    static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    // User-configured LAN servers may use HTTP. Do not follow redirects
+    // or use this transport for any public API or CDN.
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(30))
+        .build()?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 impl Server {
     fn validate(&self) -> Result<()> {
         let u = Url::parse(self.url.trim()).context("Неверный адрес Subsonic")?;
@@ -94,13 +110,7 @@ impl Server {
                 .chain_update(salt.as_bytes())
                 .finalize()
         );
-        // User-configured LAN servers may use HTTP. Do not follow redirects
-        // or use this transport for any public API or CDN.
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(18))
-            .build()?;
+        let client = client()?;
         Ok(client
             .get(format!(
                 "{}/rest/{method}",
@@ -176,8 +186,7 @@ pub(super) async fn audio(
     } else {
         server.request("download")?
     }
-    .query(&[("id", server.external_id(id)?)])
-    .timeout(Duration::from_secs(120));
+    .query(&[("id", server.external_id(id)?)]);
     let response = send(request).await?;
     let content = response
         .headers()

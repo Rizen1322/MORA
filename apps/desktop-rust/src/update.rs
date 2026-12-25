@@ -31,7 +31,7 @@ fn parse(yml: &str, current: &str) -> Result<Option<Release>> {
             .find_map(|s| s.strip_prefix(key))
             .unwrap_or("")
             .trim()
-            .trim_matches('\'')
+            .trim_matches(['\'', '"'])
     };
     let v = field("version:");
     let file = field("path:");
@@ -61,7 +61,56 @@ fn parse(yml: &str, current: &str) -> Result<Option<Release>> {
 }
 
 #[cfg(windows)]
-pub use windows::Updates;
+pub use windows::{Updates, cleanup_background};
+
+fn cleanup_temp_installers(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with("MORA-Setup-") && name.ends_with(".exe") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn cleanup_legacy_profile(profile: &std::path::Path) {
+    for dir in [
+        "upgrade-backups",
+        "webview2",
+        "resources",
+        "app-updates",
+        "resolver-updates",
+    ] {
+        let _ = std::fs::remove_dir_all(profile.join(dir));
+    }
+    if let Ok(entries) = std::fs::read_dir(profile) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with("app-updates.download-"))
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    for file in [
+        "WebView2Loader.dll",
+        "uninstall.exe",
+        "backend-port",
+        "plugin-unsafe-mode.json",
+        "playback-recovery.json",
+        "playback-recovery-position.json",
+        "playback-restart.json",
+    ] {
+        let _ = std::fs::remove_file(profile.join(file));
+    }
+}
 
 #[cfg(windows)]
 mod windows {
@@ -140,22 +189,33 @@ mod windows {
             r.version, r.file
         ))
         .await?;
-        let mut tmp = tempfile::Builder::new()
-            .prefix("MORA-Setup-")
-            .suffix(".exe")
-            .tempfile()?;
+        let mut tmp = tokio::task::spawn_blocking(|| {
+            tempfile::Builder::new()
+                .prefix("MORA-Setup-")
+                .suffix(".exe")
+                .tempfile()
+        })
+        .await??;
         let mut digest = Sha512::new();
         let mut size = 0;
         while let Some(chunk) = response.chunk().await? {
             size += chunk.len() as u64;
             ensure!(size <= r.bytes);
             digest.update(&chunk);
-            tmp.write_all(&chunk)?;
+            tmp = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+                tmp.write_all(&chunk)?;
+                Ok(tmp)
+            })
+            .await??;
             progress.store(size, Ordering::Relaxed);
         }
         ensure!(size == r.bytes && digest.finalize()[..] == r.hash);
-        tmp.as_file().sync_all()?;
-        Ok(Ready::Downloaded(r.version, tmp.into_temp_path()))
+        let path = tokio::task::spawn_blocking(move || -> Result<tempfile::TempPath> {
+            tmp.as_file().sync_all()?;
+            Ok(tmp.into_temp_path())
+        })
+        .await??;
+        Ok(Ready::Downloaded(r.version, path))
     }
 
     enum State {
@@ -291,13 +351,13 @@ mod windows {
         pub fn trigger_action(&mut self, ctx: &Context) -> bool {
             let ready = std::mem::replace(&mut self.state, State::Idle);
             match ready {
-                State::ReadyToInstall(v, path) => {
+                State::ReadyToInstall(_v, path) => {
                     if launch_installer(&path) {
                         let _ = path.keep();
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                         return true;
                     }
-                    self.state = State::ReadyToInstall(v, path);
+                    self.state = State::Failed;
                 }
                 State::Available(r) => {
                     self.start_download(r);
@@ -457,6 +517,18 @@ mod windows {
         }
     }
 
+    pub fn cleanup_background(data_dir: Option<PathBuf>) {
+        tokio::task::spawn_blocking(move || {
+            cleanup_temp_installers(&std::env::temp_dir());
+            if let Some(data) = data_dir
+                && data.file_name() == Some(std::ffi::OsStr::new("data"))
+                && let Some(profile) = data.parent()
+            {
+                cleanup_legacy_profile(profile);
+            }
+        });
+    }
+
     fn launch_installer(path: &std::path::Path) -> bool {
         std::process::Command::new(path)
             .args(["--updated", "/S", "--force-run"])
@@ -486,5 +558,79 @@ fn accepts_new_stable_mora_only_with_a_bounded_installer_and_full_digest() {
         data.replace("==", "="),
     ] {
         assert!(parse(&bad, "0.6.0").is_err());
+    }
+}
+
+#[test]
+fn cleanup_removes_legacy_tauri_leftovers_and_temp_installers_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let stale_exe = temp.path().join("MORA-Setup-0.6.3.exe");
+    let keep_tmp = temp.path().join("other.tmp");
+    std::fs::write(&stale_exe, b"exe").unwrap();
+    std::fs::write(&keep_tmp, b"keep").unwrap();
+    cleanup_temp_installers(temp.path());
+    assert!(!stale_exe.exists());
+    assert!(keep_tmp.exists());
+
+    let profile = tempfile::tempdir().unwrap();
+    let data = profile.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("native.sqlite"), b"db").unwrap();
+    std::fs::write(profile.path().join("desktop.json"), b"{}").unwrap();
+    std::fs::write(profile.path().join("desktop.json.bak"), b"{}").unwrap();
+    std::fs::write(profile.path().join("tauri-window.json"), b"{}").unwrap();
+    std::fs::write(profile.path().join("tauri-secret.bin"), b"sec").unwrap();
+
+    for dir in [
+        "upgrade-backups",
+        "webview2",
+        "resources",
+        "app-updates",
+        "resolver-updates",
+        "app-updates.download-rq1DBK",
+    ] {
+        let p = profile.path().join(dir);
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("junk.bin"), b"junk").unwrap();
+    }
+    for file in [
+        "WebView2Loader.dll",
+        "uninstall.exe",
+        "backend-port",
+        "plugin-unsafe-mode.json",
+        "playback-recovery.json",
+        "playback-recovery-position.json",
+        "playback-restart.json",
+    ] {
+        std::fs::write(profile.path().join(file), b"junk").unwrap();
+    }
+
+    cleanup_legacy_profile(profile.path());
+
+    assert!(data.join("native.sqlite").exists());
+    assert!(profile.path().join("desktop.json").exists());
+    assert!(profile.path().join("desktop.json.bak").exists());
+    assert!(profile.path().join("tauri-window.json").exists());
+    assert!(profile.path().join("tauri-secret.bin").exists());
+    for dir in [
+        "upgrade-backups",
+        "webview2",
+        "resources",
+        "app-updates",
+        "resolver-updates",
+        "app-updates.download-rq1DBK",
+    ] {
+        assert!(!profile.path().join(dir).exists(), "{dir} should be deleted");
+    }
+    for file in [
+        "WebView2Loader.dll",
+        "uninstall.exe",
+        "backend-port",
+        "plugin-unsafe-mode.json",
+        "playback-recovery.json",
+        "playback-recovery-position.json",
+        "playback-restart.json",
+    ] {
+        assert!(!profile.path().join(file).exists(), "{file} should be deleted");
     }
 }

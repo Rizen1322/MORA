@@ -42,6 +42,9 @@ impl Store {
     pub(crate) fn listens(&self) -> Result<Vec<Listen>> {
         let mut rows = vec![];
         for db in self.history_sources()? {
+            if !playlists::has_table(db, "plays")? {
+                continue;
+            }
             let mut query=db.prepare("SELECT track_id,started_at,played_ms,coalesce(duration_ms,0),coalesce(end_reason,''),
                     coalesce(strftime('%d.%m.%Y, %H:%M',started_at/1000,'unixepoch','localtime'),'')
                 FROM plays ORDER BY id DESC LIMIT 800")?;
@@ -153,9 +156,13 @@ pub(crate) struct Statistics {
 // Month number is linear across year boundaries. The current and previous 11
 // calendar months differ from a sliding 90-day listening window.
 fn month_key(date: &str) -> i32 {
-    let year: i32 = date[..4].parse().unwrap();
-    let month: i32 = date[5..7].parse().unwrap();
-    year * 12 + month - 1
+    let Some(year) = date.get(..4).and_then(|s| s.parse::<i32>().ok()) else {
+        return 0;
+    };
+    let Some(month) = date.get(5..7).and_then(|s| s.parse::<i32>().ok()) else {
+        return 0;
+    };
+    (year * 12 + month - 1).max(0)
 }
 
 #[derive(Default)]
@@ -289,6 +296,9 @@ impl Store {
         }
         // SQLite applies local timezone and DST rules across the entire log.
         for db in self.history_sources()? {
+            if !playlists::has_table(db, "plays")? {
+                continue;
+            }
             let mut query=db.prepare("SELECT track_id,started_at,played_ms,date(started_at/1000,'unixepoch','localtime'),
                     CAST(julianday(date(started_at/1000,'unixepoch','localtime')) AS INTEGER)
                 FROM plays WHERE started_at BETWEEN 0 AND ?")?;

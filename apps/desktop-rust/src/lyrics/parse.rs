@@ -17,12 +17,16 @@ fn seconds(c: &Captures<'_>) -> f64 {
 fn words(body: &str, text: &str, shift: f64) -> Vec<Word> {
     let mut parts = MARK.captures_iter(body).peekable();
     let mut result = vec![];
-    while let Some(mark) = parts.next()
-        && let Some(next) = parts.peek()
-    {
+    while let Some(mark) = parts.next() {
         let t = (seconds(&mark) + shift).max(0.);
-        let end = (seconds(next) + shift).max(0.);
-        let word = &body[mark.get(0).unwrap().end()..next.get(0).unwrap().start()];
+        let (end, word) = if let Some(next) = parts.peek() {
+            (
+                (seconds(next) + shift).max(0.),
+                &body[mark.get(0).unwrap().end()..next.get(0).unwrap().start()],
+            )
+        } else {
+            (t + 0.6, &body[mark.get(0).unwrap().end()..])
+        };
         if end > t && !word.trim().is_empty() {
             result.push(Word {
                 t,
@@ -108,7 +112,10 @@ fn repeated_lines_offset_and_complete_word_markers_match_the_previous_parser() {
     assert_eq!(x.lines[0].t, 0.);
     assert_eq!(x.lines[1].t, 3.25);
     assert_eq!(x.lines[1].words[1].end, 4.75);
-    assert!(x.lines[2].words.is_empty());
+    assert_eq!(x.lines[2].words.len(), 2);
+    assert_eq!(x.lines[2].words[1].text, "D");
+    assert_eq!(x.lines[2].words[1].t, 4.75);
+    assert!(x.lines[2].words[1].end > 4.75);
     assert_eq!(x.active(10.24), Some(2));
     assert_eq!(x.active(10.25), Some(3));
     assert!(parse(&"[00:01]".repeat(10001), "edit").is_none());

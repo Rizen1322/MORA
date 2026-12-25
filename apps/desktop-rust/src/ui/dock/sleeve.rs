@@ -207,7 +207,7 @@ fn vinyl(ui: &Ui, face: Sleeve, side: f32, playing: bool, reduced: bool, party: 
         *phase
     });
     if playing && !reduced {
-        ui.ctx().request_repaint_after(Duration::from_millis(32));
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
     let mut mesh = Mesh::default();
     for n in 0..2 {

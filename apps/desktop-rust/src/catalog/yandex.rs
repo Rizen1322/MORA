@@ -101,8 +101,31 @@ async fn details(c: &Client, accounts: &Accounts, ids: &[String]) -> Result<Vec<
     .await?;
     Ok(links::ordered(ids, rows(&v)))
 }
+pub async fn track_cover(accounts: &Accounts, id: &str) -> Option<String> {
+    if accounts.yandex.is_none() || !Catalog::Yandex.valid_id(id) {
+        return None;
+    }
+    let c = client().ok()?;
+    let tracks = details(&c, accounts, &[id.to_owned()]).await.ok()?;
+    tracks.into_iter().next().and_then(|t| t.cover)
+}
+
 async fn user_id(c: &Client, accounts: &Accounts) -> Result<String> {
-    Ok(account::Profile::get(c, accounts).await?.uid)
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, String)>>> =
+        std::sync::OnceLock::new();
+    let token = accounts
+        .yandex
+        .as_deref()
+        .context("Войдите в Яндекс Музыку")?;
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some((cached_token, uid)) = cache.lock().unwrap().as_ref()
+        && cached_token == token
+    {
+        return Ok(uid.clone());
+    }
+    let uid = account::Profile::get(c, accounts).await?.uid;
+    *cache.lock().unwrap() = Some((token.to_owned(), uid.clone()));
+    Ok(uid)
 }
 
 fn playlists_from(uid: &str, data: &Value) -> Result<Vec<Playlist>> {

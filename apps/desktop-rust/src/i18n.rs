@@ -49,41 +49,52 @@ pub fn parse_locale(tag: &str) -> Locale {
 }
 
 pub fn detect_system_locale() -> Locale {
-    if let Ok(val) = std::env::var("MORA_LANG")
-        && !val.trim().is_empty()
+    #[cfg(not(test))]
     {
-        return parse_locale(&val);
-    }
-
-    #[cfg(test)]
-    {
-        Locale::Ru
-    }
-
-    #[cfg(all(not(test), target_os = "windows"))]
-    {
-        unsafe extern "system" {
-            fn GetUserDefaultUILanguage() -> u16;
-        }
-        // Primary language ID 0x19 is LANG_RUSSIAN.
-        let lang_id = unsafe { GetUserDefaultUILanguage() };
-        if lang_id & 0x3ff == 0x19 {
-            Locale::Ru
-        } else {
-            Locale::En
-        }
-    }
-
-    #[cfg(all(not(test), not(target_os = "windows")))]
-    {
-        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(val) = std::env::var(var)
+        static DETECTED: std::sync::OnceLock<Locale> = std::sync::OnceLock::new();
+        *DETECTED.get_or_init(|| {
+            if let Ok(val) = std::env::var("MORA_LANG")
                 && !val.trim().is_empty()
             {
                 return parse_locale(&val);
             }
+
+            #[cfg(target_os = "windows")]
+            {
+                unsafe extern "system" {
+                    fn GetUserDefaultUILanguage() -> u16;
+                }
+                // Primary language ID 0x19 is LANG_RUSSIAN.
+                let lang_id = unsafe { GetUserDefaultUILanguage() };
+                if lang_id & 0x3ff == 0x19 {
+                    Locale::Ru
+                } else {
+                    Locale::En
+                }
+            }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+                    if let Ok(val) = std::env::var(var)
+                        && !val.trim().is_empty()
+                    {
+                        return parse_locale(&val);
+                    }
+                }
+                Locale::En
+            }
+        })
+    }
+
+    #[cfg(test)]
+    {
+        if let Ok(val) = std::env::var("MORA_LANG")
+            && !val.trim().is_empty()
+        {
+            return parse_locale(&val);
         }
-        Locale::En
+        Locale::Ru
     }
 }
 

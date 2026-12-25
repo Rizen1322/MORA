@@ -2,19 +2,20 @@ use super::*;
 use crate::{Catalog, library::Source};
 use std::path::Path;
 
+const AUDIO_EXTENSIONS: &[&str] = &[
+    ".mp3", ".flac", ".wav", ".ogg", ".m4a", ".opus", ".aac", ".wma", ".alac", ".aiff",
+];
+
 fn metadata<'a>(s: &'a str, path: Option<&Path>) -> &'a str {
     let s = s.trim();
+    let lower = s.to_lowercase();
     if s.contains("://")
         || s.contains('\\')
         || s.starts_with('/')
+        || AUDIO_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
         || path.is_some_and(|p| {
-            [p.file_name(), p.file_stem()]
-                .into_iter()
-                .flatten()
-                .any(|name| {
-                    s.to_lowercase()
-                        .contains(&name.to_string_lossy().to_lowercase())
-                })
+            p.file_name()
+                .is_some_and(|name| lower == name.to_string_lossy().to_lowercase())
         })
     {
         ""
@@ -300,6 +301,9 @@ impl Session {
         }
         let p = &self.view.playback;
         if p.song.title.is_empty() {
+            if !player.paused {
+                player.toggle();
+            }
             return;
         }
         let Some(t) = p.song.resolve(tracks, player.spotify.is_some()) else {

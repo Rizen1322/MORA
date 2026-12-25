@@ -21,21 +21,24 @@ pub fn codecs() -> CodecRegistry {
 }
 
 fn write_samples(out: &mut impl Write, samples: &[f32], format: &str) -> io::Result<()> {
-    #[cfg(target_endian = "little")]
     if format == "f32le" {
-        return out.write_all(bytemuck::cast_slice(samples));
-    }
-    let mut bytes = Vec::with_capacity(samples.len() * 4);
-    if format == "f32le" {
+        #[cfg(target_endian = "little")]
+        if samples.iter().all(|s| s.is_finite()) {
+            return out.write_all(bytemuck::cast_slice(samples));
+        }
+        let mut bytes = Vec::with_capacity(samples.len() * 4);
         for &s in samples {
+            let s = if s.is_finite() { s } else { 0.0 };
             bytes.extend_from_slice(&s.to_le_bytes());
         }
-    } else {
-        for &s in samples {
-            bytes.extend_from_slice(
-                &((s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes(),
-            );
-        }
+        return out.write_all(&bytes);
+    }
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        let s = if s.is_finite() { s } else { 0.0 };
+        bytes.extend_from_slice(
+            &((s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes(),
+        );
     }
     out.write_all(&bytes)
 }
@@ -88,19 +91,77 @@ pub fn decode(
                 if packet.track_id != track_id {
                     continue;
                 }
-                let audio = decoder.decode(&packet)?;
+                let audio = match decoder.decode(&packet) {
+                    Ok(audio) => audio,
+                    Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+                    Err(symphonia::core::errors::Error::ResetRequired) => {
+                        decoder.reset();
+                        continue;
+                    }
+                    Err(err) => return Err(err.into()),
+                };
                 if audio.spec().rate() != input_rate
                     || audio.spec().channels().count() != input_channels
                 {
                     return Err("audio format changed".into());
                 }
                 samples.resize(audio.samples_interleaved(), 0.0);
-                audio.copy_to_slice_interleaved(samples);
+                audio.copy_to_slice_interleaved(&mut *samples);
+                for s in samples.iter_mut() {
+                    if !s.is_finite() {
+                        *s = 0.0;
+                    }
+                }
                 return Ok(true);
             }
             Ok(false)
         },
     )
+}
+
+fn downmix_stereo(frame: &[f32]) -> [f32; 2] {
+    const K: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    match frame.len() {
+        0 => [0.0, 0.0],
+        1 => [frame[0] * K, frame[0] * K],
+        2 => [frame[0], frame[1]],
+        3 => {
+            let c = frame[2] * K;
+            let scale = 1.0 / (1.0 + K);
+            [(frame[0] + c) * scale, (frame[1] + c) * scale]
+        }
+        4 => {
+            let scale = 1.0 / (1.0 + K);
+            [
+                (frame[0] + frame[2] * K) * scale,
+                (frame[1] + frame[3] * K) * scale,
+            ]
+        }
+        5 => {
+            let c = frame[2] * K;
+            let scale = 1.0 / (1.0 + K + K);
+            [
+                (frame[0] + c + frame[3] * K) * scale,
+                (frame[1] + c + frame[4] * K) * scale,
+            ]
+        }
+        6 | 7 => {
+            let c = frame[2] * K;
+            let scale = 1.0 / (1.0 + K + K);
+            [
+                (frame[0] + c + frame[4] * K) * scale,
+                (frame[1] + c + frame[5] * K) * scale,
+            ]
+        }
+        _ => {
+            let c = frame[2] * K;
+            let scale = 1.0 / (1.0 + 3.0 * K);
+            [
+                (frame[0] + c + (frame[4] + frame[6]) * K) * scale,
+                (frame[1] + c + (frame[5] + frame[7]) * K) * scale,
+            ]
+        }
+    }
 }
 
 fn render(
@@ -112,8 +173,8 @@ fn render(
     if !(8000..=192000).contains(&input_rate) {
         return Err("unsupported sample rate".into());
     }
-    if !(1..=2).contains(&input_channels) {
-        return Err("multichannel conversion unsupported".into());
+    if input_channels == 0 {
+        return Err("unsupported channel count".into());
     }
     let mut samples = Vec::<f32>::new();
     let mut queue = Vec::<f32>::new();
@@ -143,7 +204,7 @@ fn render(
                     s * std::f32::consts::FRAC_1_SQRT_2,
                 ]);
             }
-        } else {
+        } else if input_channels == 2 {
             for s in samples.chunks_exact(2) {
                 queue.push(
                     (s[0] + s[1])
@@ -153,6 +214,22 @@ fn render(
                             std::f32::consts::FRAC_1_SQRT_2
                         },
                 );
+            }
+        } else {
+            for frame in samples.chunks_exact(input_channels) {
+                let [l, r] = downmix_stereo(frame);
+                if channels == 2 {
+                    queue.extend_from_slice(&[l, r]);
+                } else {
+                    queue.push(
+                        (l + r)
+                            * if output_format == "s16le" {
+                                0.5
+                            } else {
+                                std::f32::consts::FRAC_1_SQRT_2
+                            },
+                    );
+                }
             }
         }
         if let Some(r) = resampler.as_mut() {

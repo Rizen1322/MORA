@@ -82,7 +82,7 @@ impl Listen {
         })
     }
     fn eligible(&self, ms: i64, finished: bool) -> bool {
-        ms >= 30000 && (finished || ms >= (self.duration_ms + 1) / 2)
+        ms >= 30000 && (finished || ms >= ((self.duration_ms + 1) / 2).min(240_000))
     }
 }
 
@@ -235,12 +235,19 @@ impl Service {
         if let Some(at) = at
             && let Some(i) = self.queue.iter().position(|p| p.listen.at == at)
         {
-            if result.is_ok() {
-                self.queue.remove(i);
-            } else {
-                let pending = &mut self.queue[i];
-                pending.next_at = store::now() + (20000_i64 << pending.attempts.min(4)).min(300000);
-                pending.attempts = pending.attempts.saturating_add(1);
+            match &result {
+                Ok(_) => {
+                    self.queue.remove(i);
+                }
+                Err(e) if e.downcast_ref::<api::PermanentHttpError>().is_some() => {
+                    self.queue.remove(i);
+                }
+                Err(_) => {
+                    let pending = &mut self.queue[i];
+                    pending.next_at =
+                        store::now() + (20000_i64 << pending.attempts.min(4)).min(300000);
+                    pending.attempts = pending.attempts.saturating_add(1);
+                }
             }
             self.persist(store)?;
         }
@@ -330,9 +337,11 @@ impl Service {
         if let Some(t) = player.current().filter(|_| {
             !player.dormant && !player.paused && player.audition.is_none() && player.started != 0
         }) {
-            if self.observed != player.started && self.request.is_none() {
+            if self.observed != player.started {
                 self.observed = player.started;
-                if let Some(listen) = Listen::new(t, self.observed) {
+                if self.request.is_none()
+                    && let Some(listen) = Listen::new(t, self.observed)
+                {
                     self.run(
                         Operation::NowPlaying,
                         api::submit(self.account.clone().unwrap(), listen, true),

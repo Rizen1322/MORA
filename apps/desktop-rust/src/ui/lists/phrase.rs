@@ -81,16 +81,46 @@ impl Mora {
         let Some(editor) = &mut self.lists.editor else {
             return;
         };
+        let c = palette(ctx);
         let mut open = true;
         let mut save = None;
         let mut audition = None;
-        Window::new("Переход")
-            .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .resizable(false)
-            .collapsible(false)
+        let frame = Frame::NONE
+            .fill(c.card)
+            .inner_margin(24)
+            .corner_radius(c.radius.unwrap_or(20))
+            .stroke(Stroke::new(1_f32, c.line))
+            .shadow(epaint::Shadow {
+                offset: [0, 24],
+                blur: 64,
+                spread: 0,
+                color: Color32::from_black_alpha(125),
+            });
+        let response = Modal::new(Id::new("phrase-editor"))
+            .frame(frame)
+            .backdrop_color(if c.light {
+                Color32::from_rgba_unmultiplied(16, 32, 24, 97)
+            } else {
+                Color32::from_rgba_unmultiplied(6, 7, 9, 184)
+            })
             .show(ctx, |ui| {
-                ui.set_max_width(490.);
+                let width = (ctx.screen_rect().width() - 72.).clamp(280., 490.);
+                ui.set_width(width);
+                let top = row(ui, width, 34.);
+                bold(ui, top.left_center(), "Переход", 18., c.primary, width - 36.);
+                if icon_button(
+                    ui,
+                    top.right_center() - vec2(16., 0.),
+                    "Закрыть",
+                    icon::X,
+                    18.,
+                    false,
+                )
+                .clicked()
+                {
+                    open = false;
+                }
+                ui.add_space(8.);
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(&editor.a.title);
                     ui.label(icon::ARROW_RIGHT);
@@ -188,7 +218,7 @@ impl Mora {
                 Err(e) => self.player.error = e.to_string(),
             }
         }
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !open || response.should_close() {
             self.lists.editor = None;
         }
     }

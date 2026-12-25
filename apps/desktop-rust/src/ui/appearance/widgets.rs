@@ -78,9 +78,9 @@ impl Plugin {
                 "key" => features.and_then(|f| f.camelot.clone()),
                 "status" => Some(
                     if player.paused {
-                        "Пауза"
+                        crate::i18n::tr("Пауза", "Paused")
                     } else {
-                        "Играет"
+                        crate::i18n::tr("Играет", "Playing")
                     }
                     .into(),
                 ),
@@ -93,9 +93,9 @@ impl Plugin {
                 "queueCount" => Some(player.queue.len().to_string()),
                 "liked" => Some(
                     if track.is_some_and(|t| t.reaction > 0) {
-                        "да"
+                        crate::i18n::tr("да", "yes")
                     } else {
-                        "нет"
+                        crate::i18n::tr("нет", "no")
                     }
                     .into(),
                 ),
@@ -179,7 +179,10 @@ impl Mora {
 
 impl Editor {
     pub(super) fn plugins(&mut self, ui: &mut Ui, plugins: &mut Vec<Plugin>) {
-        ui.label("Текстовые виджеты MORA для главной, полного плеера и нижней панели. Вставьте JSON с объектом widget. JavaScript, CSS и ссылки плагина не выполняются.");
+        ui.label(crate::i18n::tr(
+            "Текстовые виджеты MORA для главной, полного плеера и нижней панели. Вставьте JSON с объектом widget. JavaScript, CSS и ссылки плагина не выполняются.",
+            "MORA text widgets for Home, Full Player, and Dock. Paste JSON with a widget object. JavaScript, CSS, and plugin links are not executed.",
+        ));
         ui.add(
             TextEdit::multiline(&mut self.plugin)
                 .font(TextStyle::Monospace)
@@ -187,23 +190,54 @@ impl Editor {
                 .desired_width(ui.available_width())
                 .char_limit(16_384),
         );
-        ui.horizontal_wrapped(|ui|{
-            if ui.button("Установить виджет").clicked(){
-                self.plugin_status=match serde_json::from_str(&self.plugin).map_err(|_|"Проверьте синтаксис JSON").and_then(Plugin::read){
-                    Ok(mut p)=>{
-                        if plugins.iter().any(|q|q.id==p.id){"Виджет с таким id уже установлен".into()}
-                        else if plugins.len()>=32{"Уже установлено 32 виджета".into()}
-                        else{p.enabled=true;plugins.push(p);self.plugin.clear();"Виджет добавлен".into()}
-                    },
-                    Err(e)=>e.into(),
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(crate::i18n::tr("Установить виджет", "Install widget"))
+                .clicked()
+            {
+                self.plugin_status = match serde_json::from_str(&self.plugin)
+                    .map_err(|_| crate::i18n::tr("Проверьте синтаксис JSON", "Check JSON syntax"))
+                    .and_then(Plugin::read)
+                {
+                    Ok(mut p) => {
+                        if plugins.iter().any(|q| q.id == p.id) {
+                            crate::i18n::tr(
+                                "Виджет с таким id уже установлен",
+                                "A widget with this id is already installed",
+                            )
+                            .into()
+                        } else if plugins.len() >= 32 {
+                            crate::i18n::tr(
+                                "Уже установлено 32 виджета",
+                                "32 widgets are already installed",
+                            )
+                            .into()
+                        } else {
+                            p.enabled = true;
+                            plugins.push(p);
+                            self.plugin.clear();
+                            crate::i18n::tr("Виджет добавлен", "Widget added").into()
+                        }
+                    }
+                    Err(e) => e.into(),
                 };
             }
-            if ui.button("Пример").clicked(){
+            if ui
+                .button(crate::i18n::tr("Пример", "Example"))
+                .clicked()
+            {
                 self.plugin=r#"{"id":"track-info","name":"Сейчас играет","widget":{"slot":"home","title":"Сейчас играет","template":"{{artist}} · {{title}} · {{time}} / {{duration}}"}}"#.into();
             }
-            if ui.button("Промпт для ИИ-виджета").clicked() {
+            if ui
+                .button(crate::i18n::tr("Промпт для ИИ-виджета", "AI widget prompt"))
+                .clicked()
+            {
                 ui.ctx().copy_text(AI_WIDGET_PROMPT.to_string());
-                self.plugin_status = "Промпт для ИИ-виджета скопирован".into();
+                self.plugin_status = crate::i18n::tr(
+                    "Промпт для ИИ-виджета скопирован",
+                    "AI widget prompt copied",
+                )
+                .into();
             }
         });
         if !self.plugin_status.is_empty() {
@@ -214,11 +248,17 @@ impl Editor {
             ui.push_id(("plugin", i), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut p.enabled, format!("{} · v{}", p.name, p.version));
-                    if ui.button("Копировать JSON").clicked() {
+                    if ui
+                        .button(crate::i18n::tr("Копировать JSON", "Copy JSON"))
+                        .clicked()
+                    {
                         ui.ctx()
                             .copy_text(serde_json::to_string_pretty(p).unwrap_or_default());
                     }
-                    if ui.button("Удалить").clicked() {
+                    if ui
+                        .button(crate::i18n::tr("Удалить", "Delete"))
+                        .clicked()
+                    {
                         remove = Some(i);
                     }
                 });

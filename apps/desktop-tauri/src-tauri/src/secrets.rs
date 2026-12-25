@@ -11,8 +11,21 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>, String> {
         else { CryptUnprotectData(&data, ptr::null_mut(), ptr::null(), ptr::null(), ptr::null(), 1, &mut output) }
     };
     if ok == 0 { return Err("Windows could not unlock the provider key".into()); }
-    let result = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe { LocalFree(output.pbData as _); }
+    let result = if !output.pbData.is_null() && output.cbData > 0 {
+        unsafe {
+            let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+            let out = slice.to_vec();
+            for b in slice.iter_mut() {
+                ptr::write_volatile(b, 0);
+            }
+            out
+        }
+    } else {
+        Vec::new()
+    };
+    if !output.pbData.is_null() {
+        unsafe { LocalFree(output.pbData as _); }
+    }
     Ok(result)
 }
 

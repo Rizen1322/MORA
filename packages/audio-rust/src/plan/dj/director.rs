@@ -9,7 +9,6 @@ const SHOCKER_STYLES: &[&str] = &[
     "fakeout-drop-swap",
     "filter-stutter-drop",
     "riser-tension-hijack",
-    "slam-on-the-one",
 ];
 const FX_STYLES: &[&str] = &["fakeout-drop-swap", "space-reverb-wash", "teaser-stabs"];
 const FILTER_FAMILY: &[&str] = &[
@@ -64,10 +63,13 @@ const CHAOS_BOOST_STYLES: &[&str] = &[
 
 fn cooldown(id: &str, history: &[Value]) -> f64 {
     let shock = SHOCKER_STYLES.contains(&id);
+    let wash = id == "space-reverb-wash";
     let fx = FX_STYLES.contains(&id);
     let filter = FILTER_FAMILY.contains(&id);
     let limit = if shock {
         5
+    } else if wash {
+        4
     } else if fx || filter {
         3
     } else {
@@ -79,6 +81,8 @@ fn cooldown(id: &str, history: &[Value]) -> f64 {
         if old == id {
             penalty += if shock {
                 if i < 2 { 1.8 } else { 1.1 }
+            } else if wash {
+                [1.35, 0.90, 0.50, 0.25][i]
             } else if fx {
                 [0.95, 0.65, 0.25][i]
             } else if i == 0 {
@@ -223,27 +227,25 @@ impl Pair<'_> {
             let up = self.b.bpm > self.a.bpm;
             match id {
                 "submerge-emerge" if down => (0.26, "сброс темпа вниз → подводный фильтр"),
-                "space-reverb-wash" if down => (0.26, "сброс темпа вниз → заморозка реверба"),
-                "slam-on-the-one" if down => (0.25, "сброс темпа вниз → слэм в сильную долю"),
-                "club-vinyl-brake" => (if down { 0.18 } else { 0.15 }, ""),
+                "slam-on-the-one" if down => (0.26, "сброс темпа вниз → слэм в сильную долю"),
+                "club-vinyl-brake" if down => (0.24, "сброс темпа вниз → виниловый тормоз"),
+                "beat-gate-cut" if down => (0.22, ""),
+                "filter-stutter-drop" if down => (0.19, ""),
+                "space-reverb-wash" if down => (0.18, "сброс темпа вниз → заморозка реверба"),
                 "slam-on-the-one" if up => (0.30, "разгон темпа вверх → чистый слэм"),
                 "riser-tension-hijack" if up => (0.29, "разгон темпа вверх → райзер-дроп"),
-                "submerge-emerge" | "space-reverb-wash" if up => (0.27, ""),
-                "filter-stutter-drop" => (
-                    if up {
-                        0.2
-                    } else if down {
-                        0.1
-                    } else {
-                        0.15
-                    },
-                    "",
-                ),
-                "beat-gate-cut" => (if up { 0.22 } else { 0.14 }, ""),
-                "fakeout-drop-swap" if up => (if drop { 0.23 } else { 0.16 }, ""),
+                "submerge-emerge" if up => (0.27, ""),
+                "beat-gate-cut" if up => (0.26, ""),
+                "fakeout-drop-swap" if up => (if drop { 0.26 } else { 0.20 }, ""),
+                "filter-stutter-drop" if up => (0.24, ""),
+                "space-reverb-wash" if up => (0.17, ""),
                 "slam-on-the-one" => (0.26, ""),
                 "submerge-emerge" => (0.24, ""),
-                "space-reverb-wash" => (0.23, ""),
+                "beat-gate-cut" => (0.23, ""),
+                "filter-stutter-drop" => (0.22, ""),
+                "club-vinyl-brake" => (0.21, ""),
+                "dry-phrase-cut" | "pickup-answer-cut" => (0.20, ""),
+                "space-reverb-wash" => (0.17, ""),
                 _ => (0., ""),
             }
         }
@@ -274,8 +276,8 @@ fn energy(id: &str, delta: f64) -> (f64, &'static str) {
     } else if delta <= -1.5 {
         match id {
             "submerge-emerge" => (0.22, "спад энергии → подводное погружение"),
-            "space-reverb-wash" => (0.22, "спад энергии → атмосферный шлейф"),
-            "club-vinyl-brake" => (0.14, ""),
+            "club-vinyl-brake" => (0.18, ""),
+            "space-reverb-wash" => (0.15, "спад энергии → атмосферный шлейф"),
             _ => (0., ""),
         }
     } else {
@@ -310,14 +312,16 @@ pub fn choose(input: &Value) -> Option<Value> {
     let mut top = f64::NEG_INFINITY;
     for &(id, _, _, _) in STYLES {
         let shock = SHOCKER_STYLES.contains(&id);
-        if disabled(id) || (profile == "chill" && shock) {
+        if disabled(id) || (profile == "chill" && (shock || id == "slam-on-the-one")) {
             continue;
         }
         if let Some(rules) = settings["djGenreRules"][id].as_array() {
             if !rules.iter().any(|tag| tag == gb) {
                 continue;
             }
-        } else if (id == "club-vinyl-brake" && !brake) || (quiet && shock) {
+        } else if (id == "club-vinyl-brake" && !brake)
+            || (quiet && (shock || id == "slam-on-the-one"))
+        {
             continue;
         }
         let Some(mut p) = pair.style(id, false) else {

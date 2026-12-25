@@ -12,7 +12,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 const CACHE_VERSION: u32 = 3;
 const CACHE_FILE: &str = "uncensored-catalog-v3.json";
@@ -20,6 +20,7 @@ const CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const FAILURE_TTL_MS: u64 = 10 * 60 * 1000;
 const COLD_START_BUDGET: Duration = Duration::from_millis(2500);
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DISK_CACHE_BYTES: usize = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES: u64 = 128 * 1024 * 1024;
 
 const FCK_PATH: &str = "/Hazzz895/FckCensorData/refs/heads/main/tracks/";
@@ -264,11 +265,11 @@ async fn read_text(client: &Client, url: &str) -> Result<String> {
 
 fn read_cache(path: &Path) -> Option<Snapshot> {
     let meta = std::fs::metadata(path).ok()?;
-    if meta.len() > MAX_CATALOG_BYTES as u64 {
+    if meta.len() > MAX_DISK_CACHE_BYTES as u64 {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
-    if text.len() > MAX_CATALOG_BYTES {
+    if text.len() > MAX_DISK_CACHE_BYTES {
         return None;
     }
     let body: DiskCache = serde_json::from_str(&text).ok()?;
@@ -318,6 +319,26 @@ fn write_cache(path: &Path, snapshot: &Snapshot) {
     }
 }
 
+struct LoadingGuard<'a> {
+    loading: &'a AtomicBool,
+    notify: &'a Notify,
+}
+
+impl Drop for LoadingGuard<'_> {
+    fn drop(&mut self) {
+        self.loading.store(false, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
+
+struct FlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct Service {
     snapshot: Mutex<Option<Snapshot>>,
     failed: Mutex<HashMap<String, u64>>,
@@ -325,6 +346,7 @@ struct Service {
     refreshing: AtomicBool,
     error: Mutex<Option<String>>,
     load_lock: AsyncMutex<()>,
+    notify: Notify,
 }
 
 impl Service {
@@ -336,6 +358,7 @@ impl Service {
             refreshing: AtomicBool::new(false),
             error: Mutex::new(None),
             load_lock: AsyncMutex::new(()),
+            notify: Notify::new(),
         }
     }
 
@@ -344,7 +367,7 @@ impl Service {
         let error = self.error.lock().unwrap().clone();
         Status {
             ready: snap.is_some(),
-            loading: self.loading.load(Ordering::Relaxed),
+            loading: self.loading.load(Ordering::Acquire),
             entries: snap.as_ref().map_or(0, |s| s.entries.len()),
             fck: snap.as_ref().map_or(0, |s| s.counts.fck),
             fk: snap.as_ref().map_or(0, |s| s.counts.fk),
@@ -354,12 +377,15 @@ impl Service {
 
     async fn refresh(&self, client: &Client, data_dir: Option<&Path>) -> Option<Snapshot> {
         let _guard = self.load_lock.lock().await;
-        self.loading.store(true, Ordering::Relaxed);
+        self.loading.store(true, Ordering::Release);
+        let _loading = LoadingGuard {
+            loading: &self.loading,
+            notify: &self.notify,
+        };
         let now = now_ms();
         let existing = self.snapshot.lock().unwrap().clone();
         if let Some(snap) = &existing {
             if now.saturating_sub(snap.at) < CACHE_TTL_MS {
-                self.loading.store(false, Ordering::Relaxed);
                 return Some(snap.clone());
             }
         }
@@ -377,7 +403,6 @@ impl Service {
                 if now.saturating_sub(d.at) < CACHE_TTL_MS {
                     *self.snapshot.lock().unwrap() = Some(d.clone());
                     *self.error.lock().unwrap() = None;
-                    self.loading.store(false, Ordering::Relaxed);
                     return Some(d.clone());
                 }
             }
@@ -392,10 +417,8 @@ impl Service {
             *self.error.lock().unwrap() = Some(e1.to_string());
             if let Some(d) = disk {
                 *self.snapshot.lock().unwrap() = Some(d.clone());
-                self.loading.store(false, Ordering::Relaxed);
                 return Some(d);
             }
-            self.loading.store(false, Ordering::Relaxed);
             return existing;
         }
 
@@ -432,7 +455,6 @@ impl Service {
         let fresh = snapshot_of(stamped_at, merged);
         *self.snapshot.lock().unwrap() = Some(fresh.clone());
         *self.error.lock().unwrap() = None;
-        self.loading.store(false, Ordering::Relaxed);
         if let Some(path) = cache {
             let snap_copy = fresh.clone();
             let _ = tokio::task::spawn_blocking(move || write_cache(&path, &snap_copy)).await;
@@ -440,20 +462,35 @@ impl Service {
         Some(fresh)
     }
 
+    fn spawn_refresh(&self, client: &Client, data_dir: Option<&Path>) {
+        if self.refreshing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let client = client.clone();
+        let dir = data_dir.map(Path::to_path_buf);
+        tokio::spawn(async move {
+            let _flag = FlagGuard(&service().refreshing);
+            let _ = service().refresh(&client, dir.as_deref()).await;
+        });
+    }
+
     async fn load(&self, client: &Client, data_dir: Option<&Path>) -> Option<Snapshot> {
         let now = now_ms();
         if let Some(snap) = self.snapshot.lock().unwrap().clone() {
-            if now.saturating_sub(snap.at) >= CACHE_TTL_MS && !self.refreshing.swap(true, Ordering::AcqRel) {
-                let client = client.clone();
-                let dir = data_dir.map(Path::to_path_buf);
-                tokio::spawn(async move {
-                    let _ = service().refresh(&client, dir.as_deref()).await;
-                    service().refreshing.store(false, Ordering::Release);
-                });
+            if now.saturating_sub(snap.at) >= CACHE_TTL_MS {
+                self.spawn_refresh(client, data_dir);
             }
             return Some(snap);
         }
-        self.refresh(client, data_dir).await
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(snap) = self.snapshot.lock().unwrap().clone() {
+            return Some(snap);
+        }
+        self.spawn_refresh(client, data_dir);
+        notified.await;
+        self.snapshot.lock().unwrap().clone()
     }
 
     async fn candidates(
@@ -486,10 +523,10 @@ impl Service {
     }
 
     fn mark_failed(&self, url: &Url) {
-        self.failed
-            .lock()
-            .unwrap()
-            .insert(url.as_str().to_owned(), now_ms() + FAILURE_TTL_MS);
+        let now = now_ms();
+        let mut failed = self.failed.lock().unwrap();
+        failed.retain(|_, expires_at| *expires_at > now);
+        failed.insert(url.as_str().to_owned(), now + FAILURE_TTL_MS);
     }
 
     fn mark_succeeded(&self, url: &Url) {
@@ -543,16 +580,11 @@ pub async fn fetch_audio(
         if validate_media_url(url.as_str(), base_track_id(track_id)).is_err() {
             continue;
         }
-        match client
-            .get(url.clone())
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await
-        {
+        match client.get(url.clone()).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let valid_len = resp
                     .content_length()
-                    .is_none_or(|len| len == 0 || (len > 1024 && len <= MAX_AUDIO_BYTES));
+                    .is_none_or(|len| len > 1024 && len <= MAX_AUDIO_BYTES);
                 if valid_len {
                     service().mark_succeeded(&url);
                     return Some(resp);

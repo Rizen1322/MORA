@@ -202,7 +202,12 @@ impl Mora {
             .min(max_width);
             let cover = rect(left - vec2(0., side * 0.5), side, side);
             ui.data_mut(|d| d.insert_temp(Id::new("dock-cover-rect"), cover));
-            let response = hit(ui, cover, "now-playing", "Открыть плеер");
+            let response = hit(
+                ui,
+                cover,
+                "now-playing",
+                crate::i18n::tr("Открыть плеер", "Open player"),
+            );
             let hover = motion::hover(&response);
             let area = cover.expand(1.5 * hover - motion::press(&response));
             self.cover(ui, t, area.min, area.width());
@@ -234,7 +239,14 @@ impl Mora {
             }
             self.now_actions(ui, left + vec2(side + 29. + text_width, 0.), false);
         } else {
-            label(ui, left, "Ничего не играет", 14., colors.muted, 206.);
+            label(
+                ui,
+                left,
+                crate::i18n::tr("Ничего не играет", "Nothing playing"),
+                14.,
+                colors.muted,
+                206.,
+            );
         }
     }
 
@@ -561,8 +573,8 @@ impl Mora {
             }
         }
         for (index, name, icon) in [
-            (-1, "Предыдущий", icon::SKIP_BACK),
-            (1, "Следующий", icon::SKIP_FORWARD),
+            (-1, crate::i18n::tr("Предыдущий", "Previous"), icon::SKIP_BACK),
+            (1, crate::i18n::tr("Следующий", "Next"), icon::SKIP_FORWARD),
         ] {
             let at = p + vec2(index as f32 * 46. * scale, 0.);
             if w < 112. {
@@ -598,9 +610,9 @@ impl Mora {
             Rect::from_center_size(p, Vec2::splat(2. * radius)),
             "toggle",
             if playing {
-                "Пауза · Пробел"
+                crate::i18n::tr("Пауза · Пробел", "Pause · Space")
             } else {
-                "Воспроизвести · Пробел"
+                crate::i18n::tr("Воспроизвести · Пробел", "Play · Space")
             },
         );
         if full {

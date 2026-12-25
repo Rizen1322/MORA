@@ -86,6 +86,7 @@ pub(super) fn waiting(ui: &mut Ui) {
     let c = palette(ui.ctx());
     let animated = !motion::reduced(ui.ctx());
     let time = ui.input(|i| i.time) as f32;
+    let mut repaint = false;
     for i in 0..3 {
         if i > 0 {
             ui.add_space(8.);
@@ -104,8 +105,11 @@ pub(super) fn waiting(ui: &mut Ui) {
                     c.tint(10).gamma_multiply(1. - t.abs() * 2.),
                 );
             }
-            ui.ctx().request_repaint();
+            repaint = true;
         }
+    }
+    if repaint {
+        ui.ctx().request_repaint_after(Duration::from_millis(32));
     }
 }
 

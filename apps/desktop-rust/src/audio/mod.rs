@@ -263,12 +263,31 @@ impl Session {
         if self.loading() {
             return;
         }
-        self.engine.command(json!({"cmd":"seek","token":self.decks[slot].as_ref().unwrap().token,"frame":(position*RATE as f32).round()}));
-        self.engine.command(json!({"cmd":"disarm"}));
+        let pos = position.max(0.);
+        let frame = (pos * RATE as f32).round();
+        self.engine.command(json!({"cmd":"seek","token":self.decks[slot].as_ref().unwrap().token,"frame":frame}));
         if slot != self.front {
-            self.release_front()
+            self.engine.command(json!({"cmd":"disarm"}));
+            self.release_front();
+            self.reset_plan();
+            return;
         }
-        self.reset_plan();
+        let keep_plan = !self.transitioning
+            && !self.requested
+            && !self.catch_up
+            && self.plan.as_ref().is_some_and(|p| {
+                let trigger = (p["aExit"].as_f64().unwrap_or_default() * RATE as f64).round();
+                (frame as f64) <= trigger
+            });
+        let keep_pending = !self.transitioning
+            && !self.requested
+            && !self.catch_up
+            && self.plan.is_none()
+            && self.pending.is_some();
+        if !keep_plan && !keep_pending {
+            self.engine.command(json!({"cmd":"disarm"}));
+            self.reset_plan();
+        }
     }
     fn release_front(&mut self) {
         self.engine
@@ -569,6 +588,24 @@ impl Session {
                         self.reset_plan();
                     }
                 }
+                "disarmed"
+                    if event["reason"] == "seek"
+                        && self
+                            .plan
+                            .as_ref()
+                            .is_some_and(|p| p["id"] == event["planId"]) =>
+                {
+                    self.reset_plan();
+                }
+                "transitionAborted"
+                    if self.transitioning
+                        && self
+                            .plan
+                            .as_ref()
+                            .is_some_and(|p| p["id"] == event["planId"]) =>
+                {
+                    self.reset_plan();
+                }
                 "ended"
                     if self.decks[self.main]
                         .as_ref()
@@ -679,12 +716,26 @@ impl Session {
                 self.uncensored,
             ));
         }
-        self.schedule(queue, position, store)?;
+        if let Err(e) = self.schedule(queue, position, store) {
+            self.reset_plan();
+            self.dirty = false;
+            out.push(Event::Error(e));
+        }
         if let Some(job) = &self.pending {
             match job.try_recv() {
-                Ok(p) => {
+                Ok(Ok(p)) => {
                     self.pending = None;
-                    self.arm(p?, position)?;
+                    if let Err(e) = self.arm(p, position) {
+                        self.reset_plan();
+                        self.dirty = false;
+                        out.push(Event::Error(e));
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.pending = None;
+                    self.reset_plan();
+                    self.dirty = false;
+                    out.push(Event::Error(e));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
@@ -722,6 +773,38 @@ async fn skip_highlight_never_projects_the_previous_deck_onto_a_new_track() {
     assert!(session.seekbar_plan().is_some());
     session.main = 1;
     assert!(session.seekbar_plan().is_none());
+}
+
+#[tokio::test]
+async fn seek_before_a_exit_preserves_prepared_plan_and_seek_past_resets_it() {
+    let store = Store::open(None).unwrap();
+    let t = Track::new(
+        "x".into(),
+        crate::library::Source::File("fixture.wav".into()),
+        "test".into(),
+    );
+    let mut session = Session::new(
+        0,
+        &[t],
+        &store,
+        0.,
+        &json!({"mixOnNext":true}),
+        &sound::Sound::read(&Value::Null),
+        false,
+    );
+    if let Some(deck) = session.decks[0].as_mut() {
+        deck.pcm = Some(Pcm::empty(RATE as usize * 60));
+    }
+    session.plan = Some(json!({"id":"p1","aExit":20.}));
+    session.dirty = false;
+
+    session.seek(10.);
+    assert!(session.seekbar_plan().is_some());
+    assert!(!session.dirty);
+
+    session.seek(25.);
+    assert!(session.seekbar_plan().is_none());
+    assert!(session.dirty);
 }
 
 #[cfg(feature = "discord-voice")]

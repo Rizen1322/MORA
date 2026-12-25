@@ -150,7 +150,7 @@ pub(crate) fn client() -> Result<Client> {
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(18))
+        .read_timeout(Duration::from_secs(30))
         .user_agent(concat!("MORA/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let _ = CLIENT.set(client.clone());
@@ -244,7 +244,7 @@ pub async fn related(kind: Catalog, id: &str, accounts: &Accounts) -> Result<Vec
 async fn media(client: &Client, kind: Catalog, mut url: Url) -> Result<Response> {
     for _ in 0..=3 {
         ensure!(allowed(&url, kind.hosts()), "Неподдерживаемый адрес аудио");
-        let resp = send(client.get(url.clone()).timeout(Duration::from_secs(120))).await?;
+        let resp = send(client.get(url.clone())).await?;
         if resp.status().is_redirection() {
             let location = resp
                 .headers()

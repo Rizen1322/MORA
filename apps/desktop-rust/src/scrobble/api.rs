@@ -29,15 +29,30 @@ fn lastfm(
     c.post(LASTFM).form(&fields)
 }
 
+#[derive(Debug)]
+pub(super) struct PermanentHttpError(pub(super) u16);
+
+impl std::fmt::Display for PermanentHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ошибка сервиса · HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for PermanentHttpError {}
+
 async fn send(request: RequestBuilder) -> Result<Value> {
     let response = request
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Нет связи с сервисом"))?;
+    let status = response.status();
+    if matches!(status.as_u16(), 400 | 404 | 422) {
+        return Err(PermanentHttpError(status.as_u16()).into());
+    }
     ensure!(
-        response.status().is_success(),
+        status.is_success(),
         "Ошибка сервиса · HTTP {}",
-        response.status().as_u16()
+        status.as_u16()
     );
     let data = crate::catalog::read_json(response).await?;
     ensure!(
@@ -172,7 +187,11 @@ fn request(c: &Client, account: &Account, play: &Listen, now: bool) -> RequestBu
             let mut listen = json!({"track_metadata":meta});
             if !now {
                 listen["listened_at"] = json!(timestamp);
-                listen["track_metadata"]["additional_info"] = json!({"media_player":"MORA","submission_client":"MORA","duration_ms":play.duration_ms});
+                let mut info = json!({"media_player":"MORA","submission_client":"MORA"});
+                if play.duration_ms > 0 {
+                    info["duration_ms"] = json!(play.duration_ms);
+                }
+                listen["track_metadata"]["additional_info"] = info;
             }
             c.post(format!("{LISTENBRAINZ}/submit-listens"))
                 .header("Authorization",format!("Token {token}"))

@@ -8,7 +8,7 @@ use relay::*;
 pub use relay::{DEFAULT_LOCAL, DEFAULT_RELAY, valid_code};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -84,6 +84,10 @@ pub struct Session {
     sent: Option<sync::Sent>,
     was_loading: bool,
     last_seek: Option<Instant>,
+    cover_cache: HashMap<String, Option<String>>,
+    cover_pending: HashSet<String>,
+    cover_tx: mpsc::Sender<(String, Option<String>)>,
+    cover_rx: mpsc::Receiver<(String, Option<String>)>,
 }
 
 impl View {
@@ -224,6 +228,64 @@ impl Room {
             handle.spawn(async move {
                 let _ = relay.request(call).await;
             });
+        }
+    }
+
+    pub fn resolve_covers(&mut self, accounts: &crate::catalog::Accounts, player: &mut Playback) {
+        let Some(s) = &mut self.session else {
+            return;
+        };
+        while let Ok((key, url)) = s.cover_rx.try_recv() {
+            s.cover_pending.remove(&key);
+            if s.cover_cache.len() >= 256 {
+                s.cover_cache.clear();
+            }
+            s.cover_cache.insert(key, url);
+        }
+        let song = &mut s.view.playback.song;
+        if song.title.trim().is_empty() {
+            return;
+        }
+        let key = match (song.source.as_deref(), song.external_id.as_deref()) {
+            (Some(src), Some(id)) if !id.is_empty() => format!("{src}:{id}"),
+            _ => format!("{}|{}", song.artist.trim().to_lowercase(), song.title.trim().to_lowercase()),
+        };
+        if song.cover_url.is_none() {
+            if let Some(cached) = s.cover_cache.get(&key) {
+                if let Some(url) = cached.as_ref() {
+                    song.cover_url = Some(url.clone());
+                }
+            } else if !s.cover_pending.contains(&key)
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                s.cover_pending.insert(key.clone());
+                let tx = s.cover_tx.clone();
+                let accounts = accounts.clone();
+                let source = song.source.clone();
+                let external_id = song.external_id.clone();
+                let artist = song.artist.clone();
+                let title = song.title.clone();
+                handle.spawn(async move {
+                    let mut resolved = None;
+                    if source.as_deref() == Some("yandex")
+                        && let Some(id) = external_id.as_deref()
+                    {
+                        resolved = crate::catalog::yandex::track_cover(&accounts, id).await;
+                    }
+                    if resolved.is_none() && !artist.trim().is_empty() && !title.trim().is_empty() {
+                        resolved = crate::discord::resolve_public_cover(&artist, &title).await;
+                    }
+                    let _ = tx.send((key, resolved));
+                });
+            }
+        }
+        if let Some(url) = &song.cover_url
+            && let Some(cur) = player.queue.get_mut(player.index)
+            && cur.cover.is_none()
+            && cur.title == song.title
+            && cur.artist == song.artist
+        {
+            cur.cover = Some(url.clone());
         }
     }
 
@@ -458,6 +520,7 @@ impl Room {
                         .ok_or(Failure::Invalid)?,
                 );
             }
+            let (cover_tx, cover_rx) = mpsc::channel();
             let mut session = Session {
                 shared_wave: view.shared_wave,
                 relay,
@@ -475,6 +538,10 @@ impl Room {
                 sent: None,
                 was_loading: false,
                 last_seek: None,
+                cover_cache: HashMap::new(),
+                cover_pending: HashSet::new(),
+                cover_tx,
+                cover_rx,
                 expanded: false,
                 give_host: None,
                 more: false,

@@ -150,6 +150,7 @@ impl<'a> Pair<'a> {
             id,
             "space-reverb-wash"
                 | "submerge-emerge"
+                | "slam-on-the-one"
                 | "club-vinyl-brake"
                 | "beat-gate-cut"
                 | "beat-gate-vocal-first"

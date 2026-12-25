@@ -194,6 +194,11 @@ impl Mora {
                 p.seek(pos.clamp(0., t.duration));
             }
             Event::Raise => {
+                #[cfg(windows)]
+                if let Some(tray) = &mut self.tray {
+                    tray.restore();
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }

@@ -6,7 +6,10 @@ use crate::room::{DEFAULT_LOCAL, DEFAULT_RELAY, Room, Session, valid_code};
 use serde_json::json;
 impl Mora {
     pub(crate) fn poll_room(&mut self, ctx: &Context) {
-        self.shell.room.poll(ctx, &mut self.player, &self.tracks)
+        self.shell.room.poll(ctx, &mut self.player, &self.tracks);
+        self.shell
+            .room
+            .resolve_covers(&self.store.accounts, &mut self.player);
     }
     pub(super) fn room_page(&mut self, ui: &mut Ui) {
         let mut room = std::mem::take(&mut self.shell.room);
@@ -73,14 +76,18 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(7.);
-            let code = format!("Комната  {}", s.view.code);
+            let code = format!(
+                "{}  {}",
+                crate::i18n::tr("Комната", "Room"),
+                s.view.code
+            );
             if pill(ui, icon::COPY, &code, false) {
                 ui.ctx().copy_text(s.view.code.clone())
             }
             let status = if s.reconnecting {
-                "переподключение…".to_string()
+                crate::i18n::tr("переподключение…", "reconnecting…").to_string()
             } else {
-                format!("в сети · {} ms", s.ping)
+                format!("{} · {} ms", crate::i18n::tr("в сети", "online"), s.ping)
             };
             ui.label(
                 RichText::new(status)
@@ -98,7 +105,7 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                     + 45.;
                 let r = row(ui, width.min(190.), 34.);
                 ui.painter().rect_filled(r, 17, c.control);
-                let crown = i == 0 || host;
+                let crown = i == 0;
                 glyph(
                     ui,
                     r.left_center() + vec2(17., 0.),
@@ -120,7 +127,10 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                         ui,
                         r,
                         ("transfer-host", i),
-                        &format!("Передать права хоста: {name}"),
+                        &format!(
+                            "{}: {name}",
+                            crate::i18n::tr("Передать права хоста", "Transfer host")
+                        ),
                     )
                     .clicked()
                 {
@@ -130,21 +140,35 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
             if let Some(id) = transfer {
                 s.give_host = Some(id)
             }
-            if pill(ui, icon::SHARE_NETWORK, "Пригласить", false) {
+            if pill(
+                ui,
+                icon::SHARE_NETWORK,
+                crate::i18n::tr("Пригласить", "Invite"),
+                false,
+            ) {
                 let mut invite = format!(
-                    "Залетай в MORA слушать музыку вместе! Код комнаты: {}",
+                    "{}: {}",
+                    crate::i18n::tr(
+                        "Залетай в MORA слушать музыку вместе! Код комнаты",
+                        "Join me in MORA to listen together! Room code"
+                    ),
                     s.view.code
                 );
                 if local && let Some(base) = &address {
                     invite.push_str(&format!(
-                        " · Локальная сеть · {base} · {base}/join/{}",
+                        " · {} · {base} · {base}/join/{}",
+                        crate::i18n::tr("Локальная сеть", "Local network"),
                         s.view.code
                     ))
                 }
                 ui.ctx().copy_text(invite);
             }
-            if tool(ui, icon::ARROWS_CLOCKWISE, "Синхронизировать сейчас", false)
-            {
+            if tool(
+                ui,
+                icon::ARROWS_CLOCKWISE,
+                crate::i18n::tr("Синхронизировать сейчас", "Sync now"),
+                false,
+            ) {
                 s.resync()
             }
             if host {
@@ -157,9 +181,9 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                         icon::LOCK_KEY_OPEN
                     },
                     if locked {
-                        "Открыть вход"
+                        crate::i18n::tr("Открыть вход", "Open room")
                     } else {
-                        "Закрыть вход по коду"
+                        crate::i18n::tr("Закрыть вход по коду", "Lock room")
                     },
                     locked,
                 ) {
@@ -169,7 +193,7 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
             if tool(
                 ui,
                 icon::SLIDERS_HORIZONTAL,
-                "Настройки комнаты",
+                crate::i18n::tr("Настройки комнаты", "Room settings"),
                 s.expanded,
             ) {
                 s.expanded = !s.expanded
@@ -177,7 +201,11 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
             if pill(
                 ui,
                 icon::SIGN_OUT,
-                if host { "Закрыть" } else { "Выйти" },
+                if host {
+                    crate::i18n::tr("Закрыть", "Close")
+                } else {
+                    crate::i18n::tr("Выйти", "Leave")
+                },
                 false,
             ) {
                 leave_action = Some(false);
@@ -188,14 +216,26 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
             && let Some(member) = s.view.members.iter().find(|m| m.id == id)
         {
             ui.add_space(10.);
-            let question = format!("Передать права хоста пользователю {}?", member.name);
+            let question = format!(
+                "{} {}?",
+                crate::i18n::tr(
+                    "Передать права хоста пользователю",
+                    "Transfer host privileges to"
+                ),
+                member.name
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.label(question);
-                if pill(ui, icon::CROWN, "Передать", true) {
+                if pill(
+                    ui,
+                    icon::CROWN,
+                    crate::i18n::tr("Передать", "Transfer"),
+                    true,
+                ) {
                     s.action("transfer-host", json!({"targetMemberId":id}));
                     s.give_host = None;
                 }
-                if pill(ui, icon::X, "Отмена", false) {
+                if pill(ui, icon::X, crate::i18n::tr("Отмена", "Cancel"), false) {
                     s.give_host = None;
                 }
             });
@@ -203,7 +243,11 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
         if local && !addresses.is_empty() {
             ui.add_space(8.);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Адрес для друзей").color(c.text).size(13.));
+                ui.label(
+                    RichText::new(crate::i18n::tr("Адрес для друзей", "Address for friends"))
+                        .color(c.text)
+                        .size(13.),
+                );
                 for addr in &addresses {
                     if pill(ui, icon::COPY, addr, false) {
                         ui.ctx().copy_text(addr.clone());
@@ -223,13 +267,24 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
                     value,
                 )
             };
-            if toggle("Синхронизация воспроизведения", &mut s.sync) {
+            if toggle(
+                crate::i18n::tr("Синхронизация воспроизведения", "Playback sync"),
+                &mut s.sync,
+            ) {
                 s.resync()
             }
             if host {
-                toggle("Авто-очередь от друзей", &mut s.auto_queue);
+                toggle(
+                    crate::i18n::tr("Авто-очередь от друзей", "Auto-queue from friends"),
+                    &mut s.auto_queue,
+                );
                 if s.view.members.len() > 1
-                    && pill(ui, icon::CROWN, "Передать права и выйти", false)
+                    && pill(
+                        ui,
+                        icon::CROWN,
+                        crate::i18n::tr("Передать права и выйти", "Transfer host & leave"),
+                        false,
+                    )
                 {
                     leave_action = Some(true);
                 }
@@ -239,7 +294,10 @@ fn live(app: &mut Mora, ui: &mut Ui, room: &mut Room) {
             ui.add_space(10.);
             ui.colored_label(
                 c.glow,
-                "Трек хоста не найден в вашей медиатеке или доступных сервисах.",
+                crate::i18n::tr(
+                    "Трек хоста не найден в вашей медиатеке или доступных сервисах.",
+                    "The host's track was not found in your library or connected services.",
+                ),
             );
         }
     });

@@ -170,14 +170,17 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
     );
     let lan_note = preferences::wrapped(
         ui,
-        "Для входа укажите адрес хоста. Данные передаются без шифрования. Используйте только доверенную сеть.",
+        crate::i18n::tr(
+            "Подключение через Radmin VPN / LAN (данные передаются без шифрования):\n1. Войдите с друзьями в одну сеть Radmin VPN (или общий Wi-Fi).\n2. Хост оставляет 127.0.0.1:38765 и нажимает «Создать комнату» — сверху появятся адрес (например, http://26.x.x.x:38765) и код.\n3. Друзья вставляют этот адрес в поле выше, вводят код справа и нажимают «Войти» (при блокировке разрешите порт 38765 в брандмауэре).",
+            "Connect over Radmin VPN / LAN (unencrypted traffic, use a trusted network):\n1. Join the same Radmin VPN network (or local Wi-Fi) with friends.\n2. Host keeps 127.0.0.1:38765 and clicks \"Create room\" — an address (e.g. http://26.x.x.x:38765) and room code appear at the top.\n3. Friends paste that address above, enter the code on the right, and click \"Join\" (allow port 38765 in Windows Firewall if blocked).",
+        ),
         FontId::proportional(12.),
         c.text,
         col,
         17.,
     );
     let extra = if room.local {
-        64. + lan_note.size().y
+        86. + lan_note.size().y
     } else if room.details {
         98.
     } else {
@@ -268,7 +271,7 @@ pub(super) fn show(ui: &mut Ui, room: &mut Room, tint: Color32) {
             ui,
             rect(base + vec2(0., 33.), col - 42., 40.),
             &mut room.local_url,
-            DEFAULT_LOCAL,
+            "http://26.x.x.x:38765",
             200,
             false,
         );

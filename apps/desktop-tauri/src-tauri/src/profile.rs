@@ -25,7 +25,7 @@ pub fn read_settings(profile: &Path) -> Result<serde_json::Value, String> {
 fn has_library(profile: &Path) -> Result<bool, String> {
     let config = read_settings(profile)?;
     let data = config["dataDir"].as_str().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| profile.join("data"));
-    Ok(data.join("automix.sqlite").is_file())
+    Ok(data.join("automix.sqlite").is_file() || data.join("native.sqlite").is_file())
 }
 pub fn choose(base: &Path) -> Result<PathBuf, String> {
     let stable = base.join("MORA");

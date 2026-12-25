@@ -11,6 +11,9 @@ impl Store {
         let Some(db) = &self.legacy else {
             return Ok(false);
         };
+        if !playlists::has_table(db, "track_bindings")? {
+            return Ok(false);
+        }
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM track_bindings WHERE track_id=? AND asset_id!=track_id)",
             [&t.id],
