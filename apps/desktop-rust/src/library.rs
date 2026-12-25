@@ -13,6 +13,9 @@ pub enum Source {
 }
 
 impl Source {
+    pub fn mixable(&self) -> bool {
+        !matches!(self, Self::Spotify(_) | Self::Remote(Catalog::Audius, _))
+    }
     pub fn same_recording(&self, other: &Self) -> bool {
         use Catalog::{Music, Yandex, YouTube};
         match (self, other) {
@@ -197,6 +200,9 @@ pub fn read_legacy(
                 let kind = match r.get::<_, String>(14)?.as_str() {
                     "youtube" => Catalog::YouTube,
                     "soundcloud" => Catalog::SoundCloud,
+                    "subsonic" => Catalog::Subsonic,
+                    "jamendo" => Catalog::Jamendo,
+                    "audius" => Catalog::Audius,
                     "yandex" => Catalog::Yandex,
                     _ => return Ok(None),
                 };

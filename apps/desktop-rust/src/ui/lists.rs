@@ -50,8 +50,8 @@ impl Lists {
         let item = t.entry.as_ref()?.id;
         let mut action = None;
         if let Some(b) = tracks.get(i + 1)
-            && !matches!(t.source, library::Source::Spotify(_))
-            && !matches!(b.source, library::Source::Spotify(_))
+            && t.source.mixable()
+            && b.source.mixable()
             && ui.button("Переход к следующему треку").clicked()
         {
             action = Some(Action::Phrase(i));

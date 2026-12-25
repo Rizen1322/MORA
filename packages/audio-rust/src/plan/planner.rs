@@ -40,9 +40,6 @@ pub fn build(
             "треки одного альбома идут подряд: без паузы и без наложения",
         );
     }
-    if settings["enabled"] != true {
-        return simple::plain_crossfade(a, b, &clean);
-    }
     if a["mixingAllowed"] != true || b["mixingAllowed"] != true {
         return simple::sequential(
             a,
@@ -50,6 +47,9 @@ pub fn build(
             &clean,
             "источник не разрешает обработку звука: без наложения",
         );
+    }
+    if settings["enabled"] != true {
+        return simple::plain_crossfade(a, b, &clean);
     }
     let aa = &a["analysis"];
     let bb = &b["analysis"];

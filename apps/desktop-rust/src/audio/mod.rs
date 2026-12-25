@@ -43,14 +43,18 @@ struct Deck {
 }
 impl Deck {
     fn new(index: usize, t: &Track, store: &Store) -> Self {
-        let cached = store.analysis(&t.hash).ok().flatten();
+        let cached = if t.source.mixable() {
+            store.analysis(&t.hash).ok().flatten()
+        } else {
+            None
+        };
         Self {
             index,
             track_id: t.id.clone(),
             // Stale PCM reads for a removed queue entry must never feed its replacement.
             token: format!("deck-{}", uuid::Uuid::new_v4()),
             pcm: None,
-            job: Preparation::start(t, cached.is_none(), &store.accounts),
+            job: Preparation::start(t, t.source.mixable() && cached.is_none(), &store.accounts),
             analysis: Arc::new(cached.unwrap_or_default()),
         }
     }
@@ -61,7 +65,7 @@ impl Deck {
 pub fn planner_track(t: &Track, duration: f64) -> Value {
     json!({"id":t.id,"duration":duration,"genre":t.genre,
             "album":t.album,"albumArtist":if t.album_artist.is_empty(){&t.artist}else{&t.album_artist},
-            "trackNo":t.track_no,"discNo":t.disc_no,"mixingAllowed":!matches!(t.source,Source::Spotify(_))})
+            "trackNo":t.track_no,"discNo":t.disc_no,"mixingAllowed":t.source.mixable()})
 }
 
 pub enum Event {
@@ -259,18 +263,20 @@ impl Session {
         let history = store.dj_history();
         let feedback = store.feedback();
         let preferred = self.preferred_style;
-        let recipe =
-            if !self.requested && self.audition.is_some() && self.index == 0 && b.index == 1 {
-                settings["enabled"] = json!(true);
-                self.audition.clone()
-            } else if !self.requested && preferred.is_none() && settings["enabled"] == true {
-                store
-                    .recipe(&queue[a.index], &queue[b.index])
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
+        let allowed = queue[a.index].source.mixable() && queue[b.index].source.mixable();
+        let recipe = if !allowed {
+            None
+        } else if !self.requested && self.audition.is_some() && self.index == 0 && b.index == 1 {
+            settings["enabled"] = json!(true);
+            self.audition.clone()
+        } else if !self.requested && preferred.is_none() && settings["enabled"] == true {
+            store
+                .recipe(&queue[a.index], &queue[b.index])
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let mode = if !self.requested {
             "normal"
         } else if settings["mixOnNext"] == false {
@@ -281,6 +287,7 @@ impl Session {
         self.pending = None;
         self.dirty = false;
         if mode == "normal"
+            && allowed
             && preferred.is_none()
             && recipe.is_none()
             && let Some(reviewed) =

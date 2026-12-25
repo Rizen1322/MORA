@@ -105,6 +105,7 @@ impl Mora {
             "desktop":self.discord.settings,
             "scrobble":self.scrobbler.settings(),
             "yandexAutoLogin":self.ya_login.saved,"soundcloudAutoLogin":self.sc_login.saved,
+            "subsonicAutoLogin":self.subsonic_login.saved,"jamendoAutoLogin":self.jamendo_login.saved,
             "waveSource":self.choice.channel,"volume":self.player.volume,"spotifyAutoLogin":self.sp.restore});
         if let Err(e) = self.store.save_settings(&settings) {
             self.player.error = e.to_string()
@@ -121,6 +122,12 @@ impl Mora {
                 Source::Spotify(_) => offline || self.player.native().is_none(),
                 Source::Remote(Catalog::Yandex, _) => {
                     offline || self.store.accounts.yandex.is_none()
+                }
+                Source::Remote(Catalog::Subsonic, _) => {
+                    offline || self.store.accounts.subsonic.is_none()
+                }
+                Source::Remote(Catalog::Jamendo, _) => {
+                    offline || self.store.accounts.jamendo.is_none()
                 }
                 _ => offline,
             })

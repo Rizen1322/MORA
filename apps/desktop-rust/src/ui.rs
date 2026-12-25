@@ -225,6 +225,26 @@ impl Mora {
                                             }
                                         }
                                     }
+                                    ui.menu_button("Ещё", |ui| {
+                                        for k in
+                                            [Catalog::Subsonic, Catalog::Jamendo, Catalog::Audius]
+                                        {
+                                            if ui.selectable_label(kind == k, k.name()).clicked() {
+                                                ui.close_menu();
+                                                let query = self.query.clone();
+                                                self.navigate(Page::Online(k));
+                                                self.query = query;
+                                                if k == Catalog::Audius
+                                                    || k == Catalog::Jamendo
+                                                        && self.store.accounts.jamendo.is_some()
+                                                    || k == Catalog::Subsonic
+                                                        && self.store.accounts.subsonic.is_some()
+                                                {
+                                                    self.request();
+                                                }
+                                            }
+                                        }
+                                    });
                                     self.provider_controls(ui, kind);
                                 });
                             }

@@ -102,7 +102,18 @@ impl Mora {
         let yandex = self.ya_login.poll(&mut accounts.yandex);
         let soundcloud = self.sc_login.poll(&mut accounts.soundcloud);
         let mut changed = false;
-        for (kind, status) in [(Catalog::Yandex, yandex), (Catalog::SoundCloud, soundcloud)] {
+        for (kind, status) in [
+            (Catalog::Yandex, yandex),
+            (Catalog::SoundCloud, soundcloud),
+            (
+                Catalog::Subsonic,
+                self.subsonic_login.poll(&mut accounts.subsonic),
+            ),
+            (
+                Catalog::Jamendo,
+                self.jamendo_login.poll(&mut accounts.jamendo),
+            ),
+        ] {
             match status {
                 Ok(done) => changed |= done,
                 Err(_) => {

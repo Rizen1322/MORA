@@ -196,6 +196,8 @@ impl Mora {
         let (login, token) = match kind {
             Catalog::Yandex => (&mut self.ya_login, &mut self.store.accounts.yandex),
             Catalog::SoundCloud => (&mut self.sc_login, &mut self.store.accounts.soundcloud),
+            Catalog::Subsonic => (&mut self.subsonic_login, &mut self.store.accounts.subsonic),
+            Catalog::Jamendo => (&mut self.jamendo_login, &mut self.store.accounts.jamendo),
             _ => return,
         };
         let Some(secret) = token.as_ref() else { return };
@@ -256,6 +258,107 @@ impl Mora {
     }
 
     pub(super) fn provider_controls(&mut self, ui: &mut Ui, kind: Catalog) {
+        if matches!(kind, Catalog::Subsonic | Catalog::Jamendo) {
+            let subsonic = kind == Catalog::Subsonic;
+            let (busy, connected) = if subsonic {
+                (
+                    self.subsonic_login.busy(),
+                    self.store.accounts.subsonic.is_some(),
+                )
+            } else {
+                (
+                    self.jamendo_login.busy(),
+                    self.store.accounts.jamendo.is_some(),
+                )
+            };
+            if busy {
+                ui.spinner();
+                return;
+            }
+            ui.menu_button(
+                if connected {
+                    "Аккаунт"
+                } else {
+                    "Подключить"
+                },
+                |ui| {
+                    if connected {
+                        self.account_menu(ui, kind);
+                    } else if subsonic {
+                        ui.label("Navidrome / Subsonic");
+                        ui.add(
+                            TextEdit::singleline(&mut self.server.url)
+                                .hint_text("https://music.example.org"),
+                        );
+                        ui.add(
+                            TextEdit::singleline(&mut self.server.username)
+                                .hint_text("Пользователь"),
+                        );
+                        ui.add(
+                            TextEdit::singleline(&mut self.server.password)
+                                .hint_text("Пароль")
+                                .password(true),
+                        );
+                        if self
+                            .server
+                            .url
+                            .trim()
+                            .to_ascii_lowercase()
+                            .starts_with("http:")
+                        {
+                            ui.label("HTTP без шифрования. Используйте доверенную сеть.");
+                        }
+                        if ui.button("Войти").clicked() {
+                            match self.server.encode() {
+                                Ok(credentials) => {
+                                    self.store.accounts.subsonic = Some(credentials);
+                                    self.server = Default::default();
+                                    ui.close_menu();
+                                    self.request()
+                                }
+                                Err(e) => self.status = e.to_string(),
+                            }
+                        }
+                    } else {
+                        ui.hyperlink_to(
+                            "Получить Client ID Jamendo",
+                            "https://devportal.jamendo.com/",
+                        );
+                        ui.add(TextEdit::singleline(&mut self.jamendo_key).password(true));
+                        if ui
+                            .add_enabled(!self.jamendo_key.trim().is_empty(), Button::new("Войти"))
+                            .clicked()
+                        {
+                            self.store.accounts.jamendo = Some(self.jamendo_key.trim().to_owned());
+                            self.jamendo_key.clear();
+                            ui.close_menu();
+                            self.request();
+                        }
+                    }
+                },
+            );
+            if connected
+                && ui
+                    .button(if subsonic {
+                        "Случайные треки"
+                    } else {
+                        "Популярное"
+                    })
+                    .clicked()
+            {
+                self.query.clear();
+                self.request()
+            }
+        }
+        if kind == Catalog::Audius
+            && ui
+                .button("В тренде")
+                .on_hover_text("Audius воспроизводится без анализа и наложения")
+                .clicked()
+        {
+            self.query.clear();
+            self.request()
+        }
         if kind == Catalog::Yandex {
             if self.ya_login.busy() {
                 ui.spinner();

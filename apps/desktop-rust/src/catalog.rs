@@ -1,7 +1,9 @@
 //! Native online sources. Account headers are restricted to each provider's API.
 //! Media uses a fresh, unauthenticated request, including on every redirect.
+mod community;
 mod hls;
 mod media;
+pub mod subsonic;
 pub(crate) use media::Media;
 mod public;
 mod soundcloud;
@@ -20,6 +22,9 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Catalog {
+    Subsonic,
+    Jamendo,
+    Audius,
     Yandex,
     YouTube,
     Music,
@@ -29,6 +34,9 @@ pub enum Catalog {
 impl Catalog {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Subsonic => "Navidrome / Subsonic",
+            Self::Jamendo => "Jamendo",
+            Self::Audius => "Audius",
             Self::Yandex => "Яндекс Музыка",
             Self::YouTube => "YouTube",
             Self::Music => "YouTube Music",
@@ -39,6 +47,9 @@ impl Catalog {
 
     fn track(self, id: &str, title: &str) -> Option<Track> {
         let prefix = match self {
+            Self::Subsonic => "subsonic",
+            Self::Jamendo => "jamendo",
+            Self::Audius => "audius",
             Self::Yandex => "yandex",
             Self::YouTube | Self::Music => "youtube",
             Self::SoundCloud => "soundcloud",
@@ -48,13 +59,23 @@ impl Catalog {
         if title.is_empty() || !self.valid_id(id) {
             return None;
         }
-        let key = format!("{prefix}:{}", id.split(':').next()?);
+        let key = format!(
+            "{prefix}:{}",
+            if self == Self::Yandex {
+                id.split(':').next()?
+            } else {
+                id
+            }
+        );
         let mut t = Track::new(key.clone(), Source::Remote(self, id.into()), title.into());
         t.hash = key;
         Some(t)
     }
     fn valid_id(self, id: &str) -> bool {
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+        if self == Self::Subsonic {
+            return (1..=512).contains(&id.len()) && !id.chars().any(char::is_control);
+        }
         if id.len() > 90 {
             return false;
         }
@@ -77,7 +98,14 @@ impl Catalog {
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
             }
-            Self::SoundCloud => digits(id),
+            Self::SoundCloud | Self::Jamendo => digits(id),
+            Self::Audius => {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }
+            Self::Subsonic => unreachable!(),
             Self::Wave => false,
         }
     }
@@ -91,6 +119,9 @@ impl Catalog {
                 "yandexmusic.ru",
             ],
             Self::SoundCloud => &["sndcdn.com", "soundcloud.com"],
+            Self::Jamendo => &["jamendo.com"],
+            Self::Audius => &["audius.co", "audius.org"],
+            Self::Subsonic => &[],
             Self::Music | Self::YouTube => &["googlevideo.com"],
             Self::Wave => &[],
         }
@@ -101,6 +132,9 @@ impl Catalog {
 pub struct Accounts {
     pub yandex: Option<String>,
     pub soundcloud: Option<String>,
+    pub jamendo: Option<String>,
+    pub audius: Option<String>,
+    pub subsonic: Option<String>,
 }
 impl Accounts {
     pub fn environment() -> Self {
@@ -113,6 +147,9 @@ impl Accounts {
         Self {
             yandex: token("MORA_YANDEX_TOKEN"),
             soundcloud: token("MORA_SOUNDCLOUD_TOKEN"),
+            jamendo: token("MORA_JAMENDO_CLIENT_ID"),
+            audius: token("MORA_AUDIUS_API_KEY"),
+            subsonic: subsonic::environment(),
         }
     }
 }
@@ -183,10 +220,15 @@ fn rows(v: &Value) -> &[Value] {
 
 pub async fn search(kind: Catalog, query: &str, accounts: &Accounts) -> Result<Vec<Track>> {
     let q: String = query.trim().chars().take(200).collect();
-    ensure!(!q.is_empty(), "Введите запрос");
+    ensure!(
+        !q.is_empty() || matches!(kind, Catalog::Subsonic | Catalog::Jamendo | Catalog::Audius),
+        "Введите запрос"
+    );
     let client = client()?;
     match kind {
         Catalog::Yandex => yandex::search(&client, accounts, &q).await,
+        Catalog::Subsonic => subsonic::search(accounts, &q).await,
+        Catalog::Jamendo | Catalog::Audius => community::search(&client, kind, accounts, &q).await,
         Catalog::SoundCloud => soundcloud::search(&client, accounts, &q).await,
         Catalog::Music | Catalog::YouTube => youtube::search(&client, kind, &q).await,
         Catalog::Wave => bail!("Для волны нужен источник"),
@@ -200,6 +242,9 @@ pub async fn related(kind: Catalog, id: &str, accounts: &Accounts) -> Result<Vec
         Catalog::Music | Catalog::YouTube => youtube::related(&client, kind, id).await,
         Catalog::SoundCloud => soundcloud::related(&client, accounts, id).await,
         Catalog::Yandex => yandex::related(&client, accounts, id).await,
+        Catalog::Subsonic | Catalog::Jamendo | Catalog::Audius => {
+            bail!("Источник не поддерживает радио")
+        }
         Catalog::Wave => bail!("Для волны нужен источник"),
     }
 }
@@ -231,6 +276,10 @@ pub async fn audio(
     let c = client()?;
     let url = match kind {
         Catalog::Yandex => yandex::stream(accounts, id).await?,
+        Catalog::Subsonic => return subsonic::audio(accounts, id, stop).await,
+        Catalog::Jamendo | Catalog::Audius => {
+            return community::audio(&c, kind, accounts, id, stop).await;
+        }
         Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, stop).await,
         Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id).await?,
         Catalog::Wave => bail!("Не выбран источник"),
