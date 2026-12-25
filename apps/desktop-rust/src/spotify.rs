@@ -106,8 +106,13 @@ pub struct Native {
     pub active: bool,
 }
 
-pub async fn login(restore: bool, remember: bool, volume: f32) -> Result<Spotify> {
-    let (api, remembered) = Api::login(restore, remember).await?;
+async fn login(
+    restore: bool,
+    remember: bool,
+    volume: f32,
+    link: auth::SignInLink,
+) -> Result<Spotify> {
+    let (api, remembered) = Api::login(restore, remember, link).await?;
     let token = api.access().await?;
     let native = Native::new(&token, volume).await.ok();
     let mut notices = Vec::new();

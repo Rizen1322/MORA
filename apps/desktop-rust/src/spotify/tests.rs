@@ -80,6 +80,7 @@ pub(super) async fn fixture(
     let base = format!("http://{}/v1/", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
         let mut lines = vec![];
+        let mut bearer = "test".to_string();
         for (status, data) in pages {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = vec![0; 8192];
@@ -99,7 +100,14 @@ pub(super) async fn fixture(
                 socket.read_exact(&mut buf[n..end + length]).await.unwrap();
             }
             let request = std::str::from_utf8(&buf[..end + length]).unwrap();
-            assert!(request.contains("authorization: Bearer test"));
+            if request.starts_with("POST /v1/token ") {
+                assert!(!request.contains("authorization: Bearer"));
+                if let Some(token) = data["access_token"].as_str() {
+                    bearer = token.to_string();
+                }
+            } else {
+                assert!(request.contains(&format!("authorization: Bearer {bearer}\r\n")));
+            }
             let mut line = request.lines().next().unwrap().to_string();
             if length > 0 {
                 line.push_str(&request[end..]);
@@ -111,6 +119,30 @@ pub(super) async fn fixture(
         lines
     });
     (Api::fixture(base), task)
+}
+
+#[tokio::test]
+async fn a_401_rotates_credentials_once_and_logout_invalidates_cloned_clients() {
+    let response = |access: &str, refresh: &str| json!({"access_token":access,"token_type":"Bearer","refresh_token":refresh,"expires_in":3600});
+    let (api, server) = fixture(vec![
+        (401, Value::Null),
+        (200, response("second", "rotated")),
+        (200, json!({"ok":true})),
+        (401, Value::Null),
+        (200, response("third", "next")),
+        (200, json!({"ok":true})),
+    ])
+    .await;
+    let other = api.clone();
+    for token in ["second", "third"] {
+        assert_eq!(api.get("me", &[]).await.unwrap()["ok"], true);
+        assert_eq!(other.access().await.unwrap(), token);
+    }
+    let requests = server.await.unwrap();
+    assert!(requests[1].contains("refresh_token=test-refresh"));
+    assert!(requests[4].contains("refresh_token=rotated"));
+    api.logout().await.unwrap();
+    assert!(other.access().await.is_err());
 }
 
 #[tokio::test]

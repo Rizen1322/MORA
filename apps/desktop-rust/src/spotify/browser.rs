@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 
 struct Login {
     task: JoinHandle<()>,
+    link: tokio::sync::watch::Receiver<Option<reqwest::Url>>,
     answer: Receiver<Result<Spotify, String>>,
 }
 impl Drop for Login {
@@ -58,6 +59,9 @@ impl Browser {
     }
     pub fn logging_in(&self) -> bool {
         self.login.is_some()
+    }
+    pub fn sign_in_link(&self) -> Option<reqwest::Url> {
+        self.login.as_ref()?.link.borrow().clone()
     }
     pub fn busy(&self) -> bool {
         self.logging_in()
@@ -166,13 +170,14 @@ impl Mora {
         .into();
         let (remember, volume) = (self.sp.remember, self.player.volume);
         let (tx, answer) = mpsc::channel();
+        let (url, link) = tokio::sync::watch::channel(None);
         let task = tokio::spawn(async move {
-            let result = super::login(restore, remember, volume)
+            let result = super::login(restore, remember, volume, url)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(result);
         });
-        self.sp.login = Some(Login { task, answer });
+        self.sp.login = Some(Login { task, answer, link });
     }
     pub fn spotify_logout(&mut self) {
         if self.player.streaming() {

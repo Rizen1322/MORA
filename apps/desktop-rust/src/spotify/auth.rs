@@ -75,17 +75,30 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<Authorizati
         let (mut socket, _) = listener.accept().await?;
         let mut line = String::new();
         let mut reader = BufReader::new((&mut socket).take(8192));
-        if !matches!(
-            timeout(Duration::from_secs(3), reader.read_line(&mut line)).await,
-            Ok(Ok(_))
-        ) {
+        let headers = async {
+            reader.read_line(&mut line).await.ok()?;
+            let mut field = String::new();
+            loop {
+                field.clear();
+                if reader.read_line(&mut field).await.ok()? == 0 {
+                    return None;
+                }
+                if matches!(field.as_str(), "\n" | "\r\n") {
+                    return Some(());
+                }
+            }
+        };
+        if !matches!(timeout(Duration::from_secs(3), headers).await, Ok(Some(()))) {
             continue;
         }
         let code = callback(&line, state);
         let reply = match &code {
             None => "404 Not Found\r\nConnection: close\r\n\r\n",
-            Some(_) => {
+            Some(Ok(_)) => {
                 "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nМожно вернуться в MORA."
+            }
+            Some(Err(_)) => {
+                "200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nВход отменён. Вернитесь в MORA."
             }
         };
         let _ = socket
@@ -97,25 +110,31 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<Authorizati
     }
 }
 
-async fn interactive(http: &Client) -> Result<BasicTokenResponse> {
-    let listener = TcpListener::bind("127.0.0.1:5588")
-        .await
-        .context("Порт входа Spotify 5588 занят")?;
-    let client = client();
+pub(super) type SignInLink = tokio::sync::watch::Sender<Option<Url>>;
+
+async fn interactive(
+    http: &Client,
+    client: &OAuth,
+    listener: TcpListener,
+    link: SignInLink,
+) -> Result<BasicTokenResponse> {
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (url, state) = client
         .authorize_url(CsrfToken::new_random)
         .add_scopes(SCOPES.iter().map(|s| Scope::new((*s).into())))
         .set_pkce_challenge(challenge)
         .url();
-    webbrowser::open(url.as_str())
-        .map_err(|_| anyhow::anyhow!("Не удалось открыть браузер для входа в Spotify"))?;
+    // Keep an explicit browser link available even without a default handler.
+    link.send_replace(Some(url.clone()));
+    #[cfg(not(test))]
+    let _ = webbrowser::open(url.as_str());
     let code = timeout(
         Duration::from_secs(180),
         wait_for_code(listener, state.secret()),
     )
     .await
     .context("Истекло время входа в Spotify")??;
+    link.send_replace(None);
     client
         .exchange_code(code)
         .set_pkce_verifier(verifier)
@@ -125,6 +144,7 @@ async fn interactive(http: &Client) -> Result<BasicTokenResponse> {
 }
 
 pub struct Token {
+    oauth: OAuth,
     access: String,
     expires: Instant,
     refresh: RefreshToken,
@@ -133,12 +153,19 @@ pub struct Token {
 }
 
 impl Token {
-    pub async fn login(http: &Client, restore: bool, remember: bool) -> Result<Self> {
+    pub async fn login(
+        http: &Client,
+        restore: bool,
+        remember: bool,
+        link: SignInLink,
+    ) -> Result<Self> {
+        let oauth = client();
         if restore {
             let saved = keychain("spotify", |entry| entry.get_password())
                 .await
                 .context("Войдите в Spotify заново")?;
             let mut token = Self {
+                oauth,
                 access: String::new(),
                 expires: Instant::now(),
                 refresh: RefreshToken::new(saved),
@@ -148,12 +175,16 @@ impl Token {
             token.access(http, None).await?;
             return Ok(token);
         }
-        let response = interactive(http).await?;
+        let listener = TcpListener::bind("127.0.0.1:5588")
+            .await
+            .context("Порт входа Spotify 5588 занят")?;
+        let response = interactive(http, &oauth, listener, link).await?;
         let refresh = response
             .refresh_token()
             .cloned()
             .context("Spotify не выдал токен обновления")?;
         let mut token = Self {
+            oauth,
             access: response.access_token().secret().clone(),
             expires: Instant::now() + response.expires_in().unwrap_or(Duration::from_secs(3600)),
             refresh,
@@ -191,7 +222,8 @@ impl Token {
         if self.expires <= Instant::now() + Duration::from_secs(30)
             || rejected == Some(&self.access)
         {
-            let response = client()
+            let response = self
+                .oauth
                 .exchange_refresh_token(&self.refresh)
                 .request_async(http)
                 .await
@@ -210,11 +242,12 @@ impl Token {
     }
 
     #[cfg(test)]
-    pub fn fixture() -> Self {
+    pub fn fixture(base: &str) -> Self {
         Self {
+            oauth: client().set_token_uri(TokenUrl::new(format!("{base}token")).unwrap()),
             access: "test".into(),
             expires: Instant::now() + Duration::from_secs(600),
-            refresh: RefreshToken::new(String::new()),
+            refresh: RefreshToken::new("test-refresh".into()),
             remembered: false,
             signed_out: false,
         }
@@ -224,6 +257,54 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn loopback_flow_ignores_stray_requests_and_exchanges_the_code_with_pkce() {
+        let (api,server)=super::super::tests::fixture(vec![(200,serde_json::json!({"access_token":"test","token_type":"Bearer","refresh_token":"rotated"}))]).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let callback = format!("http://{address}/login");
+        let oauth = Token::fixture(&api.base)
+            .oauth
+            .set_redirect_uri(RedirectUrl::new(callback.clone()).unwrap());
+        let http = Client::builder().no_proxy().build().unwrap();
+        let (tx, mut rx) = tokio::sync::watch::channel(None);
+        let browser = async {
+            rx.changed().await.unwrap();
+            let target: Url = rx.borrow().clone().unwrap();
+            let params: std::collections::HashMap<_, _> = target.query_pairs().collect();
+            assert_eq!(params["code_challenge_method"], "S256");
+            assert_eq!(params["redirect_uri"], callback);
+            assert!(!params.contains_key("code_verifier"));
+            assert_eq!(
+                http.get(&callback)
+                    .query(&[("state", "old"), ("code", "dummy")])
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                404
+            );
+            let res = http
+                .get(&callback)
+                .query(&[("state", params["state"].as_ref()), ("code", "accepted")])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            assert!(!res.text().await.unwrap().contains("accepted"));
+        };
+        let (token, ()) = timeout(Duration::from_secs(3), async {
+            tokio::join!(interactive(&http, &oauth, listener, tx), browser)
+        })
+        .await
+        .unwrap();
+        assert_eq!(token.unwrap().access_token().secret(), "test");
+        assert!(rx.borrow().is_none());
+        let requests = server.await.unwrap();
+        assert!(requests[0].contains("code_verifier=") && requests[0].contains("code=accepted"));
+        assert!(!requests[0].contains("client_secret"));
+    }
+
     #[test]
     fn only_accepts_the_matching_loopback_request() {
         let parse = |s| callback(s, "abc");

@@ -64,6 +64,12 @@ impl Mora {
         if self.player.spotify.is_none() {
             ui.horizontal_wrapped(|ui| {
                 if self.sp.logging_in() {
+                    if let Some(url) = self.sp.sign_in_link() {
+                        ui.hyperlink_to("Открыть вход", url.as_str());
+                        if ui.button("Скопировать ссылку").clicked() {
+                            ui.ctx().copy_text(url.to_string());
+                        }
+                    }
                     if ui.button("Отменить").clicked() {
                         self.spotify_logout();
                     }

@@ -35,12 +35,16 @@ pub struct Api {
 }
 
 impl Api {
-    pub async fn login(restore: bool, remember: bool) -> Result<(Self, bool)> {
+    pub(super) async fn login(
+        restore: bool,
+        remember: bool,
+        link: super::auth::SignInLink,
+    ) -> Result<(Self, bool)> {
         let http = Client::builder()
             .timeout(Duration::from_secs(16))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let token = Token::login(&http, restore, remember).await?;
+        let token = Token::login(&http, restore, remember, link).await?;
         let remembered = token.remembered;
         Ok((
             Self {
@@ -152,8 +156,29 @@ impl Api {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),
-            token: Arc::new(Mutex::new(Token::fixture())),
+            token: Arc::new(Mutex::new(Token::fixture(&base))),
             base,
         }
     }
+}
+
+#[tokio::test]
+async fn concurrent_rejections_do_not_refresh_a_rotated_token_twice() {
+    let (api, server) = super::tests::fixture(vec![(
+        200,
+        serde_json::json!({"access_token":"renewed","token_type":"Bearer","expires_in":3600}),
+    )])
+    .await;
+    let refresh = || async {
+        api.token
+            .lock()
+            .await
+            .access(&api.http, Some("test"))
+            .await
+            .unwrap()
+    };
+    let (one, two) = tokio::join!(refresh(), refresh());
+    assert_eq!(one, "renewed");
+    assert_eq!(one, two);
+    assert_eq!(server.await.unwrap().len(), 1);
 }
