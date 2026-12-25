@@ -26,19 +26,7 @@ pub(super) fn embedded_cover(dir: &Path, tag: &lofty::tag::Tag) -> Option<String
         .get_picture_type(lofty::picture::PictureType::CoverFront)
         .or_else(|| tag.pictures().first())?
         .data();
-    if bytes.len() > 8 * 1024 * 1024 {
-        return None;
-    }
-    let format = image::guess_format(bytes).ok()?;
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
-        return None;
-    }
-    let (w, h) = image::ImageReader::with_format(Cursor::new(bytes), format)
-        .into_dimensions()
-        .ok()?;
-    if u64::from(w) * u64::from(h) > 16_000_000 {
-        return None;
-    }
+    let format = cover_format(bytes)?;
     let dir = dir.join("native-covers");
     let path = dir.join(format!(
         "{:x}.{}",
@@ -50,6 +38,20 @@ pub(super) fn embedded_cover(dir: &Path, tag: &lofty::tag::Tag) -> Option<String
         std::fs::write(&path, bytes).ok()?;
     }
     Some(format!("file://{}", path.display()))
+}
+
+pub fn cover_format(bytes: &[u8]) -> Option<image::ImageFormat> {
+    if bytes.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let format = image::guess_format(bytes).ok()?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return None;
+    }
+    let (w, h) = image::ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()?;
+    (u64::from(w) * u64::from(h) <= 16_000_000).then_some(format)
 }
 
 pub struct Import {

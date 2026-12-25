@@ -70,7 +70,9 @@ impl Transport {
                 title: Some(track.map_or("", |t| &t.title)),
                 album: Some(track.map_or("", |t| &t.album)),
                 artist: Some(track.map_or("", |t| &t.artist)),
-                cover_url: track.and_then(|t| t.cover.as_deref()),
+                cover_url: track
+                    .and_then(|t| t.cover.as_deref())
+                    .filter(|url| !url.starts_with("subsonic:")),
                 duration: track.and_then(|t| Duration::try_from_secs_f32(t.duration).ok()),
             };
             if self.controls.set_metadata(metadata.clone()).is_err()

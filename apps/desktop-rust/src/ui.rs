@@ -66,15 +66,44 @@ fn visible_rows(ui: &mut Ui, w: f32, len: usize) -> impl Iterator<Item = (usize,
     (start..end.min(len)).map(move |i| (i, rect(top + vec2(0., pitch * i as f32), w, 60.)))
 }
 
-fn cover(ui: &Ui, t: &Track, p: Pos2, w: f32) {
-    let r = rect(p, w, w);
-    ui.painter().rect_filled(r, 9, CARD);
-    glyph(ui, r.center(), icon::MUSIC_NOTES, w * 0.35, MUTED);
-    if let Some(src) = &t.cover {
-        Image::new(src).corner_radius(9).paint_at(ui, r)
-    }
-}
 impl Mora {
+    fn cover(&self, ui: &Ui, t: &Track, p: Pos2, w: f32) {
+        let r = rect(p, w, w);
+        ui.painter().rect_filled(r, 9, CARD);
+        glyph(ui, r.center(), icon::MUSIC_NOTES, w * 0.35, MUTED);
+        let Some(src) = &t.cover else { return };
+        if let Some(art) = src.strip_prefix("subsonic:") {
+            let Some(secret) = &self.store.accounts.subsonic else {
+                return;
+            };
+            if catalog::subsonic::account_scope(&self.store.accounts)
+                .is_none_or(|scope| !catalog::subsonic::on_server(&scope, art))
+            {
+                return;
+            }
+            let key = Id::new(src);
+            let url = format!("bytes://subsonic-{:x}", key.value());
+            match ui.data(|d| d.get_temp::<bool>(key)) {
+                Some(true) => Image::new(url).corner_radius(9).paint_at(ui, r),
+                Some(false) => {}
+                None => {
+                    ui.data_mut(|d| d.insert_temp(key, false));
+                    let ctx = ui.ctx().clone();
+                    let credentials = secret.clone();
+                    let id = art.to_owned();
+                    tokio::spawn(async move {
+                        if let Ok(data) = catalog::subsonic::artwork(credentials, &id).await {
+                            ctx.include_bytes(url, data);
+                            ctx.data_mut(|d| d.insert_temp(key, true));
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            }
+        } else {
+            Image::new(src).corner_radius(9).paint_at(ui, r)
+        }
+    }
     pub fn draw(&mut self, ctx: &Context) {
         TopBottomPanel::bottom("transport")
             .exact_height(102.)
@@ -390,7 +419,7 @@ impl Mora {
             let track = current.or_else(|| visible.first().copied());
             let click = button(ui, left, "resume", CARD);
             if let Some(t) = track {
-                cover(ui, t, left.min + vec2(14., 14.), 84.);
+                self.cover(ui, t, left.min + vec2(14., 14.), 84.);
                 let p = left.min + vec2(114., 25.);
                 label(ui, p, &t.title, 18., WHITE, left.width() - 145.);
                 label(
@@ -507,7 +536,7 @@ impl Mora {
                 ) {
                     play = Some(i)
                 }
-                cover(ui, t, p, side);
+                self.cover(ui, t, p, side);
                 label(ui, p + vec2(0., side + 18.), &t.title, 16., WHITE, side);
                 label(ui, p + vec2(0., side + 40.), &t.artist, 14., MUTED, side);
             }
@@ -566,7 +595,7 @@ impl Mora {
             if !t.reason.is_empty() {
                 response.on_hover_text(&t.reason);
             }
-            cover(ui, t, r.min + vec2(8., 6.), 48.);
+            self.cover(ui, t, r.min + vec2(8., 6.), 48.);
             label(
                 ui,
                 r.left_center() + vec2(72., 0.),
@@ -635,7 +664,7 @@ impl Mora {
             {
                 self.lyrics.open = !self.lyrics.open;
             }
-            cover(ui, t, p - vec2(0., 31.), 62.);
+            self.cover(ui, t, p - vec2(0., 31.), 62.);
             label(
                 ui,
                 p + vec2(76., -11.),

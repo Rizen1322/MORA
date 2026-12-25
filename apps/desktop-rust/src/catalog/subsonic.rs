@@ -19,6 +19,17 @@ pub fn environment() -> Option<String> {
     .ok()
 }
 
+pub fn account_scope(accounts: &Accounts) -> Option<String> {
+    Server::connected(accounts).ok().map(|s| s.scope())
+}
+
+pub fn on_server(scope: &str, id: &str) -> bool {
+    match id.split_once(':') {
+        Some((prefix, _)) if prefix.starts_with("mora-") && prefix.len() == 69 => prefix == scope,
+        _ => true,
+    }
+}
+
 impl Server {
     fn validate(&self) -> Result<()> {
         let u = Url::parse(self.url.trim()).context("Неверный адрес Subsonic")?;
@@ -41,7 +52,7 @@ impl Server {
         self.validate()?;
         Ok(serde_json::to_string(self)?)
     }
-    fn request(accounts: &Accounts, method: &str) -> Result<RequestBuilder> {
+    fn connected(accounts: &Accounts) -> Result<Self> {
         let server: Self = serde_json::from_str(
             accounts
                 .subsonic
@@ -49,11 +60,37 @@ impl Server {
                 .context("Подключите сервер Subsonic")?,
         )?;
         server.validate()?;
+        Ok(server)
+    }
+
+    // A numeric song ID is meaningful only on the server that issued it.
+    // Keep references stable across password changes, without saving a URL.
+    fn scope(&self) -> String {
+        let name = format!(
+            "{}\n{}",
+            self.url.trim().trim_end_matches('/'),
+            self.username.trim()
+        );
+        format!("mora-{:x}", sha2::Sha256::digest(name))
+    }
+    fn external_id<'a>(&self, id: &'a str) -> Result<&'a str> {
+        let scope = self.scope();
+        ensure!(
+            on_server(&scope, id),
+            "Запись принадлежит другому серверу Subsonic"
+        );
+        // Legacy MORA stored the raw ID.
+        Ok(id
+            .strip_prefix(&scope)
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .unwrap_or(id))
+    }
+    fn request(&self, method: &str) -> Result<RequestBuilder> {
         let salt = format!("{:016x}", rand::random::<u64>());
         let token = format!(
             "{:x}",
             Md5::new()
-                .chain_update(server.password.as_bytes())
+                .chain_update(self.password.as_bytes())
                 .chain_update(salt.as_bytes())
                 .finalize()
         );
@@ -67,10 +104,10 @@ impl Server {
         Ok(client
             .get(format!(
                 "{}/rest/{method}",
-                server.url.trim().trim_end_matches('/')
+                self.url.trim().trim_end_matches('/')
             ))
             .query(&[
-                ("u", server.username.trim()),
+                ("u", self.username.trim()),
                 ("t", &token),
                 ("s", &salt),
                 ("v", "1.16.1"),
@@ -81,14 +118,16 @@ impl Server {
 }
 
 pub(super) async fn search(accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
+    let server = Server::connected(accounts)?;
+    let scope = server.scope();
     let (request, group) = if q.is_empty() {
         (
-            Server::request(accounts, "getRandomSongs")?.query(&[("size", "30")]),
+            server.request("getRandomSongs")?.query(&[("size", "30")]),
             "randomSongs",
         )
     } else {
         (
-            Server::request(accounts, "search3")?.query(&[
+            server.request("search3")?.query(&[
                 ("query", q),
                 ("songCount", "40"),
                 ("albumCount", "0"),
@@ -106,7 +145,11 @@ pub(super) async fn search(accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     Ok(rows(&body[group]["song"])
         .iter()
         .filter_map(|s| {
-            let mut t = Catalog::Subsonic.track(&id_string(&s["id"])?, s["title"].as_str()?)?;
+            let raw = id_string(&s["id"]).filter(|id| !id.is_empty())?;
+            let mut t = Catalog::Subsonic.track(&format!("{scope}:{raw}"), s["title"].as_str()?)?;
+            t.cover = id_string(&s["coverArt"])
+                .filter(|id| Catalog::Subsonic.valid_id(id))
+                .map(|art| format!("subsonic:{scope}:{art}"));
             t.artist = s["artist"].as_str().unwrap_or_default().into();
             t.album = s["album"].as_str().unwrap_or_default().into();
             t.genre = s["genre"].as_str().unwrap_or_default().into();
@@ -119,8 +162,10 @@ pub(super) async fn search(accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
 }
 
 pub(super) async fn audio(accounts: &Accounts, id: &str, stop: Arc<AtomicBool>) -> Result<Media> {
-    let request = Server::request(accounts, "download")?
-        .query(&[("id", id)])
+    let server = Server::connected(accounts)?;
+    let request = server
+        .request("download")?
+        .query(&[("id", server.external_id(id)?)])
         .timeout(Duration::from_secs(120));
     let response = send(request).await?;
     let content = response
@@ -138,10 +183,48 @@ pub(super) async fn audio(accounts: &Accounts, id: &str, stop: Arc<AtomicBool>) 
     Media::new(response, stop)
 }
 
+pub async fn artwork(credentials: String, id: &str) -> Result<Vec<u8>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let _slot = SLOTS.acquire().await?;
+    let server: Server = serde_json::from_str(&credentials)?;
+    server.validate()?;
+    let request = server
+        .request("getCoverArt")?
+        .query(&[("id", server.external_id(id)?), ("size", "480")]);
+    let mut res = send(request).await?;
+    ensure!(res.status().is_success(), "Нет обложки");
+    let mut data = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.without_url())? {
+        ensure!(
+            data.len() + chunk.len() <= 8 * 1024 * 1024,
+            "Слишком большая обложка"
+        );
+        data.extend_from_slice(&chunk);
+    }
+    crate::library::cover_format(&data).context("Неизвестный формат обложки")?;
+    Ok(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn server_ids_are_stable_across_password_changes_but_separated_by_server() {
+        let mut a = Server {
+            url: "https://first.example/music/".into(),
+            username: "a".into(),
+            password: "pw".into(),
+        };
+        let id = format!("{}:1:2", a.scope());
+        a.password = "new".into();
+        a.url.pop();
+        assert_eq!(a.external_id(&id).unwrap(), "1:2");
+        a.url = "https://other.example".into();
+        assert!(a.external_id(&id).is_err());
+        assert_eq!(a.external_id("ordinary:id").unwrap(), "ordinary:id");
+    }
 
     #[tokio::test]
     async fn private_server_signs_every_request_and_rejects_redirects() {

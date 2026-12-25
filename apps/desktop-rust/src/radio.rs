@@ -1,6 +1,6 @@
 use crate::{
     Mora, Page, Reply,
-    catalog::{Catalog, yandex},
+    catalog::{Catalog, subsonic, yandex},
     library::{Source, Track},
     store,
     wave::{self, online},
@@ -113,6 +113,7 @@ impl Mora {
     }
 
     pub fn local_wave(&self, queue: &[Track], offline: bool) -> Vec<Track> {
+        let scope = subsonic::account_scope(&self.store.accounts);
         let session: Vec<_> = queue.iter().map(|t| t.id.clone()).collect();
         let exclude: Vec<_> = self
             .tracks
@@ -125,8 +126,8 @@ impl Mora {
                         Source::Remote(Catalog::Yandex, _) => {
                             offline || self.store.accounts.yandex.is_none()
                         }
-                        Source::Remote(Catalog::Subsonic, _) => {
-                            offline || self.store.accounts.subsonic.is_none()
+                        Source::Remote(Catalog::Subsonic, ref id) => {
+                            offline || scope.as_ref().is_none_or(|s| !subsonic::on_server(s, id))
                         }
                         Source::Remote(Catalog::Jamendo, _) => {
                             offline || self.store.accounts.jamendo.is_none()
