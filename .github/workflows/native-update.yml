@@ -96,13 +96,20 @@ jobs:
           if (Test-Path "$dir\resources\node\node.exe") { throw 'Legacy runtime still present' }
           $app = Get-Process MORA -ErrorAction Stop
           Measure-MoraIdle $app "0.6.0"
+          Add-Type -Namespace Mora -Name Window -MemberDefinition @'
+          [System.Runtime.InteropServices.DllImport("user32.dll")]
+          public static extern bool IsWindowVisible(System.IntPtr hwnd);
+          '@
+          $window = $app.MainWindowHandle
+          if (![Mora.Window]::IsWindowVisible($window)) { throw 'Main window not visible' }
           if ($app.Path -ne "$dir\MORA.exe" -or !$app.CloseMainWindow()) { throw 'No native window' }
           Start-Sleep 3
           $app.Refresh()
-          if ($app.HasExited -or $app.MainWindowHandle -ne 0) { throw 'Close to tray failed' }
+          Write-Host "Closed to tray. Exited $($app.HasExited), original window visible $([Mora.Window]::IsWindowVisible($window))"
+          if ($app.HasExited -or [Mora.Window]::IsWindowVisible($window)) { throw 'Close to tray failed' }
           Measure-MoraIdle $app "0.6.0 tray"
           Start-Process "$dir\MORA.exe"
           Start-Sleep 5
           $app.Refresh()
-          if ($app.HasExited -or !$app.MainWindowHandle -or @(Get-Process MORA).Count -ne 1) { throw 'Restore failed' }
+          if ($app.HasExited -or ![Mora.Window]::IsWindowVisible($window) -or @(Get-Process MORA).Count -ne 1) { throw 'Restore failed' }
           Write-Host "Restored the original window from the tray"
