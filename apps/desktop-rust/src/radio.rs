@@ -528,6 +528,19 @@ mod tests {
         assert!(m.local_wave(&m.tracks[..2], false).is_empty());
     }
     #[test]
+    fn missing_first_entry_on_repeat_all_keeps_last_entry_at_its_cursor() {
+        let mut m = app();
+        m.player.start(m.tracks.clone(), 1);
+        m.player.repeat = crate::spotify::Repeat::All;
+        m.player.pos = 7.;
+        m.recover_unavailable(0);
+        assert_eq!(m.player.current().unwrap().id, "1");
+        assert_eq!(m.player.index, 0);
+        assert_eq!(m.player.pos, 7.);
+        assert!(!m.player.paused);
+        assert!(!m.tracks[0].available);
+    }
+    #[test]
     fn failed_preload_preserves_playing_track_and_temporarily_switches_offline() {
         let mut m = app();
         let online = Track::new(

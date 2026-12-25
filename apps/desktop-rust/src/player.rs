@@ -65,7 +65,13 @@ impl Playback {
         }
     }
     pub fn trim_history(&mut self) {
-        if self.index > 220 {
+        if self.index > 220
+            && self.repeat == crate::spotify::Repeat::Off
+            && self
+                .local
+                .as_ref()
+                .is_none_or(|session| !session.transitioning)
+        {
             let cut = self.index - 200;
             self.queue.drain(..cut);
             self.index -= cut;
@@ -277,13 +283,23 @@ impl Playback {
         }
     }
     pub fn unavailable(&mut self, index: usize, fallback: Vec<Track>) {
+        self.undo = None;
         let current = index == self.index;
         if current {
             self.halt("unavailable");
         } else if let Some(session) = &mut self.local {
             session.discard_preload();
         }
-        if fallback.is_empty() {
+        if index < self.index {
+            // Repeat-all wrapped around. Removing the failed preload moves the
+            // playing entry back by one, without changing its audio or cursor.
+            self.queue.remove(index);
+            self.index -= 1;
+            if let Some(session) = &mut self.local {
+                session.rebase(1);
+            }
+            self.queue.extend(fallback);
+        } else if fallback.is_empty() {
             self.queue.remove(index);
         } else {
             self.queue.truncate(index);
@@ -362,6 +378,10 @@ impl Playback {
                         Err(e) => self.error = e.to_string(),
                     },
                     Event::Ended => ended = true,
+                    Event::RepeatFailed(message) => {
+                        self.repeat = crate::spotify::Repeat::Off;
+                        self.error = message;
+                    }
                     Event::Unavailable(index, message) => {
                         self.error = message;
                         return Some(index);

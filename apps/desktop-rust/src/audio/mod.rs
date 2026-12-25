@@ -71,6 +71,7 @@ pub enum Event {
     Transition(Value, Value),
     Ended,
     Error(String),
+    RepeatFailed(String),
     Unavailable(usize, String),
 }
 
@@ -78,6 +79,8 @@ pub struct Session {
     engine: Engine,
     decks: [Option<Deck>; 2],
     front: usize,
+    // Both decks can point at the same queue entry during repeat-one.
+    main: usize,
     index: usize,
     pub settings: Value,
     plan: Option<Value>,
@@ -104,6 +107,7 @@ impl Session {
             engine: Engine::new(volume, sound),
             decks: [Some(deck), None],
             front: 0,
+            main: 0,
             index,
             settings: settings.clone(),
             plan: None,
@@ -136,13 +140,7 @@ impl Session {
         self.engine.command(json!({"cmd":"pause","paused":paused}));
     }
     pub fn seek(&mut self, position: f32) {
-        let Some(slot) = self
-            .decks
-            .iter()
-            .position(|d| d.as_ref().is_some_and(|d| d.index == self.index))
-        else {
-            return;
-        };
+        let slot = self.main;
         if self.loading() {
             return;
         }
@@ -202,10 +200,7 @@ impl Session {
     }
     pub fn next(&mut self) -> bool {
         if self.transitioning {
-            if self.decks[self.front]
-                .as_ref()
-                .is_some_and(|d| d.index == self.index)
-            {
+            if self.main == self.front {
                 self.engine.command(json!({"cmd":"finish","fade":0.4}));
                 return true;
             }
@@ -225,15 +220,15 @@ impl Session {
         true
     }
 
-    fn schedule(&mut self, queue: &[Track], pos: f32, store: &Store) {
+    fn schedule(&mut self, queue: &[Track], pos: f32, store: &Store) -> Result<(), String> {
         let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
-            return;
+            return Ok(());
         };
         if self.transitioning || !self.dirty || self.requested && self.pending.is_some() {
-            return;
+            return Ok(());
         }
         let (Some(pcm_a), Some(pcm_b)) = (&a.pcm, &b.pcm) else {
-            return;
+            return Ok(());
         };
         if pcm_a.growing() || pcm_b.growing() {
             let Some(plan) = selection::buffered(
@@ -243,13 +238,11 @@ impl Session {
                 pos,
                 self.requested,
             ) else {
-                return;
+                return Ok(());
             };
             self.dirty = false;
-            let (tx, rx) = mpsc::channel();
-            self.pending = Some(rx);
-            let _ = tx.send(plan);
-            return;
+            self.pending = None;
+            return self.arm(plan?, pos);
         }
         let mut from = planner_track(&queue[a.index], pcm_a.seconds());
         let mut to = planner_track(&queue[b.index], pcm_b.seconds());
@@ -283,8 +276,7 @@ impl Session {
         } else {
             "requested"
         };
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
+        self.pending = None;
         self.dirty = false;
         if mode == "normal"
             && preferred.is_none()
@@ -292,9 +284,10 @@ impl Session {
             && let Some(reviewed) =
                 store.reviewed(&queue[a.index], &queue[b.index], &aa, &bb, &settings)
         {
-            let _ = tx.send(Ok(reviewed));
-            return;
+            return self.arm(reviewed, pos);
         }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
         tokio::task::spawn_blocking(move || {
             from["analysis"] = (*aa).clone();
             to["analysis"] = (*bb).clone();
@@ -310,6 +303,7 @@ impl Session {
             });
             let _ = tx.send(result);
         });
+        Ok(())
     }
 
     fn arm(&mut self, mut p: Value, pos: f32) -> Result<(), String> {
@@ -396,6 +390,7 @@ impl Session {
                         && event["token"] == b.token
                     {
                         self.index = b.index;
+                        self.main = 1 - self.front;
                         out.push(Event::Swapped(b.index));
                         position = 0.;
                     }
@@ -418,11 +413,9 @@ impl Session {
                     }
                 }
                 "ended"
-                    if self
-                        .decks
-                        .iter()
-                        .flatten()
-                        .any(|d| d.index == self.index && event["token"] == d.token) =>
+                    if self.decks[self.main]
+                        .as_ref()
+                        .is_some_and(|d| event["token"] == d.token) =>
                 {
                     out.push(Event::Ended);
                     return Ok(out);
@@ -484,7 +477,18 @@ impl Session {
                         }
                     }
                     Update::Failed(e) => {
-                        out.push(Event::Unavailable(d.index, format!("«{}» · {e}", t.title)));
+                        let message = format!("«{}» · {e}", t.title);
+                        if slot != self.main && slot == self.front {
+                            // A downloaded tail failed after the handoff. Keep B playing.
+                            self.release_front();
+                            self.reset_plan();
+                            out.push(Event::Error(message));
+                        } else if slot != self.main && d.index == self.index {
+                            self.discard_preload();
+                            out.push(Event::RepeatFailed(message));
+                        } else {
+                            out.push(Event::Unavailable(d.index, message));
+                        }
                         return Ok(out);
                     }
                 }
@@ -496,7 +500,7 @@ impl Session {
         {
             self.decks[1 - self.front] = Some(Deck::new(i, &queue[i], store));
         }
-        self.schedule(queue, position, store);
+        self.schedule(queue, position, store)?;
         if let Some(job) = &self.pending {
             match job.try_recv() {
                 Ok(p) => {

@@ -2,7 +2,7 @@ use crate::{
     catalog,
     library::{Source, Track},
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use mora_audio::{analysis::AnalysisAccumulator, mixer::PreparedCommand, source::CHUNK};
 use serde_json::{Value, json};
 use std::{
@@ -209,7 +209,10 @@ impl Preparation {
         let task = tokio::spawn(async move {
             let result = async {
                 let (input, path): (Box<dyn mora_decode::MediaSource>, _) = match source {
-                    Source::File(path) => (Box::new(File::open(&path)?), path),
+                    Source::File(path) => (
+                        Box::new(File::open(&path).context("Не удалось открыть аудиофайл")?),
+                        path,
+                    ),
                     Source::Remote(kind, item) => {
                         let data = catalog::audio(kind, &item, &accounts, flag.clone()).await?;
                         (Box::new(data), Default::default())
