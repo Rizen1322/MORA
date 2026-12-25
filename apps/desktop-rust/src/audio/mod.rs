@@ -394,12 +394,22 @@ impl Session {
                         if d.pcm.is_some() {
                             self.engine.complete(slot, pcm.clone());
                         } else {
-                            self.engine
-                                .load(slot, &d.token, pcm.clone(), d.gain(&self.settings));
+                            let cursor = (position * RATE as f32).round().max(0.) as usize;
+                            let frame = if slot == self.front && cursor < pcm.frames {
+                                cursor
+                            } else {
+                                0
+                            };
+                            self.engine.load(
+                                slot,
+                                &d.token,
+                                pcm.clone(),
+                                d.gain(&self.settings),
+                                frame,
+                            );
                             if slot == self.front {
-                                let frame = (position * RATE as f32).round().max(0.) as usize;
                                 self.engine.command(json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused,
-                                    "frame":if frame<pcm.frames {frame}else{0}}));
+                                    "frame":frame}));
                             }
                         }
                         d.pcm = Some(pcm);

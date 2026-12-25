@@ -67,6 +67,7 @@ enum Command {
         token: String,
         pcm: Pcm,
         gain: f64,
+        cue: usize,
     },
     Complete(usize, Pcm),
     Batch(Vec<Value>),
@@ -100,12 +101,13 @@ impl Engine {
     pub fn command(&self, command: Value) {
         self.batch(vec![command])
     }
-    pub fn load(&self, slot: usize, token: &str, pcm: Pcm, gain: f64) {
+    pub fn load(&self, slot: usize, token: &str, pcm: Pcm, gain: f64, cue: usize) {
         let _ = self.tx.send(Command::Load {
             slot,
             token: token.to_owned(),
             pcm,
             gain,
+            cue,
         });
     }
 }
@@ -133,8 +135,9 @@ impl Renderer {
                 token,
                 pcm,
                 gain,
+                cue,
             } => {
-                self.mixer.command(&json!({"cmd":"load","deck":slot,"token":token,"totalFrames":pcm.frames,"gainDb":gain}))?;
+                self.mixer.command(&json!({"cmd":"load","deck":slot,"token":token,"totalFrames":pcm.frames,"gainDb":gain,"cueFrame":cue}))?;
                 self.decks[slot] = Some((token, pcm));
             }
             Command::Complete(slot, pcm) => {
@@ -254,8 +257,8 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
         }
         for data in buffers.try_iter() {
             renderer.mixer.prepared_command(data)?;
-            has_pcm = true;
         }
+        has_pcm |= renderer.mixer.transport_primed();
         renderer.pending(&render_tx, &reader)?;
         for event in render_rx.try_iter() {
             if diagnostic && event["type"] == "underrun" {
@@ -330,6 +333,11 @@ pub(super) fn measure(
             slot,
             token: token.into(),
             pcm: pcm.clone(),
+            cue: if slot == 0 {
+                start
+            } else {
+                armed["entryFrame"].as_u64().unwrap_or_default() as usize
+            },
             gain: plan[if slot == 0 { "gainA" } else { "gainB" }]
                 .as_f64()
                 .unwrap_or_default(),
@@ -383,6 +391,49 @@ pub(super) fn measure(
 mod tests {
     use super::*;
     use crate::audio::{mix_settings, pcm::test_pcm};
+    #[test]
+    fn resume_primes_the_cursor_before_rendering_even_when_an_old_read_finishes_first() {
+        let mut r = Renderer::new().unwrap();
+        let pcm = test_pcm(12., 0.17);
+        let cue = RATE as usize * 8;
+        r.apply(Command::Load {
+            slot: 0,
+            token: "current".into(),
+            pcm: pcm.clone(),
+            gain: 0.,
+            cue,
+        })
+        .unwrap();
+        r.apply(Command::Batch(vec![
+            json!({"cmd":"start","deck":0,"token":"current","frame":cue}),
+        ]))
+        .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let (reader, requests) = mpsc::channel();
+        r.pending(&tx, &reader).unwrap();
+        let job = requests.try_recv().unwrap();
+        assert_eq!(job.chunks[0], (cue - 4096) / CHUNK);
+        r.mixer
+            .prepared_command(pcm.chunk(0, "previous", job.chunks[0]))
+            .unwrap();
+        r.mixer
+            .prepared_command(pcm.chunk(0, "current", 0))
+            .unwrap();
+        assert!(!r.mixer.transport_primed());
+        for &c in job.chunks.iter().take(4) {
+            r.mixer
+                .prepared_command(pcm.chunk(0, "current", c))
+                .unwrap();
+        }
+        assert!(r.mixer.transport_primed());
+        r.mixer.process(&mut [0.; 512], &mut [0.; 512]);
+        assert!(
+            !r.mixer
+                .take_events()
+                .iter()
+                .any(|e| e["type"] == "underrun")
+        );
+    }
     #[test]
     fn native_planner_drives_both_decks_without_underruns() {
         let a = test_pcm(9., 0.17);

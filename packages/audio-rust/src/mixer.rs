@@ -2110,6 +2110,14 @@ impl Mixer {
         !musical.paused && (musical.active || musical.decks.iter().any(|deck| deck.playing))
     }
 
+    /// Do not start the output clock on an unrelated read (e.g. after restoring a cursor).
+    pub fn transport_primed(&self) -> bool {
+        let musical = self.musical.borrow();
+        let deck = &musical.decks[musical.main];
+        let frame = deck.position() as i64;
+        deck.playing && deck.store.covers(frame - 4096, frame + 2 * CHUNK as i64)
+    }
+
     /// There is no fade to render when the device is already parked.
     pub fn settle_parked_pause(&mut self) {
         self.transport = 0.;
