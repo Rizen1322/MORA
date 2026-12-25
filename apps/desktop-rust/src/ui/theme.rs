@@ -332,3 +332,173 @@ pub(super) fn surface(ui: &Ui, r: Rect, art: Color32, dock: bool) {
             .rect_stroke(r, radius, Stroke::new(1_f32, LINE), StrokeKind::Inside);
     }
 }
+
+pub(super) fn surface_card(ui: &Ui, r: Rect) {
+    ui.painter().rect(
+        r,
+        18,
+        Color32::from_rgb(27, 29, 33),
+        Stroke::new(1_f32, LINE),
+        StrokeKind::Inside,
+    );
+}
+
+pub(super) fn display(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32, width: f32) {
+    line(ui, p, s, font("display", size), c, width)
+}
+
+pub(super) fn solid_button(
+    ui: &Ui,
+    r: Rect,
+    id: &str,
+    ico: &str,
+    text: &str,
+    primary: bool,
+    enabled: bool,
+) -> bool {
+    let resp = if enabled {
+        Some(hit(ui, r, id, ""))
+    } else {
+        None
+    };
+    let hovered = resp.as_ref().is_some_and(|r| r.hovered());
+    let mut bg = if primary {
+        MINT
+    } else {
+        Color32::from_rgb(37, 40, 45)
+    };
+    if hovered {
+        bg = if primary {
+            SOFT
+        } else {
+            Color32::from_rgb(49, 52, 58)
+        };
+    }
+    let c = if !enabled {
+        MUTED
+    } else if primary {
+        Color32::from_rgb(4, 21, 13)
+    } else {
+        WHITE
+    };
+    if !enabled {
+        bg = Color32::from_rgb(33, 35, 39);
+    }
+    let radius = if r.height() > 40. { 10 } else { 18 };
+    ui.painter()
+        .rect(r, radius, bg, Stroke::new(1_f32, LINE), StrokeKind::Inside);
+    let center = r.center();
+    if text.is_empty() {
+        symbol(ui, center, ico, 20., c, true);
+    } else if ico.is_empty() {
+        let w = ui
+            .painter()
+            .layout_no_wrap(text.into(), font("bold", 13.), c)
+            .size()
+            .x
+            .min(r.width() - 14.);
+        bold(ui, center - vec2(w / 2., 0.), text, 13., c, w + 3.);
+    } else {
+        let offset = if r.height() > 40. { 25. } else { 20. };
+        symbol(
+            ui,
+            r.left_center() + vec2(offset, 0.),
+            ico,
+            if r.height() > 40. { 21. } else { 16. },
+            c,
+            true,
+        );
+        bold(
+            ui,
+            r.left_center() + vec2(offset + 16., 0.),
+            text,
+            13.,
+            c,
+            r.width() - offset - 21.,
+        );
+    }
+    resp.is_some_and(|r| r.clicked())
+}
+
+pub(super) fn switch(ui: &Ui, area: Rect, id: &str, value: &mut bool) -> bool {
+    let response = hit(ui, area, id, "");
+    if response.clicked() {
+        *value = !*value;
+    }
+    let track = Rect::from_center_size(area.right_center() - vec2(25., 0.), vec2(30., 17.));
+    ui.painter().rect_filled(
+        track,
+        9,
+        if *value {
+            MINT
+        } else if response.hovered() {
+            wash(65)
+        } else {
+            wash(36)
+        },
+    );
+    ui.painter().circle_filled(
+        track.center() + vec2(if *value { 6.5 } else { -6.5 }, 0.),
+        5.5,
+        if *value { BG } else { TEXT },
+    );
+    response.clicked()
+}
+
+pub(super) fn segments<T: Copy + PartialEq>(
+    ui: &Ui,
+    r: Rect,
+    id: &str,
+    value: &mut T,
+    items: &[(T, &str)],
+) -> bool {
+    ui.painter().rect(
+        r,
+        10,
+        Color32::from_rgb(20, 22, 25),
+        Stroke::new(1_f32, LINE),
+        StrokeKind::Inside,
+    );
+    let r = r.shrink(4.);
+    let w = r.width() / items.len() as f32;
+    let mut changed = false;
+    for (i, (v, name)) in items.iter().enumerate() {
+        let part = rect(r.min + vec2(i as f32 * w, 0.), w, r.height());
+        let selected = *value == *v;
+        let resp = hit(ui, part, (id, i), "");
+        if selected || resp.hovered() {
+            ui.painter().rect(
+                part,
+                7,
+                if selected {
+                    Color32::from_rgb(40, 44, 51)
+                } else {
+                    wash(11)
+                },
+                Stroke::new(1_f32, LINE),
+                StrokeKind::Inside,
+            );
+        }
+        let size = if w < 96. { 11. } else { 12. };
+        let font = font(if selected { "bold" } else { "medium" }, size);
+        let width = ui
+            .painter()
+            .layout_no_wrap((*name).into(), font.clone(), TEXT)
+            .size()
+            .x
+            .min(w - 4.);
+        line(
+            ui,
+            part.center() - vec2(width / 2., 0.),
+            name,
+            font,
+            if selected { WHITE } else { TEXT },
+            width + 2.,
+        );
+        if resp.clicked() && !selected {
+            *value = *v;
+            changed = true;
+        }
+    }
+    changed
+}

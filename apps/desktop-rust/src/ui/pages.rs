@@ -48,21 +48,6 @@ impl Mora {
         self.source_links(ui);
     }
 
-    pub(super) fn wave_page(&mut self, ui: &mut Ui) {
-        if self.shell.wave_autostart && self.pending.is_none() {
-            self.shell.wave_autostart = false;
-            if !self.results.is_empty() {
-                self.start_wave(0);
-            }
-        }
-        heading(ui, "Моя волна");
-        self.wave_controls(ui);
-        if !self.status.is_empty() {
-            ui.label(&self.status);
-        }
-        self.content(ui, self.page);
-    }
-
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
         heading(ui, "Настройки");
         home::section(ui, "Воспроизведение", "");

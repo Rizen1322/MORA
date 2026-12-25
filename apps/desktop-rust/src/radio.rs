@@ -295,6 +295,16 @@ impl Mora {
             self.tuning.fetch(&self.store.accounts);
         }
         self.results.clear();
+        if self
+            .player
+            .radio
+            .as_ref()
+            .is_some_and(|r| !r.starting() && r.choice.channel == self.choice.channel)
+        {
+            self.pending = None;
+            self.status.clear();
+            return;
+        }
         self.status = "Подбираем треки…".into();
         self.pending = Some(self.radio_request(self.choice.clone(), &[], true, vec![]));
     }
@@ -560,6 +570,23 @@ mod tests {
             .collect();
         app
     }
+    #[test]
+    fn opening_the_current_station_keeps_the_prepared_queue() {
+        let mut m = app();
+        m.player.queue = m.tracks.clone();
+        m.player.radio = Some(Session::new(m.choice.clone()));
+        m.status = "old".into();
+        m.preview();
+        assert!(m.pending.is_none());
+        assert!(m.status.is_empty());
+        assert_eq!(m.player.queue.len(), 2);
+        m.player.radio = None;
+        m.preview();
+        assert!(m.pending.is_some());
+        m.poll();
+        assert!(!m.results.is_empty());
+    }
+
     #[test]
     fn reactions_follow_provider_ids_across_editions_without_saving_history() {
         let mut m = app();

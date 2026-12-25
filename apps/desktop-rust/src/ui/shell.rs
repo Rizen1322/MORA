@@ -13,6 +13,7 @@ pub struct Shell {
     pub(super) tint: Color32,
     pub(super) home: home::Home,
     pub(super) wave_autostart: bool,
+    pub(super) wave_details: bool,
     pub home_stamp: Option<(usize, usize, i64)>,
 }
 
@@ -30,6 +31,7 @@ impl Shell {
             tint: PANEL,
             home: Default::default(),
             wave_autostart: false,
+            wave_details: false,
             home_stamp: None,
         }
     }
@@ -182,7 +184,7 @@ impl Mora {
                         .auto_shrink(false)
                         .show(ui, |ui| {
                             let panel = ui.max_rect();
-                            let pad = if panel.width() < 620. { 17. } else { 36. };
+                            let pad = if panel.width() < 620. { 17. } else { 41. };
                             let limit = if self.page == Page::Home { 908. } else { 1450. };
                             let width = (panel.width() - pad * 2. - 8.).min(limit);
                             let top =

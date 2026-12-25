@@ -9,6 +9,7 @@ pub use shell::Shell;
 pub use theme::install_theme;
 use theme::*;
 mod lists;
+mod station;
 mod words;
 pub use words::Lyrics;
 mod service;
