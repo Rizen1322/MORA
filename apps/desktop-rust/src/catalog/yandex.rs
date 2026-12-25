@@ -1,5 +1,7 @@
 use super::*;
 mod feedback;
+mod likes;
+pub use likes::{Likes, LikesPage};
 mod links;
 mod reactions;
 pub use reactions::Reactions;
@@ -176,34 +178,6 @@ fn own_playlist_links_are_numeric_and_keep_service_order() {
     assert!(playlists_from("82", &Value::Null).is_err());
 }
 
-pub async fn favorites(accounts: &Accounts) -> Result<Vec<Track>> {
-    let c = client()?;
-    let uid = user_id(&c, accounts).await?;
-    let likes = result(api(
-        &c,
-        accounts,
-        reqwest::Method::GET,
-        &format!("users/{uid}/likes/tracks"),
-    )?)
-    .await?;
-    let ids: Vec<String> = rows(&likes["library"]["tracks"])
-        .iter()
-        .filter_map(|s| {
-            let id = id_string(&s["id"])?;
-            Some(match id_string(&s["albumId"]) {
-                Some(album) => format!("{id}:{album}"),
-                None => id,
-            })
-        })
-        .filter(|id| Catalog::Yandex.valid_id(id))
-        .take(300)
-        .collect();
-    let mut tracks = vec![];
-    for chunk in ids.chunks(100) {
-        tracks.extend(details(&c, accounts, chunk).await?);
-    }
-    Ok(tracks)
-}
 pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     if let Ok(url) = Url::parse(q) {
         return links::open(c, accounts, &url).await;

@@ -221,6 +221,7 @@ impl Mora {
             if kind == Catalog::Yandex {
                 self.feedback.reset();
                 self.tuning = Default::default();
+                self.yandex_likes = None;
                 self.yandex_playlists.clear();
                 if let Err(e) = self.yandex_sync.disconnect(&self.store) {
                     self.player.error = e.to_string();
@@ -266,11 +267,25 @@ impl Mora {
                     self.request()
                 }
                 ui.menu_button("Яндекс", |ui| {
+                    if self.yandex_likes.is_some() {
+                        if self.pending.is_some() {
+                            if ui.button("Остановить загрузку").clicked() {
+                                self.pending = None;
+                                self.status = format!("Загружено треков · {}", self.results.len());
+                                ui.close_menu();
+                            }
+                        } else if ui.button("Импортировать любимые в MORA")
+                            .on_hover_text("Загрузить весь список и поставить лайки только в MORA. Локальные дизлайки сохранятся.")
+                            .clicked() {
+                            self.load_yandex_likes(true);
+                            ui.close_menu();
+                        }
+                    }
                     if ui.button("Мои плейлисты").clicked() {
                         self.yandex_library();
                         ui.close_menu();
                     }
-                    if !self.results.is_empty() && ui.button("Сохранить список в MORA").clicked()
+                    if !self.results.is_empty() && ui.button("Сохранить показанные в MORA").clicked()
                     {
                         self.lists.new_playlist(self.results.clone());
                         ui.close_menu();

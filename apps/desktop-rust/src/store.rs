@@ -200,6 +200,20 @@ impl Store {
         Ok(())
     }
 
+    pub fn save_yandex_likes(&self, tracks: &[Track]) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        {
+            let mut save = tx.prepare("INSERT OR REPLACE INTO catalog VALUES(?,?,?)")?;
+            let mut like = tx.prepare("INSERT OR REPLACE INTO reactions VALUES(?,1,?)")?;
+            for t in tracks {
+                save.execute(params![t.id, serde_json::to_string(t)?, t.liked_at])?;
+                like.execute(params![t.id, t.liked_at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn react(&self, id: &str, value: i8) -> Result<()> {
         self.db.execute(
             "INSERT OR REPLACE INTO reactions VALUES(?,?,?)",

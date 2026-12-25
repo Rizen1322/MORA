@@ -290,6 +290,12 @@ impl Mora {
                                     return;
                                 }
                                 self.content(ui);
+                                if self.pending.is_none()
+                                    && self.yandex_likes.as_ref().is_some_and(|likes| likes.more())
+                                    && ui.button("Показать ещё").clicked()
+                                {
+                                    self.load_yandex_likes(false);
+                                }
                                 if spotify
                                     && self.pending.is_none()
                                     && self.sp.cursor.is_some()
