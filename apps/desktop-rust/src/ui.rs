@@ -291,6 +291,20 @@ impl Mora {
             Page::Queue => &self.player.queue,
             _ => &self.tracks,
         };
+        let collection =
+            self.page == Page::Home || self.page == Page::Library && !self.lists.has_selection();
+        let visible: Vec<_> = list
+            .iter()
+            .filter(|t| {
+                if collection && !t.collected() || self.page == Page::Favorites && t.reaction <= 0 {
+                    return false;
+                }
+                matches!(self.page, Page::Queue | Page::Spotify | Page::Online(_))
+                    || filter.is_empty()
+                    || t.title.to_lowercase().contains(&filter)
+                    || t.artist.to_lowercase().contains(&filter)
+            })
+            .collect();
         let mut play = None;
         let mut action = None;
         if home {
@@ -309,7 +323,7 @@ impl Mora {
             let left = rect(r.min, split - 12., 112.);
             let right = rect(r.min + vec2(split, 0.), w - split, 112.);
             let current = self.player.current();
-            let track = current.or_else(|| list.first());
+            let track = current.or_else(|| visible.first().copied());
             let click = button(ui, left, "resume", CARD);
             if let Some(t) = track {
                 cover(ui, t, left.min + vec2(14., 14.), 84.);
@@ -410,7 +424,7 @@ impl Mora {
             let pos = right.min + vec2(32., 81.);
             ui.painter().circle_filled(pos, 16., WHITE);
             glyph(ui, pos, icon::PLAY, 16., BG);
-            if list.is_empty() {
+            if visible.is_empty() {
                 return;
             }
             ui.add_space(28.);
@@ -419,7 +433,7 @@ impl Mora {
             let n = if w > 790. { 5 } else { 4 };
             let side = (w - 16. * (n - 1) as f32) / n as f32;
             let (row, _) = ui.allocate_exact_size(vec2(w, side + 56.), Sense::hover());
-            for (i, t) in list.iter().take(n).enumerate() {
+            for (i, t) in visible.iter().take(n).enumerate() {
                 let p = row.min + vec2(i as f32 * (side + 16.), 0.);
                 if button(
                     ui,
@@ -437,18 +451,6 @@ impl Mora {
             ui.heading(RichText::new("Медиатека").size(21.).color(WHITE));
             ui.add_space(10.);
         }
-        let visible: Vec<_> = list
-            .iter()
-            .filter(|t| {
-                if self.page == Page::Favorites && t.reaction <= 0 {
-                    return false;
-                }
-                matches!(self.page, Page::Queue | Page::Spotify | Page::Online(_))
-                    || filter.is_empty()
-                    || t.title.to_lowercase().contains(&filter)
-                    || t.artist.to_lowercase().contains(&filter)
-            })
-            .collect();
         if visible.is_empty() && !matches!(self.page, Page::Spotify | Page::Online(_)) {
             ui.label(if self.page == Page::Queue {
                 "Очередь пуста"

@@ -76,10 +76,12 @@ impl Session {
         while queue.len() < before + 6
             && let Some(t) = self.reserve.pop_front()
         {
-            if !queue.iter().any(|q| q.id == t.id || q.source == t.source)
+            if !queue
+                .iter()
+                .any(|q| q.id == t.id || q.source.same_recording(&t.source))
                 && !library
                     .iter()
-                    .any(|l| l.reaction < 0 && (l.id == t.id || l.source == t.source))
+                    .any(|l| l.reaction < 0 && (l.id == t.id || l.source.same_recording(&t.source)))
             {
                 queue.push(t);
             }
@@ -459,15 +461,71 @@ mod tests {
         app
     }
     #[test]
+    fn reactions_follow_provider_ids_across_editions_without_saving_history() {
+        let mut m = app();
+        for (i, (kind, id, other, edition)) in [
+            (Catalog::Yandex, "9:40", Catalog::Yandex, "9:57"),
+            (
+                Catalog::YouTube,
+                "abcdefghijk",
+                Catalog::Music,
+                "abcdefghijk",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = Track::new(
+                format!("known-{i}"),
+                Source::Remote(kind, id.into()),
+                "Song".into(),
+            );
+            m.react(t, -1);
+            let mut arrived = [Track::new(
+                "other".into(),
+                Source::Remote(other, edition.into()),
+                "Song".into(),
+            )];
+            m.apply_local_state(&mut arrived);
+            assert_eq!(arrived[0].reaction, -1);
+            assert_eq!(arrived[0].id, format!("known-{i}"));
+            assert_eq!(arrived[0].source, Source::Remote(other, edition.into()));
+        }
+        let restored = m.store.tracks().unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(restored.iter().all(|t| !t.collected() && t.reaction < 0));
+        m.react(restored[0].clone(), 1);
+        m.react(restored[0].clone(), 0);
+        assert_eq!(
+            m.store
+                .tracks()
+                .unwrap()
+                .iter()
+                .filter(|t| t.collected())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn small_wave_recycles_without_repeating_the_current_track() {
         let mut m = app();
-        let picks = m.local_wave(&m.tracks, false);
+        for i in 0..10 {
+            let mut t = Track::new(
+                format!("seen-{i}"),
+                Source::File("test".into()),
+                "History".into(),
+            );
+            t.unsaved = true;
+            m.tracks.push(t)
+        }
+        let picks = m.local_wave(&m.tracks[..2], false);
         assert_eq!(picks.len(), 6);
         for (i, t) in picks.iter().enumerate() {
             assert_eq!(t.id, m.tracks[i % 2].id);
         }
         m.tracks[0].reaction = -1;
-        assert!(m.local_wave(&m.tracks, false).is_empty());
+        assert!(m.local_wave(&m.tracks[..2], false).is_empty());
     }
     #[test]
     fn failed_preload_preserves_playing_track_and_temporarily_switches_offline() {

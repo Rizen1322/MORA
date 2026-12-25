@@ -106,9 +106,13 @@ impl Store {
                 tracks.push(t)
             }
         }
-        let mut catalog = self
-            .db
-            .prepare("SELECT metadata FROM catalog ORDER BY added_at DESC")?;
+        let mut catalog = self.db.prepare(
+            "SELECT metadata FROM catalog WHERE json_valid(metadata) AND (
+                coalesce(json_extract(metadata,'$.unsaved'),0)=0
+                OR track_id IN (SELECT track_id FROM reactions WHERE value!=0)
+                OR track_id IN (SELECT track_id FROM plays ORDER BY id DESC LIMIT 800))
+                ORDER BY added_at DESC",
+        )?;
         for entry in catalog.query_map([], |r| r.get::<_, String>(0))? {
             if let Ok(t) = serde_json::from_str::<Track>(&entry?)
                 && !matches!(t.source, Source::File(_))
@@ -117,7 +121,20 @@ impl Store {
             }
         }
         if let (Some(db), Some(dir)) = (&self.legacy, &self.dir) {
-            tracks.extend(library::legacy(db, dir)?);
+            let native: std::collections::HashMap<_, _> = tracks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.id.clone(), i))
+                .collect();
+            for mut original in library::legacy(db, dir)? {
+                if let Some(&i) = native.get(&original.id) {
+                    // A legacy history item can be explicitly saved in this profile.
+                    original.unsaved &= tracks[i].unsaved;
+                    tracks[i] = original;
+                } else {
+                    tracks.push(original);
+                }
+            }
         }
         let mut state=self.db.prepare("SELECT
             (SELECT value FROM reactions WHERE track_id=?1),
@@ -318,13 +335,18 @@ mod tests {
         INSERT INTO track_bindings VALUES('one','two');
         INSERT INTO track_sources VALUES(1,'one','old.wav','local',NULL,NULL),(2,'two','new.wav','local',NULL,NULL);
         INSERT INTO reactions VALUES('one',1,6);
+        INSERT INTO tracks VALUES('hidden','History','','','','',NULL,NULL,NULL,0,23,'yandex:19','ok',0,0,NULL);
+        INSERT INTO track_sources VALUES(3,'hidden',NULL,'yandex','19:20',NULL);
+        INSERT INTO reactions VALUES('hidden',-1,8);
         INSERT INTO plays VALUES(1,'one',120,18000,20000,'finished');
         INSERT INTO kv VALUES('settings','{\"automix\":{\"maxStretchPercent\":6}}');").unwrap();
         drop(db);
         let before = std::fs::read(&original).unwrap();
         let store = Store::open(Some(dir.path().into())).unwrap();
         let tracks = store.tracks().unwrap();
-        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks.len(), 2);
+        assert!(!tracks[1].collected());
+        assert_eq!(tracks[1].reaction, -1);
         assert_eq!(tracks[0].title, "Original");
         assert_eq!(tracks[0].source, Source::File("new.wav".into()));
         assert_eq!(tracks[0].hash, "new");
@@ -358,6 +380,12 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert!(history[0].skipped);
         assert_eq!(store.tracks().unwrap()[0].reaction, -1);
+        let mut hidden = tracks[1].clone();
+        hidden.unsaved = false;
+        store.remember(&hidden).unwrap();
+        let restored = store.tracks().unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(restored.iter().any(|t| t.id == "hidden" && t.collected()));
         assert_eq!(std::fs::read(&original).unwrap(), before);
     }
 }

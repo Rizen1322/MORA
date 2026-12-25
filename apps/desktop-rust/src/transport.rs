@@ -112,7 +112,14 @@ impl Mora {
         if self.player.current().is_some() {
             self.player.toggle()
         } else if !self.tracks.is_empty() {
-            self.player.start(self.tracks.clone(), 0)
+            self.player.start(
+                self.tracks
+                    .iter()
+                    .filter(|t| t.collected())
+                    .cloned()
+                    .collect(),
+                0,
+            )
         }
     }
 

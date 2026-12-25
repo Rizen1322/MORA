@@ -34,7 +34,7 @@ pub struct Playback {
     pub started: i64,
     elapsed: Duration,
     clock: Instant,
-    pending: Vec<(Play, &'static str)>,
+    pending: Vec<(Play, &'static str, Track)>,
 }
 impl Playback {
     pub fn new(settings: &Value) -> Self {
@@ -105,13 +105,13 @@ impl Playback {
                 duration_ms: (t.duration * 1000.).round() as i64,
                 skipped: reason == "skip",
             };
-            self.pending.push((play, reason));
+            self.pending.push((play, reason, t.clone()));
         }
         self.started = 0;
         self.elapsed = Duration::ZERO;
         self.clock = Instant::now();
     }
-    pub fn take_history(&mut self) -> Vec<(Play, &'static str)> {
+    pub fn take_history(&mut self) -> Vec<(Play, &'static str, Track)> {
         std::mem::take(&mut self.pending)
     }
     fn halt(&mut self, reason: &'static str) {

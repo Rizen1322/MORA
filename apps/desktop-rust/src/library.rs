@@ -12,9 +12,24 @@ pub enum Source {
     Remote(Catalog, String),
 }
 
+impl Source {
+    pub fn same_recording(&self, other: &Self) -> bool {
+        use Catalog::{Music, Yandex, YouTube};
+        match (self, other) {
+            (Self::Remote(Yandex, a), Self::Remote(Yandex, b)) => {
+                a.split(':').next() == b.split(':').next()
+            }
+            (Self::Remote(YouTube | Music, a), Self::Remote(YouTube | Music, b)) => a == b,
+            _ => self == other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub id: String,
+    #[serde(default)]
+    pub unsaved: bool,
     #[serde(skip)]
     pub entry: Option<Occurrence>,
     pub album: String,
@@ -57,6 +72,10 @@ pub struct Occurrence {
 }
 
 impl Track {
+    pub fn collected(&self) -> bool {
+        !self.unsaved || self.reaction > 0
+    }
+
     pub fn clear_queue_context(&mut self) {
         self.station = None;
         self.entry = None;
@@ -67,6 +86,7 @@ impl Track {
     pub fn new(id: String, source: Source, title: String) -> Self {
         Self {
             id,
+            unsaved: false,
             entry: None,
             source,
             title,
@@ -137,7 +157,7 @@ pub fn read_legacy(
     let mut stmt=db.prepare(
         "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.genre,t.track_no,t.disc_no,
                 t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
-                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at)
+                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved
          FROM tracks t
          LEFT JOIN track_bindings b ON b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
@@ -146,7 +166,9 @@ pub fn read_legacy(
              ORDER BY path IS NULL,id LIMIT 1)
          LEFT JOIN reactions r ON r.track_id=t.id
          LEFT JOIN analysis a ON a.content_hash=m.content_hash AND a.version=? AND a.status='done'
-         WHERE (?2 IS NULL AND (t.saved=1 OR r.value=1)) OR t.id IN (SELECT value FROM json_each(?2))
+         WHERE (?2 IS NULL AND (t.saved=1 OR r.value!=0 OR t.id IN
+             (SELECT track_id FROM plays ORDER BY id DESC LIMIT 800)))
+             OR t.id IN (SELECT value FROM json_each(?2))
          ORDER BY t.added_at DESC")?;
     let rows = stmt.query_map(
         rusqlite::params![ANALYZER, ids.map(|v| serde_json::json!(v).to_string())],
@@ -198,6 +220,7 @@ pub fn read_legacy(
             t.reaction = r.get(17)?;
             t.last_played = r.get(19)?;
             t.liked_at = r.get(20)?;
+            t.unsaved = !r.get::<_, bool>(21)?;
             t.features = r
                 .get::<_, Option<String>>(18)?
                 .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));

@@ -362,7 +362,11 @@ pub fn recommend(
             .collect();
         let mut seen: HashSet<_> = session.iter().flatten().copied().collect();
         let allowed = |i: usize, t: &Track| {
-            t.available && t.reaction >= 0 && Some(i) != current && !exclude.contains(&i)
+            t.collected()
+                && t.available
+                && t.reaction >= 0
+                && Some(i) != current
+                && !exclude.contains(&i)
         };
         if !tracks
             .iter()
@@ -370,10 +374,11 @@ pub fn recommend(
             .any(|(i, t)| allowed(i, t) && !seen.contains(&i))
         {
             // Recycle older session entries, never a hard exclusion or a dislike.
+            let collected = tracks.iter().filter(|t| t.collected()).count();
             seen = session
                 .iter()
                 .rev()
-                .take((tracks.len() / 2).max(1))
+                .take((collected / 2).max(1))
                 .flatten()
                 .copied()
                 .collect();

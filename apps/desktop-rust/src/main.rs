@@ -188,11 +188,14 @@ impl Mora {
     }
 
     fn flush_history(&mut self) {
-        for (play, reason) in self.player.take_history() {
+        for (play, reason, track) in self.player.take_history() {
             self.feedback
                 .finish(&self.store.accounts, play.at, reason, play.played_ms);
             if let Err(e) = self.store.played(&play, reason) {
                 self.player.error = e.to_string()
+            }
+            if !matches!(track.source, library::Source::File(_)) {
+                self.remember_track(&track, false);
             }
             if let Some(t) = self.tracks.iter_mut().find(|t| t.id == play.id) {
                 t.last_played = play.at;
@@ -212,7 +215,27 @@ impl Mora {
         );
     }
 
-    fn react(&mut self, mut t: Track, value: i8) {
+    fn remember_track(&mut self, t: &Track, save: bool) -> bool {
+        let known = self.tracks.iter().find(|e| e.id == t.id);
+        if known.is_some_and(|e| !save || !e.unsaved) {
+            return true;
+        }
+        let mut item = known.unwrap_or(t).clone();
+        item.clear_queue_context();
+        item.unsaved = !save;
+        if let Err(e) = self.store.remember(&item) {
+            self.player.error = e.to_string();
+            return false;
+        }
+        self.tracks.retain(|e| e.id != t.id);
+        self.tracks.insert(0, item);
+        true
+    }
+
+    fn react(&mut self, t: Track, value: i8) {
+        if !self.remember_track(&t, value > 0) {
+            return;
+        }
         if let Err(e) = self.store.react(&t.id, value) {
             self.player.error = e.to_string();
             return;
@@ -221,14 +244,6 @@ impl Mora {
             self.feedback.reaction(&self.store.accounts, &t, value > 0)
         }
         let now = store::now();
-        if !self.tracks.iter().any(|e| e.id == t.id) {
-            t.clear_queue_context();
-            if let Err(e) = self.store.remember(&t) {
-                self.player.error = e.to_string();
-                return;
-            }
-            self.tracks.insert(0, t.clone());
-        }
         for item in self
             .tracks
             .iter_mut()
@@ -304,7 +319,7 @@ impl Mora {
             if let Some(l) = self
                 .tracks
                 .iter()
-                .find(|l| l.id == t.id || l.source == t.source)
+                .find(|l| l.id == t.id || l.source.same_recording(&t.source))
             {
                 t.id.clone_from(&l.id);
                 t.reaction = l.reaction;

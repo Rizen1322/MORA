@@ -86,7 +86,7 @@ pub(super) fn actions(
     action
 }
 impl Mora {
-    pub(super) fn apply_action(&mut self, mut t: Track, action: Action) {
+    pub(super) fn apply_action(&mut self, t: Track, action: Action) {
         match action {
             Action::AddPlaylist => self.lists.new_playlist(vec![t]),
             Action::Playlist(change) => self.edit_playlist(change),
@@ -107,14 +107,7 @@ impl Mora {
                 }
             }
             Action::Save => {
-                if !self.tracks.iter().any(|e| e.id == t.id) {
-                    t.clear_queue_context();
-                    if let Err(e) = self.store.remember(&t) {
-                        self.player.error = e.to_string()
-                    } else {
-                        self.tracks.insert(0, t)
-                    }
-                }
+                self.remember_track(&t, true);
             }
             Action::Station(artist) => self.play_station(t, artist),
             Action::Enqueue(next) => {
