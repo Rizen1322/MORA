@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod arm;
 pub mod compute;
 pub mod dsp;
 /// C ABI used by the iOS app (see ffi.rs); the desktop shell does not link it.
