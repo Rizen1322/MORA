@@ -1,7 +1,7 @@
 use crate::{
     audio::{self, Event},
     library::{Source, Track},
-    spotify::Spotify,
+    spotify::{Control, Spotify},
     store::{self, Store},
     wave::Play,
 };
@@ -96,7 +96,11 @@ impl Playback {
         self.record(reason);
         self.local = None;
         if self.streaming() {
-            if let Some(sp) = self.native_mut() {
+            if let Some(sp) = self.spotify.as_ref().filter(|s| s.remote.is_some()) {
+                if reason == "skip" {
+                    sp.control(Control::Pause(true));
+                }
+            } else if let Some(sp) = self.native_mut() {
                 sp.stop();
             }
         }
@@ -108,8 +112,16 @@ impl Playback {
         self.queue.clear();
         self.radio = None;
     }
+    fn leave_current(&mut self, next: &Source, reason: &'static str) {
+        if self.streaming() && matches!(next, Source::Spotify(_)) {
+            self.record(reason);
+        } else {
+            self.halt(reason);
+        }
+    }
     pub fn start(&mut self, queue: Vec<Track>, index: usize) {
-        self.halt("skip");
+        let Some(next) = queue.get(index) else { return };
+        self.leave_current(&next.source, "skip");
         self.radio = None;
         self.queue = queue;
         self.select(index)
@@ -122,12 +134,9 @@ impl Playback {
         if self.streaming() {
             let result = match &mut self.spotify {
                 None => Err("Войдите в Spotify".to_string()),
-                Some(s) => match &mut s.native {
-                    None => Err(s.notice.clone()),
-                    Some(n) => n
-                        .load(&self.queue, index, self.volume)
-                        .map_err(|e| e.to_string()),
-                },
+                Some(s) => s
+                    .load(&self.queue, index, self.volume)
+                    .map_err(|e| e.to_string()),
             };
             if let Err(message) = result {
                 self.error = message;
@@ -139,6 +148,13 @@ impl Playback {
         if self.queue.is_empty() {
             return;
         }
+        if self.streaming() && self.remote().is_some() {
+            self.spotify
+                .as_ref()
+                .unwrap()
+                .control(Control::Step(delta > 0));
+            return;
+        }
         if self.streaming() && self.native().is_some_and(|sp| sp.step_remote(delta > 0)) {
             return;
         }
@@ -146,7 +162,7 @@ impl Playback {
             return;
         }
         let i = (self.index as isize + delta).rem_euclid(self.queue.len() as isize) as usize;
-        self.halt("skip");
+        self.leave_current(&self.queue[i].source.clone(), "skip");
         self.select(i)
     }
     pub fn toggle(&mut self) {
@@ -158,8 +174,8 @@ impl Playback {
         if let Some(session) = &self.local {
             session.pause(self.paused)
         } else if self.streaming() {
-            if let Some(sp) = self.native() {
-                sp.pause(self.paused);
+            if let Some(sp) = &self.spotify {
+                sp.control(Control::Pause(self.paused));
             }
         }
     }
@@ -170,8 +186,8 @@ impl Playback {
         if let Some(session) = &mut self.local {
             session.seek(pos)
         } else if self.streaming() {
-            if let Some(sp) = self.native() {
-                sp.seek(pos);
+            if let Some(sp) = &self.spotify {
+                sp.control(Control::Seek((pos * 1000.) as u32));
             }
         }
         self.pos = pos;
@@ -185,12 +201,13 @@ impl Playback {
         if let Some(session) = &self.local {
             session.volume(self.volume)
         }
-        if let Some(sp) = self.native() {
-            sp.volume(self.volume);
+        if let Some(sp) = self.spotify.as_ref().filter(|_| self.streaming()) {
+            sp.control(Control::Volume((self.volume * 100.).round() as u8));
         }
     }
     pub fn tick(&mut self, store: &Store, library: &mut [Track]) {
         let mut ended = self.spotify_tick();
+        self.remote_tick();
         if self.current().is_none() {
             return;
         }
@@ -249,11 +266,13 @@ impl Playback {
             }
         }
         if ended {
-            self.halt("finished");
             if self.index + 1 < self.queue.len() {
+                self.leave_current(&self.queue[self.index + 1].source.clone(), "finished");
                 self.select(self.index + 1)
             } else {
-                self.stop()
+                self.halt("finished");
+                self.queue.clear();
+                self.radio = None;
             }
         }
     }

@@ -1,4 +1,4 @@
-use super::{Collection, Cursor, Kind, Page as Items, Spotify, View};
+use super::{Collection, Cursor, Device, Kind, Page as Items, Spotify, View};
 use crate::{Mora, Page, Reply, library::Source};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use tokio::task::JoinHandle;
@@ -22,6 +22,8 @@ pub struct Browser {
     pub cursor: Option<Cursor>,
     pub remember: bool,
     pub restore: bool,
+    pub devices: Vec<Device>,
+    pub fetching: Option<Receiver<Result<Vec<Device>, String>>>,
     login: Option<Login>,
     mutation: Option<Receiver<Result<String, String>>>,
 }
@@ -37,7 +39,7 @@ impl Browser {
         self.login.is_some()
     }
     pub fn busy(&self) -> bool {
-        self.logging_in() || self.mutation.is_some()
+        self.logging_in() || self.mutation.is_some() || self.fetching.is_some()
     }
 }
 impl Mora {
@@ -116,7 +118,42 @@ impl Mora {
         });
     }
 
+    pub fn spotify_devices(&mut self) {
+        let Some(sp) = &self.player.spotify else {
+            return;
+        };
+        if self.sp.fetching.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.sp.fetching = Some(rx);
+        let api = sp.api.clone();
+        let own = sp.native.as_ref().map(|n| n.device_id.clone());
+        tokio::spawn(async move {
+            let result = api.devices().await.map(|mut devices| {
+                devices.retain(|d| Some(&d.id) != own.as_ref());
+                devices
+            });
+            let _ = tx.send(result.map_err(|e| e.to_string()));
+        });
+    }
     pub fn poll_spotify(&mut self) {
+        if let Some(rx) = &self.sp.fetching {
+            let result = rx.try_recv();
+            if !matches!(result, Err(TryRecvError::Empty)) {
+                self.sp.fetching = None;
+                match result {
+                    Ok(Ok(devices)) => {
+                        self.sp.devices = devices;
+                        if self.sp.devices.is_empty() && self.page == Page::Spotify {
+                            self.status = "Другие устройства не найдены".into();
+                        }
+                    }
+                    Ok(Err(message)) => self.player.error = message,
+                    _ => self.player.error = "Подключение прервано".into(),
+                }
+            }
+        }
         if let Some(rx) = &self.sp.mutation {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) => {}

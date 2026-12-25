@@ -329,7 +329,7 @@ impl eframe::App for Mora {
             || !self.player.paused
         {
             ctx.request_repaint_after(Duration::from_millis(100))
-        } else if self.player.native().is_some() {
+        } else if self.player.spotify.is_some() {
             ctx.request_repaint_after(Duration::from_millis(300))
         }
     }
@@ -354,7 +354,7 @@ fn main() -> eframe::Result {
             let mut fonts = FontDefinitions::default();
             egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
             cc.egui_ctx.set_fonts(fonts);
-            cc.egui_ctx.set_visuals(Visuals::dark());
+            cc.egui_ctx.set_theme(Theme::Dark);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             Ok(Box::new(Mora::new()))
         }),

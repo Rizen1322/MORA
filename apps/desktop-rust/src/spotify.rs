@@ -5,10 +5,12 @@ mod browser;
 pub use browser::Browser;
 mod auth;
 mod catalog;
+mod device;
 use crate::library::{Source, Track};
 use anyhow::{Context, Result, bail};
 pub use api::Api;
 pub use catalog::{Collection, Cursor, KINDS, Kind, Page, View};
+pub use device::{Control, Device, Remote, Repeat};
 use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
     SpotifyUri,
@@ -29,8 +31,58 @@ use tokio::time::timeout;
 pub struct Spotify {
     pub api: Api,
     pub native: Option<Native>,
+    pub remote: Option<Remote>,
+    pub shuffle: bool,
+    pub repeat: Repeat,
     pub remembered: bool,
     pub notice: String,
+}
+
+impl Spotify {
+    pub fn load(&mut self, queue: &[Track], index: usize, volume: f32) -> Result<()> {
+        if playable(&queue[index]).is_none() {
+            bail!("Некорректный трек Spotify");
+        }
+        if let Some(remote) = &self.remote {
+            let (start, uris) = context(queue, index);
+            remote.command(Control::Load {
+                uris,
+                index: index - start,
+            });
+            return Ok(());
+        }
+        let native = self.native.as_mut().context(self.notice.clone())?;
+        native.load(queue, index, volume)
+    }
+    pub fn control(&self, cmd: Control) {
+        if let Some(remote) = &self.remote {
+            remote.command(cmd);
+            return;
+        }
+        let Some(n) = &self.native else {
+            return;
+        };
+        match cmd {
+            Control::Pause(p) => n.pause(p),
+            Control::Seek(ms) => n.seek(ms as f32 / 1000.),
+            Control::Volume(value) => n.volume(value as f32 / 100.),
+            Control::Step(next) => {
+                n.step_remote(next);
+            }
+            Control::Shuffle(shuffle) => {
+                if let Some(c) = &n.connect {
+                    let _ = c.shuffle(shuffle);
+                }
+            }
+            Control::Repeat(repeat) => {
+                if let Some(c) = &n.connect {
+                    let _ = c.repeat_track(repeat == Repeat::One);
+                    let _ = c.repeat(repeat == Repeat::All);
+                }
+            }
+            Control::Load { .. } => unreachable!(),
+        }
+    }
 }
 
 pub struct Native {
@@ -38,8 +90,9 @@ pub struct Native {
     mixer: Arc<SoftMixer>,
     pub events: PlayerEventChannel,
     connect: Option<Spirc>,
+    session: Session,
     pub device_id: String,
-    // None means the phone, rather than a MORA queue, owns this context.
+    // The phone owns the context when no queue boundary is set.
     pub queue_end: Option<usize>,
     pub active: bool,
 }
@@ -63,6 +116,9 @@ pub async fn login(restore: bool, remember: bool, volume: f32) -> Result<Spotify
     Ok(Spotify {
         api,
         native,
+        remote: None,
+        shuffle: false,
+        repeat: Repeat::Off,
         remembered,
         notice: notices.join(" "),
     })
@@ -96,6 +152,7 @@ fn components(volume: f32) -> Result<(Native, Session)> {
             mixer,
             events,
             connect: None,
+            session: session.clone(),
             device_id,
             queue_end: None,
             active: false,
@@ -104,23 +161,28 @@ fn components(volume: f32) -> Result<(Native, Session)> {
     ))
 }
 
+fn playable(t: &Track) -> Option<&str> {
+    let Source::Spotify(uri) = &t.source else {
+        return None;
+    };
+    matches!(
+        SpotifyUri::from_uri(uri),
+        Ok(SpotifyUri::Track { .. } | SpotifyUri::Episode { .. })
+    )
+    .then_some(uri)
+}
 fn context(queue: &[Track], index: usize) -> (usize, Vec<String>) {
     // Limit the remote context, and never leak a path or another provider's ID.
     let start = queue[..index]
         .iter()
-        .rposition(|t| !matches!(t.source, Source::Spotify(_)))
+        .rposition(|t| playable(t).is_none())
         .map_or(0, |i| i + 1)
         .max(index.saturating_sub(10));
     let uris = queue[start..]
         .iter()
         .take(index - start + 81)
-        .map_while(|t| {
-            if let Source::Spotify(uri) = &t.source {
-                Some(uri.clone())
-            } else {
-                None
-            }
-        })
+        .map_while(playable)
+        .map(str::to_owned)
         .collect();
     (start, uris)
 }
@@ -243,6 +305,7 @@ impl Drop for Native {
             let _ = connect.shutdown();
         }
         self.player.stop();
+        self.session.shutdown();
     }
 }
 

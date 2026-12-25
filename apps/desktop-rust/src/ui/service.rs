@@ -1,5 +1,5 @@
 use super::*;
-use crate::spotify::{KINDS, View};
+use crate::spotify::{Control, KINDS, Remote, Repeat, View};
 
 impl Mora {
     pub(super) fn spotify_controls(&mut self, ui: &mut Ui) {
@@ -73,18 +73,7 @@ impl Mora {
                     self.sp.previous.push(self.sp.current.clone());
                 }
             }
-            if self.player.native().is_some_and(|s| s.connected()) {
-                ui.menu_button("Connect", |ui| {
-                    ui.label("Устройство · MORA");
-                    if ui.button("Продолжить на этом компьютере").clicked()
-                    {
-                        if let Err(e) = self.player.native().unwrap().take_over() {
-                            self.status = e.to_string();
-                        }
-                        ui.close_menu();
-                    }
-                });
-            }
+            ui.menu_button("Connect", |ui| self.spotify_devices_menu(ui));
             if ui.button("Выйти").clicked() {
                 self.spotify_logout();
             }
@@ -102,6 +91,55 @@ impl Mora {
             .filter(|s| !s.notice.is_empty())
         {
             ui.label(&sp.notice);
+        }
+    }
+
+    fn spotify_devices_menu(&mut self, ui: &mut Ui) {
+        let local = self.player.native().is_some_and(|s| s.connected());
+        let streaming = self.player.streaming();
+        let playing = streaming && !self.player.paused;
+        if local
+            && ui
+                .selectable_label(self.player.remote().is_none(), "MORA · этот компьютер")
+                .clicked()
+        {
+            if let Err(e) = self.player.native().unwrap().take_over() {
+                self.status = e.to_string();
+            } else {
+                self.player.spotify.as_mut().unwrap().remote = None;
+            }
+            ui.close_menu();
+        }
+        let Some(sp) = self.player.spotify.as_mut() else {
+            return;
+        };
+        for d in &self.sp.devices {
+            let on = sp.remote.as_ref().is_some_and(|r| r.device.id == d.id);
+            if ui.selectable_label(on, &d.name).clicked() {
+                sp.remote = Some(Remote::select(sp.api.clone(), d.clone(), playing));
+                ui.close_menu();
+            }
+        }
+        if streaming && (local || sp.remote.is_some()) {
+            ui.separator();
+            if ui.checkbox(&mut sp.shuffle, "Вперемешку").changed() {
+                sp.control(Control::Shuffle(sp.shuffle));
+            }
+            for (mode, label) in [
+                (Repeat::Off, "Без повтора"),
+                (Repeat::All, "Повторять очередь"),
+                (Repeat::One, "Повторять трек"),
+            ] {
+                if ui.radio_value(&mut sp.repeat, mode, label).changed() {
+                    sp.control(Control::Repeat(mode));
+                }
+            }
+        }
+        ui.separator();
+        if self.sp.fetching.is_some() {
+            ui.label("Загрузка…");
+        } else if ui.button("Обновить устройства").clicked() {
+            self.spotify_devices();
         }
     }
 
