@@ -1206,9 +1206,9 @@ struct NativeHomeView: View {
                     if wasCompact != dockScroll.compact { store.homeScrolled = dockScroll.compact }
                 }
             }
-            // Keep the scroll range stable when the player drops into the tab bar.
-            .scrollClipDisabled(store.compactDock)
-            .mask(Rectangle().padding(.bottom, store.compactDock ? -100 : 0))
+            // Draw beneath both dock positions without extending the hit area or covering the masthead.
+            .scrollClipDisabled()
+            .mask(Rectangle().padding(.bottom, -240))
         }
         .onDisappear {
             store.homeScrolled = false
@@ -1649,6 +1649,9 @@ private struct MoraTide: View {
     @Environment(\.scenePhase) private var phase
     @State private var visible = false
 
+    static let skyRows = 5
+    static let sceneRows = 46
+
     private static let font = CTFontCreateWithName("Menlo-Bold" as CFString, 18, nil)
     private static let glyphs: [CGGlyph] = {
         let codes = Array(" .:~+*x=%#@".utf16)
@@ -1682,12 +1685,12 @@ private struct MoraTide: View {
             let ridge = 30 - 12 * edge * edge + 2 * sin(i * 0.14) + 1.2 * cos(i * 0.28) + Self.noise(column) * 1.6
             let cliff = 34 - 11 * edge * edge * edge + 2 * sin(i * 0.19 + 2) + Self.noise(column)
             let city = 31 - floor(Self.noise(column / 4) * 12) * (edge + 0.54)
-            for row in 0..<46 {
+            for row in -Self.skyRows..<Self.sceneRows {
                 let j = Double(row), n = Self.noise(column + row * 109)
                 var glyph = 0, color = 0
                 if row < 31 {
                     let y = j - 18, distance = hypot(x, (j - 18) * 1.5)
-                    if n > 0.965 {
+                    if n > (row < 4 ? 0.925 : 0.965) {
                         glyph = n > 0.995 ? 4 : 1
                         color = 4 + Int(2 * sin(time * 2 + n * 8241))
                     }
@@ -1727,12 +1730,12 @@ private struct MoraTide: View {
                 }
                 guard glyph != 0 else { continue }
                 letters[color].append(Self.glyphs[glyph])
-                points[color].append(CGPoint(x: column * 12, y: 828 - row * 18 - 15))
+                points[color].append(CGPoint(x: column * 12, y: (Self.sceneRows - row) * 18 - 15))
             }
         }
         // Draw the whole grid in at most seven Core Text calls.
         context.translateBy(x: 0, y: size.height)
-        context.scaleBy(x: size.width / 1188, y: -size.height / 828)
+        context.scaleBy(x: size.width / 1188, y: -size.height / CGFloat((Self.sceneRows + Self.skyRows) * 18))
         context.textMatrix = .identity
         for (index, rgb) in colors.enumerated() where !letters[index].isEmpty {
             context.setFillColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
@@ -1846,14 +1849,17 @@ private struct NativeWaveHero: View {
                         }
                     }
                 }
+                .clipped()
+                .background(Color(red: 0.031, green: 0.031, blue: 0.043)
+                    .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .top, endPoint: .bottom)))
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.04),
+                                             .init(color: .white, location: 0.86), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                // Add sky above the existing grid, keeping the horizon and controls in place.
+                .padding(.top, -geo.size.height * CGFloat(MoraTide.skyRows) / CGFloat(MoraTide.sceneRows))
             }
             .aspectRatio(99.0 / 69.0, contentMode: .fit)
             .frame(maxHeight: 340)
-            .clipped()
-            .background(Color(red: 0.031, green: 0.031, blue: 0.043))
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.09),
-                                         .init(color: .white, location: 0.86), .init(color: .clear, location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
             .padding(.horizontal, -22)
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {

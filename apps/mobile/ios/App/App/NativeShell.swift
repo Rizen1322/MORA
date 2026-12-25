@@ -225,6 +225,7 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         let webOnly = !yearInReview && (!shell.shown || shell.screen == .web)
         let tabIndex = NativeTab.allCases.firstIndex(of: shell.activeTab) ?? tabs.selectedIndex
         let compact = !barHidden && shell.compactDock
+        bottomFade.alpha = shell.screen == .home ? 0.32 : 1
         let nextLayout = (contentHidden, tabsHidden, barHidden, webOnly, tabIndex, compact)
         if let last = lastShellLayout, last == nextLayout { return }
         lastShellLayout = nextLayout
