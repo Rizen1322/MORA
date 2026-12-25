@@ -120,7 +120,7 @@ impl Playback {
     }
     pub fn shuffle(&mut self) {
         if !self.can_edit()
-            || self.radio.is_some()
+            || self.radio.as_ref().is_some_and(|r| !r.starting())
             || (self.streaming() && self.native().is_some_and(|n| n.connected()))
         {
             return;

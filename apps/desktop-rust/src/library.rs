@@ -55,6 +55,8 @@ pub struct Track {
     pub station: Option<crate::catalog::yandex::Station>,
     #[serde(skip)]
     pub original_index: Option<usize>,
+    #[serde(skip)]
+    pub heard: bool,
     pub source: Source,
     #[serde(skip)]
     pub reaction: i8,
@@ -82,6 +84,7 @@ impl Track {
         self.station = None;
         self.entry = None;
         self.original_index = None;
+        self.heard = false;
         self.reason.clear();
     }
 
@@ -113,6 +116,7 @@ impl Track {
             reason: String::new(),
             station: None,
             original_index: None,
+            heard: false,
         }
     }
 }

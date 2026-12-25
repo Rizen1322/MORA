@@ -42,6 +42,7 @@ pub struct Choice {
 }
 pub struct Session {
     pub choice: Choice,
+    origin: Option<usize>,
     reserve: std::collections::VecDeque<Track>,
     expires: Instant,
     pending: Option<mpsc::Receiver<Reply>>,
@@ -50,9 +51,16 @@ pub struct Session {
     restart: bool,
 }
 impl Session {
+    pub fn starting(&self) -> bool {
+        self.origin.is_some()
+    }
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
     pub fn new(choice: Choice) -> Self {
         Self {
             choice,
+            origin: None,
             reserve: Default::default(),
             expires: Instant::now(),
             pending: None,
@@ -142,6 +150,7 @@ impl Mora {
         choice: Choice,
         queue: &[Track],
         restart: bool,
+        continuation: Vec<Track>,
     ) -> mpsc::Receiver<Reply> {
         let (tx, rx) = mpsc::channel();
         if choice.channel == Channel::Own {
@@ -149,7 +158,10 @@ impl Mora {
             return rx;
         }
         let accounts = self.store.accounts.clone();
-        let settings = self.wave_settings.clone();
+        let mut settings = self.wave_settings.clone();
+        if !continuation.is_empty() || choice.focus.is_some() {
+            settings.mode = wave::Mode::Mix;
+        }
         let spotify = self.player.spotify.as_ref().map(|s| s.api.clone());
         let queue = queue.to_vec();
         let library = self.tracks.clone();
@@ -200,15 +212,27 @@ impl Mora {
                         return yandex::wave(&accounts, previous, &ids, &seeds, &library).await;
                     }
                     Channel::Online => {
-                        let mut seeds: Vec<_> = anchor.cloned().into_iter().collect();
-                        if choice.seed.is_none() {
-                            seeds.extend(online::seeds(&library, cursor));
-                        }
+                        let station = choice.seed.is_some();
+                        let seeds = if !continuation.is_empty() {
+                            continuation
+                        } else if let (Some(name), Some(seed)) = (&choice.focus, anchor) {
+                            online::artist_seeds(name, &library, seed)
+                        } else {
+                            let mut seeds: Vec<_> = anchor.cloned().into_iter().collect();
+                            if !station {
+                                seeds.extend(online::seeds(&library, cursor));
+                            }
+                            seeds
+                        };
                         anyhow::ensure!(
                             !seeds.is_empty(),
                             "Отметьте любимые песни или включите радио по треку"
                         );
-                        let (resolved, pool) = online::candidates(&accounts, &seeds).await?;
+                        let (resolved, mut pool) = online::candidates(&accounts, &seeds).await?;
+                        if station {
+                            seen.extend(seeds.iter().map(online::identity));
+                            online::filter_artists(&mut pool, &library);
+                        }
                         for t in resolved {
                             seen.insert(t.id.clone());
                             seen.insert(online::identity(&t));
@@ -217,7 +241,8 @@ impl Mora {
                     }
                     Channel::Spotify => {
                         let api = spotify.ok_or_else(|| anyhow::anyhow!("Войдите в Spotify"))?;
-                        let items = api.radio(anchor, queue.len()).await?;
+                        let mut items = api.radio(anchor, queue.len()).await?;
+                        online::filter_artists(&mut items, &library);
                         taste.rank(items, &seen)
                     }
                 };
@@ -258,7 +283,7 @@ impl Mora {
         }
         self.results.clear();
         self.status = "Подбираем треки…".into();
-        self.pending = Some(self.radio_request(self.choice.clone(), &[], true));
+        self.pending = Some(self.radio_request(self.choice.clone(), &[], true, vec![]));
     }
     pub fn play_station(&mut self, mut t: Track, artist: bool) {
         t.clear_queue_context();
@@ -300,6 +325,12 @@ impl Mora {
         }
         let left = self.player.queue.len().saturating_sub(self.player.index);
         if self.player.radio.is_none()
+            && !self.player.paused
+            && self.player.pos > 0.
+            && self
+                .player
+                .current()
+                .is_some_and(|t| t.duration > 0. && t.duration - self.player.pos <= 90.)
             && self.player.repeat == crate::spotify::Repeat::Off
             && self.wave_settings.continue_radio
             && !self.player.auto_radio_checked
@@ -316,15 +347,36 @@ impl Mora {
         {
             self.player.auto_radio_checked = true;
             let mut choice = Choice::default();
+            let mut seeds = online::continuation_seeds(&self.player.queue);
             if self.player.streaming() {
                 choice.channel = Channel::Spotify;
                 choice.seed = self.player.current().cloned();
+            } else if !seeds.is_empty() {
+                choice.channel = Channel::Online;
+                choice.seed = seeds
+                    .iter()
+                    .find(|t| t.id == self.player.queue[self.player.index].id)
+                    .or_else(|| seeds.first())
+                    .cloned();
+                seeds.truncate(2);
             }
-            self.player.radio = Some(Session::new(choice));
+            let request = self.radio_request(choice.clone(), &self.player.queue, true, seeds);
+            let mut station = Session::new(choice);
+            station.origin = Some(self.player.index);
+            station.pending = Some(request);
+            self.player.radio = Some(station);
         }
         let Some(mut radio) = self.player.radio.take() else {
             return;
         };
+        if let Some(origin) = radio.origin
+            && (self.player.index != origin
+                || left != 1
+                || !self.wave_settings.continue_radio
+                || self.player.repeat != crate::spotify::Repeat::Off)
+        {
+            return;
+        }
         let now = Instant::now();
         if self.player.loading()
             && matches!(
@@ -344,7 +396,9 @@ impl Mora {
         } else {
             radio.loading = None
         }
-        self.player.trim_history();
+        if !radio.starting() {
+            self.player.trim_history();
+        }
         if let Some(rx) = &radio.pending {
             let received = match rx.try_recv() {
                 Ok(Reply::Results(r)) => Some(r),
@@ -353,6 +407,7 @@ impl Mora {
             };
             if let Some(result) = received {
                 radio.pending = None;
+                radio.origin = None;
                 match result {
                     Ok(mut items) if !items.is_empty() => {
                         self.apply_local_state(&mut items);
@@ -378,6 +433,7 @@ impl Mora {
                     radio.choice.clone(),
                     &self.player.queue,
                     radio.restart,
+                    vec![],
                 ))
             } else if now < radio.retry && left == 1 && self.player.pos > 0. {
                 let fallback = self.local_wave(&self.player.queue, true);
@@ -569,15 +625,72 @@ mod tests {
         assert!(!m.player.paused);
     }
     #[test]
+    fn continuation_waits_for_the_last_ninety_seconds_and_respects_pause_and_repeat() {
+        let mut m = app();
+        m.tracks[0].duration = 120.;
+        m.player.start(vec![m.tracks[0].clone()], 0);
+        m.player.pos = 29.;
+        m.refill_wave();
+        m.player.pos = 30.;
+        m.player.paused = true;
+        m.refill_wave();
+        m.player.paused = false;
+        m.player.repeat = crate::spotify::Repeat::One;
+        m.refill_wave();
+        assert!(!m.player.auto_radio_checked && m.player.radio.is_none());
+        m.player.repeat = crate::spotify::Repeat::Off;
+        m.refill_wave();
+        assert!(m.player.queue.len() > 1);
+        assert_eq!(m.player.queue[1].id, "1");
+    }
+
+    #[test]
+    fn queue_end_waits_for_radio_but_user_edits_invalidate_a_late_result() {
+        for edit in ["append", "repeat", "disable", "wait"] {
+            let mut m = app();
+            m.player.start(vec![m.tracks[0].clone()], 0);
+            let mut session = Session::new(Choice::default());
+            let (tx, rx) = mpsc::channel();
+            session.pending = Some(rx);
+            session.origin = Some(0);
+            m.player.radio = Some(session);
+            match edit {
+                "append" => m.player.enqueue(m.tracks[0].clone(), false),
+                "repeat" => m.player.repeat = crate::spotify::Repeat::All,
+                "disable" => m.wave_settings.continue_radio = false,
+                _ => {
+                    m.player.finish_track();
+                    m.player.tick(&m.store, &mut m.tracks);
+                    assert_eq!(m.player.current().unwrap().id, "0");
+                    assert!(m.player.loading());
+                }
+            }
+            tx.send(Reply::Results(Ok(vec![m.tracks[1].clone()])))
+                .unwrap();
+            m.refill_wave();
+            if edit == "wait" {
+                m.player.tick(&m.store, &mut m.tracks);
+                assert_eq!(m.player.current().unwrap().id, "1");
+                assert!(m.player.queue[0].heard);
+                assert!(!m.player.paused);
+            } else {
+                assert!(m.player.radio.is_none());
+                assert!(m.player.queue.iter().all(|t| t.id == "0"));
+            }
+        }
+    }
+    #[test]
     fn a_single_file_does_not_retry_radio_on_every_frame() {
         let mut m = app();
         m.tracks.truncate(1);
+        m.tracks[0].duration = 30.;
         m.player.start(m.tracks.clone(), 0);
         m.player.pos = 4.;
         for _ in 0..10 {
             m.refill_wave();
         }
         assert!(m.player.radio.is_none());
+        assert!(m.player.auto_radio_checked);
         assert_eq!(m.player.queue.len(), 1);
     }
 }

@@ -159,7 +159,9 @@ impl Mora {
             return;
         }
         ui.menu_button("Порядок", |ui| {
-            if p.radio.is_none() && !(p.streaming() && p.native().is_some_and(|n| n.connected())) {
+            if p.radio.as_ref().is_none_or(|r| r.starting())
+                && !(p.streaming() && p.native().is_some_and(|n| n.connected()))
+            {
                 if ui.selectable_label(p.shuffled, "Вперемешку").clicked() {
                     p.shuffle();
                 }
@@ -444,6 +446,7 @@ impl Mora {
                     .changed();
                 changed |= ui
                     .checkbox(&mut s.continue_radio, "Радио после очереди")
+                    .on_hover_text("Поиск по названию и исполнителю дослушанных треков. Если сеть недоступна, продолжит локальная волна.")
                     .changed();
             });
             self.mix_menu(ui);

@@ -34,6 +34,74 @@ pub fn identity(t: &Track) -> String {
     format!("{}|{}", normalize(&t.artist), normalize(&t.title))
 }
 
+fn searchable(t: &Track) -> bool {
+    let Source::File(path) = &t.source else {
+        return true;
+    };
+    !t.artist.trim().is_empty()
+        && t.artist != "Локальный файл"
+        && !t.title.trim().is_empty()
+        && path.file_stem().and_then(|s| s.to_str()) != Some(t.title.as_str())
+}
+
+// Keep the order among equal reactions. A skipped occurrence of a repeated
+// recording must not count as a second completed listen.
+pub fn continuation_seeds(queue: &[Track]) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    let mut recent: Vec<_> = queue
+        .iter()
+        .rev()
+        .enumerate()
+        .filter(|(i, t)| {
+            (*i == 0 || t.heard)
+                && t.available
+                && t.reaction >= 0
+                && searchable(t)
+                && seen.insert(identity(t))
+        })
+        .take(6)
+        .map(|(_, t)| t)
+        .collect();
+    recent.sort_by_key(|t| std::cmp::Reverse(t.reaction.signum()));
+    recent.into_iter().take(3).cloned().collect()
+}
+
+pub fn artist_seeds(name: &str, library: &[Track], seed: &Track) -> Vec<Track> {
+    let name = normalize(name);
+    let mut own: Vec<_> = library
+        .iter()
+        .filter(|t| {
+            t.available && t.reaction >= 0 && searchable(t) && artists(&t.artist).contains(&name)
+        })
+        .collect();
+    own.sort_by_key(|t| std::cmp::Reverse((t.reaction.signum(), t.plays)));
+    let mut seen = HashSet::new();
+    own.into_iter()
+        .chain([seed])
+        .filter(|t| seen.insert(identity(t)))
+        .take(3)
+        .cloned()
+        .collect()
+}
+
+pub fn filter_artists(items: &mut Vec<Track>, library: &[Track]) {
+    let mut votes = HashMap::new();
+    for t in library.iter().filter(|t| t.reaction != 0) {
+        for artist in artists(&t.artist) {
+            let (down, liked) = votes.entry(artist).or_insert((0, false));
+            *down += usize::from(t.reaction < 0);
+            *liked |= t.reaction > 0;
+        }
+    }
+    items.retain(|t| {
+        !artists(&t.artist).iter().any(|a| {
+            votes
+                .get(a)
+                .is_some_and(|&(down, liked)| down >= 2 && !liked)
+        })
+    });
+}
+
 pub fn seeds(tracks: &[Track], cursor: usize) -> Vec<Track> {
     let mut pool: Vec<_> = tracks
         .iter()
@@ -357,6 +425,61 @@ async fn merge_stations(
 mod tests {
     use super::*;
     use crate::wave::Features;
+
+    fn song(id: &str, artist: &str, reaction: i8) -> Track {
+        let mut t = Track::new(
+            id.into(),
+            Source::File(format!("{id}.wav").into()),
+            format!("Song {id}"),
+        );
+        t.artist = artist.into();
+        t.reaction = reaction;
+        t
+    }
+
+    #[test]
+    fn continuation_matches_the_web_seed_order_and_artist_exclusions() {
+        let mut q = [
+            song("a", "A", 1),
+            song("b", "B", 0),
+            song("c", "C", -1),
+            song("d", "D", 0),
+            song("e", "E", 0),
+        ];
+        for i in [0, 2, 3] {
+            q[i].heard = true;
+        }
+        let ids = |list: &[Track]| list.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&continuation_seeds(&q)), ["a", "e", "d"]);
+        q[4].title = "e".into();
+        assert_eq!(ids(&continuation_seeds(&q)), ["a", "d"]);
+        let library = [
+            song("x", "Nope", -1),
+            song("y", "Nope", -1),
+            song("z", "Once", -1),
+            song("m", "Mixed", -1),
+            song("n", "Mixed", -1),
+            song("l", "Mixed", 1),
+        ];
+        let mut items = vec![
+            song("1", "Nope feat. Someone", 0),
+            song("2", "Once", 0),
+            song("3", "Mixed", 0),
+        ];
+        filter_artists(&mut items, &library);
+        assert_eq!(ids(&items), ["2", "3"]);
+        let mut own = [
+            song("p", "Zeta", 0),
+            song("l", "Zeta", 1),
+            song("d", "Zeta", -1),
+            song("o", "Other", 1),
+        ];
+        own[0].plays = 5;
+        assert_eq!(
+            ids(&artist_seeds("Zeta", &own, &song("hit", "Zeta", 0))),
+            ["l", "p", "hit"]
+        );
+    }
     #[tokio::test]
     async fn stalled_station_cannot_discard_the_other_services_results() {
         let mut jobs = JoinSet::new();

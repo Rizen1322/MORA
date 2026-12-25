@@ -24,6 +24,7 @@ pub struct Playback {
     pub error: String,
     pub radio: Option<crate::radio::Session>,
     pub auto_radio_checked: bool,
+    end_deferred: bool,
     pub repeat: crate::spotify::Repeat,
     pub shuffled: bool,
     undo: Option<Vec<Track>>,
@@ -51,6 +52,7 @@ impl Playback {
             error: String::new(),
             radio: None,
             auto_radio_checked: false,
+            end_deferred: false,
             repeat: Default::default(),
             shuffled: false,
             undo: None,
@@ -93,6 +95,9 @@ impl Playback {
         if self.dormant || self.current().is_none() {
             return false;
         }
+        if self.end_deferred {
+            return true;
+        }
         if self.streaming() {
             return self
                 .spotify
@@ -102,6 +107,11 @@ impl Playback {
         self.local.as_ref().is_none_or(audio::Session::loading)
     }
     fn record(&mut self, reason: &'static str) {
+        if matches!(reason, "finished" | "transition")
+            && let Some(t) = self.queue.get_mut(self.index)
+        {
+            t.heard = true;
+        }
         if let Some(t) = self.current()
             && self.started != 0
             && !self.elapsed.is_zero()
@@ -127,6 +137,7 @@ impl Playback {
         std::mem::take(&mut self.pending)
     }
     fn halt(&mut self, reason: &'static str) {
+        self.end_deferred = false;
         self.record(reason);
         let dormant = std::mem::take(&mut self.dormant);
         self.local = None;
@@ -169,6 +180,7 @@ impl Playback {
         self.select(index)
     }
     fn select(&mut self, index: usize) {
+        self.end_deferred = false;
         self.undo = None;
         self.index = index;
         self.auto_radio_checked = false;
@@ -253,6 +265,7 @@ impl Playback {
         }
     }
     pub fn seek(&mut self, pos: f32) {
+        self.end_deferred = false;
         if self.loading() {
             return;
         }
@@ -328,7 +341,17 @@ impl Playback {
             self.elapsed += now - self.clock
         }
         self.clock = now;
-        if !self.streaming() {
+        if self.end_deferred {
+            if self.paused
+                || self.index + 1 == self.queue.len()
+                    && self.radio.as_ref().is_some_and(|r| r.pending())
+            {
+                return None;
+            }
+            self.end_deferred = false;
+            ended = true;
+        }
+        if !self.streaming() && !ended {
             let session = self.local.get_or_insert_with(|| {
                 let mut session = audio::Session::new(
                     self.index,
@@ -358,11 +381,11 @@ impl Playback {
                             self.started = store::now()
                         }
                     }
-                    Event::Swapped(i) => {
+                    Event::Swapped { index, skipped } => {
                         self.auto_radio_checked = false;
                         self.undo = None;
-                        self.record("transition");
-                        self.index = i;
+                        self.record(if skipped { "skip" } else { "transition" });
+                        self.index = index;
                         self.pos = 0.;
                         self.started = store::now();
                     }
@@ -391,15 +414,22 @@ impl Playback {
             }
         }
         if ended {
-            if let Some(i) = next_index(&self.queue, self.index, self.repeat, false) {
-                self.leave_current(&self.queue[i].source.clone(), "finished");
-                self.select(i)
-            } else {
-                self.halt("finished");
-                self.queue.clear();
-                self.radio = None;
-            }
+            self.finish_track();
         }
         None
+    }
+
+    pub(crate) fn finish_track(&mut self) {
+        if let Some(i) = next_index(&self.queue, self.index, self.repeat, false) {
+            self.leave_current(&self.queue[i].source.clone(), "finished");
+            self.select(i)
+        } else if self.radio.as_ref().is_some_and(|r| r.pending()) {
+            self.end_deferred = true;
+            self.pos = self.queue[self.index].duration;
+        } else {
+            self.halt("finished");
+            self.queue.clear();
+            self.radio = None;
+        }
     }
 }

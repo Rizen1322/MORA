@@ -14,6 +14,9 @@ impl Store {
             .iter()
             .map(|t| {
                 let mut item = json!({"trackId":t.id});
+                if t.heard {
+                    item["heard"] = json!(true);
+                }
                 if let Some(entry) = &t.entry {
                     item["playlistEntry"] = json!(entry);
                 }
@@ -30,7 +33,7 @@ impl Store {
             })
             .collect();
         let data = json!({"items":items, "index":p.index,"position":p.pos,"repeat":p.repeat,
-            "shuffle":p.shuffled,"radio":p.radio.as_ref().map(|r|&r.choice)});
+            "shuffle":p.shuffled,"radio":p.radio.as_ref().filter(|r| !r.starting()).map(|r|&r.choice)});
         self.db.execute(
             "INSERT OR REPLACE INTO kv VALUES('queue',?)",
             [data.to_string()],
@@ -78,6 +81,7 @@ impl Store {
                 continue;
             };
             t.entry = serde_json::from_value(item["playlistEntry"].clone()).ok();
+            t.heard = item["heard"] == true;
             if !t.available {
                 continue;
             }
@@ -125,6 +129,7 @@ fn restored_queue_keeps_cursor_and_duplicates_without_a_session_or_credentials()
     );
     t.duration = 30.;
     p.queue = vec![t.clone(), t.clone()];
+    p.queue[0].heard = true;
     p.index = 1;
     p.pos = 12.25;
     p.repeat = crate::spotify::Repeat::One;
@@ -135,6 +140,7 @@ fn restored_queue_keeps_cursor_and_duplicates_without_a_session_or_credentials()
     assert_eq!(fresh.repeat, p.repeat);
     assert_eq!(fresh.index, 1);
     assert_eq!(fresh.queue.len(), 2);
+    assert!(fresh.queue[0].heard && !fresh.queue[1].heard);
     assert_eq!(fresh.pos, 12.25);
     fresh.tick(&store, &mut []);
     assert!(fresh.local.is_none() && fresh.spotify.is_none());

@@ -66,7 +66,7 @@ pub fn planner_track(t: &Track, duration: f64) -> Value {
 
 pub enum Event {
     Position(f32),
-    Swapped(usize),
+    Swapped { index: usize, skipped: bool },
     Analyzed(usize),
     Transition(Value, Value),
     Ended,
@@ -201,6 +201,8 @@ impl Session {
     pub fn next(&mut self) -> bool {
         if self.transitioning {
             if self.main == self.front {
+                self.requested = true;
+                self.catch_up = false;
                 self.engine.command(json!({"cmd":"finish","fade":0.4}));
                 return true;
             }
@@ -391,7 +393,10 @@ impl Session {
                     {
                         self.index = b.index;
                         self.main = 1 - self.front;
-                        out.push(Event::Swapped(b.index));
+                        out.push(Event::Swapped {
+                            index: b.index,
+                            skipped: self.requested && !self.catch_up,
+                        });
                         position = 0.;
                     }
                 }
