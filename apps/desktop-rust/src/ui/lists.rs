@@ -81,6 +81,10 @@ impl Lists {
 impl Mora {
     pub(super) fn select_list(&mut self, view: View) {
         self.navigate(Page::Library);
+        self.shell.collection = Default::default();
+        if matches!(view, View::Playlist(_) | View::Smart(_)) {
+            self.shell.collection.tab = collection::Tab::Playlists;
+        }
         self.filter.clear();
         self.results = match &view {
             View::Library => vec![],

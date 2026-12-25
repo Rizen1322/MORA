@@ -61,6 +61,8 @@ pub struct Track {
     pub last_played: i64,
     #[serde(skip)]
     pub liked_at: i64,
+    #[serde(skip)]
+    pub added_at: i64,
     pub available: bool,
     #[serde(skip)]
     pub features: Option<crate::wave::Features>,
@@ -132,6 +134,7 @@ impl Track {
             plays: 0,
             last_played: 0,
             liked_at: 0,
+            added_at: 0,
             available: true,
             features: None,
             hash: String::new(),
@@ -270,7 +273,7 @@ pub fn read_legacy(
     let mut stmt=db.prepare(&format!(
         "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.genre,t.track_no,t.disc_no,
                 t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
-                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved,{year}
+                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved,{year},t.added_at
          FROM tracks t
          LEFT JOIN track_bindings b ON b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
@@ -355,6 +358,7 @@ pub fn read_legacy(
             t.liked_at = r.get(20)?;
             t.unsaved = !r.get::<_, bool>(21)?;
             t.year = r.get(22)?;
+            t.added_at = r.get(23)?;
             t.features = r
                 .get::<_, Option<String>>(18)?
                 .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));

@@ -5,7 +5,7 @@ use crate::{library::Track, store::Store, wave::Features};
 use anyhow::Result;
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs::File,
     sync::{
         Arc,
@@ -16,6 +16,7 @@ use std::{
 
 struct Job {
     hash: String,
+    manual: bool,
     cancelled: Arc<AtomicBool>,
     rx: mpsc::Receiver<Value>,
 }
@@ -28,21 +29,48 @@ impl Drop for Job {
 pub struct Scan {
     pub power: super::power::Power,
     pending: VecDeque<String>,
+    requested: HashSet<String>,
     active: Option<Job>,
 }
 impl Scan {
-    pub fn enqueue(&mut self, t: &Track) {
-        if t.available
-            && t.local_path().is_some()
-            && t.source.mixable()
-            && t.features.is_none()
-            && !t.hash.is_empty()
+    pub fn eligible(t: &Track) -> bool {
+        t.available && t.local_path().is_some() && t.source.mixable() && !t.hash.is_empty()
+    }
+
+    // An explicit library scan runs now without changing the saved idle policy.
+    // The existing analysis stays usable until its replacement is complete.
+    pub fn request(&mut self, tracks: &[Track], all: bool) {
+        let mut pending: HashSet<_> = self.pending.iter().cloned().collect();
+        for t in tracks
+            .iter()
+            .filter(|t| Self::eligible(t) && (all || t.features.is_none()))
         {
+            if self.active.as_ref().is_some_and(|job| job.hash == t.hash) {
+                continue;
+            }
+            if pending.insert(t.hash.clone()) {
+                self.pending.push_back(t.hash.clone());
+            }
+            self.requested.insert(t.hash.clone());
+        }
+    }
+
+    pub fn enqueue(&mut self, t: &Track) {
+        if Self::eligible(t) && t.features.is_none() {
             self.pending.push_back(t.hash.clone());
         }
     }
     pub fn remaining(&self) -> usize {
         self.pending.len() + usize::from(self.active.is_some())
+    }
+
+    pub fn waiting(&self, missing: usize) -> usize {
+        // Playback may already have analysed some of the idle jobs.
+        self.pending.len().min(
+            missing
+                .saturating_sub(usize::from(self.busy()))
+                .max(self.requested.len()),
+        )
     }
 
     pub fn busy(&self) -> bool {
@@ -60,6 +88,9 @@ impl Scan {
         if let Some(job) = &self.active {
             if reserved(&job.hash) {
                 self.pending.push_back(job.hash.clone());
+                if job.manual {
+                    self.requested.insert(job.hash.clone());
+                }
             } else {
                 match job.rx.try_recv() {
                     Ok(value) => {
@@ -79,21 +110,22 @@ impl Scan {
             }
             self.active = None;
         }
-        if !allow_new {
+        if !allow_new && self.requested.is_empty() {
             return Ok(());
         }
         for _ in 0..self.pending.len() {
             let hash = self.pending.pop_front().unwrap();
-            let Some(t) = tracks
-                .iter()
-                .find(|t| t.hash == hash && t.features.is_none())
-            else {
-                continue;
-            };
-            if reserved(&hash) {
+            if reserved(&hash) || !allow_new && !self.requested.contains(&hash) {
                 self.pending.push_back(hash);
                 continue;
             }
+            let manual = self.requested.remove(&hash);
+            let Some(t) = tracks
+                .iter()
+                .find(|t| t.hash == hash && (manual || t.features.is_none()))
+            else {
+                continue;
+            };
             let Some(path) = t.local_path().map(ToOwned::to_owned) else {
                 continue;
             };
@@ -113,6 +145,7 @@ impl Scan {
             });
             self.active = Some(Job {
                 hash,
+                manual,
                 cancelled,
                 rx,
             });
@@ -159,5 +192,17 @@ mod tests {
         assert!(reload[0].features.is_some());
         scan.enqueue(&reload[0]);
         assert_eq!(scan.remaining(), 0);
+        scan.request(&reload, false);
+        assert_eq!(scan.remaining(), 0);
+        scan.request(&reload, true);
+        scan.request(&reload, true);
+        assert_eq!(scan.remaining(), 1);
+        scan.tick(&mut tracks, &[], &store, false).unwrap();
+        assert!(scan.busy());
+        scan.tick(&mut tracks, &playing, &store, false).unwrap();
+        assert!(!scan.busy());
+        scan.tick(&mut tracks, &[], &store, false).unwrap();
+        assert!(scan.busy());
+        assert!(tracks[0].features.is_some());
     }
 }

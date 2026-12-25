@@ -15,6 +15,7 @@ use anyhow::Result;
 pub use ratings::REASONS;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub fn now() -> i64 {
@@ -90,16 +91,21 @@ impl Store {
         let mut tracks = vec![];
         let mut paths = self
             .db
-            .prepare("SELECT path,metadata FROM files ORDER BY added_at DESC,rowid")?;
+            .prepare("SELECT path,metadata,added_at FROM files ORDER BY added_at DESC,rowid")?;
         for row in paths.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })? {
-            let (path, raw) = row?;
+            let (path, raw, added_at) = row?;
             let cached = raw
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Track>(s).ok());
             let hash = cached.as_ref().map(|t| t.hash.clone());
-            if let Some(t) = library::file(path.clone().into(), self.dir.as_deref(), cached) {
+            if let Some(mut t) = library::file(path.clone().into(), self.dir.as_deref(), cached) {
+                t.added_at = added_at;
                 if t.available && hash.as_ref() != Some(&t.hash) {
                     self.db.execute(
                         "UPDATE files SET metadata=? WHERE path=?",
@@ -110,16 +116,18 @@ impl Store {
             }
         }
         let mut catalog = self.db.prepare(
-            "SELECT metadata FROM catalog WHERE json_valid(metadata) AND (
+            "SELECT metadata,added_at FROM catalog WHERE json_valid(metadata) AND (
                 coalesce(json_extract(metadata,'$.unsaved'),0)=0
                 OR track_id IN (SELECT track_id FROM reactions WHERE value!=0)
                 OR track_id IN (SELECT track_id FROM plays ORDER BY id DESC LIMIT 800))
                 ORDER BY added_at DESC",
         )?;
-        for entry in catalog.query_map([], |r| r.get::<_, String>(0))? {
-            if let Ok(t) = serde_json::from_str::<Track>(&entry?)
+        for entry in catalog.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (raw, added_at) = entry?;
+            if let Ok(mut t) = serde_json::from_str::<Track>(&raw)
                 && !matches!(t.source, Source::File(_))
             {
+                t.added_at = added_at;
                 tracks.push(t)
             }
         }
@@ -309,6 +317,28 @@ impl Store {
         Ok(id)
     }
 
+    pub fn hidden_tracks(&self) -> Result<HashSet<String>> {
+        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            let raw: Option<String> = db
+                .query_row("SELECT value FROM kv WHERE key='library:hidden'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(raw) = raw {
+                return Ok(serde_json::from_str(&raw)?);
+            }
+        }
+        Ok(Default::default())
+    }
+
+    pub fn set_hidden_tracks(&self, ids: &HashSet<String>) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO kv VALUES('library:hidden',?)",
+            [serde_json::to_string(ids)?],
+        )?;
+        Ok(())
+    }
+
     pub fn outbox(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .db
@@ -370,6 +400,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_list_can_be_cleared_without_writing_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = Connection::open(dir.path().join("automix.sqlite")).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE kv(key,value);INSERT INTO kv VALUES('library:hidden','[\"one\"]');",
+            )
+            .unwrap();
+        let db = Store::open(Some(dir.path().into())).unwrap();
+        assert!(db.hidden_tracks().unwrap().contains("one"));
+        db.set_hidden_tracks(&HashSet::new()).unwrap();
+        assert!(db.hidden_tracks().unwrap().is_empty());
+        assert_eq!(
+            legacy
+                .query_row("SELECT value FROM kv", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "[\"one\"]"
+        );
+    }
     #[test]
     fn connect_id_is_random_per_profile_and_survives_restarts() {
         let dir = tempfile::tempdir().unwrap();

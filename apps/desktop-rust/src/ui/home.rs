@@ -71,7 +71,11 @@ impl Home {
         let mut home = Self::default();
         let mut albums = HashSet::new();
         let mut played = Vec::new();
-        for t in app.tracks.iter().filter(|t| t.collected()) {
+        for t in app
+            .tracks
+            .iter()
+            .filter(|t| t.collected() && !app.shell.hidden.contains(&t.id))
+        {
             home.total += 1;
             if t.reaction > 0 {
                 home.likes += 1;
@@ -109,7 +113,8 @@ impl Home {
         if home.total != 0 {
             home.mix = app.local_wave(&[], false);
             let mut ids = HashSet::new();
-            home.mix.retain(|t| ids.insert(t.id.clone()));
+            home.mix
+                .retain(|t| !app.shell.hidden.contains(&t.id) && ids.insert(t.id.clone()));
         }
         home
     }
@@ -343,7 +348,11 @@ impl Mora {
         }
         ui.add_space(26.);
         if section(ui, title, "Показать все") {
-            self.navigate(target);
+            if shelf == Shelf::Album {
+                self.open_tab(collection::Tab::Albums)
+            } else {
+                self.navigate(target)
+            }
             return;
         }
         ui.add_space(17.);
@@ -399,16 +408,7 @@ impl Mora {
         } else if let Some(i) = play {
             if shelf == Shelf::Album {
                 let t = &items[i];
-                let mut album: Vec<_> = self
-                    .tracks
-                    .iter()
-                    .filter(|s| {
-                        s.collected() && s.album == t.album && album_artist(s) == album_artist(t)
-                    })
-                    .cloned()
-                    .collect();
-                album.sort_by_key(|s| (s.disc_no, s.track_no));
-                self.player.start(album, 0)
+                self.open_album(t.album.clone(), album_artist(t).into());
             } else {
                 self.player.start(items.clone(), i)
             }
@@ -528,10 +528,8 @@ impl Mora {
             }
         }
         if let Some((i, page)) = go {
-            if i == 2
-                && let Some(p) = self.shell.playlists.first()
-            {
-                self.select_list(lists::View::Playlist(p.clone()));
+            if i == 2 {
+                self.open_tab(collection::Tab::Playlists);
             } else {
                 self.navigate(page);
             }

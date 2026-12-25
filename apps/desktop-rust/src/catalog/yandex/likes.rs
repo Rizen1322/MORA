@@ -126,9 +126,11 @@ impl Mora {
             t.unsaved = false;
             t.reaction = 1;
             t.liked_at = started - i as i64;
+            t.added_at = t.liked_at;
             changed.push(t);
         }
         self.store.save_yandex_likes(&changed)?;
+        self.shell.home_stamp = None;
         let likes: HashMap<_, _> = changed
             .iter()
             .map(|t| (t.id.as_str(), t.liked_at))

@@ -1,4 +1,5 @@
 use super::*;
+mod collection;
 mod controls;
 mod dock;
 mod home;
@@ -51,12 +52,17 @@ fn time(seconds: f32) -> String {
     let s = seconds as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }
-fn visible_rows(ui: &mut Ui, w: f32, len: usize) -> impl Iterator<Item = (usize, Rect)> + use<> {
-    let pitch = 60. + ui.spacing().item_spacing.y;
+fn visible_rows(
+    ui: &mut Ui,
+    w: f32,
+    len: usize,
+    h: f32,
+) -> impl Iterator<Item = (usize, Rect)> + use<> {
+    let pitch = h + ui.spacing().item_spacing.y;
     let height = if len == 0 {
         0.
     } else {
-        pitch * (len - 1) as f32 + 60.
+        pitch * (len - 1) as f32 + h
     };
     let top = if len == 0 {
         Pos2::ZERO
@@ -66,7 +72,7 @@ fn visible_rows(ui: &mut Ui, w: f32, len: usize) -> impl Iterator<Item = (usize,
     let clip = ui.clip_rect();
     let start = ((clip.top() - top.y) / pitch).floor() as usize;
     let end = ((clip.bottom() - top.y) / pitch).ceil() as usize;
-    (start..end.min(len)).map(move |i| (i, rect(top + vec2(0., pitch * i as f32), w, 60.)))
+    (start..end.min(len)).map(move |i| (i, rect(top + vec2(0., pitch * i as f32), w, h)))
 }
 
 impl Mora {
@@ -112,30 +118,18 @@ impl Mora {
         let w = ui.available_width();
         let spotify = self.page == Page::Spotify;
         let online = matches!(self.page, Page::Online(_));
-        let title = match self.page {
-            Page::Library => "Медиатека",
-            Page::Favorites => "Любимое",
-            Page::Spotify => "Spotify",
-            _ => "Поиск",
-        };
+        let title = if spotify { "Spotify" } else { "Поиск" };
         let r = row(ui, w, 42.);
         bold(ui, r.left_center(), title, 32., WHITE, w);
         ui.add_space(12.);
-        let query = if spotify || online {
-            &mut self.query
-        } else {
-            &mut self.filter
-        };
         let mut submit = false;
         ui.horizontal_wrapped(|ui| {
             let response = ui.add(
-                TextEdit::singleline(query)
+                TextEdit::singleline(&mut self.query)
                     .hint_text(if spotify {
                         "Поиск в Spotify или ссылка"
-                    } else if online {
-                        "Что хотите послушать?"
                     } else {
-                        "Поиск по медиатеке"
+                        "Что хотите послушать?"
                     })
                     .font(FontId::proportional(15.))
                     .margin(Margin::symmetric(13, 9))
@@ -154,7 +148,7 @@ impl Mora {
             self.request();
         }
         ui.add_space(8.);
-        if online || spotify {
+        {
             ui.horizontal_wrapped(|ui| {
                 for (page, name) in [
                     (Page::Online(Catalog::Yandex), "Яндекс Музыка"),
@@ -203,9 +197,6 @@ impl Mora {
                 ui.label(&self.status);
             }
         }
-        if self.page == Page::Library {
-            self.library_menu(ui);
-        }
         if self.page == Page::Spotify {
             self.spotify_controls(ui);
             ui.add_space(12.);
@@ -248,36 +239,17 @@ impl Mora {
     }
     fn content(&mut self, ui: &mut Ui, page: Page) {
         let w = ui.available_width();
-        let filter = self.filter.to_lowercase();
-        let list = match page {
-            Page::Spotify | Page::Online(_) => &self.results,
-            Page::Library if self.lists.has_selection() => &self.results,
-            Page::Queue => &self.player.queue,
-            _ => &self.tracks,
+        let visible = if page == Page::Queue {
+            &self.player.queue
+        } else {
+            &self.results
         };
-        let collection = page == Page::Home || page == Page::Library && !self.lists.has_selection();
-        let visible: Vec<_> = list
-            .iter()
-            .filter(|t| {
-                if collection && !t.collected() || page == Page::Favorites && t.reaction <= 0 {
-                    return false;
-                }
-                matches!(page, Page::Queue | Page::Spotify | Page::Online(_))
-                    || filter.is_empty()
-                    || t.title.to_lowercase().contains(&filter)
-                    || t.artist.to_lowercase().contains(&filter)
-            })
-            .collect();
         let mut play = None;
         let mut action = None;
-        if visible.is_empty() && !matches!(page, Page::Spotify | Page::Online(_)) {
-            ui.label(if page == Page::Queue {
-                "Очередь пуста"
-            } else {
-                "Нет треков"
-            });
+        if visible.is_empty() && page == Page::Queue {
+            ui.label("Очередь пуста");
         }
-        for (i, r) in visible_rows(ui, w, visible.len()) {
+        for (i, r) in visible_rows(ui, w, visible.len(), 60.) {
             let t = &visible[i];
             let active = if page == Page::Queue {
                 i == self.player.index
@@ -301,21 +273,15 @@ impl Mora {
                     ui.menu_button("Убрать из плейлиста Spotify", |ui| {
                         ui.label("Если трек повторяется, исчезнут все его копии в этом плейлисте.");
                         if ui.button("Убрать все вхождения").clicked() {
-                            action = Some(((*t).clone(), controls::Action::SpotifyRemove));
+                            action = Some((t.clone(), controls::Action::SpotifyRemove));
                             ui.close_menu();
                         }
                     });
                 }
-                if page == Page::Library
-                    && self.filter.is_empty()
-                    && let Some(cmd) = self.lists.entry_menu(ui, &self.results, i)
-                {
-                    action = Some(((*t).clone(), cmd));
-                }
                 if let Some(cmd) =
                     controls::actions(ui, t, &self.player, (page == Page::Queue).then_some(i))
                 {
-                    action = Some(((*t).clone(), cmd));
+                    action = Some((t.clone(), cmd));
                 }
             });
             if !t.reason.is_empty() {
@@ -395,7 +361,7 @@ impl Mora {
             } else if page == Page::Queue {
                 self.player.jump(i);
             } else {
-                self.player.start(visible.into_iter().cloned().collect(), i);
+                self.player.start(visible.clone(), i);
                 if page == Page::Spotify {
                     self.player.tail = self.sp.cursor.clone().map(spotify::Tail::new);
                 }

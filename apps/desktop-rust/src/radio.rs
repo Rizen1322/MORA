@@ -120,21 +120,23 @@ impl Mora {
             .tracks
             .iter()
             .filter(|t| {
-                t.cached.is_none()
-                    && match t.source {
-                        Source::File(_) => false,
-                        Source::Spotify(_) => offline || self.player.native().is_none(),
-                        Source::Remote(Catalog::Yandex, _) => {
-                            offline || self.store.accounts.yandex.is_none()
+                self.shell.hidden.contains(&t.id)
+                    || t.cached.is_none()
+                        && match t.source {
+                            Source::File(_) => false,
+                            Source::Spotify(_) => offline || self.player.native().is_none(),
+                            Source::Remote(Catalog::Yandex, _) => {
+                                offline || self.store.accounts.yandex.is_none()
+                            }
+                            Source::Remote(Catalog::Subsonic, ref id) => {
+                                offline
+                                    || scope.as_ref().is_none_or(|s| !subsonic::on_server(s, id))
+                            }
+                            Source::Remote(Catalog::Jamendo, _) => {
+                                offline || self.store.accounts.jamendo.is_none()
+                            }
+                            _ => offline,
                         }
-                        Source::Remote(Catalog::Subsonic, ref id) => {
-                            offline || scope.as_ref().is_none_or(|s| !subsonic::on_server(s, id))
-                        }
-                        Source::Remote(Catalog::Jamendo, _) => {
-                            offline || self.store.accounts.jamendo.is_none()
-                        }
-                        _ => offline,
-                    }
             })
             .map(|t| t.id.clone())
             .collect();

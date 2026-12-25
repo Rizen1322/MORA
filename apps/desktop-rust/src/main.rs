@@ -268,6 +268,7 @@ impl Mora {
         let mut item = known.unwrap_or(t).clone();
         item.clear_queue_context();
         item.unsaved = !save;
+        item.added_at = store::now();
         if let Err(e) = self.store.remember(&item) {
             self.player.error = e.to_string();
             return false;
@@ -636,7 +637,8 @@ impl eframe::App for Mora {
                 {
                     self.player.error = e.to_string();
                 }
-                for track in &batch {
+                for track in &mut batch {
+                    track.added_at = job.at;
                     self.scan.enqueue(track);
                 }
                 let slot = job.count.min(self.tracks.len());

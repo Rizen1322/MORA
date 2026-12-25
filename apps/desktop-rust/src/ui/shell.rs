@@ -5,6 +5,8 @@ pub struct Shell {
     history: Vec<Page>,
     cursor: usize,
     pub(super) playlists: Vec<Playlist>,
+    pub(super) collection: collection::Browser,
+    pub(crate) hidden: std::collections::HashSet<String>,
     pub(super) focus_search: bool,
     pub(super) last_source: Catalog,
     pub collapsed: bool,
@@ -23,6 +25,8 @@ impl Shell {
             history: vec![Page::Home],
             cursor: 0,
             playlists: db.playlists().unwrap_or_default(),
+            collection: Default::default(),
+            hidden: db.hidden_tracks().unwrap_or_default(),
             focus_search: false,
             last_source: Catalog::YouTube,
             collapsed: settings["sidebarCollapsed"] == true,
@@ -45,6 +49,7 @@ impl Shell {
         if from != to {
             self.focus_search = false;
             self.wave_autostart = false;
+            self.collection = Default::default();
         }
         if Some(&to) == self.history.get(self.cursor) {
             return;
@@ -174,7 +179,12 @@ impl Mora {
                 let area = panel.shrink2(vec2(5., 10.));
                 ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
                     ui.set_clip_rect(area);
-                    let name = if self.page == Page::Spotify {
+                    let name = if self.page == Page::Library {
+                        format!(
+                            "{:?}-{:?}",
+                            self.shell.collection.tab, self.shell.collection.group
+                        )
+                    } else if self.page == Page::Spotify {
                         format!("{:?}", self.sp.current)
                     } else {
                         String::new()
@@ -208,6 +218,7 @@ impl Mora {
                                 }
                                 match self.page {
                                     Page::Home => self.home(ui),
+                                    Page::Library | Page::Favorites => self.collection_page(ui),
                                     Page::Stats => self.stats(ui),
                                     Page::Settings => self.settings_page(ui),
                                     Page::Import => self.import_page(ui),

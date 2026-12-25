@@ -289,7 +289,7 @@ impl Mora {
         let w = ui.available_width() - 12.;
         let mut selection = None;
         let mut save = None;
-        for (i, r) in visible_rows(ui, w, self.sp.collections.len()) {
+        for (i, r) in visible_rows(ui, w, self.sp.collections.len(), 60.) {
             let c = &self.sp.collections[i];
             let response = control(ui, r, ("collection", i), PANEL);
             if response.clicked() {
