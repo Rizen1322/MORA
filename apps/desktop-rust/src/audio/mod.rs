@@ -244,7 +244,9 @@ impl Session {
             self.dirty = true;
             return Ok(());
         }
-        if p["method"] == "gapless" && !self.requested {
+        // Exact album joins use the decoded frame count, avoiding millisecond
+        // rounding. A planned fade before a short gap must retain its exit.
+        if p["method"] == "gapless" && p["duration"].as_f64() == Some(0.) && !self.requested {
             p["aExit"] = json!(a.pcm.as_ref().unwrap().seconds());
         }
         let armed = plan_to_armed(&p, RATE, &a.token, &b.token)?;

@@ -8,7 +8,11 @@ use mora_audio::{
 use rodio::OutputStreamBuilder;
 use serde_json::{Value, json};
 use std::{
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -16,6 +20,8 @@ use std::{
 struct Output {
     frames: rtrb::Consumer<[f32; 2]>,
     right: Option<f32>,
+    empty: usize,
+    missed: Arc<AtomicUsize>,
 }
 impl Iterator for Output {
     type Item = f32;
@@ -23,7 +29,19 @@ impl Iterator for Output {
         if let Some(r) = self.right.take() {
             return Some(r);
         }
-        let [l, r] = self.frames.pop().unwrap_or_default();
+        let [l, r] = match self.frames.pop() {
+            Ok(frame) => {
+                if self.empty > 0 {
+                    self.missed
+                        .fetch_add(std::mem::take(&mut self.empty), Ordering::Relaxed);
+                }
+                frame
+            }
+            Err(_) => {
+                self.empty += 1;
+                [0.; 2]
+            }
+        };
         self.right = Some(r);
         Some(l)
     }
@@ -177,16 +195,39 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
             }
         }
     });
-    let (mut output, frames) = rtrb::RingBuffer::new(4096);
-    let mut stream = OutputStreamBuilder::open_default_stream().map_err(|e| e.to_string())?;
+    const CAPACITY: usize = 6144;
+    let (mut output, frames) = rtrb::RingBuffer::new(CAPACITY);
+    let mut stream = OutputStreamBuilder::from_default_device()
+        .and_then(|b| {
+            b.with_buffer_size(rodio::cpal::BufferSize::Fixed(4096))
+                .open_stream()
+        })
+        .or_else(|_| OutputStreamBuilder::open_default_stream())
+        .map_err(|e| e.to_string())?;
+    let diagnostic = std::env::var_os("MORA_AUDIO_TRACE").is_some();
+    if diagnostic {
+        eprintln!(
+            "audio device {:?}, queue {CAPACITY} frames",
+            stream.config()
+        );
+    }
     stream.log_on_drop(false);
+    let missed = Arc::new(AtomicUsize::new(0));
     stream.mixer().add(Output {
         frames,
         right: None,
+        empty: 0,
+        missed: missed.clone(),
     });
+    let (render_tx, render_rx) = mpsc::channel();
+    let mut has_pcm = false;
+    let mut ending = None;
+    let mut drained = None;
     let (mut l, mut r) = ([0.; 512], [0.; 512]);
     loop {
-        let delay = if !renderer.mixer.transport_running() {
+        let delay = if !has_pcm && renderer.mixer.transport_running() {
+            Duration::from_millis(1)
+        } else if !renderer.mixer.transport_running() {
             Duration::from_millis(10)
         } else if output.slots() < 512 {
             Duration::from_millis(3)
@@ -202,10 +243,41 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
             renderer.apply(cmd)?
         }
         for data in buffers.try_iter() {
-            renderer.mixer.prepared_command(data)?
+            renderer.mixer.prepared_command(data)?;
+            has_pcm = true;
         }
-        renderer.pending(events, &reader)?;
-        if renderer.mixer.transport_running() && output.slots() >= 512 {
+        renderer.pending(&render_tx, &reader)?;
+        for event in render_rx.try_iter() {
+            if diagnostic && event["type"] == "underrun" {
+                eprintln!("PCM input underrun");
+            }
+            if event["type"] == "ended" && !renderer.mixer.transport_running() {
+                ending = Some(event);
+            } else {
+                events.send(event).map_err(|_| "player closed")?;
+            }
+        }
+        if diagnostic {
+            let count = missed.swap(0, Ordering::Relaxed);
+            if count > 0 {
+                eprintln!("audio queue resumed after {count} empty frames");
+            }
+        }
+        // The UI closes the device at EOF. Keep it alive until both the ring
+        // and the device callback have played the last block.
+        if ending.is_some() && output.slots() == CAPACITY {
+            let at = drained.get_or_insert_with(std::time::Instant::now);
+            if at.elapsed() >= Duration::from_secs_f64(4096. / stream.config().sample_rate() as f64)
+            {
+                events
+                    .send(ending.take().unwrap())
+                    .map_err(|_| "player closed")?;
+                drained = None;
+            }
+        }
+        if has_pcm && renderer.mixer.transport_running() && output.slots() >= 512 {
+            ending = None;
+            drained = None;
             renderer.mixer.process(&mut l, &mut r);
             for (&left, &right) in l.iter().zip(&r) {
                 output
