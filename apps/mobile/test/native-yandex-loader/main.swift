@@ -23,6 +23,7 @@ final class NativeMediaHTTP {
     var stale = false
     var missing = false
     var requests = 0
+    var lastTimeout = 0.0
     var stallNext: AsyncStream<Void>.Continuation?
 
     func data(_ url: URL, headers: [String: String] = [:], limit: Int = 0, ticket: NativePreparationTicket,
@@ -30,6 +31,7 @@ final class NativeMediaHTTP {
         precondition(url.path == "/tracks/103:10/download-info")
         precondition(headers["Authorization"] == "OAuth fixture")
         requests += 1
+        lastTimeout = timeout
         if let started = stallNext {
             stallNext = nil
             started.yield(())
@@ -58,10 +60,10 @@ Task {
         let dir = FileManager.default.temporaryDirectory
         let file = dir.appendingPathComponent(UUID().uuidString)
         let mirror = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/tracks/103"
-        func check(_ substitutes: [String], _ quality: String, _ expected: String) async throws {
+        func check(_ substitutes: [String], _ quality: String, _ expected: String, sink: ((Data) -> Void)? = nil) async throws {
             defer { try? FileManager.default.removeItem(at: file) }
             let source: [String: Any] = ["kind": "yandex", "externalId": "103:10", "substitutes": substitutes, "quality": quality]
-            let media = try await loader.load(source, to: file, folder: dir, ticket: NativePreparationTicket())
+            let media = try await loader.load(source, to: file, folder: dir, ticket: NativePreparationTicket(), sink: sink)
             let value = try String(contentsOf: media, encoding: .utf8)
             precondition(value == expected)
         }
@@ -83,7 +85,7 @@ Task {
         try await check([], "high", "320")
         try await check([], "economy", "128")
         try await check([], "lossless", "900")
-        precondition(http.requests == 5)
+        precondition(http.requests == 5 && http.lastTimeout == 12)
         UserDefaults.standard.set("high", forKey: "mora.yandex.quality")
         await loader.warmYandex("103:10", ticket: NativePreparationTicket())
         await loader.warmYandex("103:10", ticket: NativePreparationTicket())
@@ -102,10 +104,10 @@ Task {
         let warm = Task { await loader.warmYandex("103:10", ticket: NativePreparationTicket()) }
         for await _ in started { break }
         let tap = ProcessInfo.processInfo.systemUptime
-        try await check([], "high", "320")
-        precondition(ProcessInfo.processInfo.systemUptime - tap < 2 && http.requests == 11)
+        try await check([], "high", "320", sink: { _ in })
+        precondition(ProcessInfo.processInfo.systemUptime - tap < 2 && http.requests == 11 && http.lastTimeout == 3)
         await warm.value
-        print("Native loader: mirror, HTTP 404, missing substitute and quality selection passed")
+        print("Native loader: mirror, quality selection, prefix reuse and stalled prefetch passed")
         exit(0)
     } catch { fatalError(error.localizedDescription) }
 }
