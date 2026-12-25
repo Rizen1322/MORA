@@ -4,6 +4,7 @@ use crate::{
     library::{self, ANALYZER, Source, Track},
     wave::{Features, Play},
 };
+mod lyrics;
 mod playlists;
 mod queue;
 pub use playlists::{Change, Playlist};

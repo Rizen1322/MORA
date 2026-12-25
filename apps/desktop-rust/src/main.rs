@@ -5,6 +5,7 @@ mod credentials;
 mod discord;
 use catalog::Catalog;
 mod library;
+mod lyrics;
 #[rustfmt::skip]
 #[path = "../../desktop-tauri/src-tauri/src/profile.rs"]
 mod profile;
@@ -37,6 +38,7 @@ struct Mora {
     page: Page,
     tracks: Vec<Track>,
     lists: ui::Lists,
+    lyrics: ui::Lyrics,
     scan: audio::Scan,
     imports: std::collections::VecDeque<library::Import>,
     picker: Option<mpsc::Receiver<Vec<std::path::PathBuf>>>,
@@ -116,6 +118,7 @@ impl Mora {
             page: Page::Home,
             tracks,
             lists: Default::default(),
+            lyrics: Default::default(),
             scan,
             imports,
             picker: None,
@@ -476,6 +479,10 @@ impl eframe::App for Mora {
             self.play_pause()
         }
         self.draw(ctx);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+            self.lyrics.open = !self.lyrics.open;
+        }
+        self.lyrics.show(ctx, &self.store, &mut self.player);
         if self.sound_open {
             self.sound_panel(ctx);
         }

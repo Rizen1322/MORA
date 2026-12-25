@@ -1,6 +1,8 @@
 use super::*;
 mod controls;
 mod lists;
+mod words;
+pub use words::Lyrics;
 mod service;
 mod sound;
 use egui_phosphor::regular as icon;
@@ -550,6 +552,18 @@ impl Mora {
         ui.painter()
             .hline(r.x_range(), r.top(), Stroke::new(1_f32, CARD));
         if let Some(t) = self.player.current() {
+            if ui
+                .interact(
+                    rect(p - vec2(0., 31.), r.width() * 0.26 - 22., 62.),
+                    ui.id().with("lyrics"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("Текст песни · Ctrl+L")
+                .clicked()
+            {
+                self.lyrics.open = !self.lyrics.open;
+            }
             cover(ui, t, p - vec2(0., 31.), 62.);
             label(
                 ui,

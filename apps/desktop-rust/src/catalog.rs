@@ -117,7 +117,7 @@ impl Accounts {
     }
 }
 
-fn client() -> Result<Client> {
+pub(crate) fn client() -> Result<Client> {
     Ok(Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
@@ -142,7 +142,7 @@ async fn send(request: RequestBuilder) -> Result<Response> {
 async fn fetch(r: RequestBuilder) -> Result<Value> {
     read_json(send(r).await?).await
 }
-async fn read_json(mut res: Response) -> Result<Value> {
+pub(crate) async fn read_json(mut res: Response) -> Result<Value> {
     ensure!(
         res.status().is_success(),
         "Источник запросил перенаправление"
