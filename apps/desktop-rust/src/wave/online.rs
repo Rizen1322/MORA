@@ -7,6 +7,10 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use std::collections::{HashMap, HashSet};
+use tokio::{
+    task::JoinSet,
+    time::{Duration, Instant, timeout_at},
+};
 
 fn normalize(s: &str) -> String {
     s.to_lowercase()
@@ -292,7 +296,7 @@ async fn station(kind: Catalog, seed: &Track, accounts: &Accounts) -> Result<(Tr
     Ok((first, related))
 }
 pub async fn candidates(accounts: &Accounts, seeds: &[Track]) -> Result<(Vec<Track>, Vec<Track>)> {
-    let mut jobs = tokio::task::JoinSet::new();
+    let mut jobs = JoinSet::new();
     for (i, t) in seeds.iter().take(3).enumerate() {
         for kind in [Catalog::Music, Catalog::SoundCloud] {
             if kind == Catalog::SoundCloud && (i == 2 || accounts.soundcloud.is_none()) {
@@ -303,9 +307,26 @@ pub async fn candidates(accounts: &Accounts, seeds: &[Track]) -> Result<(Vec<Tra
             jobs.spawn(async move { (i, kind, station(kind, &seed, &accounts).await) });
         }
     }
+    merge_stations(jobs, Duration::from_secs(10)).await
+}
+
+type StationResult = (usize, Catalog, Result<(Track, Vec<Track>)>);
+
+async fn merge_stations(
+    mut jobs: JoinSet<StationResult>,
+    budget: Duration,
+) -> Result<(Vec<Track>, Vec<Track>)> {
+    // Keep what already arrived if one provider stalls. Leave time to rank
+    // the pool before the outer radio request falls back to local playback.
+    let mut deadline = Instant::now() + budget;
     let mut batches = vec![];
-    while let Some(Ok((i, kind, batch))) = jobs.join_next().await {
-        if let Ok((first, items)) = batch {
+    while let Ok(Some(outcome)) = timeout_at(deadline, jobs.join_next()).await {
+        if let Ok((i, kind, Ok((first, items)))) = outcome
+            && !items.is_empty()
+        {
+            if batches.is_empty() {
+                deadline = deadline.min(Instant::now() + Duration::from_millis(1500));
+            }
             batches.push((i, kind, first, items))
         }
     }
@@ -336,6 +357,29 @@ pub async fn candidates(accounts: &Accounts, seeds: &[Track]) -> Result<(Vec<Tra
 mod tests {
     use super::*;
     use crate::wave::Features;
+    #[tokio::test]
+    async fn stalled_station_cannot_discard_the_other_services_results() {
+        let mut jobs = JoinSet::new();
+        jobs.spawn(std::future::pending());
+        jobs.spawn(async { (1, Catalog::SoundCloud, Err(anyhow::anyhow!("offline"))) });
+        jobs.spawn(async {
+            let t = Track::new(
+                "one".into(),
+                Source::Remote(Catalog::Music, "abcdefghijk".into()),
+                "Sample".into(),
+            );
+            (0, Catalog::Music, Ok((t.clone(), vec![t])))
+        });
+        let (seeds, tracks) = tokio::time::timeout(
+            Duration::from_secs(1),
+            merge_stations(jobs, Duration::from_millis(50)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(seeds[0].id, "one");
+        assert_eq!(tracks[0].id, "one");
+    }
     #[test]
     fn native_radio_matches_three_reference_orders() {
         let all: Vec<_> = (0..36)
