@@ -12,6 +12,21 @@ impl Drop for Login {
         self.task.abort();
     }
 }
+// Playback owns its own cursor. Changing screens or searching must not replace the current queue.
+pub struct Tail {
+    cursor: Option<Cursor>,
+    pending: Option<Receiver<Result<Items, String>>>,
+    visited: std::collections::HashSet<String>,
+}
+impl Tail {
+    pub fn new(cursor: Cursor) -> Self {
+        Self {
+            cursor: Some(cursor),
+            pending: None,
+            visited: Default::default(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Browser {
@@ -138,6 +153,7 @@ impl Mora {
         });
     }
     pub fn poll_spotify(&mut self) {
+        self.poll_spotify_queue();
         if let Some(rx) = &self.sp.fetching {
             let result = rx.try_recv();
             if !matches!(result, Err(TryRecvError::Empty)) {
@@ -198,6 +214,53 @@ impl Mora {
                     self.player.error = error;
                 }
             }
+        }
+    }
+    fn poll_spotify_queue(&mut self) {
+        let p = &mut self.player;
+        let (Some(tail), Some(sp)) = (&mut p.tail, &p.spotify) else {
+            return;
+        };
+        if p.queue.is_empty() {
+            p.tail = None;
+            return;
+        }
+        if let Some(rx) = &tail.pending {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(Ok(mut page)) => {
+                    tail.pending = None;
+                    tail.cursor = page.next;
+                    if tail.cursor.is_none() {
+                        p.tail = None;
+                    }
+                    self.apply_local_state(&mut page.tracks);
+                    self.player.queue.extend(page.tracks);
+                }
+                result => {
+                    p.error = match result {
+                        Ok(Err(e)) => e,
+                        _ => "Не удалось продолжить очередь Spotify".into(),
+                    };
+                    p.tail = None;
+                }
+            }
+            return;
+        }
+        if p.dormant || p.paused || p.queue.len().saturating_sub(p.index) > 12 {
+            return;
+        }
+        if let Some(cursor) = tail.cursor.take() {
+            if !tail.visited.insert(cursor.path.clone()) {
+                p.tail = None;
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            tail.pending = Some(rx);
+            let api = sp.api.clone();
+            tokio::spawn(async move {
+                let _ = tx.send(api.next_playable(cursor).await.map_err(|e| e.to_string()));
+            });
         }
     }
     pub fn browse_spotify(&mut self, view: View, more: bool, push: bool) {

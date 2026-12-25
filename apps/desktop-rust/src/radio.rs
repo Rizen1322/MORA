@@ -270,10 +270,23 @@ impl Mora {
             && self.wave_settings.continue_radio
             && !self.player.auto_radio_checked
             && left == 1
-            && !self.player.streaming()
+            && self.player.tail.is_none()
+            && (!self.player.streaming()
+                || self.player.native().is_some_and(|n| n.queue_end.is_some())
+                    && self.player.remote().is_none()
+                    && self
+                        .player
+                        .spotify
+                        .as_ref()
+                        .is_some_and(|s| s.repeat == crate::spotify::Repeat::Off && !s.shuffle))
         {
             self.player.auto_radio_checked = true;
-            self.player.radio = Some(Session::new(Choice::default()));
+            let mut choice = Choice::default();
+            if self.player.streaming() {
+                choice.channel = Channel::Spotify;
+                choice.seed = self.player.current().cloned();
+            }
+            self.player.radio = Some(Session::new(choice));
         }
         let Some(mut radio) = self.player.radio.take() else {
             return;

@@ -97,7 +97,7 @@ pub struct Collection {
 }
 #[derive(Clone, Debug)]
 pub struct Cursor {
-    path: String,
+    pub(super) path: String,
     kind: Kind,
     parent: Option<Collection>,
 }
@@ -234,6 +234,28 @@ fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
     Ok(page)
 }
 impl Api {
+    pub(super) async fn next_playable(&self, mut cursor: Cursor) -> Result<Page> {
+        // Regional restrictions and unavailable local entries can leave a whole page empty.
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            ensure!(
+                visited.len() < 10 && visited.insert(cursor.path.clone()),
+                "Некорректная страница Spotify"
+            );
+            let mut page = self.browse(&View::Saved, Some(cursor)).await?;
+            if page
+                .next
+                .as_ref()
+                .is_some_and(|c| visited.contains(&c.path))
+            {
+                page.next = None;
+            }
+            if !page.tracks.is_empty() || page.next.is_none() {
+                return Ok(page);
+            }
+            cursor = page.next.unwrap();
+        }
+    }
     pub async fn browse(&self, view: &View, cursor: Option<Cursor>) -> Result<Page> {
         if let Some(c) = cursor {
             let data = self.get(&c.path, &[]).await?;

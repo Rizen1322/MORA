@@ -3,6 +3,7 @@
 mod api;
 mod browser;
 pub use browser::Browser;
+pub use browser::Tail;
 mod auth;
 mod catalog;
 mod device;

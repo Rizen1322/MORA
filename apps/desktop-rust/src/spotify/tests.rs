@@ -96,6 +96,29 @@ pub(super) async fn fixture(
 }
 
 #[tokio::test]
+async fn long_queue_continues_across_empty_pages_without_looping_or_losing_duplicates() {
+    let (api, server) = fixture(vec![
+        (
+            200,
+            json!({"items":[item(FIRST)],"next":"/v1/me/tracks?offset=50"}),
+        ),
+        (
+            200,
+            json!({"items":[{"track":null}],"next":"/v1/me/tracks?offset=100"}),
+        ),
+        (
+            200,
+            json!({"items":[item(SECOND),item(SECOND)],"next":"/v1/me/tracks?offset=100"}),
+        ),
+    ])
+    .await;
+    let first = api.browse(&View::Saved, None).await.unwrap();
+    let page = api.next_playable(first.next.unwrap()).await.unwrap();
+    assert_eq!(page.tracks.len(), 2);
+    assert!(page.next.is_none());
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+#[tokio::test]
 async fn service_search_and_both_playlist_formats() {
     let (api,server)=fixture(vec![
         (200,json!({"tracks":{"items":[item(FIRST)],"next":"/v1/search?offset=10"}})),

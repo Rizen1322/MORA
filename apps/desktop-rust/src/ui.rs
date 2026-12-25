@@ -510,6 +510,9 @@ impl Mora {
                 self.player.jump(i);
             } else {
                 self.player.start(visible.into_iter().cloned().collect(), i);
+                if self.page == Page::Spotify {
+                    self.player.tail = self.sp.cursor.clone().map(spotify::Tail::new);
+                }
             }
         }
     }

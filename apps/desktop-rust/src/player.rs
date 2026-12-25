@@ -19,6 +19,7 @@ pub struct Playback {
     pub pos: f32,
     pub volume: f32,
     pub spotify: Option<Spotify>,
+    pub tail: Option<crate::spotify::Tail>,
     pub error: String,
     pub radio: Option<crate::radio::Session>,
     pub auto_radio_checked: bool,
@@ -44,6 +45,7 @@ impl Playback {
             pos: 0.,
             volume: settings["volume"].as_f64().unwrap_or(0.7).clamp(0., 1.) as f32,
             spotify: None,
+            tail: None,
             error: String::new(),
             radio: None,
             auto_radio_checked: false,
@@ -126,6 +128,7 @@ impl Playback {
         self.paused = true;
     }
     pub fn stop(&mut self) {
+        self.tail = None;
         self.halt("stop");
         self.queue.clear();
         self.radio = None;
@@ -142,6 +145,7 @@ impl Playback {
         let Some(next) = queue.get(index) else { return };
         self.leave_current(&next.source, "skip");
         self.radio = None;
+        self.tail = None;
         self.shuffled = false;
         self.repeat = Default::default();
         self.queue = queue;

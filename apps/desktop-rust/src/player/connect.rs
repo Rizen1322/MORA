@@ -78,6 +78,7 @@ impl Playback {
             self.index = index;
         } else {
             // A transfer from another client owns the queue from this point.
+            self.tail = None;
             self.radio = None;
             self.queue = vec![track];
             self.index = 0;
