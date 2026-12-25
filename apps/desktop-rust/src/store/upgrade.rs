@@ -35,23 +35,6 @@ pub(super) fn before_schema(db: &Connection, dir: Option<&Path>) -> Result<()> {
 }
 
 pub(super) fn folders(mut settings: Value, legacy: Option<&Connection>) -> Result<Value> {
-    // Native previews omitted this flag when saving other Yandex preferences.
-    if settings["yandex"]["uncensored"].is_null()
-        && (settings["yandex"].is_object() || settings["yandex"].is_null())
-        && let Some(db) = legacy
-        && has_table(db, "kv")?
-    {
-        let saved: Option<String> = db
-            .query_row("SELECT value FROM kv WHERE key='settings'", [], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        if let Some(old) = saved.and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            && let Some(value) = old["yandex"]["uncensored"].as_bool()
-        {
-            settings["yandex"]["uncensored"] = json!(value);
-        }
-    }
     if settings.get("watchFolders").is_none()
         && let Some(db) = legacy
         && has_table(db, "watch_folders")?
@@ -223,23 +206,4 @@ mod tests {
         assert!(!path.join("native-before-v1.sqlite").exists());
         Ok(())
     }
-}
-
-#[test]
-fn uncensored_migrates_once_and_respects_a_later_opt_out() -> Result<()> {
-    let old = Connection::open_in_memory()?;
-    old.execute_batch(
-        r#"CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-        INSERT INTO kv VALUES('settings','{"yandex":{"uncensored":true}}');"#,
-    )?;
-    let mut store = Store::open(None)?;
-    store.legacy = Some(old);
-    store.save_settings(&json!({"yandex":{"waveFeedback":false}}))?;
-    let mut app = crate::Mora::from_store(store, String::new(), []);
-    assert!(app.player.uncensored);
-    assert!(!app.feedback.enabled);
-    app.player.uncensored = false;
-    app.save_settings();
-    assert_eq!(app.store.settings()?["yandex"]["uncensored"], false);
-    Ok(())
 }

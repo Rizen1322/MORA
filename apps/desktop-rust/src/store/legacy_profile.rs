@@ -233,33 +233,3 @@ fn existing_native_lists_overrides_and_queue_take_precedence() -> Result<()> {
     );
     Ok(())
 }
-
-#[test]
-fn restored_yandex_audio_uses_exact_recording_id_even_outside_saved_library() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    original_0524(dir.path())?;
-    let hash = "b".repeat(64);
-    let path = dir.path().join("remote/yandex").join(format!("{hash}.mp3"));
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    std::fs::write(&path, b"fixture")?;
-    let db = Connection::open(dir.path().join("automix.sqlite"))?;
-    db.execute(
-        "UPDATE tracks SET content_hash=? WHERE id='queued'",
-        [&hash],
-    )?;
-    db.execute(
-        "UPDATE track_sources SET meta=? WHERE track_id='queued'",
-        [json!({"audioOrigin":"uncensored","audioHash":hash}).to_string()],
-    )?;
-    let store = Store::open(Some(dir.path().to_owned()))?;
-    let t = store.restored_yandex("22").unwrap();
-    assert_eq!(t.cached.as_deref(), Some(path.as_path()));
-    assert_eq!(t.hash, hash);
-    assert!(store.restored_yandex("2").is_none());
-    db.execute(
-        "UPDATE track_sources SET meta='{}' WHERE track_id='queued'",
-        [],
-    )?;
-    assert!(store.restored_yandex("22").is_none());
-    Ok(())
-}

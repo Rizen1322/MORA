@@ -61,7 +61,6 @@ fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
     };
     let id = id_string(&album["id"]).map_or_else(|| base.to_owned(), |a| format!("{base}:{a}"));
     let mut t = Catalog::Yandex.track(&id, v["title"].as_str()?)?;
-    t.explicit = v["explicit"] == true || v["contentWarning"] == "explicit";
     if let Some(version) = v["version"].as_str().filter(|s| !s.trim().is_empty()) {
         t.title = format!("{} ({version})", t.title);
     }
@@ -155,11 +154,6 @@ pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Trac
     if Catalog::Yandex.valid_id(q) {
         return details(c, accounts, &[q.into()]).await;
     }
-    search_tracks(c, accounts, q).await
-}
-
-// Playback metadata must always be treated as literal text, never a link or id.
-pub(crate) async fn search_tracks(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     let v = result(api(c, accounts, reqwest::Method::GET, "search")?.query(&[
         ("text", q),
         ("type", "track"),

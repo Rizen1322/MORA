@@ -316,18 +316,6 @@ impl Mora {
                     self.import_actions(ui, false);
                 } else if yandex {
                     self.yandex_source(ui);
-                    if toggle(
-                        ui,
-                        "Антицензура",
-                        "Для треков Яндекса, включая «Мою волну», искать версию без цензуры сначала в медиатеке, затем в каталоге Яндекс Музыки. Если замены нет, играет оригинал.",
-                        &mut self.player.uncensored,
-                        true,
-                    ) {
-                        if let Some(session) = self.player.local.as_mut() {
-                            session.edition_preference_changed(&self.player.queue);
-                        }
-                        self.save_settings();
-                    }
                     if self.store.accounts.yandex.is_some() && !self.ya_account.expanded {
                         self.yandex_collection_card(ui);
                         self.yandex_options(ui);

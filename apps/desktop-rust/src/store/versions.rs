@@ -7,44 +7,6 @@ fn key(t: &Track) -> String {
 }
 
 impl Store {
-    // The old application stored the ID as either track or track:album. Its
-    // history and Wave cache can contain tracks outside the saved library.
-    pub(crate) fn restored_yandex(&self, id: &str) -> Option<Track> {
-        let dir = self.dir.as_deref()?;
-        let mut stmt = self
-            .legacy
-            .as_ref()?
-            .prepare_cached(
-                "SELECT t.content_hash,s.meta FROM track_sources s
-             JOIN tracks t ON t.id=s.track_id WHERE s.provider='yandex' AND t.status='ok'
-             AND (s.external_id=?1 OR (s.external_id>=?2 AND s.external_id<?3))
-             ORDER BY t.updated_at DESC",
-            )
-            .ok()?;
-        let mut rows = stmt
-            .query(params![id, format!("{id}:"), format!("{id};")])
-            .ok()?;
-        while let Some(row) = rows.next().ok()? {
-            let Some(meta) = row
-                .get::<_, String>(1)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            else {
-                continue;
-            };
-            if meta["audioOrigin"] != "uncensored" {
-                continue;
-            }
-            let mut t = crate::Catalog::Yandex.track(id, id)?;
-            t.hash = row.get(0).ok()?;
-            if let Some(path) = library::legacy_audio(dir, &t, &meta) {
-                t.cached = Some(path);
-                return Some(t);
-            }
-        }
-        None
-    }
-
     fn legacy_binding(&self, t: &Track) -> Result<bool> {
         let Some(db) = &self.legacy else {
             return Ok(false);

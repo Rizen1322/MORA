@@ -24,7 +24,6 @@ pub struct Playback {
     pub audition: Option<Value>,
     pub error: String,
     pub radio: Option<crate::radio::Session>,
-    pub uncensored: bool,
     pub auto_radio_checked: bool,
     end_deferred: bool,
     pub repeat: crate::spotify::Repeat,
@@ -55,7 +54,6 @@ impl Playback {
             audition: None,
             error: String::new(),
             radio: None,
-            uncensored: settings["yandex"]["uncensored"] != false,
             auto_radio_checked: false,
             end_deferred: false,
             repeat: Default::default(),
@@ -405,7 +403,6 @@ impl Playback {
             ended = true;
         }
         if !self.streaming() && !ended {
-            let editions = self.uncensored.then_some(&*library);
             let session = self.local.get_or_insert_with(|| {
                 let mut session = audio::Session::new(
                     self.index,
@@ -414,7 +411,6 @@ impl Playback {
                     self.volume,
                     &self.mix,
                     &self.sound,
-                    editions,
                 );
                 #[cfg(feature = "discord-voice")]
                 if self.voice.is_some() {
@@ -423,21 +419,15 @@ impl Playback {
                 session.audition = self.audition.clone();
                 session
             });
-            let events = match session.tick(
-                &mut self.queue,
-                store,
-                self.paused,
-                self.pos,
-                self.repeat,
-                editions,
-            ) {
-                Ok(events) => events,
-                Err(e) => {
-                    self.error = format!("Не удалось воспроизвести трек · {e}");
-                    self.stop();
-                    return None;
-                }
-            };
+            let events =
+                match session.tick(&mut self.queue, store, self.paused, self.pos, self.repeat) {
+                    Ok(events) => events,
+                    Err(e) => {
+                        self.error = format!("Не удалось воспроизвести трек · {e}");
+                        self.stop();
+                        return None;
+                    }
+                };
             for event in events {
                 match event {
                     Event::Position(pos) => {

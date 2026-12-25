@@ -84,8 +84,6 @@ pub struct Track {
     pub source: Source,
     #[serde(skip)]
     pub reaction: i8,
-    #[serde(default)]
-    pub explicit: bool,
     pub title: String,
     pub artist: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,7 +129,6 @@ impl Track {
             unsaved: false,
             entry: None,
             source,
-            explicit: false,
             title,
             album: String::new(),
             album_artist: String::new(),
@@ -225,7 +222,7 @@ pub const ANALYZER: &str = "am-analyzer-14";
 
 // Only use a complete file for this recording, never an arbitrary path or
 // a different edition carrying stale cues. The provider remains its identity.
-pub(crate) fn legacy_audio(dir: &Path, t: &Track, meta: &Value) -> Option<PathBuf> {
+fn legacy_audio(dir: &Path, t: &Track, meta: &Value) -> Option<PathBuf> {
     let Source::Remote(kind, _) = t.source else {
         return None;
     };
@@ -371,7 +368,6 @@ fn legacy_rows(
                 _ => Source::File(PathBuf::new()),
             };
             let mut t = Track::new(r.get(0)?, source, r.get(1)?);
-            t.explicit = meta["explicit"] == true || meta["contentWarning"] == "explicit";
             if matches!(t.source, Source::Remote(Catalog::SoundCloud, _)) {
                 t.soundcloud_artist = meta["artistId"]
                     .as_str()
@@ -491,9 +487,6 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
                 .get_string(&lofty::tag::ItemKey::AlbumArtist)
                 .unwrap_or_default()
                 .into();
-            t.explicit = tag
-                .get_string(&lofty::tag::ItemKey::ParentalAdvisory)
-                .is_some_and(|s| matches!(s, "1" | "4") || s.eq_ignore_ascii_case("explicit"));
             t.genre = tag.genre().unwrap_or_default().into_owned();
             t.year = tag.year();
             t.track_no = tag.track();
