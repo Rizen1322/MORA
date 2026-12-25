@@ -1,0 +1,319 @@
+use crate::{
+    Mora, Page, Reply,
+    catalog::{Catalog, yandex},
+    library::{Source, Track},
+    store,
+    wave::{self, online},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const WEAK: Duration = Duration::from_secs(12);
+const RETRY: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    #[default]
+    Own,
+    Online,
+    Yandex,
+    Spotify,
+}
+impl Channel {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Own => "Медиатека",
+            Self::Online => "Онлайн-радио",
+            Self::Yandex => "Яндекс",
+            Self::Spotify => "Spotify",
+        }
+    }
+}
+#[derive(Clone, Default)]
+pub struct Choice {
+    pub channel: Channel,
+    pub seed: Option<Track>,
+    pub focus: Option<String>,
+}
+pub struct Session {
+    pub choice: Choice,
+    pending: Option<mpsc::Receiver<Reply>>,
+    retry: Instant,
+    loading: Option<Instant>,
+}
+impl Session {
+    pub fn new(choice: Choice) -> Self {
+        Self {
+            choice,
+            pending: None,
+            retry: Instant::now(),
+            loading: None,
+        }
+    }
+}
+
+impl Mora {
+    pub fn save_settings(&mut self) {
+        let settings = serde_json::json!({"version":2,"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
+            "waveSource":self.choice.channel,"volume":self.player.volume});
+        if let Err(e) = self.store.save_settings(&settings) {
+            self.player.error = e.to_string()
+        }
+    }
+
+    pub fn local_wave(&self, queue: &[Track], offline: bool) -> Vec<Track> {
+        let session: Vec<_> = queue.iter().map(|t| t.id.clone()).collect();
+        let exclude: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|t| match t.source {
+                Source::File(_) => false,
+                Source::Spotify(_) => offline || self.player.spotify.is_none(),
+                Source::Remote(Catalog::Yandex, _) => {
+                    offline || self.store.accounts.yandex.is_none()
+                }
+                _ => offline,
+            })
+            .map(|t| t.id.clone())
+            .chain(queue.iter().rev().take(2).map(|t| t.id.clone()))
+            .collect();
+        let ctx = wave::Context {
+            settings: &self.wave_settings,
+            history: &self.history,
+            current: queue
+                .last()
+                .or_else(|| self.player.current())
+                .map(|t| t.id.as_str()),
+            session: &session,
+            exclude: &exclude,
+            now: store::now(),
+        };
+        wave::recommend(&self.tracks, ctx, if offline { 2 } else { 6 }, rand::random)
+            .into_iter()
+            .map(|p| {
+                let mut t = self.tracks[p.index].clone();
+                t.reason = format!("{} · {:.3}", p.reasons.join(", "), p.score);
+                t
+            })
+            .collect()
+    }
+    fn radio_request(&self, choice: Choice, queue: &[Track]) -> mpsc::Receiver<Reply> {
+        let (tx, rx) = mpsc::channel();
+        if choice.channel == Channel::Own {
+            let _ = tx.send(Reply::Results(Ok(self.local_wave(queue, false))));
+            return rx;
+        }
+        let accounts = self.store.accounts.clone();
+        let settings = self.wave_settings.clone();
+        let spotify = self.player.spotify.as_ref().map(|s| s.token.clone());
+        let queue = queue.to_vec();
+        let library = self.tracks.clone();
+        let cursor = self.history.first().map_or(0, |p| p.at as usize);
+        tokio::spawn(async move {
+            let load = async {
+                let mut seen: HashSet<_> = queue
+                    .iter()
+                    .flat_map(|t| [t.id.clone(), online::identity(t)])
+                    .collect();
+                let anchor = choice.seed.as_ref().or_else(|| queue.last());
+                let taste = online::Taste {
+                    library: &library,
+                    settings: &settings,
+                    recent: &queue,
+                    anchor,
+                    focus: choice.focus.as_deref(),
+                    now: store::now(),
+                };
+                let tracks = match choice.channel {
+                    Channel::Own => unreachable!(),
+                    Channel::Yandex => {
+                        let previous = queue.iter().rev().find_map(|t| t.station.as_ref());
+                        let ids: Vec<_> = queue
+                            .iter()
+                            .filter_map(|t| match &t.source {
+                                Source::Remote(Catalog::Yandex, id) => Some(id.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        let mut seeds = settings.yandex_seeds.clone();
+                        if let Some(Track {
+                            source: Source::Remote(Catalog::Yandex, id),
+                            ..
+                        }) = &choice.seed
+                        {
+                            seeds
+                                .insert(0, format!("track:{}", id.split(':').next().unwrap_or(id)));
+                        }
+                        let mut items = yandex::wave(&accounts, previous, &ids, &seeds).await?;
+                        items.retain(|t| {
+                            !library
+                                .iter()
+                                .any(|e| e.reaction < 0 && (e.id == t.id || e.source == t.source))
+                        });
+                        items
+                    }
+                    Channel::Online => {
+                        let mut seeds: Vec<_> = anchor.cloned().into_iter().collect();
+                        if choice.seed.is_none() {
+                            seeds.extend(online::seeds(&library, cursor));
+                        }
+                        anyhow::ensure!(
+                            !seeds.is_empty(),
+                            "Отметьте любимые песни или включите радио по треку"
+                        );
+                        let (resolved, pool) = online::candidates(&accounts, &seeds).await?;
+                        for t in resolved {
+                            seen.insert(t.id.clone());
+                            seen.insert(online::identity(&t));
+                        }
+                        taste.rank(pool, &seen)
+                    }
+                    Channel::Spotify => {
+                        let token = spotify.ok_or_else(|| anyhow::anyhow!("Войдите в Spotify"))?;
+                        let items = crate::spotify::search(token, String::new())
+                            .await
+                            .map_err(anyhow::Error::from_boxed)?;
+                        taste.rank(items, &seen)
+                    }
+                };
+                Ok::<_, anyhow::Error>(tracks.into_iter().take(6).collect())
+            };
+            let result = match tokio::time::timeout(WEAK, load).await {
+                Ok(r) => r.map_err(|e| e.to_string()),
+                Err(_) => Err("Слабое подключение к источнику".into()),
+            };
+            let _ = tx.send(Reply::Results(result));
+        });
+        rx
+    }
+    pub fn preview(&mut self) {
+        self.results.clear();
+        self.status = "Подбираем треки…".into();
+        self.pending = Some(self.radio_request(self.choice.clone(), &[]));
+    }
+    pub fn play_station(&mut self, t: Track, artist: bool) {
+        let channel = match t.source {
+            Source::Spotify(_) => Channel::Spotify,
+            Source::Remote(Catalog::Yandex, _) => Channel::Yandex,
+            _ => Channel::Online,
+        };
+        let choice = Choice {
+            channel,
+            focus: artist.then(|| t.artist.clone()),
+            seed: Some(t.clone()),
+        };
+        self.player.start(vec![t], 0);
+        self.player.radio = Some(Session::new(choice));
+    }
+    pub fn refill_wave(&mut self) {
+        if self.player.current().is_none() {
+            return;
+        }
+        let left = self.player.queue.len().saturating_sub(self.player.index);
+        if self.player.radio.is_none()
+            && self.wave_settings.continue_radio
+            && left == 1
+            && !self.player.streaming()
+        {
+            self.player.radio = Some(Session::new(Choice::default()));
+        }
+        let Some(mut radio) = self.player.radio.take() else {
+            return;
+        };
+        let now = Instant::now();
+        if self.player.loading()
+            && matches!(
+                self.player.current().map(|t| &t.source),
+                Some(Source::Remote(..))
+            )
+        {
+            if radio.loading.get_or_insert(now).elapsed() >= WEAK && radio.retry <= now {
+                let fallback = self.local_wave(&self.player.queue[..=self.player.index], true);
+                if !fallback.is_empty() {
+                    self.player.start(fallback, 0);
+                    radio.retry = now + RETRY;
+                    radio.pending = None;
+                    self.player.error = "Слабая сеть · играют локальные треки".into();
+                }
+            }
+        } else {
+            radio.loading = None
+        }
+        self.player.trim_history();
+        if let Some(rx) = &radio.pending {
+            let received = match rx.try_recv() {
+                Ok(Reply::Results(r)) => Some(r),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("Запрос прерван".into())),
+                _ => None,
+            };
+            if let Some(result) = received {
+                radio.pending = None;
+                match result {
+                    Ok(items) if !items.is_empty() => {
+                        self.player.queue.extend(items);
+                        radio.retry = now;
+                    }
+                    other => {
+                        let fallback = self.local_wave(&self.player.queue, true);
+                        if let Err(message) = other {
+                            self.player.error = message
+                        }
+                        self.player.queue.extend(fallback);
+                        radio.retry = now + RETRY;
+                    }
+                }
+            }
+        } else if left <= 2 {
+            if now >= radio.retry {
+                radio.pending = Some(self.radio_request(radio.choice.clone(), &self.player.queue))
+            } else if left == 1 && self.player.pos > 0. {
+                let fallback = self.local_wave(&self.player.queue, true);
+                if fallback.is_empty() {
+                    // A tiny library must not retry on every paint.
+                    return;
+                }
+                self.player.queue.extend(fallback);
+            }
+        }
+        self.player.radio = Some(radio);
+    }
+    pub fn notify_station(&self, t: &Track, event: &'static str, seconds: Option<f64>) {
+        let (Some(st), Source::Remote(Catalog::Yandex, id)) = (&t.station, &t.source) else {
+            return;
+        };
+        let accounts = self.store.accounts.clone();
+        let (st, id) = (st.clone(), id.clone());
+        tokio::spawn(async move {
+            let _ = yandex::feedback(&accounts, &st, &id, event, seconds).await;
+        });
+    }
+    pub fn yandex_login(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.yandex_login = Some(rx);
+        tokio::spawn(yandex::login(tx));
+    }
+    pub fn poll_yandex(&mut self) {
+        let Some(rx) = &self.yandex_login else { return };
+        match rx.try_recv() {
+            Ok(yandex::Login::Code(url, code)) => self.yandex_code = Some((url, code)),
+            Err(mpsc::TryRecvError::Empty) => return,
+            result => {
+                self.yandex_login = None;
+                self.yandex_code = None;
+                if let Ok(yandex::Login::Done(Ok(token))) = result {
+                    self.store.accounts.yandex = Some(token);
+                    if matches!(self.page, Page::Online(Catalog::Yandex | Catalog::Wave)) {
+                        self.request()
+                    }
+                } else {
+                    self.status = "Не удалось войти в Яндекс Музыку".into()
+                }
+            }
+        }
+    }
+}

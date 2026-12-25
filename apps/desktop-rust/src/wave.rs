@@ -1,4 +1,5 @@
 //! Native counterpart of packages/core/src/rec/wave.ts. The caller owns the session.
+pub mod online;
 use crate::library::Track;
 use mora_audio::plan::{camelot_compatibility, tempo_relation};
 use serde::{Deserialize, Serialize};

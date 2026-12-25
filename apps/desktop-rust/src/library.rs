@@ -3,14 +3,14 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     File(PathBuf),
     Spotify(String),
     Remote(Catalog, String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub id: String,
     pub album: String,
@@ -18,13 +18,22 @@ pub struct Track {
     pub genre: String,
     pub track_no: Option<u32>,
     pub disc_no: Option<u32>,
+    #[serde(skip)]
     pub plays: u32,
+    #[serde(skip)]
+    pub last_played: i64,
+    #[serde(skip)]
+    pub liked_at: i64,
     pub available: bool,
+    #[serde(skip)]
     pub features: Option<crate::wave::Features>,
     pub hash: String,
+    #[serde(skip)]
     pub reason: String,
+    #[serde(skip)]
     pub station: Option<crate::catalog::yandex::Station>,
     pub source: Source,
+    #[serde(skip)]
     pub reaction: i8,
     pub title: String,
     pub artist: String,
@@ -44,6 +53,8 @@ impl Track {
             track_no: None,
             disc_no: None,
             plays: 0,
+            last_played: 0,
+            liked_at: 0,
             available: true,
             features: None,
             hash: String::new(),
@@ -93,7 +104,7 @@ pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
     let mut stmt=db.prepare(
         "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.genre,t.track_no,t.disc_no,
                 t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
-                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary
+                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at)
          FROM tracks t
          LEFT JOIN track_bindings b ON b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
@@ -142,6 +153,8 @@ pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
         t.hash = r.get(11)?;
         t.available = r.get::<_, String>(12)? == "ok";
         t.reaction = r.get(17)?;
+        t.last_played = r.get(19)?;
+        t.liked_at = r.get(20)?;
         t.features = r
             .get::<_, Option<String>>(18)?
             .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));

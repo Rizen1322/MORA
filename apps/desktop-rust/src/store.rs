@@ -38,13 +38,24 @@ impl Store {
         db.execute_batch("
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,added_at INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS reactions(track_id TEXT PRIMARY KEY,value INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS reactions(track_id TEXT PRIMARY KEY,value INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS catalog(track_id TEXT PRIMARY KEY,metadata TEXT NOT NULL,added_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY,track_id TEXT NOT NULL,started_at INTEGER NOT NULL,played_ms INTEGER NOT NULL,duration_ms INTEGER NOT NULL,end_reason TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS analysis(content_hash TEXT NOT NULL,version TEXT NOT NULL,summary TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(content_hash,version));
             CREATE TABLE IF NOT EXISTS transition_log(id INTEGER PRIMARY KEY,plan TEXT NOT NULL,rating TEXT,rating_reason TEXT,outcome TEXT NOT NULL);
         ")?;
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('reactions') WHERE name='updated_at')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute(
+                "ALTER TABLE reactions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(Self {
             accounts: crate::catalog::Accounts::environment(),
             db,
@@ -63,26 +74,42 @@ impl Store {
                 tracks.push(t)
             }
         }
+        let mut catalog = self
+            .db
+            .prepare("SELECT metadata FROM catalog ORDER BY added_at DESC")?;
+        for entry in catalog.query_map([], |r| r.get::<_, String>(0))? {
+            if let Ok(t) = serde_json::from_str::<Track>(&entry?) {
+                if !matches!(t.source, Source::File(_)) {
+                    tracks.push(t)
+                }
+            }
+        }
         if let (Some(db), Some(dir)) = (&self.legacy, &self.dir) {
             tracks.extend(library::legacy(db, dir)?);
         }
         let mut state=self.db.prepare("SELECT
             (SELECT value FROM reactions WHERE track_id=?1),
             (SELECT count(*) FROM plays WHERE track_id=?1 AND end_reason!='skip' AND (played_ms>30000 OR end_reason IN ('finished','transition'))),
-            (SELECT summary FROM analysis WHERE content_hash=?2 AND version=?3)")?;
+            (SELECT summary FROM analysis WHERE content_hash=?2 AND version=?3),
+            (SELECT max(started_at) FROM plays WHERE track_id=?1),
+            (SELECT updated_at FROM reactions WHERE track_id=?1)")?;
         for t in &mut tracks {
-            let (reaction, plays, summary) =
+            let (reaction, plays, summary, last, liked) =
                 state.query_row(params![t.id, t.hash, ANALYZER], |r| {
                     Ok((
                         r.get::<_, Option<i8>>(0)?,
                         r.get::<_, u32>(1)?,
                         r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
                     ))
                 })?;
             if let Some(value) = reaction {
                 t.reaction = value
             }
             t.plays += plays;
+            t.last_played = t.last_played.max(last.unwrap_or_default());
+            t.liked_at = t.liked_at.max(liked.unwrap_or_default());
             if let Some(summary) = summary.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
                 t.features = Features::from_analysis(&summary);
                 if let Some(duration) = summary["duration"].as_f64() {
@@ -99,14 +126,19 @@ impl Store {
                 "INSERT OR REPLACE INTO files VALUES(?,?)",
                 params![path.to_string_lossy(), now()],
             )?;
+        } else {
+            self.db.execute(
+                "INSERT OR REPLACE INTO catalog VALUES(?,?,?)",
+                params![t.id, serde_json::to_string(t)?, now()],
+            )?;
         }
         Ok(())
     }
 
     pub fn react(&self, id: &str, value: i8) -> Result<()> {
         self.db.execute(
-            "INSERT OR REPLACE INTO reactions VALUES(?,?)",
-            params![id, value],
+            "INSERT OR REPLACE INTO reactions VALUES(?,?,?)",
+            params![id, value, now()],
         )?;
         Ok(())
     }
@@ -222,17 +254,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("automix.sqlite");
         let db = Connection::open(&original).unwrap();
-        db.execute_batch("CREATE TABLE tracks(id TEXT, title,artist,album,album_artist,genre,track_no,disc_no,cover_id,play_count,duration,content_hash,status,added_at,saved);
+        db.execute_batch("CREATE TABLE tracks(id TEXT, title,artist,album,album_artist,genre,track_no,disc_no,cover_id,play_count,duration,content_hash,status,added_at,saved,last_played_at);
         CREATE TABLE track_bindings(track_id,asset_id);
         CREATE TABLE track_sources(id,track_id,path,provider,external_id,meta);
-        CREATE TABLE reactions(track_id,value);
+        CREATE TABLE reactions(track_id,value,updated_at);
         CREATE TABLE analysis(content_hash,version,status,summary,data);
         CREATE TABLE kv(key,value);
         CREATE TABLE plays(id,track_id,started_at,played_ms,duration_ms,end_reason);
-        INSERT INTO tracks VALUES('one','Original','Artist','Album','','',1,1,'a.jpg',3,20,'old','ok',1,1),('two','Restored','','','','',NULL,NULL,NULL,0,23,'new','ok',2,0);
+        INSERT INTO tracks VALUES('one','Original','Artist','Album','','',1,1,'a.jpg',3,20,'old','ok',1,1,NULL),('two','Restored','','','','',NULL,NULL,NULL,0,23,'new','ok',2,0,NULL);
         INSERT INTO track_bindings VALUES('one','two');
         INSERT INTO track_sources VALUES(1,'one','old.wav','local',NULL,NULL),(2,'two','new.wav','local',NULL,NULL);
-        INSERT INTO reactions VALUES('one',1);
+        INSERT INTO reactions VALUES('one',1,6);
         INSERT INTO plays VALUES(1,'one',120,18000,20000,'finished');
         INSERT INTO kv VALUES('settings','{\"automix\":{\"maxStretchPercent\":6}}');").unwrap();
         drop(db);

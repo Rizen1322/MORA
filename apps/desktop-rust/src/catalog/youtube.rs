@@ -76,8 +76,7 @@ fn row(v: &Value, kind: Catalog) -> Option<Track> {
     } else {
         artists.join(", ")
     };
-    t.duration =
-        duration(&text(&v["lengthText"])).max(duration(fields.last().unwrap_or_default()));
+    t.duration = duration(&text(&v["lengthText"])).max(duration(fields.last().unwrap_or_default()));
     t.cover = thumbnail(&v["thumbnail"])
         .or_else(|| thumbnail(&v["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]));
     (t.duration == 0. || t.duration >= 30.).then_some(t)

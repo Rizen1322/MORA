@@ -18,12 +18,12 @@ pub struct Playback {
     pub volume: f32,
     pub spotify: Option<Spotify>,
     pub error: String,
-    pub wave: bool,
+    pub radio: Option<crate::radio::Session>,
     pub mix: Value,
     pub sound: Value,
     pub last_transition: Option<Value>,
     local: Option<audio::Session>,
-    started: i64,
+    pub started: i64,
     elapsed: Duration,
     clock: Instant,
     pending: Vec<(Play, &'static str)>,
@@ -35,10 +35,10 @@ impl Playback {
             index: 0,
             paused: true,
             pos: 0.,
-            volume: 0.7,
+            volume: settings["volume"].as_f64().unwrap_or(0.7).clamp(0., 1.) as f32,
             spotify: None,
             error: String::new(),
-            wave: false,
+            radio: None,
             mix: audio::mix_settings(&settings["automix"]),
             sound: settings["sound"].clone(),
             last_transition: None,
@@ -47,6 +47,16 @@ impl Playback {
             elapsed: Duration::ZERO,
             clock: Instant::now(),
             pending: vec![],
+        }
+    }
+    pub fn trim_history(&mut self) {
+        if self.index > 220 {
+            let cut = self.index - 200;
+            self.queue.drain(..cut);
+            self.index -= cut;
+            if let Some(local) = &mut self.local {
+                local.rebase(cut)
+            }
         }
     }
     pub fn current(&self) -> Option<&Track> {
@@ -94,11 +104,11 @@ impl Playback {
     pub fn stop(&mut self) {
         self.halt("stop");
         self.queue.clear();
-        self.wave = false;
+        self.radio = None;
     }
     pub fn start(&mut self, queue: Vec<Track>, index: usize) {
         self.halt("skip");
-        self.wave = false;
+        self.radio = None;
         self.queue = queue;
         self.select(index)
     }
@@ -165,6 +175,11 @@ impl Playback {
                 .seek((pos * 1000.) as u32)
         }
         self.pos = pos;
+    }
+    pub fn update_mix(&mut self) {
+        if let Some(session) = &mut self.local {
+            session.configure(&self.mix);
+        }
     }
     pub fn set_volume(&mut self) {
         if let Some(session) = &self.local {

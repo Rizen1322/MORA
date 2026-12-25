@@ -1,4 +1,5 @@
 use super::*;
+mod controls;
 use egui_phosphor::regular as icon;
 const BG: Color32 = Color32::from_rgb(12, 13, 15);
 const PANEL: Color32 = Color32::from_rgb(18, 19, 22);
@@ -17,6 +18,9 @@ fn label(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
         .galley(p - vec2(0., galley.size().y / 2.), galley, color);
 }
 fn button(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> bool {
+    control(ui, r, key, bg).clicked()
+}
+fn control(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> Response {
     let response = ui
         .interact(r, ui.id().with(key), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -25,7 +29,7 @@ fn button(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> bool 
         ui.painter()
             .rect_filled(r, 12, Color32::from_white_alpha(16));
     }
-    response.clicked()
+    response
 }
 fn glyph(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32) {
     ui.painter()
@@ -192,9 +196,7 @@ impl Mora {
                         ui.add_space(18.);
                         if let Page::Online(kind) = self.page {
                             if wave {
-                                if ui.button("Обновить подборку").clicked() {
-                                    self.request()
-                                }
+                                self.wave_controls(ui);
                             } else {
                                 ui.horizontal_wrapped(|ui| {
                                     for k in [
@@ -214,9 +216,13 @@ impl Mora {
                                             }
                                         }
                                     }
+                                    self.provider_controls(ui, kind);
                                 });
                             }
                             ui.label(&self.status);
+                        }
+                        if self.page == Page::Queue {
+                            self.mix_menu(ui);
                         }
                         if self.player.loading() {
                             ui.label("Загрузка трека…");
@@ -280,6 +286,7 @@ impl Mora {
             _ => &self.tracks,
         };
         let mut play = None;
+        let mut action = None;
         if home {
             ui.heading(
                 RichText::new(if self.player.current().is_some() {
@@ -446,8 +453,22 @@ impl Mora {
                 continue;
             }
             let active = self.player.current().is_some_and(|s| s.source == t.source);
-            if button(ui, r, ("track", i), if active { CARD } else { PANEL }) {
+            let response = control(
+                ui,
+                r,
+                ("track", &t.id, i),
+                if active { CARD } else { PANEL },
+            );
+            if response.clicked() {
                 play = Some(i)
+            }
+            response.context_menu(|ui| {
+                if let Some(cmd) = controls::actions(ui, t) {
+                    action = Some(((*t).clone(), cmd));
+                }
+            });
+            if !t.reason.is_empty() {
+                response.on_hover_text(&t.reason);
             }
             cover(ui, t, r.min + vec2(8., 6.), 48.);
             label(
@@ -484,9 +505,14 @@ impl Mora {
                 if active { MINT } else { MUTED },
             );
         }
-        if let Some(i) = play {
-            self.player.start(visible.into_iter().cloned().collect(), i);
-            self.player.wave = self.page == Page::Online(Catalog::Wave);
+        if let Some((t, cmd)) = action {
+            self.apply_action(t, cmd)
+        } else if let Some(i) = play {
+            if self.page == Page::Online(Catalog::Wave) {
+                self.start_wave(i);
+            } else {
+                self.player.start(visible.into_iter().cloned().collect(), i);
+            }
         }
     }
     fn transport(&mut self, ui: &mut Ui) {
@@ -604,7 +630,10 @@ impl Mora {
         glyph(ui, end - vec2(163., 0.), icon::SPEAKER_HIGH, 21., WHITE);
         if let Some(f) = bar(ui, end - vec2(138., 0.), 110., self.player.volume, "volume") {
             self.player.volume = f;
-            self.player.set_volume()
+            self.player.set_volume();
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.save_settings()
+            }
         }
     }
 }

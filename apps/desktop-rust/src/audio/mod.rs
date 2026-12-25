@@ -136,6 +136,25 @@ impl Session {
         self.decks[self.front] = None;
         self.front = 1 - self.front;
     }
+    pub fn configure(&mut self, settings: &Value) {
+        self.settings.clone_from(settings);
+        if !self.transitioning {
+            self.engine.command(json!({"cmd":"disarm"}));
+            self.reset_plan();
+            for (slot, deck) in self.decks.iter().enumerate() {
+                if let Some(d) = deck.as_ref().filter(|d| d.pcm.is_some()) {
+                    self.engine
+                        .command(json!({"cmd":"gain","deck":slot,"gainDb":d.gain(settings)}));
+                }
+            }
+        }
+    }
+    pub fn rebase(&mut self, count: usize) {
+        self.index -= count;
+        for deck in self.decks.iter_mut().flatten() {
+            deck.index -= count
+        }
+    }
     pub fn reset_plan(&mut self) {
         self.pending = None;
         self.transitioning = false;

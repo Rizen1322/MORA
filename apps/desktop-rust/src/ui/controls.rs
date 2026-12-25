@@ -1,0 +1,316 @@
+use super::*;
+use crate::{
+    library::Source,
+    radio::Channel,
+    wave::{Diversity, Mode, Mood},
+};
+use serde_json::{Value, json};
+
+pub(super) enum Action {
+    React(i8),
+    Enqueue,
+    Station(bool),
+    Save,
+}
+pub(super) fn actions(ui: &mut Ui, t: &Track) -> Option<Action> {
+    let mut action = None;
+    let mut item = |title: &str, cmd: Action| {
+        if ui.button(title).clicked() {
+            action = Some(cmd);
+            ui.close_menu()
+        }
+    };
+    item(
+        if t.reaction > 0 {
+            "Убрать из любимого"
+        } else {
+            "Нравится"
+        },
+        Action::React(if t.reaction > 0 { 0 } else { 1 }),
+    );
+    item(
+        if t.reaction < 0 {
+            "Снять дизлайк"
+        } else {
+            "Не нравится"
+        },
+        Action::React(if t.reaction < 0 { 0 } else { -1 }),
+    );
+    item("В конец очереди", Action::Enqueue);
+    item("В медиатеку", Action::Save);
+    item("Радио по треку", Action::Station(false));
+    if !t.artist.is_empty() && !matches!(t.source, Source::Remote(Catalog::Yandex, _)) {
+        item("Радио по артисту", Action::Station(true));
+    }
+    action
+}
+impl Mora {
+    pub(super) fn apply_action(&mut self, mut t: Track, action: Action) {
+        match action {
+            Action::React(value) => {
+                let skip = value < 0
+                    && self.player.radio.is_some()
+                    && self.player.current().is_some_and(|x| x.id == t.id);
+                self.react(t, value);
+                if skip {
+                    self.player.step(1)
+                }
+            }
+            Action::Save => {
+                if !self.tracks.iter().any(|e| e.id == t.id) {
+                    t.station = None;
+                    if let Err(e) = self.store.remember(&t) {
+                        self.player.error = e.to_string()
+                    } else {
+                        self.tracks.insert(0, t)
+                    }
+                }
+            }
+            Action::Station(artist) => self.play_station(t, artist),
+            Action::Enqueue => {
+                if self.player.current().is_none() {
+                    self.player.start(vec![t], 0)
+                } else {
+                    self.player.queue.push(t)
+                }
+            }
+        }
+    }
+
+    pub(super) fn provider_controls(&mut self, ui: &mut Ui, kind: Catalog) {
+        if kind == Catalog::Yandex {
+            if self.store.accounts.yandex.is_some() {
+                if ui.button("Любимые").clicked() {
+                    self.query.clear();
+                    self.request()
+                }
+                if ui.button("Выйти").clicked() {
+                    self.store.accounts.yandex = None;
+                    self.pending = None;
+                    self.results.clear();
+                    self.status.clear();
+                    if self
+                        .player
+                        .current()
+                        .is_some_and(|t| matches!(t.source, Source::Remote(Catalog::Yandex, _)))
+                    {
+                        self.player.stop()
+                    }
+                }
+            } else if let Some((link, code)) = &self.yandex_code {
+                ui.hyperlink_to("Открыть Яндекс", link);
+                ui.label("Введите код");
+                ui.add(Label::new(RichText::new(code).monospace().color(MINT)).selectable(true));
+            } else if ui
+                .add_enabled(self.yandex_login.is_none(), Button::new("Войти в Яндекс"))
+                .clicked()
+            {
+                self.yandex_login()
+            }
+        }
+        if kind == Catalog::SoundCloud {
+            ui.menu_button("Аккаунт", |ui| {
+                if self.store.accounts.soundcloud.is_some() {
+                    if ui.button("Выйти из SoundCloud").clicked() {
+                        self.store.accounts.soundcloud = None;
+                        self.pending = None;
+                        self.results.clear();
+                        ui.close_menu();
+                    }
+                } else {
+                    ui.label("Токен OAuth SoundCloud на этот сеанс");
+                    ui.add(TextEdit::singleline(&mut self.soundcloud_token).password(true));
+                    if ui
+                        .add_enabled(
+                            !self.soundcloud_token.trim().is_empty(),
+                            Button::new("Подключить"),
+                        )
+                        .clicked()
+                    {
+                        self.store.accounts.soundcloud = Some(
+                            self.soundcloud_token
+                                .trim()
+                                .trim_start_matches("OAuth ")
+                                .to_owned(),
+                        );
+                        self.soundcloud_token.clear();
+                        ui.close_menu();
+                        if !self.query.is_empty() {
+                            self.request()
+                        }
+                    }
+                }
+            });
+        }
+    }
+    pub(super) fn wave_controls(&mut self, ui: &mut Ui) {
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button(self.choice.channel.name(), |ui| {
+                for source in [
+                    Channel::Own,
+                    Channel::Yandex,
+                    Channel::Online,
+                    Channel::Spotify,
+                ] {
+                    if ui
+                        .selectable_value(&mut self.choice.channel, source, source.name())
+                        .changed()
+                    {
+                        self.choice.seed = None;
+                        self.choice.focus = None;
+                        changed = true;
+                        ui.close_menu();
+                    }
+                }
+            });
+            if self.choice.channel == Channel::Yandex && self.store.accounts.yandex.is_none() {
+                self.provider_controls(ui, Catalog::Yandex)
+            }
+            if self.choice.channel == Channel::Spotify
+                && self.player.spotify.is_none()
+                && ui.button("Войти в Spotify").clicked()
+            {
+                self.navigate(Page::Spotify)
+            }
+            ui.menu_button("Настроить волну", |ui| {
+                let s = &mut self.wave_settings;
+                ui.label("Настроение");
+                for (value, name) in [
+                    (Mood::Calm, "Спокойное"),
+                    (Mood::Normal, "Обычное"),
+                    (Mood::Energetic, "Энергичное"),
+                ] {
+                    changed |= ui.radio_value(&mut s.mood, value, name).changed();
+                }
+                ui.separator();
+                ui.label("Разнообразие");
+                for (value, name) in [
+                    (Diversity::Familiar, "Знакомое"),
+                    (Diversity::Balanced, "Баланс"),
+                    (Diversity::Discover, "Открытия"),
+                ] {
+                    changed |= ui.radio_value(&mut s.diversity, value, name).changed();
+                }
+                ui.separator();
+                changed |= ui
+                    .radio_value(&mut s.mode, Mode::Normal, "Обычная подборка")
+                    .changed();
+                changed |= ui
+                    .radio_value(&mut s.mode, Mode::Mix, "Подбирать под AutoMix")
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut s.continue_radio, "Радио после очереди")
+                    .changed();
+            });
+            self.mix_menu(ui);
+            if ui.button("Обновить подборку").clicked() {
+                self.preview()
+            }
+            if ui
+                .add_enabled(!self.results.is_empty(), Button::new("Слушать"))
+                .clicked()
+            {
+                self.start_wave(0)
+            }
+        });
+        if changed {
+            self.save_settings();
+            self.preview()
+        }
+    }
+    pub(super) fn start_wave(&mut self, index: usize) {
+        if index >= self.results.len() {
+            return;
+        }
+        self.player.start(self.results.clone(), index);
+        self.player.radio = Some(radio::Session::new(self.choice.clone()));
+    }
+
+    pub(super) fn mix_menu(&mut self, ui: &mut Ui) {
+        let mut changed = false;
+        let mix = &mut self.player.mix;
+        ui.menu_button("AutoMix", |ui| {
+            changed |= toggle(ui, &mut mix["enabled"], "AutoMix");
+            changed |= toggle(ui, &mut mix["crossfadeEnabled"], "Кроссфейд без AutoMix");
+            changed |= toggle(ui, &mut mix["mixOnNext"], "Переход по кнопке «Далее»");
+            changed |= toggle(ui, &mut mix["respectAlbums"], "Без пауз внутри альбома");
+            ui.menu_button("Стиль", |ui| {
+                for (k, name) in [
+                    ("auto", "Авто"),
+                    ("smooth", "Плавный"),
+                    ("tight", "Короткий"),
+                ] {
+                    changed |= ui.radio_value(&mut mix["style"], json!(k), name).changed();
+                }
+                ui.separator();
+                for (k, name) in [
+                    ("balanced", "Баланс"),
+                    ("chill", "Спокойный"),
+                    ("club", "Клубный"),
+                    ("chaos", "Хаос"),
+                ] {
+                    changed |= ui
+                        .radio_value(&mut mix["djProfile"], json!(k), name)
+                        .changed();
+                }
+            });
+            ui.menu_button("Сведение", |ui| {
+                changed |= number(ui, &mut mix["maxBlendSeconds"], 1..=60, "Перекрытие, с");
+                changed |= number(ui, &mut mix["maxStretchPercent"], 0..=20, "Темп, %");
+                changed |= number(ui, &mut mix["fallbackSeconds"], 0..=16, "Кроссфейд, с");
+                let mut normalize = !mix["loudnessTarget"].is_null();
+                if ui
+                    .checkbox(&mut normalize, "Нормализация громкости")
+                    .changed()
+                {
+                    mix["loudnessTarget"] = if normalize { json!(-16) } else { Value::Null };
+                    changed = true;
+                }
+                if normalize {
+                    changed |= number(ui, &mut mix["loudnessTarget"], -24..=-8, "LUFS")
+                }
+                for (key, name) in [
+                    ("eqHandoff", "Передача частот"),
+                    ("loopBridges", "Петли в аутро"),
+                    ("masterTempo", "Сохранять тональность"),
+                    ("djPhrasing", "Фразировка DJ"),
+                ] {
+                    changed |= toggle(ui, &mut mix[key], name);
+                }
+                changed |= ui
+                    .radio_value(&mut mix["entryMode"], json!("preserve"), "Сохранять начало")
+                    .changed();
+                changed |= ui
+                    .radio_value(&mut mix["entryMode"], json!("smart"), "Умный вход")
+                    .changed();
+                changed |= number(ui, &mut mix["maxEntrySkipSeconds"], 0..=90, "Пропуск, с");
+            });
+        });
+        if changed {
+            self.player.update_mix();
+            self.save_settings()
+        }
+    }
+}
+fn toggle(ui: &mut Ui, value: &mut Value, name: &str) -> bool {
+    let mut v = value.as_bool().unwrap_or_default();
+    if ui.checkbox(&mut v, name).changed() {
+        *value = json!(v);
+        return true;
+    }
+    false
+}
+fn number(
+    ui: &mut Ui,
+    value: &mut Value,
+    range: std::ops::RangeInclusive<i32>,
+    name: &str,
+) -> bool {
+    let mut v = value.as_f64().unwrap_or_default().round() as i32;
+    if ui.add(Slider::new(&mut v, range).text(name)).changed() {
+        *value = json!(v);
+        return true;
+    }
+    false
+}
