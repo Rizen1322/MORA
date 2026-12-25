@@ -62,7 +62,9 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
     private var observer: AnyCancellable?
     private var themeObserver: NSObjectProtocol?
     private var barTargetHidden = true
-    private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int)?
+    private var expandedBottom: NSLayoutConstraint!
+    private var compactBottom: NSLayoutConstraint!
+    private var lastShellLayout: (contentHidden: Bool, tabsHidden: Bool, barHidden: Bool, webOnly: Bool, tabIndex: Int, compact: Bool)?
     /// The web layer may be the only thing on screen (web mode, or a route the page owns): native must keep a way back.
     private lazy var webExit: UIButton = {
         let button = UIButton(type: .system)
@@ -183,10 +185,12 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         bar.safeAreaRegions = []
         embed(bar)
         bar.view.translatesAutoresizingMaskIntoConstraints = false
+        expandedBottom = bar.view.bottomAnchor.constraint(equalTo: tabs.tabBar.topAnchor, constant: -12)
+        compactBottom = bar.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6)
         NSLayoutConstraint.activate([
             bar.view.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             bar.view.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            bar.view.bottomAnchor.constraint(equalTo: tabs.tabBar.topAnchor, constant: -12),
+            expandedBottom,
         ])
         self.content = content; self.bar = bar
         bar.view.isHidden = true
@@ -220,12 +224,23 @@ final class MoraRootViewController: UIViewController, UITabBarControllerDelegate
         // While native owns the screen the page hides its own navigation: a web-only layer needs a native way back.
         let webOnly = !yearInReview && (!shell.shown || shell.screen == .web)
         let tabIndex = NativeTab.allCases.firstIndex(of: shell.activeTab) ?? tabs.selectedIndex
-        let nextLayout = (contentHidden, tabsHidden, barHidden, webOnly, tabIndex)
+        let compact = !barHidden && shell.compactDock
+        let nextLayout = (contentHidden, tabsHidden, barHidden, webOnly, tabIndex, compact)
         if let last = lastShellLayout, last == nextLayout { return }
         lastShellLayout = nextLayout
         content.view.isHidden = contentHidden
         tabsOverlay.isHidden = tabsHidden
         let animated = !UIAccessibility.isReduceMotionEnabled && view.window != nil
+        if compactBottom.isActive != compact {
+            (compact ? expandedBottom : compactBottom).isActive = false
+            (compact ? compactBottom : expandedBottom).isActive = true
+            tabsOverlay.isUserInteractionEnabled = !compact
+            tabsOverlay.accessibilityElementsHidden = compact
+            UIView.animate(withDuration: animated ? 0.32 : 0, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.tabsOverlay.alpha = compact ? 0 : 1
+                self.view.layoutIfNeeded()
+            }
+        }
         if barTargetHidden != barHidden {
             barTargetHidden = barHidden
             bar.view.layer.removeAllAnimations()
@@ -2707,6 +2722,8 @@ final class NativeShellStore: ObservableObject {
 
     var nativePlaying: Bool { host?.active == true && player.active }
     func isCurrentTrack(_ id: String) -> Bool { nativePlaying ? player.trackId == id : ui.now?.id == id }
+    @Published var homeScrolled = false
+    var compactDock: Bool { homeScrolled && screen == .home && miniTitle != nil }
     var miniTitle: String? { nativePlaying ? player.title : ui.now?.title }
     var miniArtist: String { nativePlaying ? player.artist : ui.now?.artist ?? "" }
     var miniPlaying: Bool { nativePlaying ? player.playing : ui.now?.playing == true }
@@ -3208,9 +3225,12 @@ struct NativeShellBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 7) {
+            if store.compactDock { dockButton(.home, "house.fill", "Главная") }
             if let title = store.miniTitle { mini(station.changedTrack ? station.playback?.title ?? title : title) }
+            if store.compactDock { dockButton(.settings, "gearshape", "Настройки") }
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: store.compactDock)
         .onChange(of: store.player.entryId) { _, id in
             if station.device != nil && !id.isEmpty && station.entry != id { station.clear() }
         }
@@ -3219,6 +3239,18 @@ struct NativeShellBar: View {
         .preferredColorScheme(themeManager.theme == .light ? .light : .dark)
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: store.miniTitle != nil)
         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: store.miniPlaying)
+    }
+
+    private func dockButton(_ tab: NativeTab, _ icon: String, _ label: String) -> some View {
+        Button {
+            store.homeScrolled = false
+            store.select(tab)
+        } label: {
+            Image(systemName: icon).font(.title3).frame(width: 50, height: 50)
+                .background(Color.moraSurface, in: Circle()).moraGlass(Circle())
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityLabel(label)
     }
 
     private func mini(_ title: String) -> some View {
@@ -3245,11 +3277,13 @@ struct NativeShellBar: View {
             }
             .buttonStyle(MoraPressStyle())
             .accessibilityLabel(playing ? "Пауза" : "Играть")
-            Button { if !station.route("nexttrack") { store.next() } } label: {
-                Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+            if !store.compactDock {
+                Button { if !station.route("nexttrack") { store.next() } } label: {
+                    Image(systemName: "forward.fill").font(.title3).frame(width: 44, height: 44)
+                }
+                .buttonStyle(MoraPressStyle())
+                .accessibilityLabel("Следующий")
             }
-            .buttonStyle(MoraPressStyle())
-            .accessibilityLabel("Следующий")
         }
         .padding(.leading, 8).padding(.trailing, 6)
         .frame(minHeight: 56)

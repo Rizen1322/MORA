@@ -221,3 +221,18 @@ precondition(MoraArtistProfile.match("Other", feed: .soundcloud, rows: scRows)?.
 print("Artist routing: exact names, images, ambiguous results and provider identities passed")
 
 precondition(NativeShelfItem(["title": "Album", "path": "/catalog/album/1", "detail": "2024"])?.subtitle == "2024")
+
+var dock = MoraDockScroll()
+dock.update(35)
+precondition(!dock.compact)
+dock.update(80)
+dock.update(68)
+precondition(dock.compact)
+dock.update(60)
+precondition(!dock.compact)
+dock.update(87)
+precondition(!dock.compact)
+dock.update(108)
+precondition(dock.compact)
+dock.update(0)
+precondition(!dock.compact)

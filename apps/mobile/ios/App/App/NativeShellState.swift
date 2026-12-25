@@ -576,6 +576,28 @@ enum MoraFeed: String, CaseIterable {
     }
 }
 
+/// Keep the dock stable through small reversals and rubber-banding at either edge.
+struct MoraDockScroll {
+    private var anchor: CGFloat = 0
+    private(set) var compact = false
+
+    mutating func update(_ offset: CGFloat) {
+        if compact {
+            anchor = max(anchor, offset)
+            if offset < 28 || offset < anchor - 18 {
+                compact = false
+                anchor = offset
+            }
+        } else {
+            anchor = min(anchor, offset)
+            if offset > 46 && offset > anchor + 34 {
+                compact = true
+                anchor = offset
+            }
+        }
+    }
+}
+
 /// Live preview is transient. Only a completed horizontal swipe may change a catalog.
 struct MoraFeedSwipe: Equatable {
     let source: MoraFeed

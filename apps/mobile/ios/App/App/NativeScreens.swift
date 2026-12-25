@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreText
 
 @MainActor private var searchPlayGeneration = 0
 
@@ -1138,6 +1139,7 @@ private struct MoraCatalogRail: View {
 }
 
 struct NativeHomeView: View {
+    @State private var dockScroll = MoraDockScroll()
     @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
     private var feed: MoraFeed { MoraFeed.resolve(savedCatalog, linked: store.ui.wave.yandex) }
     @EnvironmentObject private var store: NativeShellStore
@@ -1194,14 +1196,30 @@ struct NativeHomeView: View {
                         Color.clear.preference(key: MoraHomeGlowKey.self, value: .init(scroll: max(0, -y)))
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    let frame = proxy.frame(in: .scrollView(axis: .vertical))
+                    let height = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
+                    return max(0, min(-frame.minY, frame.height - height))
+                } action: { offset in
+                    let wasCompact = dockScroll.compact
+                    dockScroll.update(offset)
+                    if wasCompact != dockScroll.compact { store.homeScrolled = dockScroll.compact }
+                }
             }
+            // Keep the scroll range stable when the player drops into the tab bar.
+            .scrollClipDisabled(store.compactDock)
+            .mask(Rectangle().padding(.bottom, store.compactDock ? -100 : 0))
+        }
+        .onDisappear {
+            store.homeScrolled = false
+            dockScroll = MoraDockScroll()
         }
         // Keep the entire glow in the viewport. Pulling past the top leaves its origin fixed.
         .backgroundPreferenceValue(MoraHomeGlowKey.self) { state in
             let t = min(1.0, Double(state.scroll) / 420.0)
             ZStack(alignment: .top) {
                 NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
-                MoraFeedGlow(feed: feed, preview: state.preview)
+                MoraFeedGlow(feed: feed, preview: state.preview).opacity(0.16)
             }
             .frame(height: 660)
             .offset(y: -min(state.scroll, 420))
@@ -1623,50 +1641,120 @@ extension MoraFeed {
     }
 }
 
-private struct MoraPortraitMask: Shape {
-    let petals: Bool
-    // Two reusable unit outlines avoid hundreds of trig calls per drag frame.
-    private static let clover = outline(4)
-    private static let rounded = outline(3)
+/// A fixed character grid keeps the scene independent of device scale.
+private struct MoraTide: View {
+    let feed: MoraFeed
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
 
-    private static func outline(_ lobes: Double) -> Path {
-        var path = Path()
-        for i in 0..<96 {
-            let angle = Double(i) * .pi / 48
-            let radius = 0.45 + 0.047 * cos(angle * lobes)
-            let point = CGPoint(x: 0.5 + radius * cos(angle), y: 0.5 + radius * sin(angle))
-            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+    private static let font = CTFontCreateWithName("Menlo-Bold" as CFString, 18, nil)
+    private static let glyphs: [CGGlyph] = {
+        let codes = Array(" .:~+*x=%#@".utf16)
+        var result = [CGGlyph](repeating: 0, count: codes.count)
+        CTFontGetGlyphsForCharacters(font, codes, &result, codes.count)
+        return result
+    }()
+
+    private var palette: [Int] {
+        switch feed {
+        case .duo: return [0x342241, 0x69325b, 0xae4667, 0xf96a70, 0xff9985, 0xffd2b8, 0xfff5dc]
+        case .soundcloud: return [0x1e254a, 0x463c88, 0x765edf, 0xad87fe, 0xd59aff, 0xf8caff, 0xfffaff]
+        case .yandex: return [0x262143, 0x603052, 0xb43c47, 0xff5a2c, 0xff902d, 0xffd060, 0xfff5bf]
         }
-        path.closeSubpath()
-        return path
     }
 
-    func path(in rect: CGRect) -> Path {
-        let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
-            .scaledBy(x: rect.width, y: rect.height)
-        return (petals ? Self.clover : Self.rounded).applying(transform)
+    private static func noise(_ seed: Int) -> Double {
+        let n = sin(Double(seed) * 12.9898) * 44231
+        return n - floor(n)
     }
-}
 
-private struct MoraWaveLine: Shape {
-    var bend: CGFloat
-    let phase: CGFloat
-    var animatableData: CGFloat {
-        get { bend }
-        set { bend = newValue }
+    private func render(_ context: CGContext, size: CGSize, time: Double) {
+        let colors = palette
+        var letters = [[CGGlyph]](repeating: [], count: colors.count)
+        var points = [[CGPoint]](repeating: [], count: colors.count)
+        let center = feed == .yandex ? 50 : feed == .duo ? 59 : 39
+        let radius: Double = feed == .yandex ? 18 : 14
+        for column in 0..<99 {
+            let i = Double(column), x = Double(column - center)
+            let edge = abs(i - 49) / 49
+            let ridge = 30 - 12 * edge * edge + 2 * sin(i * 0.14) + 1.2 * cos(i * 0.28) + Self.noise(column) * 1.6
+            let cliff = 34 - 11 * edge * edge * edge + 2 * sin(i * 0.19 + 2) + Self.noise(column)
+            let city = 31 - floor(Self.noise(column / 4) * 12) * (edge + 0.54)
+            for row in 0..<46 {
+                let j = Double(row), n = Self.noise(column + row * 109)
+                var glyph = 0, color = 0
+                if row < 31 {
+                    let y = j - 18, distance = hypot(x, (j - 18) * 1.5)
+                    if n > 0.965 {
+                        glyph = n > 0.995 ? 4 : 1
+                        color = 4 + Int(2 * sin(time * 2 + n * 8241))
+                    }
+                    if distance < radius + 9 && n > (distance - radius) / 9 {
+                        glyph = 1
+                        color = 2
+                    }
+                    if distance < radius {
+                        color = min(6, max(3, 5 - Int(floor(y / 5))))
+                        glyph = 8 + Int(n * 3)
+                        if feed == .yandex && y > 0 && (row % 3 == 0 || sin(i * 0.3 + j + time * 0.4) > 1.78 - y * 0.08) { glyph = 2 }
+                        if feed == .soundcloud && hypot(x - 5, (y + 2) * 1.5) < radius - 1 { glyph = 0 }
+                    } else if j > 11 {
+                        let cloud = sin(i * 0.1 + j * 1.9 + time * 0.17) + cos(i * 0.22 - j * 0.8 + time * 0.22)
+                        if cloud > 1.24 {
+                            glyph = cloud > 1.62 ? 7 : 2
+                            color = j > 19 ? 3 : 2
+                        }
+                    }
+                    if j >= ridge {
+                        glyph = j >= cliff ? 1 : 2 + Int(n * 5)
+                        color = j >= cliff ? 0 : j - ridge < 1.6 ? 2 : 1
+                    }
+                    if feed == .duo && j >= city {
+                        glyph = n > 0.52 && column % 4 != 0 ? 8 : 6
+                        color = glyph == 8 ? (n > 0.78 ? 5 : 3) : 0
+                    }
+                    if row == 30 && n > 0.7 { glyph = 7; color = n > 0.85 ? 5 : 3 }
+                } else {
+                    let z = j - 31
+                    let wave = sin(i * 0.23 + j * 7 + time * 0.85) + sin(i * 0.067 - j * 2 + time * 1.1)
+                    let light = abs(x + 5 * wave) / (17 - z * 0.54)
+                    let shine = 1 - light + 0.32 * wave + 0.47 * sin(j * 4 + time * 1.8) + n * 0.36 - z * 0.028
+                    color = min(6, max(0, Int(1.7 + shine * 3.65)))
+                    glyph = shine > 0.9 ? 9 : shine > 0.4 ? 7 : shine > 0 ? 5 : wave + n > 1 ? 3 : n > 0.52 ? 1 : 0
+                    if feed == .soundcloud && x > 4 { color = max(0, color - 2) }
+                }
+                guard glyph != 0 else { continue }
+                letters[color].append(Self.glyphs[glyph])
+                points[color].append(CGPoint(x: column * 12, y: 828 - row * 18 - 15))
+            }
+        }
+        // Draw the whole grid in at most seven Core Text calls.
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: size.width / 1188, y: -size.height / 828)
+        context.textMatrix = .identity
+        for (index, rgb) in colors.enumerated() where !letters[index].isEmpty {
+            context.setFillColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                                 blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            CTFontDrawGlyphs(Self.font, letters[index], points[index], letters[index].count, context)
+        }
     }
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width, h = rect.height
-        let tilt = bend * 0.18
-        var line = Path()
-        line.move(to: CGPoint(x: 0, y: h * (0.62 + phase * 0.17)))
-        line.addCurve(to: CGPoint(x: w * 0.52, y: h * (0.52 - tilt)),
-                      control1: CGPoint(x: w * 0.24, y: h * (0.48 - phase * 0.46)),
-                      control2: CGPoint(x: w * 0.31, y: h * (1.32 - phase * 0.47)))
-        line.addCurve(to: CGPoint(x: w, y: h * (0.29 + phase * 0.15)),
-                      control1: CGPoint(x: w * 0.69, y: h * (phase * 0.54 - 0.49)),
-                      control2: CGPoint(x: w * 0.84, y: h * (1.1 - phase * 0.53)))
-        return line
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: playing ? 1.0 / 24 : 1.0 / 10,
+                                paused: reduced || phase != .active || !visible)) { frame in
+            let time = reduced ? 0 : frame.date.timeIntervalSinceReferenceDate
+            Canvas { graphics, size in
+                graphics.withCGContext { render($0, size: size, time: time) }
+            }
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            let frame = proxy.frame(in: .scrollView(axis: .vertical))
+            return frame.maxY > 0 && frame.minY < (proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? .infinity)
+        } action: { visible = $0 }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
 
@@ -1691,34 +1779,16 @@ private struct NativeWaveHero: View {
     }
 
     @ScaledMetric(relativeTo: .largeTitle) private var headingSize: CGFloat = 48
-    private static let arc: [(CGFloat, CGFloat, CGFloat, Double)] = [
-        (0.52,0.14,54,-7), (0.77,0.22,66,2), (0.87,0.44,47,5), (0.71,0.57,58,-6),
-        (0.84,0.77,50,5), (0.60,0.86,57,6), (0.38,0.77,48,-10), (0.14,0.85,54,10)
-    ]
-    private var portraits: [(name: String, cover: String?)] {
-        var seen = Set<String>()
-        let ranked = store.artistStations.map { (name: $0.artist, cover: $0.cover) }
-        return Array((ranked + store.favoriteArtists).filter {
-            seen.insert(NativeSearchText.normalize($0.name)).inserted
-        }.prefix(8))
-    }
     private var choices: [MoraFeed] { MoraFeed.choices(linked: store.ui.wave.yandex) }
-    private var gradient: LinearGradient {
-        LinearGradient(colors: feed.blend(preview), startPoint: .leading, endPoint: .trailing)
+    private func accent(_ option: MoraFeed) -> Color {
+        switch option {
+        case .duo: return Color(red: 1, green: 0.52, blue: 0.52)
+        case .soundcloud: return Color(red: 0.76, green: 0.64, blue: 1)
+        case .yandex: return Color(red: 1, green: 0.75, blue: 0.33)
+        }
     }
     private var controls: some View {
         HStack(spacing: 14) {
-            Button(action: play) {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.black)
-                    .frame(width: 68, height: 68).background(gradient, in: Circle())
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .buttonStyle(MoraPressStyle(scale: 0.92)).disabled(busy)
-            .scaleEffect(busy && !reduced ? 0.93 : 1)
-            .opacity(busy ? 0.76 : 1)
-            .animation(reduced ? nil : (busy ? .easeInOut(duration: 0.74).repeatForever(autoreverses: true) : .spring(duration: 0.32)), value: busy)
-            .accessibilityLabel(busy ? "Подготовка воспроизведения" : playing ? "Пауза" : "Слушать")
             Button {
                 store.waveSource = feed == .yandex ? .yandex : store.offline ? .own : .online
                 store.go("/wave")
@@ -1727,22 +1797,19 @@ private struct NativeWaveHero: View {
                     .frame(width: 44, height: 44).background(Color.primary.opacity(0.10), in: Circle())
             }
             .accessibilityLabel("Настроить волну").accessibilityIdentifier("wave.settings")
-        }
-    }
-    // No fabricated artist portraits on a new install. The lines respond to
-    // the same drag as the title and disappear once the library supplies faces.
-    private var emptyWave: some View {
-        ZStack {
-            ForEach(0..<9, id: \.self) { i in
-                MoraWaveLine(bend: displacement, phase: CGFloat(i) / 8)
-                    .stroke(gradient, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
-                    .opacity(0.26 + Double(i) * 0.065)
+            Button(action: play) {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 26, weight: .bold)).foregroundStyle(.black)
+                    .frame(width: 68, height: 68).background(accent(feed), in: Circle())
+                    .contentTransition(.symbolEffect(.replace))
             }
+            .buttonStyle(MoraPressStyle(scale: 0.92)).disabled(busy)
+            .scaleEffect(busy && !reduced ? 0.93 : 1)
+            .opacity(busy ? 0.76 : 1)
+            .animation(reduced ? nil : (busy ? .easeInOut(duration: 0.74).repeatForever(autoreverses: true) : .spring(duration: 0.32)), value: busy)
+            .accessibilityLabel(busy ? "Подготовка воспроизведения" : playing ? "Пауза" : "Слушать")
         }
-        .scaleEffect(playing && !reduced ? 1.09 : 1)
-        .allowsHitTesting(false).accessibilityHidden(true)
     }
-
     private var sourceMenu: some View {
         Menu {
             ForEach(choices, id: \.rawValue) { option in
@@ -1756,73 +1823,54 @@ private struct NativeWaveHero: View {
                     Image("YandexMusic").resizable().scaledToFit().frame(width: 20, height: 20)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous)).accessibilityHidden(true)
                 } else {
-                    Image(systemName: feed.symbol).foregroundStyle(gradient)
+                    Image(systemName: feed.symbol).foregroundStyle(accent(feed))
                         .contentTransition(.symbolEffect(.replace))
                 }
-                Text(feed.title).id(feed).transition(reduced ? .identity : .opacity.combined(with: .offset(y: 6)))
+                Text(feed == .duo ? "YouTube + Music" : feed.title).lineLimit(1).minimumScaleFactor(0.75).id(feed).transition(reduced ? .identity : .opacity.combined(with: .offset(y: 6)))
                 Image(systemName: "chevron.down").font(.caption2)
             }.font(.footnote.weight(.medium)).frame(minHeight: 44)
         }.accessibilityLabel("Источник подборок").accessibilityValue(feed.title)
     }
 
-    private func portrait(_ artist: (name: String, cover: String?), index i: Int, count: Int,
-                          width w: CGFloat, height h: CGFloat) -> some View {
-        let p = Self.arc[i * 8 / max(count, 1)]
-        let size = max(44, min(76, p.2 * w / 342))
-        let photo = store.portrait(artist.name, feed: feed)
-        return Button {
-            store.openArtist(artist.name, feed: feed)
-        } label: {
-            NativeCover(url: photo, size: size, radius: 0, monogram: artist.name)
-                .id(artist.name)
-                .clipShape(MoraPortraitMask(petals: i.isMultiple(of: 2)))
-                .rotationEffect(.degrees(p.3))
-                .scaleEffect(playing && !reduced ? 1.04 : 1)
-        }
-        .buttonStyle(MoraPressStyle()).accessibilityLabel(artist.name)
-        .position(x: (w + 44) * p.0 - 22, y: h * p.1)
-        .offset(x: displacement * (12 + p.2 * 0.25), y: displacement * (p.0 - 0.5) * 26)
-        .rotationEffect(.degrees(Double(displacement) * p.3 * 0.75))
-        .animation(reduced || preview != nil ? nil : .spring(response: 0.38 + Double(i) * 0.024, dampingFraction: 0.79), value: preview == nil)
-    }
-
     var body: some View {
-        let artists = portraits
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 4) {
             GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Моя")
-                        Text("волна").foregroundStyle(gradient)
+                let travel = geo.size.width * displacement
+                ZStack {
+                    ForEach(choices, id: \.rawValue) { option in
+                        if option == feed || option == preview?.target {
+                            let direction = option == feed ? 0 : CGFloat(preview?.direction ?? 0)
+                            MoraTide(feed: option, playing: option == feed && playing)
+                                .offset(x: travel - direction * geo.size.width)
+                                .transition(.opacity)
+                        }
                     }
-                    .font(.system(size: min(headingSize, w * 0.15), weight: .semibold))
-                    .tracking(-1.7).lineLimit(1).minimumScaleFactor(0.7)
-                    .frame(width: w * 0.56, alignment: .leading)
-                    .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                    .offset(y: artists.isEmpty ? 0 : h * 0.20)
-                    .offset(x: displacement * 15)
-                    controls.offset(x: displacement * 9, y: artists.isEmpty ? h - 70 : h * 0.59 - 34)
-                    if artists.isEmpty {
-                        emptyWave.frame(width: w * 0.42, height: h * 0.81)
-                            .position(x: w * 0.79, y: h * 0.46)
-                    }
-                    ForEach(artists.indices, id: \.self) { i in
-                        portrait(artists[i], index: i, count: artists.count, width: w, height: h)
-                    }
-                }.frame(width: w, height: h, alignment: .topLeading)
+                }
             }
-            .frame(height: artists.isEmpty ? 205 : nil)
-            .aspectRatio(artists.isEmpty ? nil : 0.86, contentMode: .fit)
-            .frame(maxHeight: 470)
-            HStack(spacing: 6) {
-                sourceMenu
+            .aspectRatio(99.0 / 69.0, contentMode: .fit)
+            .frame(maxHeight: 340)
+            .clipped()
+            .background(Color(red: 0.031, green: 0.031, blue: 0.043))
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.09),
+                                         .init(color: .white, location: 0.86), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            .padding(.horizontal, -22)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Моя волна")
+                        .font(.system(size: min(headingSize, heroWidth * 0.102), weight: .heavy))
+                        .tracking(-1.4).lineLimit(1).minimumScaleFactor(0.7)
+                        .accessibilityAddTraits(.isHeader)
+                    sourceMenu
+                }
                 Spacer(minLength: 0)
+                controls
+            }
+            HStack(spacing: 6) {
                 ForEach(choices, id: \.rawValue) { choice in
                     let weight = preview?.weight(of: choice) ?? (choice == feed ? 1.0 : 0.0)
                     Capsule()
-                        .fill(LinearGradient(colors: choice.colors, startPoint: .leading, endPoint: .trailing))
+                        .fill(accent(choice))
                         .frame(width: 6 + 16 * CGFloat(weight), height: 5)
                         .opacity(0.35 + weight * 0.65)
                         .accessibilityHidden(true)
