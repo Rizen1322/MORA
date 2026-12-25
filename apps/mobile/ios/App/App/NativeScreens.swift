@@ -1140,6 +1140,7 @@ private struct MoraCatalogRail: View {
 
 struct NativeHomeView: View {
     @State private var dockScroll = MoraDockScroll()
+    @State private var topFade: CGFloat = 0
     @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
     private var feed: MoraFeed { MoraFeed.resolve(savedCatalog, linked: store.ui.wave.yandex) }
     @EnvironmentObject private var store: NativeShellStore
@@ -1201,14 +1202,24 @@ struct NativeHomeView: View {
                     let height = proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
                     return max(0, min(-frame.minY, frame.height - height))
                 } action: { offset in
+                    topFade = min(offset, 32)
                     let wasCompact = dockScroll.compact
                     dockScroll.update(offset)
                     if wasCompact != dockScroll.compact { store.homeScrolled = dockScroll.compact }
                 }
             }
-            // Draw beneath both dock positions without extending the hit area or covering the masthead.
             .scrollClipDisabled()
-            .mask(Rectangle().padding(.bottom, -240))
+            .mask {
+                // At rest only the gap below the masthead fades. Extend the fade as the feed scrolls.
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .white.opacity(0.12), .white.opacity(0.5),
+                                            .white.opacity(0.88), .white], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 20 + topFade)
+                    Color.white
+                }
+                .padding(.top, -8)
+                .padding(.bottom, -240)
+            }
         }
         .onDisappear {
             store.homeScrolled = false
