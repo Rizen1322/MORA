@@ -1,4 +1,6 @@
-use rusqlite::{Connection, OpenFlags};
+use crate::{catalog::Catalog, wave::Features};
+use rusqlite::Connection;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -10,6 +12,17 @@ pub enum Source {
 
 #[derive(Clone, Debug)]
 pub struct Track {
+    pub id: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub track_no: Option<u32>,
+    pub disc_no: Option<u32>,
+    pub plays: u32,
+    pub available: bool,
+    pub features: Option<crate::wave::Features>,
+    pub hash: String,
+    pub reason: String,
     pub source: Source,
     pub reaction: i8,
     pub title: String,
@@ -18,12 +31,46 @@ pub struct Track {
     pub cover: Option<String>,
 }
 
+impl Track {
+    pub fn new(id: String, source: Source, title: String) -> Self {
+        Self {
+            id,
+            source,
+            title,
+            album: String::new(),
+            album_artist: String::new(),
+            genre: String::new(),
+            track_no: None,
+            disc_no: None,
+            plays: 0,
+            available: true,
+            features: None,
+            hash: String::new(),
+            reaction: 0,
+            artist: String::new(),
+            duration: 0.,
+            cover: None,
+            reason: String::new(),
+        }
+    }
+}
 pub fn data_dir() -> Result<Option<PathBuf>, String> {
     if let Some(dir) = std::env::var_os("MORA_DATA") {
         return Ok(Some(dir.into()));
     }
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
-        return Ok(None);
+        let root = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::home_dir().map(|h| {
+                    if cfg!(target_os = "macos") {
+                        h.join("Library/Application Support")
+                    } else {
+                        h.join(".local/share")
+                    }
+                })
+            });
+        return Ok(root.map(|path| path.join("MORA/data")));
     };
     let profile = crate::profile::choose(Path::new(&base))?;
     let settings = crate::profile::read_settings(&profile)?;
@@ -36,87 +83,121 @@ pub fn data_dir() -> Result<Option<PathBuf>, String> {
     ))
 }
 
-// Offline subset of MORA's wave: skip dislikes, favor likes and alternate artists.
-pub fn wave(tracks: &[Track], current: Option<&Track>) -> Vec<Track> {
-    use rand::seq::SliceRandom;
-    let mut pool: Vec<_> = tracks
-        .iter()
-        .filter(|t| t.reaction >= 0 && current.is_none_or(|c| t.source != c.source))
-        .collect();
-    pool.shuffle(&mut rand::rng());
-    pool.sort_by_key(|t| std::cmp::Reverse(t.reaction));
-    let mut picks = Vec::<Track>::new();
-    while !pool.is_empty() && picks.len() < 6 {
-        let previous = picks.last().or(current);
-        let index = pool
-            .iter()
-            .position(|t| previous.is_none_or(|p| p.artist != t.artist))
-            .unwrap_or(0);
-        picks.push(pool.remove(index).clone())
-    }
-    picks
-}
+pub const ANALYZER: &str = "am-analyzer-14";
 
-pub fn library(dir: &Path) -> rusqlite::Result<Vec<Track>> {
-    let db =
-        Connection::open_with_flags(dir.join("automix.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt=db.prepare("SELECT t.title,t.artist,t.duration,t.cover_id,
- (SELECT path FROM track_sources WHERE track_id=t.id AND path IS NOT NULL ORDER BY id LIMIT 1) AS file,
- COALESCE((SELECT value FROM reactions WHERE track_id=t.id),0)
- FROM tracks t WHERE t.provider='local' AND file IS NOT NULL ORDER BY t.added_at DESC")?;
-    stmt.query_map([], |r| {
-        let cover = r
-            .get::<_, Option<String>>(3)?
-            .filter(|s| Path::new(s).file_name() == Some(s.as_ref()))
-            .map(|s| format!("file://{}", dir.join("covers").join(s).display()));
-        Ok(Track {
-            reaction: r.get(5)?,
-            title: r.get(0)?,
-            artist: r.get(1)?,
-            duration: r.get(2)?,
-            cover,
-            source: Source::File(r.get::<_, String>(4)?.into()),
-        })
-    })?
-    .collect()
+pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
+    // Match Library.mediaId: a replacement recording supplies the sound and analysis,
+    // while likes, display metadata and history belong to the original track.
+    let mut stmt=db.prepare(
+        "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.genre,t.track_no,t.disc_no,
+                t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
+                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary
+         FROM tracks t
+         LEFT JOIN track_bindings b ON b.track_id=t.id
+         JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
+         JOIN track_sources s ON s.id=(
+             SELECT id FROM track_sources WHERE track_id=m.id AND (path IS NOT NULL OR external_id IS NOT NULL)
+             ORDER BY path IS NULL,id LIMIT 1)
+         LEFT JOIN reactions r ON r.track_id=t.id
+         LEFT JOIN analysis a ON a.content_hash=m.content_hash AND a.version=? AND a.status='done'
+         WHERE t.saved=1 OR r.value=1 ORDER BY t.added_at DESC")?;
+    let rows=stmt.query_map([ANALYZER],|r|{
+        let meta=r.get::<_,Option<String>>(16)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+        let source=if let Some(path)=r.get::<_,Option<String>>(13)?{
+            Source::File(path.into())
+        }else{
+            let kind=match r.get::<_,String>(14)?.as_str(){
+                "youtube"=>Catalog::YouTube,"soundcloud"=>Catalog::SoundCloud,"yandex"=>Catalog::Yandex,
+                _=>return Ok(None)
+            };
+            let id:String=r.get(15)?;
+            Source::Remote(kind,serde_json::json!({"externalId":id,"title":r.get::<_,String>(1)?,"artist":r.get::<_,String>(2)?,"duration":r.get::<_,f64>(10)?}))
+        };
+        let mut t=Track::new(r.get(0)?,source,r.get(1)?);
+        t.artist=r.get(2)?;
+        t.album=r.get(3)?;
+        t.album_artist=r.get(4)?;
+        t.genre=r.get(5)?;
+        t.track_no=r.get(6)?;
+        t.disc_no=r.get(7)?;
+        t.cover=r.get::<_,Option<String>>(8)?.filter(|s|Path::new(s).file_name()==Some(s.as_ref()))
+            .map(|s|format!("file://{}",dir.join("covers").join(s).display()))
+            .or_else(|| meta["coverUrl"].as_str().filter(|url|url.starts_with("https://")).map(String::from));
+        t.plays=r.get(9)?;
+        t.duration=r.get(10)?;
+        t.hash=r.get(11)?;
+        t.available=r.get::<_,String>(12)?=="ok";
+        t.reaction=r.get(17)?;
+        t.features=r.get::<_,Option<String>>(18)?.and_then(|raw|Features::from_analysis(&serde_json::from_str(&raw).ok()?));
+        Ok(Some(t))
+    })?;
+    rows.filter_map(Result::transpose).collect()
 }
 
 pub fn file(path: PathBuf) -> Option<Track> {
+    use lofty::{
+        file::{AudioFile, TaggedFileExt},
+        tag::Accessor,
+    };
+    use sha2::{Digest, Sha256};
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(ext.as_str(), "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac") {
+    if !matches!(
+        ext.as_str(),
+        "wav"
+            | "flac"
+            | "mp3"
+            | "ogg"
+            | "oga"
+            | "opus"
+            | "webm"
+            | "m4a"
+            | "aac"
+            | "aif"
+            | "aiff"
+            | "mp4"
+            | "mkv"
+    ) {
         return None;
     }
-    Some(Track {
-        reaction: 0,
-        title: path.file_stem()?.to_string_lossy().into(),
-        artist: "Локальный файл".into(),
-        source: Source::File(path),
-        duration: 0.,
-        cover: None,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn existing_library() {
-        let dir = std::env::temp_dir().join(format!("mora-test-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        assert!(library(&dir).is_err());
-        let db = Connection::open(dir.join("automix.sqlite")).unwrap();
-        db.execute_batch("CREATE TABLE tracks(id,title,artist,duration,cover_id,provider,added_at);
- CREATE TABLE reactions(track_id,value); INSERT INTO reactions VALUES(1,1),(2,-1); CREATE TABLE track_sources(id,track_id,path);
- INSERT INTO tracks VALUES(1,'One','Artist',42,'a.jpg','local',1),(2,'Two','Artist',50,NULL,'local',2),(3,'Cloud','',1,NULL,'yandex',3);
- INSERT INTO track_sources VALUES(1,1,'one.wav'),(2,1,'copy.wav'),(3,2,'two.wav'),(4,3,'other');").unwrap();
-        let items = library(&dir).unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(wave(&items, None).len(), 1);
-        assert_eq!(wave(&items, None)[0].title, "One");
-        assert!(wave(&items, Some(&items[1])).is_empty());
-        assert_eq!(items[0].title, "Two");
-        assert_eq!(items[1].source, Source::File("one.wav".into()));
-        drop(db);
-        std::fs::remove_dir_all(dir).unwrap();
+    let path = path.canonicalize().unwrap_or(path);
+    let id = format!(
+        "file:{:x}",
+        Sha256::digest(path.as_os_str().as_encoded_bytes())
+    );
+    let mut t = Track::new(
+        id,
+        Source::File(path.clone()),
+        path.file_stem()?.to_string_lossy().into(),
+    );
+    t.artist = "Локальный файл".into();
+    let Ok(info) = path.metadata() else {
+        t.available = false;
+        return Some(t);
+    };
+    let modified = info
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    t.hash = format!("{}:{}:{}", t.id, info.len(), modified.as_nanos());
+    if let Ok(tagged) = lofty::read_from_path(&path) {
+        t.duration = tagged.properties().duration().as_secs_f32();
+        if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+            if let Some(title) = tag.title() {
+                t.title = title.into_owned()
+            }
+            if let Some(artist) = tag.artist() {
+                t.artist = artist.into_owned()
+            }
+            t.album = tag.album().unwrap_or_default().into_owned();
+            t.album_artist = tag
+                .get_string(&lofty::tag::ItemKey::AlbumArtist)
+                .unwrap_or_default()
+                .into();
+            t.genre = tag.genre().unwrap_or_default().into_owned();
+            t.track_no = tag.track();
+            t.disc_no = tag.disk();
+        }
     }
+    Some(t)
 }

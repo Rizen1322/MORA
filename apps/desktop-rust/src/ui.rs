@@ -218,7 +218,7 @@ impl Mora {
                             }
                             ui.label(&self.status);
                         }
-                        if self.player.loading.is_some() {
+                        if self.player.loading() {
                             ui.label("Загрузка трека…");
                         }
                         if !self.player.error.is_empty() {
@@ -485,7 +485,8 @@ impl Mora {
             );
         }
         if let Some(i) = play {
-            self.player.start(visible.into_iter().cloned().collect(), i)
+            self.player.start(visible.into_iter().cloned().collect(), i);
+            self.player.wave = self.page == Page::Online(Catalog::Wave);
         }
     }
     fn transport(&mut self, ui: &mut Ui) {

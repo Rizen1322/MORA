@@ -17,7 +17,10 @@ pub(crate) mod tempo_decorators;
 pub(crate) mod unlocked;
 pub(crate) mod voice_measure;
 
-pub use common::{camelot_compatibility, integrate_tempo, output_time_at, point_value};
+pub use creative::STYLES as CREATIVE_STYLES;
+pub use feedback::{rating_bias, rating_features};
+pub use fullmix::has_material_mix_regression;
+pub use common::{camelot_compatibility, fnv1a, integrate_tempo, output_time_at, point_value};
 pub use primitives::{
     bar_pattern, drum_alignment, grid_trust, natural_fade, normalization_gain, tempo_relation,
     verified_drum_shift,

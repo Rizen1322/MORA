@@ -3,7 +3,7 @@ use super::{common::*, primitives::normalization_gain};
 use serde_json::{Value, json};
 
 const CURVES: [&str; 5] = ["rmsDb", "lowDb", "midDb", "highDb", "midDensity"];
-const STYLES: [(&str, &str, &str); 11] = [
+pub const STYLES: [(&str, &str, &str); 11] = [
     ("echo-pickup", "Эхо + затакт", "Ввести затакт B под A и ограниченным эхом, раскрыть его устойчивую сильную долю."),
     ("echo-adaptive", "Адаптивное эхо", "Подобрать атаку B по измеренным RMS и onset, сохранив начало записи."),
     ("natural-break", "Естественный брейк", "Подвести звучащий B к измеренной паузе A и плавно передать музыку."),

@@ -5,13 +5,21 @@ edition = "2024"
 publish = false
 
 [dependencies]
+anyhow = "1"
+lofty = "0.22"
+sha2 = "0.10"
+mora-audio = { path = "../../packages/audio-rust" }
+mora-decode = { path = "../../packages/decoder-rust" }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+rtrb = "0.3"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
 librespot-playback = { version = "0.8", default-features = false, features = ["rodio-backend"] }
 librespot-oauth = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
-rodio = { version = "0.21", features = ["symphonia-all"] }
+tokio = { version = "1", features = ["rt-multi-thread","sync","time","fs","process","io-util","macros"] }
+rodio = { version = "0.21", default-features = false, features = ["playback"] }
 rand = "0.9"
 rusqlite = { version = "0.33", features = ["bundled"] }
 serde_json = "1"
@@ -21,3 +29,6 @@ reqwest = {version="0.12", default-features=false, features=["rustls-tls","json"
 
 [profile.dev]
 debug = 0
+
+[patch.crates-io]
+symphonia-format-mkv = { path = "../../packages/decoder-rust/vendor/symphonia-format-mkv" }

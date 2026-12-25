@@ -1,13 +1,15 @@
 use crate::{
+    audio::{self, Event},
     library::{Source, Track},
     spotify::Spotify,
+    store::{self, Store},
+    wave::Play,
 };
 use librespot_core::SpotifyUri;
 use librespot_playback::{mixer::Mixer, player::PlayerEvent};
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source as _};
-use std::{fs::File, time::Duration};
+use serde_json::Value;
+use std::time::{Duration, Instant};
 
-#[derive(Default)]
 pub struct Playback {
     pub queue: Vec<Track>,
     pub index: usize,
@@ -15,99 +17,131 @@ pub struct Playback {
     pub pos: f32,
     pub volume: f32,
     pub spotify: Option<Spotify>,
-    pub(crate) local: Option<(Sink, OutputStream)>,
     pub error: String,
-    pub loading: Option<tokio::task::JoinHandle<Option<Vec<u8>>>>,
+    pub wave: bool,
+    pub mix: Value,
+    pub sound: Value,
+    pub last_transition: Option<Value>,
+    local: Option<audio::Session>,
+    started: i64,
+    elapsed: Duration,
+    clock: Instant,
+    pending: Vec<(Play, &'static str)>,
 }
-
 impl Playback {
+    pub fn new(settings: &Value) -> Self {
+        Self {
+            queue: vec![],
+            index: 0,
+            paused: true,
+            pos: 0.,
+            volume: 0.7,
+            spotify: None,
+            error: String::new(),
+            wave: false,
+            mix: audio::mix_settings(&settings["automix"]),
+            sound: settings["sound"].clone(),
+            last_transition: None,
+            local: None,
+            started: 0,
+            elapsed: Duration::ZERO,
+            clock: Instant::now(),
+            pending: vec![],
+        }
+    }
     pub fn current(&self) -> Option<&Track> {
         self.queue.get(self.index)
     }
     pub fn streaming(&self) -> bool {
         matches!(self.current().map(|t| &t.source), Some(Source::Spotify(_)))
     }
-    fn halt(&mut self) {
-        if let Some(task) = self.loading.take() {
-            task.abort()
+    pub fn loading(&self) -> bool {
+        self.current().is_some()
+            && !self.streaming()
+            && self.local.as_ref().is_none_or(audio::Session::loading)
+    }
+    fn record(&mut self, reason: &'static str) {
+        if let Some(t) = self.current() {
+            if self.started != 0 && !self.elapsed.is_zero() {
+                let play = Play {
+                    id: t.id.clone(),
+                    at: self.started,
+                    played_ms: self.elapsed.as_millis() as i64,
+                    duration_ms: (t.duration * 1000.).round() as i64,
+                    skipped: reason == "skip",
+                };
+                self.pending.push((play, reason));
+            }
         }
+        self.started = 0;
+        self.elapsed = Duration::ZERO;
+        self.clock = Instant::now();
+    }
+    pub fn take_history(&mut self) -> Vec<(Play, &'static str)> {
+        std::mem::take(&mut self.pending)
+    }
+    fn halt(&mut self, reason: &'static str) {
+        self.record(reason);
         self.local = None;
         if self.streaming() {
             if let Some(sp) = &self.spotify {
                 sp.player.stop();
             }
         }
-
         self.pos = 0.;
         self.paused = true;
     }
     pub fn stop(&mut self) {
-        self.halt();
+        self.halt("stop");
         self.queue.clear();
+        self.wave = false;
     }
     pub fn start(&mut self, queue: Vec<Track>, index: usize) {
-        self.halt();
+        self.halt("skip");
+        self.wave = false;
         self.queue = queue;
-        self.select(index);
+        self.select(index)
     }
     fn select(&mut self, index: usize) {
         self.index = index;
         self.error.clear();
-        if let Err(e) = self.load() {
-            self.error = format!("Не удалось воспроизвести трек · {e}");
-            self.stop()
-        }
-    }
-    fn load(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let track = &mut self.queue[self.index];
-        match &track.source {
-            Source::File(path) => {
-                let audio = Decoder::try_from(File::open(path)?)?;
-                if let Some(len) = audio.total_duration() {
-                    track.duration = len.as_secs_f32()
-                }
-                let stream = OutputStreamBuilder::open_default_stream()?;
-                let sink = Sink::connect_new(stream.mixer());
-                sink.set_volume(self.volume);
-                sink.append(audio);
-                self.local = Some((sink, stream));
-            }
-            Source::Remote(kind, data) => {
-                let kind = *kind;
-                let data = data.clone();
-                self.loading = Some(tokio::spawn(async move {
-                    crate::catalog::audio(kind, data).await.ok()
-                }));
-            }
-            Source::Spotify(uri) => {
-                let sp = self.spotify.as_mut().ok_or("Войдите в Spotify")?;
-                while sp.events.try_recv().is_ok() {}
-                sp.mixer.set_volume((self.volume * 65535.) as u16);
-                sp.player.load(SpotifyUri::from_uri(uri)?, true, 0);
-            }
-        }
+        self.pos = 0.;
         self.paused = false;
-        Ok(())
+        if let Some(Source::Spotify(uri)) = self.queue.get(index).map(|t| &t.source) {
+            let Some(sp) = self.spotify.as_mut() else {
+                self.error = "Войдите в Spotify".into();
+                self.stop();
+                return;
+            };
+            let Ok(id) = SpotifyUri::from_uri(uri) else {
+                self.error = "Некорректный трек Spotify".into();
+                self.stop();
+                return;
+            };
+            while sp.events.try_recv().is_ok() {}
+            sp.mixer.set_volume((self.volume * 65535.) as u16);
+            sp.player.load(id, true, 0);
+        }
     }
     pub fn step(&mut self, delta: isize) {
         if self.queue.is_empty() {
             return;
         }
+        if delta == 1 && !self.paused && self.local.as_mut().is_some_and(audio::Session::next) {
+            return;
+        }
         let i = (self.index as isize + delta).rem_euclid(self.queue.len() as isize) as usize;
-        self.halt();
-        self.select(i);
+        self.halt("skip");
+        self.select(i)
     }
     pub fn toggle(&mut self) {
         if self.current().is_none() {
             return;
         }
         self.paused = !self.paused;
-        if let Some((sink, _)) = &self.local {
-            if self.paused {
-                sink.pause()
-            } else {
-                sink.play()
-            }
+        self.clock = Instant::now();
+        if let Some(session) = &self.local {
+            session.pause(self.paused)
         } else if self.streaming() {
             let sp = self.spotify.as_ref().unwrap();
             if self.paused {
@@ -118,11 +152,11 @@ impl Playback {
         }
     }
     pub fn seek(&mut self, pos: f32) {
-        if let Some((sink, _)) = &self.local {
-            if sink.try_seek(Duration::from_secs_f32(pos)).is_err() {
-                self.error = "Перемотка недоступна".into();
-                return;
-            }
+        if self.loading() {
+            return;
+        }
+        if let Some(session) = &mut self.local {
+            session.seek(pos)
         } else if self.streaming() {
             self.spotify
                 .as_ref()
@@ -133,75 +167,116 @@ impl Playback {
         self.pos = pos;
     }
     pub fn set_volume(&mut self) {
-        if let Some((sink, _)) = &self.local {
-            sink.set_volume(self.volume)
+        if let Some(session) = &self.local {
+            session.volume(self.volume)
         }
         if let Some(sp) = &self.spotify {
             sp.mixer.set_volume((self.volume * 65535.) as u16)
         }
     }
-    pub fn tick(&mut self) {
-        if self.loading.as_ref().is_some_and(|task| task.is_finished()) {
-            let task = self.loading.take().unwrap();
-            let data = tokio::runtime::Handle::current()
-                .block_on(task)
-                .ok()
-                .flatten();
-            if let Some(audio) =
-                data.and_then(|data| Decoder::try_from(std::io::Cursor::new(data)).ok())
-            {
-                if let Ok(stream) = OutputStreamBuilder::open_default_stream() {
-                    let sink = Sink::connect_new(stream.mixer());
-                    if self.paused {
-                        sink.pause()
-                    }
-                    sink.set_volume(self.volume);
-                    sink.append(audio);
-                    self.local = Some((sink, stream));
-                    return;
+    fn spotify_tick(&mut self) -> bool {
+        let Source::Spotify(uri) = &self.queue[self.index].source else {
+            return false;
+        };
+        let Ok(id) = SpotifyUri::from_uri(uri) else {
+            return false;
+        };
+        let sp = self.spotify.as_mut().unwrap();
+        while let Ok(event) = sp.events.try_recv() {
+            match event {
+                PlayerEvent::PositionChanged {
+                    track_id,
+                    position_ms,
+                    ..
                 }
+                | PlayerEvent::Playing {
+                    track_id,
+                    position_ms,
+                    ..
+                } if track_id == id => {
+                    self.pos = position_ms as f32 / 1000.;
+                    if self.started == 0 {
+                        self.started = store::now()
+                    }
+                }
+                PlayerEvent::EndOfTrack { track_id, .. } if track_id == id => return true,
+                PlayerEvent::Unavailable { track_id, .. } if track_id == id => {
+                    self.error = "Трек недоступен в Spotify".into();
+                    self.stop();
+                    break;
+                }
+                _ => {}
             }
-            self.stop();
-            self.error = "Не удалось загрузить трек или формат не поддерживается".into();
+        }
+        false
+    }
+    pub fn tick(&mut self, store: &Store, library: &mut [Track]) {
+        if self.current().is_none() {
             return;
         }
+        let now = Instant::now();
+        if !self.paused && self.started != 0 {
+            self.elapsed += now - self.clock
+        }
+        self.clock = now;
         let mut ended = false;
-        if let Some((sink, _)) = &self.local {
-            self.pos = sink.get_pos().as_secs_f32();
-            ended = sink.empty()
-        } else if self.streaming() {
-            let Source::Spotify(uri) = &self.queue[self.index].source else {
-                return;
+        if self.streaming() {
+            ended = self.spotify_tick()
+        } else {
+            let session = self.local.get_or_insert_with(|| {
+                audio::Session::new(
+                    self.index,
+                    &self.queue,
+                    store,
+                    self.volume,
+                    &self.mix,
+                    &self.sound,
+                )
+            });
+            let events = match session.tick(&mut self.queue, store, self.paused, self.pos) {
+                Ok(events) => events,
+                Err(e) => {
+                    self.error = format!("Не удалось воспроизвести трек · {e}");
+                    self.stop();
+                    return;
+                }
             };
-            let Ok(id) = SpotifyUri::from_uri(uri) else {
-                return;
-            };
-            let sp = self.spotify.as_mut().unwrap();
-            while let Ok(event) = sp.events.try_recv() {
+            for event in events {
                 match event {
-                    PlayerEvent::PositionChanged {
-                        track_id,
-                        position_ms,
-                        ..
+                    Event::Position(pos) => {
+                        self.pos = pos;
+                        if self.started == 0 && pos > 0. {
+                            self.started = store::now()
+                        }
                     }
-                    | PlayerEvent::Playing {
-                        track_id,
-                        position_ms,
-                        ..
-                    } if track_id == id => self.pos = position_ms as f32 / 1000.,
-                    PlayerEvent::EndOfTrack { track_id, .. } if track_id == id => ended = true,
-                    PlayerEvent::Unavailable { track_id, .. } if track_id == id => {
-                        self.error = "Трек недоступен в Spotify".into();
-                        self.stop();
-                        return;
+                    Event::Swapped(i) => {
+                        self.record("transition");
+                        self.index = i;
+                        self.pos = 0.;
+                        self.started = store::now();
                     }
-                    _ => {}
+                    Event::Analyzed(i) => {
+                        let t = &self.queue[i];
+                        if let Some(entry) = library.iter_mut().find(|x| x.id == t.id) {
+                            entry.features = t.features.clone();
+                            entry.duration = t.duration;
+                        }
+                    }
+                    Event::Transition(plan, outcome) => {
+                        if let Err(e) = store.transition(&plan, &outcome) {
+                            self.error = e.to_string()
+                        }
+                        self.last_transition = Some(plan);
+                    }
+                    Event::Ended => ended = true,
+                    Event::Error(e) => self.error = e,
                 }
             }
         }
         if ended {
+            self.halt("finished");
             if self.index + 1 < self.queue.len() {
-                self.step(1)
+                self.select(self.index + 1)
             } else {
                 self.stop()
             }

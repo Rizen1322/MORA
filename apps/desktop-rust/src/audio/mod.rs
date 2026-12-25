@@ -1,0 +1,364 @@
+mod engine;
+mod pcm;
+mod selection;
+use crate::{
+    library::{Source, Track},
+    store::Store,
+};
+use engine::Engine;
+use mora_audio::{arm::plan_to_armed, plan::normalization_gain};
+use pcm::{Pcm, Preparation, RATE, Update};
+use serde_json::{Value, json};
+use std::sync::{Arc, mpsc};
+
+pub fn mix_settings(saved: &Value) -> Value {
+    let mut defaults = json!({
+        "enabled":true,"maxStretchPercent":12,"maxBlendSeconds":32,"eqHandoff":true,
+        "respectAlbums":true,"loudnessTarget":-16,"style":"auto","fallbackSeconds":6,
+        "crossfadeEnabled":true,"entryMode":"smart","maxEntrySkipSeconds":45,
+        "mixOnNext":true,"stemMixing":true,"loopBridges":true,"masterTempo":true,
+        "djPhrasing":true,"djProfile":"balanced","disabledDjStyles":[]
+    });
+    if let Some(fields) = saved.as_object() {
+        for (k, v) in fields {
+            defaults[k] = v.clone()
+        }
+    }
+    defaults
+}
+
+struct Deck {
+    index: usize,
+    token: String,
+    pcm: Option<Pcm>,
+    analysis: Arc<Value>,
+    job: Preparation,
+    failed: bool,
+}
+impl Deck {
+    fn new(index: usize, t: &Track, store: &Store) -> Self {
+        let cached = store.analysis(&t.hash).ok().flatten();
+        Self {
+            index,
+            token: format!("deck-{index}"),
+            pcm: None,
+            job: Preparation::start(t, cached.is_none()),
+            analysis: Arc::new(cached.unwrap_or_default()),
+            failed: false,
+        }
+    }
+    fn gain(&self, settings: &Value) -> f64 {
+        normalization_gain(&self.analysis, settings["loudnessTarget"].as_f64())
+    }
+    fn info(&self, t: &Track) -> Value {
+        json!({"id":t.id,"duration":self.pcm.as_ref().unwrap().seconds(),"genre":t.genre,
+            "album":t.album,"albumArtist":if t.album_artist.is_empty(){&t.artist}else{&t.album_artist},
+            "trackNo":t.track_no,"discNo":t.disc_no,"mixingAllowed":!matches!(t.source,Source::Spotify(_))})
+    }
+}
+
+pub enum Event {
+    Position(f32),
+    Swapped(usize),
+    Analyzed(usize),
+    Transition(Value, Value),
+    Ended,
+    Error(String),
+}
+
+pub struct Session {
+    engine: Engine,
+    decks: [Option<Deck>; 2],
+    front: usize,
+    index: usize,
+    pub settings: Value,
+    plan: Option<Value>,
+    pending: Option<mpsc::Receiver<Result<Value, String>>>,
+    pub transitioning: bool,
+    requested: bool,
+    dirty: bool,
+}
+impl Session {
+    pub fn new(
+        index: usize,
+        queue: &[Track],
+        store: &Store,
+        volume: f32,
+        settings: &Value,
+        sound: &Value,
+    ) -> Self {
+        let deck = Deck::new(index, &queue[index], store);
+        Self {
+            engine: Engine::new(volume, sound.clone()),
+            decks: [Some(deck), None],
+            front: 0,
+            index,
+            settings: settings.clone(),
+            plan: None,
+            pending: None,
+            transitioning: false,
+            requested: false,
+            dirty: true,
+        }
+    }
+    pub fn loading(&self) -> bool {
+        self.decks[self.front]
+            .as_ref()
+            .is_some_and(|d| d.pcm.is_none())
+    }
+    pub fn volume(&self, v: f32) {
+        self.engine.command(json!({"cmd":"volume","value":v}));
+    }
+    pub fn pause(&self, paused: bool) {
+        self.engine.command(json!({"cmd":"pause","paused":paused}));
+    }
+    pub fn seek(&mut self, position: f32) {
+        let Some(slot) = self
+            .decks
+            .iter()
+            .position(|d| d.as_ref().is_some_and(|d| d.index == self.index))
+        else {
+            return;
+        };
+        if self.loading() {
+            return;
+        }
+        self.engine.command(json!({"cmd":"seek","token":self.decks[slot].as_ref().unwrap().token,"frame":(position*RATE as f32).round()}));
+        self.engine.command(json!({"cmd":"disarm"}));
+        if slot != self.front {
+            self.release_front()
+        }
+        self.reset_plan();
+    }
+    fn release_front(&mut self) {
+        self.engine
+            .command(json!({"cmd":"unload","deck":self.front}));
+        self.decks[self.front] = None;
+        self.front = 1 - self.front;
+    }
+    pub fn reset_plan(&mut self) {
+        self.pending = None;
+        self.transitioning = false;
+        self.requested = false;
+        self.plan = None;
+        self.dirty = true;
+    }
+    pub fn next(&mut self) -> bool {
+        if self.transitioning {
+            if self.decks[self.front]
+                .as_ref()
+                .is_some_and(|d| d.index == self.index)
+            {
+                self.engine.command(json!({"cmd":"finish","fade":0.4}));
+                return true;
+            }
+            return false;
+        }
+        if self.decks[1 - self.front]
+            .as_ref()
+            .is_none_or(|d| d.pcm.is_none())
+            || self.requested
+        {
+            return false;
+        }
+        self.pending = None;
+        self.requested = true;
+        self.dirty = true;
+        true
+    }
+
+    fn schedule(&mut self, queue: &[Track], pos: f32) {
+        let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
+            return;
+        };
+        if self.transitioning || !self.dirty || a.pcm.is_none() || b.pcm.is_none() {
+            return;
+        }
+        let mut from = a.info(&queue[a.index]);
+        let mut to = b.info(&queue[b.index]);
+        let aa = a.analysis.clone();
+        let pcm_a = a.pcm.as_ref().unwrap().clone();
+        let pcm_b = b.pcm.as_ref().unwrap().clone();
+        let bb = b.analysis.clone();
+        let settings = self.settings.clone();
+        let mode = if !self.requested {
+            "normal"
+        } else if settings["mixOnNext"] == false {
+            "skip"
+        } else {
+            "requested"
+        };
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.dirty = false;
+        tokio::task::spawn_blocking(move || {
+            from["analysis"] = (*aa).clone();
+            to["analysis"] = (*bb).clone();
+            let input = json!({"from":from,"to":to,"settings":settings,"mode":mode,"position":pos});
+            let _ = tx.send(selection::choose(input, &pcm_a, &pcm_b));
+        });
+    }
+
+    fn arm(&mut self, mut p: Value, pos: f32, queue: &[Track]) -> Result<(), String> {
+        let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
+            return Ok(());
+        };
+        if self.transitioning {
+            return Ok(());
+        }
+        // Seeking past the selected exit requires a fresh handoff from the playhead.
+        if !self.requested && p["aExit"].as_f64().unwrap_or_default() + 0.05 < pos as f64 {
+            self.requested = true;
+            self.dirty = true;
+            self.schedule(queue, pos);
+            return Ok(());
+        }
+        if p["method"] == "gapless" && !self.requested {
+            p["aExit"] = json!(a.pcm.as_ref().unwrap().seconds());
+        }
+        let armed = plan_to_armed(&p, RATE, &a.token, &b.token)?;
+        self.engine.batch(vec![
+            json!({"cmd":"gain","deck":self.front,"gainDb":p["gainA"]}),
+            json!({"cmd":"gain","deck":1-self.front,"gainDb":p["gainB"]}),
+            json!({"cmd":"cue","deck":1-self.front,"frame":armed["entryFrame"]}),
+            json!({"cmd":"arm","transition":armed}),
+        ]);
+        self.plan = Some(p);
+        Ok(())
+    }
+
+    pub fn tick(
+        &mut self,
+        queue: &mut [Track],
+        store: &Store,
+        paused: bool,
+        mut position: f32,
+    ) -> Result<Vec<Event>, String> {
+        let mut out = vec![];
+        while let Ok(event) = self.engine.events.try_recv() {
+            match event["type"].as_str().unwrap_or_default() {
+                "error" => {
+                    return Err(event["message"]
+                        .as_str()
+                        .unwrap_or("Ошибка вывода звука")
+                        .into());
+                }
+                "tick" => {
+                    let slot = event["main"].as_u64().unwrap_or_default() as usize;
+                    let info = &event["decks"][slot];
+                    if self.decks[slot]
+                        .as_ref()
+                        .is_some_and(|d| info["token"] == d.token && d.index == self.index)
+                    {
+                        position =
+                            info["position"].as_f64().unwrap_or_default() as f32 / RATE as f32;
+                        out.push(Event::Position(position));
+                    }
+                }
+                "transitionStart" => {
+                    self.transitioning = true;
+                    self.pending = None;
+                }
+                "swap" => {
+                    if let Some(b) = &self.decks[1 - self.front] {
+                        if event["token"] == b.token {
+                            self.index = b.index;
+                            out.push(Event::Swapped(b.index));
+                            position = 0.;
+                        }
+                    }
+                }
+                "transitionEnd" => {
+                    if self.decks[1 - self.front]
+                        .as_ref()
+                        .is_some_and(|b| event["token"] == b.token)
+                    {
+                        if let Some(p) = self.plan.take() {
+                            out.push(Event::Transition(p, event));
+                        }
+                        self.release_front();
+                        self.reset_plan();
+                    }
+                }
+                "ended"
+                    if self
+                        .decks
+                        .iter()
+                        .flatten()
+                        .any(|d| d.index == self.index && event["token"] == d.token) =>
+                {
+                    out.push(Event::Ended);
+                    return Ok(out);
+                }
+                _ => {}
+            }
+        }
+        for (slot, deck) in self.decks.iter_mut().enumerate() {
+            let Some(d) = deck else { continue };
+            let t = &mut queue[d.index];
+            while let Ok(update) = d.job.rx.try_recv() {
+                match update {
+                    Update::Decoded(pcm) => {
+                        t.duration = pcm.seconds() as f32;
+                        self.engine
+                            .load(slot, &d.token, pcm.clone(), d.gain(&self.settings));
+                        d.pcm = Some(pcm);
+                        if slot == self.front {
+                            self.engine.command(
+                                json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused}),
+                            );
+                        }
+                        self.dirty = true;
+                    }
+                    Update::Analyzed(data) => {
+                        t.features = crate::wave::Features::from_analysis(&data);
+                        if let Err(e) = store.remember_analysis(&t.hash, &data) {
+                            out.push(Event::Error(e.to_string()))
+                        }
+                        d.analysis = Arc::new(data);
+                        out.push(Event::Analyzed(d.index));
+                        if !self.transitioning && !self.requested {
+                            self.engine.command(
+                                json!({"cmd":"gain","deck":slot,"gainDb":d.gain(&self.settings)}),
+                            );
+                            self.dirty = true;
+                        }
+                    }
+                    Update::Failed(e) => {
+                        d.failed = true;
+                        if slot == self.front {
+                            return Err(e);
+                        }
+                        out.push(Event::Error(format!(
+                            "Не удалось подготовить «{}» · {e}",
+                            t.title
+                        )));
+                    }
+                }
+            }
+        }
+        if !self.loading() && self.decks[1 - self.front].is_none() {
+            if let Some(next) = queue
+                .get(self.index + 1)
+                .filter(|t| !matches!(t.source, Source::Spotify(_)))
+            {
+                self.decks[1 - self.front] = Some(Deck::new(self.index + 1, next, store));
+            }
+        }
+        self.schedule(queue, position);
+        if let Some(job) = &self.pending {
+            match job.try_recv() {
+                Ok(p) => {
+                    self.pending = None;
+                    self.arm(p?, position, queue)?;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    out.push(Event::Error("Ошибка расчёта перехода".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}

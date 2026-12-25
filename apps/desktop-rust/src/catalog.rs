@@ -60,7 +60,7 @@ fn item(kind: Catalog, v: &Value) -> Option<Track> {
     }
     Some(Track {
         reaction: 0,
-        source: Source::Remote(kind, v.clone()),
+
         title: v["title"].as_str()?.into(),
         artist: v["artist"].as_str().unwrap_or_default().into(),
         duration: v["duration"].as_f64().unwrap_or_default() as f32,
@@ -68,6 +68,11 @@ fn item(kind: Catalog, v: &Value) -> Option<Track> {
             .as_str()
             .filter(|s| s.starts_with("https://"))
             .map(String::from),
+        ..Track::new(
+            format!("{:?}:{}", kind, v[id].as_str()?),
+            Source::Remote(kind, v.clone()),
+            String::new(),
+        )
     })
 }
 pub async fn search(kind: Catalog, query: String) -> Result<Vec<Track>> {

@@ -288,7 +288,7 @@ impl AnalysisAccumulator {
         self.finish_cancellable(&|| false)
     }
 
-    pub(crate) fn finish_cancellable(mut self, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+    pub fn finish_cancellable(mut self, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
         super::check_cancelled(cancelled)?;
         self.flush();
         if self.frames == 0 {

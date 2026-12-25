@@ -151,7 +151,7 @@ fn track(value: &Value) -> Option<Track> {
     }
     Some(Track {
         reaction: 0,
-        source: Source::Spotify(uri.into()),
+
         title: value["name"].as_str()?.into(),
         artist: value["artists"]
             .as_array()?
@@ -164,6 +164,7 @@ fn track(value: &Value) -> Option<Track> {
             .as_str()
             .filter(|s| s.starts_with("https://"))
             .map(String::from),
+        ..Track::new(uri.to_owned(), Source::Spotify(uri.into()), String::new())
     })
 }
 

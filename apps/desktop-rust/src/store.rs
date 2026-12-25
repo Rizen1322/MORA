@@ -1,0 +1,264 @@
+//! Leave the stable client's library read-only. Native imports, plays, settings
+//! and analysis live in the same profile, in a separate SQLite file.
+use crate::{
+    library::{self, ANALYZER, Source, Track},
+    wave::{Features, Play},
+};
+use anyhow::Result;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub struct Store {
+    db: Connection,
+    legacy: Option<Connection>,
+    dir: Option<PathBuf>,
+}
+impl Store {
+    pub fn open(dir: Option<PathBuf>) -> Result<Self> {
+        let (db, legacy) = if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir)?;
+            let original = dir.join("automix.sqlite");
+            let legacy = original
+                .is_file()
+                .then(|| Connection::open_with_flags(original, OpenFlags::SQLITE_OPEN_READ_ONLY))
+                .transpose()?;
+            (Connection::open(dir.join("native.sqlite"))?, legacy)
+        } else {
+            (Connection::open_in_memory()?, None)
+        };
+        db.execute_batch("
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,added_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS reactions(track_id TEXT PRIMARY KEY,value INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY,track_id TEXT NOT NULL,started_at INTEGER NOT NULL,played_ms INTEGER NOT NULL,duration_ms INTEGER NOT NULL,end_reason TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
+            CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS analysis(content_hash TEXT NOT NULL,version TEXT NOT NULL,summary TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(content_hash,version));
+            CREATE TABLE IF NOT EXISTS transition_log(id INTEGER PRIMARY KEY,plan TEXT NOT NULL,rating TEXT,rating_reason TEXT,outcome TEXT NOT NULL);
+        ")?;
+        Ok(Self { db, legacy, dir })
+    }
+
+    pub fn tracks(&self) -> Result<Vec<Track>> {
+        let mut tracks = vec![];
+        let mut paths = self
+            .db
+            .prepare("SELECT path FROM files ORDER BY added_at DESC,rowid DESC")?;
+        for path in paths.query_map([], |r| r.get::<_, String>(0))? {
+            if let Some(t) = library::file(path?.into()) {
+                tracks.push(t)
+            }
+        }
+        if let (Some(db), Some(dir)) = (&self.legacy, &self.dir) {
+            tracks.extend(library::legacy(db, dir)?);
+        }
+        let mut state=self.db.prepare("SELECT
+            (SELECT value FROM reactions WHERE track_id=?1),
+            (SELECT count(*) FROM plays WHERE track_id=?1 AND end_reason!='skip' AND (played_ms>30000 OR end_reason IN ('finished','transition'))),
+            (SELECT summary FROM analysis WHERE content_hash=?2 AND version=?3)")?;
+        for t in &mut tracks {
+            let (reaction, plays, summary) =
+                state.query_row(params![t.id, t.hash, ANALYZER], |r| {
+                    Ok((
+                        r.get::<_, Option<i8>>(0)?,
+                        r.get::<_, u32>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                })?;
+            if let Some(value) = reaction {
+                t.reaction = value
+            }
+            t.plays += plays;
+            if let Some(summary) = summary.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+                t.features = Features::from_analysis(&summary);
+                if let Some(duration) = summary["duration"].as_f64() {
+                    t.duration = duration as f32
+                }
+            }
+        }
+        Ok(tracks)
+    }
+
+    pub fn remember(&self, t: &Track) -> Result<()> {
+        if let Source::File(path) = &t.source {
+            self.db.execute(
+                "INSERT OR REPLACE INTO files VALUES(?,?)",
+                params![path.to_string_lossy(), now()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn react(&self, id: &str, value: i8) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO reactions VALUES(?,?)",
+            params![id, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn history(&self) -> Result<Vec<Play>> {
+        let mut history = vec![];
+        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            let mut query=db.prepare("SELECT track_id,started_at,played_ms,coalesce(duration_ms,0),coalesce(end_reason,'') FROM plays ORDER BY id DESC LIMIT 800")?;
+            for play in query.query_map([], |r| {
+                Ok(Play {
+                    id: r.get(0)?,
+                    at: r.get(1)?,
+                    played_ms: r.get(2)?,
+                    duration_ms: r.get(3)?,
+                    skipped: r.get::<_, String>(4)? == "skip",
+                })
+            })? {
+                history.push(play?);
+            }
+        }
+        history.sort_by_key(|p| std::cmp::Reverse(p.at));
+        history.truncate(800);
+        Ok(history)
+    }
+
+    pub fn played(&self, p: &Play, reason: &str) -> Result<()> {
+        self.db.execute("INSERT INTO plays(track_id,started_at,played_ms,duration_ms,end_reason) VALUES(?,?,?,?,?)",params![p.id,p.at,p.played_ms,p.duration_ms,reason])?;
+        Ok(())
+    }
+
+    pub fn settings(&self) -> Result<Value> {
+        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            let raw: Option<String> = db
+                .query_row("SELECT value FROM kv WHERE key='settings'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(mut settings) = raw
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .filter(Value::is_object)
+            {
+                // Same v1 migration as apps/server/src/automix.ts, applied in memory.
+                if settings["version"].as_u64().unwrap_or(1) < 2 {
+                    for (key, old, new) in [
+                        ("maxStretchPercent", 6, 12),
+                        ("maxBlendSeconds", 24, 32),
+                        ("loudnessTarget", -14, -16),
+                    ] {
+                        if settings["automix"][key] == old {
+                            settings["automix"][key] = json!(new)
+                        }
+                    }
+                }
+                return Ok(settings);
+            }
+        }
+        Ok(json!({}))
+    }
+
+    pub fn save_settings(&self, settings: &Value) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO kv VALUES('settings',?)",
+            [settings.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn analysis(&self, hash: &str) -> Result<Option<Value>> {
+        if hash.is_empty() {
+            return Ok(None);
+        }
+        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            let data:Option<String>=db.query_row("SELECT data FROM analysis WHERE content_hash=? AND version=? AND data IS NOT NULL",params![hash,ANALYZER],|r|r.get(0)).optional()?;
+            if let Some(mut analysis) = data
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .filter(|v| {
+                    v["version"] == ANALYZER && v["duration"].is_number() && v["curves"].is_object()
+                })
+            {
+                // The desktop plays original mixes, not separated voice buffers.
+                analysis.as_object_mut().unwrap().remove("vocalActivity");
+                return Ok(Some(analysis));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn transition(&self, plan: &Value, outcome: &Value) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO transition_log(plan,outcome) VALUES(?,?)",
+            params![plan.to_string(), outcome.to_string()],
+        )?;
+        Ok(())
+    }
+    pub fn remember_analysis(&self, hash: &str, data: &Value) -> Result<()> {
+        if hash.is_empty() {
+            return Ok(());
+        }
+        let summary = json!({"duration":data["duration"],"features":data["features"],"bpm":data["beat"]["bpm"],"camelot":data["key"]["camelot"]});
+        self.db.execute(
+            "INSERT OR REPLACE INTO analysis VALUES(?,?,?,?)",
+            params![hash, ANALYZER, summary.to_string(), data.to_string()],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_state_never_modifies_the_source_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("automix.sqlite");
+        let db = Connection::open(&original).unwrap();
+        db.execute_batch("CREATE TABLE tracks(id TEXT, title,artist,album,album_artist,genre,track_no,disc_no,cover_id,play_count,duration,content_hash,status,added_at,saved);
+        CREATE TABLE track_bindings(track_id,asset_id);
+        CREATE TABLE track_sources(id,track_id,path,provider,external_id,meta);
+        CREATE TABLE reactions(track_id,value);
+        CREATE TABLE analysis(content_hash,version,status,summary,data);
+        CREATE TABLE kv(key,value);
+        CREATE TABLE plays(id,track_id,started_at,played_ms,duration_ms,end_reason);
+        INSERT INTO tracks VALUES('one','Original','Artist','Album','','',1,1,'a.jpg',3,20,'old','ok',1,1),('two','Restored','','','','',NULL,NULL,NULL,0,23,'new','ok',2,0);
+        INSERT INTO track_bindings VALUES('one','two');
+        INSERT INTO track_sources VALUES(1,'one','old.wav','local',NULL,NULL),(2,'two','new.wav','local',NULL,NULL);
+        INSERT INTO reactions VALUES('one',1);
+        INSERT INTO plays VALUES(1,'one',120,18000,20000,'finished');
+        INSERT INTO kv VALUES('settings','{\"automix\":{\"maxStretchPercent\":6}}');").unwrap();
+        drop(db);
+        let before = std::fs::read(&original).unwrap();
+        let store = Store::open(Some(dir.path().into())).unwrap();
+        let tracks = store.tracks().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Original");
+        assert_eq!(tracks[0].source, Source::File("new.wav".into()));
+        assert_eq!(tracks[0].hash, "new");
+        assert_eq!(tracks[0].reaction, 1);
+        assert_eq!(
+            store.settings().unwrap()["automix"]["maxStretchPercent"],
+            12
+        );
+        store.react("one", -1).unwrap();
+        store
+            .played(
+                &Play {
+                    id: "one".into(),
+                    at: 150,
+                    played_ms: 420,
+                    duration_ms: 23000,
+                    skipped: true,
+                },
+                "skip",
+            )
+            .unwrap();
+        let history = store.history().unwrap();
+        assert_eq!(history.len(), 2);
+        assert!(history[0].skipped);
+        assert_eq!(store.tracks().unwrap()[0].reaction, -1);
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+    }
+}

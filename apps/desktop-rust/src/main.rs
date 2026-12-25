@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod audio;
 mod catalog;
 use catalog::Catalog;
 mod library;
@@ -7,7 +8,9 @@ mod library;
 mod profile;
 mod player;
 mod spotify;
+mod store;
 mod ui;
+mod wave;
 use eframe::egui::*;
 use library::Track;
 use player::Playback;
@@ -29,6 +32,9 @@ enum Reply {
 struct Mora {
     page: Page,
     tracks: Vec<Track>,
+    store: store::Store,
+    wave_settings: wave::Settings,
+    history: Vec<wave::Play>,
     results: Vec<Track>,
     query: String,
     filter: String,
@@ -40,25 +46,23 @@ struct Mora {
 impl Mora {
     fn new() -> Self {
         let dir = library::data_dir();
-        let mut player = Playback {
-            volume: 0.7,
-            paused: true,
-            ..Default::default()
-        };
-        let mut tracks = vec![];
-        if let Err(e) = &dir {
-            player.error = e.clone()
-        }
-        if let Some(dir) = dir
-            .ok()
-            .flatten()
-            .filter(|d| d.join("automix.sqlite").exists())
-        {
-            match library::library(&dir) {
-                Ok(t) => tracks = t,
-                Err(e) => player.error = format!("Ошибка чтения медиатеки · {e}"),
-            }
-        }
+        let mut error = String::new();
+        let store = dir
+            .map_err(anyhow::Error::msg)
+            .and_then(store::Store::open)
+            .unwrap_or_else(|e| {
+                error = format!("Профиль недоступен. Настройки не сохраняются · {e}");
+                store::Store::open(None).expect("in-memory profile")
+            });
+        let mut tracks = store.tracks().unwrap_or_else(|e| {
+            error = format!("Ошибка чтения медиатеки · {e}");
+            vec![]
+        });
+        let history = store.history().unwrap_or_default();
+        let settings = store.settings().unwrap_or_default();
+        let mut player = Playback::new(&settings);
+        player.error = error;
+        let wave_settings = serde_json::from_value(settings["wave"].clone()).unwrap_or_default();
         tracks.extend(
             std::env::args_os()
                 .skip(1)
@@ -67,6 +71,9 @@ impl Mora {
         Self {
             page: Page::Home,
             tracks,
+            wave_settings,
+            history,
+            store,
             player,
             results: vec![],
             query: String::new(),
@@ -75,6 +82,56 @@ impl Mora {
             login: None,
             status: String::new(),
         }
+    }
+    fn recommend(&self, session: &[String], current: Option<&Track>) -> Vec<Track> {
+        let ctx = wave::Context {
+            settings: &self.wave_settings,
+            history: &self.history,
+            current: current.map(|t| t.id.as_str()),
+            session,
+            exclude: &[],
+            now: store::now(),
+        };
+        wave::recommend(&self.tracks, ctx, 6, rand::random)
+            .into_iter()
+            .map(|p| {
+                let mut t = self.tracks[p.index].clone();
+                t.reason = format!("{} · {:.3}", p.reasons.join(", "), p.score);
+                t
+            })
+            .collect()
+    }
+    fn flush_history(&mut self) {
+        for (play, reason) in self.player.take_history() {
+            if let Err(e) = self.store.played(&play, reason) {
+                self.player.error = e.to_string()
+            }
+            if !play.skipped
+                && (play.played_ms > 30000 || matches!(reason, "finished" | "transition"))
+            {
+                if let Some(t) = self.tracks.iter_mut().find(|t| t.id == play.id) {
+                    t.plays += 1
+                }
+            }
+            self.history.insert(0, play);
+            self.history.truncate(800);
+        }
+    }
+    fn refill_wave(&mut self) {
+        if !self.player.wave || self.player.queue.len().saturating_sub(self.player.index) > 2 {
+            return;
+        }
+        let session: Vec<_> = self
+            .player
+            .queue
+            .iter()
+            .rev()
+            .take(200)
+            .rev()
+            .map(|t| t.id.clone())
+            .collect();
+        let next = self.recommend(&session, self.player.queue.last());
+        self.player.queue.extend(next);
     }
     fn navigate(&mut self, page: Page) {
         if page == self.page {
@@ -97,6 +154,15 @@ impl Mora {
             return;
         }
         let page = self.page;
+        if page == Page::Online(Catalog::Wave) {
+            self.results = self.recommend(&[], self.player.current());
+            self.status = if self.results.is_empty() {
+                "Добавьте треки в медиатеку".into()
+            } else {
+                String::new()
+            };
+            return;
+        }
         let token = self.player.spotify.as_ref().map(|s| s.token.clone());
         self.status = if token.is_some() || page != Page::Spotify {
             "Загрузка…"
@@ -161,11 +227,6 @@ impl Mora {
             }
             Reply::Results(page, None) => {
                 self.results.clear();
-                if page == Page::Online(Catalog::Wave) && !self.tracks.is_empty() {
-                    self.results = library::wave(&self.tracks, self.player.current());
-                    self.status = "Локальная подборка · сервер MORA недоступен".into();
-                    return;
-                }
                 self.status = if page == Page::Spotify {
                     "Spotify не вернул треки. Попробуйте войти снова."
                 } else {
@@ -177,12 +238,24 @@ impl Mora {
     }
 }
 impl eframe::App for Mora {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.player.stop();
+        self.flush_history()
+    }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.poll();
-        self.player.tick();
+        self.refill_wave();
+        self.player.tick(&self.store, &mut self.tracks);
+        self.flush_history();
         let files = ctx.input(|i| i.raw.dropped_files.clone());
         for f in files {
             if let Some(track) = f.path.and_then(library::file) {
+                if self.tracks.iter().any(|t| t.source == track.source) {
+                    continue;
+                }
+                if let Err(e) = self.store.remember(&track) {
+                    self.player.error = e.to_string()
+                }
                 self.tracks.insert(0, track);
                 self.navigate(Page::Home)
             }
@@ -193,7 +266,7 @@ impl eframe::App for Mora {
         self.draw(ctx);
         if self.pending.is_some()
             || (self.page == Page::Spotify && self.login.is_some())
-            || self.player.loading.is_some()
+            || self.player.loading()
             || !self.player.paused
         {
             ctx.request_repaint_after(Duration::from_millis(100))
