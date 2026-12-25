@@ -262,7 +262,10 @@ pub(super) fn artwork_tint(ctx: &Context, t: Option<&Track>) -> Color32 {
         return fallback;
     };
     let tint = backdrop::artwork_color(&image);
-    ctx.data_mut(|d| d.insert_temp(key, (id, tint)));
+    ctx.data_mut(|d| {
+        d.insert_temp(key, (id, tint));
+        d.insert_temp(Id::new("postcard-cover"), (id, image));
+    });
     tint
 }
 
@@ -301,6 +304,34 @@ pub(super) fn surface(ui: &Ui, r: Rect, art: Color32, dock: bool) {
     paint_surface(ui, r, art, dock, false);
 }
 
+// desktop.css places a second, wider ellipse over the theme gradient.
+// Both layers share one intensity budget even on very saturated covers.
+fn dock_color(c: Palette, art: Color32, u: f32, v: f32, aspect: f32) -> Color32 {
+    let axis = (u * aspect + v) / (aspect + 1.);
+    let [r, g, b, _] = art.to_array();
+    let chroma = r.max(g).max(b) - r.min(g).min(b);
+    let strength = c.ambient.min(100) as f32 / 100. * (150. / chroma.max(1) as f32).min(1.);
+    let (a, b, opacity, radius) = match c.mode {
+        Mode::Dark => (rgb(0x17191e), rgb(0x101114), 0.24, 0.40),
+        Mode::Light => (rgb(0xffffff), rgb(0xeef4f0), 0.14, 0.45),
+        Mode::Dynamic => {
+            let companion = blend(Color32::BLACK, art, 0.35);
+            (
+                blend(c.panel, companion, strength * 0.94),
+                c.panel,
+                0.36,
+                0.48,
+            )
+        }
+        Mode::Amoled => return blend(rgb(0x0b0b0b), rgb(0x020202), v),
+    };
+    let base = blend(a, b, axis);
+    let under = (1. - u.hypot((v - 0.8) / 0.8) / (std::f32::consts::SQRT_2 * radius)).max(0.);
+    let dist = ((u - 0.20) / 0.85).hypot((v - 1.05) / 1.15);
+    let wash = (1. - dist / 0.78).max(0.) * 0.52;
+    blend(base, art, strength * (wash + (1. - wash) * under * opacity))
+}
+
 fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
     let colors = palette(ui.ctx());
     let key = Id::new(("studio-surface", dock, studio));
@@ -312,11 +343,12 @@ fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
     } else {
         blend(art, spruce, 0.30)
     };
-    let art = blend(
-        colors.panel,
-        glide_art(ui.ctx(), target),
-        colors.ambient as f32 / 100.,
-    );
+    let art = glide_art(ui.ctx(), target);
+    let art = if dock {
+        art
+    } else {
+        blend(colors.panel, art, colors.ambient.min(100) as f32 / 100.)
+    };
     let height = if dock {
         r.height()
     } else {
@@ -324,9 +356,15 @@ fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
     };
     let mut bounds = r;
     bounds.set_height(height);
+    let aspect = if dock {
+        r.width() * 3f32.sqrt() / height.max(1.)
+    } else {
+        0.
+    };
+    let cache = (art, colors, aspect);
     let texture = ui
-        .data(|d| d.get_temp::<((Color32, Color32), TextureHandle)>(key))
-        .filter(|(color, _)| *color == (art, colors.panel));
+        .data(|d| d.get_temp::<((Color32, Palette, f32), TextureHandle)>(key))
+        .filter(|(color, _)| *color == cache);
     let handle = if let Some((_, handle)) = texture {
         handle
     } else {
@@ -335,20 +373,16 @@ fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
         for y in 0..64 {
             for x in 0..256 {
                 let (u, v) = (x as f32 / 255., y as f32 / 63.);
-                let (dx, dy, opacity) = if dock {
-                    ((u - 0.20) / 0.85, (v - 1.05) / 1.15, 0.52)
-                } else if studio {
+                if dock {
+                    pixels.push(dock_color(colors, art, u, v, aspect));
+                    continue;
+                }
+                let (dx, dy, opacity) = if studio {
                     ((u - 0.28) / 1.15, (v * 246. + 85.) / 300., 0.32)
                 } else {
                     (u - 0.4, (v * 246. + 190.) / 430., 0.30)
                 };
-                let (base, stop) = if dock {
-                    let under = (1. - u.hypot((v - 0.8) / 0.8) / 0.56).max(0.) * 0.24;
-                    (blend(base, art, under), 0.78)
-                } else {
-                    (base, 0.8)
-                };
-                let intensity = (1. - dx.hypot(dy) / stop).max(0.) * opacity;
+                let intensity = (1. - dx.hypot(dy) / 0.80).max(0.) * opacity;
                 pixels.push(blend(base, art, intensity));
             }
         }
@@ -360,7 +394,7 @@ fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
             },
             TextureOptions::LINEAR,
         );
-        ui.data_mut(|d| d.insert_temp(key, ((art, colors.panel), handle.clone())));
+        ui.data_mut(|d| d.insert_temp(key, (cache, handle.clone())));
         handle
     };
     let radius = colors.radius.unwrap_or(if dock { 22 } else { 26 });
@@ -614,6 +648,23 @@ pub(super) fn segments<T: Copy + PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_glow_fades_to_the_theme_and_bounds_saturated_art() {
+        let red = rgb(0xff0000);
+        for mode in [Mode::Dark, Mode::Dynamic] {
+            let mut c = mode.palette(red);
+            let peak = dock_color(c, red, 0.2, 1., 25.);
+            assert!(peak.r() > peak.g() && peak.r() < 121, "{peak:?}");
+            let edge = dock_color(c, red, 1., 1., 25.);
+            assert!(edge.r() < 20);
+            c.ambient = 0;
+            assert_eq!(
+                dock_color(c, red, 0.2, 1., 25.),
+                dock_color(c, Color32::BLUE, 0.2, 1., 25.)
+            );
+        }
+    }
 
     #[test]
     fn artwork_glides_only_once_per_tick_for_dock_and_page() {

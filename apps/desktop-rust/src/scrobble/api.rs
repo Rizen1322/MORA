@@ -47,22 +47,50 @@ async fn send(request: RequestBuilder) -> Result<Value> {
     Ok(data)
 }
 
-pub async fn connect(
-    last: bool,
+pub(super) async fn validate(account: Account, save: bool) -> Result<Response> {
+    let c = crate::catalog::client()?;
+    let user = match &account {
+        Account::ListenBrainz { token } => {
+            let v = send(
+                c.get(format!("{LISTENBRAINZ}/validate-token"))
+                    .header("Authorization", format!("Token {token}")),
+            )
+            .await?;
+            ensure!(v["valid"] == true, "ListenBrainz отклонил токен");
+            v["user_name"].as_str().unwrap_or_default().to_owned()
+        }
+        Account::Lastfm {
+            key,
+            secret,
+            session,
+        } => {
+            let data = send(lastfm(
+                &c,
+                key,
+                secret,
+                "user.getInfo",
+                BTreeMap::from([("sk", session.clone())]),
+            ))
+            .await?;
+            data["user"]["name"]
+                .as_str()
+                .context("Проверьте ключ сессии Last.fm")?
+                .to_owned()
+        }
+    };
+    Ok(if save {
+        Response::Connected(account, user)
+    } else {
+        Response::Verified(user)
+    })
+}
+
+pub(super) async fn authorize(
     key: String,
     secret: String,
     pending: Option<String>,
 ) -> Result<Response> {
     let c = crate::catalog::client()?;
-    if !last {
-        let v = send(
-            c.get(format!("{LISTENBRAINZ}/validate-token"))
-                .header("Authorization", format!("Token {secret}")),
-        )
-        .await?;
-        ensure!(v["valid"] == true, "ListenBrainz отклонил токен");
-        return Ok(Response::Connected(Account::ListenBrainz { token: secret }));
-    }
     if let Some(token) = pending {
         let data = send(lastfm(
             &c,
@@ -76,11 +104,17 @@ pub async fn connect(
             .as_str()
             .filter(|v| !v.is_empty())
             .context("Подтвердите доступ на Last.fm")?;
-        Ok(Response::Connected(Account::Lastfm {
-            key,
-            secret,
-            session: session.into(),
-        }))
+        Ok(Response::Connected(
+            Account::Lastfm {
+                key,
+                secret,
+                session: session.into(),
+            },
+            data["session"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        ))
     } else {
         let data = send(lastfm(&c, &key, &secret, "auth.getToken", BTreeMap::new())).await?;
         let token = data["token"]

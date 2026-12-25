@@ -5,7 +5,7 @@ pub(super) mod glass;
 mod grid;
 pub(super) use grid::BlockFrame;
 mod live;
-pub(super) use live::{mark, prepare_layout};
+pub(super) use live::{mark, mark_grid, prepare_layout};
 mod styles;
 mod widgets;
 pub(super) use config::Area;
@@ -37,6 +37,7 @@ pub(super) struct Editor {
     glass: glass::Glass,
     live: bool,
     moving: Option<String>,
+    resizing: Option<live::Resize>,
     selected: Option<String>,
 }
 

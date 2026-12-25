@@ -1,7 +1,11 @@
 use super::*;
 use crate::store::Playlist;
+mod navigation;
 
 pub struct Shell {
+    pub(super) mix_export: Option<mix_export::Dialog>,
+    pub(super) postcard: Option<postcard::Postcard>,
+    pub(super) mini: dock::mini::Mini,
     pub(crate) pinned_playlists: Vec<String>,
     pub(crate) compact_rows: bool,
     pub(crate) track_artwork: bool,
@@ -13,8 +17,7 @@ pub struct Shell {
     pub(super) plugins: Vec<appearance::Plugin>,
     pub(crate) mode: Mode,
     pub(super) appearance: appearance::Config,
-    history: Vec<Page>,
-    cursor: usize,
+    history: navigation::History,
     pub(super) playlists: Vec<Playlist>,
     pub(super) collection: collection::Browser,
     pub(crate) hidden: std::collections::HashSet<String>,
@@ -22,6 +25,9 @@ pub struct Shell {
     pub(crate) search: service::Search,
     pub collapsed: bool,
     pub queue: bool,
+    // Keep the outgoing panel's contents while its width animates to zero.
+    pub(super) sound_drawer: bool,
+    pub(super) outputs: sound::Devices,
     pub full: bool,
     pub(super) tint: Color32,
     pub(super) home: home::Home,
@@ -31,6 +37,10 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub(crate) fn compact_on_top(&self) -> bool {
+        self.mini.on_top
+    }
+
     pub(crate) fn editing(&self) -> bool {
         self.editor.is_some()
     }
@@ -46,6 +56,9 @@ impl Shell {
         search.recent =
             serde_json::from_value(settings["recentSearches"].clone()).unwrap_or_default();
         Self {
+            postcard: None,
+            mini: dock::mini::Mini::new(settings["compactOnTop"] != false),
+            mix_export: None,
             prefs: preferences::Preferences::new(&settings["keybindings"]),
             playlist_import: Default::default(),
             reduced_motion: settings["ui"]["motion"] == "reduced",
@@ -53,8 +66,7 @@ impl Shell {
             plugins: appearance::Plugin::load(&settings["nativePlugins"]),
             mode: serde_json::from_value(settings["ui"]["theme"].clone()).unwrap_or_default(),
             appearance,
-            history: vec![Page::Home],
-            cursor: 0,
+            history: Default::default(),
             playlists,
             pinned_playlists,
             compact_rows: settings["ui"]["compactTrackRows"] == true,
@@ -66,6 +78,8 @@ impl Shell {
             search,
             collapsed: settings["sidebarCollapsed"] == true,
             queue: false,
+            sound_drawer: false,
+            outputs: Default::default(),
             full: false,
             tint: Mode::Dark.palette(Color32::BLACK).panel,
             home: Default::default(),
@@ -78,42 +92,9 @@ impl Shell {
     pub(crate) fn appearance_settings(&self) -> serde_json::Value {
         serde_json::json!(&self.appearance)
     }
-
-    pub fn navigate(&mut self, from: Page, to: Page) {
-        if from != to {
-            self.search.leave();
-            self.focus_search = false;
-            self.wave_autostart = false;
-            self.collection = Default::default();
-            if to == Page::Favorites {
-                self.collection.tab = collection::Tab::Tracks;
-            }
-        }
-        if Some(&to) == self.history.get(self.cursor) {
-            return;
-        }
-        self.history.truncate(self.cursor + 1);
-        self.history.push(to);
-        if self.history.len() > 64 {
-            self.history.remove(0);
-        }
-        self.cursor = self.history.len() - 1;
-    }
 }
 
 impl Mora {
-    fn history_step(&mut self, forward: bool) {
-        let i = if forward {
-            self.shell.cursor + 1
-        } else {
-            self.shell.cursor.saturating_sub(1)
-        };
-        if let Some(page) = self.shell.history.get(i).copied() {
-            self.shell.cursor = i;
-            self.navigate(page)
-        }
-    }
-
     pub(in crate::ui) fn search_music(&mut self) {
         if !matches!(self.page, Page::Spotify | Page::Online(_))
             || self.page == Page::Online(Catalog::Wave)
@@ -121,6 +102,31 @@ impl Mora {
             self.navigate(Page::Search);
         }
         self.shell.focus_search = true;
+    }
+
+    pub(in crate::ui) fn show_queue(&mut self, open: bool) {
+        self.shell.queue = open;
+        if open {
+            self.lyrics.open = false;
+            self.sound_open = false;
+        }
+    }
+
+    pub(crate) fn show_lyrics(&mut self, open: bool) {
+        self.lyrics.open = open;
+        if open {
+            self.shell.queue = false;
+            self.sound_open = false;
+        }
+    }
+
+    pub(in crate::ui) fn toggle_sound(&mut self) {
+        self.sound_open = !self.sound_open;
+        if self.sound_open {
+            self.shell.queue = false;
+            self.lyrics.open = false;
+            self.lyrics.party = false;
+        }
     }
 
     pub fn draw(&mut self, ctx: &Context) {
@@ -150,15 +156,33 @@ impl Mora {
                 font
             },
         );
-        let shortcuts = !self.shell.editing() && !self.commands_open();
+        if self.shell.mini.active() {
+            if self.player.current().is_none()
+                || self.shell.full
+                || self.lyrics.open
+                || self.sound_open
+                || self.shell.editing()
+                || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.shell.mini.expand(ctx);
+            } else {
+                self.mini_player(ctx);
+                return;
+            }
+        }
+        let shortcuts = !self.shell.editing()
+            && !self.commands_open()
+            && !ctx.memory(|m| m.top_modal_layer().is_some() || m.any_popup_open());
         if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            if matches!(self.page, Page::Favorites | Page::Library) {
+            if matches!(self.page, Page::Favorites | Page::Library)
+                && !matches!(self.lists.view, lists::View::History)
+            {
                 self.shell.focus_search = true
             } else {
                 self.search_music();
             }
         }
-        if shortcuts && !ctx.wants_keyboard_input() {
+        if shortcuts && (!ctx.wants_keyboard_input() || self.page == Page::Search) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft))
                 || ctx.input(|i| i.pointer.button_clicked(PointerButton::Extra1))
             {
@@ -169,12 +193,14 @@ impl Mora {
             {
                 self.history_step(true);
             }
-            if !self.lyrics.open
+            if !ctx.wants_keyboard_input()
+                && !self.lyrics.open
                 && !self.lyrics.party
-                && !self.sound_open
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
-                if self.shell.full {
+                if self.sound_open {
+                    self.toggle_sound();
+                } else if self.shell.full {
                     self.shell.full = false;
                 } else {
                     self.shell.queue = false;
@@ -183,7 +209,16 @@ impl Mora {
         }
         self.shell.full &= self.player.current().is_some();
         self.lyrics.party &= self.shell.full;
-        let queue = motion::toggle(ctx, Id::new("queue-slide"), self.shell.queue, 0.26);
+        let open = self.shell.queue || self.sound_open;
+        if open {
+            self.shell.sound_drawer = self.sound_open;
+        }
+        let queue = motion::toggle(
+            ctx,
+            Id::new("queue-slide"),
+            open,
+            if self.lyrics.open { 0. } else { 0.26 },
+        );
         let cover = motion::toggle(ctx, Id::new("expand-cover"), self.shell.full, 0.36);
         let layer = motion::toggle(ctx, Id::new("expand-player"), self.shell.full, 0.26);
         if layer < 1. {
@@ -198,8 +233,9 @@ impl Mora {
     fn workspace(&mut self, ctx: &Context, queue: f32) {
         let colors = palette(ctx);
         let w = ctx.screen_rect().width();
-        let expanded = !(self.shell.collapsed || (self.shell.queue && w < 1170.));
-        let width = if w < 1050. { 200. } else { 232. };
+        let expanded =
+            !(self.shell.collapsed || (self.shell.queue || self.sound_open) && w < 1170.);
+        let width = if w <= 1024. { 76. } else { 232. };
         let sidebar =
             (width * motion::toggle(ctx, Id::new("sidebar-slide"), expanded, 0.24)).round();
         TopBottomPanel::top("titlebar")
@@ -242,7 +278,7 @@ impl Mora {
                     let mut content = ui.new_child(UiBuilder::new().max_rect(r));
                     content.set_clip_rect(r.intersect(area));
                     content.set_opacity(queue);
-                    self.queue_panel(&mut content);
+                    self.drawer(&mut content);
                 });
         }
         CentralPanel::default()
@@ -268,9 +304,14 @@ impl Mora {
                     } else {
                         String::new()
                     };
-                    ScrollArea::vertical()
+                    let target = self.shell.history.jump.take();
+                    let mut page_scroll = ScrollArea::vertical()
                         .id_salt(("main-page", self.page, name))
-                        .auto_shrink(false)
+                        .auto_shrink(false);
+                    if let Some(y) = target {
+                        page_scroll = page_scroll.vertical_scroll_offset(y);
+                    }
+                    let offset = page_scroll
                         .show(ui, |ui| {
                             let panel = ui.max_rect();
                             let pad = if panel.width() < 620. { 17. } else { 41. };
@@ -306,7 +347,12 @@ impl Mora {
                                 }
                                 ui.add_space(28.);
                             });
-                        });
+                        })
+                        .state
+                        .offset
+                        .y;
+                    let loading = self.pending.is_some() || self.shell.search.loading();
+                    self.shell.history.scrolled(offset, target, loading);
                 });
             });
     }
@@ -333,17 +379,24 @@ impl Mora {
             self.shell.collapsed = sidebar > 0.;
             if !self.shell.collapsed && r.width() < 1170. {
                 self.shell.queue = false;
+                self.sound_open = false;
             }
             self.save_settings();
         }
         for (x, icon, tip, forward, enabled) in [
-            (62., icon::CARET_LEFT, "Назад", false, self.shell.cursor > 0),
+            (
+                62.,
+                icon::CARET_LEFT,
+                "Назад",
+                false,
+                self.shell.history.can_step(false),
+            ),
             (
                 96.,
                 icon::CARET_RIGHT,
                 "Вперёд",
                 true,
-                self.shell.cursor + 1 < self.shell.history.len(),
+                self.shell.history.can_step(true),
             ),
         ] {
             let at = p + vec2(x, 0.);
@@ -360,7 +413,9 @@ impl Mora {
             (r.width() * 0.32).min(300.),
             32.,
         );
-        let resp = hit(ui, search, "title-search", "Поиск музыки · /");
+        let binding = self.shell.search_shortcut();
+        let tip = format!("Поиск музыки · {binding}");
+        let resp = hit(ui, search, "title-search", &tip);
         ui.painter().rect(
             search,
             16,
@@ -375,24 +430,31 @@ impl Mora {
             14.,
             colors.text,
         );
+        let key = ui
+            .painter()
+            .layout_no_wrap(binding, FontId::proportional(12.), colors.text);
+        let width = (key.size().x + 12.).max(21.);
+        let fits = width + 93. <= search.width();
         label(
             ui,
             search.left_center() + vec2(35., 0.),
             "Поиск музыки",
             13.,
             colors.text,
-            search.width() - 66.,
+            search.width() - 45. - if fits { width } else { 0. },
         );
-        let shortcut =
-            Rect::from_center_size(search.right_center() - vec2(17., 0.), vec2(21., 20.));
-        ui.painter().rect(
-            shortcut,
-            6,
-            colors.control,
-            Stroke::new(1_f32, colors.tint(42)),
-            StrokeKind::Inside,
-        );
-        glyph(ui, shortcut.center(), "/", 12., colors.text);
+        if fits {
+            let shortcut = rect(search.right_center() - vec2(width + 7., 10.), width, 20.);
+            ui.painter().rect(
+                shortcut,
+                6,
+                colors.control,
+                Stroke::new(1_f32, colors.tint(42)),
+                StrokeKind::Inside,
+            );
+            ui.painter()
+                .galley(shortcut.center() - key.size() / 2., key, colors.text);
+        }
         if resp.clicked() {
             self.search_music();
         }
@@ -403,22 +465,29 @@ impl Mora {
         let r = ui.max_rect();
         let p = r.min;
         let width = r.width() - 28.;
+        let compact = r.width() <= 76.;
+        let short = ui.ctx().screen_rect().height() <= 900.;
+        let item_height = if short { 38. } else { 44. };
+        let logo_x = if compact { 20. } else { 24. };
         Image::new(include_image!("../../../web/public/logo-mark.png"))
-            .paint_at(ui, rect(p + vec2(24., 6.), 36., 25.));
-        line(
-            ui,
-            p + vec2(71., 19.),
-            "MORA",
-            font("display", 18.),
-            colors.primary,
-            108.,
-        );
+            .paint_at(ui, rect(p + vec2(logo_x, 6.), 36., 25.));
+        if !compact {
+            line(
+                ui,
+                p + vec2(71., 19.),
+                "MORA",
+                font("display", 18.),
+                colors.primary,
+                108.,
+            );
+        }
         if hit(ui, rect(p + vec2(14., 0.), width, 40.), "logo", "Главная").clicked() {
             self.navigate(Page::Home)
         }
-        let nav = rect(p + vec2(0., 51.), r.width(), r.height() - 112.);
+        let y = r.bottom() - if short { 54. } else { 61. };
+        let nav = rect(p + vec2(0., 51.), r.width(), y - p.y - 51.);
         ui.scope_builder(UiBuilder::new().max_rect(nav), |ui| {
-            ui.set_clip_rect(nav);
+            ui.set_clip_rect(nav.intersect(ui.clip_rect()));
             ScrollArea::vertical()
                 .id_salt("left-nav")
                 .auto_shrink(false)
@@ -427,10 +496,12 @@ impl Mora {
                     let mut next = None;
                     let mut list = None;
                     ui.spacing_mut().item_spacing.y = 0.;
-                    ui.add_space(12.);
+                    ui.add_space(if short { 1. } else { 12. });
                     for key in config.order.iter().filter(|key|config.visible(key)) {
-                        let start=ui.cursor().min;
-                        match key.as_str() {
+                        let start = ui.cursor().min;
+                        let frame = self.shell.appearance.frame(appearance::Area::Sidebar, key);
+                        let bounds = rect(start, r.width(), frame.size(f32::INFINITY));
+                        let mut draw = |ui: &mut Ui| match key.as_str() {
                             "primary" | "library" => {
                                 let pages = if key=="primary" {
                                     [
@@ -439,8 +510,13 @@ impl Mora {
                                         ("wave",Page::Online(Catalog::Wave),"Моя волна",icon::WAVEFORM),
                                     ]
                                 }else{
-                                    let p = row(ui,width,36.).left_center()+vec2(26.,-4.);
-                                    medium(ui,p,"ВАША МУЗЫКА",11.,colors.muted,width);
+                                    let heading = row(ui, width, if short {30.} else {36.});
+                                    if compact {
+                                        let p=heading.center()+vec2(14.,0.);
+                                        ui.painter().hline(p.x-14. ..=p.x+14.,p.y,Stroke::new(1_f32,colors.line));
+                                    } else {
+                                        medium(ui,heading.left_center()+vec2(26.,-4.),"ВАША МУЗЫКА",11.,colors.muted,width);
+                                    }
                                     [
                                         ("",Page::Library,"Коллекция",icon::BOOKS),
                                         ("liked",Page::Favorites,"Любимое",icon::HEART),
@@ -451,10 +527,10 @@ impl Mora {
                                     if !config.visible(item) {continue;}
                                     let active = page==self.page && !(page==Page::Library && self.lists.has_selection())
                                         || page==Page::Search && matches!(self.page,Page::Spotify|Page::Online(_)) && self.page!=Page::Online(Catalog::Wave);
-                                    let r = rect(row(ui,width,46.).min+vec2(14.,0.),width,44.);
+                                    let r = rect(row(ui,width,item_height+2.).min+vec2(14.,0.),width,item_height);
                                     if nav_button(ui,r,name,ico,active) {next=Some(page);}
                                     if item=="wave" && self.player.radio.is_some() {
-                                        let dot = r.right_center()-vec2(16.,0.);
+                                        let dot = if compact {r.right_top()+vec2(-7.,8.)}else{r.right_center()-vec2(16.,0.)};
                                         let pulse = if !self.shell.reduced_motion && !self.player.paused {
                                             ui.input(|i| (i.time as f32 * 3.35).sin()+1.)
                                         }else{0.};
@@ -462,16 +538,18 @@ impl Mora {
                                         ui.painter().circle_filled(dot,3.5,colors.glow);
                                     }
                                 }
-                                ui.add_space(22.);
+                                ui.add_space(if short {14.} else {22.});
                             }
                             "playlists" => {
-                                let title = row(ui,width,48.).min + vec2(24.,23.);
-                                medium(ui,title,"ПЛЕЙЛИСТЫ",11.,colors.muted,width-72.);
-                                if icon_button(ui,title + vec2(width - 77., 0.), "Импорт", icon::DOWNLOAD_SIMPLE,17.,false).clicked() {
-                                    next=Some(Page::Import);
-                                }
-                                if icon_button(ui,title+vec2(width-39.,0.),"Создать плейлист",icon::PLUS,18.,false).clicked() {
-                                    self.lists.new_playlist(vec![]);
+                                if !compact {
+                                    let title = row(ui,width,48.).min + vec2(24.,23.);
+                                    medium(ui,title,"ПЛЕЙЛИСТЫ",11.,colors.muted,width-72.);
+                                    if icon_button(ui,title + vec2(width - 77., 0.), "Импорт", icon::DOWNLOAD_SIMPLE,17.,false).clicked() {
+                                        next=Some(Page::Import);
+                                    }
+                                    if icon_button(ui,title+vec2(width-39.,0.),"Создать плейлист",icon::PLUS,18.,false).clicked() {
+                                        self.lists.new_playlist(vec![]);
+                                    }
                                 }
                                 let mut empty = true;
                                 for item in self.shell.playlists.iter().filter(|p|self.shell.pinned_playlists.contains(&p.id)) {
@@ -482,16 +560,18 @@ impl Mora {
                                     let resp = hit(ui,r,("pin",&item.id),&item.name);
                                     let k = motion::hover(&resp);
                                     ui.painter().rect_filled(r,10,if active {colors.accent.gamma_multiply(0.13)}else{colors.tint((14.*k) as u8)});
-                                    let p=r.min+vec2(6.,7.);
+                                    let p=r.min+vec2(if compact {4.}else{6.},7.);
                                     let cover=rect(p,40.,40.);
                                     ui.painter().rect_filled(cover,7,colors.card);
                                     glyph(ui,cover.center(),icon::PLAYLIST,20.,colors.muted);
                                     if let Some(uri)=&item.cover { artwork(ui,uri,cover); }
-                                    bold(ui,p+vec2(50.,11.),&item.name,13.5,colors.primary,width-64.);
-                                    label(ui,p+vec2(50.,30.),&home::count_text(item.count),12.,colors.muted,width-64.);
+                                    if !compact {
+                                        bold(ui,p+vec2(50.,11.),&item.name,13.5,colors.primary,width-64.);
+                                        label(ui,p+vec2(50.,30.),&home::count_text(item.count),12.,colors.muted,width-64.);
+                                    }
                                     if resp.clicked() {list=Some(item.clone());}
                                 }
-                                if empty {
+                                if empty && !compact && ui.ctx().screen_rect().height() > 760. {
                                     let r=row(ui,width,48.).translate(vec2(24.,1.));
                                     let resp=hit(ui,r,"pin-prompt","Открыть коллекцию");
                                     let fg=blend(colors.muted,colors.text,motion::hover(&resp));
@@ -503,11 +583,21 @@ impl Mora {
                                 ui.add_space(22.);
                             }
                             _=>{}
-                        }
-                        let frame=self.shell.appearance.frame(appearance::Area::Sidebar,key);
-                        let h=ui.cursor().min.y-start.y;
-                        if let Some(size)=frame.height && size as f32>h {ui.add_space(size as f32-h);}
-                        appearance::mark(ui,appearance::Area::Sidebar,key,rect(start+vec2(14.,0.),width,ui.cursor().min.y-start.y-10.));
+                        };
+                        let height = if frame.fixed_height {
+                            let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(bounds));
+                            child.shrink_clip_rect(bounds);
+                            ScrollArea::vertical().id_salt(key).show(&mut child, draw);
+                            ui.add_space(bounds.height() + 10.);
+                            bounds.height()
+                        } else {
+                            draw(ui);
+                            let natural = (ui.cursor().min.y - start.y - 10.).max(0.);
+                            let height = frame.size(natural);
+                            ui.add_space(height - natural);
+                            height
+                        };
+                        appearance::mark(ui, appearance::Area::Sidebar, key, rect(start + vec2(14., 0.), width, height));
                     }
                     if let Some(list) = list {
                         self.select_list(lists::View::Playlist(list));
@@ -524,7 +614,6 @@ impl Mora {
                     }
                 });
         });
-        let y = r.bottom() - 61.;
         ui.painter()
             .hline(r.x_range().shrink(14.), y, Stroke::new(1_f32, colors.line));
         if nav_button(
@@ -541,7 +630,9 @@ impl Mora {
 
 fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
     let colors = palette(ui.ctx());
-    let response = hit(ui, r, (name, ico), "");
+    let compact = r.width() <= 48.;
+    let response = hit(ui, r, (name, ico), if compact { name } else { "" });
+    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, name));
     let hover = motion::hover(&response);
     let press = motion::press(&response);
     let selected = motion::toggle(ui.ctx(), response.id.with("active"), active, 0.22);
@@ -566,6 +657,10 @@ fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
         let bar = Rect::from_center_size(r.left_center() + vec2(1.5, 0.), vec2(3., 24. * selected));
         ui.painter()
             .rect_filled(bar, 2, colors.accent.gamma_multiply(selected));
+    }
+    if compact {
+        symbol(ui, r.center(), ico, 22., fg, active);
+        return response.clicked();
     }
     symbol(ui, r.left_center() + vec2(23., 0.), ico, 22., fg, active);
     medium(

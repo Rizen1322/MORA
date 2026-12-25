@@ -190,9 +190,24 @@ impl Mora {
             }
         };
         let wave = appearance::Area::Wave;
+        if !narrow {
+            appearance::mark_grid(ui, wave, ui.cursor().min.x, w, 16.);
+        }
         let custom = self.shell.appearance.frames.contains_key(&wave);
         let mut cards = Vec::new();
-        if custom && !narrow {
+        if custom && narrow {
+            for key in place.order.iter().filter_map(|k| {
+                DEFAULT
+                    .iter()
+                    .copied()
+                    .find(|&id| k == id && place.visible(k))
+            }) {
+                let frame = self.shell.appearance.frame(wave, key);
+                let h = frame.size(measure(key, w)).max(30.);
+                cards.push((cards.len(), vec![key], row(ui, w, h)));
+                ui.add_space(16.);
+            }
+        } else if custom {
             let keys = place.order.iter().map(String::as_str).filter_map(|k| {
                 DEFAULT
                     .iter()
@@ -346,15 +361,19 @@ impl Mora {
                 AboveOrBelow::Below,
                 popup::PopupCloseBehavior::CloseOnClick,
                 |ui| {
-                    for &(ch, _, _) in remaining {
-                        if ui.button(source_title(ch)).clicked() {
-                            self.navigate(if ch == Channel::Spotify {
-                                Page::Spotify
-                            } else {
-                                Page::Online(Catalog::Yandex)
-                            });
+                    lists::menu::show(ui, id, 218., |m| {
+                        for &(ch, ico, _) in remaining {
+                            if m.item(ico, source_title(ch)) {
+                                if ch == Channel::Spotify {
+                                    self.navigate(Page::Spotify);
+                                } else {
+                                    self.connect_yandex();
+                                }
+                                return Some(());
+                            }
                         }
-                    }
+                        None
+                    });
                 },
             );
         }
@@ -492,15 +511,24 @@ impl Mora {
             }
         };
         ui.label(RichText::new(text).size(12.).color(c.text));
-        ui.horizontal_wrapped(|ui|{
-            self.mix_menu(ui);
-            let mut changed=false;
-            ui.menu_button("Радио",|ui|{
-                changed=ui.checkbox(&mut self.wave_settings.continue_radio,"Радио после очереди")
-                    .on_hover_text("Искать похожую музыку по названию и исполнителю дослушанных треков. Если сеть недоступна, продолжит локальная волна.").changed();
+        ui.horizontal_wrapped(|ui| {
+            lists::menu::dropdown::<()>(ui, "AutoMix", 324., |m| {
+                self.mix_items(m, lists::menu::Section::Main);
+                None
             });
-            if changed {self.save_settings();}
-            if self.pending.is_none() && self.active_channel()!=Some(self.choice.channel) && ui.button("Обновить подборку").clicked(){self.preview();}
+            lists::menu::dropdown::<()>(ui, "Радио", 280., |m| {
+                if m.toggle("Радио после очереди", &mut self.wave_settings.continue_radio) {
+                    self.save_settings();
+                }
+                m.note("Поиск по названию и исполнителю прослушанных треков. Без сети продолжит локальная волна.");
+                None
+            });
+            if self.pending.is_none()
+                && self.active_channel() != Some(self.choice.channel)
+                && lists::menu::chip(ui, icon::ARROW_CLOCKWISE, "Обновить подборку", false).clicked()
+            {
+                self.preview();
+            }
         });
     }
 }

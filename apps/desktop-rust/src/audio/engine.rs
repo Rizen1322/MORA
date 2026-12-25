@@ -1,24 +1,81 @@
 //! The device callback only reads a bounded stereo ring. The mixer owns its
 //! non-Send DSP state on one thread. File reads run on a separate worker.
+pub(crate) mod mix_export;
+use super::output;
 use super::pcm::{Pcm, RATE};
 use super::spectrum;
 use mora_audio::{
     mixer::{Mixer, PreparedCommand},
     source::CHUNK,
 };
-use rodio::OutputStreamBuilder;
 use serde_json::{Value, json};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
     time::Duration,
 };
 
+#[derive(Clone)]
+pub(super) enum Volume {
+    Local(Arc<AtomicU32>),
+    Spotify(Arc<librespot_playback::mixer::softmixer::SoftMixer>),
+}
+
+// Apply volume while consuming audio, including frames already in the ring.
+// The short ramp removes clicks without waiting for a DSP block or a seek.
+struct Fader {
+    read: Box<dyn Fn() -> f32 + Send>,
+    gain: f32,
+    target: f32,
+    step: f32,
+    left: u8,
+}
+
+impl Fader {
+    fn new(source: Volume) -> Self {
+        let read: Box<dyn Fn() -> f32 + Send> = match source {
+            Volume::Local(value) => Box::new(move || f32::from_bits(value.load(Ordering::Relaxed))),
+            Volume::Spotify(mixer) => {
+                use librespot_playback::mixer::Mixer;
+                let volume = mixer.get_soft_volume();
+                Box::new(move || volume.attenuation_factor() as f32)
+            }
+        };
+        let gain = read();
+        Self {
+            read,
+            gain,
+            target: gain,
+            step: 0.,
+            left: 0,
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        let target = (self.read)();
+        if target != self.target {
+            self.left = 128;
+            self.target = target;
+            self.step = (target - self.gain) / self.left as f32;
+        }
+        if self.left > 0 {
+            self.left -= 1;
+            self.gain = if self.left == 0 {
+                self.target
+            } else {
+                self.gain + self.step
+            };
+        }
+        self.gain
+    }
+}
+
 struct Output {
+    fader: Fader,
     frames: rtrb::Consumer<[f32; 2]>,
     right: Option<f32>,
     empty: usize,
@@ -43,8 +100,9 @@ impl Iterator for Output {
                 [0.; 2]
             }
         };
-        self.right = Some(r);
-        Some(l)
+        let gain = self.fader.next();
+        self.right = Some(r * gain);
+        Some(l * gain)
     }
 }
 impl rodio::Source for Output {
@@ -75,6 +133,8 @@ enum Command {
 }
 
 pub struct Engine {
+    volume: Arc<AtomicU32>,
+    pub output: output::Selector,
     tx: Sender<Command>,
     pub events: Receiver<Value>,
     pub meter: spectrum::Meter,
@@ -84,16 +144,27 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let (send, events) = mpsc::channel();
         let (meter, tap) = spectrum::channel();
+        let (output, route) = output::channel(&sound.output_device);
+        let volume = Arc::new(AtomicU32::new(volume.clamp(0., 1.).to_bits()));
+        let level = Volume::Local(volume.clone());
         thread::spawn(move || {
-            if let Err(message) = run(rx, &send, tap) {
+            if let Err(message) = run(rx, &send, tap, route, level) {
                 let _ = send.send(json!({"type":"error","message":message}));
             }
         });
-        let engine = Self { tx, events, meter };
-        let mut commands = sound.commands();
-        commands.push(json!({"cmd":"volume","value":volume}));
-        engine.batch(commands);
+        let engine = Self {
+            volume,
+            tx,
+            events,
+            meter,
+            output,
+        };
+        engine.batch(sound.commands());
         engine
+    }
+    pub fn volume(&self, value: f32) {
+        self.volume
+            .store(value.clamp(0., 1.).to_bits(), Ordering::Relaxed);
     }
     pub fn complete(&self, slot: usize, pcm: Pcm) {
         let _ = self.tx.send(Command::Complete(slot, pcm));
@@ -198,22 +269,19 @@ impl Renderer {
 const CAPACITY: usize = 6144;
 
 pub(crate) struct Device {
+    volume: Volume,
     stream: rodio::OutputStream,
+    disconnected: Arc<AtomicBool>,
+    blocked: Option<std::time::Instant>,
     pub output: rtrb::Producer<[f32; 2]>,
     pending: Option<Output>,
     missed: Arc<AtomicUsize>,
     diagnostic: bool,
 }
 impl Device {
-    pub fn open() -> Result<Self, String> {
+    pub(super) fn open(route: &mut output::Route, volume: &Volume) -> Result<Self, String> {
         let (output, frames) = rtrb::RingBuffer::new(CAPACITY);
-        let mut stream = OutputStreamBuilder::from_default_device()
-            .and_then(|b| {
-                b.with_buffer_size(rodio::cpal::BufferSize::Fixed(4096))
-                    .open_stream()
-            })
-            .or_else(|_| OutputStreamBuilder::open_default_stream())
-            .map_err(|e| e.to_string())?;
+        let (mut stream, disconnected) = route.open()?;
         let diagnostic = std::env::var_os("MORA_AUDIO_TRACE").is_some();
         if diagnostic {
             eprintln!(
@@ -224,6 +292,7 @@ impl Device {
         stream.log_on_drop(false);
         let missed = Arc::new(AtomicUsize::new(0));
         let pending = Some(Output {
+            fader: Fader::new(volume.clone()),
             frames,
             right: None,
             empty: 0,
@@ -231,13 +300,62 @@ impl Device {
         });
 
         Ok(Self {
+            volume: volume.clone(),
             stream,
+            disconnected,
+            blocked: None,
             output,
             pending,
             missed,
             diagnostic,
         })
     }
+    // A replacement is fully opened before releasing the old stream. Keep the
+    // renderer, active transition, and both decks live across a device change.
+    pub fn refresh(&mut self, route: &mut output::Route) -> Result<(), String> {
+        let stalled = if self.output.slots() < 512 {
+            self.blocked
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                > Duration::from_secs(2)
+        } else {
+            self.blocked = None;
+            false
+        };
+        let lost =
+            stalled || self.output.is_abandoned() || self.disconnected.load(Ordering::Relaxed);
+        if lost || route.changed() {
+            match Self::open(route, &self.volume) {
+                Ok(next) => *self = next,
+                Err(message) if lost => return Err(message),
+                Err(_) => (), // A bad selection must not stop the current device.
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_for_output(
+        route: &mut output::Route,
+        events: &Sender<Value>,
+        volume: &Volume,
+    ) -> Result<Self, String> {
+        let mut warned = false;
+        loop {
+            match Self::open(route, volume) {
+                Ok(device) => return Ok(device),
+                Err(error) if !warned => {
+                    let message = format!("{error}. Выберите другое устройство в панели «Звук».");
+                    events
+                        .send(json!({"type":"output_error","message":message}))
+                        .map_err(|_| "player closed")?;
+                    warned = true;
+                }
+                Err(_) => (),
+            }
+            route.wait()?;
+        }
+    }
+
     // Prime the device callback with one full block, including short sources
     // that finish before a complete block is available.
     pub fn activate(&mut self, finished: bool) {
@@ -247,7 +365,11 @@ impl Device {
     }
 
     pub fn callback_delay(&self) -> Duration {
-        Duration::from_secs_f64(4096. / self.stream.config().sample_rate() as f64)
+        let frames = match self.stream.config().buffer_size() {
+            rodio::cpal::BufferSize::Fixed(n) => *n,
+            rodio::cpal::BufferSize::Default => 1024,
+        };
+        Duration::from_secs_f64(frames as f64 / self.stream.config().sample_rate() as f64)
     }
     pub fn queued_delay(&self) -> Duration {
         self.callback_delay()
@@ -259,6 +381,8 @@ fn run(
     rx: Receiver<Command>,
     events: &Sender<Value>,
     mut tap: spectrum::Tap,
+    mut route: output::Route,
+    volume: Volume,
 ) -> Result<(), String> {
     let mut renderer = Renderer::new()?;
     let (reader, requests) = mpsc::channel::<Request>();
@@ -275,13 +399,17 @@ fn run(
             }
         }
     });
-    let mut device = Device::open()?;
+    let mut device = Device::wait_for_output(&mut route, events, &volume)?;
     let (render_tx, render_rx) = mpsc::channel();
     let mut has_pcm = false;
     let mut ending = None;
     let mut drained = None;
     let (mut l, mut r) = ([0.; 512], [0.; 512]);
     loop {
+        if device.refresh(&mut route).is_err() {
+            tap.reset();
+            device = Device::wait_for_output(&mut route, events, &volume)?;
+        }
         let delay = if !has_pcm && renderer.mixer.transport_running() {
             Duration::from_millis(1)
         } else if !renderer.mixer.transport_running() {
@@ -439,6 +567,52 @@ pub(super) fn measure(
 mod tests {
     use super::*;
     use crate::audio::{mix_settings, pcm::test_pcm};
+
+    #[test]
+    fn volume_affects_already_buffered_audio_on_the_next_stereo_frame() {
+        let level = Arc::new(AtomicU32::new(1f32.to_bits()));
+        let (mut writer, frames) = rtrb::RingBuffer::new(CAPACITY);
+        for _ in 0..CAPACITY {
+            writer.push([1., -0.5]).unwrap();
+        }
+        let mut output = Output {
+            fader: Fader::new(Volume::Local(level.clone())),
+            frames,
+            right: None,
+            empty: 0,
+            missed: Arc::default(),
+        };
+        assert_eq!(output.next(), Some(1.));
+        level.store(0, Ordering::Relaxed);
+        assert_eq!(output.next(), Some(-0.5));
+        let mut prev = 1.;
+        for _ in 0..128 {
+            let l = output.next().unwrap();
+            assert!(l < prev && l >= 0.);
+            assert_eq!(output.next(), Some(-l * 0.5));
+            prev = l;
+        }
+        assert_eq!(prev, 0.);
+        level.store(0.75f32.to_bits(), Ordering::Relaxed);
+        assert_eq!(output.nth(254), Some(0.75));
+        assert_eq!(output.next(), Some(-0.375));
+    }
+
+    #[test]
+    fn spotify_soft_volume_is_read_at_output_time() {
+        use librespot_playback::mixer::{Mixer, softmixer::SoftMixer};
+        let mixer = Arc::new(SoftMixer::open(Default::default()).unwrap());
+        mixer.set_volume(u16::MAX);
+        let mut fader = Fader::new(Volume::Spotify(mixer.clone()));
+        assert_eq!(fader.next(), 1.);
+        mixer.set_volume(0);
+        assert!(fader.next() < 1.);
+        for _ in 1..128 {
+            fader.next();
+        }
+        assert_eq!(fader.next(), 0.);
+    }
+
     #[test]
     fn resume_primes_the_cursor_before_rendering_even_when_an_old_read_finishes_first() {
         let mut r = Renderer::new().unwrap();

@@ -106,6 +106,21 @@ fn shader_and_aurora_move_with_time_and_stop_with_reduced_motion() {
     let loud = f.render([36, 24]);
     assert_eq!(loud[(9, 1)], Color32::BLACK);
     assert!(loud[(9, 23)].b() > quiet[(9, 23)].b());
+
+    f.style = Background::GradientAscii;
+    let wash = f.render([100, 100]);
+    // The four pattern modes share a static cover-dependent light and
+    // #080a0f at the far edge. Only the foreground moves with time.
+    assert_eq!(wash[(99, 99)], rgb(0x080a0f));
+    assert!(wash[(29, 56)].b() > wash[(99, 99)].b() + 10);
+    f.style = Background::NeonGlyphs;
+    f.phase += 5.;
+    assert_eq!(wash.pixels, f.render([100, 100]).pixels);
+    f.fade = 0.;
+    assert_ne!(wash[(29, 56)], f.render([100, 100])[(29, 56)]);
+    assert_eq!(field::pattern_mask(0.32, 0.56), 1.);
+    assert!((field::pattern_mask(0.32 + 0.68 * 0.48, 0.56 - 0.56 * 0.48) - 0.58).abs() < 0.001);
+    assert_eq!(field::pattern_mask(1., 0.), 0.);
 }
 
 #[test]

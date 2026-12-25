@@ -1,6 +1,7 @@
 use super::*;
 use crate::spotify::{Control, Repeat};
 mod full;
+pub(super) mod mini;
 mod queue;
 mod sleeve;
 
@@ -43,15 +44,11 @@ fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, kind: Slider<'_>) -> Option<f32
     let resp = ui
         .interact(area, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let next = resp
-        .interact_pointer_pos()
-        .or_else(|| {
-            if resp.drag_stopped() {
-                ui.input(|i| i.pointer.latest_pos())
-            } else {
-                None
-            }
-        })
+    let active =
+        resp.is_pointer_button_down_on() || resp.dragged() || resp.drag_stopped() || resp.clicked();
+    let next = active
+        .then(|| ui.input(|i| i.pointer.latest_pos()))
+        .flatten()
         .map(|pos| ((pos.x - start.x) / w).clamp(0., 1.));
     let frac = next.unwrap_or(value).clamp(0., 1.);
     let end = start + vec2(w * frac, 0.);
@@ -101,14 +98,11 @@ fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, kind: Slider<'_>) -> Option<f32
                 Stroke::new(thickness, c.glow.gamma_multiply(0.35)),
             );
         }
-        painter.line_segment(
-            [start, end],
-            Stroke::new(thickness, if volume { c.primary } else { c.accent }),
-        );
+        painter.line_segment([start, end], Stroke::new(thickness, c.accent));
         if volume || hover > 0. {
             let radius = if volume { 5.5 + hover } else { hover * 6. };
             painter.circle_filled(end, radius * 1.6, c.accent.gamma_multiply(0.14));
-            painter.circle_filled(end, radius, c.primary);
+            painter.circle_filled(end, radius, if volume { c.accent } else { c.primary });
         }
     }
     next.filter(|_| volume || resp.clicked() || resp.drag_stopped())
@@ -188,9 +182,11 @@ impl Mora {
 
     fn dock_track(&mut self, ui: &mut Ui, r: Rect) {
         let colors = palette(ui.ctx());
-        let left = r.left_center() + vec2(22., 1.);
+        let width = ui.ctx().screen_rect().width();
+        let side = (width * 0.043).clamp(42., 60.);
+        let left = r.left_center() + vec2((width * 0.015).clamp(14., 22.), 1.);
         if let Some(t) = self.player.current() {
-            let max_width = (r.width() - 194.).max(36.);
+            let max_width = (r.width() - side - 134.).max(36.);
             let text_width = [
                 (&t.title, font("bold", 14.)),
                 (&t.artist, FontId::proportional(12.)),
@@ -204,7 +200,7 @@ impl Mora {
             })
             .fold(0., f32::max)
             .min(max_width);
-            let cover = rect(left - vec2(0., 30.), 60., 60.);
+            let cover = rect(left - vec2(0., side * 0.5), side, side);
             ui.data_mut(|d| d.insert_temp(Id::new("dock-cover-rect"), cover));
             let response = hit(ui, cover, "now-playing", "Открыть плеер");
             let hover = motion::hover(&response);
@@ -214,7 +210,7 @@ impl Mora {
                 self.shell.full = true;
             }
             let amount = motion::arrive(ui.ctx(), ui.id().with(("dock-swap", &t.id)), 0., 0.38);
-            let p = left + vec2(70., -10. + 6. * (1. - amount));
+            let p = left + vec2(side + 10., -10. + 6. * (1. - amount));
             let title = hit(
                 ui,
                 rect(p - vec2(0., 9.), text_width, 18.),
@@ -252,7 +248,7 @@ impl Mora {
             } else if title.clicked() {
                 self.shell.full = true;
             }
-            self.now_actions(ui, left + vec2(97. + text_width, 0.), false);
+            self.now_actions(ui, left + vec2(side + 29. + text_width, 0.), false);
         } else {
             label(ui, left, "Ничего не играет", 14., colors.muted, 206.);
         }
@@ -297,7 +293,7 @@ impl Mora {
                 rect.width(),
             );
             if resp.clicked() {
-                self.shell.queue = true;
+                self.show_queue(true);
             }
         }
         if icon_button(
@@ -310,7 +306,7 @@ impl Mora {
         )
         .clicked()
         {
-            self.shell.queue = !self.shell.queue
+            self.show_queue(!self.shell.queue);
         }
         if volume {
             self.volume_keys(ui, end - vec2(181., 0.));
@@ -363,6 +359,7 @@ impl Mora {
             )
             .clicked()
         {
+            self.sound_open = false;
             self.lyrics.open_party();
         }
         let menu = icon_button(
@@ -384,29 +381,54 @@ impl Mora {
             AboveOrBelow::Above,
             popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_min_width(215.);
-                if ui.button("Текст песни · Ctrl+L").clicked() {
-                    self.lyrics.open = !self.lyrics.open;
-                    ui.memory_mut(|m| m.close_popup());
-                }
-                if !full {
-                    if ui.button("Звук и эквалайзер").clicked() {
-                        self.sound_open = true;
-                        ui.memory_mut(|m| m.close_popup());
+                use lists::menu::{self, Section};
+                menu::show(ui, popup, if full { 232. } else { 312. }, |m| {
+                    if m.page() != Section::Main {
+                        self.mix_items(m, Section::Mix);
+                        return None;
                     }
-                    self.widgets(ui, "player-bar");
-                    if self.shell.appearance.dock.show_mix_controls != Some(false)
-                        && !self.player.streaming()
+                    let reaction = self.player.current().map_or(0, |t| t.reaction);
+                    let dislike = if reaction < 0 {
+                        "Отменить «Не нравится»"
+                    } else {
+                        "Не нравится"
+                    };
+                    if m.item(icon::HEART_BREAK, dislike) {
+                        action = Some(controls::Action::React(if reaction < 0 { 0 } else { -1 }));
+                    } else if full {
+                        if reaction >= 0 && m.item(icon::RADIO, "Похожее на этот трек")
+                        {
+                            action = Some(controls::Action::Station(false));
+                        } else {
+                            return None;
+                        }
+                    } else if m.item(icon::MICROPHONE_STAGE, "Текст песни") {
+                        self.show_lyrics(!self.lyrics.open);
+                    } else if m.item(icon::ENVELOPE_SIMPLE, "Музыкальная открытка")
                     {
-                        self.mix_menu(ui);
+                        self.open_postcard();
+                    } else if m.item(icon::SLIDERS_HORIZONTAL, "Звук") {
+                        self.toggle_sound();
+                    } else {
+                        if self.shell.appearance.dock.show_mix_controls != Some(false)
+                            && !self.player.streaming()
+                        {
+                            let text = self.transition_label();
+                            m.section(
+                                icon::WAVEFORM,
+                                text.as_deref().unwrap_or("AutoMix"),
+                                Section::Mix,
+                            );
+                        }
+                        if m.item(icon::PICTURE_IN_PICTURE, "Мини-плеер") {
+                            self.shell.mini.open(m.ui.ctx());
+                        } else {
+                            self.widgets(m.ui, "player-bar");
+                            return None;
+                        }
                     }
-                }
-                if let Some(t) = self.player.current()
-                    && let Some(cmd) = controls::actions(ui, t, &self.player, None)
-                {
-                    action = Some(cmd);
-                    ui.memory_mut(|m| m.close_popup());
-                }
+                    Some(())
+                })
             },
         );
         if let Some(cmd) = action
@@ -418,17 +440,29 @@ impl Mora {
 
     fn volume_keys(&mut self, ui: &Ui, p: Pos2) {
         let volume = self.player.volume;
-        let icon = if volume < 0.01 {
+        let muted = volume < 0.005;
+        let icon = if muted {
             icon::SPEAKER_SLASH
         } else if volume < 0.5 {
             icon::SPEAKER_LOW
         } else {
             icon::SPEAKER_HIGH
         };
-        if icon_button(ui, p, "Звук", icon, 20., self.sound_open).clicked() {
-            self.sound_open = !self.sound_open;
+        let tip = if muted {
+            "Включить звук"
+        } else {
+            "Выключить звук"
+        };
+        if icon_button(ui, p, tip, icon, 20., muted).clicked() {
+            self.toggle_mute();
         }
-        if let Some(v) = bar(ui, p + vec2(30., 0.), 80., volume, Slider::Volume) {
+        self.volume_bar(ui, p + vec2(30., 0.), 80.);
+    }
+
+    fn volume_bar(&mut self, ui: &Ui, start: Pos2, width: f32) {
+        if let Some(v) = bar(ui, start, width, self.player.volume, Slider::Volume)
+            && v != self.player.volume
+        {
             self.player.volume = v;
             self.player.set_volume();
             self.sound_dirty = true;
@@ -543,7 +577,8 @@ impl Mora {
                 true,
             );
             if resp.clicked() {
-                self.player.step(index);
+                self.player
+                    .step_with_transition(index, !ui.input(|i| i.modifiers.shift));
             }
         }
         let playing = !self.player.paused;
@@ -629,6 +664,54 @@ impl Mora {
             && duration > 0.
         {
             self.player.seek(f * duration);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_tracks_the_pointer_from_press_and_seek_waits_for_release() {
+        let ctx = Context::default();
+        let pointer = pos2(110., 50.);
+        let button = |pressed| Event::PointerButton {
+            pos: pointer,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for volume in [true, false] {
+            let frame = |events| {
+                let mut value = None;
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, 300., 200.)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().show(ctx, |ui| {
+                            let slider = if volume {
+                                Slider::Volume
+                            } else {
+                                Slider::Position {
+                                    tail: 0.,
+                                    style: Scrubber::Bar,
+                                    peaks: &[],
+                                }
+                            };
+                            value = bar(ui, pos2(50., 50.), 80., 0.3, slider);
+                        });
+                    },
+                );
+                value
+            };
+            frame(vec![]);
+            frame(vec![Event::PointerMoved(pointer)]);
+            assert_eq!(frame(vec![button(true)]), volume.then_some(0.75));
+            assert_eq!(frame(vec![button(false)]), Some(0.75));
         }
     }
 }

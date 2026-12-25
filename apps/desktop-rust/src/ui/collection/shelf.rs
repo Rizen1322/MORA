@@ -84,31 +84,21 @@ impl Mora {
                 side - 4.,
                 blend(rgb(0x202020), colors.accent, 0.22),
             )
+            .radius(18.)
             .rotate(4. + lift * 4.)
             .paint(ui, None);
             let art = center - vec2(0., 5. * lift);
-            let (start, end) = if item.is_none() {
-                (colors.accent, blend(rgb(0x241924), colors.accent, 0.25))
+            if item.is_none() {
+                sleeve::heart_card(ui, art, side, lift);
             } else {
-                (rgb(0x416849), rgb(0x132e20))
-            };
-            Sleeve::new(art, side, start)
-                .gradient(end)
-                .rotate(-2. * lift)
-                .paint(ui, cover);
-            if cover.is_none() {
-                symbol(
-                    ui,
-                    art,
-                    if item.is_none() {
-                        icon::HEART
-                    } else {
-                        icon::MUSIC_NOTES
-                    },
-                    side * 0.42,
-                    Color32::WHITE,
-                    true,
-                );
+                Sleeve::new(art, side, rgb(0x416849))
+                    .radius(18.)
+                    .gradient(rgb(0x132e20))
+                    .rotate(-2. * lift)
+                    .paint(ui, cover);
+                if cover.is_none() {
+                    symbol(ui, art, icon::MUSIC_NOTES, side * 0.42, rgb(0xb1d8bd), true);
+                }
             }
             let arrow = p + Vec2::splat(side - 30.);
             ui.painter().rect_filled(

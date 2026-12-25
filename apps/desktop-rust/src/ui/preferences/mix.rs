@@ -276,7 +276,7 @@ impl Mora {
                     w - 25.,
                 );
                 if resp.clicked() {
-                    self.shell.prefs.section = Section::Diagnostics;
+                    self.open_settings(Section::Diagnostics);
                 }
             });
     }

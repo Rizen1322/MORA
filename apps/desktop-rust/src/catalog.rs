@@ -45,7 +45,7 @@ impl Catalog {
         }
     }
 
-    fn track(self, id: &str, title: &str) -> Option<Track> {
+    pub(crate) fn track(self, id: &str, title: &str) -> Option<Track> {
         let prefix = match self {
             Self::Subsonic => "subsonic",
             Self::Jamendo => "jamendo",

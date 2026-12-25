@@ -307,7 +307,7 @@ impl Mora {
                 c.text,
             );
             if response.clicked() {
-                self.shell.queue = true;
+                self.show_queue(true);
             }
         }
         if let Some(i) = choose {

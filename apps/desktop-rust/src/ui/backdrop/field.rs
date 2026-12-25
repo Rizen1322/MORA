@@ -33,6 +33,9 @@ impl Field<'_> {
             });
             let zoom = 1.12 * (1. + 0.08 * self.pulse);
             let contrast = 0.54 + 0.3 * self.pulse;
+            // Project the viewport onto the 122° CSS gradient direction.
+            let (sin, cos) = 122_f32.to_radians().sin_cos();
+            let x_weight = self.aspect * sin / (self.aspect * sin - cos);
             for y in 0..h {
                 let v = (y as f32 + 0.5) / h as f32;
                 for x in 0..w {
@@ -83,7 +86,18 @@ impl Field<'_> {
                                 contrast,
                             )
                         }
-                        _ => BASE,
+                        Background::PatternWaves
+                        | Background::MicroSlats
+                        | Background::NeonGlyphs
+                        | Background::GradientAscii => {
+                            let t = (v + (u - v) * x_weight) / 0.74;
+                            let base = mix(
+                                [13., 17., 26.].map(|n| n / 255.),
+                                [8., 10., 15.].map(|n| n / 255.),
+                                t.min(1.),
+                            );
+                            mix(base, art[0], ellipse(u, v, 0.29, 0.56, 0.66) * 0.32)
+                        }
                     };
                     pixels.push(color(c));
                 }
@@ -174,10 +188,24 @@ impl Field<'_> {
     }
 }
 
-fn ellipse(u: f32, v: f32, cx: f32, cy: f32, radius: f32) -> f32 {
+fn distance(u: f32, v: f32, cx: f32, cy: f32) -> f32 {
     let dx = (u - cx) / cx.max(1. - cx);
     let dy = (v - cy) / cy.max(1. - cy);
-    (1. - ((dx * dx + dy * dy) * 0.5).sqrt() / radius).max(0.)
+    ((dx * dx + dy * dy) * 0.5).sqrt()
+}
+
+fn ellipse(u: f32, v: f32, cx: f32, cy: f32, radius: f32) -> f32 {
+    (1. - distance(u, v, cx, cy) / radius).max(0.)
+}
+
+// listening.css masks only the canvas. Keep the sleeve's colour halo intact.
+pub(super) fn pattern_mask(u: f32, v: f32) -> f32 {
+    let d = distance(u, v, 0.32, 0.56);
+    if d < 0.48 {
+        1. - 0.42 * (d - 0.12).max(0.) / 0.36
+    } else {
+        0.58 * (0.85 - d).max(0.) / 0.37
+    }
 }
 
 // Cached lattice values for the two-stage warp in PlayerBackdrop.tsx.

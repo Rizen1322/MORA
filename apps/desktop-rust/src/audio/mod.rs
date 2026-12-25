@@ -1,4 +1,6 @@
 mod engine;
+pub(crate) use engine::mix_export;
+pub(crate) mod output;
 mod pcm;
 pub mod phrase;
 mod power;
@@ -155,10 +157,14 @@ impl Session {
                 .is_some_and(|d| d.pcm.is_none())
     }
     pub fn volume(&self, v: f32) {
-        self.engine.command(json!({"cmd":"volume","value":v}));
+        self.engine.volume(v);
     }
     pub fn sound(&self, settings: &sound::Sound) {
+        self.engine.output.select(&settings.output_device);
         self.engine.batch(settings.commands());
+    }
+    pub fn output_fallback(&self) -> bool {
+        self.engine.output.fallback()
     }
     pub fn pause(&self, paused: bool) {
         self.engine.command(json!({"cmd":"pause","paused":paused}));
@@ -391,6 +397,11 @@ impl Session {
                         .as_str()
                         .unwrap_or("Ошибка вывода звука")
                         .into());
+                }
+                "output_error" => {
+                    if let Some(message) = event["message"].as_str() {
+                        out.push(Event::Error(message.to_owned()));
+                    }
                 }
                 "tick" => {
                     let tr = &event["transition"];

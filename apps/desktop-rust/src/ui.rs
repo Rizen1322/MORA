@@ -4,8 +4,10 @@ mod collection;
 mod controls;
 mod dock;
 mod home;
+mod mix_export;
 mod motion;
 mod pages;
+mod postcard;
 mod preferences;
 mod shell;
 mod theme;
@@ -146,7 +148,7 @@ impl Mora {
         if let Page::Online(kind) = self.page {
             if !matches!(kind, Catalog::YouTube | Catalog::Music) {
                 ui.add_space(16.);
-                ui.horizontal_wrapped(|ui| self.provider_controls(ui, kind));
+                self.provider_controls(ui, kind);
             }
             if !self.status.is_empty() {
                 ui.add_space(8.);
@@ -154,16 +156,7 @@ impl Mora {
             }
         }
         if !self.online_playlists.is_empty() {
-            for list in &self.online_playlists {
-                if ui
-                    .selectable_label(false, format!("{}  ·  {}", list.name, list.count))
-                    .clicked()
-                {
-                    self.query = list.url.clone();
-                    self.request();
-                    break;
-                }
-            }
+            self.provider_playlists(ui);
         } else {
             self.provider_tracks(ui);
         }

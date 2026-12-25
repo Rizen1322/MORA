@@ -153,20 +153,14 @@ impl Mora {
                 body,
                 c.text,
             );
-            if !button.is_empty()
-                && ui
-                    .new_child(UiBuilder::new().max_rect(btn))
-                    .put(btn, Button::new(button).corner_radius(17))
-                    .clicked()
+            if !button.is_empty() && solid_button(ui, btn, "home-connect", "", button, false, true)
             {
                 if home.connected {
                     self.shell.home.failed = false;
+                } else if source == Channel::Spotify {
+                    self.navigate(Page::Spotify);
                 } else {
-                    self.navigate(if source == Channel::Spotify {
-                        Page::Spotify
-                    } else {
-                        Page::Online(Catalog::Yandex)
-                    });
+                    self.connect_yandex();
                 }
             }
 

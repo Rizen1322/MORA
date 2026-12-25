@@ -31,6 +31,7 @@ pub struct Scan {
     pending: VecDeque<String>,
     requested: HashSet<String>,
     active: Option<Job>,
+    playlists: VecDeque<(String, VecDeque<String>)>,
 }
 impl Scan {
     pub fn eligible(t: &Track) -> bool {
@@ -60,8 +61,32 @@ impl Scan {
             self.pending.push_back(t.hash.clone());
         }
     }
+
+    pub fn preparing(&self, id: &str) -> bool {
+        self.playlists.iter().any(|(key, _)| key == id)
+    }
+
+    pub fn prepare_playlist(&mut self, id: &str, tracks: &[Track], all: bool) {
+        self.cancel_playlist(id);
+        let mut unique = HashSet::new();
+        let jobs: VecDeque<_> = tracks
+            .iter()
+            .filter(|t| Self::eligible(t) && (all || t.features.is_none()))
+            .filter(|t| unique.insert(t.hash.as_str()))
+            .map(|t| t.hash.clone())
+            .collect();
+        if !jobs.is_empty() {
+            self.playlists.push_back((id.to_owned(), jobs));
+        }
+    }
+
+    pub fn cancel_playlist(&mut self, id: &str) {
+        self.playlists.retain(|(key, _)| key != id);
+    }
     pub fn remaining(&self) -> usize {
-        self.pending.len() + usize::from(self.active.is_some())
+        let queued: usize = self.playlists.iter().map(|(_, jobs)| jobs.len()).sum();
+        (self.pending.len() + usize::from(self.active.is_some()) + queued)
+            .max(usize::from(!self.playlists.is_empty()))
     }
 
     pub fn waiting(&self, missing: usize) -> usize {
@@ -109,6 +134,18 @@ impl Scan {
                 }
             }
             self.active = None;
+        }
+        // Feed just one explicit request per idle slot. Cancelling a playlist
+        // leaves the active analysis and other library jobs untouched.
+        self.playlists.retain(|(_, items)| !items.is_empty());
+        if let Some((_, queue)) = self.playlists.front_mut()
+            && let Some(i) = queue.iter().position(|hash| !reserved(hash))
+            && let Some(hash) = queue.remove(i)
+        {
+            if !self.pending.contains(&hash) {
+                self.pending.push_front(hash.clone());
+            }
+            self.requested.insert(hash);
         }
         if !allow_new && self.requested.is_empty() {
             return Ok(());
@@ -158,6 +195,25 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelling_preparation_does_not_cancel_other_scans() {
+        let mut t = Track::new(
+            "fixture".into(),
+            crate::library::Source::File("fixture.wav".into()),
+            "test".into(),
+        );
+        t.hash = "fixture-hash".into();
+        let tracks = [t.clone(), t];
+        let mut scan = Scan::default();
+        scan.request(&tracks, true);
+        scan.prepare_playlist("A", &tracks, true);
+        scan.prepare_playlist("B", &tracks, true);
+        assert_eq!(scan.playlists[0].1.len(), 1);
+        scan.cancel_playlist("A");
+        assert!(!scan.preparing("A"));
+        assert!(scan.preparing("B"));
+        assert_eq!(scan.requested.len(), 1);
+    }
     #[tokio::test]
     async fn background_scan_yields_to_playback_and_reuses_persisted_analysis() {
         // A two-second mono WAV containing digital silence.

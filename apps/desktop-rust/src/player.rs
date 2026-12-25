@@ -220,6 +220,10 @@ impl Playback {
         }
     }
     pub fn step(&mut self, delta: isize) {
+        self.step_with_transition(delta, true);
+    }
+
+    pub fn step_with_transition(&mut self, delta: isize, transition: bool) {
         if self.queue.is_empty() {
             return;
         }
@@ -234,6 +238,7 @@ impl Playback {
             return;
         }
         if delta == 1
+            && transition
             && !self.paused
             && self.repeat != crate::spotify::Repeat::One
             && self.local.as_mut().is_some_and(audio::Session::next)

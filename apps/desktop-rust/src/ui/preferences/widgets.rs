@@ -121,7 +121,13 @@ pub(super) fn toggle(
     switch_at(ui, area, title, value, enabled)
 }
 
-pub(super) fn switch_at(ui: &Ui, r: Rect, name: &str, value: &mut bool, enabled: bool) -> bool {
+pub(in crate::ui) fn switch_at(
+    ui: &Ui,
+    r: Rect,
+    name: &str,
+    value: &mut bool,
+    enabled: bool,
+) -> bool {
     let c = palette(ui.ctx());
     let id = ui.id().with(("option", name));
     let mut changed = false;
@@ -174,10 +180,6 @@ pub(super) fn choice<T: Copy + PartialEq>(
     enabled: bool,
 ) -> Option<T> {
     let c = palette(ui.ctx());
-    let text = items
-        .iter()
-        .find(|(value, _)| *value == selected)
-        .map_or("Свой вариант", |(_, s)| *s);
     let width = items
         .iter()
         .map(|(_, label)| {
@@ -191,6 +193,22 @@ pub(super) fn choice<T: Copy + PartialEq>(
     let width = width.clamp(210., 305.);
     let area = setting(ui, title, desc, width);
     let r = rect(area.min, width.min(area.width()), 38.);
+    select_at(ui, r, title, selected, items, enabled)
+}
+
+pub(in crate::ui) fn select_at<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    r: Rect,
+    title: &str,
+    selected: T,
+    items: &[(T, &str)],
+    enabled: bool,
+) -> Option<T> {
+    let c = palette(ui.ctx());
+    let text = items
+        .iter()
+        .find(|(value, _)| *value == selected)
+        .map_or("Свой вариант", |(_, s)| *s);
     let button = enabled.then(|| hit(ui, r, ("choice", title), text));
     let hover = button.as_ref().map_or(0., motion::hover);
     let bg = blend(c.control, c.hover, hover);

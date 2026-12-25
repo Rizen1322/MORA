@@ -2,6 +2,7 @@ use super::*;
 use crate::library::Occurrence;
 use anyhow::{Context, ensure};
 use std::collections::HashMap;
+mod order;
 
 #[derive(Clone, Default)]
 pub struct Playlist {

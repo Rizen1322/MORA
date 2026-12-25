@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +33,10 @@ pub struct Mode {
     pub room: f64,
 }
 #[derive(Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sound {
+    pub output_device: String,
+    pub device_profiles: BTreeMap<String, Tone>,
     pub tone: Tone,
     pub presets: Vec<Preset>,
     pub playback: Playback,
@@ -85,20 +89,40 @@ impl Playback {
         }
     }
 }
+impl Tone {
+    fn read(t: &Value) -> Self {
+        Self {
+            enabled: t["enabled"] == true,
+            gains: gains(t),
+            preamp_db: number(&t["preampDb"], -12., 6.),
+            mono: t["mono"] == true,
+            balance: number(&t["balance"], -1., 1.),
+            reverb_mix: number(&t["reverbMix"], 0., 0.35),
+            auto_headroom: t["autoHeadroom"] == true,
+        }
+    }
+}
+
 impl Sound {
+    pub fn select_device(&mut self, device: &str) {
+        self.output_device = device.into();
+        if let Some(tone) = self.device_profiles.get(device) {
+            self.tone = tone.clone();
+        }
+    }
+
     pub fn read(raw: &Value) -> Self {
-        let t = &raw["tone"];
         let m = &raw["mode"];
         Self {
-            tone: Tone {
-                enabled: t["enabled"] == true,
-                gains: gains(t),
-                preamp_db: number(&t["preampDb"], -12., 6.),
-                mono: t["mono"] == true,
-                balance: number(&t["balance"], -1., 1.),
-                reverb_mix: number(&t["reverbMix"], 0., 0.35),
-                auto_headroom: t["autoHeadroom"] == true,
-            },
+            output_device: raw["outputDevice"].as_str().unwrap_or_default().into(),
+            device_profiles: raw["deviceProfiles"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, profile)| profile.is_object())
+                .map(|(name, profile)| (name.clone(), Tone::read(profile)))
+                .collect(),
+            tone: Tone::read(&raw["tone"]),
             presets: raw["presets"]
                 .as_array()
                 .into_iter()
@@ -173,4 +197,24 @@ fn listener_modes_keep_altered_eq_bypassed_and_restore_the_listener_settings() {
     assert_eq!(cmd[0]["settings"]["preampDb"], 5.5);
     assert_eq!(cmd[1]["settings"]["speed"], 1.2);
     assert_eq!(cmd[1]["settings"]["semitones"], -2.);
+}
+
+#[test]
+fn profiles_follow_outputs_without_changing_user_playback_or_modes() {
+    let mut s = Sound::read(&json!({
+        "playback":{"speed":1.1},
+        "deviceProfiles":{"":{"balance":0.2},"USB":{"mono":true,"gains":[14,-13]}}
+    }));
+    s.mode = Some(MODES[2].1);
+    s.select_device("USB");
+    assert_eq!(s.tone.gains[..2], [12., -12.]);
+    assert!(s.tone.mono);
+    assert!(Sound::read(&json!(&s)) == s);
+    s.select_device("New headphones");
+    assert!(s.tone.mono);
+    s.select_device("");
+    assert!(!s.tone.mono);
+    assert_eq!(s.tone.balance, 0.2);
+    assert_eq!(s.playback.speed, 1.1);
+    assert!(s.mode == Some(MODES[2].1));
 }

@@ -111,10 +111,11 @@ pub(super) fn pattern(p: &Painter, r: Rect, style: Background, phase: f32, art: 
                     .collect();
                 p.add(Shape::line(
                     points,
-                    Stroke::new(
-                        1.2 * scale,
-                        c.gamma_multiply(0.075 + 0.35 * (PI * depth).sin()),
-                    ),
+                    epaint::PathStroke::new_uv(1.2 * scale, move |_, pos| {
+                        let uv = (pos - r.min) / r.size();
+                        let alpha = field::pattern_mask(uv.x, uv.y);
+                        c.gamma_multiply(alpha * (0.075 + 0.35 * (PI * depth).sin()))
+                    }),
                 ));
             }
         }
@@ -128,7 +129,7 @@ pub(super) fn pattern(p: &Painter, r: Rect, style: Background, phase: f32, art: 
                     let c = if (col + row) % 11 == 0 { b } else { a };
                     let stroke = Stroke::new(
                         (1.5 + light * 3.5) * scale,
-                        c.gamma_multiply(0.05 + 0.38 * light),
+                        c.gamma_multiply(field::pattern_mask(x / w, y / h) * (0.05 + 0.38 * light)),
                     );
                     p.line_segment([at(x, y), at(x + 2.5, y + 9. + light * 10.)], stroke);
                 }
@@ -176,7 +177,9 @@ pub(super) fn pattern(p: &Painter, r: Rect, style: Background, phase: f32, art: 
                     p.galley_with_override_text_color(
                         at(x, y) - g.size() * 0.5,
                         g.clone(),
-                        c.gamma_multiply(light * if neon { 0.8 } else { 0.52 }),
+                        c.gamma_multiply(
+                            field::pattern_mask(u, v) * light * if neon { 0.8 } else { 0.52 },
+                        ),
                     );
                 }
             }

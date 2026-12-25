@@ -14,6 +14,7 @@ pub(crate) enum Mode {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Palette {
+    pub mode: Mode,
     pub bg: Color32,
     pub panel: Color32,
     pub card: Color32,
@@ -54,6 +55,7 @@ pub(super) fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
 impl Mode {
     pub(super) fn palette(self, art: Color32) -> Palette {
         let mut p = Palette {
+            mode: self,
             bg: rgb(0x0c0d0f),
             panel: rgb(0x121316),
             card: rgb(0x191b1f),
@@ -186,6 +188,7 @@ impl Palette {
         ctx.style_mut(|s| {
             let v = &mut s.visuals;
             v.window_corner_radius = CornerRadius::same(self.radius.unwrap_or(15));
+            v.menu_corner_radius = v.window_corner_radius;
             v.window_fill = self.card;
             v.extreme_bg_color = self.bg;
             v.panel_fill = self.panel;

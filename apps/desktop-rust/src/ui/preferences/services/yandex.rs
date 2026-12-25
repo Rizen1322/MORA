@@ -1,0 +1,483 @@
+use super::*;
+use crate::catalog::yandex::account::Profile;
+
+fn profile(ui: &mut Ui, account: &Profile) {
+    let c = palette(ui.ctx());
+    let w = ui.available_width();
+    let r = row(ui, w, 58.);
+    let p = r.left_center() + vec2(23., 0.);
+    ui.painter()
+        .circle_filled(p, 22., blend(c.card, c.accent, 0.12));
+    glyph(ui, p, icon::USER_CIRCLE, 26., c.soft);
+    bold(
+        ui,
+        r.left_center() + vec2(57., -10.),
+        &account.name,
+        16.,
+        c.primary,
+        w - 57.,
+    );
+    let subtitle = if account.login.is_empty() || account.login == account.name {
+        format!("Яндекс ID · {}", account.uid)
+    } else {
+        format!("{} · ID {}", account.login, account.uid)
+    };
+    label(
+        ui,
+        r.left_center() + vec2(57., 12.),
+        &subtitle,
+        13.,
+        c.text,
+        w - 57.,
+    );
+}
+fn paragraph(ui: &mut Ui, text: &str, color: Color32) {
+    let w = ui.available_width();
+    let g = wrapped(ui, text, FontId::proportional(13.5), color, w, 20.);
+    let r = row(ui, w, g.size().y);
+    ui.painter().galley(r.min, g, color);
+}
+fn button(ui: &mut Ui, ico: &str, text: &str, primary: bool, enabled: bool) -> bool {
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.into(), font("bold", 14.), Color32::WHITE)
+        .size()
+        .x
+        + if ico.is_empty() { 34. } else { 57. };
+    let r = row(ui, w, 38.);
+    solid_button(ui, r, text, ico, text, primary, enabled)
+}
+
+fn picker(link: &str) -> String {
+    let mut url = reqwest::Url::parse("https://passport.yandex.ru/auth/list").unwrap();
+    url.query_pairs_mut().append_pair("retpath", link);
+    url.into()
+}
+
+impl Mora {
+    pub(super) fn yandex_source(&mut self, ui: &mut Ui) {
+        let connected = self.store.accounts.yandex.is_some();
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        if std::mem::take(&mut self.ya_account.scroll) {
+            ui.scroll_to_rect(
+                rect(ui.cursor().min - vec2(0., 100.), w, 370.),
+                Some(Align::Min),
+            );
+        }
+        let ready = !self.ya_login.busy();
+        if connected && let Some(account) = &self.ya_account.current {
+            profile(ui, account);
+            ui.add_space(10.);
+        }
+        if !self.ya_account.expanded {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                if connected {
+                    if button(
+                        ui,
+                        icon::MUSIC_NOTES,
+                        "Открыть каталог Яндекса",
+                        true,
+                        ready,
+                    ) {
+                        self.navigate(Page::Online(Catalog::Yandex));
+                    }
+                    if button(ui, icon::USERS, "Сменить аккаунт", false, ready) {
+                        self.ya_account.open(self.ya_login.saved);
+                    }
+                    if self.ya_account.current.is_none()
+                        && !self.ya_account.busy()
+                        && button(ui, icon::USER, "Проверить профиль", false, ready)
+                    {
+                        self.ya_account
+                            .verify(self.store.accounts.yandex.as_deref());
+                    }
+                    if button(ui, icon::SIGN_OUT, "Выйти", false, ready) {
+                        self.clear_provider(Catalog::Yandex);
+                        self.store.accounts.yandex = None;
+                        self.ya_login.forget();
+                        self.save_settings();
+                    }
+                } else if button(ui, "", "Подключить", true, ready) {
+                    self.ya_account.open(self.ya_login.saved)
+                }
+            });
+            if connected && self.store.accounts.yandex.is_some() {
+                ui.add_space(12.);
+                let mut remember = self.ya_login.saved;
+                if toggle(
+                    ui,
+                    "Запомнить вход на этом устройстве",
+                    "",
+                    &mut remember,
+                    ready,
+                ) {
+                    if remember {
+                        self.ya_login
+                            .remember(self.store.accounts.yandex.as_deref().unwrap());
+                    } else {
+                        self.ya_login.forget();
+                        self.save_settings()
+                    }
+                }
+            }
+            if self.ya_account.checking_current {
+                ui.spinner();
+            }
+        } else {
+            Frame::NONE
+                .fill(c.panel)
+                .corner_radius(16)
+                .inner_margin(16)
+                .show(ui, |ui| {
+                    self.yandex_form(ui, connected, ready);
+                });
+        }
+        if !self.ya_account.error.is_empty() {
+            ui.add_space(12.);
+            paragraph(ui, &self.ya_account.error, c.glow);
+        }
+    }
+
+    fn yandex_form(&mut self, ui: &mut Ui, connected: bool, ready: bool) {
+        let c = palette(ui.ctx());
+        ui.set_width(ui.available_width());
+        let account = &mut self.ya_account;
+        let title = if account.candidate.is_some() {
+            "Подтвердите аккаунт"
+        } else if connected {
+            "Смена аккаунта Яндекса"
+        } else {
+            "Вход в Яндекс Музыку"
+        };
+        let r = row(ui, ui.available_width(), 26.);
+        bold(ui, r.left_center(), title, 16., c.primary, r.width());
+        ui.add_space(8.);
+        if let Some(candidate) = &account.candidate {
+            profile(ui, &candidate.profile);
+            ui.add_space(6.);
+            if connected
+                && account
+                    .current
+                    .as_ref()
+                    .is_some_and(|p| p.uid == candidate.profile.uid)
+            {
+                paragraph(
+                    ui,
+                    "Вы выбрали тот же аккаунт. Чтобы сменить его, получите новый код и выберите другой профиль.",
+                    c.soft,
+                );
+            } else {
+                paragraph(
+                    ui,
+                    if connected {
+                        "Подключить этот профиль вместо текущего? Настройки синхронизации оценок будут сброшены."
+                    } else {
+                        "Проверьте имя и Яндекс ID перед подключением."
+                    },
+                    c.text,
+                );
+            }
+            ui.add_space(8.);
+            toggle(
+                ui,
+                "Запомнить вход на этом устройстве",
+                "",
+                &mut account.remember,
+                ready,
+            );
+            let mut confirm = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                confirm = button(ui, icon::CHECK, "Подтвердить", true, ready);
+                if button(ui, icon::USERS, "Другой аккаунт", false, ready) {
+                    account.manual = false;
+                    account.verify(None);
+                }
+                if button(ui, "", "Отмена", false, true) {
+                    account.cancel()
+                }
+            });
+            if confirm {
+                self.confirm_yandex()
+            }
+        } else if let Some((link, code)) = account.code.clone() {
+            paragraph(
+                ui,
+                "Выберите нужный профиль в Яндекс ID и введите код устройства MORA Desktop. До подтверждения в MORA аккаунт не изменится.",
+                c.text,
+            );
+            ui.add_space(12.);
+            let r = row(ui, ui.available_width(), 56.);
+            ui.painter().rect_filled(r, 12, c.control);
+            line(
+                ui,
+                r.left_center() + vec2(16., 0.),
+                &code,
+                FontId::monospace(23.),
+                c.soft,
+                r.width() - 60.,
+            );
+            if icon_button(
+                ui,
+                r.right_center() - vec2(24., 0.),
+                "Скопировать код",
+                icon::COPY,
+                19.,
+                false,
+            )
+            .clicked()
+            {
+                ui.ctx().copy_text(code)
+            }
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                if button(ui, icon::ARROW_SQUARE_OUT, "Выбрать аккаунт", true, true) {
+                    ui.ctx().open_url(OpenUrl::new_tab(picker(&link)))
+                }
+                if button(ui, icon::GLOBE, "Ввести код", false, true) {
+                    ui.ctx().open_url(OpenUrl::new_tab(link.clone()))
+                }
+                if button(ui, icon::COPY, "Скопировать ссылку", false, true) {
+                    ui.ctx().copy_text(link)
+                }
+                if button(ui, "", "Отмена", false, true) {
+                    account.cancel()
+                }
+            });
+            ui.add_space(10.);
+            paragraph(
+                ui,
+                "Если браузер автоматически входит в другой профиль, откройте ссылку в приватном окне или на телефоне.",
+                c.muted,
+            );
+        } else if account.busy() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(10.);
+                ui.spinner();
+                ui.label(if account.verifying {
+                    "Проверяем профиль…"
+                } else {
+                    "Получаем код устройства…"
+                });
+                if button(ui, "", "Отмена", false, true) {
+                    account.cancel()
+                }
+            });
+        } else {
+            let r = row(ui, ui.available_width().min(370.), 40.);
+            segments(
+                ui,
+                r,
+                "ya-method",
+                &mut account.manual,
+                &[(false, "Код устройства"), (true, "Токен")],
+            );
+            ui.add_space(12.);
+            if account.manual {
+                paragraph(ui, "Токен Яндекс Музыки", c.text);
+                ui.add_space(7.);
+                ui.add(
+                    TextEdit::singleline(&mut account.input)
+                        .password(true)
+                        .hint_text("OAuth")
+                        .desired_width(ui.available_width() - 26.)
+                        .margin(Margin::symmetric(12, 10)),
+                );
+            } else {
+                paragraph(
+                    ui,
+                    "Получите одноразовый код и выберите профиль в браузере. Перед подключением MORA покажет имя и Яндекс ID.",
+                    c.text,
+                );
+            }
+            ui.add_space(14.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                if button(
+                    ui,
+                    icon::ARROW_RIGHT,
+                    if account.manual {
+                        "Проверить профиль"
+                    } else {
+                        "Получить код"
+                    },
+                    true,
+                    ready && (!account.manual || !account.input.trim().is_empty()),
+                ) {
+                    account.verify(None)
+                }
+                if button(ui, "", "Отмена", false, true) {
+                    account.cancel()
+                }
+            });
+        }
+    }
+
+    fn confirm_yandex(&mut self) {
+        if self.ya_login.busy() {
+            return;
+        }
+        let Some(candidate) = self.ya_account.candidate.take() else {
+            return;
+        };
+        let remember = self.ya_account.remember;
+        self.clear_provider(Catalog::Yandex);
+        if remember {
+            self.ya_login.remember(&candidate.token)
+        } else {
+            self.ya_login.forget()
+        }
+        self.store.accounts.yandex = Some(candidate.token);
+        self.ya_account.current = Some(candidate.profile);
+        self.save_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::yandex::account::Verified;
+    fn app() -> Mora {
+        let mut store = store::Store::open(None).unwrap();
+        store.accounts = Default::default();
+        let mut app = Mora::from_store(store, String::new(), []);
+        app.open_sources();
+        app
+    }
+    fn candidate() -> Verified {
+        Verified {
+            profile: Profile {
+                uid: "1234".into(),
+                login: "other".into(),
+                name: "Тестовый пользователь".into(),
+            },
+            token: "new-synthetic-token".into(),
+        }
+    }
+
+    #[test]
+    fn search_and_wave_connection_open_the_same_source_form() {
+        for page in [
+            Page::Search,
+            Page::Online(Catalog::Wave),
+            Page::Online(Catalog::Yandex),
+        ] {
+            let mut app = app();
+            app.switch_page(page);
+            app.connect_yandex();
+            assert!(app.ya_account.expanded && app.ya_account.scroll);
+            assert!(app.shell.prefs.section == Section::Sources);
+            assert_eq!(app.page, Page::Settings);
+            assert!(app.pending.is_none() && !app.ya_account.busy());
+        }
+    }
+
+    #[test]
+    fn invite_and_connection_buttons_open_in_place_without_network() {
+        for pos in [pos2(980., 38.), pos2(67., 483.)] {
+            let ctx = Context::default();
+            install_theme(&ctx);
+            let mut app = app();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for events in [
+                vec![],
+                vec![Event::PointerMoved(pos), button(true)],
+                vec![button(false)],
+                vec![],
+            ] {
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, 1096., 2000.)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            app.source_options(ui);
+                        });
+                    },
+                );
+            }
+            assert!(app.ya_account.expanded, "{pos:?}");
+            assert_eq!(app.page, Page::Settings);
+            assert!(app.shell.prefs.section == Section::Sources);
+            assert!(
+                !app.ya_account.busy()
+                    && app.pending.is_none()
+                    && app.store.accounts.yandex.is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_keeps_current_login_and_only_confirmation_replaces_it() {
+        let mut app = app();
+        app.store.accounts.yandex = Some("old-synthetic-token".into());
+        let t = Catalog::Yandex.track("17", "Тест").unwrap();
+        let mut opts = app.yandex_sync.options();
+        opts.likes = true;
+        app.yandex_sync.configure(&app.store, opts).unwrap();
+        app.yandex_sync.enqueue(&app.store, &t.source, 1).unwrap();
+        app.online_playlists.push(catalog::Playlist {
+            name: "old".into(),
+            url: "old".into(),
+            count: 1,
+        });
+        app.results.push(t);
+        app.shell.home_stamp = Some((1, 2, 3));
+        app.tuning.error = Some("old".into());
+        let (tx, rx) = mpsc::channel();
+        app.pending = Some(rx);
+        app.ya_account.open(false);
+        app.ya_account.candidate = Some(candidate());
+        app.ya_account.cancel();
+        app.confirm_yandex();
+        assert_eq!(
+            app.store.accounts.yandex.as_deref(),
+            Some("old-synthetic-token")
+        );
+        assert!(app.yandex_sync.busy() && app.yandex_sync.options().likes && app.pending.is_some());
+        assert_eq!(app.results.len(), 1);
+        assert!(app.ya_account.candidate.is_none());
+        app.ya_account.open(false);
+        app.ya_account.candidate = Some(candidate());
+        app.confirm_yandex();
+        assert_eq!(
+            app.store.accounts.yandex.as_deref(),
+            Some("new-synthetic-token")
+        );
+        assert_eq!(app.ya_account.current.as_ref().unwrap().uid, "1234");
+        assert!(!app.yandex_sync.busy() && !app.yandex_sync.options().likes);
+        assert!(app.results.is_empty() && app.online_playlists.is_empty() && app.pending.is_none());
+        assert!(app.shell.home_stamp.is_none() && app.tuning.error.is_none());
+        assert!(tx.send(Reply::Results(Ok(vec![]))).is_err());
+        assert!(
+            !app.store
+                .settings()
+                .unwrap()
+                .to_string()
+                .contains("synthetic-token")
+        );
+    }
+
+    #[test]
+    fn account_picker_keeps_the_device_url_as_one_return_parameter() {
+        let url = "https://ya.ru/device?a=1&b=2";
+        let target = reqwest::Url::parse(&picker(url)).unwrap();
+        assert_eq!(target.host_str(), Some("passport.yandex.ru"));
+        assert_eq!(target.path(), "/auth/list");
+        assert_eq!(
+            target.query_pairs().collect::<Vec<_>>(),
+            [("retpath".into(), url.into())]
+        );
+    }
+}

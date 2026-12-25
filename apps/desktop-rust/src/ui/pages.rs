@@ -12,24 +12,39 @@ fn heading(ui: &mut Ui, title: &str) {
 
 impl Mora {
     pub(super) fn source_links(&mut self, ui: &mut Ui) {
+        let c = palette(ui.ctx());
         ui.horizontal_wrapped(|ui| {
-            for page in [
-                Page::Online(Catalog::Yandex),
-                Page::Online(Catalog::Music),
-                Page::Online(Catalog::YouTube),
-                Page::Online(Catalog::SoundCloud),
-                Page::Spotify,
-                Page::Online(Catalog::Subsonic),
-                Page::Online(Catalog::Jamendo),
-                Page::Online(Catalog::Audius),
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            for (page, logo) in [
+                (Page::Spotify, icon::SPOTIFY_LOGO),
+                (Page::Online(Catalog::Yandex), icon::VINYL_RECORD),
+                (Page::Online(Catalog::Music), icon::PLAY_CIRCLE),
+                (Page::Online(Catalog::YouTube), icon::YOUTUBE_LOGO),
+                (Page::Online(Catalog::SoundCloud), icon::SOUNDCLOUD_LOGO),
+                (Page::Online(Catalog::Subsonic), icon::HARD_DRIVES),
+                (Page::Online(Catalog::Jamendo), icon::HEADPHONES),
+                (Page::Online(Catalog::Audius), icon::WAVEFORM),
             ] {
                 let name = if let Page::Online(k) = page {
                     k.name()
                 } else {
                     "Spotify"
                 };
-                if ui.button(name).clicked() {
-                    self.navigate(page);
+                let width = ui
+                    .painter()
+                    .layout_no_wrap(name.into(), font("bold", 13.), c.primary)
+                    .size()
+                    .x
+                    + 57.;
+                let r = row(ui, width, 34.);
+                if solid_button(ui, r, name, logo, name, false, true) {
+                    if page == Page::Online(Catalog::Yandex) && self.store.accounts.yandex.is_none()
+                    {
+                        self.connect_yandex()
+                    } else {
+                        self.navigate(page);
+                    }
+                    ui.close_menu();
                 }
             }
         });

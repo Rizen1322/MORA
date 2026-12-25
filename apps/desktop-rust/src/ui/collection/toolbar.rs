@@ -28,6 +28,8 @@ impl Mora {
                 .desired_width(field.width())
                 .hint_text(if self.page == Page::Favorites {
                     "Найти то самое"
+                } else if matches!(self.lists.view, lists::View::Playlist(_)) {
+                    "Найти в плейлисте"
                 } else {
                     "Название, исполнитель, альбом, жанр"
                 })
@@ -70,11 +72,12 @@ impl Mora {
         let colors = palette(ui.ctx());
         let w = ui.available_width();
         let favorites = self.page == Page::Favorites;
-        let split = w < if favorites { 435. } else { 800. };
+        let playlist = matches!(self.lists.view, lists::View::Playlist(_));
+        let split = w < if favorites || playlist { 435. } else { 800. };
         let r = row(ui, w, if split { 93. } else { 46. });
         let field = if split {
             w
-        } else if favorites {
+        } else if favorites || playlist {
             (w - 233.).min(390.)
         } else {
             (w - 550.).min(420.)
@@ -82,6 +85,8 @@ impl Mora {
         self.search_box(ui, rect(r.min, field, 46.));
         let p = if split {
             r.min + vec2(0., 53.)
+        } else if playlist {
+            r.min + vec2(((w + field) * 0.5 - 97.).max(field + 10.), 6.)
         } else {
             r.min + vec2(field + 10., 6.)
         };
@@ -94,7 +99,11 @@ impl Mora {
         let menu = control(ui, sort, "library-sort", colors.control);
         let b = &mut self.shell.collection;
         let name = if custom && b.sort == Sort::Added && !b.ascending {
-            "По порядку"
+            if playlist {
+                "Как в плейлисте"
+            } else {
+                "По порядку"
+            }
         } else {
             b.sort.name(!b.ascending)
         };
@@ -125,35 +134,46 @@ impl Mora {
             popup::PopupCloseBehavior::CloseOnClick,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 5.;
-                for key in [
-                    Sort::Added,
-                    Sort::Title,
-                    Sort::Artist,
-                    Sort::Album,
-                    Sort::Duration,
-                    Sort::Bpm,
-                    Sort::Plays,
-                ] {
-                    let name = if key == Sort::Added && custom {
-                        "По порядку"
-                    } else {
-                        key.name(true)
-                    };
-                    if ui.selectable_label(key == b.sort, name).clicked() {
-                        b.set_sort(key);
+                lists::menu::show(ui, popup, 218., |items| {
+                    for key in [
+                        Sort::Added,
+                        Sort::Title,
+                        Sort::Artist,
+                        Sort::Album,
+                        Sort::Duration,
+                        Sort::Bpm,
+                        Sort::Plays,
+                    ] {
+                        let name = if key == Sort::Added && custom {
+                            if playlist {
+                                "Как в плейлисте"
+                            } else {
+                                "По порядку"
+                            }
+                        } else {
+                            key.name(true)
+                        };
+                        let on = key == b.sort && (custom || key != Sort::Added || !b.ascending);
+                        if items.choice(name, on) {
+                            b.set_sort(key);
+                            if playlist && key == Sort::Added {
+                                b.ascending = false;
+                            }
+                            return Some(());
+                        }
                     }
-                }
-                if !custom
-                    && ui
-                        .selectable_label(b.sort == Sort::Added && b.ascending, "Сначала старые")
-                        .clicked()
-                {
-                    b.sort = Sort::Added;
-                    b.ascending = true;
-                }
+                    if !custom
+                        && items.choice("Сначала старые", b.sort == Sort::Added && b.ascending)
+                    {
+                        b.sort = Sort::Added;
+                        b.ascending = true;
+                        return Some(());
+                    }
+                    None
+                });
             },
         );
-        if favorites {
+        if favorites || playlist {
             return None;
         }
         let mut x = sort.right() + 10.;

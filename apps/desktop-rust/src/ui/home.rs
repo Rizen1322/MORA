@@ -225,6 +225,7 @@ impl Mora {
         ui.spacing_mut().item_spacing.y = 0.;
         let keys = blocks(&self.shell.appearance.home);
         let area = appearance::Area::Home;
+        appearance::mark_grid(ui, area, ui.cursor().min.x, ui.available_width(), 12.);
         if self.shell.appearance.frames.contains_key(&area) {
             let grid = self.shell.appearance.grid(area, keys);
             let w = ui.available_width();
@@ -330,13 +331,17 @@ impl Mora {
         }
     }
     fn home_import(&mut self, ui: &mut Ui) {
-        let c = palette(ui.ctx());
         let empty = self.shell.home.total == 0;
         ui.add_space(if empty { 22. } else { 25. });
         if !empty {
             section(ui, "Добавить ещё", "");
             ui.add_space(8.);
         }
+        self.import_actions(ui, empty);
+    }
+
+    pub(in crate::ui) fn import_actions(&mut self, ui: &mut Ui, empty: bool) {
+        let c = palette(ui.ctx());
         let height = if empty { 42. } else { 34. };
         let pad = if empty {
             (ui.available_width() * 0.02).clamp(14., 24.).round() + 1.

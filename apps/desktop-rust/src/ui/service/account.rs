@@ -267,6 +267,11 @@ impl Mora {
     pub(in crate::ui) fn spotify_page(&mut self, ui: &mut Ui) {
         let c = palette(ui.ctx());
         let signed_in = self.player.spotify.is_some();
+        if self.shell.focus_search && !signed_in {
+            self.navigate(Page::Search);
+            self.shell.focus_search = true;
+            return;
+        }
         let w = ui.available_width();
         let gap = if w < 480. { 12. } else { 18. };
         ui.add_space(2.);
@@ -458,4 +463,17 @@ fn login_form_fits_the_reference_and_narrow_windows_without_submitting() {
         }
     }
     assert!(sp.client_input.is_empty() && !sp.logging_in());
+}
+
+#[test]
+fn signed_out_search_shortcut_opens_global_search() {
+    let ctx = Context::default();
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    app.navigate(Page::Spotify);
+    app.search_music();
+    let _ = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| app.spotify_page(ui));
+    });
+    assert!(app.page == Page::Search && app.shell.focus_search);
+    assert!(!app.sp.logging_in());
 }

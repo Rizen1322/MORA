@@ -55,8 +55,7 @@ struct Mora {
     store: store::Store,
     wave_settings: wave::Settings,
     choice: radio::Choice,
-    yandex_login: Option<mpsc::Receiver<catalog::yandex::Login>>,
-    yandex_code: Option<(String, String)>,
+    ya_account: catalog::yandex::account::Authorization,
     online_playlists: Vec<catalog::Playlist>,
     sc_next: Option<soundcloud::Cursor>,
     yandex_likes: Option<catalog::yandex::Likes>,
@@ -80,7 +79,7 @@ struct Mora {
     scrobbler: scrobble::Scrobbler,
     sound_open: bool,
     sound_dirty: bool,
-    preset_name: String,
+    preset_name: Option<String>,
     pending: Option<mpsc::Receiver<Reply>>,
     sp: spotify::Browser,
     status: String,
@@ -148,8 +147,7 @@ impl Mora {
                 channel: serde_json::from_value(settings["waveSource"].clone()).unwrap_or_default(),
                 ..Default::default()
             },
-            yandex_login: None,
-            yandex_code: None,
+            ya_account: Default::default(),
             online_playlists: vec![],
             sc_next: None,
             yandex_likes: None,
@@ -187,7 +185,7 @@ impl Mora {
             scrobbler: scrobble::Scrobbler::new(&settings["scrobble"]),
             sound_open: false,
             sound_dirty: false,
-            preset_name: String::new(),
+            preset_name: None,
             results: vec![],
             query: String::new(),
             filter: String::new(),
@@ -317,7 +315,7 @@ impl Mora {
         }
     }
     fn switch_page(&mut self, page: Page) {
-        self.shell.navigate(self.page, page);
+        self.begin_navigation(page);
         self.page = page;
         self.sp.importing = None;
         self.sp.references = None;
@@ -653,21 +651,22 @@ impl eframe::App for Mora {
             }
             ctx.request_repaint_after(Duration::from_millis(32));
         }
+        if shortcuts
+            && !ctx.memory(|m| m.top_modal_layer().is_some() || m.any_popup_open())
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
+        {
+            self.show_lyrics(!self.lyrics.open);
+        }
         self.draw(ctx);
-        if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
-            self.lyrics.open = !self.lyrics.open;
-        }
-        self.lyrics.show(ctx, &self.store, &mut self.player);
-        if self.sound_open {
-            self.sound_panel(ctx);
-        }
-        if self.scrobbler.show(ctx, &self.store) {
-            self.save_settings();
+        if !self.shell.queue && !self.sound_open {
+            self.lyrics.show(ctx, &self.store, &mut self.player);
         }
         if self.sp.playlist.is_some() {
             self.spotify_playlist_panel(ctx);
         }
         self.playlist_dialog(ctx);
+        self.mix_export_panel(ctx);
+        self.postcard_panel(ctx);
         if !self.commands_open() {
             self.appearance_panel(ctx);
         }
@@ -682,7 +681,7 @@ impl eframe::App for Mora {
             ctx.request_repaint_after(delay);
         }
         if self.pending.is_some()
-            || self.yandex_login.is_some()
+            || self.ya_account.busy()
             || self.ya_login.busy()
             || self.sc_login.busy()
             || self.subsonic_login.busy()

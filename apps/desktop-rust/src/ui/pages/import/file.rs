@@ -139,8 +139,36 @@ fn json(text: &str, name: &mut String) -> Result<Vec<Item>> {
     .into_iter()
     .find_map(Value::as_array)
     .context("Нужен массив треков в tracks или items")?;
-    Ok(entries
-        .iter()
+    // In a MORA backup the track table is unique, but the playlist order
+    // references its keys once per occurrence, including repeated tracks.
+    let rows = if data["format"] == "mora-playlists" {
+        let lists = data["playlists"]
+            .as_array()
+            .context("Нет списка плейлистов")?;
+        ensure!(lists.len() == 1, "Выберите файл одного плейлиста MORA");
+        let by_id: std::collections::HashMap<_, _> = entries
+            .iter()
+            .filter_map(|row| row["key"].as_str().map(|key| (key, row)))
+            .collect();
+        if let Some(title) = lists[0]["name"].as_str().filter(|s| !s.trim().is_empty()) {
+            *name = title.trim().into();
+        }
+        lists[0]["tracks"]
+            .as_array()
+            .context("В плейлисте нет списка треков")?
+            .iter()
+            .take(LIMIT + 1)
+            .map(|id| {
+                id.as_str()
+                    .and_then(|id| by_id.get(id).copied())
+                    .context("В файле нет указанного трека")
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        entries.iter().collect()
+    };
+    Ok(rows
+        .into_iter()
         .filter_map(|row| {
             let t = row.get("track").or_else(|| row.get("item")).unwrap_or(row);
             let field = |names: &[&str]| {
@@ -177,7 +205,7 @@ fn json(text: &str, name: &mut String) -> Result<Vec<Item>> {
             Some(Item {
                 title: title.into(),
                 artist,
-                key: field(&["uri", "trackUri", "track_uri", "id"]).into(),
+                key: field(&["uri", "trackUri", "track_uri", "id", "key"]).into(),
                 duration: duration(&length, t.get("duration").is_none()),
                 album: t["album"]["name"]
                     .as_str()
@@ -290,5 +318,27 @@ mod tests {
         assert_eq!(tracks[1].title, "Б - В");
         assert_eq!(tracks[2].artist, "x");
         assert_eq!(tracks[2].title, "y");
+    }
+
+    #[test]
+    fn mora_backup_resolves_track_keys_in_playlist_order_with_repeats() {
+        let source = r#"{
+        "format":"mora-playlists", "version":1,
+        "tracks":[{"key":"a","title":"Тест A"},{"key":"b","title":"Тест B"}],
+        "playlists":[{"name":"Пример","tracks":["b","a","b"]}]
+    }"#;
+        let (name, items) = parse(Path::new("test.json"), source).unwrap();
+        assert_eq!(name, "Пример");
+        assert_eq!(
+            items.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+            ["b", "a", "b"]
+        );
+        assert!(
+            parse(
+                Path::new("test.json"),
+                &source.replace("\"a\",\"b\"", "\"missing\",\"b\"")
+            )
+            .is_err()
+        );
     }
 }

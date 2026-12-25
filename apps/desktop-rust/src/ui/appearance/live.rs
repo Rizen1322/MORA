@@ -1,11 +1,29 @@
 use super::config::Area;
 use super::*;
 use eframe::egui;
+mod resize;
+use resize::Grip;
+pub(super) use resize::Resize;
+
+#[derive(Clone, Copy)]
+struct Grid {
+    x: f32,
+    step: f32,
+    gap: f32,
+}
+
+#[derive(Clone)]
+struct Target {
+    key: String,
+    bounds: Rect,
+    visible: Rect,
+}
 
 #[derive(Default, Clone)]
 struct Targets {
     area: Area,
-    items: Vec<(String, Rect)>,
+    items: Vec<Target>,
+    grid: Option<Grid>,
 }
 
 pub(in crate::ui) fn prepare_layout(ctx: &Context, editor: Option<&Editor>) {
@@ -25,6 +43,22 @@ pub(in crate::ui) fn prepare_layout(ctx: &Context, editor: Option<&Editor>) {
     });
 }
 
+pub(in crate::ui) fn mark_grid(ui: &Ui, area: Area, x: f32, width: f32, gap: f32) {
+    ui.data_mut(|d| {
+        let id = Id::new("live-layout");
+        if let Some(mut targets) = d.get_temp::<Targets>(id)
+            && targets.area == area
+        {
+            targets.grid = Some(Grid {
+                x,
+                step: (width + gap) / 12.,
+                gap,
+            });
+            d.insert_temp(id, targets);
+        }
+    });
+}
+
 pub(in crate::ui) fn mark(ui: &Ui, area: Area, key: &str, bounds: Rect) {
     let r = bounds.intersect(ui.clip_rect());
     if r.width() < 12. || r.height() < 12. {
@@ -35,7 +69,11 @@ pub(in crate::ui) fn mark(ui: &Ui, area: Area, key: &str, bounds: Rect) {
         if let Some(mut targets) = d.get_temp::<Targets>(id)
             && targets.area == area
         {
-            targets.items.push((key.to_owned(), r));
+            targets.items.push(Target {
+                key: key.to_owned(),
+                bounds,
+                visible: r,
+            });
             d.insert_temp(id, targets);
         }
     });
@@ -45,23 +83,29 @@ impl Editor {
     pub(super) fn live_layout(&mut self, ctx: &Context, cfg: &mut Config) {
         let c = palette(ctx);
         let before = cfg.clone();
-        let items = ctx
+        let Targets { items, grid, .. } = ctx
             .data(|d| d.get_temp::<Targets>(Id::new("live-layout")))
-            .unwrap_or_default()
-            .items;
+            .unwrap_or_default();
         let area = self.area;
         let pointer = ctx.pointer_latest_pos();
         let over = pointer
-            .and_then(|p| items.iter().find(|(_, r)| r.contains(p)))
-            .map(|(key, _)| key.clone());
+            .and_then(|p| items.iter().find(|t| t.visible.contains(p)))
+            .map(|t| t.key.clone());
         let names = area.blocks();
         self.selected = self
             .selected
             .take()
             .filter(|s| names.iter().any(|(id, _)| id == s))
-            .or_else(|| items.first().map(|(id, _)| id.clone()));
+            .or_else(|| items.first().map(|t| t.key.clone()));
         let mut drop = false;
-        for (key, bounds) in &items {
+        let horizontal = grid.is_some() || area == Area::Dock && items.len() > 1;
+        for Target {
+            key,
+            bounds,
+            visible,
+        } in &items
+        {
+            let vertical = area != Area::Dock && visible.bottom() >= bounds.bottom() - 0.5;
             let id = Id::new(("edit", area, key));
             let selected = self.selected.as_ref() == Some(key);
             let hover = over.as_ref() == Some(key);
@@ -74,13 +118,13 @@ impl Editor {
             };
             let target = hover && self.moving.is_some();
             egui::Area::new(id)
-                .fixed_pos(bounds.min)
+                .fixed_pos(visible.min)
                 .order(Order::Foreground)
                 .movable(false)
                 .constrain(false)
                 .fade_in(false)
                 .show(ctx, |ui| {
-                    let (r, resp) = ui.allocate_exact_size(bounds.size(), Sense::click_and_drag());
+                    let (r, resp) = ui.allocate_exact_size(visible.size(), Sense::click_and_drag());
                     ui.painter().rect(
                         r,
                         10,
@@ -119,23 +163,79 @@ impl Editor {
                         c.primary,
                         tag.width() - 33.,
                     );
+                    if selected || hover {
+                        Grip::paint(ui.painter(), r, horizontal, vertical, color);
+                    }
                     if resp.clicked() || resp.drag_started() {
                         self.selected = Some(key.clone());
                     }
-                    if resp.drag_started() {
-                        self.moving = Some(key.clone());
+                    if resp.drag_started_by(PointerButton::Primary)
+                        && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
+                    {
+                        let grip = Grip::at(*bounds, origin, horizontal, vertical);
+                        if grip.active() {
+                            self.resizing = Some(Resize {
+                                key: key.clone(),
+                                grip,
+                                origin,
+                                bounds: *bounds,
+                                frame: cfg.frame(area, key),
+                                grid,
+                            });
+                        } else {
+                            self.moving = Some(key.clone());
+                        }
                     }
                     if resp.drag_stopped() {
                         drop = true;
                     }
                     if resp.dragged() {
                         ctx.set_cursor_icon(CursorIcon::Grabbing);
-                    } else if resp.hovered() {
-                        ctx.set_cursor_icon(CursorIcon::Grab);
+                    } else if resp.hovered()
+                        && let Some(p) = pointer
+                    {
+                        ctx.set_cursor_icon(Grip::at(*bounds, p, horizontal, vertical).cursor());
                     }
                 });
         }
-        if drop || ctx.input(|i| i.pointer.any_released()) {
+        let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if escape || !ctx.input(|i| i.focused) {
+            let editing = self.resizing.take().is_some() || self.moving.take().is_some();
+            if escape && !editing {
+                self.live = false;
+            }
+        } else if let Some(drag) = &self.resizing {
+            let (frame, r) = drag.preview(pointer.unwrap_or(drag.origin));
+            ctx.set_cursor_icon(drag.grip.cursor());
+            if ctx.input(|i| i.pointer.primary_released()) {
+                if frame != drag.frame {
+                    cfg.set_frame(area, &drag.key, frame);
+                    ctx.request_repaint();
+                }
+                self.resizing = None;
+            } else if !ctx.input(|i| i.pointer.primary_down()) {
+                self.resizing = None;
+            } else {
+                let painter =
+                    ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("resize-preview")));
+                painter.rect(
+                    r,
+                    8,
+                    c.accent.gamma_multiply(0.18),
+                    Stroke::new(1_f32, c.accent),
+                    StrokeKind::Inside,
+                );
+                let center = r.intersect(ctx.screen_rect()).center();
+                painter.rect_filled(Rect::from_center_size(center, vec2(108., 24.)), 7, c.bg);
+                painter.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    format!("{:.0} × {:.0}", r.width(), r.height()),
+                    font("bold", 12.),
+                    c.primary,
+                );
+            }
+        } else if drop || ctx.input(|i| i.pointer.primary_released()) {
             if let Some(from) = self.moving.take()
                 && let Some(target) = over
                 && from != target
@@ -251,8 +351,8 @@ impl Editor {
                                     let mut height = frame.height.unwrap_or_else(|| {
                                         items
                                             .iter()
-                                            .find(|(k, _)| k == key)
-                                            .map_or(48, |(_, r)| r.height() as u16)
+                                            .find(|t| t.key == key)
+                                            .map_or(48, |t| t.bounds.height() as u16)
                                     });
                                     if ui
                                         .add(
@@ -284,9 +384,6 @@ impl Editor {
                         });
                     });
             });
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.live = false;
-        }
         self.remember(ctx, cfg, before, false);
     }
 }

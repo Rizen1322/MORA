@@ -146,6 +146,60 @@ impl Mora {
         }
     }
 
+    pub(in crate::ui) fn provider_playlists(&mut self, ui: &mut Ui) {
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        let cols = (((w + 10.) / 320.) as usize).max(1);
+        let width = (w + 10.) / cols as f32 - 10.;
+        ui.add_space(16.);
+        let header = row(ui, w, 32.);
+        bold(ui, header.left_center(), "Мои плейлисты", 16., c.primary, w);
+        ui.add_space(8.);
+        for (line, strip) in visible_rows(ui, w, self.online_playlists.len().div_ceil(cols), 88.) {
+            for col in 0..cols {
+                let Some(list) = self.online_playlists.get(line * cols + col) else {
+                    break;
+                };
+                let r = rect(strip.min + vec2(col as f32 * (width + 10.), 0.), width, 78.);
+                let resp = hit(ui, r, ("online-playlist", line, col), &list.name);
+                let hover = motion::hover(&resp);
+                ui.painter().rect(
+                    r,
+                    14,
+                    blend(c.card, c.control, hover),
+                    Stroke::new(1_f32, c.line),
+                    StrokeKind::Inside,
+                );
+                let art = rect(r.min + Vec2::splat(11.), 56., 56.);
+                ui.painter()
+                    .rect_filled(art, 10, blend(c.control, c.accent, 0.12));
+                glyph(ui, art.center(), icon::PLAYLIST, 24., c.soft);
+                let p = r.left_center() + vec2(79., -11.);
+                medium(ui, p, &list.name, 14., c.primary, width - 130.);
+                label(
+                    ui,
+                    p + vec2(0., 22.),
+                    &home::count_text(list.count as usize),
+                    12.,
+                    c.text,
+                    width - 130.,
+                );
+                glyph(
+                    ui,
+                    r.right_center() - vec2(23. - hover * 2., 0.),
+                    icon::ARROW_RIGHT,
+                    17.,
+                    c.muted,
+                );
+                if resp.clicked() {
+                    self.query = list.url.clone();
+                    self.request();
+                    return;
+                }
+            }
+        }
+    }
+
     pub(in crate::ui) fn provider_tracks(&mut self, ui: &mut Ui) {
         let page = self.page;
         let title = match page {
@@ -326,19 +380,20 @@ impl Mora {
             let right = r.right_center() - vec2(26., 0.);
             let dots = icon_button(ui, right, "Ещё", icon::DOTS_THREE, 18., false);
             let mut menu = |ui: &mut Ui| {
-                if self.page == Page::Spotify
-                    && matches!(&self.sp.current,spotify::View::Open(uri) if uri.starts_with("spotify:playlist:"))
-                    && !self.sp.busy()
-                {
-                    ui.menu_button("Убрать из плейлиста Spotify", |ui| {
-                        ui.label("Если трек повторяется, исчезнут все его копии в этом плейлисте.");
-                        if ui.button("Убрать все вхождения").clicked() {
-                            command = Some((t.clone(), Action::SpotifyRemove));
-                            ui.close_menu();
-                        }
-                    });
-                }
-                if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
+                let cmd = lists::menu::track(ui, t, &self.player, None, |items| {
+                    if self.page == Page::Spotify
+                        && matches!(&self.sp.current,spotify::View::Open(uri) if uri.starts_with("spotify:playlist:"))
+                        && !self.sp.busy()
+                    {
+                        items.section(
+                            icon::TRASH,
+                            "Убрать из плейлиста Spotify",
+                            lists::menu::Section::RemoveSpotify,
+                        );
+                    }
+                    None
+                });
+                if let Some(cmd) = cmd {
                     command = Some((t.clone(), cmd));
                 }
             };
@@ -559,7 +614,7 @@ impl Mora {
         if let Some((t, pos)) = play {
             self.player.start_at(vec![t], 0, pos.unwrap_or(0.));
             if pos.is_none() {
-                self.lyrics.open = true;
+                self.show_lyrics(true);
             }
         }
     }

@@ -74,32 +74,47 @@ struct Pending {
 
 enum Response {
     Confirm(String, reqwest::Url),
-    Connected(Account),
+    Connected(Account, String),
+    Verified(String),
     Sent,
 }
+#[derive(Clone, Copy)]
+enum Operation {
+    Setup,
+    NowPlaying,
+    Listen(i64),
+}
 struct Request {
-    submission: Option<i64>,
+    kind: Operation,
     answer: oneshot::Receiver<Result<Response>>,
 }
 
-struct Service {
-    lastfm: bool,
+pub(crate) struct Service {
+    pub(crate) lastfm: bool,
+    pub(crate) enabled: bool,
     login: Login,
     account: Option<Account>,
-    key: String,
-    secret: String,
+    pub(crate) key: String,
+    pub(crate) secret: String,
+    pub(crate) session: String,
+    pub(crate) user: String,
+    pub(crate) notice: String,
     confirm: Option<(String, reqwest::Url)>,
     request: Option<Request>,
     queue: VecDeque<Pending>,
     observed: i64,
     last_submitted: i64,
-    error: String,
+    pub(crate) error: String,
 }
 
 impl Service {
     fn new(lastfm: bool, saved: bool) -> Self {
         Self {
             lastfm,
+            enabled: true,
+            user: String::new(),
+            session: String::new(),
+            notice: String::new(),
             login: Login::new(if lastfm { "lastfm" } else { "listenbrainz" }, saved, &None),
             account: None,
             key: String::new(),
@@ -114,11 +129,11 @@ impl Service {
     }
     fn run(
         &mut self,
-        submission: Option<i64>,
+        kind: Operation,
         task: impl Future<Output = Result<Response>> + Send + 'static,
     ) {
         let (mut tx, answer) = oneshot::channel();
-        self.request = Some(Request { submission, answer });
+        self.request = Some(Request { kind, answer });
         tokio::spawn(async move {
             tokio::select! {
                 _=tx.closed()=>{},
@@ -137,7 +152,9 @@ impl Service {
         Ok(())
     }
 
-    fn disconnect(&mut self, store: &Store) {
+    pub(crate) fn disconnect(&mut self, store: &Store) {
+        self.reset_form();
+        self.user.clear();
         if let Some(account) = self.account.take()
             && let Err(e) = store.save_outbox(&account.storage_key(), None)
         {
@@ -146,6 +163,7 @@ impl Service {
         self.request = None;
         self.login.forget();
         self.observed = 0;
+        self.last_submitted = 0;
         self.queue.clear();
     }
 
@@ -192,20 +210,53 @@ impl Service {
             self.persist(store)?;
         }
         match result? {
-            Response::Connected(account) => {
+            Response::Connected(account, user) => {
+                if let Some(old) = &self.account
+                    && old.storage_key() != account.storage_key()
+                {
+                    store.save_outbox(&old.storage_key(), None)?;
+                    self.queue.clear();
+                    self.observed = 0;
+                    self.last_submitted = 0;
+                }
+                if self.login.saved {
+                    self.login.remember(&serde_json::to_string(&account)?);
+                }
                 self.account = Some(account);
-                self.confirm = None;
-                self.secret.clear();
-                self.key.clear();
+                self.user = user;
+                self.reset_form();
+                self.notice = "Подключено".into();
             }
-            Response::Confirm(token, link) => self.confirm = Some((token, link)),
+            Response::Verified(user) => {
+                self.notice = if user.is_empty() {
+                    "Проверка пройдена".into()
+                } else {
+                    format!("Проверка пройдена · {user}")
+                };
+            }
+            Response::Confirm(token, link) => {
+                self.confirm = Some((token, link));
+                self.notice =
+                    "Подтвердите доступ на Last.fm и нажмите «Завершить подключение».".into();
+            }
             Response::Sent => {}
         }
         self.error.clear();
         Ok(())
     }
 
-    fn poll(&mut self, store: &Store, player: &Playback) -> Result<()> {
+    fn poll(&mut self, store: &Store, player: &Playback, master: bool) -> Result<()> {
+        let sending = master && self.enabled;
+        if !sending {
+            self.observed = 0;
+            if self
+                .request
+                .as_ref()
+                .is_some_and(|r| !matches!(r.kind, Operation::Setup))
+            {
+                self.request = None;
+            }
+        }
         let mut stored = None;
         if self.login.poll(&mut stored)? {
             if let Some(value) = stored {
@@ -229,12 +280,16 @@ impl Service {
                 Ok(result) => Some(result),
             };
             if let Some(result) = result {
-                let at = req.submission;
+                let at = if let Operation::Listen(at) = req.kind {
+                    Some(at)
+                } else {
+                    None
+                };
                 self.request = None;
                 self.complete(store, at, result)?;
             }
         }
-        if self.account.is_none() {
+        if !sending || self.account.is_none() {
             return Ok(());
         }
         if let Some(t) = player.current().filter(|_| {
@@ -244,7 +299,7 @@ impl Service {
                 self.observed = player.started;
                 if let Some(listen) = Listen::new(t, self.observed) {
                     self.run(
-                        None,
+                        Operation::NowPlaying,
                         api::submit(self.account.clone().unwrap(), listen, true),
                     );
                 }
@@ -256,7 +311,7 @@ impl Service {
             && let Some(p) = self.queue.iter().find(|p| p.next_at <= now)
         {
             self.run(
-                Some(p.listen.at),
+                Operation::Listen(p.listen.at),
                 api::submit(self.account.clone().unwrap(), p.listen.clone(), false),
             );
         }
@@ -265,27 +320,36 @@ impl Service {
 }
 
 pub struct Scrobbler {
-    services: [Service; 2],
-    pub open: bool,
+    pub(crate) services: [Service; 2],
+    pub(crate) enabled: bool,
 }
 impl Scrobbler {
     pub fn new(v: &Value) -> Self {
+        let mut lastfm = Service::new(true, v["lastfm"] == true);
+        let mut brainz = Service::new(false, v["listenbrainz"] == true);
+        lastfm.enabled = v["sendLastfm"] != false;
+        brainz.enabled = v["sendListenbrainz"] != false;
         Self {
-            services: [
-                Service::new(true, v["lastfm"] == true),
-                Service::new(false, v["listenbrainz"] == true),
-            ],
-            open: false,
+            enabled: v["enabled"]
+                .as_bool()
+                .unwrap_or(lastfm.login.saved || brainz.login.saved),
+            services: [lastfm, brainz],
         }
     }
     pub fn settings(&self) -> Value {
-        json!({"lastfm":self.services[0].login.saved,"listenbrainz":self.services[1].login.saved})
+        json!({
+            "enabled": self.enabled,
+            "lastfm":self.services[0].login.saved,
+            "listenbrainz":self.services[1].login.saved,
+            "sendLastfm":self.services[0].enabled,
+            "sendListenbrainz":self.services[1].enabled
+        })
     }
     pub fn poll(&mut self, store: &Store, player: &Playback) -> bool {
         let mut changed = false;
         for s in &mut self.services {
             let before = s.login.saved;
-            if let Err(e) = s.poll(store, player) {
+            if let Err(e) = s.poll(store, player, self.enabled) {
                 s.error = e.to_string();
             }
             changed |= before != s.login.saved;
@@ -303,6 +367,7 @@ impl Scrobbler {
         let next = self
             .services
             .iter()
+            .filter(|s| self.enabled && s.enabled)
             .flat_map(|s| &s.queue)
             .map(|p| p.next_at)
             .min()?;
@@ -311,7 +376,11 @@ impl Scrobbler {
         ))
     }
     pub fn finish(&mut self, store: &Store, t: &Track, play: &crate::wave::Play, reason: &str) {
-        for s in &mut self.services {
+        for s in self
+            .services
+            .iter_mut()
+            .filter(|s| self.enabled && s.enabled)
+        {
             if let Err(e) = s.enqueue(
                 store,
                 t,

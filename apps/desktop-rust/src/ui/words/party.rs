@@ -111,7 +111,7 @@ impl Mora {
                 )
                 .clicked()
                 {
-                    self.shell.queue = true;
+                    self.show_queue(true);
                     ctx.request_repaint();
                 }
             }
@@ -167,7 +167,7 @@ impl Mora {
                 label(ui, at + vec2(28., 0.), "Очередь", 13., ink, 64.);
             }
             if response.clicked() {
-                self.shell.queue = !self.shell.queue;
+                self.show_queue(!self.shell.queue);
                 ctx.request_repaint();
             }
             self.playback_keys(ui, area.center_bottom() - vec2(0., 56.), true, beat);
@@ -184,7 +184,7 @@ impl Mora {
                 );
                 content.multiply_opacity(queue);
                 content.set_clip_rect(panel.intersect(r));
-                self.queue_panel(&mut content);
+                self.drawer(&mut content);
             }
         });
     }

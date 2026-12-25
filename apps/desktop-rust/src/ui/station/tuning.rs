@@ -56,24 +56,23 @@ impl Mora {
                     let seeds = &mut self.wave_settings.yandex_seeds;
                     let mut refresh = false;
                     for group in &self.tuning.groups {
-                        ui.menu_button(&group.name, |ui| {
-                            let mut selected = group
+                        let next = lists::menu::dropdown(ui, &group.name, 264., |m| {
+                            let selected = group
                                 .choices
                                 .iter()
                                 .find(|(k, _)| seeds.contains(k))
                                 .map_or("", |(k, _)| k.as_str());
-                            let mut clicked =
-                                ui.radio_value(&mut selected, "", "По умолчанию").changed();
-                            for (seed, label) in &group.choices {
-                                clicked |= ui
-                                    .radio_value(&mut selected, seed.as_str(), label)
-                                    .changed();
+                            if m.choice("По умолчанию", selected.is_empty()) {
+                                return Some("");
                             }
-                            if clicked {
-                                group.select(seeds, selected);
-                                refresh = true;
-                            }
+                            group.choices.iter().find_map(|(seed, label)| {
+                                m.choice(label, seed == selected).then_some(seed.as_str())
+                            })
                         });
+                        if let Some(selected) = next {
+                            group.select(seeds, selected);
+                            refresh = true;
+                        }
                     }
                     if refresh {
                         self.change_yandex_filter();

@@ -68,7 +68,7 @@ impl Sort {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Filters {
     pub liked: bool,
     pub no_dislikes: bool,
@@ -82,7 +82,7 @@ pub(super) struct Filters {
     pub duplicates: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(in crate::ui) struct Browser {
     pub tab: Tab,
     pub group: Option<(String, String)>,

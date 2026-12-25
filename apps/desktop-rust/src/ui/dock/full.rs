@@ -53,7 +53,7 @@ impl Mora {
                 )
                 .clicked()
                 {
-                    self.shell.queue = !self.shell.queue;
+                    self.show_queue(!self.shell.queue);
                 }
                 if icon_button(
                     ui,
@@ -106,7 +106,7 @@ impl Mora {
                     let mut content = ui.new_child(UiBuilder::new().max_rect(r));
                     content.multiply_opacity(queue);
                     content.set_clip_rect(r.intersect(bounds));
-                    self.queue_panel(&mut content);
+                    self.drawer(&mut content);
                 }
             });
     }
@@ -308,6 +308,7 @@ impl Mora {
         let mut layout_ui = ui.new_child(UiBuilder::new().max_rect(area));
         let render = |ui: &mut Ui| {
             let origin = row(ui, width, content_h).min;
+            appearance::mark_grid(ui, player, origin.x, width, 8.);
             for (key, cell) in cells {
                 let r = cell.translate(origin.to_vec2());
                 let mut cell = ui.new_child(UiBuilder::new().id_salt(&key).max_rect(r));
@@ -557,8 +558,30 @@ impl Mora {
             c.muted,
         );
         if resp.clicked() {
-            self.shell.queue = true;
+            self.show_queue(true);
         }
+    }
+
+    pub(super) fn transition_label(&self) -> Option<String> {
+        let data = self
+            .player
+            .local
+            .as_ref()
+            .and_then(|s| Some((s.next_plan()?, s.transitioning)));
+        data.map(|(plan, active)| {
+            let start = plan["aExit"].as_f64().unwrap_or_default() as f32;
+            let duration = plan["duration"].as_f64().unwrap_or_default();
+            let eta = if active {
+                "сейчас".into()
+            } else {
+                format!("через {}", time((start - self.player.pos).max(0.)))
+            };
+            if duration < 0.05 {
+                format!("{} · {eta}", discord::style(plan))
+            } else {
+                format!("{} · {:.1} с {eta}", discord::style(plan), duration)
+            }
+        })
     }
 
     pub(in crate::ui) fn transition_badge(
@@ -569,29 +592,14 @@ impl Mora {
         centered: bool,
     ) {
         let c = palette(ui.ctx());
-        let data = self
-            .player
-            .local
-            .as_ref()
-            .and_then(|s| Some((s.next_plan()?, s.transitioning)));
-        let (txt, ink) = if let Some((plan, active)) = data {
-            let start = plan["aExit"].as_f64().unwrap_or_default() as f32;
-            let duration = plan["duration"].as_f64().unwrap_or_default();
-            let eta = if active {
-                "сейчас".into()
-            } else {
-                format!("через {}", time((start - self.player.pos).max(0.)))
-            };
-            (
-                format!("{} · {:.1} с {eta}", discord::style(plan), duration),
-                c.glow,
-            )
-        } else {
-            ("AutoMix · ожидает следующий трек".to_owned(), c.muted)
-        };
+        let data = self.transition_label();
+        let ink = if data.is_some() { c.glow } else { c.muted };
+        let txt = data
+            .as_deref()
+            .unwrap_or("AutoMix · ожидает следующий трек");
         let width = (ui
             .painter()
-            .layout_no_wrap(txt.clone(), font("medium", 11.5), ink)
+            .layout_no_wrap(txt.into(), font("medium", 11.5), ink)
             .size()
             .x
             + if data.is_some() { 44. } else { 22. })
@@ -612,7 +620,7 @@ impl Mora {
             ),
             StrokeKind::Inside,
         );
-        medium(ui, p + vec2(11., 0.), &txt, 11.5, ink, width - 19.);
+        medium(ui, p + vec2(11., 0.), txt, 11.5, ink, width - 19.);
         if data.is_some() {
             glyph(
                 ui,

@@ -47,19 +47,24 @@ enum Pick {
 fn pick(ui: &Ui, c: &Collection, response: Response) -> Option<Pick> {
     let mut out = None;
     response.context_menu(|ui| {
-        for (title, add) in [("Сохранить в Spotify", true), ("Убрать из Spotify", false)]
-        {
-            if ui.button(title).clicked() {
-                out = Some(Pick::Save(c.uri.clone(), add));
-                ui.close_menu();
+        lists::menu::show(ui, &c.uri, 264., |m| {
+            for (icon, title, add) in [
+                (icon::PLUS_CIRCLE, "Сохранить в Spotify", true),
+                (icon::MINUS_CIRCLE, "Убрать из Spotify", false),
+            ] {
+                if m.item(icon, title) {
+                    out = Some(Pick::Save(c.uri.clone(), add));
+                    return Some(());
+                }
             }
-        }
-        if let Some(url) = collection_link(&c.uri)
-            && ui.button("Скопировать ссылку Spotify").clicked()
-        {
-            ui.ctx().copy_text(url);
-            ui.close_menu();
-        }
+            if let Some(url) = collection_link(&c.uri)
+                && m.item(icon::LINK, "Скопировать ссылку Spotify")
+            {
+                m.ui.ctx().copy_text(url);
+                return Some(());
+            }
+            None
+        });
     });
     if response.clicked() {
         ui.data_mut(|d| d.insert_temp(Id::new(("spotify-collection", &c.uri)), c.name.clone()));

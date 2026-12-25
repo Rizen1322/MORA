@@ -2,97 +2,156 @@ use super::*;
 use crate::spotify::{Control, KINDS, Remote, Repeat, View};
 
 mod account;
-mod search;
+pub(super) mod search;
 mod storefront;
 pub(crate) use search::Search;
 impl Mora {
     pub(crate) fn spotify_playlist_panel(&mut self, ctx: &Context) {
         let (Some(picker), Some(sp)) = (&mut self.sp.playlist, &self.player.spotify) else {
+            self.lists.spotify_picker = None;
             return;
         };
+        let (glass, focus) = self
+            .lists
+            .spotify_picker
+            .get_or_insert_with(|| (Default::default(), true));
+        let id = Id::new("spotify-playlist-picker");
+        if glass.prepare(ctx, id, 10) {
+            return;
+        }
         picker.poll();
-        let mut open = true;
         let mut target = None;
         let mut create = false;
-        Window::new("Плейлист Spotify")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label("Новый приватный плейлист");
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut picker.name)
-                            .hint_text("Название")
-                            .char_limit(100),
-                    );
-                    let text = if picker.track.is_some() {
-                        "Создать и добавить"
-                    } else {
-                        "Создать"
-                    };
-                    create = ui
-                        .add_enabled(!picker.name.trim().is_empty(), Button::new(text))
-                        .clicked();
-                });
-                if picker.track.is_some() {
-                    ui.separator();
-                    ui.label("Добавить в существующий плейлист");
-                    ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                        for c in &picker.lists {
-                            if ui.button(&c.name).clicked() {
-                                target = Some(c.uri.clone());
+        let mut cancel = false;
+        let c = palette(ctx);
+        let add = picker.track.is_some();
+        let response = lists::dialog::modal(ctx, id).show(ctx, |ui| {
+            let w = 408.;
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.;
+            lists::dialog::top_wash(ui, w);
+            let heading = row(ui, w, 31.);
+            display(
+                ui,
+                heading.left_center(),
+                "Плейлист Spotify",
+                21.,
+                c.primary,
+                w,
+            );
+            ui.add_space(16.);
+            create = lists::dialog::name_field(
+                ui,
+                &mut picker.name,
+                focus,
+                100,
+                "Новый приватный плейлист",
+            );
+            if add {
+                ui.add_space(18.);
+                let title = row(ui, w, 26.);
+                medium(
+                    ui,
+                    title.left_center(),
+                    "Добавить в существующий плейлист",
+                    13.,
+                    c.text,
+                    w,
+                );
+                ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 318.).clamp(72., 258.))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for list in &picker.lists {
+                            let r = row(ui, ui.available_width(), 38.);
+                            let response = hit(ui, r, &list.uri, &list.name);
+                            let hover = motion::hover(&response);
+                            ui.painter().rect_filled(r, 10, c.tint((16. * hover) as u8));
+                            glyph(
+                                ui,
+                                r.left_center() + vec2(17., 0.),
+                                icon::PLAYLIST,
+                                18.,
+                                c.soft,
+                            );
+                            label(
+                                ui,
+                                r.left_center() + vec2(35., 0.),
+                                &list.name,
+                                14.,
+                                c.primary,
+                                r.width() - 47.,
+                            );
+                            if response.clicked() {
+                                target = Some(list.uri.clone());
                             }
                         }
                         if picker.pending.is_some() {
                             ui.spinner();
-                        } else if picker.cursor.is_some() && ui.button("Показать ещё").clicked()
+                        } else if picker.cursor.is_some()
+                            && lists::menu::chip(ui, icon::PLUS, "Показать ещё", false).clicked()
                         {
                             picker.fetch(sp.api.clone());
                         }
+                        if !picker.error.is_empty() {
+                            ui.colored_label(rgb(0xfa887a), &picker.error);
+                        }
                     });
-                    if !picker.error.is_empty() {
-                        ui.colored_label(Color32::LIGHT_RED, &picker.error);
-                    }
-                }
-            });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            }
+            ui.add_space(16.);
+            let actions = row(ui, w, 42.);
+            let width = if add { 175. } else { 107. };
+            let back = rect(actions.right_top() - vec2(width + 108., 0.), 98., 42.);
+            cancel = solid_button(ui, back, "cancel", "", "Отмена", false, true);
+            let ok = rect(actions.right_top() - vec2(width, 0.), width, 42.);
+            let text = if add {
+                "Создать и добавить"
+            } else {
+                "Создать"
+            };
+            create |= solid_button(
+                ui,
+                ok,
+                "create",
+                "",
+                text,
+                true,
+                !picker.name.trim().is_empty(),
+            );
+        });
+        if response.should_close() || cancel {
             self.sp.playlist = None;
+            self.lists.spotify_picker = None;
         } else if create || target.is_some() {
+            self.lists.spotify_picker = None;
             self.update_spotify_playlist(target);
         }
     }
 
-    fn spotify_devices_menu(&mut self, ui: &mut Ui) {
+    fn spotify_devices_menu(&mut self, m: &mut lists::menu::Menu<'_>) -> Option<()> {
         let local = self.player.native().is_some_and(|s| s.connected());
         let streaming = self.player.streaming();
         let playing = streaming && !self.player.paused;
-        if local
-            && ui
-                .selectable_label(self.player.remote().is_none(), "MORA · этот компьютер")
-                .clicked()
+        if local && m.choice("MORA · этот компьютер", self.player.remote().is_none())
         {
             if let Err(e) = self.player.native().unwrap().take_over() {
                 self.status = e.to_string();
             } else {
                 self.player.spotify.as_mut().unwrap().remote = None;
             }
-            ui.close_menu();
+            return Some(());
         }
-        let Some(sp) = self.player.spotify.as_mut() else {
-            return;
-        };
+        let sp = self.player.spotify.as_mut()?;
         for d in &self.sp.devices {
             let on = sp.remote.as_ref().is_some_and(|r| r.device.id == d.id);
-            if ui.selectable_label(on, &d.name).clicked() {
+            if m.choice(&d.name, on) {
                 sp.remote = Some(Remote::select(sp.api.clone(), d.clone(), playing));
-                ui.close_menu();
+                return Some(());
             }
         }
         if streaming && (local || sp.remote.is_some()) {
-            ui.separator();
-            if ui.checkbox(&mut sp.shuffle, "Вперемешку").changed() {
+            m.separator();
+            if m.toggle("Вперемешку", &mut sp.shuffle) {
                 sp.control(Control::Shuffle(sp.shuffle));
             }
             for (mode, label) in [
@@ -100,16 +159,18 @@ impl Mora {
                 (Repeat::All, "Повторять очередь"),
                 (Repeat::One, "Повторять трек"),
             ] {
-                if ui.radio_value(&mut sp.repeat, mode, label).changed() {
+                if m.choice(label, sp.repeat == mode) && sp.repeat != mode {
+                    sp.repeat = mode;
                     sp.control(Control::Repeat(mode));
                 }
             }
         }
-        ui.separator();
+        m.separator();
         if self.sp.fetching.is_some() {
-            ui.label("Загрузка…");
-        } else if ui.button("Обновить устройства").clicked() {
+            m.note("Загрузка…");
+        } else if m.item(icon::ARROW_CLOCKWISE, "Обновить устройства") {
             self.spotify_devices();
         }
+        None
     }
 }

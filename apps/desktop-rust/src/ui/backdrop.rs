@@ -143,6 +143,7 @@ struct Stage {
     art: Blend,
     motion: Motion,
     texture: Option<TextureHandle>,
+    pattern_color: Option<Color32>,
     frame: Option<Id>,
     last: f64,
     phase: f32,
@@ -283,37 +284,39 @@ pub(super) fn paint(
     };
     let mut painter = ui.painter().with_clip_rect(r);
     painter.multiply_opacity(ambient.min(100) as f32 / 100.);
+    let pair = field.pair();
+    // The ink moves independently of the static radial wash behind patterns.
+    let wash = pattern.then(|| color(pair[0]));
+    if changed || advance && (!pattern || scene.pattern_color != wash) {
+        scene.pattern_color = wash;
+        // Both source images are only 24×24. Keep the warped field
+        // oversampled while bounding its cost on high-DPI displays.
+        let limit = if cfg!(debug_assertions) { 112. } else { 176. };
+        let scale = (limit / r.width().max(r.height())).min(1.);
+        let size = [r.width(), r.height()].map(|v| (v * scale).round().max(1.) as usize);
+        let image = field.render(size);
+        if let Some(tex) = &mut scene.texture {
+            tex.set(image, TextureOptions::LINEAR);
+        } else {
+            scene.texture = Some(ui.ctx().load_texture(
+                "Player backdrop",
+                image,
+                TextureOptions::LINEAR,
+            ));
+        }
+    }
+    if let Some(tex) = &scene.texture {
+        painter.image(
+            tex.id(),
+            r,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
+    }
     if pattern {
-        layers::pattern(&painter, r, style, scene.phase, field.pair());
-    } else {
-        if advance || scene.texture.is_none() {
-            // Both source images are only 24×24. Keep the warped field
-            // oversampled while bounding its cost on high-DPI displays.
-            let limit = if cfg!(debug_assertions) { 112. } else { 176. };
-            let scale = (limit / r.width().max(r.height())).min(1.);
-            let size = [r.width(), r.height()].map(|v| (v * scale).round().max(1.) as usize);
-            let image = field.render(size);
-            if let Some(tex) = &mut scene.texture {
-                tex.set(image, TextureOptions::LINEAR);
-            } else {
-                scene.texture = Some(ui.ctx().load_texture(
-                    "Player backdrop",
-                    image,
-                    TextureOptions::LINEAR,
-                ));
-            }
-        }
-        if let Some(tex) = &scene.texture {
-            painter.image(
-                tex.id(),
-                r,
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                Color32::WHITE,
-            );
-        }
-        if style == Background::Spectrum {
-            layers::spectrum(&painter, r, field.pair(), &motion.bands, gain * 65. / 48.);
-        }
+        layers::pattern(&painter, r, style, scene.phase, pair);
+    } else if style == Background::Spectrum {
+        layers::spectrum(&painter, r, pair, &motion.bands, gain * 65. / 48.);
     }
     layers::shade(&painter, r, !pattern && style != Background::Shader);
     if animate {

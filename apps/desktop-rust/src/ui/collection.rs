@@ -1,5 +1,6 @@
 use super::*;
 mod filter;
+mod playlist;
 mod shelf;
 pub(super) mod sleeve;
 mod table;
@@ -18,6 +19,12 @@ fn length(seconds: f32) -> String {
 }
 impl Mora {
     pub(super) fn open_tab(&mut self, tab: Tab) {
+        if self.page == Page::Library
+            && !self.lists.has_selection()
+            && (self.shell.collection.tab != tab || self.shell.collection.group.is_some())
+        {
+            self.remember_page();
+        }
         self.select_list(lists::View::Library);
         self.shell.collection.tab = tab;
     }
@@ -28,8 +35,20 @@ impl Mora {
     }
 
     pub(super) fn collection_page(&mut self, ui: &mut Ui) {
+        if matches!(self.lists.view, lists::View::Playlist(_)) {
+            ui.spacing_mut().item_spacing.y = 0.;
+            return self.playlist_page(ui);
+        }
         if matches!(self.lists.view, lists::View::History) {
             return self.history_page(ui);
+        }
+        if matches!(self.lists.view, lists::View::Offline) {
+            if self.downloads_header(ui) {
+                let action = self.collection_bar(ui, true);
+                self.collection_filters(ui);
+                self.collection_table(ui, false, true, action);
+            }
+            return;
         }
         let colors = palette(ui.ctx());
         let w = ui.available_width();
@@ -82,7 +101,7 @@ impl Mora {
                 )
                 .clicked()
                 {
-                    self.open_tab(tab);
+                    self.leave_group(tab);
                     return;
                 }
                 bold(
@@ -187,7 +206,9 @@ impl Mora {
         let opacity = ui.opacity();
         let enter = motion::arrive(ui.ctx(), Id::new("favorites-hero"), 0., 0.65);
         ui.multiply_opacity(enter);
-        let hero = row(ui, w, 339.).translate(vec2(0., 12. * (1. - enter)));
+        let small = w < 810.;
+        let hero =
+            row(ui, w, if small { 294. } else { 341. }).translate(vec2(0., 12. * (1. - enter)));
         let mut count = 0;
         let mut seconds = 0.;
         let mut dislikes = 0;
@@ -203,24 +224,32 @@ impl Mora {
                 dislikes += 1;
             }
         }
-        let offset = if w > 450. { (w * 0.39).min(296.) } else { 0. };
+        let offset = if w <= 450. {
+            0.
+        } else if small {
+            228.
+        } else {
+            296.
+        };
         if offset > 0. && ui.is_rect_visible(hero) {
             sleeve::scene(ui, hero, None, true);
         }
-        let p = hero.min + vec2(offset, 47.);
+        let p = hero.min + vec2(offset, if small { 37. } else { 48. });
         let width = w - offset;
         medium(ui, p, "К О Л Л Е К Ц И Я", 10., colors.muted, width);
-        display(
+        playlist::heading(
             ui,
-            p + vec2(0., 57.),
+            p + vec2(0., if small { 44. } else { 54. }),
             "Любимое",
-            (width / 6.4).clamp(28., 64.),
+            (ui.ctx().screen_rect().width() * 0.046)
+                .clamp(30., 64.)
+                .min(width / 5.9),
             colors.soft,
             width,
         );
         label(
             ui,
-            p + vec2(0., 122.),
+            p + vec2(0., if small { 96. } else { 122. }),
             "То, что хочется слушать снова.",
             14.,
             colors.text,
@@ -228,7 +257,7 @@ impl Mora {
         );
         label(
             ui,
-            p + vec2(0., 158.),
+            p + vec2(0., if small { 132. } else { 158. }),
             &format!("{} · {}", home::count_text(count), length(seconds)),
             13.,
             colors.text,
@@ -236,6 +265,7 @@ impl Mora {
         );
         let mut action = None;
         let enabled = count > 0;
+        let hero_opacity = ui.opacity();
         if !enabled {
             ui.multiply_opacity(0.42);
         }
@@ -255,6 +285,8 @@ impl Mora {
                     17,
                     button.as_ref().map_or(0., motion::hover),
                 );
+                let old = ui.opacity();
+                ui.set_opacity(hero_opacity);
                 symbol(
                     ui,
                     p + vec2(1., 0.),
@@ -263,6 +295,7 @@ impl Mora {
                     colors.on_accent,
                     true,
                 );
+                ui.set_opacity(old);
             } else {
                 symbol(ui, p, glyph, 26. * scale, colors.text, false);
             }
@@ -270,6 +303,7 @@ impl Mora {
                 action = Some(i == 1);
             }
         }
+        ui.set_opacity(hero_opacity);
         ui.painter().hline(
             hero.x_range(),
             hero.bottom(),
@@ -292,8 +326,19 @@ impl Mora {
                 w - 24.,
             );
         }
-        if dislikes > 0 && ui.button(format!("Не нравится · {dislikes}")).clicked() {
-            self.select_list(lists::View::Dislikes);
+        if dislikes > 0 {
+            let button = row(ui, 198., 36.);
+            if solid_button(
+                ui,
+                button,
+                "disliked",
+                icon::THUMBS_DOWN,
+                &format!("Не нравится · {dislikes}"),
+                false,
+                true,
+            ) {
+                self.select_list(lists::View::Dislikes);
+            }
         }
     }
 
@@ -581,6 +626,7 @@ impl Mora {
             }
         }
         if let Some(group) = selected {
+            self.remember_page();
             self.shell.collection.group = Some(group);
             self.filter.clear();
         }

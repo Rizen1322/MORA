@@ -118,6 +118,7 @@ impl Mora {
             .or(current)
             .or_else(|| self.player.last_transition.as_ref().map(|(_, plan)| plan));
         let mut preview = None;
+        let mut destination = None;
         let mut library = false;
         if let Some(plan) = chosen {
             let pair = [find(&plan["fromTrackId"]), find(&plan["toTrackId"])];
@@ -270,7 +271,7 @@ impl Mora {
                     "Отключён"
                 };
                 if action(ui, "Discord Rich Presence", discord, "Настроить", true) {
-                    self.shell.prefs.section = Section::Discord;
+                    destination = Some(Section::Discord);
                 }
                 if action(
                     ui,
@@ -279,7 +280,7 @@ impl Mora {
                     "Настроить",
                     true,
                 ) {
-                    self.shell.prefs.section = Section::Transitions;
+                    destination = Some(Section::Transitions);
                 }
             });
         }
@@ -287,7 +288,9 @@ impl Mora {
             data.selected = None;
             self.player.start_at(pair, 0, start);
         }
-        if library {
+        if let Some(section) = destination {
+            self.open_settings(section);
+        } else if library {
             self.open_tab(collection::Tab::Tracks);
         }
     }
@@ -782,10 +785,10 @@ fn waveform(ui: &mut Ui, plan: &Value, db: &store::Store, t: Option<&Track>, inc
         (&values.low, Stroke::new(1.5_f32, c.accent), 4.),
         (&values.mid, Stroke::new(1.2_f32, c.glow), 2.),
     ] {
-        if curve.len() < 2 {
+        if curve.is_empty() {
             continue;
         }
-        let points: Vec<_> = curve
+        let mut points: Vec<_> = curve
             .iter()
             .map(|&[t, v]| {
                 pos2(
@@ -794,6 +797,11 @@ fn waveform(ui: &mut Ui, plan: &Value, db: &store::Store, t: Option<&Track>, inc
                 )
             })
             .collect();
+        if let Some(last) = points.last()
+            && last.x < plot.right()
+        {
+            points.push(pos2(plot.right(), last.y));
+        }
         if dash > 0. {
             ui.painter()
                 .extend(Shape::dashed_line(&points, stroke, dash, 3.));
@@ -823,4 +831,18 @@ fn incoming_deck_aligns_waveform_beats_and_gain_after_delay() {
     assert_eq!(plot.peaks[250], 0.8);
     assert_eq!(plot.downbeats, [0.45, 0.5]);
     assert_eq!(plot.gain, [[0.45, 0.], [0.5, 1.]]);
+}
+
+#[test]
+fn planner_local_grid_and_repeated_phrases_override_global_beats() {
+    let plan = json!({"duration":4., "aExit":0., "loopA":{"start":4.,"end":6.,"until":10.},
+        "beatAlign":{"regions":{"A":{"start":0.,"end":12.,"downbeat":0.,"period":0.5}}},
+        "automation":[{"deck":"A","lane":"low","points":[[0.,1.],[4.,0.]]}]});
+    let analysis = json!({"curves":{"rate":2.},"peaks":[],"beat":{"downbeats":[1.,3.,5.]},
+        "phraseConfidence":0.9,"phrases":[4.]});
+    let plot = chart(&plan, Some(&analysis), false);
+    assert_eq!(plot.downbeats, [0.4, 0.5]);
+    assert_eq!(plot.phrases, [0.6, 0.7, 0.8]);
+    assert_eq!(plot.beats.len(), 20);
+    assert_eq!(plot.low, [[0.4, 1.], [0.6, 0.]]);
 }

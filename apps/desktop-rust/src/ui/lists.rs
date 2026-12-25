@@ -2,9 +2,15 @@ use super::*;
 use crate::store::{Change, Playlist, smart::Smart};
 use controls::Action;
 use std::collections::HashMap;
+mod backup;
+pub(super) mod dialog;
+pub(super) mod menu;
+mod mix;
 mod phrase;
+#[cfg(test)]
+mod tests;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) enum View {
     #[default]
     Library,
@@ -15,36 +21,38 @@ pub(crate) enum View {
     Dislikes,
 }
 
-enum Dialog {
-    Add(Vec<Track>),
-    Spotify(Vec<Track>),
-    Rename,
-    Delete,
+impl View {
+    pub(super) fn same_list(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Playlist(a), Self::Playlist(b)) => a.id == b.id,
+            (Self::Smart(a), Self::Smart(b)) => a.list.id == b.list.id,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Lists {
     pub(crate) view: View,
-    dialog: Option<Dialog>,
-    name: String,
+    dialog: Option<dialog::Dialog>,
+    pub(super) spotify_picker: Option<(appearance::glass::Glass, bool)>,
+    mix: Option<mix::Mix>,
+    pub(super) arranging: Option<String>,
+    backup: Option<tokio::sync::oneshot::Receiver<anyhow::Result<()>>>,
     editor: Option<phrase::Editor>,
 }
 
 impl Lists {
-    pub fn new_playlist(&mut self, tracks: Vec<Track>) {
-        self.name.clear();
-        self.dialog = Some(Dialog::Add(tracks));
-    }
-    pub fn import_spotify(&mut self, tracks: Vec<Track>) {
-        self.name.clear();
-        self.dialog = Some(Dialog::Spotify(tracks));
-    }
-
     pub fn has_selection(&self) -> bool {
         !matches!(self.view, View::Library)
     }
 
-    pub(super) fn entry_menu(&self, ui: &mut Ui, tracks: &[Track], i: usize) -> Option<Action> {
+    pub(super) fn entry_menu(
+        &self,
+        menu: &mut menu::Menu<'_>,
+        tracks: &[Track],
+        i: usize,
+    ) -> Option<Action> {
         let View::Playlist(list) = &self.view else {
             return None;
         };
@@ -54,32 +62,34 @@ impl Lists {
         if let Some(b) = tracks.get(i + 1)
             && t.source.mixable()
             && b.source.mixable()
-            && ui.button("Переход к следующему треку").clicked()
+            && menu.item(icon::WAVEFORM, "Переход к следующему треку")
         {
             action = Some(Action::Phrase(i));
         }
         if list.native {
-            for (to, name) in [(i.checked_sub(1), "Выше"), (Some(i + 1), "Ниже")] {
+            for (to, icon, name) in [
+                (i.checked_sub(1), icon::ARROW_UP, "Выше"),
+                (Some(i + 1), icon::ARROW_DOWN, "Ниже"),
+            ] {
                 if let Some(other) = to.and_then(|j| tracks.get(j)?.entry.as_ref())
-                    && ui.button(name).clicked()
+                    && menu.item(icon, name)
                 {
                     action = Some(Action::Playlist(Change::Move(item, other.id)));
                 }
             }
-            if ui.button("Убрать из плейлиста").clicked() {
+            if menu.item(icon::X, "Убрать из плейлиста") {
                 action = Some(Action::Playlist(Change::Remove(item)));
             }
         }
-        if action.is_some() {
-            ui.close_menu();
-        }
-        ui.separator();
         action
     }
 }
 
 impl Mora {
     pub(super) fn select_list(&mut self, view: View) {
+        if self.page == Page::Library && !self.lists.view.same_list(&view) {
+            self.remember_page();
+        }
         self.navigate(Page::Library);
         self.shell.collection = Default::default();
         if matches!(view, View::Playlist(_) | View::Smart(_)) {
@@ -165,76 +175,72 @@ impl Mora {
     pub(super) fn library_menu(&mut self, ui: &mut Ui) {
         let mut view = None;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(!self.lists.has_selection(), "Все треки")
-                .clicked()
+            if menu::chip(
+                ui,
+                icon::MUSIC_NOTES,
+                "Все треки",
+                !self.lists.has_selection(),
+            )
+            .clicked()
             {
                 view = Some(View::Library);
             }
-            ui.menu_button("Плейлисты", |ui| {
-                if ui.button("Новый плейлист").clicked() {
-                    self.lists.new_playlist(vec![]);
-                    ui.close_menu();
-                }
-                if let Ok(lists) = self.store.playlists() {
-                    ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+            menu::dropdown(ui, "Плейлисты", 268., |m| {
+                if m.page() == menu::Section::Smart {
+                    m.section(icon::ARROW_LEFT, "Назад", menu::Section::Main);
+                    if let Ok(lists) = self.store.smart_lists() {
                         for list in lists {
-                            if ui.button(&list.name).clicked() {
-                                view = Some(View::Playlist(list));
-                                ui.close_menu();
+                            if m.item(icon::SPARKLE, &list.list.name) {
+                                view = Some(View::Smart(Box::new(list)));
+                                return Some(());
                             }
                         }
-                    });
-                }
-                ui.menu_button("Умные плейлисты", |ui| {
-                    if let Ok(lists) = self.store.smart_lists() {
-                        ScrollArea::vertical().max_height(240.).show(ui, |ui| {
-                            for list in lists {
-                                if ui.button(&list.list.name).clicked() {
-                                    view = Some(View::Smart(Box::new(list)));
-                                    ui.close_menu();
-                                }
-                            }
-                        });
                     }
-                    ui.separator();
-                    ui.weak("Добавить по шаблону");
+                    m.separator();
+                    m.note("Добавить по шаблону");
                     for preset in Smart::presets() {
-                        if ui.button(&preset.list.name).clicked() {
+                        if m.item(icon::PLUS, &preset.list.name) {
                             match self.store.save_smart(&preset) {
                                 Ok(()) => view = Some(View::Smart(Box::new(preset))),
                                 Err(e) => self.player.error = e.to_string(),
                             }
-                            ui.close_menu();
+                            return Some(());
                         }
                     }
-                });
-            });
-            ui.menu_button("Добавить", |ui| {
-                for (folders, name) in [(true, "Папки"), (false, "Файлы")] {
-                    if ui.button(name).clicked() {
-                        self.choose_music(ui.ctx(), folders);
-                        ui.close_menu();
+                } else {
+                    if m.item(icon::MUSIC_NOTES_PLUS, "Новый плейлист") {
+                        self.lists.new_playlist(vec![]);
+                        return Some(());
+                    }
+                    m.section(icon::SPARKLE, "Умные плейлисты", menu::Section::Smart);
+                    if !self.shell.playlists.is_empty() {
+                        m.separator();
+                    }
+                    for list in &self.shell.playlists {
+                        if m.item(icon::PLAYLIST, &list.name) {
+                            view = Some(View::Playlist(list.clone()));
+                            return Some(());
+                        }
                     }
                 }
+                None
             });
-            if ui
-                .selectable_label(matches!(self.lists.view, View::History), "История")
-                .clicked()
-            {
-                view = Some(View::History);
+            if let Some(folders) = menu::dropdown(ui, "Добавить", 218., |m| {
+                if m.item(icon::FOLDER, "Папки") {
+                    return Some(true);
+                }
+                m.item(icon::FILE_AUDIO, "Файлы").then_some(false)
+            }) {
+                self.choose_music(ui.ctx(), folders);
             }
-            if ui
-                .selectable_label(matches!(self.lists.view, View::Dislikes), "Не нравится")
-                .clicked()
-            {
-                view = Some(View::Dislikes);
-            }
-            if ui
-                .selectable_label(matches!(self.lists.view, View::Offline), "На устройстве")
-                .clicked()
-            {
-                view = Some(View::Offline)
+            for (target, icon, name) in [
+                (View::History, icon::CLOCK_COUNTER_CLOCKWISE, "История"),
+                (View::Dislikes, icon::HEART_BREAK, "Не нравится"),
+                (View::Offline, icon::HARD_DRIVE, "На устройстве"),
+            ] {
+                if menu::chip(ui, icon, name, self.lists.view.same_list(&target)).clicked() {
+                    view = Some(target);
+                }
             }
             if self.scan.remaining() > 0 {
                 ui.weak(format!(
@@ -254,126 +260,29 @@ impl Mora {
             let mut deleted = false;
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&p.list.name);
-                if ui.button("Обновить").clicked() {
+                if menu::chip(ui, icon::ARROW_CLOCKWISE, "Обновить", false).clicked() {
                     self.results = p.select(&self.tracks);
                 }
-                if ui.button("Слушать").clicked() {
+                if menu::chip(ui, icon::PLAY, "Слушать", false).clicked() {
                     self.results = p.select(&self.tracks);
                     if !self.results.is_empty() {
                         self.player.start(self.results.clone(), 0)
                     }
                 }
-                if p.list.native {
-                    ui.menu_button("Удалить", |ui| {
-                        if ui.button("Удалить умный плейлист").clicked() {
-                            match self.store.remove_smart(p) {
-                                Ok(()) => deleted = true,
-                                Err(e) => self.player.error = e.to_string(),
-                            }
-                            ui.close_menu();
-                        }
-                    });
+                if p.list.native
+                    && menu::dropdown(ui, "Удалить", 266., |m| {
+                        m.item(icon::TRASH, "Удалить умный плейлист").then_some(())
+                    })
+                    .is_some()
+                {
+                    match self.store.remove_smart(p) {
+                        Ok(()) => deleted = true,
+                        Err(e) => self.player.error = e.to_string(),
+                    }
                 }
             });
             if deleted {
                 self.select_list(View::Library)
-            }
-        }
-        if let View::Playlist(p) = &self.lists.view {
-            let (name, native) = (p.name.clone(), p.native);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&name);
-                if ui.button("Слушать").clicked() {
-                    self.player.start(self.results.clone(), 0);
-                }
-                if native {
-                    if ui.button("Переименовать").clicked() {
-                        self.lists.name = name;
-                        self.lists.dialog = Some(Dialog::Rename);
-                    }
-                    if ui.button("Удалить").clicked() {
-                        self.lists.dialog = Some(Dialog::Delete);
-                    }
-                } else if ui.button("Создать копию в MORA").clicked() {
-                    self.lists.new_playlist(self.results.clone());
-                    self.lists.name = name;
-                }
-                self.mix_menu(ui);
-            });
-        }
-    }
-
-    pub(crate) fn playlist_dialog(&mut self, ctx: &Context) {
-        self.phrase_editor(ctx);
-        let Some(dialog) = &self.lists.dialog else {
-            return;
-        };
-        let mut open = true;
-        let mut choose = None;
-        let mut submit = false;
-        Window::new("Плейлист MORA")
-            .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                if matches!(dialog, Dialog::Delete) {
-                    ui.label("Удалить плейлист? Аудиофайлы останутся в медиатеке.");
-                    submit = ui.button("Удалить плейлист").clicked();
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.lists.name)
-                            .hint_text("Название")
-                            .char_limit(100),
-                    );
-                    let label = if matches!(dialog, Dialog::Rename) {
-                        "Сохранить"
-                    } else {
-                        "Создать"
-                    };
-                    submit = ui
-                        .add_enabled(!self.lists.name.trim().is_empty(), Button::new(label))
-                        .clicked();
-                });
-                if let Dialog::Add(tracks) | Dialog::Spotify(tracks) = dialog
-                    && !tracks.is_empty()
-                {
-                    ui.label(format!("Выбрано треков · {}", tracks.len()));
-                    if let Ok(lists) = self.store.playlists() {
-                        ScrollArea::vertical().max_height(250.).show(ui, |ui| {
-                            for list in lists.into_iter().filter(|p| p.native) {
-                                if ui.button(&list.name).clicked() {
-                                    choose = Some(list);
-                                    submit = true;
-                                }
-                            }
-                        });
-                    }
-                }
-            });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.lists.dialog = None;
-            return;
-        }
-        if submit {
-            let name = self.lists.name.clone();
-            let import = matches!(dialog, Dialog::Spotify(_));
-            match self.lists.dialog.take().unwrap() {
-                Dialog::Rename => self.edit_playlist(Change::Rename(name)),
-                Dialog::Delete => self.edit_playlist(Change::Delete),
-                Dialog::Add(tracks) | Dialog::Spotify(tracks) => {
-                    let result = if import {
-                        self.store.import_spotify(choose.as_ref(), &name, tracks)
-                    } else {
-                        self.store.append_playlist(choose.as_ref(), &name, &tracks)
-                    };
-                    match result {
-                        Ok(id) => self.open_list(&id),
-                        Err(e) => self.player.error = e.to_string(),
-                    }
-                }
             }
         }
     }

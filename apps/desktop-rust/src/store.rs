@@ -34,6 +34,27 @@ pub struct Store {
     pub dir: Option<PathBuf>,
 }
 impl Store {
+    /// A worker can consult analysis and transition data without holding the UI connection.
+    pub fn mix_reader(&self) -> Result<Self> {
+        let Some(dir) = &self.dir else {
+            return Self::open(None);
+        };
+        let read = |file: &str| {
+            Connection::open_with_flags(dir.join(file), OpenFlags::SQLITE_OPEN_READ_ONLY)
+        };
+        Ok(Self {
+            db: read("native.sqlite")?,
+            legacy: self
+                .legacy
+                .as_ref()
+                .map(|_| read("automix.sqlite"))
+                .transpose()?,
+            dir: self.dir.clone(),
+            ratings: Default::default(),
+            accounts: Default::default(),
+        })
+    }
+
     pub fn open(dir: Option<PathBuf>) -> Result<Self> {
         let (db, legacy) = if let Some(dir) = &dir {
             std::fs::create_dir_all(dir)?;

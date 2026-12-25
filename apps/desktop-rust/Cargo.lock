@@ -2854,6 +2854,7 @@ dependencies = [
 name = "mora-native"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "csv",
  "eframe",

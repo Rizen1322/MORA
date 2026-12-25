@@ -8,7 +8,7 @@ mod rows;
 const SOURCES: [Catalog; 3] = [Catalog::Music, Catalog::YouTube, Catalog::SoundCloud];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(in crate::ui) enum Scope {
     #[default]
     All,
     Local,
@@ -40,7 +40,7 @@ enum Batch {
 #[derive(Default)]
 pub(crate) struct Search {
     pub(crate) recent: Vec<String>,
-    scope: Scope,
+    pub(in crate::ui) scope: Scope,
     deadline: Option<f64>,
     cursor: usize,
     activate: bool,
@@ -72,6 +72,25 @@ impl Search {
         self.cancel();
         self.mounted = false;
         self.scope = Scope::All;
+    }
+
+    pub(in crate::ui) fn resume(&mut self, scope: Scope, reload: bool) {
+        self.scope = scope;
+        self.mounted = true;
+        self.deadline = reload.then_some(0.);
+    }
+
+    pub(in crate::ui) fn submitted(&self) -> bool {
+        self.rx.is_some() || self.deadline.is_some()
+    }
+
+    pub(in crate::ui) fn loading(&self) -> bool {
+        self.deadline.is_some()
+            || self
+                .slots
+                .iter()
+                .any(|(_, slot)| matches!(slot, Slot::Waiting))
+            || self.scope == Scope::Lyrics && self.rx.is_some() && self.lyrics.is_none()
     }
 
     fn remember(&mut self, value: &str) {
@@ -180,7 +199,9 @@ impl Mora {
         search.cancel();
         let q = self.query.trim();
         if self.page != Page::Search {
-            if self.page != Page::Spotify || self.player.spotify.is_some() {
+            if self.page == Page::Online(Catalog::Yandex) && self.store.accounts.yandex.is_none() {
+                self.connect_yandex();
+            } else if self.page != Page::Spotify || self.player.spotify.is_some() {
                 self.request();
             }
             return;
@@ -275,13 +296,16 @@ impl Mora {
 
     fn choose_scope(&mut self, ctx: &Context, page: Page, scope: Scope) {
         if self.page != page {
-            let q = std::mem::take(&mut self.query);
+            let q = self.query.clone();
             self.switch_page(page);
             self.query = q;
         }
         self.shell.search.scope = scope;
         let load = match page {
             Page::Spotify => self.player.spotify.is_some(),
+            Page::Online(Catalog::Yandex) => {
+                self.store.accounts.yandex.is_some() && !self.query.trim().is_empty()
+            }
             Page::Online(Catalog::Jamendo) => self.store.accounts.jamendo.is_some(),
             Page::Online(Catalog::Subsonic) => self.store.accounts.subsonic.is_some(),
             Page::Online(Catalog::Audius) | Page::Search => true,

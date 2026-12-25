@@ -61,7 +61,7 @@ fn key_move(i: usize, current: usize, len: usize, up: bool) -> Option<Edit> {
 }
 
 impl Mora {
-    pub(in crate::ui) fn queue_panel(&mut self, ui: &mut Ui) {
+    pub(in crate::ui) fn drawer(&mut self, ui: &mut Ui) {
         let c = palette(ui.ctx());
         let panel = ui.max_rect();
         if self.shell.full {
@@ -90,6 +90,13 @@ impl Mora {
             );
         } else {
             queue_surface(ui, panel, self.shell.tint);
+        }
+        if self.shell.sound_drawer {
+            if !self.sound_open {
+                ui.disable();
+            }
+            self.sound_panel(ui);
+            return;
         }
         let current = self.player.index;
         let upcoming = self.player.queue.len().saturating_sub(current + 1);
@@ -199,43 +206,7 @@ impl Mora {
             &menu,
             AboveOrBelow::Below,
             popup::PopupCloseBehavior::CloseOnClickOutside,
-            |ui| {
-                self.queue_menu(ui);
-                self.mix_menu(ui);
-                if ui
-                    .add_enabled(
-                        !self.player.queue.is_empty(),
-                        Button::new("Сохранить как плейлист"),
-                    )
-                    .clicked()
-                {
-                    self.lists.new_playlist(self.player.queue.clone());
-                    ui.close_menu();
-                }
-                if self.player.index > 0 {
-                    let mut selected = None;
-                    ui.menu_button("Сыграно", |ui| {
-                        ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                            for (i, t) in self
-                                .player
-                                .queue
-                                .iter()
-                                .take(self.player.index)
-                                .enumerate()
-                                .rev()
-                            {
-                                if ui.button(format!("{} · {}", t.title, t.artist)).clicked() {
-                                    selected = Some(i);
-                                    ui.close_menu();
-                                }
-                            }
-                        });
-                    });
-                    if let Some(i) = selected {
-                        self.player.jump(i);
-                    }
-                }
-            },
+            |ui| self.queue_menu(ui),
         );
         let subtitle = if n > 0 {
             format!("{} впереди", home::count_text(n))

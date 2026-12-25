@@ -1,0 +1,225 @@
+use super::*;
+
+pub struct Profile {
+    pub uid: String,
+    pub name: String,
+    pub login: String,
+}
+impl Profile {
+    fn parse(status: &Value) -> Result<Self> {
+        let account = &status["account"];
+        let uid = id_string(&account["uid"]).context("Нет профиля Яндекс Музыки")?;
+        ensure!(
+            uid.len() <= 20 && links::number(&uid) && uid != "0",
+            "Неверный профиль"
+        );
+        let text = |key: &str| {
+            account[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    s.chars()
+                        .filter(|c| !c.is_control())
+                        .take(100)
+                        .collect::<String>()
+                })
+        };
+        let login = text("login").unwrap_or_default();
+        let name = text("displayName")
+            .or_else(|| text("fullName"))
+            .or_else(|| text("firstName"))
+            .unwrap_or_else(|| {
+                if login.is_empty() {
+                    "Яндекс ID".into()
+                } else {
+                    login.clone()
+                }
+            });
+        Ok(Self { uid, name, login })
+    }
+    pub(super) async fn get(c: &Client, accounts: &Accounts) -> Result<Self> {
+        let status = result(api(c, accounts, reqwest::Method::GET, "account/status")?).await?;
+        Self::parse(&status)
+    }
+}
+
+pub struct Verified {
+    pub profile: Profile,
+    pub token: String,
+}
+
+pub enum Event {
+    Code(String, String),
+    Checking,
+    Done(Result<Verified>),
+}
+
+#[derive(Default)]
+pub struct Authorization {
+    pub current: Option<Profile>,
+    pub candidate: Option<Verified>,
+    pub expanded: bool,
+    pub scroll: bool,
+    pub code: Option<(String, String)>,
+    pub manual: bool,
+    pub input: String,
+    pub remember: bool,
+    pub error: String,
+    pub checking_current: bool,
+    pub verifying: bool,
+    worker: Option<(mpsc::Receiver<Event>, tokio::task::JoinHandle<()>)>,
+}
+
+impl Authorization {
+    pub fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+    pub fn cancel(&mut self) {
+        if let Some((_, task)) = self.worker.take() {
+            task.abort()
+        }
+        *self = Self {
+            current: self.current.take(),
+            ..Default::default()
+        };
+    }
+    pub fn open(&mut self, saved: bool) {
+        if !self.expanded {
+            self.cancel();
+            self.expanded = true;
+            self.remember = saved;
+        }
+        self.scroll = true;
+    }
+    pub fn verify(&mut self, existing: Option<&str>) {
+        if self.busy() {
+            return;
+        }
+        let token = if let Some(token) = existing {
+            Some(token.to_string())
+        } else if self.manual {
+            let value = std::mem::take(&mut self.input);
+            let value = value.trim().trim_start_matches("OAuth ").trim();
+            if value.is_empty() || value.chars().any(char::is_whitespace) {
+                self.error = "Проверьте токен Яндекс Музыки.".into();
+                return;
+            }
+            Some(value.to_string())
+        } else {
+            None
+        };
+        self.candidate = None;
+        self.error.clear();
+        self.checking_current = existing.is_some();
+        self.verifying = token.is_some();
+        let (tx, rx) = mpsc::channel();
+        let task = tokio::spawn(async move {
+            let result = authorize(token, &tx).await;
+            let _ = tx.send(Event::Done(result));
+        });
+        self.worker = Some((rx, task));
+    }
+    pub fn poll(&mut self) {
+        let Some((rx, _)) = &self.worker else { return };
+        match rx.try_recv() {
+            Ok(Event::Code(link, code)) => self.code = Some((link, code)),
+            Ok(Event::Checking) => {
+                self.code = None;
+                self.verifying = true
+            }
+            Err(mpsc::TryRecvError::Empty) => (),
+            result => {
+                self.worker = None;
+                self.code = None;
+                match result{
+                    Ok(Event::Done(Ok(auth))) if self.checking_current =>self.current=Some(auth.profile),
+                    Ok(Event::Done(Ok(auth)))=>self.candidate=Some(auth),
+                    _=>self.error=if self.verifying{
+                        "Не удалось проверить профиль Яндекс Музыки. Проверьте доступ и повторите вход."
+                    }else{
+                        "Вход не подтверждён или срок кода истёк. Получите новый код."
+                    }.into()
+                }
+                self.verifying = false;
+                self.checking_current = false;
+            }
+        }
+    }
+}
+
+async fn authorize(token: Option<String>, tx: &mpsc::Sender<Event>) -> Result<Verified> {
+    let token = match token {
+        Some(token) => token,
+        None => {
+            let client = yamuse::Client::anonymous()?;
+            let options = yamuse::DeviceAuthOptions {
+                device_name: "MORA Desktop".into(),
+                ..Default::default()
+            };
+            let grant = client
+                .device_auth(options, |device| {
+                    if let Some(code) = device.user_code.as_ref() {
+                        let link = device
+                            .verification_url
+                            .as_deref()
+                            .and_then(|u| cover(u, &["yandex.ru", "yandex.com", "ya.ru"]))
+                            .unwrap_or_else(|| "https://ya.ru/device".into());
+                        let _ = tx.send(Event::Code(link, code.clone()));
+                    }
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("Вход не подтверждён"))?;
+            let _ = tx.send(Event::Checking);
+            grant.access_token.context("Яндекс не вернул токен")?
+        }
+    };
+    let accounts = Accounts {
+        yandex: Some(token),
+        ..Default::default()
+    };
+    let profile = Profile::get(&client()?, &accounts).await?;
+    Ok(Verified {
+        profile,
+        token: accounts.yandex.unwrap(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_valid_profile_can_be_confirmed() {
+        for uid in [
+            json!(""),
+            json!(0),
+            json!("192.168"),
+            json!("user/name"),
+            Value::Null,
+        ] {
+            assert!(Profile::parse(&json!({"account":{"uid":uid}})).is_err());
+        }
+        let profile = Profile::parse(
+            &json!({"account":{"uid":12345,"displayName":"  Имя ","login":"second"}}),
+        )
+        .unwrap();
+        assert_eq!(profile.uid, "12345");
+        assert_eq!(profile.name, "Имя");
+        assert_eq!(profile.login, "second");
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_the_old_receiver_and_pending_code() {
+        let mut a = Authorization::default();
+        a.open(false);
+        let (tx, rx) = mpsc::channel();
+        a.worker = Some((rx, tokio::spawn(std::future::pending())));
+        tx.send(Event::Code("https://ya.ru/device".into(), "1234".into()))
+            .unwrap();
+        a.poll();
+        assert!(a.code.is_some());
+        a.cancel();
+        assert!(!a.busy() && a.code.is_none() && a.candidate.is_none());
+        assert!(tx.send(Event::Checking).is_err());
+    }
+}

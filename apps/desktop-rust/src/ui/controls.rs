@@ -1,10 +1,14 @@
 use super::*;
+mod mixer;
 use crate::{library::Source, radio::Channel};
 use crate::{player::Edit, spotify::Repeat};
 use mora_audio::plan::dj::STYLES;
 use serde_json::{Value, json};
 
 pub(super) enum Action {
+    Play(Option<usize>),
+    Artist,
+    Album,
     React(i8),
     SpotifySave(bool),
     SpotifyPlaylist,
@@ -14,6 +18,7 @@ pub(super) enum Action {
     Enqueue(bool),
     Queue(Edit),
     AddPlaylist,
+    Postcard,
     Playlist(store::Change),
     Phrase(usize),
     Station(bool),
@@ -25,96 +30,32 @@ pub(super) fn actions(
     p: &Playback,
     index: Option<usize>,
 ) -> Option<Action> {
-    let mut action = None;
-    let mut item = |title: &str, cmd: Action| {
-        if ui.button(title).clicked() {
-            action = Some(cmd);
-            ui.close_menu()
-        }
-    };
-    item(
-        if t.reaction > 0 {
-            "Убрать из любимого"
-        } else {
-            "Нравится"
-        },
-        Action::React(if t.reaction > 0 { 0 } else { 1 }),
-    );
-    item(
-        if t.reaction < 0 {
-            "Снять дизлайк"
-        } else {
-            "Не нравится"
-        },
-        Action::React(if t.reaction < 0 { 0 } else { -1 }),
-    );
-    if p.can_edit() {
-        if let Some(i) = index {
-            if i > p.index + 1 {
-                item("Следующим", Action::Queue(Edit::Move(i, p.index + 1)));
-                item("Выше", Action::Queue(Edit::Move(i, i - 1)));
-            }
-            if i > p.index {
-                if i + 1 < p.queue.len() {
-                    item("Ниже", Action::Queue(Edit::Move(i, i + 1)));
-                }
-                item("Убрать из очереди", Action::Queue(Edit::Remove(i)));
-            }
-        } else {
-            item("Следующим", Action::Enqueue(true));
-        }
-    }
-    if p.external_queue().is_none() {
-        item("В конец очереди", Action::Enqueue(false));
-    } else if matches!(t.source, Source::Spotify(_)) {
-        item("В очередь Spotify Connect", Action::Enqueue(false));
-    }
-    item("В медиатеку", Action::Save);
-    item("В плейлист MORA", Action::AddPlaylist);
-    if let Some(id) = &t.soundcloud_artist {
-        item(
-            "Открыть артиста SoundCloud",
-            Action::SoundCloudArtist(id.clone()),
-        );
-    }
-    if matches!(t.source, Source::Spotify(_)) {
-        if p.spotify.is_some()
-            && let Some(links) = &t.spotify_links
-        {
-            if let Some(artist) = &links.artist {
-                item("Открыть артиста", Action::SpotifyOpen(artist.clone()));
-            }
-            if let Some(parent) = &links.parent {
-                let label = if parent.starts_with("spotify:show:") {
-                    "Открыть подкаст"
-                } else {
-                    "Открыть альбом"
-                };
-                item(label, Action::SpotifyOpen(parent.clone()));
-            }
-        }
-        item("Сохранить в Spotify", Action::SpotifySave(true));
-        item("В плейлист Spotify", Action::SpotifyPlaylist);
-        item("Убрать из Spotify", Action::SpotifySave(false));
-    }
-    item("Радио по треку", Action::Station(false));
-    if !t.artist.is_empty()
-        && (t.yandex_artist.is_some() || !matches!(t.source, Source::Remote(Catalog::Yandex, _)))
-    {
-        item("Радио по артисту", Action::Station(true));
-    }
-    if let Some(url) = spotify::public_link(t)
-        && ui.button("Скопировать ссылку Spotify").clicked()
-    {
-        ui.ctx().copy_text(url);
-        ui.close_menu();
-    }
-    action
+    lists::menu::track(ui, t, p, index, |_| None)
 }
 impl Mora {
     pub(super) fn apply_action(&mut self, t: Track, action: Action) {
         match action {
+            Action::Play(Some(i)) => self.player.jump(i),
+            Action::Play(None) => {
+                if self.player.current().is_some_and(|p| t.id == p.id) {
+                    if self.player.paused {
+                        self.player.toggle();
+                    }
+                } else {
+                    self.player.start(vec![t], 0);
+                }
+            }
+            Action::Artist => {
+                self.shell.full = false;
+                self.open_tab(collection::Tab::Artists);
+                self.shell.collection.group = Some((t.artist, String::new()));
+            }
+            Action::Album => {
+                self.shell.full = false;
+                self.open_album(t.album.clone(), home::album_artist(&t).into());
+            }
             Action::AddPlaylist => self.lists.new_playlist(vec![t]),
+            Action::Postcard => self.open_track_postcard(&t),
             Action::Playlist(change) => self.edit_playlist(change),
             Action::Phrase(index) => self.edit_phrase(index),
             Action::SpotifySave(add) => self.spotify_save(&t.source, add),
@@ -160,209 +101,271 @@ impl Mora {
             Action::Queue(edit) => self.player.edit(edit),
         }
     }
-    pub(super) fn queue_menu(&mut self, ui: &mut Ui) {
-        let p = &mut self.player;
-        if !p.can_edit() {
-            return;
-        }
-        ui.menu_button("Порядок", |ui| {
-            if p.radio.as_ref().is_none_or(|r| r.starting())
-                && !(p.streaming() && p.native().is_some_and(|n| n.connected()))
-            {
-                if ui.selectable_label(p.shuffled, "Вперемешку").clicked() {
-                    p.shuffle();
-                }
-                for (value, label) in [
-                    (Repeat::Off, "Без повтора"),
-                    (Repeat::All, "Повторять очередь"),
-                    (Repeat::One, "Повторять трек"),
-                ] {
-                    ui.radio_value(&mut p.repeat, value, label);
-                }
-                ui.separator();
-            }
-            if ui
-                .add_enabled(
-                    p.index + 1 < p.queue.len(),
-                    Button::new("Очистить следующие"),
-                )
-                .clicked()
-            {
-                p.edit(Edit::Clear);
-            }
-            if ui
-                .add_enabled(p.can_undo(), Button::new("Отменить последнее изменение"))
-                .clicked()
-            {
-                p.edit(Edit::Undo);
-            }
-        });
-    }
-
-    fn account_menu(&mut self, ui: &mut Ui, kind: Catalog) {
+    fn account_menu(&mut self, m: &mut lists::menu::Menu<'_>, kind: Catalog) -> Option<()> {
         let (login, token) = match kind {
             Catalog::Yandex => (&mut self.ya_login, &mut self.store.accounts.yandex),
             Catalog::SoundCloud => (&mut self.sc_login, &mut self.store.accounts.soundcloud),
             Catalog::Subsonic => (&mut self.subsonic_login, &mut self.store.accounts.subsonic),
             Catalog::Jamendo => (&mut self.jamendo_login, &mut self.store.accounts.jamendo),
-            _ => return,
+            _ => return None,
         };
-        let Some(secret) = token.as_ref() else { return };
+        let secret = token.as_ref()?;
         if login.busy() {
-            ui.spinner();
-            return;
+            m.note("Сохраняем изменения…");
+            return None;
         }
         let mut remember = login.saved;
-        if ui
-            .checkbox(&mut remember, "Запомнить вход на этом устройстве")
-            .changed()
+        if m.toggle("Запомнить вход на этом устройстве", &mut remember)
         {
             if remember {
                 login.remember(secret)
             } else {
                 login.forget()
             }
-            return;
         }
-        if ui.button("Выйти").clicked() {
-            self.shell.home_stamp = None;
+        if m.item(icon::SIGN_OUT, "Выйти") {
             login.forget();
             *token = None;
-            if kind == Catalog::Yandex {
-                self.feedback.reset();
-                self.tuning = Default::default();
-                self.yandex_likes = None;
-                if let Err(e) = self.yandex_sync.disconnect(&self.store) {
-                    self.player.error = e.to_string();
-                }
-            }
-            self.pending = None;
-            self.sc_next = None;
-            self.online_playlists.clear();
-            self.results.clear();
-            self.status.clear();
-            let belongs = |t: &Track| matches!(t.source,Source::Remote(k,_) if k==kind);
-            let p = &mut self.player;
-            if p.current().is_some_and(belongs) {
-                p.stop()
-            } else {
-                if p.queue.get(p.index + 1).is_some_and(belongs)
-                    && let Some(local) = &mut p.local
-                    && !local.transitioning
-                {
-                    local.discard_preload();
-                }
-                if p.radio.as_ref().is_some_and(|s| {
-                    matches!(
-                        (kind, s.choice.channel),
-                        (Catalog::Yandex, Channel::Yandex) | (Catalog::SoundCloud, Channel::Online)
-                    )
-                }) {
-                    p.radio = None;
-                }
-            }
+            self.clear_provider(kind);
             self.save_settings();
-            ui.close_menu();
+            return Some(());
+        }
+        None
+    }
+
+    pub(super) fn clear_provider(&mut self, kind: Catalog) {
+        self.shell.home_stamp = None;
+        self.shell.home = Default::default();
+        self.shell.search.leave();
+        if kind == Catalog::Yandex {
+            self.ya_account.cancel();
+            self.ya_account.current = None;
+            self.feedback.reset();
+            self.tuning = Default::default();
+            self.yandex_likes = None;
+            if let Err(e) = self.yandex_sync.disconnect(&self.store) {
+                self.player.error = e.to_string();
+            }
+            if self.choice.channel == Channel::Yandex {
+                self.choice.seed = None;
+                self.choice.focus = None;
+            }
+        }
+        self.pending = None;
+        self.sc_next = None;
+        self.online_playlists.clear();
+        self.results.clear();
+        self.status.clear();
+        let belongs = |t: &Track| matches!(t.source,Source::Remote(k,_) if k==kind);
+        let p = &mut self.player;
+        if p.current().is_some_and(belongs)
+            || p.local.as_ref().is_some_and(|s| s.transitioning)
+                && p.queue.get(p.index + 1).is_some_and(belongs)
+        {
+            p.stop()
+        } else {
+            if p.queue.get(p.index + 1).is_some_and(belongs)
+                && let Some(local) = &mut p.local
+            {
+                local.discard_preload();
+            }
+            if p.radio.as_ref().is_some_and(|s| {
+                matches!(
+                    (kind, s.choice.channel),
+                    (Catalog::Yandex, Channel::Yandex) | (Catalog::SoundCloud, Channel::Online)
+                )
+            }) {
+                p.radio = None;
+            }
+            for t in &mut p.queue {
+                if belongs(t) {
+                    t.station = None;
+                }
+            }
         }
     }
 
     pub(super) fn provider_controls(&mut self, ui: &mut Ui, kind: Catalog) {
         let colors = palette(ui.ctx());
-        if matches!(kind, Catalog::Subsonic | Catalog::Jamendo) {
-            let subsonic = kind == Catalog::Subsonic;
-            let (busy, connected) = if subsonic {
-                (
-                    self.subsonic_login.busy(),
-                    self.store.accounts.subsonic.is_some(),
-                )
-            } else {
-                (
-                    self.jamendo_login.busy(),
-                    self.store.accounts.jamendo.is_some(),
-                )
-            };
-            if busy {
-                ui.spinner();
-                return;
-            }
-            ui.menu_button(
-                if connected {
-                    "Аккаунт"
-                } else {
-                    "Подключить"
-                },
-                |ui| {
-                    if connected {
-                        self.account_menu(ui, kind);
-                    } else if subsonic {
-                        ui.label("Navidrome / Subsonic");
-                        ui.add(
-                            TextEdit::singleline(&mut self.server.url)
-                                .hint_text("https://music.example.org"),
-                        );
-                        ui.add(
-                            TextEdit::singleline(&mut self.server.username)
-                                .hint_text("Пользователь"),
-                        );
-                        ui.add(
-                            TextEdit::singleline(&mut self.server.password)
-                                .hint_text("Пароль")
-                                .password(true),
-                        );
-                        if self
-                            .server
-                            .url
-                            .trim()
-                            .to_ascii_lowercase()
-                            .starts_with("http:")
-                        {
-                            ui.label("HTTP без шифрования. Используйте доверенную сеть.");
-                        }
-                        if ui.button("Войти").clicked() {
-                            match self.server.encode() {
-                                Ok(credentials) => {
-                                    self.store.accounts.subsonic = Some(credentials);
-                                    self.server = Default::default();
-                                    ui.close_menu();
-                                    self.request()
-                                }
-                                Err(e) => self.status = e.to_string(),
-                            }
-                        }
+        Frame::NONE
+            .fill(colors.card)
+            .stroke(Stroke::new(1_f32, colors.line))
+            .corner_radius(colors.radius.unwrap_or(18))
+            .inner_margin(17)
+            .show(ui, |ui| {
+                let w = ui.available_width();
+                let header = row(ui, w, 28.);
+                bold(
+                    ui,
+                    header.left_center(),
+                    kind.name(),
+                    17.,
+                    colors.primary,
+                    w - 128.,
+                );
+                let back = rect(header.right_top() - vec2(122., 0.), 122., 28.);
+                let link = hit(ui, back, "all-sources", "");
+                let fg = blend(colors.muted, colors.primary, motion::hover(&link));
+                label(
+                    ui,
+                    back.left_center() + vec2(9., 0.),
+                    "Все источники",
+                    13.,
+                    fg,
+                    99.,
+                );
+                glyph(
+                    ui,
+                    back.right_center() - vec2(8., 0.),
+                    icon::ARROW_UP_RIGHT,
+                    15.,
+                    fg,
+                );
+                if link.clicked() {
+                    self.open_sources();
+                    return;
+                }
+                ui.add_space(10.);
+                ui.spacing_mut().item_spacing = Vec2::splat(8.);
+                ui.spacing_mut().interact_size.y = 34.;
+                ui.spacing_mut().button_padding = vec2(14., 6.);
+                ui.visuals_mut().widgets.inactive.corner_radius = CornerRadius::same(17);
+                ui.visuals_mut().widgets.hovered.corner_radius = CornerRadius::same(17);
+                ui.visuals_mut().widgets.active.corner_radius = CornerRadius::same(17);
+                if matches!(kind, Catalog::Subsonic | Catalog::Jamendo) {
+                    let subsonic = kind == Catalog::Subsonic;
+                    let (busy, connected) = if subsonic {
+                        (
+                            self.subsonic_login.busy(),
+                            self.store.accounts.subsonic.is_some(),
+                        )
                     } else {
-                        ui.hyperlink_to(
-                            "Получить Client ID Jamendo",
-                            "https://devportal.jamendo.com/",
-                        );
-                        ui.add(TextEdit::singleline(&mut self.jamendo_key).password(true));
-                        if ui
-                            .add_enabled(!self.jamendo_key.trim().is_empty(), Button::new("Войти"))
-                            .clicked()
-                        {
-                            self.store.accounts.jamendo = Some(self.jamendo_key.trim().to_owned());
-                            self.jamendo_key.clear();
-                            ui.close_menu();
-                            self.request();
-                        }
+                        (
+                            self.jamendo_login.busy(),
+                            self.store.accounts.jamendo.is_some(),
+                        )
+                    };
+                    if busy {
+                        ui.spinner();
+                        return;
                     }
-                },
-            );
-            if connected
-                && ui
-                    .button(if subsonic {
-                        "Случайные треки"
+                    if connected {
+                        ui.horizontal_wrapped(|ui| {
+                            let title = if subsonic {
+                                "Случайные треки"
+                            } else {
+                                "Популярное"
+                            };
+                            if lists::menu::chip(ui, icon::SHUFFLE, title, false).clicked() {
+                                self.query.clear();
+                                self.request();
+                            }
+                            lists::menu::dropdown(ui, "Аккаунт", 332., |m| {
+                                self.account_menu(m, kind)
+                            });
+                        });
                     } else {
-                        "Популярное"
-                    })
-                    .clicked()
+                        ui.set_max_width(w.min(480.));
+                        self.provider_credentials(ui, kind);
+                    }
+                    return;
+                }
+                ui.horizontal_wrapped(|ui| self.provider_actions(ui, kind));
+            });
+    }
+
+    pub(super) fn provider_credentials(&mut self, ui: &mut Ui, kind: Catalog) {
+        let colors = palette(ui.ctx());
+        let subsonic = kind == Catalog::Subsonic;
+
+        let field = |ui: &mut Ui, value: &mut String, hint: &str, secret: bool| {
+            ui.add(
+                TextEdit::singleline(value)
+                    .hint_text(hint)
+                    .password(secret)
+                    .desired_width(ui.available_width() - 24.)
+                    .margin(Margin::symmetric(12, 10)),
+            )
+        };
+        if kind == Catalog::SoundCloud {
+            field(
+                ui,
+                &mut self.soundcloud_token,
+                "Токен OAuth SoundCloud",
+                true,
+            );
+        } else if subsonic {
+            field(ui, &mut self.server.url, "https://music.example.org", false);
+            field(ui, &mut self.server.username, "Пользователь", false);
+            field(ui, &mut self.server.password, "Пароль", true);
+            if self
+                .server
+                .url
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("http:")
             {
-                self.query.clear();
-                self.request()
+                ui.colored_label(
+                    colors.glow,
+                    "HTTP без шифрования. Используйте доверенную сеть.",
+                );
+            }
+        } else {
+            ui.hyperlink_to(
+                "Получить Client ID Jamendo",
+                "https://devportal.jamendo.com/",
+            );
+            field(ui, &mut self.jamendo_key, "Client ID", true);
+        }
+        let submit = row(ui, 142., 42.);
+        if solid_button(
+            ui,
+            submit,
+            "service-connect",
+            "",
+            "Подключить",
+            true,
+            match kind {
+                Catalog::SoundCloud => !self.soundcloud_token.trim().is_empty(),
+                Catalog::Subsonic => {
+                    !self.server.url.trim().is_empty() && !self.server.username.trim().is_empty()
+                }
+                _ => !self.jamendo_key.trim().is_empty(),
+            },
+        ) {
+            if kind == Catalog::SoundCloud {
+                self.store.accounts.soundcloud = Some(
+                    self.soundcloud_token
+                        .trim()
+                        .trim_start_matches("OAuth ")
+                        .to_string(),
+                );
+                self.soundcloud_token.clear();
+            } else if subsonic {
+                match self.server.encode() {
+                    Ok(credentials) => {
+                        self.store.accounts.subsonic = Some(credentials);
+                        self.server = Default::default();
+                    }
+                    Err(e) => {
+                        self.status = e.to_string();
+                        return;
+                    }
+                }
+            } else {
+                self.store.accounts.jamendo = Some(self.jamendo_key.trim().to_owned());
+                self.jamendo_key.clear();
+            }
+            self.status.clear();
+            if self.page != Page::Settings {
+                self.request();
             }
         }
+    }
+    fn provider_actions(&mut self, ui: &mut Ui, kind: Catalog) {
+        use lists::menu::{chip, dropdown};
         if kind == Catalog::Audius
-            && ui
-                .button("В тренде")
+            && chip(ui, icon::FIRE, "В тренде", false)
                 .on_hover_text("Audius воспроизводится без анализа и наложения")
                 .clicked()
         {
@@ -375,49 +378,47 @@ impl Mora {
                 return;
             }
             if self.store.accounts.yandex.is_some() {
-                if ui.button("Любимые").clicked() {
+                if chip(ui, icon::HEART, "Любимые", false).clicked() {
                     self.query.clear();
                     self.request()
                 }
-                ui.menu_button("Яндекс", |ui| {
+                dropdown(ui, "Яндекс", 354., |m| {
                     if self.yandex_likes.is_some() {
                         if self.pending.is_some() {
-                            if ui.button("Остановить загрузку").clicked() {
+                            if m.item(icon::STOP, "Остановить загрузку") {
                                 self.pending = None;
                                 self.status = format!("Загружено треков · {}", self.results.len());
-                                ui.close_menu();
+                                return Some(());
                             }
-                        } else if ui.button("Импортировать любимые в MORA")
-                            .on_hover_text("Загрузить весь список и поставить лайки только в MORA. Локальные дизлайки сохранятся.")
-                            .clicked() {
+                        } else if m.item(icon::HEART, "Импортировать любимые в MORA")
+                        {
                             self.load_yandex_likes(true);
-                            ui.close_menu();
+                            return Some(());
                         }
                     }
-                    if ui.button("Мои плейлисты").clicked() {
+                    if m.item(icon::PLAYLIST, "Мои плейлисты") {
                         self.yandex_library();
-                        ui.close_menu();
+                        return Some(());
                     }
-                    if !self.results.is_empty() && ui.button("Сохранить показанные в MORA").clicked()
+                    if !self.results.is_empty()
+                        && m.item(icon::MUSIC_NOTES_PLUS, "Сохранить показанные в MORA")
                     {
                         self.lists.new_playlist(self.results.clone());
-                        ui.close_menu();
+                        return Some(());
                     }
-                    if ui
-                        .checkbox(
-                            &mut self.feedback.enabled,
-                            "Передавать историю и реакции волны",
-                        )
-                        .changed()
-                    {
+                    m.separator();
+                    if m.toggle(
+                        "Передавать историю и реакции волны",
+                        &mut self.feedback.enabled,
+                    ) {
                         self.feedback.reset();
                         self.save_settings();
                     }
                     let mut options = self.yandex_sync.options();
-                    ui.checkbox(&mut options.likes, "Синхронизировать лайки с Яндексом");
-                    ui.checkbox(
-                        &mut options.dislikes,
+                    m.toggle("Синхронизировать лайки с Яндексом", &mut options.likes);
+                    m.toggle(
                         "Синхронизировать дизлайки с Яндексом",
+                        &mut options.dislikes,
                     );
                     if options != self.yandex_sync.options()
                         && let Err(e) = self.yandex_sync.configure(&self.store, options)
@@ -425,25 +426,16 @@ impl Mora {
                         self.player.error = e.to_string()
                     }
                     if let Some(status) = self.yandex_sync.status() {
-                        ui.weak(status);
-                        if ui.button("Повторить сейчас").clicked() {
+                        m.note(&status);
+                        if m.item(icon::ARROW_CLOCKWISE, "Повторить сейчас") {
                             self.yandex_sync.retry();
                         }
                     }
-                    self.account_menu(ui, kind)
+                    m.separator();
+                    self.account_menu(m, kind)
                 });
-            } else if let Some((link, code)) = &self.yandex_code {
-                ui.hyperlink_to("Открыть Яндекс", link);
-                ui.label("Введите код");
-                ui.add(
-                    Label::new(RichText::new(code).monospace().color(colors.accent))
-                        .selectable(true),
-                );
-            } else if ui
-                .add_enabled(self.yandex_login.is_none(), Button::new("Войти в Яндекс"))
-                .clicked()
-            {
-                self.yandex_login()
+            } else if chip(ui, icon::USER, "Войти в Яндекс", false).clicked() {
+                self.connect_yandex();
             }
         }
         if kind == Catalog::SoundCloud {
@@ -451,48 +443,35 @@ impl Mora {
                 ui.spinner();
                 return;
             }
-            ui.menu_button("Аккаунт", |ui| {
-                if self.store.accounts.soundcloud.is_some() {
-                    for (title, view) in [
-                        ("Любимые треки", soundcloud::View::Likes),
-                        ("Мои плейлисты", soundcloud::View::Playlists),
-                        ("Недавние", soundcloud::View::Recent),
+            if self.store.accounts.soundcloud.is_some() {
+                dropdown(ui, "Аккаунт", 332., |m| {
+                    for (icon, title, view) in [
+                        (icon::HEART, "Любимые треки", soundcloud::View::Likes),
+                        (icon::PLAYLIST, "Мои плейлисты", soundcloud::View::Playlists),
+                        (
+                            icon::CLOCK_COUNTER_CLOCKWISE,
+                            "Недавние",
+                            soundcloud::View::Recent,
+                        ),
                     ] {
-                        if ui.button(title).clicked() {
+                        if m.item(icon, title) {
                             self.browse_soundcloud(view);
-                            ui.close_menu();
+                            return Some(());
                         }
                     }
                     if !self.results.is_empty()
-                        && ui.button("Сохранить показанные в MORA").clicked()
+                        && m.item(icon::MUSIC_NOTES_PLUS, "Сохранить показанные в MORA")
                     {
                         self.lists.new_playlist(self.results.clone());
-                        ui.close_menu();
+                        return Some(());
                     }
-                    ui.separator();
-                    self.account_menu(ui, kind)
-                } else {
-                    ui.label("Токен OAuth SoundCloud");
-                    ui.add(TextEdit::singleline(&mut self.soundcloud_token).password(true));
-                    if ui
-                        .add_enabled(
-                            !self.soundcloud_token.trim().is_empty(),
-                            Button::new("Подключить"),
-                        )
-                        .clicked()
-                    {
-                        self.store.accounts.soundcloud = Some(
-                            self.soundcloud_token
-                                .trim()
-                                .trim_start_matches("OAuth ")
-                                .to_owned(),
-                        );
-                        self.soundcloud_token.clear();
-                        ui.close_menu();
-                        self.request()
-                    }
-                }
-            });
+                    m.separator();
+                    self.account_menu(m, kind)
+                });
+            } else if chip(ui, icon::SOUNDCLOUD_LOGO, "Подключить SoundCloud", false).clicked()
+            {
+                self.open_sources();
+            }
         }
     }
     pub(super) fn start_wave(&mut self, index: usize) {
@@ -505,166 +484,6 @@ impl Mora {
         self.player.start(items, index);
         self.player.radio = Some(radio);
     }
-
-    pub(super) fn mix_menu(&mut self, ui: &mut Ui) {
-        let mut changed = false;
-        let mix = &mut self.player.mix;
-        ui.menu_button("AutoMix", |ui| {
-            changed |= toggle(ui, &mut mix["enabled"], "AutoMix");
-            changed |= toggle(ui, &mut mix["crossfadeEnabled"], "Кроссфейд без AutoMix");
-            changed |= toggle(ui, &mut mix["mixOnNext"], "Переход по кнопке «Далее»");
-            changed |= toggle(ui, &mut mix["respectAlbums"], "Без пауз внутри альбома");
-            changed |= ui
-                .checkbox(
-                    &mut self.scan.power.only_idle,
-                    "Фоновый анализ только в простое",
-                )
-                .on_hover_text(
-                    "После двух минут простоя. Текущий и следующий треки готовятся сразу.",
-                )
-                .changed();
-            ui.menu_button("Стиль", |ui| {
-                for (k, name) in [
-                    ("auto", "Авто"),
-                    ("smooth", "Плавный"),
-                    ("tight", "Короткий"),
-                ] {
-                    changed |= ui.radio_value(&mut mix["style"], json!(k), name).changed();
-                }
-                ui.separator();
-                for (k, name) in [
-                    ("balanced", "Баланс"),
-                    ("chill", "Спокойный"),
-                    ("club", "Клубный"),
-                    ("chaos", "Хаос"),
-                ] {
-                    changed |= ui
-                        .radio_value(&mut mix["djProfile"], json!(k), name)
-                        .changed();
-                }
-            });
-            ui.menu_button("DJ Lab", |ui| {
-                for (group, title) in [("upgraded", "Клубные"), ("new", "Эффекты")] {
-                    ui.menu_button(title, |ui| {
-                        for &(id, category, name, hint) in STYLES {
-                            if category != group {
-                                continue;
-                            }
-                            ui.menu_button(name, |ui| {
-                                let mut enabled = dj_enabled(mix, id);
-                                if ui.checkbox(&mut enabled, "Включён").changed() {
-                                    set_dj_enabled(mix, id, enabled);
-                                    changed = true;
-                                }
-                                ui.add_enabled_ui(enabled, |ui| {
-                                    if let Some(session) =
-                                        self.player.local.as_mut().filter(|s| !s.transitioning)
-                                    {
-                                        let picked = session.preferred_style == Some(id);
-                                        if ui
-                                            .selectable_label(picked, "На следующий переход")
-                                            .clicked()
-                                        {
-                                            session.preferred_style = (!picked).then_some(id);
-                                            changed = true;
-                                        }
-                                    }
-                                    changed |= genre_rules(mix, id, |v, name| {
-                                        ui.checkbox(v, name).changed()
-                                    });
-                                });
-                            })
-                            .response
-                            .on_hover_text(hint);
-                        }
-                    });
-                }
-            });
-            if let Some((id, plan)) = &self.player.last_transition {
-                ui.menu_button("Оценить последний переход", |ui| {
-                    let style = STYLES
-                        .iter()
-                        .find(|s| plan["debug"]["djLab"]["style"] == s.0);
-                    if let Some(name) = style.map(|s| s.2).or_else(|| plan["method"].as_str()) {
-                        ui.label(name);
-                    }
-                    let mut rate =
-                        |ui: &mut Ui, title: &str, rating: Option<&str>, reason: Option<&str>| {
-                            if ui.button(title).clicked() {
-                                if let Err(e) = self.store.rate(*id, rating, reason) {
-                                    self.player.error = e.to_string()
-                                } else {
-                                    changed = true;
-                                }
-                                ui.close_menu()
-                            }
-                        };
-                    rate(ui, "Понравился", Some("good"), None);
-                    rate(ui, "Не понравился", Some("bad"), None);
-                    for reason in store::REASONS {
-                        rate(ui, reason, Some("bad"), Some(reason));
-                    }
-                    rate(ui, "Снять оценку", None, None);
-                });
-            }
-            ui.menu_button("Сведение", |ui| {
-                changed |= number(ui, &mut mix["maxBlendSeconds"], 1..=60, "Перекрытие, с");
-                changed |= number(ui, &mut mix["maxStretchPercent"], 0..=20, "Темп, %");
-                changed |= number(ui, &mut mix["fallbackSeconds"], 0..=16, "Кроссфейд, с");
-                let mut normalize = !mix["loudnessTarget"].is_null();
-                if ui
-                    .checkbox(&mut normalize, "Нормализация громкости")
-                    .changed()
-                {
-                    mix["loudnessTarget"] = if normalize { json!(-16) } else { Value::Null };
-                    changed = true;
-                }
-                if normalize {
-                    changed |= number(ui, &mut mix["loudnessTarget"], -24..=-8, "LUFS")
-                }
-                for (key, name) in [
-                    ("eqHandoff", "Передача частот"),
-                    ("loopBridges", "Петли в аутро"),
-                    ("masterTempo", "Сохранять тональность"),
-                    ("djPhrasing", "Фразировка DJ"),
-                ] {
-                    changed |= toggle(ui, &mut mix[key], name);
-                }
-                changed |= ui
-                    .radio_value(&mut mix["entryMode"], json!("preserve"), "Сохранять начало")
-                    .changed();
-                changed |= ui
-                    .radio_value(&mut mix["entryMode"], json!("smart"), "Умный вход")
-                    .changed();
-                changed |= number(ui, &mut mix["maxEntrySkipSeconds"], 0..=90, "Пропуск, с");
-            });
-        });
-        if changed {
-            self.player.update_mix();
-            self.save_settings()
-        }
-    }
-}
-fn toggle(ui: &mut Ui, value: &mut Value, name: &str) -> bool {
-    let mut v = value.as_bool().unwrap_or_default();
-    if ui.checkbox(&mut v, name).changed() {
-        *value = json!(v);
-        return true;
-    }
-    false
-}
-fn number(
-    ui: &mut Ui,
-    value: &mut Value,
-    range: std::ops::RangeInclusive<i32>,
-    name: &str,
-) -> bool {
-    let mut v = value.as_f64().unwrap_or_default().round() as i32;
-    if ui.add(Slider::new(&mut v, range).text(name)).changed() {
-        *value = json!(v);
-        return true;
-    }
-    false
 }
 
 pub(super) fn dj_enabled(mix: &Value, id: &str) -> bool {

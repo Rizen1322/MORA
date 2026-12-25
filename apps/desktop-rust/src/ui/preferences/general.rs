@@ -234,7 +234,7 @@ impl Mora {
                 "Настроить",
                 true,
             ) {
-                self.sound_open = true;
+                self.toggle_sound();
             }
             if let Some(dir) = &self.store.dir {
                 let path = dir.to_string_lossy();
@@ -318,7 +318,7 @@ impl Mora {
                 "Диагностика",
                 true,
             ) {
-                self.shell.prefs.section = Section::Diagnostics;
+                self.open_settings(Section::Diagnostics);
             }
         });
     }

@@ -129,6 +129,7 @@ async fn interactive(
     let (url, state) = client
         .authorize_url(CsrfToken::new_random)
         .add_scopes(SCOPES.iter().map(|s| Scope::new((*s).into())))
+        .add_extra_param("show_dialog", "true")
         .set_pkce_challenge(challenge)
         .url();
     // Keep an explicit browser link available even without a default handler.
@@ -290,6 +291,7 @@ mod tests {
             let target: Url = rx.borrow().clone().unwrap();
             let params: std::collections::HashMap<_, _> = target.query_pairs().collect();
             assert_eq!(params["code_challenge_method"], "S256");
+            assert_eq!(params["show_dialog"], "true");
             assert_eq!(params["client_id"], "00000000000000000000000000000001");
             assert_eq!(params["redirect_uri"], callback);
             assert!(!params.contains_key("code_verifier"));

@@ -201,14 +201,15 @@ impl Mora {
                     AboveOrBelow::Below,
                     popup::PopupCloseBehavior::CloseOnClick,
                     |ui| {
-                        for kind in MORE {
-                            if ui
-                                .selectable_label(Some(kind) == more, kind.name())
-                                .clicked()
-                            {
-                                choice = Some((Page::Online(kind), Scope::All));
+                        lists::menu::show(ui, id, 218., |m| {
+                            for kind in MORE {
+                                if m.choice(kind.name(), Some(kind) == more) {
+                                    choice = Some((Page::Online(kind), Scope::All));
+                                    return Some(());
+                                }
                             }
-                        }
+                            None
+                        });
                     },
                 );
             } else if response.clicked() && !active {
@@ -216,7 +217,11 @@ impl Mora {
             }
         }
         if let Some((page, scope)) = choice {
-            self.choose_scope(ui.ctx(), page, scope);
+            if page == Page::Online(Catalog::Yandex) && self.store.accounts.yandex.is_none() {
+                self.connect_yandex();
+            } else {
+                self.choose_scope(ui.ctx(), page, scope);
+            }
             return;
         }
         let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

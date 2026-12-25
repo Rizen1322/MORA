@@ -56,7 +56,7 @@ impl Pcm {
         self.frames as f64 / RATE as f64
     }
 
-    fn analyze(&self, cancelled: &AtomicBool) -> Result<Value> {
+    pub(super) fn analyze(&self, cancelled: &AtomicBool) -> Result<Value> {
         let mut reader = self.file.reopen()?;
         let mut analyzer = Analyzer::new(self.seconds(), cancelled);
         let mut buf = vec![0u8; CHUNK * 8];
@@ -153,7 +153,7 @@ impl Write for Writer<'_> {
     }
 }
 
-fn decode(
+pub(super) fn decode(
     input: Box<dyn mora_decode::MediaSource>,
     path: &Path,
     cancelled: &AtomicBool,

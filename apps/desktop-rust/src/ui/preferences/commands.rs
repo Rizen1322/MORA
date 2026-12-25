@@ -260,6 +260,10 @@ impl Preferences {
     }
 }
 impl Shell {
+    pub(in crate::ui) fn search_shortcut(&self) -> String {
+        self.prefs.commands.label(Action::Search)
+    }
+
     pub(crate) fn shortcut_settings(&self) -> Value {
         Value::Object(
             HOTKEYS
@@ -348,6 +352,7 @@ impl Mora {
             })
         });
         if palette {
+            self.shell.mini.expand(ctx);
             if cmd.overlay.take().is_some() {
                 ctx.memory_mut(|m| m.surrender_focus(Id::new("command-palette").with("search")));
                 ctx.request_repaint();
@@ -369,6 +374,18 @@ impl Mora {
         } else if !ctx.wants_keyboard_input()
             && let Some(action) = cmd.pressed(ctx, false)
         {
+            if !matches!(
+                action,
+                Action::Play
+                    | Action::Seek(_)
+                    | Action::Step(_)
+                    | Action::Volume(_)
+                    | Action::Mute
+                    | Action::Like
+                    | Action::Shuffle
+            ) {
+                self.shell.mini.expand(ctx);
+            }
             self.execute_command(action);
             ctx.request_repaint();
         }
@@ -386,6 +403,10 @@ impl Mora {
     }
     fn shuffle_active(&self) -> bool {
         self.spotify_shuffle().unwrap_or(self.player.shuffled)
+    }
+
+    pub(in crate::ui) fn toggle_mute(&mut self) {
+        self.execute_command(Action::Mute);
     }
 
     fn execute_command(&mut self, action: Action) {
@@ -420,7 +441,7 @@ impl Mora {
                     self.react(t, next);
                 }
             }
-            Action::Queue => self.shell.queue = !self.shell.queue,
+            Action::Queue => self.show_queue(!self.shell.queue),
             Action::Full => {
                 if self.player.current().is_some() {
                     self.shell.full = !self.shell.full;
@@ -441,7 +462,7 @@ impl Mora {
                 }
             }
             Action::Editor => self.open_appearance(),
-            Action::Sound => self.sound_open = !self.sound_open,
+            Action::Sound => self.toggle_sound(),
             Action::Theme(mode) => {
                 self.shell.mode = mode;
                 self.save_settings();
@@ -451,17 +472,7 @@ impl Mora {
                 self.player.update_mix();
                 self.save_settings();
             }
-            Action::Settings(section) => {
-                self.shell.full = false;
-                match section {
-                    History => self.select_list(lists::View::History),
-                    Downloads => self.select_list(lists::View::Offline),
-                    _ => {
-                        self.shell.prefs.section = section;
-                        self.navigate(Page::Settings);
-                    }
-                }
-            }
+            Action::Settings(section) => self.open_settings(section),
             Action::Page(page) => {
                 self.shell.full = false;
                 if page == Page::Library {

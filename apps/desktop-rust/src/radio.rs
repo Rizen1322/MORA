@@ -1,5 +1,5 @@
 use crate::{
-    Mora, Page, Reply,
+    Mora, Reply,
     catalog::{Catalog, subsonic, yandex},
     library::{Source, Track},
     store,
@@ -103,6 +103,7 @@ impl Mora {
         let settings = serde_json::json!({"version":2,"yandex":{"waveFeedback":self.feedback.enabled},"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
             "analysis":{"onlyWhenIdle":self.scan.power.only_idle},
             "desktop":self.discord.settings,
+            "compactOnTop":self.shell.compact_on_top(),
             "sidebarPlaylistIds":self.shell.pinned_playlists,
             "recentSearches":self.shell.search.recent,
             "keybindings":self.shell.shortcut_settings(),
@@ -476,30 +477,9 @@ impl Mora {
         }
         self.player.radio = Some(radio);
     }
-    pub fn yandex_login(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        self.yandex_login = Some(rx);
-        tokio::spawn(yandex::login(tx));
-    }
     pub fn poll_yandex(&mut self) {
         self.tuning.poll();
-        let Some(rx) = &self.yandex_login else { return };
-        match rx.try_recv() {
-            Ok(yandex::Login::Code(url, code)) => self.yandex_code = Some((url, code)),
-            Err(mpsc::TryRecvError::Empty) => (),
-            result => {
-                self.yandex_login = None;
-                self.yandex_code = None;
-                if let Ok(yandex::Login::Done(Ok(token))) = result {
-                    self.store.accounts.yandex = Some(token);
-                    if matches!(self.page, Page::Online(Catalog::Yandex | Catalog::Wave)) {
-                        self.request()
-                    }
-                } else {
-                    self.status = "Не удалось войти в Яндекс Музыку".into()
-                }
-            }
-        }
+        self.ya_account.poll();
     }
 }
 

@@ -35,7 +35,11 @@ fn may_import(view: &View) -> bool {
         || matches!(view,View::Open(uri) if uri.starts_with("spotify:playlist:")||uri.starts_with("spotify:album:"))
 }
 
-fn popup_menu(ui: &Ui, anchor: &Response, content: impl FnOnce(&mut Ui)) {
+fn popup_menu(
+    ui: &Ui,
+    anchor: &Response,
+    content: impl FnOnce(&mut lists::menu::Menu<'_>) -> Option<()>,
+) {
     let id = anchor.id.with("menu");
     if anchor.clicked() {
         ui.memory_mut(|m| m.toggle_popup(id));
@@ -46,11 +50,7 @@ fn popup_menu(ui: &Ui, anchor: &Response, content: impl FnOnce(&mut Ui)) {
         anchor,
         AboveOrBelow::Below,
         popup::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 5.;
-            ui.set_min_width(162.);
-            content(ui)
-        },
+        |ui| lists::menu::show(ui, id, 248., content),
     );
 }
 
@@ -127,12 +127,14 @@ fn search(ui: &mut Ui, query: &mut String, kind: &mut Kind, focus: &mut bool) ->
         fg,
     );
     let old = *kind;
-    popup_menu(ui, &pick, |ui| {
+    popup_menu(ui, &pick, |m| {
         for (k, name) in KINDS {
-            if ui.radio_value(kind, k, name).clicked() {
-                ui.close_menu();
+            if m.choice(name, *kind == k) {
+                *kind = k;
+                return Some(());
             }
         }
+        None
     });
     let field = rect(
         r.min + vec2(47., 7.),
@@ -222,7 +224,7 @@ impl Mora {
                 }
             }
             let more = tab(ui, "Ещё", icon::CARET_DOWN, false);
-            popup_menu(ui, &more, |ui| {
+            popup_menu(ui, &more, |m| {
                 for view in [
                     View::Shows,
                     View::Episodes,
@@ -231,19 +233,17 @@ impl Mora {
                     View::TopArtists,
                     View::Search(Kind::Album, "tag:new".into()),
                 ] {
-                    if ui
-                        .selectable_label(self.sp.current == view, title(&view, &[]))
-                        .clicked()
-                    {
+                    if m.choice(title(&view, &[]), self.sp.current == view) {
                         next = Some(view);
-                        ui.close_menu();
+                        return Some(());
                     }
                 }
-                ui.separator();
-                if ui.button("Создать плейлист").clicked() {
+                m.separator();
+                if m.item(icon::MUSIC_NOTES_PLUS, "Создать плейлист") {
                     self.choose_spotify_playlist(None);
-                    ui.close_menu();
+                    return Some(());
                 }
+                None
             });
             let devices = tab(ui, "Connect", icon::DEVICES, self.player.remote().is_some());
             popup_menu(ui, &devices, |ui| self.spotify_devices_menu(ui));
@@ -258,7 +258,7 @@ impl Mora {
             )
             .clicked()
             {
-                self.shell.queue = !self.shell.queue;
+                self.show_queue(!self.shell.queue);
             }
         });
         if self.sp.current.home() {
@@ -456,4 +456,50 @@ impl Mora {
             }
         }
     }
+}
+
+#[test]
+fn catalog_fits_narrow_and_wide_windows_without_replacing_queue() {
+    use crate::library::Source;
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    app.page = Page::Spotify;
+    let uri = "spotify:track:aaaaaaaaaaaaaaaaaaaaaa".to_string();
+    let mut track = Track::new(uri.clone(), Source::Spotify(uri), "Тестовый трек".into());
+    track.artist = "Тестовый артист".into();
+    track.album = "Тестовый альбом".into();
+    app.player.queue.push(track.clone());
+    app.results.push(track);
+    app.sp.collections = ["playlist", "show", "album", "artist"]
+        .map(|kind| spotify::Collection {
+            uri: format!("spotify:{kind}:bbbbbbbbbbbbbbbbbbbbbb"),
+            name: "Коллекция".into(),
+            description: "Тест".into(),
+            cover: None,
+        })
+        .into();
+    for width in [340., 600., 1096.] {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, width, 2000.)),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    app.spotify_catalog(ui);
+                    assert!(
+                        ui.min_rect().width() <= width + 1.,
+                        "{width}: {:?}",
+                        ui.min_rect()
+                    );
+                    assert!(ui.min_rect().height() > 900.);
+                });
+            },
+        );
+    }
+    assert!(app.pending.is_none());
+    assert_eq!(app.player.queue.len(), 1);
+    assert_eq!(app.player.queue[0].id, app.results[0].id);
 }

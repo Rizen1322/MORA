@@ -6,17 +6,18 @@ mod commands;
 mod diagnostics;
 mod general;
 mod history;
+mod integrations;
 mod mix;
 mod services;
 #[cfg(test)]
 mod tests;
 mod widgets;
-pub(super) use widgets::wrapped;
 use widgets::*;
+pub(super) use widgets::{select_at, switch_at, wrapped};
 
 #[derive(Default)]
 pub(super) struct Preferences {
-    section: Section,
+    pub(super) section: Section,
     commands: commands::Commands,
     timeline: history::Timeline,
     diagnostics: diagnostics::Log,
@@ -28,7 +29,7 @@ pub(super) struct Preferences {
 }
 
 #[derive(Clone, Copy, Debug, Hash, Default, PartialEq, Eq)]
-enum Section {
+pub(super) enum Section {
     #[default]
     Playback,
     Appearance,
@@ -103,7 +104,7 @@ impl Section {
             ),
             Scrobble => (
                 "Интеграции",
-                "Скробблинг в Last.fm и ListenBrainz, статус воспроизведения в Discord.",
+                "Скробблинг в Last.fm и ListenBrainz, статус воспроизведения в Discord и совместное прослушивание музыки.",
             ),
             Sources => (
                 "Источники",
@@ -117,9 +118,65 @@ impl Section {
 
 impl Mora {
     pub(in crate::ui) fn open_sources(&mut self) {
+        self.open_settings(Sources);
+    }
+
+    fn open_settings(&mut self, section: Section) {
         self.shell.full = false;
-        self.shell.prefs.section = Sources;
-        self.navigate(Page::Settings);
+        match section {
+            History => self.select_list(lists::View::History),
+            Downloads => self.select_list(lists::View::Offline),
+            _ => {
+                if self.page == Page::Settings && self.shell.prefs.section.tab() != section.tab() {
+                    self.remember_page();
+                }
+                self.navigate(Page::Settings);
+                self.shell.prefs.section = section;
+            }
+        }
+    }
+
+    pub(in crate::ui) fn downloads_header(&mut self, ui: &mut Ui) -> bool {
+        if self.settings_header(ui, Downloads).is_none() {
+            return false;
+        }
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        let hint = wrapped(
+            ui,
+            "Скачанные треки и локальные файлы играют без интернета. Подготовка к AutoMix идёт отдельно и не мешает слушать.",
+            FontId::proportional(14.),
+            c.text,
+            w.min(590.),
+            23.,
+        );
+        ui.add_space(16.);
+        let p = row(ui, w, hint.size().y).min;
+        ui.painter().galley(p, hint, c.text);
+        ui.add_space(24.);
+        let r = row(ui, w, 38.);
+        bold(
+            ui,
+            r.left_center(),
+            &format!("На устройстве · {}", self.results.len()),
+            20.,
+            c.primary,
+            w,
+        );
+        ui.add_space(12.);
+        if self.results.is_empty() {
+            if action(
+                ui,
+                "Нет музыки на устройстве",
+                "Добавьте файлы или выберите папку с музыкой.",
+                "Импорт",
+                true,
+            ) {
+                self.navigate(Page::Import);
+            }
+            return false;
+        }
+        true
     }
 
     fn settings_header(&mut self, ui: &mut Ui, current: Section) -> Option<Rect> {
@@ -127,32 +184,19 @@ impl Mora {
         let c = palette(ui.ctx());
         let w = ui.available_width();
         ui.add_space(16.);
-        let head = row(ui, w, 40.);
-        if let Some(tab) = horizontal_nav(ui, head, TABS, current, true)
+        let (head, selected) = horizontal_nav(ui, TABS, current, true);
+        if let Some(tab) = selected
             && tab != current
         {
-            match tab {
-                Downloads => {
-                    self.select_list(lists::View::Offline);
-                    return None;
-                }
-                History => {
-                    self.select_list(lists::View::History);
-                    return None;
-                }
-                _ => {
-                    self.shell.prefs.section = tab;
-                    if current == History {
-                        self.navigate(Page::Settings);
-                        return None;
-                    }
-                }
+            self.open_settings(tab);
+            if matches!(current, History | Downloads) || self.page != Page::Settings {
+                return None;
             }
         }
-        let title = if current == History {
-            "История"
-        } else {
-            self.shell.prefs.section.heading().0
+        let title = match current {
+            History => "История",
+            Downloads => "Загрузки",
+            _ => self.shell.prefs.section.heading().0,
         };
         let size = (ui.ctx().screen_rect().width() * 0.037).clamp(32., 52.);
         ui.add_space(44.);
@@ -195,7 +239,7 @@ impl Mora {
             let p = row(ui, w, intro.size().y).min;
             ui.painter().galley(p, intro, c.text);
         }
-        ui.add_space(22.);
+        ui.add_space(if tab == Sources { 18. } else { 22. });
 
         let items = tab.categories();
         let rail = !items.is_empty() && w >= 664.;
@@ -210,16 +254,13 @@ impl Mora {
             panel(ui, rect(p, 236., rail_h));
             for (i, &item) in items.iter().enumerate() {
                 let r = rect(p + vec2(8., 8. + 48. * i as f32), 220., 44.);
-                if nav_item(ui, r, item, self.shell.prefs.section, false) {
+                if nav_item(ui, r, item, self.shell.prefs.section, false, 16.) {
                     self.shell.prefs.section = item.0;
                 }
             }
         } else if !items.is_empty() {
-            let r = row(ui, w, 60.);
-            panel(ui, r);
-            if let Some(section) =
-                horizontal_nav(ui, r.shrink(8.), items, self.shell.prefs.section, false)
-            {
+            let (_, selected) = horizontal_nav(ui, items, self.shell.prefs.section, false);
+            if let Some(section) = selected {
                 self.shell.prefs.section = section;
             }
             ui.add_space(20.);
@@ -313,44 +354,86 @@ fn panel(ui: &Ui, r: Rect) {
 
 fn horizontal_nav(
     ui: &mut Ui,
-    r: Rect,
     items: &[Item],
     current: Section,
     tabs: bool,
-) -> Option<Section> {
+) -> (Rect, Option<Section>) {
     let c = palette(ui.ctx());
-    let mut bar = ui.new_child(UiBuilder::new().id_salt(("settings-bar", tabs)).max_rect(r));
+    let (inset, gap, height) = if tabs { (0., 6., 40.) } else { (8., 4., 44.) };
+    let width = ui.available_width() - 2. * inset;
+    let labels: Vec<f32> = items
+        .iter()
+        .map(|item| {
+            ui.painter()
+                .layout_no_wrap(item.1.into(), font("medium", 14.), c.text)
+                .size()
+                .x
+                .ceil()
+        })
+        .collect();
+    let divider = if tabs { 9. + gap } else { 0. };
+    let natural = labels.iter().sum::<f32>() + (58. + gap) * items.len() as f32 - gap + divider;
+    // Keep 16px side padding at full width. Compress it to 8px before
+    // splitting the settings and library routes at the original divider.
+    let wrap = natural - 16. * items.len() as f32 > width;
+    let shrink = if wrap && tabs {
+        let trailing = labels.len() - 3;
+        let need = labels[3..].iter().sum::<f32>() + (58. + gap) * trailing as f32 - gap;
+        (need - width) / trailing as f32
+    } else if wrap {
+        0.
+    } else {
+        (natural - width) / items.len() as f32
+    };
+    let padding = 16. - (shrink.clamp(0., 16.) / 2.).ceil();
+    let mut buttons = Vec::with_capacity(items.len());
+    let (mut x, mut y) = (0., 0.);
+    let mut separator = None;
+    for (&item, text) in items.iter().zip(labels) {
+        let w = (text + 26. + padding * 2.).min(width);
+        let split = item.0 == Downloads;
+        if x > 0. && (split && wrap || x + w + if split { divider } else { 0. } > width) {
+            x = 0.;
+            y += height + gap;
+        } else if split {
+            separator = Some(pos2(x + 4.5, y));
+            x += divider;
+        }
+        buttons.push((item, rect(pos2(x, y), w, height)));
+        x += w + gap;
+    }
+    let area = row(ui, ui.available_width(), y + height + 2. * inset);
+    if !tabs {
+        panel(ui, area);
+    }
+    let origin = area.min.to_vec2() + Vec2::splat(inset);
+    if let Some(p) = separator {
+        let p = p + origin;
+        ui.painter().vline(
+            p.x,
+            p.y + 9. ..=p.y + height - 9.,
+            Stroke::new(1_f32, c.tint(46)),
+        );
+    }
     let mut selected = None;
-    ScrollArea::horizontal()
-        .auto_shrink(false)
-        .show(&mut bar, |ui| {
-            ui.spacing_mut().item_spacing.x = if tabs { 6. } else { 4. };
-            ui.horizontal(|ui| {
-                for &item in items {
-                    if item.0 == Downloads {
-                        let gap = row(ui, 9., r.height());
-                        ui.painter().vline(
-                            gap.center().x,
-                            gap.y_range().shrink(9.),
-                            Stroke::new(1_f32, c.tint(46)),
-                        );
-                    }
-                    let text =
-                        ui.painter()
-                            .layout_no_wrap(item.1.into(), font("medium", 14.), c.text);
-                    let area = row(ui, text.size().x + 58., r.height());
-                    if nav_item(ui, area, item, current, tabs) {
-                        selected = Some(item.0);
-                    }
-                }
-            });
-        });
-    selected
+    for (item, button) in buttons {
+        if nav_item(ui, button.translate(origin), item, current, tabs, padding) {
+            selected = Some(item.0);
+        }
+    }
+    (area, selected)
 }
 
-fn nav_item(ui: &Ui, r: Rect, (page, name, ico): Item, current: Section, tabs: bool) -> bool {
+fn nav_item(
+    ui: &Ui,
+    r: Rect,
+    (page, name, ico): Item,
+    current: Section,
+    tabs: bool,
+    padding: f32,
+) -> bool {
     let c = palette(ui.ctx());
-    let resp = hit(ui, r, ("settings-link", page), "");
+    let resp = hit(ui, r, ("settings-link", tabs, page), "");
     let active = current == page;
     resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, name));
     let hover = motion::hover(&resp);
@@ -388,18 +471,18 @@ fn nav_item(ui: &Ui, r: Rect, (page, name, ico): Item, current: Section, tabs: b
     let color = blend(blend(c.text, c.primary, hover), fg, v);
     glyph(
         ui,
-        r.left_center() + vec2(if tabs { 25. } else { 23. }, 0.),
+        r.left_center() + vec2(padding + if tabs { 9. } else { 7. }, 0.),
         ico,
         18.,
         color,
     );
     medium(
         ui,
-        r.left_center() + vec2(42., 0.),
+        r.left_center() + vec2(padding + 26., 0.),
         name,
         14.,
         color,
-        r.width() - 48.,
+        r.width() - padding - 29.,
     );
     resp.clicked()
 }

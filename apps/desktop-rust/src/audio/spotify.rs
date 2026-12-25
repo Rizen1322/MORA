@@ -1,6 +1,6 @@
 //! A streaming output for librespot. The player supplies packets at 44.1 kHz.
 //! Keep Connect's original clock. Only transient device levels reach the UI.
-use super::{engine::Device, pcm::RATE, sound::Sound, spectrum};
+use super::{engine::Device, output as device_output, pcm::RATE, sound::Sound, spectrum};
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
     convert::Converter,
@@ -20,31 +20,42 @@ const _: () =
 const BLOCK: usize = 512;
 
 pub struct Output {
+    selector: device_output::Selector,
     settings: watch::Sender<Value>,
     errors: mpsc::Receiver<()>,
     pub(crate) meter: spectrum::Meter,
 }
 impl Output {
     pub fn sound(&self, sound: &Sound) {
+        self.selector.select(&sound.output_device);
         let _ = self.settings.send(sound.effective_tone());
+    }
+    pub fn output_fallback(&self) -> bool {
+        self.selector.fallback()
     }
     pub fn failed(&self) -> bool {
         self.errors.try_recv().is_ok()
     }
 }
 
-pub fn output() -> (Output, impl FnOnce() -> Box<dyn Sink> + Send) {
+pub fn output(
+    mixer: std::sync::Arc<librespot_playback::mixer::softmixer::SoftMixer>,
+) -> (Output, impl FnOnce() -> Box<dyn Sink> + Send) {
     let (settings, values) = watch::channel(Value::Null);
+    let (selector, route) = device_output::channel("");
     let (error, errors) = mpsc::sync_channel(1);
     let (meter, tap) = spectrum::channel();
     (
         Output {
+            selector,
             settings,
             errors,
             meter,
         },
         move || {
             Box::new(Streaming {
+                volume: super::engine::Volume::Spotify(mixer),
+                route,
                 device: None,
                 effects: Effects::new(values),
                 tap,
@@ -90,6 +101,8 @@ impl Effects {
 }
 
 struct Streaming {
+    volume: super::engine::Volume,
+    route: device_output::Route,
     device: Option<Device>,
     effects: Effects,
     tap: spectrum::Tap,
@@ -101,11 +114,13 @@ impl Streaming {
         let Some(device) = self.device.as_mut() else {
             return Err(SinkError::NotConnected("audio output closed".into()));
         };
-        let start = Instant::now();
-        while device.output.slots() < l.len() {
-            if device.output.is_abandoned() || start.elapsed() > Duration::from_secs(2) {
+        loop {
+            device.refresh(&mut self.route).map_err(|e| {
                 let _ = self.error.try_send(());
-                return Err(SinkError::OnWrite("audio output stalled".into()));
+                SinkError::OnWrite(e)
+            })?;
+            if device.output.slots() >= l.len() {
+                break;
             }
             thread::sleep(Duration::from_millis(3));
         }
@@ -122,7 +137,7 @@ impl Streaming {
 }
 impl Sink for Streaming {
     fn start(&mut self) -> SinkResult<()> {
-        self.device = Some(Device::open().map_err(|e| {
+        self.device = Some(Device::open(&mut self.route, &self.volume).map_err(|e| {
             let _ = self.error.try_send(());
             SinkError::NotConnected(e)
         })?);

@@ -15,31 +15,7 @@ pub struct Station {
     pub session: String,
     pub batch: Option<String>,
 }
-pub enum Login {
-    Code(String, String),
-    Done(Result<String>),
-}
-pub async fn login(tx: mpsc::Sender<Login>) {
-    let result = async {
-        let anonymous = yamuse::Client::anonymous()?;
-        let token = anonymous
-            .device_auth(Default::default(), |code| {
-                let link = code
-                    .verification_url
-                    .as_deref()
-                    .and_then(|u| cover(u, &["yandex.ru", "yandex.com", "ya.ru"]))
-                    .unwrap_or_else(|| "https://ya.ru/device".into());
-                if let Some(code) = code.user_code.as_ref() {
-                    let _ = tx.send(Login::Code(link, code.clone()));
-                }
-            })
-            .await
-            .map_err(|_| anyhow::anyhow!("Не удалось подтвердить вход в Яндекс Музыку"))?;
-        token.access_token.context("Яндекс не вернул токен")
-    }
-    .await;
-    let _ = tx.send(Login::Done(result));
-}
+pub mod account;
 fn api(
     c: &Client,
     accounts: &Accounts,
@@ -124,10 +100,7 @@ async fn details(c: &Client, accounts: &Accounts, ids: &[String]) -> Result<Vec<
     Ok(links::ordered(ids, rows(&v)))
 }
 async fn user_id(c: &Client, accounts: &Accounts) -> Result<String> {
-    let status = result(api(c, accounts, reqwest::Method::GET, "account/status")?).await?;
-    let uid = id_string(&status["account"]["uid"]).context("Нет профиля Яндекс Музыки")?;
-    ensure!(uid.len() <= 20 && links::number(&uid), "Неверный профиль");
-    Ok(uid)
+    Ok(account::Profile::get(c, accounts).await?.uid)
 }
 
 fn playlists_from(uid: &str, data: &Value) -> Result<Vec<Playlist>> {

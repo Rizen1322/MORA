@@ -178,7 +178,7 @@ fn components(volume: f32, device_id: &str, client_id: &str) -> Result<(Native, 
     let session = Session::new(config, None);
     let mixer = Arc::new(SoftMixer::open(Default::default())?);
     mixer.set_volume((volume * 65535.) as u16);
-    let (output, backend) = crate::audio::spotify::output();
+    let (output, backend) = crate::audio::spotify::output(mixer.clone());
     let player = Player::new(
         PlayerConfig {
             position_update_interval: Some(Duration::from_millis(500)),
@@ -187,7 +187,7 @@ fn components(volume: f32, device_id: &str, client_id: &str) -> Result<(Native, 
             ..Default::default()
         },
         session.clone(),
-        mixer.get_soft_volume(),
+        Box::new(librespot_playback::mixer::NoOpVolume),
         backend,
     );
     let events = player.get_player_event_channel();

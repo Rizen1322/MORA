@@ -338,7 +338,8 @@ impl Mora {
         let list = if custom { &self.results } else { &self.tracks };
         let b = &mut self.shell.collection;
         let indices = b.tracks(list, &self.shell.hidden, &self.filter, fav, custom);
-        let mut event = if fav {
+        let playlist = matches!(self.lists.view, lists::View::Playlist(_));
+        let mut event = if fav || playlist && b.selection.is_none() {
             let count = home::count_text(indices.len());
             let p = ui.next_widget_position() + vec2(w - 76., -35.);
             label(ui, p, &count, 12., colors.muted, 76.);
@@ -579,25 +580,28 @@ impl Mora {
                 blend(colors.muted, colors.primary, motion::hover(&dots)).gamma_multiply(hover),
             );
             let mut menu = |ui: &mut Ui| {
-                ui.set_min_width(218.);
-                ui.spacing_mut().item_spacing.y = 4.;
-                if custom && let Some(cmd) = self.lists.entry_menu(ui, list, j) {
-                    event = Some(Pick::One(j, cmd));
-                }
-                if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
-                    event = Some(Pick::One(j, cmd));
-                }
-                if !custom
-                    && ui
-                        .button(if self.shell.collection.tab == Tab::Hidden {
-                            "Вернуть в медиатеку"
-                        } else {
-                            "Скрыть из медиатеки"
-                        })
-                        .clicked()
-                {
+                let mut hide = false;
+                let cmd = lists::menu::track(ui, t, &self.player, None, |items| {
+                    if custom {
+                        return self.lists.entry_menu(items, list, j);
+                    }
+                    items.separator();
+                    hide = if self.shell.collection.tab == Tab::Hidden {
+                        items.item(icon::EYE, "Вернуть в медиатеку")
+                    } else {
+                        items.item(icon::EYE_SLASH, "Скрыть из медиатеки")
+                    };
+                    None
+                });
+                if let Some(cmd) = cmd {
+                    event = Some(match cmd {
+                        controls::Action::Play(_) => Pick::Play(i),
+                        _ => Pick::One(j, cmd),
+                    });
+                } else if hide {
                     event = Some(Pick::HideOne(j));
                     ui.close_menu();
+                    ui.memory_mut(|m| m.close_popup());
                 }
             };
             area.context_menu(&mut menu);
@@ -611,14 +615,7 @@ impl Mora {
                 &dots,
                 AboveOrBelow::Above,
                 popup::PopupCloseBehavior::CloseOnClickOutside,
-                |ui| {
-                    menu(ui);
-                    if ui.input(|i| i.pointer.any_click())
-                        && ui.rect_contains_pointer(ui.min_rect())
-                    {
-                        ui.memory_mut(|m| m.close_popup());
-                    }
-                },
+                menu,
             );
         }
         let selected = || {
@@ -634,6 +631,9 @@ impl Mora {
             Some(Pick::Toggle) => self.play_pause(),
             Some(Pick::Play(i)) => {
                 let mut queue: Vec<_> = indices.iter().map(|&j| list[j].clone()).collect();
+                if playlist && start.is_some() && queue.iter().any(|t| t.reaction >= 0) {
+                    queue.retain(|t| t.reaction >= 0);
+                }
                 if start == Some(true) {
                     for (n, t) in queue.iter_mut().enumerate() {
                         t.original_index = Some(n);

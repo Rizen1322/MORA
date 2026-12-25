@@ -305,3 +305,147 @@ fn diagnostics_rates_the_selected_transition() {
         Some("good")
     );
 }
+
+#[test]
+fn all_routes_are_visible_without_horizontal_scrolling_at_desktop_sizes() {
+    let mut clashes = vec![];
+    for (width, height) in [(900., 600.), (1240., 780.), (1440., 1040.)] {
+        let (ctx, mut app) = app();
+        app.shell.reduced_motion = true;
+        for &(section, _, _) in TABS {
+            app.open_settings(section);
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(rect(Pos2::ZERO, width, height)),
+                    ..Default::default()
+                },
+                |ctx| app.draw(ctx),
+            );
+            for shape in &output.shapes {
+                if let Shape::Text(t) = &shape.shape {
+                    if t.galley.text().contains("use of widget ID") {
+                        clashes.push(format!(
+                            "{width} {section:?} {} {:?}",
+                            t.galley.text(),
+                            t.visual_bounding_rect()
+                        ));
+                    }
+                }
+            }
+            let bounds = |name: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t)
+                            if t.galley.text() == name
+                                && !t.galley.elided
+                                && s.clip_rect
+                                    .expand(1.)
+                                    .contains_rect(t.visual_bounding_rect()) =>
+                        {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{width}×{height}, {section:?}: clipped {name}"))
+            };
+            let mut buttons = vec![];
+            for &(_, label, _) in TABS {
+                let r = bounds(label);
+                assert!(
+                    buttons.iter().all(|other| !r.intersects(*other)),
+                    "{width} {label}"
+                );
+                buttons.push(r);
+            }
+            if width >= 1240. {
+                assert!(
+                    buttons
+                        .iter()
+                        .all(|r| (r.center().y - buttons[0].center().y).abs() <= 3.)
+                );
+            }
+        }
+    }
+    assert!(clashes.is_empty(), "{clashes:#?}");
+}
+
+#[test]
+fn scrobbling_is_inline_and_secrets_are_masked_at_all_window_sizes() {
+    for (width, height) in [(900., 600.), (1240., 780.), (1440., 1040.)] {
+        let (ctx, mut app) = app();
+        app.shell.reduced_motion = true;
+        app.shell.prefs.section = Scrobble;
+        app.scrobbler.services[0].secret = "never-visible".into();
+        let start = app.store.settings().unwrap();
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, width, height)),
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx),
+        );
+        for s in &output.shapes {
+            if let Shape::Text(t) = &s.shape {
+                assert!(!t.galley.text().contains("never-visible"));
+                if [
+                    "Войти в Last.fm",
+                    "Сохранить",
+                    "Проверить",
+                    "Обновить",
+                    "Получить ключ",
+                    "Получить токен",
+                ]
+                .contains(&t.galley.text())
+                {
+                    assert!(!t.galley.elided);
+                    let bounds = t.visual_bounding_rect();
+                    assert!(
+                        bounds.left() >= s.clip_rect.left() - 1.
+                            && bounds.right() <= s.clip_rect.right() + 1.,
+                        "{width}×{height} clipped {}",
+                        t.galley.text()
+                    );
+                }
+            }
+        }
+        assert!(ctx.memory(|m| m.top_modal_layer().is_none()));
+        assert_eq!(app.store.settings().unwrap(), start);
+    }
+    let (ctx, mut app) = app();
+    app.shell.prefs.section = Scrobble;
+    click(&ctx, &mut app, "Войти в Last.fm");
+    assert!(!app.scrobbler.services[0].error.is_empty());
+    click(&ctx, &mut app, "switch");
+    assert!(app.scrobbler.enabled);
+    assert_eq!(app.store.settings().unwrap()["scrobble"]["enabled"], true);
+    click(&ctx, &mut app, "Обновить");
+    assert!(app.scrobbler.services.iter().all(|s| s.error.is_empty()));
+}
+
+#[test]
+fn nested_settings_navigation_wraps_before_it_clips_a_caption() {
+    let (ctx, mut app) = app();
+    for width in [448., 480., 590., 650., 664., 760., 898., 936., 1098.] {
+        for section in [Playback, Transitions, Scrobble] {
+            app.shell.prefs.section = section;
+            let output = frame(&ctx, &mut app, width, vec![]);
+            for &(_, label, _) in TABS.iter().chain(section.categories()) {
+                let t = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == label => Some(t),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {label} at {width}"));
+                let bounds = t.visual_bounding_rect();
+                assert!(
+                    !t.galley.elided && bounds.left() >= -1. && bounds.right() <= width + 1.,
+                    "{label} at {width} {bounds:?}"
+                );
+            }
+        }
+    }
+}
