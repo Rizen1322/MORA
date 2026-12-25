@@ -2,6 +2,7 @@
 use super::*;
 use serde_json::json;
 use std::collections::HashSet;
+mod playlist;
 
 async fn request(c: &Client, endpoint: &str, mut body: Value) -> Result<Value> {
     let origin = "https://music.youtube.com";
@@ -45,6 +46,11 @@ fn thumbnail(v: &Value) -> Option<String> {
     })
 }
 fn row(v: &Value, kind: Catalog) -> Option<Track> {
+    if v["isPlayable"] == false
+        || v["musicItemRendererDisplayPolicy"] == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
+    {
+        return None;
+    }
     let flex = &v["flexColumns"];
     let col = |i: usize| &flex[i]["musicResponsiveListItemFlexColumnRenderer"]["text"];
     let id=v["videoId"].as_str().or_else(||v["playlistItemData"]["videoId"].as_str()).or_else(||v.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")?.as_str())?;
@@ -76,10 +82,17 @@ fn row(v: &Value, kind: Catalog) -> Option<Track> {
     } else {
         artists.join(", ")
     };
-    t.duration = duration(&text(&v["lengthText"])).max(duration(fields.last().unwrap_or_default()));
+    t.duration = duration(&text(&v["lengthText"]))
+        .max(duration(&text(
+            &v["fixedColumns"][0]["musicResponsiveListItemFixedColumnRenderer"]["text"],
+        )))
+        .max(duration(fields.last().unwrap_or_default()));
+    if t.album.is_empty() {
+        t.album = text(col(2));
+    }
     t.cover = thumbnail(&v["thumbnail"])
         .or_else(|| thumbnail(&v["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]));
-    (t.duration == 0. || t.duration >= 30.).then_some(t)
+    Some(t)
 }
 fn parse(v: &Value, kind: Catalog, exclude: &str) -> Vec<Track> {
     let mut tracks = Vec::new();
@@ -93,7 +106,9 @@ fn parse(v: &Value, kind: Catalog, exclude: &str) -> Vec<Track> {
                     .get("musicResponsiveListItemRenderer")
                     .or_else(|| o.get("playlistPanelVideoRenderer"))
                 {
-                    if let Some(t) = row(item, kind) {
+                    if let Some(t) =
+                        row(item, kind).filter(|t| t.duration == 0. || t.duration >= 30.)
+                    {
                         if t.id != format!("youtube:{exclude}") && seen.insert(t.id.clone()) {
                             tracks.push(t)
                         }
@@ -123,6 +138,9 @@ fn link(q: &str) -> Option<String> {
     Catalog::Music.valid_id(&id).then_some(id)
 }
 pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
+    if let Some(id) = playlist::id(q) {
+        return playlist::open(c, kind, &id).await;
+    }
     if let Some(id) = link(q) {
         let v = request(c, "player", json!({"videoId":id})).await?;
         let d = &v["videoDetails"];
@@ -137,6 +155,10 @@ pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
         t.cover = thumbnail(&d["thumbnail"]);
         return Ok(vec![t]);
     }
+    ensure!(
+        Url::parse(q).is_err(),
+        "Нужна ссылка на запись или плейлист YouTube"
+    );
     let params = if kind == Catalog::Music {
         "EgWKAQIIAWoMEA4QChADEAQQCRAF"
     } else {
