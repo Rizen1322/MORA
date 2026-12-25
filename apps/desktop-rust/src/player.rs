@@ -18,6 +18,7 @@ pub struct Playback {
     pub spotify: Option<Spotify>,
     pub error: String,
     pub radio: Option<crate::radio::Session>,
+    pub auto_radio_checked: bool,
     pub mix: Value,
     pub sound: Value,
     pub last_transition: Option<(i64, Value)>,
@@ -38,6 +39,7 @@ impl Playback {
             spotify: None,
             error: String::new(),
             radio: None,
+            auto_radio_checked: false,
             mix: audio::mix_settings(&settings["automix"]),
             sound: settings["sound"].clone(),
             last_transition: None,
@@ -128,6 +130,7 @@ impl Playback {
     }
     fn select(&mut self, index: usize) {
         self.index = index;
+        self.auto_radio_checked = false;
         self.error.clear();
         self.pos = 0.;
         self.paused = false;
@@ -205,11 +208,36 @@ impl Playback {
             sp.control(Control::Volume((self.volume * 100.).round() as u8));
         }
     }
-    pub fn tick(&mut self, store: &Store, library: &mut [Track]) {
+    pub fn unavailable(&mut self, index: usize, fallback: Vec<Track>) {
+        let current = index == self.index;
+        if current {
+            self.halt("unavailable");
+        } else if let Some(session) = &mut self.local {
+            session.discard_preload();
+        }
+        if fallback.is_empty() {
+            self.queue.remove(index);
+        } else {
+            self.queue.truncate(index);
+            self.queue.extend(fallback);
+        }
+        if current {
+            if index < self.queue.len() {
+                let message = std::mem::take(&mut self.error);
+                self.select(index);
+                if self.error.is_empty() {
+                    self.error = message;
+                }
+            } else {
+                self.stop();
+            }
+        }
+    }
+    pub fn tick(&mut self, store: &Store, library: &mut [Track]) -> Option<usize> {
         let mut ended = self.spotify_tick();
         self.remote_tick();
         if self.current().is_none() {
-            return;
+            return None;
         }
         let now = Instant::now();
         if !self.paused && self.started != 0 {
@@ -232,7 +260,7 @@ impl Playback {
                 Err(e) => {
                     self.error = format!("Не удалось воспроизвести трек · {e}");
                     self.stop();
-                    return;
+                    return None;
                 }
             };
             for event in events {
@@ -244,6 +272,7 @@ impl Playback {
                         }
                     }
                     Event::Swapped(i) => {
+                        self.auto_radio_checked = false;
                         self.record("transition");
                         self.index = i;
                         self.pos = 0.;
@@ -261,6 +290,10 @@ impl Playback {
                         Err(e) => self.error = e.to_string(),
                     },
                     Event::Ended => ended = true,
+                    Event::Unavailable(index, message) => {
+                        self.error = message;
+                        return Some(index);
+                    }
                     Event::Error(e) => self.error = e,
                 }
             }
@@ -275,5 +308,6 @@ impl Playback {
                 self.radio = None;
             }
         }
+        None
     }
 }

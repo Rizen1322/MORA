@@ -37,26 +37,58 @@ impl Pcm {
 
     fn analyze(&self, cancelled: &AtomicBool) -> Result<Value> {
         let mut reader = self.file.reopen()?;
-        let mut analyzer = AnalysisAccumulator::new(self.seconds());
+        let mut analyzer = Analyzer::new(self.seconds(), cancelled);
         let mut buf = vec![0u8; CHUNK * 8];
-        let (mut l, mut r) = (vec![0.; CHUNK], vec![0.; CHUNK]);
         for offset in (0..self.frames).step_by(CHUNK) {
-            if cancelled.load(Ordering::Relaxed) {
-                bail!("cancelled")
-            }
-            let len = CHUNK.min(self.frames - offset);
-            reader.read_exact(&mut buf[..len * 8])?;
-            for (i, pair) in buf[..len * 8].chunks_exact(8).enumerate() {
-                l[i] = f32::from_le_bytes(pair[..4].try_into()?);
-                r[i] = f32::from_le_bytes(pair[4..].try_into()?);
-            }
-            analyzer
-                .push(&l[..len], &r[..len])
-                .map_err(anyhow::Error::msg)?;
+            let len = CHUNK.min(self.frames - offset) * 8;
+            reader.read_exact(&mut buf[..len])?;
+            analyzer.write_all(&buf[..len])?;
         }
-        analyzer
-            .finish_cancellable(&|| cancelled.load(Ordering::Relaxed))
+        analyzer.finish()
+    }
+}
+
+pub(super) struct Analyzer<'a> {
+    acc: AnalysisAccumulator,
+    cancelled: &'a AtomicBool,
+    l: Vec<f32>,
+    r: Vec<f32>,
+}
+impl<'a> Analyzer<'a> {
+    pub fn new(duration: f64, cancelled: &'a AtomicBool) -> Self {
+        Self {
+            acc: AnalysisAccumulator::new(duration),
+            cancelled,
+            l: vec![],
+            r: vec![],
+        }
+    }
+    pub fn finish(self) -> Result<Value> {
+        self.acc
+            .finish_cancellable(&|| self.cancelled.load(Ordering::Relaxed))
             .map_err(anyhow::Error::msg)
+    }
+}
+impl Write for Analyzer<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.l.clear();
+        self.r.clear();
+        for pair in buf.as_chunks::<8>().0 {
+            self.l
+                .push(f32::from_le_bytes(pair[..4].try_into().unwrap()));
+            self.r
+                .push(f32::from_le_bytes(pair[4..].try_into().unwrap()));
+        }
+        self.acc
+            .push(&self.l, &self.r)
+            .map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

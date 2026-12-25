@@ -1,5 +1,6 @@
 mod engine;
 mod pcm;
+mod scan;
 mod selection;
 use crate::{
     library::{Source, Track},
@@ -8,6 +9,7 @@ use crate::{
 use engine::Engine;
 use mora_audio::{arm::plan_to_armed, plan::normalization_gain};
 use pcm::{Pcm, Preparation, RATE, Update};
+pub use scan::Scan;
 use serde_json::{Value, json};
 use std::sync::{Arc, mpsc};
 
@@ -33,7 +35,6 @@ struct Deck {
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
     job: Preparation,
-    failed: bool,
 }
 impl Deck {
     fn new(index: usize, t: &Track, store: &Store) -> Self {
@@ -44,7 +45,6 @@ impl Deck {
             pcm: None,
             job: Preparation::start(t, cached.is_none(), &store.accounts),
             analysis: Arc::new(cached.unwrap_or_default()),
-            failed: false,
         }
     }
     fn gain(&self, settings: &Value) -> f64 {
@@ -64,6 +64,7 @@ pub enum Event {
     Transition(Value, Value),
     Ended,
     Error(String),
+    Unavailable(usize, String),
 }
 
 pub struct Session {
@@ -158,6 +159,12 @@ impl Session {
         for deck in self.decks.iter_mut().flatten() {
             deck.index -= count
         }
+    }
+    pub fn discard_preload(&mut self) {
+        let slot = 1 - self.front;
+        self.engine.command(json!({"cmd":"unload","deck":slot}));
+        self.decks[slot] = None;
+        self.reset_plan();
     }
     pub fn reset_plan(&mut self) {
         self.pending = None;
@@ -363,14 +370,8 @@ impl Session {
                         }
                     }
                     Update::Failed(e) => {
-                        d.failed = true;
-                        if slot == self.front {
-                            return Err(e);
-                        }
-                        out.push(Event::Error(format!(
-                            "Не удалось подготовить «{}» · {e}",
-                            t.title
-                        )));
+                        out.push(Event::Unavailable(d.index, format!("«{}» · {e}", t.title)));
+                        return Ok(out);
                     }
                 }
             }

@@ -33,6 +33,7 @@ enum Reply {
 struct Mora {
     page: Page,
     tracks: Vec<Track>,
+    scan: audio::Scan,
     store: store::Store,
     wave_settings: wave::Settings,
     choice: radio::Choice,
@@ -61,6 +62,13 @@ impl Mora {
                 error = format!("Профиль недоступен. Настройки не сохраняются · {e}");
                 store::Store::open(None).expect("in-memory profile")
             });
+        Self::from_store(store, error, std::env::args_os().skip(1).map(Into::into))
+    }
+    fn from_store(
+        store: store::Store,
+        mut error: String,
+        files: impl IntoIterator<Item = std::path::PathBuf>,
+    ) -> Self {
         let mut tracks = store.tracks().unwrap_or_else(|e| {
             error = format!("Ошибка чтения медиатеки · {e}");
             vec![]
@@ -70,14 +78,19 @@ impl Mora {
         let mut player = Playback::new(&settings);
         player.error = error;
         let wave_settings = serde_json::from_value(settings["wave"].clone()).unwrap_or_default();
-        tracks.extend(
-            std::env::args_os()
-                .skip(1)
-                .filter_map(|s| library::file(s.into())),
-        );
+        for t in files.into_iter().filter_map(library::file) {
+            if !tracks.iter().any(|x| x.id == t.id || x.source == t.source) {
+                tracks.push(t);
+            }
+        }
+        let mut scan = audio::Scan::default();
+        for track in &tracks {
+            scan.enqueue(track);
+        }
         let mut app = Self {
             page: Page::Home,
             tracks,
+            scan,
             wave_settings,
             choice: radio::Choice {
                 channel: serde_json::from_value(settings["waveSource"].clone()).unwrap_or_default(),
@@ -303,8 +316,24 @@ impl eframe::App for Mora {
         self.poll_yandex();
         self.poll();
         self.refill_wave();
-        self.player.tick(&self.store, &mut self.tracks);
+        if let Some(index) = self.player.tick(&self.store, &mut self.tracks) {
+            self.recover_unavailable(index);
+        }
         self.flush_history();
+        if self.scan.remaining() > 0 {
+            let decks = self
+                .player
+                .queue
+                .get(self.player.index..)
+                .unwrap_or_default();
+            if let Err(e) =
+                self.scan
+                    .tick(&mut self.tracks, &decks[..decks.len().min(2)], &self.store)
+            {
+                self.player.error = e.to_string();
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         let files = ctx.input(|i| i.raw.dropped_files.clone());
         for f in files {
             if let Some(track) = f.path.and_then(library::file) {
@@ -314,6 +343,7 @@ impl eframe::App for Mora {
                 if let Err(e) = self.store.remember(&track) {
                     self.player.error = e.to_string()
                 }
+                self.scan.enqueue(&track);
                 self.tracks.insert(0, track);
                 self.navigate(Page::Home)
             }

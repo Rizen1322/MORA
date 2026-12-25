@@ -80,7 +80,6 @@ impl Mora {
                 _ => offline,
             })
             .map(|t| t.id.clone())
-            .chain(queue.iter().rev().take(2).map(|t| t.id.clone()))
             .collect();
         let ctx = wave::Context {
             settings: &self.wave_settings,
@@ -208,6 +207,25 @@ impl Mora {
         self.player.start(vec![t], 0);
         self.player.radio = Some(Session::new(choice));
     }
+    pub fn recover_unavailable(&mut self, index: usize) {
+        let t = &self.player.queue[index];
+        let network = matches!(t.source, Source::Remote(..));
+        if !network && let Some(local) = self.tracks.iter_mut().find(|x| x.id == t.id) {
+            local.available = false;
+        }
+        let mut fallback = vec![];
+        if network && self.player.radio.is_some() {
+            fallback = self.local_wave(&self.player.queue[..index], true);
+            let session = self.player.radio.as_mut().unwrap();
+            session.retry = Instant::now() + RETRY;
+            session.pending = None;
+            session.loading = None;
+            if !fallback.is_empty() {
+                self.player.error.push_str(" · продолжаем локально");
+            }
+        }
+        self.player.unavailable(index, fallback);
+    }
     pub fn refill_wave(&mut self) {
         if self.player.current().is_none() {
             return;
@@ -215,9 +233,11 @@ impl Mora {
         let left = self.player.queue.len().saturating_sub(self.player.index);
         if self.player.radio.is_none()
             && self.wave_settings.continue_radio
+            && !self.player.auto_radio_checked
             && left == 1
             && !self.player.streaming()
         {
+            self.player.auto_radio_checked = true;
             self.player.radio = Some(Session::new(Choice::default()));
         }
         let Some(mut radio) = self.player.radio.take() else {
@@ -273,6 +293,7 @@ impl Mora {
                 let fallback = self.local_wave(&self.player.queue, true);
                 if fallback.is_empty() {
                     // A tiny library must not retry on every paint.
+                    self.player.auto_radio_checked = true;
                     return;
                 }
                 self.player.queue.extend(fallback);
@@ -313,5 +334,74 @@ impl Mora {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> Mora {
+        let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+        app.tracks = (0..2)
+            .map(|i| {
+                Track::new(
+                    i.to_string(),
+                    Source::File(format!("{i}.wav").into()),
+                    format!("Noise {i}"),
+                )
+            })
+            .collect();
+        app
+    }
+    #[test]
+    fn small_wave_recycles_without_repeating_the_current_track() {
+        let mut m = app();
+        let picks = m.local_wave(&m.tracks, false);
+        assert_eq!(picks.len(), 6);
+        for (i, t) in picks.iter().enumerate() {
+            assert_eq!(t.id, m.tracks[i % 2].id);
+        }
+        m.tracks[0].reaction = -1;
+        assert!(m.local_wave(&m.tracks, false).is_empty());
+    }
+    #[test]
+    fn failed_preload_preserves_playing_track_and_temporarily_switches_offline() {
+        let mut m = app();
+        let online = Track::new(
+            "remote".into(),
+            Source::Remote(Catalog::YouTube, "abcdefghijk".into()),
+            "Sample".into(),
+        );
+        m.player.start(vec![m.tracks[0].clone(), online.clone()], 0);
+        m.player.pos = 18.;
+        m.player.radio = Some(Session::new(Choice {
+            channel: Channel::Online,
+            ..Default::default()
+        }));
+        m.recover_unavailable(1);
+        assert_eq!(m.player.pos, 18.);
+        assert_eq!(m.player.current().unwrap().id, "0");
+        assert_eq!(m.player.queue[1].id, "1");
+        assert!(m.player.radio.as_ref().unwrap().retry > Instant::now());
+        m.player.start(vec![online], 0);
+        m.player.radio = Some(Session::new(Choice::default()));
+        m.recover_unavailable(0);
+        assert!(matches!(
+            m.player.current().unwrap().source,
+            Source::File(_)
+        ));
+        assert!(!m.player.paused);
+    }
+    #[test]
+    fn a_single_file_does_not_retry_radio_on_every_frame() {
+        let mut m = app();
+        m.tracks.truncate(1);
+        m.player.start(m.tracks.clone(), 0);
+        m.player.pos = 4.;
+        for _ in 0..10 {
+            m.refill_wave();
+        }
+        assert!(m.player.radio.is_none());
+        assert_eq!(m.player.queue.len(), 1);
     }
 }
