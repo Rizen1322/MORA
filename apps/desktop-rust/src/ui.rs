@@ -30,7 +30,7 @@ mod palette;
 use palette::*;
 mod appearance;
 
-fn label(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
+pub(crate) fn label(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
     line(ui, p, text, FontId::proportional(size), color, width);
 }
 fn control(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> Response {
@@ -44,11 +44,11 @@ fn control(ui: &mut Ui, r: Rect, key: impl std::hash::Hash, bg: Color32) -> Resp
     }
     response
 }
-fn glyph(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32) {
+pub(crate) fn glyph(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32) {
     ui.painter()
         .text(p, Align2::CENTER_CENTER, s, FontId::proportional(size), c);
 }
-fn rect(p: Pos2, w: f32, h: f32) -> Rect {
+pub(crate) fn rect(p: Pos2, w: f32, h: f32) -> Rect {
     Rect::from_min_size(p, vec2(w, h))
 }
 fn time(seconds: f32) -> String {

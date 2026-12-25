@@ -1,4 +1,5 @@
-> [MORA для ПК](apps/desktop-rust/README.md) работает на Rust. Ветка [old-build](https://github.com/Rizen1322/MORA/tree/old-build) сохраняет исходники 0.5.24.
+> **MORA для Windows работает на нативном Rust (`egui` + `Symphonia` + `mora-audio`)** — без Node.js, Tauri, Electron, WebView2 и тяжёлого FFmpeg-бандла.  
+> Ветка [`old-build`](https://github.com/Rizen1322/MORA/tree/old-build) сохраняет исходники прошлой версии `0.5.24`. Подробнее о десктопном клиенте — в [apps/desktop-rust/README.md](apps/desktop-rust/README.md).
 
 <div align="center">
 
@@ -6,9 +7,9 @@
 
 # MORA
 
-**Музыкальный плеер с DJ-сведением (AutoMix), персональной «Моей волной» и Hi-Res аудиодвижком**
+**Нативный музыкальный плеер на Rust с AutoMix DJ-сведением, «Моей волной», локальной библиотекой и iOS-клиентом**
 
-*Desktop music player built with Rust, egui, and 26 intelligent AutoMix DJ transitions*
+*Native Rust + egui desktop music player with 26 AutoMix DJ transitions, Symphonia audio engine, and iOS companion*
 
 <p>
   <a href="https://github.com/Rizen1322/MORA/releases/latest">
@@ -22,11 +23,7 @@
   <img src="https://img.shields.io/badge/UI-RU%20%2F%20EN-6366f1?style=for-the-badge" alt="Languages RU / EN" />
 </p>
 
-**[Скачать](#-скачать) · [Возможности](#-возможности) · [Галерея](#-галерея) · [Кастомизация](#-кастомизация-и-оформление) · [AutoMix](#-automix-и-dj-переходы) · [Архитектура](#-архитектура) · [Сборка](#-быстрый-старт-и-сборка)**
-
-<br />
-
-<img src="docs/screenshots/v0.5.6/home.png" alt="MORA 0.5.6 для Windows, главная с медиатекой и рекомендациями" width="100%" />
+**[Скачать](#-скачать) · [Почему Rust](#-нативный-rust-против-0524) · [Возможности](#-возможности) · [Кастомизация и ИИ](#-кастомизация-и-ии-стили) · [Архитектура](#-архитектура) · [Сборка](#-сборка-из-исходников)**
 
 </div>
 
@@ -35,8 +32,20 @@
 ## 📥 Скачать
 
 > [!TIP]
-> Готовый установщик для Windows (`MORA-Setup-<версия>.exe`) доступен в разделе **[GitHub Releases](https://github.com/Rizen1322/MORA/releases/latest)**.  
-> Плеер работает без Node.js, Tauri, Electron и WebView2. В установщик входят FFmpeg и yt-dlp. Приложение проверяет размер и SHA-512 пакета перед обновлением.
+> Готовый установщик для Windows (`MORA-Setup-<версия>.exe`, ~28 МиБ) доступен в **[GitHub Releases](https://github.com/Rizen1322/MORA/releases/latest)**.  
+> - **Автообновление:** клиент проверяет `latest.yml`, скачивает установщик в фоне с проверкой **SHA-512** и предлагает перезапуск в один клик. Пользователи `0.5.24` (Tauri) обновляются на нативную ветку автоматически.  
+> - **Совместимость данных:** при переходе с `0.5.24` медиатека (`automix.sqlite`), плейлисты, лайки, история и настройки читаются на месте без потери данных.
+
+---
+
+## ⚡ Нативный Rust против `0.5.24`
+
+| Показатель (Windows x64) | `0.5.24` (Tauri + Node + WebView2) | `0.6.x` (Native Rust + egui) | Разница |
+|---|---:|---:|---|
+| **Память в простое** | 308,7 МиБ (дерево процессов) | **51,5 МиБ** (1 процесс) | **−83% (−6×)** |
+| **Память в трее** | — | **47,3 МиБ** | — |
+| **30 открытий плеера (PSS / FD)** | 825,5 МиБ / 407 FD | **156,3 МиБ / 22 FD** | **−81% / −95% FD** |
+| **Размер установщика** | 96,46 МиБ | **~27,9 МиБ** | **−71%** |
 
 ---
 
@@ -47,39 +56,37 @@
     <td width="50%" valign="top">
       <h3>🎛️ AutoMix и 26 DJ-переходов</h3>
       <ul>
-        <li><strong>Умный планировщик <code>TransitionPlan</code></strong> — подбирает метод, точки входа/выхода, сдвиг темпа и кривые автоматизации по BPM, фразам, энергии и тональности.</li>
-        <li><strong>26 фирменных стилей DJ Lab</strong> — сведение по битам с tempo glide, 3-полосный LR4-изолятор (250 Гц), моно-бас (&lt;120 Гц), DJ Drop, замедляющееся эхо, эхо-дроп, фильтр-чоппер.</li>
-        <li><strong>Бит-гейт и вариации</strong> — ритмический gate-срез с авто-панорамой и две 4-тактовые ступенчатые схемы: <em>«вокал → бит»</em> и <em>«бит → вокал»</em>.</li>
-        <li><strong>«Умный вход»</strong> — пропуск затяжных интро (0–75 сек) или режим «Сохранять начало» для альбомов и любимых треков.</li>
+        <li><strong>Умный планировщик</strong> — подбирает метод, точки входа/выхода, сдвиг темпа и кривые автоматизации по BPM, фразам, энергии и тональности.</li>
+        <li><strong>26 стилей DJ Lab</strong> — сведение по битам с tempo glide, 3-полосный LR4-изолятор, моно-бас, DJ Drop, эхо-переходы, бит-гейт и фильтр-чоппер.</li>
+        <li><strong>«Умный вход»</strong> — пропуск затяжных интро (0–75 с) или режим сохранения начала для альбомов и любимых треков.</li>
+        <li><strong>Экспорт микса</strong> — сохранение сведённого микса или альбома нативно в WAV (и в MP3/M4A при наличии <code>ffmpeg</code> в <code>PATH</code>).</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🌊 Моя волна и источники</h3>
+      <h3>🌊 Источники и Моя волна</h3>
       <ul>
-        <li><strong>Персональная «Моя волна»</strong> — бесконечный микс по медиатеке и Яндекс Музыке с настройкой энергии, характера подборки и защитой от дизлайков.</li>
-        <li><strong>Работа без аккаунтов</strong> — поиск и воспроизведение публичных треков <strong>YouTube Music</strong>, <strong>YouTube</strong> и <strong>SoundCloud</strong>, онлайн-радио и офлайн-кэш.</li>
-        <li><strong>Яндекс Музыка и Spotify</strong> — полный каталог артистов, волна, лайки, подмена на восстановленные записи и импорт плейлистов из Spotify, Apple Music и файлов.</li>
-        <li><strong>Гибкая медиатека</strong> — локальные папки, дедупликация, версии треков, история, плейлисты и перенос базы.</li>
+        <li><strong>Яндекс Музыка</strong> — Моя волна с тонкой настройкой, любимые треки, плейлисты, синхронизация лайков/дизлайков и <strong>«Восстановленные треки»</strong> (каталоги <code>FckCensorData</code> / <code>FkCensorData</code> с фоновым кэшем и откатом).</li>
+        <li><strong>Spotify, YouTube Music, SoundCloud, Subsonic / Navidrome</strong> — поиск, стриминг, импорт плейлистов и офлайн-кэш.</li>
+        <li><strong>Локальная медиатека</strong> — папки с автосканированием, анализ BPM/тональности/громкости, дедупликация и умные плейлисты.</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🔊 Звук, тексты и DSP</h3>
+      <h3>🔊 Звук, тексты и iOS</h3>
       <ul>
-        <li><strong>Нативный Rust-аудиодвижок</strong> — раздельная регулировка скорости и высоты тона (WSOLA с защитой атак), точный счётчик сэмплов, лимитер без клиппинга.</li>
-        <li><strong>10-полосный эквалайзер</strong> — пресеты, баланс, моно-режим и автоматический запас по усилению (auto-headroom) поверх переходов AutoMix.</li>
-        <li><strong>Синхронизированные тексты</strong> — поиск по LRCLIB и NetEase с очисткой служебных метаданных и режимом караоке на весь экран.</li>
-        <li><strong>Hi-Res форматы</strong> — FLAC, WAV, ALAC, MP3, AAC/M4A, OGG/Opus, WavPack и другие форматы через нативный декодер и FFmpeg.</li>
+        <li><strong>Symphonia + WSOLA</strong> — нативное декодирование FLAC, WAV, ALAC, MP3, AAC/M4A, OGG/Opus, MKV; раздельная скорость и высота тона, лимитер и 10-полосный эквалайзер.</li>
+        <li><strong>Синхронизированные тексты</strong> — поиск по Яндекс Музыке, LRCLIB и NetEase с редактором таймингов и полноэкранным караоке.</li>
+        <li><strong>MORA для iOS</strong> — нативный клиент в <a href="apps/ios"><code>apps/ios</code></a> и <a href="apps/mobile"><code>apps/mobile</code></a> на общем аудиоядре <code>packages/audio-rust</code>.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🔌 Экосистема и интеграции</h3>
+      <h3>🔌 Комнаты, Discord и RU / EN</h3>
       <ul>
-        <li><strong>MCP-сервер</strong> — встроенный Model Context Protocol для AI-ассистентов: поиск, управление очередью, playback и «собери сет по настроению».</li>
-        <li><strong>Скробблинг</strong> — нативная интеграция с <strong>Last.fm</strong> и <strong>ListenBrainz</strong> (Now Playing + отложенная очередь при офлайне).</li>
-        <li><strong>Авто-тегирование</strong> — параллельный поиск метаданных и обложек высокого разрешения через <strong>MusicBrainz</strong> и <strong>YT Music</strong> в один клик.</li>
-        <li><strong>Discord Rich Presence &amp; i18n</strong> — отображение текущего трека и стиля AutoMix в Discord, полный интерфейс на <strong>русском и английском (RU / EN)</strong>.</li>
+        <li><strong>Совместное прослушивание</strong> — комнаты через LAN или Relay-сервер с быстрым поллингом (500 мс), мгновенной доводкой позиции после загрузки и фильтром RTT-всплесков.</li>
+        <li><strong>Discord Rich Presence и голосовой бот</strong> — отображение обложки трека (с авто-поиском через iTunes / Deezer) и трансляция локальных треков в голосовой канал (<code>discord-voice</code>).</li>
+        <li><strong>Last.fm &amp; ListenBrainz</strong> — нативный скробблинг с офлайн-очередью.</li>
+        <li><strong>RU / EN локализация</strong> — автоопределение языка ОС или ручное переключение в настройках.</li>
       </ul>
     </td>
   </tr>
@@ -87,58 +94,14 @@
 
 ---
 
-## 📸 Галерея
+## 🎨 Кастомизация и ИИ-стили
 
-На скриншотах MORA 0.5.6 для Windows с отдельной медиатекой из реальных записей.
+Редактор оформления (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>,</kbd>) позволяет менять весь внешний вид плеера в реальном времени:
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/v0.5.6/wave.png" alt="Моя волна с настройками и очередью" width="100%" />
-      <br /><sub><strong>Моя волна</strong> — настройки подбора, текущий трек и очередь. Кнопка «Настроить волну» на Главной открывает этот экран.</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/v0.5.6/player.png" alt="Полный плеер с обложкой и следующим треком" width="100%" />
-      <br /><sub><strong>Полный плеер</strong> — обложка, управление воспроизведением и карточка следующего трека.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/v0.5.6/appearance.png" alt="Редактор оформления с пресетами фоновых эффектов" width="100%" />
-      <br /><sub><strong>Оформление</strong> — фон из цветов обложки, спектр, «Северное сияние» и другие пресеты.</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/v0.5.6/library.png" alt="Медиатека с реальными записями и результатами анализа" width="100%" />
-      <br /><sub><strong>Медиатека</strong> — поиск по трекам, альбомам и артистам, анализ темпа и тональности.</sub>
-    </td>
-  </tr>
-</table>
-
-Записи из Wikimedia Commons. [The Entertainer](https://commons.wikimedia.org/wiki/File:The_Entertainer_-_Scott_Joplin.ogg) · [Maple Leaf Rag](https://commons.wikimedia.org/wiki/File:Maple_Leaf_Rag.ogg) · [Gymnopédie No. 1](https://commons.wikimedia.org/wiki/File:Gymnopedie_No._1..ogg) · [Clair de lune](https://commons.wikimedia.org/wiki/File:Clair_de_Lune_by_Claude_Debussy_(1905,_piano_solo).opus)
-
-Иллюстрации для тестовой медиатеки. [Обложка The Entertainer](https://commons.wikimedia.org/wiki/File:EntertainerJoplinCover.JPEG) · [Обложка Maple Leaf Rag](https://commons.wikimedia.org/wiki/File:Maple_Leaf_Rag_1st_ed_b.jpg) · [Клод Моне, «Впечатление. Восход солнца»](https://commons.wikimedia.org/wiki/File:Claude_Monet,_Impression,_soleil_levant.jpg)
-
----
-
-## 🎨 Кастомизация и оформление
-
-Интерфейс MORA полностью настраивается под себя прямо из раздела **Настройки → Оформление и язык → Своё оформление** (или горячей клавишей <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>,</kbd>):
-
-- **4 встроенные темы:** классическая **Тёмная** (по умолчанию), **AMOLED Чёрная** для OLED-экранов, **Динамическая обложка** (адаптивная палитра под текущий трек) и **Светлая**.
-- **Визуальный редактор стилей:** готовые пресеты плеера (*MORA Studio*, *Чистая полоса*, *Винил-клуб*, *Минимал*), 5 семейств шрифтов отдельно для интерфейса и заголовков плеера, настройка скругления карточек и обложек, выбор стиля шкалы прогресса (полоса, waveform, тонкая линия) и акцентного цвета с историей Undo/Redo и режимом быстрого предпросмотра.
-- **Конструктор макета (Drag & Drop):** изменение порядка и скрытие отдельных блоков на главном экране и в полноэкранном плеере.
-- **Свой CSS, JSON и AI-промпт:** встроенный редактор пользовательского CSS и CSS-переменных с проверкой синтаксиса, импорт и экспорт тем в JSON, а также готовый шаблон промпта для генерации тем с помощью AI-ассистентов.
-- **Единые настройки и язык:** боковая навигация по категориям во всех вкладках (*Основные*, *AutoMix*, *Интеграции*), настраиваемые горячие клавиши и мгновенное переключение **Русский / English**.
-
----
-
-## 🎧 AutoMix и DJ-переходы
-
-Ядро [`packages/core`](packages/core) анализирует каждый трек без внешних системных зависимостей:
-
-- **MIR-анализ:** BPM (с проверкой half/double), сетка долей и фраз (4/4), тональность, громкость BS.1770, тишина в начале/конце, профиль середины и баса.
-- **Методы сведения:** плавный сдвиг темпа обеих дек (*tempo glide*, до ±12% по умолчанию), переходный темп-мост, **DJ Drop**, эхо-переходы, **Бит-гейт** (классический срез и ступенчатые варианты *«вокал → бит»* / *«бит → вокал»*), фильтр-чоппер, адаптивный кроссфейд и *gapless* для альбомов.
-- **Управление в реальном времени:** настройки применяются даже к уже подготовленной паре, первое нажатие «Следующий» может запускать короткое сведение с текущей секунды, а перемотка во время наложения сохраняет затухание второй деки.
+- **4 темы:** Тёмная, AMOLED Чёрная, Динамическая (по цветам обложки) и Светлая.
+- **Конструктор макета (Drag & Drop):** перестановка и скрытие блоков на Главной, в Моей волне, полном плеере, боковом меню и нижней панели, 9 анимированных фонов плеера.
+- **CSS / JSON V2 и промпт для нейросети:** парсер CSS поддерживает `#hex`, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `var(--token)`, `px`/`rem`/`em` и markdown-блоки (```` ```css ```` / ```` ```json ````). В редакторе есть кнопка копирования готового **промпта для нейросети** (с опцией прикрепить текущий профиль) и кнопка **«Проверить»** с диагностикой.
+- **Виджеты:** текстовые виджеты на Главную, в плеер и док с готовым промптом для генерации через ИИ.
 
 ---
 
@@ -146,71 +109,34 @@
 
 | Модуль | Назначение |
 | --- | --- |
-| [`packages/core`](packages/core) | Pure TypeScript DSP/MIR-ядро: анализ ритма/тональности/громкости, планировщик `TransitionPlan`, 2-дековый микшер, 26 DJ Lab стилей, рекомендатель «Моей волны». |
-| [`apps/server`](apps/server) | Fastify + версионированная `node:sqlite` + worker threads: импорт, метаданные, авто-тегирование (MusicBrainz / YT Music), тексты, Last.fm / ListenBrainz, адаптеры каталогов и MCP-сервер. |
-| [`apps/web`](apps/web) | React + Vite + Zustand: интерфейс для браузера и локальной сети, RU/EN i18n, редактор переходов и AudioWorklet-микшер для браузера. |
-| [`apps/desktop-rust`](apps/desktop-rust) | Нативная MORA на Rust, интерфейс egui, аудиодвижок, интеграции и обновления. |
-| [`apps/desktop-tauri`](apps/desktop-tauri) | Клиент 0.5.24 и проверка совместимости установщиков. |
-| `crates/` / `audio-rust` | Нативный аудиодвижок на Rust, декодер форматов и сетевой слой без GIL и задержек браузера. |
+| [`apps/desktop-rust`](apps/desktop-rust) | Основное десктопное приложение MORA на Rust + `egui`: UI, воспроизведение, локализация, комнаты, Discord, автообновление. |
+| [`packages/audio-rust`](packages/audio-rust) | Нативное аудиоядро: MIR-анализ (BPM, фразы, тональность, LUFS), планировщик переходов и 2-дековый микшер. |
+| [`packages/decoder-rust`](packages/decoder-rust) | Потоковый декодер форматов поверх `symphonia`. |
+| [`apps/ios`](apps/ios) · [`apps/mobile`](apps/mobile) | Нативное приложение MORA для iOS. |
+| [`apps/desktop-tauri`](apps/desktop-tauri) · [`apps/desktop`](apps/desktop) | Конфигурация NSIS-установщика и проверка совместимости обновлений с `0.5.24`. |
+| Ветка [`old-build`](https://github.com/Rizen1322/MORA/tree/old-build) | Архивная версия `0.5.24` (Tauri + Node.js + React). |
 
 > [!NOTE]
-> Медиатека Windows-приложения хранится в `%LOCALAPPDATA%\MORA\data`; прежнюю папку (`data-dev`) можно перенести прямо в **Настройки → Перенести медиатеку**. Каталог `apps/desktop` содержит только упаковочные скрипты и утилиты сборки для Tauri.
+> Профиль Windows хранится в `%LOCALAPPDATA%\MORA\data` (`native.sqlite`, при наличии `automix.sqlite` читается в режиме read-only).
 
 ---
 
-## 🚀 Быстрый старт и сборка
+## 🛠️ Сборка из исходников
 
-### Spotify в MORA для Windows
+Требуются: **Rust** (edition 2024), **CMake** (для `opus` в фиче `discord-voice`) и **Node.js ≥ 22** (только для сборки NSIS-установщика).
 
-1. Откройте **Источники → Spotify** в MORA.
-2. Создайте приложение в [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) с доступом **Web API** и **Web Playback SDK**. В Redirect URIs добавьте адрес, который показывает MORA.
-3. Скопируйте Client ID из настроек приложения в MORA. Нажмите **Войти в Spotify** и подтвердите доступ к аккаунту Premium в браузере.
+```powershell
+# Запуск тестов
+$env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+cargo test --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
 
-В **Моей волне** выберите источник **Spotify**. Подборка показывает треки, которые Spotify вернул как ваши самые часто слушаемые за последние недели. На главной в **Для тебя** появятся плейлисты из библиотеки Spotify. Любимые треки и доступные плейлисты по ссылке можно импортировать в плейлист MORA целиком. Воспроизведение Spotify работает без AutoMix.
-
-### Веб-сервер и режим разработки (Windows, macOS, Linux)
-
-Требуются **Node.js ≥ 22.13** и `ffmpeg` / `ffprobe` в `PATH` (или в `.env`):
-
-```bash
-git clone https://github.com/Rizen1322/MORA.git
-cd MORA
-
-npm ci
-npm run demo:tracks   # синтетические демо-треки → examples/library
-npm run build
-npm start             # откройте http://localhost:4730
+# Релизная сборка Windows-бинарника (LTO + strip)
+cargo build --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
 ```
 
-Для разработки с hot-reload:
+Сборка NSIS-установщика:
 
-```bash
-npm run dev           # backend :4730 + Vite :5173
-npm run typecheck     # проверка типов по всему монорепозиторию
-npm test              # полный набор тестов
+```powershell
+npm ci --ignore-scripts
+node apps/desktop-rust/package-windows.mjs <каталог-с-MORA.exe> <каталог-ресурсов-с-yt-dlp>
 ```
-
-### Нативный клиент для ПК
-
-Установите стабильный Rust, компилятор C/C++ и CMake. [Системные зависимости и перенос профиля](apps/desktop-rust/README.md).
-
-```bash
-cargo build --release --locked --features discord-voice --manifest-path apps/desktop-rust/Cargo.toml
-```
-
----
-
-## 📚 Документация и релизы
-
-- **Сборка десктопа** [`apps/desktop-rust/README.md`](apps/desktop-rust/README.md)
-- **Релизы и список изменений:** **[GitHub Releases](https://github.com/Rizen1322/MORA/releases)**
-
-### 📱 Доступ с телефона и локальная сеть
-
-Веб-интерфейс адаптирован для мобильных экранов: достаточно запустить сервер с `HOST=0.0.0.0` и `ACCESS_TOKEN` для доступа по локальной сети (с поддержкой MediaSession на экране блокировки). Нативный клиент для iOS развивается в отдельной ветке `ios`.
-
----
-
-## 📄 Лицензии
-
-Собственный код проекта распространяется под лицензией проекта. Основные открытые зависимости: React, Vite, Fastify, music-metadata, zustand, Phosphor Icons (MIT), шрифты Inter и Oswald (SIL OFL), коэффициенты K-фильтра по схеме libebur128 (MIT), необязательный Hybrid Demucs (MIT). GPL/AGPL-аудиобиблиотеки (Mixxx, Essentia, Rubber Band) в кодовую базу не включаются; системный FFmpeg используется как внешний бинарный инструмент.

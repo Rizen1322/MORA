@@ -411,26 +411,42 @@ impl Mora {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
-            if action(
-                ui,
-                crate::i18n::tr("Версия", "Version"),
-                &version,
-                crate::i18n::tr("Скопировать", "Copy"),
-                true,
-            ) {
-                ui.ctx().copy_text(version);
-            }
+            setting(ui, crate::i18n::tr("Версия", "Version"), &version, 0.);
             #[cfg(windows)]
-            if crate::update::Updates::installed()
-                && action(
+            if crate::update::Updates::installed() {
+                if toggle(
+                    ui,
+                    crate::i18n::tr("Автоматическое обновление", "Automatic updates"),
+                    crate::i18n::tr(
+                        "Автоматически проверять и загружать новые версии в фоне.",
+                        "Automatically check for and download new versions in the background.",
+                    ),
+                    &mut self.auto_update,
+                    true,
+                ) {
+                    self.updates.auto_update = self.auto_update;
+                    changed = true;
+                }
+                let status = self.updates.status_text();
+                if action(
                     ui,
                     crate::i18n::tr("Обновления", "Updates"),
-                    self.updates.message,
-                    crate::i18n::tr("Проверить", "Check"),
-                    true,
-                )
-            {
-                self.updates.check();
+                    &status,
+                    self.updates.action_label(),
+                    !self.updates.is_busy(),
+                ) && self.updates.trigger_action(ui.ctx())
+                {
+                    self.tray = None;
+                }
+                if let Some(frac) = self.updates.progress_fraction() {
+                    let c = palette(ui.ctx());
+                    let rail = row(ui, ui.available_width(), 4.);
+                    ui.painter().rect_filled(rail, 2, c.control);
+                    let mut fill = rail;
+                    fill.max.x = fill.min.x + rail.width() * frac.clamp(0., 1.);
+                    ui.painter().rect_filled(fill, 2, c.accent);
+                    ui.add_space(6.);
+                }
             }
         });
         group(ui, crate::i18n::tr("Знакомство с MORA", "Getting started"), |ui| {

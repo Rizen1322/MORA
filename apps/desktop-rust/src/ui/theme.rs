@@ -130,7 +130,7 @@ pub(super) fn line(ui: &Ui, p: Pos2, text: &str, font: FontId, color: Color32, w
         .galley(p - vec2(0., galley.size().y / 2.), galley, color);
 }
 
-pub(super) fn bold(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
+pub(crate) fn bold(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
     line(ui, p, text, font("bold", size), color, width);
 }
 pub(super) fn medium(ui: &Ui, p: Pos2, text: &str, size: f32, color: Color32, width: f32) {
@@ -248,7 +248,7 @@ pub(super) fn card(ui: &Ui, r: Rect, hover: bool) {
     );
 }
 
-pub(super) fn row(ui: &mut Ui, w: f32, h: f32) -> Rect {
+pub(crate) fn row(ui: &mut Ui, w: f32, h: f32) -> Rect {
     ui.allocate_space(vec2(w, h)).1
 }
 
@@ -497,7 +497,7 @@ pub(super) fn accent_fill(ui: &Ui, r: Rect, radius: u8, hover: f32) {
     ui.painter().add(Shape::mesh(mesh));
 }
 
-pub(super) fn solid_button(
+pub(crate) fn solid_button(
     ui: &Ui,
     r: Rect,
     id: &str,

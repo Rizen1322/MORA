@@ -256,7 +256,7 @@ impl Palette {
         });
     }
 }
-pub(super) fn palette(ctx: &Context) -> Palette {
+pub(crate) fn palette(ctx: &Context) -> Palette {
     ctx.data(|d| d.get_temp(Id::new("mora-palette")))
         .unwrap_or_else(|| Mode::Dark.palette(Color32::BLACK))
 }

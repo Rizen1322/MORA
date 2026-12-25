@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 const LIMIT: u64 = 400 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Release {
     version: String,
     file: String,
@@ -66,14 +66,31 @@ pub use windows::Updates;
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use eframe::egui::{self, Context, ViewportCommand};
+    use crate::i18n::tr;
+    use crate::ui::{
+        bold, glyph, label,
+        palette::palette,
+        rect,
+        theme::{row, solid_button},
+    };
+    use eframe::egui::{self, Color32, Context, Frame, Id, Key, Modifiers, Modal, Stroke, ViewportCommand, epaint, vec2};
+    use egui_phosphor::regular as icon;
     use sha2::{Digest, Sha512};
-    use std::{io::Write, path::PathBuf, time::Duration};
+    use std::{
+        io::Write,
+        path::PathBuf,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+        time::Duration,
+    };
 
     const FEED: &str = "https://github.com/Rizen1322/MORA/releases/latest/download/";
+
     enum Ready {
         Checked(Option<Release>),
-        Downloaded(tempfile::TempPath),
+        Downloaded(String, tempfile::TempPath),
     }
 
     async fn get(url: String) -> Result<reqwest::Response> {
@@ -117,7 +134,7 @@ mod windows {
         )?))
     }
 
-    async fn download(r: Release) -> Result<Ready> {
+    async fn download(r: Release, progress: Arc<AtomicU64>) -> Result<Ready> {
         let mut response = get(format!(
             "https://github.com/Rizen1322/MORA/releases/download/v{}/{}",
             r.version, r.file
@@ -134,18 +151,41 @@ mod windows {
             ensure!(size <= r.bytes);
             digest.update(&chunk);
             tmp.write_all(&chunk)?;
+            progress.store(size, Ordering::Relaxed);
         }
         ensure!(size == r.bytes && digest.finalize()[..] == r.hash);
         tmp.as_file().sync_all()?;
-        Ok(Ready::Downloaded(tmp.into_temp_path()))
+        Ok(Ready::Downloaded(r.version, tmp.into_temp_path()))
     }
 
-    #[derive(Default)]
+    enum State {
+        Idle,
+        Checking,
+        UpToDate,
+        Downloading(u64),
+        ReadyToInstall(String, tempfile::TempPath),
+        Available(Release),
+        Failed,
+    }
+
     pub struct Updates {
+        pub auto_update: bool,
         pending: Option<tokio::task::JoinHandle<Result<Ready>>>,
-        release: Option<Release>,
-        pub message: &'static str,
+        progress: Arc<AtomicU64>,
+        state: State,
         show: bool,
+    }
+
+    impl Default for Updates {
+        fn default() -> Self {
+            Self {
+                auto_update: true,
+                pending: None,
+                progress: Arc::new(AtomicU64::new(0)),
+                state: State::Idle,
+                show: false,
+            }
+        }
     }
 
     impl Updates {
@@ -156,78 +196,265 @@ mod windows {
                 .is_some_and(|p| p.join("Uninstall MORA.exe").is_file())
         }
 
+        pub fn is_busy(&self) -> bool {
+            matches!(self.state, State::Checking | State::Downloading(_))
+        }
+
+        pub fn progress_fraction(&self) -> Option<f32> {
+            if let State::Downloading(total) = self.state
+                && total > 0
+            {
+                let done = self.progress.load(Ordering::Relaxed).min(total);
+                Some((done as f64 / total as f64) as f32)
+            } else {
+                None
+            }
+        }
+
+        pub fn status_text(&self) -> String {
+            match &self.state {
+                State::Idle => tr(
+                    "Проверка обновлений на GitHub Releases",
+                    "Check for updates on GitHub Releases",
+                )
+                .into(),
+                State::Checking => tr("Проверяем обновления…", "Checking for updates…").into(),
+                State::UpToDate => {
+                    tr("Установлена последняя версия", "You are on the latest version").into()
+                }
+                State::Downloading(total) => {
+                    let done = self.progress.load(Ordering::Relaxed).min(*total);
+                    let pct = if *total > 0 {
+                        (done * 100 / *total).min(100)
+                    } else {
+                        0
+                    };
+                    format!(
+                        "{} {pct}%",
+                        tr("Загружаем обновление…", "Downloading update…")
+                    )
+                }
+                State::ReadyToInstall(v, _) => format!(
+                    "{} {v}",
+                    tr(
+                        "Готово к установке · версия",
+                        "Ready to install · version"
+                    )
+                ),
+                State::Available(r) => format!(
+                    "{} {} · {} {}",
+                    tr("Доступна версия", "Version available"),
+                    r.version,
+                    r.bytes.div_ceil(1_000_000),
+                    tr("МБ", "MB")
+                ),
+                State::Failed => tr(
+                    "Не удалось обновить MORA. Проверьте подключение и повторите попытку.",
+                    "Failed to update MORA. Check your connection and try again.",
+                )
+                .into(),
+            }
+        }
+
+        pub fn action_label(&self) -> &'static str {
+            match &self.state {
+                State::ReadyToInstall(_, _) => tr("Установить", "Install"),
+                State::Available(_) => tr("Скачать", "Download"),
+                State::Checking => tr("Проверка…", "Checking…"),
+                State::Downloading(_) => tr("Загрузка…", "Downloading…"),
+                _ => tr("Проверить", "Check"),
+            }
+        }
+
         pub fn check(&mut self) {
             if self.pending.is_some() {
                 return;
             }
-            self.message = "Проверяем обновления…";
+            self.state = State::Checking;
             self.pending = Some(tokio::spawn(check()));
         }
 
-        pub fn poll(&mut self, ctx: &Context) -> bool {
-            let failed = "Не удалось обновить MORA. Проверьте подключение и повторите попытку.";
-            if let Some(task) = &mut self.pending {
-                ctx.request_repaint_after(Duration::from_millis(250));
-                if task.is_finished() {
-                    let result =
-                        tokio::runtime::Handle::current().block_on(self.pending.take().unwrap());
-                    self.message = failed;
-                    match result {
-                        Ok(Ok(Ready::Checked(release))) => {
-                            self.show = release.is_some();
-                            self.message = if self.show {
-                                "Доступна новая версия"
-                            } else {
-                                "Установлена последняя версия"
-                            };
-                            self.release = release;
-                        }
-                        Ok(Ok(Ready::Downloaded(path))) => {
-                            if std::process::Command::new(&path)
-                                .args(["--updated", "/S", "--force-run"])
-                                .spawn()
-                                .is_ok()
-                            {
-                                let _ = path.keep();
-                                ctx.send_viewport_cmd(ViewportCommand::Close);
-                                return true;
-                            }
-                            self.show = true;
-                        }
-                        _ => {}
+        fn start_download(&mut self, release: Release) {
+            let total = release.bytes;
+            self.progress.store(0, Ordering::Relaxed);
+            self.state = State::Downloading(total);
+            self.pending = Some(tokio::spawn(download(release, self.progress.clone())));
+        }
+
+        pub fn trigger_action(&mut self, ctx: &Context) -> bool {
+            let ready = std::mem::replace(&mut self.state, State::Idle);
+            match ready {
+                State::ReadyToInstall(v, path) => {
+                    if launch_installer(&path) {
+                        let _ = path.keep();
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        return true;
                     }
+                    self.state = State::ReadyToInstall(v, path);
                 }
-            }
-            if self.show
-                && let Some(r) = &self.release
-            {
-                let mut install = false;
-                egui::Window::new("Обновление MORA")
-                    .collapsible(false)
-                    .resizable(false)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                    .show(ctx, |ui| {
-                        ui.label(format!(
-                            "Доступна версия {} · {} МБ",
-                            r.version,
-                            r.bytes.div_ceil(1_000_000)
-                        ));
-                        ui.label("После загрузки MORA перезапустится.");
-                        ui.horizontal(|ui| {
-                            install = ui.button("Скачать и установить").clicked();
-                            if ui.button("Позже").clicked() {
-                                self.show = false;
-                            }
-                        });
-                    });
-                if install {
-                    self.show = false;
-                    self.message = "Загружаем и проверяем установщик…";
-                    self.pending = Some(tokio::spawn(download(self.release.take().unwrap())));
+                State::Available(r) => {
+                    self.start_download(r);
+                }
+                other => {
+                    self.state = other;
+                    self.check();
                 }
             }
             false
         }
+
+        pub fn poll(&mut self, ctx: &Context) -> bool {
+            if let Some(task) = &mut self.pending {
+                ctx.request_repaint_after(Duration::from_millis(120));
+                if task.is_finished() {
+                    let result =
+                        tokio::runtime::Handle::current().block_on(self.pending.take().unwrap());
+                    match result {
+                        Ok(Ok(Ready::Checked(Some(release)))) => {
+                            if self.auto_update {
+                                self.start_download(release);
+                            } else {
+                                self.state = State::Available(release);
+                                self.show = true;
+                            }
+                        }
+                        Ok(Ok(Ready::Checked(None))) => {
+                            self.state = State::UpToDate;
+                        }
+                        Ok(Ok(Ready::Downloaded(version, path))) => {
+                            self.state = State::ReadyToInstall(version, path);
+                            self.show = true;
+                        }
+                        _ => {
+                            self.state = State::Failed;
+                        }
+                    }
+                }
+            }
+            if !self.show {
+                return false;
+            }
+            let (title, subtitle, primary_label, can_install) = match &self.state {
+                State::ReadyToInstall(v, _) => (
+                    tr("Обновление готово к установке", "Update ready to install"),
+                    format!(
+                        "{} {v}. {}",
+                        tr("Загружена MORA", "Downloaded MORA"),
+                        tr(
+                            "После подтверждения MORA перезапустится и сохранит медиатеку.",
+                            "MORA will restart and keep your library."
+                        )
+                    ),
+                    tr("Установить и перезапустить", "Install and restart"),
+                    true,
+                ),
+                State::Available(r) => (
+                    tr("Доступно обновление MORA", "MORA update available"),
+                    format!(
+                        "{} {} ({} {}). {}",
+                        tr("Доступна версия", "Version"),
+                        r.version,
+                        r.bytes.div_ceil(1_000_000),
+                        tr("МБ", "MB"),
+                        tr(
+                            "После загрузки MORA перезапустится.",
+                            "MORA will restart after download."
+                        )
+                    ),
+                    tr("Скачать и установить", "Download and install"),
+                    false,
+                ),
+                _ => {
+                    self.show = false;
+                    return false;
+                }
+            };
+
+            let c = palette(ctx);
+            let width = (ctx.screen_rect().width() - 40.).clamp(280., 430.);
+            let frame = Frame::NONE
+                .fill(c.bg)
+                .corner_radius(22)
+                .shadow(epaint::Shadow {
+                    offset: [0, 24],
+                    blur: 64,
+                    spread: 0,
+                    color: Color32::from_black_alpha(153),
+                })
+                .stroke(Stroke::new(1_f32, c.accent.gamma_multiply(0.33)))
+                .inner_margin(22);
+
+            let mut do_primary = false;
+            let mut dismiss = false;
+            let response = Modal::new(Id::new("mora-update-modal"))
+                .frame(frame)
+                .backdrop_color(Color32::from_rgba_unmultiplied(3, 6, 8, 194))
+                .show(ctx, |ui| {
+                    ui.set_width(width - 44.);
+                    ui.spacing_mut().item_spacing.y = 10.;
+                    let head = row(ui, ui.available_width(), 34.);
+                    let badge = Rect::from_center_size(head.left_center() + vec2(17., 0.), vec2(34., 34.));
+                    ui.painter().rect_filled(badge, 10, c.accent.gamma_multiply(0.16));
+                    glyph(ui, badge.center(), icon::ARROW_CIRCLE_UP, 20., c.accent);
+                    bold(
+                        ui,
+                        head.left_center() + vec2(46., 0.),
+                        title,
+                        16.,
+                        c.primary,
+                        head.width() - 46.,
+                    );
+                    ui.label(egui::RichText::new(&subtitle).size(13.).color(c.text));
+                    ui.add_space(4.);
+                    let inner_w = ui.available_width();
+                    let later_w = 96_f32;
+                    let primary_w = (inner_w - later_w - 10.).max(140.);
+                    let bar = row(ui, inner_w, 36.);
+                    if solid_button(
+                        ui,
+                        rect(bar.min, primary_w, 36.),
+                        "update-install",
+                        if can_install { icon::ARROW_CLOCKWISE } else { icon::DOWNLOAD_SIMPLE },
+                        primary_label,
+                        true,
+                        true,
+                    ) {
+                        do_primary = true;
+                    }
+                    if solid_button(
+                        ui,
+                        rect(bar.right_top() - vec2(later_w, 0.), later_w, 36.),
+                        "update-later",
+                        "",
+                        tr("Позже", "Later"),
+                        false,
+                        true,
+                    ) {
+                        dismiss = true;
+                    }
+                });
+
+            if dismiss
+                || response.should_close()
+                || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.show = false;
+            }
+            if do_primary {
+                self.show = false;
+                if self.trigger_action(ctx) {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    fn launch_installer(path: &std::path::Path) -> bool {
+        std::process::Command::new(path)
+            .args(["--updated", "/S", "--force-run"])
+            .spawn()
+            .is_ok()
     }
 }
 

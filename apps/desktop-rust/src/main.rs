@@ -49,6 +49,7 @@ enum Reply {
 }
 struct Mora {
     close_to_tray: bool,
+    auto_update: bool,
     #[cfg(windows)]
     tray: Option<ui::tray::Tray>,
     #[cfg(windows)]
@@ -146,12 +147,17 @@ impl Mora {
             scan.enqueue(track);
         }
         let discord_voice = discord::VoiceSettings::new(&settings["discordBot"]);
+        let auto_update = settings["autoUpdate"] != false;
         let mut app = Self {
             close_to_tray: settings["closeToTray"] != false,
+            auto_update,
             #[cfg(windows)]
             tray: None,
             #[cfg(windows)]
-            updates: Default::default(),
+            updates: update::Updates {
+                auto_update,
+                ..Default::default()
+            },
             page: Page::Home,
             shell: ui::Shell::new(&store, &settings),
             instance: None,
@@ -798,7 +804,7 @@ fn main() -> eframe::Result {
             #[cfg(windows)]
             {
                 app.tray = ui::tray::Tray::new(cc);
-                if update::Updates::installed() {
+                if update::Updates::installed() && app.auto_update {
                     app.updates.check();
                 }
             }

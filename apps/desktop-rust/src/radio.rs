@@ -106,6 +106,7 @@ impl Mora {
             "discordBot":self.discord_voice,
             "compactOnTop":self.shell.compact_on_top(),
             "closeToTray":self.close_to_tray,
+            "autoUpdate":self.auto_update,
             "sidebarPlaylistIds":self.shell.pinned_playlists,
             "recentSearches":self.shell.search.recent,
             "keybindings":self.shell.shortcut_settings(),
