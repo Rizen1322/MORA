@@ -4,7 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 impl Store {
     pub fn save_queue(&self, p: &Playback, library: &[Track]) -> Result<()> {
-        let known: HashSet<_> = library.iter().map(|t| t.id.as_str()).collect();
+        let known: HashSet<_> = library
+            .iter()
+            .filter(|t| t.collected())
+            .map(|t| t.id.as_str())
+            .collect();
         let items: Vec<_> = p
             .queue
             .iter()
