@@ -239,6 +239,11 @@ pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
         return Err("Пустой план перехода".into());
     }
     if let Some(p) = creative(&mut input, &plans[0]) {
+        if input["preferredStyle"].is_string()
+            && p["debug"]["djLab"]["style"] == input["preferredStyle"]
+        {
+            return Ok(p);
+        }
         plans.insert(0, p)
     }
     Ok(checked(plans, a, b, n(&input, "position")))

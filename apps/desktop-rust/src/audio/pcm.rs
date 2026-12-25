@@ -11,7 +11,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
 };
@@ -23,9 +23,23 @@ pub const RATE: u32 = 44100;
 pub struct Pcm {
     file: Arc<NamedTempFile>,
     pub frames: usize,
+    committed: Option<Arc<AtomicUsize>>,
 }
 impl Pcm {
+    pub fn growing(&self) -> bool {
+        self.committed.is_some()
+    }
+
     pub fn chunk(&self, deck: usize, token: &str, chunk: usize) -> PreparedCommand {
+        if self
+            .committed
+            .as_ref()
+            .is_some_and(|count| chunk >= count.load(Ordering::Acquire))
+        {
+            return PreparedCommand::new(
+                json!({"cmd":"nack","deck":deck,"token":token,"chunk":chunk}),
+            );
+        }
         PreparedCommand::new(
             json!({"cmd":"feedFile","deck":deck,"token":token,"path":self.file.path(),
             "format":"f32le","chunk":chunk,"frames":self.frames.saturating_sub(chunk*CHUNK).min(CHUNK)}),
@@ -92,16 +106,40 @@ impl Write for Analyzer<'_> {
     }
 }
 
+const PRIME: usize = 4;
 struct Writer<'a> {
     sink: BufWriter<&'a File>,
     cancelled: &'a AtomicBool,
+    file: Arc<NamedTempFile>,
+    tx: &'a mpsc::Sender<Update>,
+    bytes: usize,
+    committed: Arc<AtomicUsize>,
 }
 impl Write for Writer<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(std::io::Error::other("cancelled"));
         }
-        self.sink.write(buf)
+        self.sink.write_all(buf)?;
+        self.bytes += buf.len();
+        let chunks = self.bytes / (8 * CHUNK);
+        let old = self.committed.load(Ordering::Relaxed);
+        if chunks > old {
+            self.sink.flush()?;
+            self.committed.store(chunks, Ordering::Release);
+            if old < PRIME && chunks >= PRIME {
+                // Use a provisional end until the decoder supplies the sample-exact length.
+                let pcm = Pcm {
+                    file: self.file.clone(),
+                    frames: u32::MAX as usize,
+                    committed: Some(self.committed.clone()),
+                };
+                self.tx
+                    .send(Update::Primed(pcm))
+                    .map_err(|_| std::io::Error::other("cancelled"))?;
+            }
+        }
+        Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.sink.flush()
@@ -112,11 +150,16 @@ fn decode(
     input: Box<dyn mora_decode::MediaSource>,
     path: &Path,
     cancelled: &AtomicBool,
+    tx: &mpsc::Sender<Update>,
 ) -> Result<Pcm> {
-    let file = NamedTempFile::new()?;
+    let file = Arc::new(NamedTempFile::new()?);
     let writer = Writer {
         sink: BufWriter::with_capacity(CHUNK * 8, file.as_file()),
         cancelled,
+        tx,
+        bytes: 0,
+        committed: Arc::new(AtomicUsize::new(0)),
+        file: file.clone(),
     };
     mora_decode::decode(input, path, RATE, 2, "f32le", writer)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -125,12 +168,14 @@ fn decode(
         bail!("Пустой или неполный аудиофайл")
     }
     Ok(Pcm {
-        file: Arc::new(file),
+        file,
         frames: len / 8,
+        committed: None,
     })
 }
 
 pub enum Update {
+    Primed(Pcm),
     Decoded(Pcm),
     Analyzed(Value),
     Failed(String),
@@ -159,14 +204,15 @@ impl Preparation {
                 let (input, path): (Box<dyn mora_decode::MediaSource>, _) = match source {
                     Source::File(path) => (Box::new(File::open(&path)?), path),
                     Source::Remote(kind, item) => {
-                        let data = catalog::audio(kind, &item, &accounts).await?;
+                        let data = catalog::audio(kind, &item, &accounts, flag.clone()).await?;
                         (Box::new(data), Default::default())
                     }
                     Source::Spotify(_) => bail!("Spotify использует отдельный плеер"),
                 };
                 let stop = flag.clone();
-                let pcm =
-                    tokio::task::spawn_blocking(move || decode(input, &path, &stop)).await??;
+                let output = tx.clone();
+                let pcm = tokio::task::spawn_blocking(move || decode(input, &path, &stop, &output))
+                    .await??;
                 if tx.send(Update::Decoded(pcm.clone())).is_ok() && analyze {
                     // Analysis must never hold up playback or starve an active decoder.
                     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -209,5 +255,68 @@ pub fn test_pcm(seconds: f64, volume: f32) -> Pcm {
     Pcm {
         file: Arc::new(file),
         frames,
+        committed: None,
     }
+}
+
+#[cfg(test)]
+pub fn silence(seconds: u32) -> Vec<u8> {
+    let mut wav = b"RIFF".to_vec();
+    let bytes = RATE * seconds * 2;
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(RATE.to_le_bytes());
+    wav.extend((RATE * 2).to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend(bytes.to_le_bytes());
+    wav.resize(44 + bytes as usize, 0);
+
+    wav
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decoder_publishes_audio_while_server_holds_back_the_tail() {
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0u8; 1024]).await.unwrap();
+        let bytes = silence(12);
+        let half = bytes.len() / 2;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",bytes.len()).as_bytes()).await.unwrap();
+        socket.write_all(&bytes[..half]).await.unwrap();
+        if gate.await.is_ok() {
+            socket.write_all(&bytes[half..]).await.unwrap();
+        }
+    });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let response = client
+        .get(format!("http://{addr}/test.wav"))
+        .send()
+        .await
+        .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let input = catalog::Media::new(response, stop.clone()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let job = tokio::task::spawn_blocking(move || {
+        decode(Box::new(input), Path::new("test.wav"), &stop, &tx)
+    });
+    let Ok(Update::Primed(source)) = rx.recv_timeout(Duration::from_secs(5)) else {
+        panic!("no playable frames until complete download");
+    };
+    assert!(source.growing());
+    assert!(source.file.as_file().metadata().unwrap().len() >= (PRIME * CHUNK * 8) as u64);
+    assert!(!job.is_finished());
+    release.send(()).unwrap();
+    let complete = job.await.unwrap().unwrap();
+    assert!(!complete.growing());
+    assert_eq!(complete.frames, RATE as usize * 12);
+    assert!(Arc::ptr_eq(&complete.file, &source.file));
+    server.await.unwrap();
 }

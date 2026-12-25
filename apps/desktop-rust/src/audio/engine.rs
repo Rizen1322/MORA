@@ -68,6 +68,7 @@ enum Command {
         pcm: Pcm,
         gain: f64,
     },
+    Complete(usize, Pcm),
     Batch(Vec<Value>),
 }
 
@@ -91,6 +92,9 @@ impl Engine {
             json!({"cmd":"playback","settings":sound["playback"]}),
         ]);
         engine
+    }
+    pub fn complete(&self, slot: usize, pcm: Pcm) {
+        let _ = self.tx.send(Command::Complete(slot, pcm));
     }
     pub fn batch(&self, commands: Vec<Value>) {
         let _ = self.tx.send(Command::Batch(commands));
@@ -134,6 +138,14 @@ impl Renderer {
             } => {
                 self.mixer.command(&json!({"cmd":"load","deck":slot,"token":token,"totalFrames":pcm.frames,"gainDb":gain}))?;
                 self.decks[slot] = Some((token, pcm));
+            }
+            Command::Complete(slot, pcm) => {
+                if let Some((token, source)) = &mut self.decks[slot] {
+                    self.mixer.command(
+                        &json!({"cmd":"length","deck":slot,"token":token,"totalFrames":pcm.frames}),
+                    )?;
+                    *source = pcm;
+                }
             }
             Command::Batch(commands) => {
                 for cmd in commands {

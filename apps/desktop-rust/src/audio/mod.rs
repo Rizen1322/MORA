@@ -76,6 +76,7 @@ pub struct Session {
     plan: Option<Value>,
     pending: Option<mpsc::Receiver<Result<Value, String>>>,
     pub transitioning: bool,
+    buffering: bool,
     requested: bool,
     catch_up: bool,
     pub preferred_style: Option<&'static str>,
@@ -100,6 +101,7 @@ impl Session {
             plan: None,
             pending: None,
             transitioning: false,
+            buffering: false,
             requested: false,
             catch_up: false,
             preferred_style: None,
@@ -107,9 +109,10 @@ impl Session {
         }
     }
     pub fn loading(&self) -> bool {
-        self.decks[self.front]
-            .as_ref()
-            .is_some_and(|d| d.pcm.is_none())
+        self.buffering
+            || self.decks[self.front]
+                .as_ref()
+                .is_some_and(|d| d.pcm.is_none())
     }
     pub fn volume(&self, v: f32) {
         self.engine.command(json!({"cmd":"volume","value":v}));
@@ -185,10 +188,11 @@ impl Session {
             }
             return false;
         }
-        if self.decks[1 - self.front]
-            .as_ref()
-            .is_none_or(|d| d.pcm.is_none())
-            || self.requested
+        if self.decks.iter().any(|d| {
+            d.as_ref()
+                .and_then(|d| d.pcm.as_ref())
+                .is_none_or(Pcm::growing)
+        }) || self.requested
         {
             return false;
         }
@@ -202,7 +206,11 @@ impl Session {
         let (Some(a), Some(b)) = (&self.decks[self.front], &self.decks[1 - self.front]) else {
             return;
         };
-        if self.transitioning || !self.dirty || a.pcm.is_none() || b.pcm.is_none() {
+        if self.transitioning
+            || !self.dirty
+            || a.pcm.as_ref().is_none_or(Pcm::growing)
+            || b.pcm.as_ref().is_none_or(Pcm::growing)
+        {
             return;
         }
         let mut from = a.info(&queue[a.index]);
@@ -290,6 +298,7 @@ impl Session {
                         .as_ref()
                         .is_some_and(|d| info["token"] == d.token && d.index == self.index)
                     {
+                        self.buffering = info["starved"] == true;
                         position =
                             info["position"].as_f64().unwrap_or_default() as f32 / RATE as f32;
                         out.push(Event::Position(position));
@@ -343,16 +352,23 @@ impl Session {
             let t = &mut queue[d.index];
             while let Ok(update) = d.job.rx.try_recv() {
                 match update {
-                    Update::Decoded(pcm) => {
-                        t.duration = pcm.seconds() as f32;
-                        self.engine
-                            .load(slot, &d.token, pcm.clone(), d.gain(&self.settings));
-                        d.pcm = Some(pcm);
-                        if slot == self.front {
-                            self.engine.command(
-                                json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused}),
-                            );
+                    Update::Primed(pcm) | Update::Decoded(pcm) => {
+                        if pcm.growing() && slot != self.front {
+                            continue;
                         }
+                        if !pcm.growing() {
+                            t.duration = pcm.seconds() as f32;
+                        }
+                        if d.pcm.is_some() {
+                            self.engine.complete(slot, pcm.clone());
+                        } else {
+                            self.engine
+                                .load(slot, &d.token, pcm.clone(), d.gain(&self.settings));
+                            if slot == self.front {
+                                self.engine.command(json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused}));
+                            }
+                        }
+                        d.pcm = Some(pcm);
                         self.dirty = true;
                     }
                     Update::Analyzed(data) => {

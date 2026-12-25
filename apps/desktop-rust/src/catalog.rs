@@ -1,5 +1,7 @@
 //! Native online sources. Account headers are restricted to each provider's API.
 //! Media uses a fresh, unauthenticated request, including on every redirect.
+mod media;
+pub(crate) use media::Media;
 mod public;
 mod soundcloud;
 pub mod yandex;
@@ -10,8 +12,10 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, RequestBuilder, Response, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fs::File, time::Duration};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Catalog {
@@ -197,11 +201,10 @@ pub async fn related(kind: Catalog, id: &str, accounts: &Accounts) -> Result<Vec
     }
 }
 
-async fn media(client: &Client, kind: Catalog, mut url: Url) -> Result<File> {
-    const LIMIT: usize = 128 * 1024 * 1024;
+async fn media(client: &Client, kind: Catalog, mut url: Url) -> Result<Response> {
     for _ in 0..=3 {
         ensure!(allowed(&url, kind.hosts()), "Неподдерживаемый адрес аудио");
-        let mut resp = send(client.get(url.clone()).timeout(Duration::from_secs(120))).await?;
+        let resp = send(client.get(url.clone()).timeout(Duration::from_secs(120))).await?;
         if resp.status().is_redirection() {
             let location = resp
                 .headers()
@@ -210,29 +213,17 @@ async fn media(client: &Client, kind: Catalog, mut url: Url) -> Result<File> {
             url = url.join(location.to_str()?)?;
             continue;
         }
-        let expected = resp.content_length();
-        ensure!(
-            expected.is_none_or(|size| size <= LIMIT as u64),
-            "Слишком большой трек"
-        );
-        let mut file = tokio::fs::File::from_std(tempfile::tempfile()?);
-        let mut size = 0;
-        while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
-            size += chunk.len();
-            ensure!(size <= LIMIT, "Слишком большой трек");
-            file.write_all(&chunk).await?;
-        }
-        ensure!(
-            size > 0 && expected.is_none_or(|len| size as u64 == len),
-            "Неполный трек"
-        );
-        file.rewind().await?;
-        return Ok(file.into_std().await);
+        return Ok(resp);
     }
     bail!("Слишком много перенаправлений")
 }
 
-pub async fn audio(kind: Catalog, id: &str, accounts: &Accounts) -> Result<File> {
+pub async fn audio(
+    kind: Catalog,
+    id: &str,
+    accounts: &Accounts,
+    stop: Arc<AtomicBool>,
+) -> Result<Media> {
     ensure!(kind.valid_id(id), "Некорректный трек");
     let c = client()?;
     let url = match kind {
@@ -241,7 +232,7 @@ pub async fn audio(kind: Catalog, id: &str, accounts: &Accounts) -> Result<File>
         Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id).await?,
         Catalog::Wave => bail!("Не выбран источник"),
     };
-    media(&c, kind, url).await
+    Media::new(media(&c, kind, url).await?, stop)
 }
 
 #[cfg(test)]

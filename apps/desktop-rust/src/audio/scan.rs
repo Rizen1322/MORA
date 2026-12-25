@@ -119,15 +119,7 @@ mod tests {
         // A two-second mono WAV containing digital silence.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("silence.wav");
-        let mut wav = b"RIFF".to_vec();
-        let bytes = RATE * 4;
-        wav.extend((36 + bytes).to_le_bytes());
-        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-        wav.extend(RATE.to_le_bytes());
-        wav.extend((RATE * 2).to_le_bytes());
-        wav.extend(b"\x02\0\x10\0data");
-        wav.extend(bytes.to_le_bytes());
-        wav.resize(44 + bytes as usize, 0);
+        let wav = super::super::pcm::silence(2);
         std::fs::write(&path, wav).unwrap();
         let store = Store::open(Some(dir.path().into())).unwrap();
         let mut tracks = vec![crate::library::file(path).unwrap()];
