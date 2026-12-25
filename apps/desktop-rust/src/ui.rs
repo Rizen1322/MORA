@@ -338,10 +338,8 @@ impl Mora {
                                 if spotify {
                                     self.spotify_collections(ui);
                                 }
-                                if self.page == Page::Online(Catalog::Yandex)
-                                    && !self.yandex_playlists.is_empty()
-                                {
-                                    for list in &self.yandex_playlists {
+                                if !self.online_playlists.is_empty() {
+                                    for list in &self.online_playlists {
                                         if ui
                                             .selectable_label(
                                                 false,
@@ -354,9 +352,15 @@ impl Mora {
                                             break;
                                         }
                                     }
-                                    return;
+                                } else {
+                                    self.content(ui);
                                 }
-                                self.content(ui);
+                                if self.pending.is_none()
+                                    && let Some(cursor) = &self.sc_next
+                                    && ui.button("Показать ещё").clicked()
+                                {
+                                    self.browse_soundcloud(soundcloud::View::More(cursor.clone()));
+                                }
                                 if self.pending.is_none()
                                     && self.yandex_likes.as_ref().is_some_and(|likes| likes.more())
                                     && ui.button("Показать ещё").clicked()

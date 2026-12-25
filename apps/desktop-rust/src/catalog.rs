@@ -6,7 +6,7 @@ mod media;
 pub mod subsonic;
 pub(crate) use media::Media;
 mod public;
-mod soundcloud;
+pub mod soundcloud;
 pub mod yandex;
 mod youtube;
 
@@ -135,6 +135,11 @@ pub struct Accounts {
     pub jamendo: Option<String>,
     pub audius: Option<String>,
     pub subsonic: Option<String>,
+}
+pub struct Playlist {
+    pub url: String,
+    pub name: String,
+    pub count: u64,
 }
 impl Accounts {
     pub fn environment() -> Self {

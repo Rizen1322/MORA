@@ -4,7 +4,7 @@ mod catalog;
 mod credentials;
 mod discord;
 mod instance;
-use catalog::Catalog;
+use catalog::{Catalog, soundcloud};
 mod library;
 mod lyrics;
 #[rustfmt::skip]
@@ -33,7 +33,8 @@ enum Page {
     Queue,
 }
 enum Reply {
-    YandexPlaylists(Result<Vec<catalog::yandex::Playlist>, String>),
+    SoundCloud(Result<soundcloud::Page, String>),
+    YandexPlaylists(Result<Vec<catalog::Playlist>, String>),
     YandexLikes(Result<catalog::yandex::LikesPage, String>, bool),
     Spotify(Result<spotify::Page, String>, bool),
     Results(Result<Vec<Track>, String>),
@@ -52,7 +53,8 @@ struct Mora {
     choice: radio::Choice,
     yandex_login: Option<mpsc::Receiver<catalog::yandex::Login>>,
     yandex_code: Option<(String, String)>,
-    yandex_playlists: Vec<catalog::yandex::Playlist>,
+    online_playlists: Vec<catalog::Playlist>,
+    sc_next: Option<soundcloud::Cursor>,
     yandex_likes: Option<catalog::yandex::Likes>,
     ya_login: credentials::Login,
     sc_login: credentials::Login,
@@ -143,7 +145,8 @@ impl Mora {
             },
             yandex_login: None,
             yandex_code: None,
-            yandex_playlists: vec![],
+            online_playlists: vec![],
+            sc_next: None,
             yandex_likes: None,
             ya_login: credentials::Login::new(
                 "yandex",
@@ -308,8 +311,9 @@ impl Mora {
         self.sp.importing = None;
         self.sp.references = None;
         self.lists.view = Default::default();
+        self.sc_next = None;
         self.yandex_likes = None;
-        self.yandex_playlists.clear();
+        self.online_playlists.clear();
         self.results.clear();
         self.query.clear();
         self.filter.clear();
@@ -328,13 +332,37 @@ impl Mora {
         self.pending = Some(rx);
         self.query.clear();
         self.results.clear();
-        self.yandex_playlists.clear();
+        self.online_playlists.clear();
         self.status = "Загрузка плейлистов…".into();
         tokio::spawn(async move {
             let loaded = catalog::yandex::playlists(&accounts)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(Reply::YandexPlaylists(loaded));
+        });
+    }
+
+    fn browse_soundcloud(&mut self, view: soundcloud::View) {
+        let Some(token) = self.store.accounts.soundcloud.clone() else {
+            self.status = "Войдите в SoundCloud".into();
+            return;
+        };
+        if !matches!(view, soundcloud::View::More(_)) {
+            self.sc_next = None;
+            self.results.clear();
+            self.online_playlists.clear();
+            if !matches!(view, soundcloud::View::Query(_)) {
+                self.query.clear()
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.status = "Загрузка…".into();
+        tokio::spawn(async move {
+            let result = soundcloud::browse(token, view)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Reply::SoundCloud(result));
         });
     }
 
@@ -361,8 +389,17 @@ impl Mora {
             return;
         }
         let Page::Online(kind) = page else { return };
-        self.yandex_playlists.clear();
+        self.online_playlists.clear();
         self.yandex_likes = None;
+        if kind == Catalog::SoundCloud && self.store.accounts.soundcloud.is_some() {
+            let query = self.query.trim().chars().take(500).collect::<String>();
+            self.browse_soundcloud(if query.is_empty() {
+                soundcloud::View::Likes
+            } else {
+                soundcloud::View::Query(query)
+            });
+            return;
+        }
         if kind == Catalog::Yandex && self.query.trim().is_empty() {
             self.results.clear();
             self.load_yandex_likes(false);
@@ -419,13 +456,23 @@ impl Mora {
         *slot = None;
         self.status.clear();
         match reply {
+            Reply::SoundCloud(Ok(mut page)) => {
+                self.apply_local_state(&mut page.tracks);
+                self.sc_next = page.next;
+                self.results.extend(page.tracks);
+                self.online_playlists.extend(page.lists);
+                if self.results.is_empty() && self.online_playlists.is_empty() {
+                    self.status = "Нет доступных записей".into();
+                }
+            }
+            Reply::SoundCloud(Err(message)) => self.status = message,
             Reply::YandexLikes(Ok(page), import) => self.show_yandex_likes(page, import),
             Reply::YandexLikes(Err(message), _) => self.status = message,
             Reply::YandexPlaylists(Ok(lists)) => {
                 if lists.is_empty() {
                     self.status = "Нет плейлистов".into()
                 }
-                self.yandex_playlists = lists;
+                self.online_playlists = lists;
             }
             Reply::YandexPlaylists(Err(message)) => self.status = message,
             Reply::Spotify(Ok(items), more) => self.show_spotify(items, more),

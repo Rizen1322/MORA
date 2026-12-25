@@ -41,12 +41,14 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    for key in [
-        "MORA_YANDEX_TOKEN",
-        "MORA_SOUNDCLOUD_TOKEN",
-        "MORA_ACCESS_TOKEN",
-    ] {
-        command.env_remove(key);
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("MORA_")
+        {
+            command.env_remove(key);
+        }
     }
     let output = timeout(Duration::from_secs(30), command.output())
         .await
@@ -87,9 +89,24 @@ pub async fn search(kind: Catalog, q: &str) -> Result<Vec<Track>> {
     } else {
         "ytsearch"
     };
+    let target = Url::parse(q)
+        .ok()
+        .filter(|url| kind == Catalog::SoundCloud && allowed(url, &["soundcloud.com"]))
+        .map(|mut u| {
+            u.set_query(None);
+            u.set_fragment(None);
+            String::from(u)
+        })
+        .unwrap_or_else(|| format!("{key}20:{q}"));
     let result = resolve(
-        &["--flat-playlist", "--print-json", "--skip-download"],
-        &format!("{key}20:{q}"),
+        &[
+            "--flat-playlist",
+            "--print-json",
+            "--skip-download",
+            "--playlist-end",
+            "100",
+        ],
+        &target,
     )
     .await?;
     Ok(result

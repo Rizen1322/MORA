@@ -1,14 +1,22 @@
 use super::*;
 use std::collections::HashSet;
+mod browse;
+pub use browse::{Cursor, Page, View, browse};
 
 fn api(client: &Client, token: &str, path: &str) -> RequestBuilder {
     client
         .get(format!("https://api.soundcloud.com/{path}"))
         .header("Authorization", format!("OAuth {token}"))
 }
+fn id(v: &Value, kind: &str) -> Option<String> {
+    let raw = id_string(&v["urn"]).or_else(|| id_string(&v["id"]))?;
+    let id = raw
+        .strip_prefix(&format!("soundcloud:{kind}:"))
+        .unwrap_or(&raw);
+    ((1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
+}
 fn track(v: &Value) -> Option<Track> {
-    let id = id_string(&v["id"]).or_else(|| id_string(&v["urn"]))?;
-    let id = id.trim_start_matches("soundcloud:tracks:");
+    let id = id(v, "tracks")?;
     let streams = &v["media"]["transcodings"];
     if v["streamable"] == false
         || v["sharing"] == "private"
@@ -24,15 +32,17 @@ fn track(v: &Value) -> Option<Track> {
     {
         return None;
     }
-    let mut t = Catalog::SoundCloud.track(id, v["title"].as_str()?)?;
+    let mut t = Catalog::SoundCloud.track(&id, v["title"].as_str()?)?;
+    t.soundcloud_artist = self::id(&v["user"], "users");
     t.year = v["release_year"].as_u64().and_then(|n| n.try_into().ok());
     t.duration = (v["duration"].as_f64()? / 1000.) as f32;
-    if !(30.0..=10800.).contains(&t.duration) {
+    if t.duration <= 0. || t.duration > 10800. {
         return None;
     }
     t.artist = v["publisher_metadata"]["artist"]
         .as_str()
         .filter(|s| !s.is_empty())
+        .or_else(|| v["metadata_artist"].as_str().filter(|s| !s.is_empty()))
         .or_else(|| v["user"]["username"].as_str())
         .unwrap_or_default()
         .into();
@@ -82,16 +92,9 @@ pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Trac
     let Some(token) = &accounts.soundcloud else {
         return public::search(Catalog::SoundCloud, q).await;
     };
-    let items = if Url::parse(q)
-        .ok()
-        .is_some_and(|u| allowed(&u, &["soundcloud.com"]))
-    {
-        resolve(c, token, q).await?
-    } else {
-        fetch(api(c, token, "tracks").query(&[("q", q), ("limit", "30"), ("access", "playable")]))
-            .await?
-    };
-    Ok(parse(&items))
+    Ok(browse::fetch_page(c, token, View::Query(q.into()))
+        .await?
+        .tracks)
 }
 pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Track>> {
     let token = accounts
@@ -99,8 +102,15 @@ pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Tr
         .as_deref()
         .context("Для рекомендаций нужен вход SoundCloud")?;
     Ok(parse(
-        &fetch(api(c, token, &format!("tracks/{id}/related"))).await?,
-    ))
+        &fetch(
+            api(c, token, &format!("tracks/soundcloud:tracks:{id}/related"))
+                .query(&[("access", "playable")]),
+        )
+        .await?,
+    )
+    .into_iter()
+    .filter(|t| t.duration >= 30.)
+    .collect())
 }
 fn stream_url(v: &Value) -> Option<(Url, bool)> {
     [
@@ -124,21 +134,37 @@ pub async fn audio(
     stop: Arc<AtomicBool>,
 ) -> Result<Media> {
     let (url, playlist) = if let Some(token) = &accounts.soundcloud {
-        let streams = fetch(api(&c, token, &format!("tracks/{id}/streams"))).await?;
-        if let Some(item) = stream_url(&streams) {
-            item
-        } else {
-            let res = send(api(&c, token, &format!("tracks/{id}/stream"))).await?;
-            let url = res
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .context("SoundCloud не вернул открытый поток")?;
-            (Url::parse(url.to_str()?)?, false)
-        }
+        let streams = fetch(api(
+            &c,
+            token,
+            &format!("tracks/soundcloud:tracks:{id}/streams"),
+        ))
+        .await?;
+        stream_url(&streams).context("SoundCloud не вернул доступный полный поток")?
     } else {
         (public::stream(Catalog::SoundCloud, id).await?, false)
     };
-    let res = media(&c, Catalog::SoundCloud, url).await?;
+    let res = if url.host_str() == Some("api.soundcloud.com")
+        && let Some(token) = &accounts.soundcloud
+    {
+        let res = send(
+            c.get(url.clone())
+                .header("Authorization", format!("OAuth {token}"))
+                .timeout(Duration::from_secs(120)),
+        )
+        .await?;
+        if res.status().is_redirection() {
+            let location = res
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .context("Нет адреса потока SoundCloud")?;
+            media(&c, Catalog::SoundCloud, url.join(location.to_str()?)?).await?
+        } else {
+            res
+        }
+    } else {
+        media(&c, Catalog::SoundCloud, url).await?
+    };
     let content_type = res
         .headers()
         .get(reqwest::header::CONTENT_TYPE)

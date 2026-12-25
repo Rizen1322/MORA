@@ -13,6 +13,7 @@ pub(super) enum Action {
     SpotifySave(bool),
     SpotifyPlaylist,
     SpotifyOpen(String),
+    SoundCloudArtist(String),
     SpotifyRemove,
     Enqueue(bool),
     Queue(Edit),
@@ -74,6 +75,12 @@ pub(super) fn actions(
     }
     item("В медиатеку", Action::Save);
     item("В плейлист MORA", Action::AddPlaylist);
+    if let Some(id) = &t.soundcloud_artist {
+        item(
+            "Открыть артиста SoundCloud",
+            Action::SoundCloudArtist(id.clone()),
+        );
+    }
     if matches!(t.source, Source::Spotify(_)) {
         if p.spotify.is_some()
             && let Some(links) = &t.spotify_links
@@ -116,6 +123,10 @@ impl Mora {
             Action::Phrase(index) => self.edit_phrase(index),
             Action::SpotifySave(add) => self.spotify_save(&t.source, add),
             Action::SpotifyRemove => self.remove_spotify_item(&t),
+            Action::SoundCloudArtist(id) => {
+                self.switch_page(Page::Online(Catalog::SoundCloud));
+                self.browse_soundcloud(soundcloud::View::Query(format!("soundcloud:users:{id}")));
+            }
             Action::SpotifyOpen(uri) => {
                 let push = self.page == Page::Spotify;
                 if !push {
@@ -224,12 +235,13 @@ impl Mora {
                 self.feedback.reset();
                 self.tuning = Default::default();
                 self.yandex_likes = None;
-                self.yandex_playlists.clear();
                 if let Err(e) = self.yandex_sync.disconnect(&self.store) {
                     self.player.error = e.to_string();
                 }
             }
             self.pending = None;
+            self.sc_next = None;
+            self.online_playlists.clear();
             self.results.clear();
             self.status.clear();
             let belongs = |t: &Track| matches!(t.source,Source::Remote(k,_) if k==kind);
@@ -440,6 +452,23 @@ impl Mora {
             }
             ui.menu_button("Аккаунт", |ui| {
                 if self.store.accounts.soundcloud.is_some() {
+                    for (title, view) in [
+                        ("Любимые треки", soundcloud::View::Likes),
+                        ("Мои плейлисты", soundcloud::View::Playlists),
+                        ("Недавние", soundcloud::View::Recent),
+                    ] {
+                        if ui.button(title).clicked() {
+                            self.browse_soundcloud(view);
+                            ui.close_menu();
+                        }
+                    }
+                    if !self.results.is_empty()
+                        && ui.button("Сохранить показанные в MORA").clicked()
+                    {
+                        self.lists.new_playlist(self.results.clone());
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     self.account_menu(ui, kind)
                 } else {
                     ui.label("Токен OAuth SoundCloud");
@@ -459,9 +488,7 @@ impl Mora {
                         );
                         self.soundcloud_token.clear();
                         ui.close_menu();
-                        if !self.query.is_empty() {
-                            self.request()
-                        }
+                        self.request()
                     }
                 }
             });

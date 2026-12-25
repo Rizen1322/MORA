@@ -130,12 +130,6 @@ async fn user_id(c: &Client, accounts: &Accounts) -> Result<String> {
     Ok(uid)
 }
 
-pub struct Playlist {
-    pub url: String,
-    pub name: String,
-    pub count: u64,
-}
-
 fn playlists_from(uid: &str, data: &Value) -> Result<Vec<Playlist>> {
     let items = data
         .as_array()

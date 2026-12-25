@@ -85,6 +85,8 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yandex_artist: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soundcloud_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spotify_links: Option<Box<crate::spotify::Links>>,
     pub duration: f32,
     pub cover: Option<String>,
@@ -138,6 +140,7 @@ impl Track {
             reaction: 0,
             artist: String::new(),
             yandex_artist: None,
+            soundcloud_artist: None,
             spotify_links: None,
             duration: 0.,
             cover: None,
@@ -307,9 +310,25 @@ pub fn read_legacy(
                     _ => return Ok(None),
                 };
                 let id: String = r.get(15)?;
-                Source::Remote(kind, id)
+                Source::Remote(
+                    kind,
+                    if kind == Catalog::SoundCloud {
+                        id.trim_start_matches("soundcloud:tracks:").into()
+                    } else {
+                        id
+                    },
+                )
             };
             let mut t = Track::new(r.get(0)?, source, r.get(1)?);
+            if matches!(t.source, Source::Remote(Catalog::SoundCloud, _)) {
+                t.soundcloud_artist = meta["artistId"]
+                    .as_str()
+                    .map(|s| s.trim_start_matches("soundcloud:users:"))
+                    .filter(|s| {
+                        (1..=20).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit())
+                    })
+                    .map(String::from);
+            }
             t.artist = r.get(2)?;
             t.album = r.get(3)?;
             t.album_artist = r.get(4)?;
