@@ -6,7 +6,7 @@ static OFFSET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\[offset:\s*([+-]?[0-9]+)\s*\]").unwrap());
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([0-9]{1,3}):([0-9]{1,2}(?:[.:][0-9]{1,3})?)\]").unwrap());
-static MARK: LazyLock<Regex> =
+pub(super) static MARK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"<([0-9]{1,3}):([0-9]{1,2}(?:[.:][0-9]{1,3})?)>").unwrap());
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]").unwrap());
 

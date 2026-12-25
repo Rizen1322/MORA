@@ -3,26 +3,41 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Hash, Debug)]
 pub(in crate::ui) enum Tab {
-    #[default]
     Tracks,
     Albums,
     Artists,
     Genres,
     Folders,
+    #[default]
     Playlists,
     Hidden,
 }
 
 impl Tab {
-    pub(super) fn group(self, t: &Track) -> Option<(&str, &str)> {
-        let group = match self {
+    pub(super) fn groups(self, t: &Track) -> impl Iterator<Item = (&str, &str)> {
+        let (name, extra) = match self {
             Tab::Albums => (t.album.as_str(), home::album_artist(t)),
             Tab::Artists => (t.artist.as_str(), ""),
-            Tab::Genres => (t.genre.as_str(), ""),
-            Tab::Folders => (t.local_path()?.parent()?.to_str()?, ""),
-            _ => return None,
+            Tab::Genres => (
+                if t.genre.trim_matches([' ', ';']).is_empty() {
+                    "Без жанра"
+                } else {
+                    t.genre.as_str()
+                },
+                "",
+            ),
+            Tab::Folders => (
+                t.local_path()
+                    .and_then(|p| p.parent()?.to_str())
+                    .unwrap_or(""),
+                "",
+            ),
+            _ => ("", ""),
         };
-        (!group.0.trim().is_empty()).then_some(group)
+        name.split(move |c| self == Tab::Genres && c == ';')
+            .map(move |s| if self == Tab::Genres { s.trim() } else { s })
+            .filter(|s| !s.trim().is_empty())
+            .map(move |s| (s, extra))
     }
 }
 
@@ -113,7 +128,10 @@ impl Browser {
                     return false;
                 }
                 if let Some((name, extra)) = &self.group
-                    && self.tab.group(t) != Some((name.as_str(), extra.as_str()))
+                    && !self
+                        .tab
+                        .groups(t)
+                        .any(|group| group == (name.as_str(), extra.as_str()))
                 {
                     return false;
                 }
@@ -211,6 +229,27 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn genre_tiles_match_tracks_with_multiple_or_missing_genres() {
+        let mut track = Track::new(
+            "one".into(),
+            library::Source::File("test.wav".into()),
+            "Title".into(),
+        );
+        assert_eq!(Tab::Genres.groups(&track).next(), Some(("Без жанра", "")));
+        track.genre = "Rock; Alternative ; ".into();
+        assert_eq!(
+            Tab::Genres.groups(&track).collect::<Vec<_>>(),
+            [("Rock", ""), ("Alternative", "")]
+        );
+        let b = Browser {
+            tab: Tab::Genres,
+            group: Some(("Alternative".into(), String::new())),
+            ..Default::default()
+        };
+        assert_eq!(b.tracks(&[track], &HashSet::new(), "", false, false), [0]);
+    }
+
     #[test]
     fn album_identity_keeps_disc_order_and_other_editions_separate() {
         let tracks: Vec<_> = (0..4)

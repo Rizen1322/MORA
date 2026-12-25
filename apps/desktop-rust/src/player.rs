@@ -172,6 +172,9 @@ impl Playback {
         }
     }
     pub fn start(&mut self, queue: Vec<Track>, index: usize) {
+        self.start_at(queue, index, 0.);
+    }
+    pub fn start_at(&mut self, queue: Vec<Track>, index: usize, position: f32) {
         let Some(next) = queue.get(index) else { return };
         self.leave_current(&next.source, "skip");
         self.radio = None;
@@ -180,15 +183,18 @@ impl Playback {
         self.shuffled = false;
         self.repeat = Default::default();
         self.queue = queue;
-        self.select(index)
+        self.select_at(index, position)
     }
     fn select(&mut self, index: usize) {
+        self.select_at(index, 0.);
+    }
+    fn select_at(&mut self, index: usize, position: f32) {
         self.end_deferred = false;
         self.undo = None;
         self.index = index;
         self.auto_radio_checked = false;
         self.error.clear();
-        self.pos = 0.;
+        self.pos = position.max(0.);
         self.play_at_cursor();
     }
     pub(crate) fn play_at_cursor(&mut self) {
@@ -435,4 +441,18 @@ impl Playback {
             self.radio = None;
         }
     }
+}
+
+#[test]
+fn start_at_sets_initial_position_for_one_selection_only() {
+    let mut player = Playback::new(&Value::Null);
+    let song = Track::new("1".into(), Source::File("test".into()), "test".into());
+    player.start_at(vec![song.clone(), song.clone()], 1, 21.5);
+    assert_eq!((player.index, player.pos), (1, 21.5));
+    player.jump(0);
+    assert_eq!(player.pos, 0.);
+    player.start_at(vec![song.clone()], 0, -0.5);
+    assert_eq!(player.pos, 0.);
+    player.start(vec![song], 0);
+    assert_eq!(player.pos, 0.);
 }

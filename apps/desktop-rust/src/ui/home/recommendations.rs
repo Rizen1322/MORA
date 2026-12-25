@@ -1,0 +1,277 @@
+use super::*;
+
+impl Mora {
+    pub(super) fn home_connected(&self) -> bool {
+        match self.choice.channel {
+            Channel::Yandex => self.store.accounts.yandex.is_some(),
+            Channel::Spotify => self.player.spotify.is_some(),
+            _ => true,
+        }
+    }
+
+    fn home_recommendations(&mut self, ctx: &Context) {
+        let home = &self.shell.home;
+        if !home.connected
+            || home.failed
+            || home.loaded
+            || home.channel == Channel::Own
+            || !home.mix.is_empty()
+            || home.channel == Channel::Online && home.total == 0
+        {
+            return;
+        }
+        if home.pending.is_none() {
+            self.shell.home.pending = Some(self.radio_request(
+                radio::Choice {
+                    channel: home.channel,
+                    ..Default::default()
+                },
+                &[],
+                true,
+                vec![],
+            ));
+        }
+        let Some(rx) = self.shell.home.pending.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+                return;
+            }
+            Ok(Reply::Results(Ok(mut tracks))) => {
+                self.apply_local_state(&mut tracks);
+                let mut ids = HashSet::new();
+                tracks.retain(|t| {
+                    t.reaction >= 0
+                        && !self.shell.hidden.contains(&t.id)
+                        && ids.insert(t.id.clone())
+                });
+                self.shell.home.loaded = true;
+                self.shell.home.mix = tracks;
+            }
+            _ => self.shell.home.failed = true,
+        }
+        self.shell.home.pending = None;
+    }
+
+    pub(super) fn for_you(&mut self, ui: &mut Ui) {
+        self.home_recommendations(ui.ctx());
+        let c = palette(ui.ctx());
+        ui.add_space(if self.shell.home.total == 0 { 24. } else { 29. });
+        let source = self.choice.channel;
+        let name = channel_name(source);
+        let heading = row(ui, ui.available_width(), 26.);
+        let source_width = if heading.width() < 225. { 24. } else { 140. };
+        bold(
+            ui,
+            heading.left_center(),
+            "Для тебя",
+            16.,
+            c.primary,
+            heading.width() - source_width,
+        );
+        let action = hit(
+            ui,
+            rect(
+                heading.right_top() - vec2(source_width, 0.),
+                source_width,
+                26.,
+            ),
+            "for-you-source",
+            name,
+        );
+        let fg = blend(c.muted, c.primary, motion::hover(&action));
+        if source_width > 24. {
+            ui.painter().text(
+                heading.right_center() - vec2(19., 0.),
+                Align2::RIGHT_CENTER,
+                name,
+                font("medium", 13.),
+                fg,
+            );
+        }
+        glyph(
+            ui,
+            heading.right_center() - vec2(7., 0.),
+            icon::ARROW_UP_RIGHT,
+            14.,
+            fg,
+        );
+        if action.clicked() {
+            self.navigate(Page::Online(Catalog::Wave));
+            return;
+        }
+        ui.add_space(13.);
+        let home = &self.shell.home;
+        let items = &home.mix;
+        if items.is_empty() {
+            let (message, button) = if !home.connected {
+                (
+                    if source == Channel::Spotify {
+                        "Подключите Spotify, чтобы увидеть рекомендации."
+                    } else {
+                        "Подключите Яндекс Музыку, чтобы увидеть рекомендации."
+                    },
+                    "Подключить",
+                )
+            } else if home.pending.is_some() {
+                ("Подбираем музыку…", "")
+            } else if home.failed {
+                ("Не удалось загрузить рекомендации.", "Повторить")
+            } else if source == Channel::Online {
+                (
+                    "Послушайте несколько треков, чтобы появились рекомендации.",
+                    "",
+                )
+            } else if home.total == 0 {
+                ("Добавьте музыку в медиатеку, чтобы получить подборку.", "")
+            } else {
+                ("Пока нет подходящих треков.", "")
+            };
+            let width = ui.available_width();
+            let stacked = width < 300. && !button.is_empty();
+            let body = ui.painter().layout(
+                message.into(),
+                FontId::proportional(13.),
+                c.text,
+                width
+                    - if button.is_empty() || stacked {
+                        0.
+                    } else {
+                        125.
+                    },
+            );
+            let r = row(ui, width, body.size().y.max(66.));
+            let btn = if stacked {
+                row(ui, width.min(110.), 34.)
+            } else {
+                rect(r.left_center() + vec2(body.size().x + 10., -17.), 110., 34.)
+            };
+            ui.painter().galley(
+                r.left_center() - vec2(0., body.size().y * 0.5),
+                body,
+                c.text,
+            );
+            if !button.is_empty()
+                && ui
+                    .new_child(UiBuilder::new().max_rect(btn))
+                    .put(btn, Button::new(button).corner_radius(17))
+                    .clicked()
+            {
+                if home.connected {
+                    self.shell.home.failed = false;
+                } else {
+                    self.navigate(if source == Channel::Spotify {
+                        Page::Spotify
+                    } else {
+                        Page::Online(Catalog::Yandex)
+                    });
+                }
+            }
+
+            return;
+        }
+        let len = items.len().min(5);
+        let width = ui.available_width();
+        let cols = if width <= 390. {
+            1
+        } else if width <= 700. {
+            2
+        } else {
+            3
+        };
+        let height = if cols == 3 {
+            144.
+        } else {
+            len.div_ceil(cols) as f32 * 70. - 8.
+        };
+        let bounds = row(ui, width, height);
+        let w = (width + 14.) / cols as f32 - 14.;
+        let mut play = None;
+        let mut action = None;
+        for (i, t) in items.iter().take(len).enumerate() {
+            let hero = i == 0 && cols == 3;
+            let (col, y) = if hero {
+                (0, 0.)
+            } else if cols == 3 {
+                (1 + (i - 1) % 2, if i < 3 { 0. } else { 76. })
+            } else {
+                (i % cols, (i / cols) as f32 * 70.)
+            };
+            let p = bounds.min + vec2(col as f32 * (w + 14.), y);
+            let area = rect(
+                p,
+                w,
+                if hero {
+                    144.
+                } else if cols == 3 {
+                    68.
+                } else {
+                    62.
+                },
+            );
+            let response = hit(ui, area, ("personal", i), &t.reason);
+            let over = motion::hover(&response);
+            ui.painter().rect_filled(
+                area,
+                9,
+                if hero {
+                    blend(c.card, c.control, over)
+                } else {
+                    c.card.gamma_multiply(over)
+                },
+            );
+            self.cover(
+                ui,
+                t,
+                if hero {
+                    p + vec2(10., 10.)
+                } else {
+                    area.left_center() + vec2(7., -24.)
+                },
+                if hero { 76. } else { 48. },
+            );
+            let info = if hero {
+                p + vec2(10., 103.)
+            } else {
+                area.left_center() + vec2(65., -10.)
+            };
+            let text_w = area.right() - info.x - 31.;
+            bold(ui, info, &t.title, 13., c.primary, text_w);
+            label(ui, info + vec2(0., 21.), &t.artist, 12., c.text, text_w);
+            symbol(
+                ui,
+                pos2(area.right() - 21., info.y + 10.),
+                icon::PLAY,
+                16.,
+                if hero {
+                    c.primary
+                } else {
+                    c.primary.gamma_multiply(over)
+                },
+                true,
+            );
+            if response.clicked() {
+                play = Some(i);
+            }
+            response.context_menu(|ui| {
+                if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
+                    action = Some((t.clone(), cmd));
+                }
+            });
+        }
+
+        if let Some((track, cmd)) = action {
+            self.apply_action(track, cmd);
+        } else if let Some(i) = play {
+            if self.player.current().is_some_and(|t| t.id == items[i].id) {
+                if self.player.paused {
+                    self.player.toggle();
+                }
+            } else {
+                self.player.start(items[..len].to_vec(), i);
+            }
+        }
+    }
+}

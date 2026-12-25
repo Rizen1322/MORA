@@ -11,6 +11,7 @@ pub use playlists::{Change, Playlist};
 mod ratings;
 mod reviewed;
 pub mod smart;
+pub(crate) mod statistics;
 use anyhow::Result;
 pub use ratings::REASONS;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -137,7 +138,12 @@ impl Store {
                 .enumerate()
                 .map(|(i, t)| (t.id.clone(), i))
                 .collect();
+            let include_plays = self.legacy_history_enabled()?;
             for mut original in library::legacy(db, dir)? {
+                if !include_plays {
+                    original.plays = 0;
+                    original.last_played = 0;
+                }
                 if let Some(&i) = native.get(&original.id) {
                     // A legacy history item can be explicitly saved in this profile.
                     original.unsaved &= tracks[i].unsaved;
@@ -233,24 +239,7 @@ impl Store {
     }
 
     pub fn history(&self) -> Result<Vec<Play>> {
-        let mut history = vec![];
-        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
-            let mut query=db.prepare("SELECT track_id,started_at,played_ms,coalesce(duration_ms,0),coalesce(end_reason,'') FROM plays ORDER BY id DESC LIMIT 800")?;
-            for play in query.query_map([], |r| {
-                Ok(Play {
-                    id: r.get(0)?,
-                    at: r.get(1)?,
-                    played_ms: r.get(2)?,
-                    duration_ms: r.get(3)?,
-                    skipped: r.get::<_, String>(4)? == "skip",
-                })
-            })? {
-                history.push(play?);
-            }
-        }
-        history.sort_by_key(|p| std::cmp::Reverse(p.at));
-        history.truncate(800);
-        Ok(history)
+        Ok(self.listens()?.into_iter().map(|item| item.play).collect())
     }
 
     pub fn played(&self, p: &Play, reason: &str) -> Result<()> {

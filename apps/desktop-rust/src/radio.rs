@@ -103,6 +103,10 @@ impl Mora {
         let settings = serde_json::json!({"version":2,"yandex":{"waveFeedback":self.feedback.enabled},"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
             "analysis":{"onlyWhenIdle":self.scan.power.only_idle},
             "desktop":self.discord.settings,
+            "sidebarPlaylistIds":self.shell.pinned_playlists,
+            "recentSearches":self.shell.search.recent,
+            "keybindings":self.shell.shortcut_settings(),
+            "ui":{"theme":self.shell.mode,"compactTrackRows":self.shell.compact_rows,"showTrackArtwork":self.shell.track_artwork,"showTrackDuration":self.shell.track_duration,"motion":if self.shell.reduced_motion{"reduced"}else{"full"}},"appearance":self.shell.appearance_settings(),"nativePlugins":self.shell.plugin_settings(),
             "scrobble":self.scrobbler.settings(),
             "yandexAutoLogin":self.ya_login.saved,"soundcloudAutoLogin":self.sc_login.saved,
             "subsonicAutoLogin":self.subsonic_login.saved,"jamendoAutoLogin":self.jamendo_login.saved,
@@ -160,7 +164,7 @@ impl Mora {
             })
             .collect()
     }
-    fn radio_request(
+    pub(crate) fn radio_request(
         &self,
         choice: Choice,
         queue: &[Track],

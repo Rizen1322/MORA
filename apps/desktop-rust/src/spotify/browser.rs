@@ -241,6 +241,7 @@ impl Mora {
         self.sp.login = Some(Login { task, answer, link });
     }
     pub fn spotify_logout(&mut self) {
+        self.shell.home_stamp = None;
         if self.player.streaming() {
             self.player.stop();
         }

@@ -2,11 +2,12 @@ use super::*;
 
 impl Mora {
     pub(super) fn search_box(&mut self, ui: &mut Ui, r: Rect) {
+        let colors = palette(ui.ctx());
         ui.painter().rect(
             r,
             23,
-            wash(21),
-            Stroke::new(1_f32, LINE),
+            colors.tint(21),
+            Stroke::new(1_f32, colors.line),
             StrokeKind::Inside,
         );
         glyph(
@@ -14,7 +15,7 @@ impl Mora {
             r.left_center() + vec2(23., 0.),
             icon::MAGNIFYING_GLASS,
             17.,
-            TEXT,
+            colors.text,
         );
         let mut field = r.shrink2(vec2(0., 10.));
         field.min.x += 42.;
@@ -22,15 +23,33 @@ impl Mora {
         let response = ui.new_child(UiBuilder::new().max_rect(r)).put(
             field,
             TextEdit::singleline(&mut self.filter)
-                .id_salt("library-search")
+                .id(ui.id().with("library-search"))
                 .frame(false)
                 .desired_width(field.width())
-                .hint_text("Название, исполнитель, альбом, жанр")
+                .hint_text(if self.page == Page::Favorites {
+                    "Найти то самое"
+                } else {
+                    "Название, исполнитель, альбом, жанр"
+                })
                 .font(FontId::proportional(14.)),
         );
         if self.shell.focus_search {
             response.request_focus();
             self.shell.focus_search = false;
+        }
+        let focus = motion::toggle(
+            ui.ctx(),
+            response.id.with("focus"),
+            response.has_focus(),
+            0.18,
+        );
+        if focus > 0. {
+            ui.painter().rect_stroke(
+                r,
+                23,
+                Stroke::new(1_f32, colors.soft.gamma_multiply(focus)),
+                StrokeKind::Inside,
+            );
         }
         if !self.filter.is_empty()
             && icon_button(
@@ -48,10 +67,18 @@ impl Mora {
     }
 
     pub(super) fn collection_bar(&mut self, ui: &mut Ui, custom: bool) -> Option<bool> {
+        let colors = palette(ui.ctx());
         let w = ui.available_width();
-        let split = w < 800.;
+        let favorites = self.page == Page::Favorites;
+        let split = w < if favorites { 435. } else { 800. };
         let r = row(ui, w, if split { 93. } else { 46. });
-        let field = if split { w } else { (w - 550.).min(420.) };
+        let field = if split {
+            w
+        } else if favorites {
+            (w - 233.).min(390.)
+        } else {
+            (w - 550.).min(420.)
+        };
         self.search_box(ui, rect(r.min, field, 46.));
         let p = if split {
             r.min + vec2(0., 53.)
@@ -64,7 +91,7 @@ impl Mora {
             139_f32.min(w * 0.43),
             if split { 34. } else { 44. },
         );
-        let menu = control(ui, sort, "library-sort", Color32::from_rgb(35, 38, 43));
+        let menu = control(ui, sort, "library-sort", colors.control);
         let b = &mut self.shell.collection;
         let name = if custom && b.sort == Sort::Added && !b.ascending {
             "По порядку"
@@ -76,7 +103,7 @@ impl Mora {
             sort.left_center() + vec2(12., 0.),
             name,
             12.5,
-            WHITE,
+            colors.primary,
             sort.width() - 31.,
         );
         glyph(
@@ -84,7 +111,7 @@ impl Mora {
             sort.right_center() - vec2(17., 0.),
             icon::CARET_DOWN,
             11.,
-            TEXT,
+            colors.text,
         );
         let popup = menu.id.with("sort");
         if menu.clicked() {
@@ -126,6 +153,9 @@ impl Mora {
                 }
             },
         );
+        if favorites {
+            return None;
+        }
         let mut x = sort.right() + 10.;
         let mut clicked = None;
         for (i, (icon, text, width)) in [
@@ -168,6 +198,7 @@ impl Mora {
     }
 
     pub(super) fn analysis_bar(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
         let mut total = 0;
         let mut done = 0;
         for t in self
@@ -189,34 +220,48 @@ impl Mora {
         let r = row(ui, w, if split { 105. } else { 64. });
         surface_card(ui, r);
         let p = r.min + vec2(19., 32.);
-        glyph(ui, p + vec2(7., 0.), icon::WAVEFORM, 17., SOFT);
+        glyph(ui, p + vec2(7., 0.), icon::WAVEFORM, 17., colors.soft);
+        let summary = format!("Проанализировано {done} / {total}");
+        let space = ui
+            .painter()
+            .layout_no_wrap(summary.clone(), font("bold", 13.), colors.primary)
+            .size()
+            .x
+            .max(164.)
+            + 4.;
         bold(
             ui,
             p + vec2(31., -10.),
-            &format!("Проанализировано {done} / {total}"),
+            &summary,
             13.,
-            WHITE,
-            199.,
+            colors.primary,
+            space,
         );
         let running = usize::from(self.scan.busy());
         let waiting = self.scan.waiting(total - done);
         let state = if waiting + running > 0 {
             format!("В работе: {running} · в очереди: {waiting}")
         } else if done == total {
-            "Анализ завершён".into()
+            "Вся медиатека готова к AutoMix".into()
         } else {
-            "Ожидают анализа".into()
+            format!("Ожидают анализа: {}", total - done)
         };
-        label(ui, p + vec2(31., 10.), &state, 12., MUTED, 192.);
+        label(ui, p + vec2(31., 10.), &state, 12., colors.muted, 192.);
         let missing = total - done;
         let actions = if missing > 0 { 348. } else { 178. };
-        let width = (if split { w } else { w - actions - 13. }) - 260.;
+        let width = (if split { w } else { w - actions - 13. }) - space - 91.;
         if width > 24. {
-            let progress = rect(p + vec2(219., -2.), width, 5.);
-            ui.painter().rect_filled(progress, 3, wash(31));
+            let progress = rect(p + vec2(space + 50., -2.), width, 5.);
+            ui.painter().rect_filled(progress, 3, colors.tint(31));
             let mut fill = progress;
-            fill.set_width(progress.width() * done as f32 / total as f32);
-            ui.painter().rect_filled(fill, 3, SOFT);
+            let amount = motion::slide(
+                ui.ctx(),
+                ui.id().with("analysis-progress"),
+                done as f32 / total as f32,
+                0.35,
+            );
+            fill.set_width(progress.width() * amount);
+            ui.painter().rect_filled(fill, 3, colors.soft);
         }
         let right = r.right() - 17.;
         let p = if split {
@@ -253,13 +298,14 @@ impl Mora {
     }
 
     pub(super) fn collection_filters(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
         let b = &mut self.shell.collection;
         let r = row(ui, ui.available_width(), 49.);
         let resp = hit(ui, rect(r.min, 175., 49.), "expand-filters", "");
         if resp.clicked() {
             b.expanded = !b.expanded;
         }
-        let c = if resp.hovered() { WHITE } else { MUTED };
+        let c = blend(colors.muted, colors.primary, motion::hover(&resp));
         symbol(
             ui,
             r.left_center() + vec2(3., 0.),

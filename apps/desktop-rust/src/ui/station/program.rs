@@ -1,0 +1,321 @@
+use super::*;
+
+impl Mora {
+    pub(super) fn on_air(&mut self, ui: &mut Ui, r: Rect, container: f32) {
+        let c = palette(ui.ctx());
+        let p = r.min + vec2(0., 10.);
+        let w = r.width();
+        bold(ui, p, "В эфире", 16., c.primary, w);
+        let source = self.active_channel();
+        let current = source.and(self.player.current());
+        let playing = current.is_some() && !self.player.paused;
+        let status = if self.pending.is_some() {
+            "Подбираю музыку…"
+        } else if playing && self.player.loading() {
+            "Загружаю трек…"
+        } else if playing {
+            "Играет"
+        } else if current.is_some() {
+            "На паузе"
+        } else {
+            "В ожидании запуска"
+        };
+        let label_rect = ui.painter().text(
+            p + vec2(w, 0.),
+            Align2::RIGHT_CENTER,
+            status,
+            FontId::proportional(12.),
+            if playing { c.soft } else { c.text },
+        );
+        ui.painter().circle_filled(
+            label_rect.left_center() - vec2(9., 0.),
+            3.,
+            if playing { c.accent } else { c.muted },
+        );
+        let (Some(t), Some(source)) = (current, source) else {
+            self.idle_station(ui, rect(r.min + vec2(0., 35.), w, 120.), container);
+            return;
+        };
+        let side = (container * 0.18).clamp(72., 156.).min(w * 0.43);
+        let gap = (container * 0.025).clamp(12., 22.);
+        let center = p.y + 25. + side.max(135.) * 0.5;
+        let art = rect(pos2(p.x, center - side * 0.5), side, side);
+        let resp = hit(ui, art, "wave-full", "Открыть плеер");
+        if resp.clicked() {
+            self.shell.full = true;
+        }
+        let enter = motion::arrive(ui.ctx(), ui.id().with(("on-air", &t.id)), 0., 0.28);
+        let mut content = ui.new_child(UiBuilder::new().max_rect(r));
+        content.multiply_opacity(enter);
+        let content = &mut content;
+        let zoom = 1. + 0.015 * motion::hover(&resp) - 0.02 * (1. - enter);
+        let art = Rect::from_center_size(art.center(), art.size() * zoom);
+        content.painter().add(
+            Shadow {
+                offset: [0, 7],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_black_alpha(30),
+            }
+            .as_shape(art, 10),
+        );
+        self.cover(content, t, art.min, art.width());
+        let info = pos2(p.x + side + gap, center + 5. * (1. - enter));
+        let text_w = w - side - gap;
+        let size = (container * 0.03).clamp(17., 29.);
+        bold(
+            content,
+            info - vec2(0., 49.),
+            &t.title,
+            size,
+            c.primary,
+            text_w,
+        );
+        label(
+            content,
+            info - vec2(0., 17.),
+            &t.artist,
+            13.,
+            c.text,
+            text_w,
+        );
+        label(
+            content,
+            info + vec2(0., 11.),
+            source_title(source),
+            12.,
+            c.text,
+            text_w,
+        );
+        let mut reaction = None;
+        for (x, val, name, ico) in [
+            (19., 1, "Нравится", icon::HEART),
+            (61., -1, "Не нравится, убрать из волны", icon::HEART_BREAK),
+        ] {
+            if icon_button(
+                content,
+                info + vec2(x, 46.),
+                name,
+                ico,
+                21.,
+                t.reaction == val,
+            )
+            .clicked()
+            {
+                reaction = Some(if t.reaction == val { 0 } else { val });
+            }
+        }
+        let duration = t.duration;
+        let pos = self.player.pos;
+        let progress = pos2(p.x, center + side.max(135.) * 0.5 + 15.5);
+        let frac = if duration > 0. {
+            (pos / duration).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let bar = rect(progress - vec2(0., 1.5), w, 3.);
+        ui.painter().rect_filled(bar, 2, c.tint(41));
+        ui.painter()
+            .rect_filled(rect(bar.min, w * frac, 3.), 2, c.accent);
+        label(ui, progress + vec2(0., 16.), &time(pos), 11., c.text, 58.);
+        ui.painter().text(
+            progress + vec2(w, 16.),
+            Align2::RIGHT_CENTER,
+            time(duration),
+            FontId::proportional(11.),
+            c.text,
+        );
+        if let Some(plan) = self
+            .player
+            .local
+            .as_ref()
+            .and_then(audio::Session::next_plan)
+        {
+            ui.painter()
+                .circle_filled(progress + vec2(3., 42.), 2.5, c.accent);
+            label(
+                ui,
+                progress + vec2(11., 42.),
+                &format!("Следующий переход · {}", discord::style(plan)),
+                11.,
+                c.text,
+                w - 15.,
+            );
+        }
+        if let Some(value) = reaction {
+            self.apply_action(t.clone(), controls::Action::React(value));
+        }
+    }
+
+    fn idle_station(&self, ui: &Ui, r: Rect, container: f32) {
+        let c = palette(ui.ctx());
+        ui.painter().rect(
+            r,
+            12,
+            blend(c.panel, c.accent, 0.045),
+            Stroke::new(1_f32, c.line),
+            StrokeKind::Inside,
+        );
+        let own = self.choice.channel == Channel::Own;
+        let tracks = self
+            .tracks
+            .iter()
+            .filter(|t| t.collected() && !self.shell.hidden.contains(&t.id));
+        let n = if own { tracks.clone().count() } else { 0 };
+        let side = (container * 0.06).clamp(42., 66.);
+        let p = r.left_center() + vec2(18., 0.);
+        let mut width = 58.;
+        if n > 0 {
+            let count = (((r.width() - 205.) / (side + 6.)).floor().clamp(1., 3.) as usize).min(n);
+            width = (side + 6.) * count as f32 - 6.;
+            for (i, t) in tracks.take(count).enumerate() {
+                self.cover(ui, t, p + vec2(i as f32 * (side + 6.), -side * 0.5), side);
+            }
+        } else {
+            let tile = rect(p - vec2(0., 29.), 58., 58.);
+            ui.painter()
+                .rect_filled(tile, 11, c.accent.gamma_multiply(0.12));
+            glyph(
+                ui,
+                tile.center(),
+                if own {
+                    icon::MUSIC_NOTES
+                } else {
+                    icon::WAVEFORM
+                },
+                26.,
+                c.soft,
+            );
+        }
+        let text = p + vec2(width + 17., 0.);
+        let w = r.right() - text.x - 12.;
+        let detail = match self.choice.channel {
+            Channel::Own if n > 0 => home::count_text(n),
+            Channel::Own => "Добавьте музыку в медиатеку".into(),
+            Channel::Online => "Подборка по вашему вкусу".into(),
+            _ => "Рекомендации вашего аккаунта".into(),
+        };
+        bold(
+            ui,
+            text - vec2(0., 12.),
+            source_title(self.choice.channel),
+            19.,
+            c.primary,
+            w,
+        );
+        label(ui, text + vec2(0., 12.), &detail, 13., c.text, w);
+    }
+
+    pub(super) fn up_next(&mut self, ui: &mut Ui, r: Rect, count: usize) {
+        let c = palette(ui.ctx());
+        let p = r.min + vec2(0., 10.);
+        let w = r.width();
+        bold(ui, p, "На подходе", 16., c.primary, w);
+        let active = self.active_channel().is_some();
+        let filling = self
+            .player
+            .radio
+            .as_ref()
+            .is_some_and(radio::Session::pending);
+        if count > 0 || filling {
+            ui.painter().text(
+                p + vec2(w, 0.),
+                Align2::RIGHT_CENTER,
+                if filling {
+                    "Готовим продолжение…".into()
+                } else {
+                    home::count_text(count)
+                },
+                FontId::proportional(12.),
+                c.text,
+            );
+        }
+        let upcoming = if active {
+            self.player
+                .queue
+                .get(self.player.index + 1..)
+                .unwrap_or_default()
+        } else {
+            &self.results
+        };
+        let mut choose = None;
+        for (i, t) in upcoming.iter().take(5).enumerate() {
+            let row = rect(p + vec2(0., 25. + i as f32 * 57.), w, 54.);
+            let resp = hit(ui, row, ("wave-next", i), &t.reason);
+            let hover = motion::toggle(
+                ui.ctx(),
+                resp.id.with("focus"),
+                resp.hovered() || resp.has_focus(),
+                0.18,
+            );
+            ui.painter()
+                .rect_filled(row, 8, c.tint(17).gamma_multiply(hover));
+            label(
+                ui,
+                row.left_center() + vec2(5., 0.),
+                &format!("{:02}", i + 1),
+                11.,
+                c.text,
+                24.,
+            );
+            self.cover(ui, t, row.min + vec2(31., 5.), 44.);
+            let info = row.left_center() + vec2(84., -10.);
+            medium(ui, info, &t.title, 13., c.primary, w - 108.);
+            label(ui, info + vec2(0., 21.), &t.artist, 12., c.text, w - 108.);
+            symbol(
+                ui,
+                row.right_center() - vec2(14., 0.),
+                icon::PLAY,
+                17.,
+                c.soft.gamma_multiply(hover),
+                true,
+            );
+            if resp.clicked() {
+                choose = Some(i);
+            }
+        }
+        if upcoming.is_empty() {
+            let text = ui.painter().layout(
+                "Запустите волну, чтобы увидеть следующие треки.".into(),
+                FontId::proportional(12.),
+                c.text,
+                w,
+            );
+            ui.painter().galley(p + vec2(0., 26.), text, c.text);
+        }
+        if active && count > 5 {
+            let area = rect(r.left_bottom() - vec2(0., 39.), 145., 39.);
+            let response = hit(ui, area, "wave-to-queue", "Вся очередь");
+            ui.painter().rect_filled(
+                area,
+                20,
+                c.tint(12 + (motion::hover(&response) * 12.) as u8),
+            );
+            medium(
+                ui,
+                area.left_center() + vec2(18., 0.),
+                "Вся очередь",
+                13.,
+                c.primary,
+                95.,
+            );
+            glyph(
+                ui,
+                area.right_center() - vec2(19., 0.),
+                icon::ARROW_UP_RIGHT,
+                15.,
+                c.text,
+            );
+            if response.clicked() {
+                self.shell.queue = true;
+            }
+        }
+        if let Some(i) = choose {
+            if active {
+                self.player.jump(self.player.index + 1 + i)
+            } else {
+                self.start_wave(i);
+            }
+        }
+    }
+}

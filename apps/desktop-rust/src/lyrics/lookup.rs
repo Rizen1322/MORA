@@ -31,15 +31,28 @@ fn stored(raw: &str) -> Option<Sheet> {
         data.lines = lines;
     } else if let Some(lrc) = data.lrc.as_deref()
         && !data.lines.iter().any(|l| !l.words.is_empty())
+        && let Some(parsed) = parse(lrc, data.source.as_deref().unwrap_or("file"))
     {
-        return parse(lrc, data.source.as_deref().unwrap_or("file"));
+        data.lines = parsed.lines;
+        data.plain = parsed.plain;
     }
     data.lines.retain(|l| !parse::metadata(&l.text));
     data.lines.sort_by(|a, b| a.t.total_cmp(&b.t));
     if data.lines.is_empty() {
-        return parse(&data.plain, data.source.as_deref().unwrap_or("file"));
+        let parsed = parse(&data.plain, data.source.as_deref().unwrap_or("file"))?;
+        data.lines = parsed.lines;
+        data.plain = parsed.plain;
     }
     Some(data)
+}
+
+#[test]
+fn cached_variants_survive_reparsing_the_original_lrc() {
+    let data =
+        stored(r#"{"lyrics":{"lrc":"[00:02]123","translation":"abc","romanized":"def"}}"#).unwrap();
+    assert_eq!(data.lines[0].t, 2.);
+    assert_eq!(data.translation.as_deref(), Some("abc"));
+    assert_eq!(data.romanized.as_deref(), Some("def"));
 }
 
 // Runs on a blocking worker, including file tags and large timed documents.

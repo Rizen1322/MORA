@@ -3,11 +3,13 @@ use crate::library::Occurrence;
 use anyhow::{Context, ensure};
 use std::collections::HashMap;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Playlist {
     pub id: String,
     pub name: String,
     pub native: bool,
+    pub count: usize,
+    pub cover: Option<String>,
 }
 
 pub enum Change {
@@ -33,13 +35,43 @@ impl Store {
             if !has_table(db, "playlists")? {
                 continue;
             }
-            let mut query =
-                db.prepare("SELECT id,name FROM playlists ORDER BY updated_at DESC,name")?;
+            let mut count = String::from("0");
+            let mut cover = "NULL";
+            if has_table(db, "playlist_tracks")? {
+                count.push_str("+(SELECT count(*) FROM playlist_tracks WHERE playlist_id=p.id)");
+                if native {
+                    cover = "(SELECT json_extract(metadata,'$.cover') FROM playlist_tracks WHERE playlist_id=p.id AND json_valid(metadata) AND json_extract(metadata,'$.cover') IS NOT NULL ORDER BY position,id LIMIT 1)";
+                } else if has_table(db, "tracks")? {
+                    cover = "(SELECT t.cover_id FROM playlist_tracks pt JOIN tracks t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND t.cover_id IS NOT NULL ORDER BY pt.position,pt.id LIMIT 1)";
+                }
+            }
+            if !native && has_table(db, "spotify_playlist_tracks")? {
+                count.push_str(
+                    "+(SELECT count(*) FROM spotify_playlist_tracks WHERE playlist_id=p.id)",
+                );
+            }
+            let mut query = db.prepare(&format!(
+                "SELECT p.id,p.name,{count},{cover} FROM playlists p ORDER BY updated_at DESC,name"
+            ))?;
             for row in query.query_map([], |r| {
+                let uri: Option<String> = r.get(3)?;
+                let cover = if native {
+                    uri
+                } else {
+                    uri.filter(|s| std::path::Path::new(s).file_name() == Some(s.as_ref()))
+                        .and_then(|name| {
+                            Some(format!(
+                                "file://{}",
+                                self.dir.as_ref()?.join("covers").join(name).display()
+                            ))
+                        })
+                };
                 Ok(Playlist {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     native,
+                    count: r.get(2)?,
+                    cover,
                 })
             })? {
                 lists.push(row?);

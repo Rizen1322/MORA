@@ -1,5 +1,7 @@
 use super::*;
 mod filter;
+mod shelf;
+pub(super) mod sleeve;
 mod table;
 mod toolbar;
 pub(super) use filter::{Browser, Tab};
@@ -26,32 +28,46 @@ impl Mora {
     }
 
     pub(super) fn collection_page(&mut self, ui: &mut Ui) {
+        if matches!(self.lists.view, lists::View::History) {
+            return self.history_page(ui);
+        }
+        let colors = palette(ui.ctx());
         let w = ui.available_width();
         let favorites = self.page == Page::Favorites;
         let custom = self.lists.has_selection();
         ui.spacing_mut().item_spacing.y = 0.;
+        if favorites {
+            self.favorites(ui);
+            return;
+        }
+        if self.shell.focus_search && !custom && self.shell.collection.tab == Tab::Playlists {
+            self.open_tab(Tab::Tracks);
+        }
         if !custom && self.shell.collection.group.is_none() {
-            self.library_hero(ui, favorites);
+            self.library_hero(ui);
         }
-        if !favorites {
-            if self.collection_tabs(ui) {
-                return;
-            }
-            ui.add_space(28.);
+        if self.collection_tabs(ui) {
+            return;
         }
+        ui.add_space(28.);
         let tab = self.shell.collection.tab;
         if tab == Tab::Playlists || custom {
+            if !custom {
+                self.playlist_tiles(ui);
+                ui.add_space(36.);
+            }
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 5.;
                 self.library_menu(ui);
             });
             ui.add_space(12.);
-            if !self.lists.has_selection() {
-                if tab == Tab::Playlists {
-                    self.playlist_tiles(ui);
-                }
+            if !custom || !self.lists.has_selection() {
                 return;
             }
+        }
+        if !custom && tab != Tab::Hidden && !self.tracks.iter().any(Track::collected) {
+            self.empty_collection(ui);
+            return;
         }
         if matches!(tab, Tab::Artists | Tab::Albums | Tab::Genres | Tab::Folders) {
             if let Some((name, extra)) = self.shell.collection.group.clone() {
@@ -74,7 +90,7 @@ impl Mora {
                     r.left_center() + vec2(45., 0.),
                     &name,
                     23.,
-                    WHITE,
+                    colors.primary,
                     w - 42.,
                 );
                 if !extra.is_empty() {
@@ -83,7 +99,7 @@ impl Mora {
                         r.left_center() + vec2(45., 22.),
                         &extra,
                         12.,
-                        TEXT,
+                        colors.text,
                         w - 42.,
                     );
                 }
@@ -94,113 +110,200 @@ impl Mora {
             }
         }
         let action = self.collection_bar(ui, custom);
-        if !favorites && !custom && tab == Tab::Tracks {
+        if !custom && tab == Tab::Tracks {
             self.analysis_bar(ui);
         }
         self.collection_filters(ui);
-        self.collection_table(ui, favorites, custom, action);
+        self.collection_table(ui, false, custom, action);
     }
 
-    fn library_hero(&self, ui: &mut Ui, fav: bool) {
+    fn library_hero(&self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
         let width = ui.available_width();
         let size = (width * 0.06).clamp(32., 60.);
-        let h = if fav { size * 3.25 } else { size * 5.1 };
-        let hero = row(ui, width, h);
+        let h = if width < 600. { 244. } else { 306. };
+        let enter = motion::arrive(ui.ctx(), Id::new("collection-masthead"), 0., 0.65);
+        let opacity = ui.opacity();
+        ui.multiply_opacity(enter);
+        let hero = row(ui, width, h).translate(vec2(0., 12. * (1. - enter)));
         let mut n = 0;
+        let mut liked = 0;
         let mut seconds = 0.;
         let mut art = None;
-        for t in self.tracks.iter().filter(|t| {
-            !self.shell.hidden.contains(&t.id) && if fav { t.reaction > 0 } else { t.collected() }
-        }) {
+        for t in self.tracks.iter().filter(|t| t.collected()) {
             n += 1;
+            liked += usize::from(t.reaction > 0);
             seconds += t.duration;
             if art.is_none() && t.cover.is_some() {
                 art = Some(t);
             }
         }
-        let p = hero.min + vec2(0., size * 1.22);
-        if fav {
-            display(ui, p, "Любимое", size, SOFT, width);
-            medium(
-                ui,
-                p + vec2(0., size * 0.93),
-                &format!("{}    {}", home::count_text(n), length(seconds)),
-                13.,
-                MUTED,
-                width,
-            );
+        let p = hero.min + vec2(0., h / 2. - size * 1.32);
+        display(ui, p, "Ваша", size, colors.primary, width);
+        display(
+            ui,
+            p + vec2(0., size * 1.12),
+            "коллекция.",
+            size,
+            colors.soft,
+            width,
+        );
+        label(
+            ui,
+            p + vec2(0., size * 2.08),
+            "Любимое и ваши плейлисты",
+            16.,
+            colors.text,
+            width,
+        );
+        let stats = if self.shell.collection.tab == Tab::Playlists {
+            format!(
+                "Плейлисты · {}     Любимое · {liked}",
+                self.shell.playlists.len()
+            )
         } else {
-            display(ui, p, "Ваша", size, WHITE, width);
-            display(
-                ui,
-                p + vec2(0., size * 1.12),
-                "медиатека.",
-                size,
-                SOFT,
-                width,
-            );
-            medium(
-                ui,
-                p + vec2(0., size * 2.08),
-                "Всё, что звучит по-вашему.",
-                16.,
-                TEXT,
-                width,
-            );
-            medium(
-                ui,
-                p + vec2(0., size * 2.67),
-                &format!("{}     {}", home::count_text(n), length(seconds)),
-                12.5,
-                MUTED,
-                width,
-            );
-            if width > 530. && ui.is_rect_visible(hero) {
-                let middle = hero.min + vec2(width * 0.764, h * 0.432);
-                let side = (h * 0.56).min(170.);
-                let vinyl = middle + vec2(side * 0.64, 0.);
-                ui.painter()
-                    .circle_filled(vinyl, side * 0.51, Color32::from_rgb(15, 27, 24));
-                for i in 0..28 {
-                    ui.painter().circle_stroke(
-                        vinyl,
-                        side * (0.1 + i as f32 * 0.015),
-                        Stroke::new(1_f32, MINT.gamma_multiply(0.13)),
-                    );
-                }
-                let uri = art
-                    .and_then(|t| t.cover.as_deref())
-                    .filter(|s| !s.starts_with("subsonic:"));
-                sleeve(
-                    ui,
-                    middle + vec2(side * 0.18, -5.),
-                    side,
-                    0.035,
-                    Color32::from_rgb(28, 44, 37),
-                    None,
-                );
-                sleeve(
-                    ui,
-                    middle + vec2(side * 0.08, -3.),
-                    side,
-                    -0.052,
-                    Color32::from_rgb(43, 66, 55),
-                    None,
-                );
-                sleeve(ui, middle, side, -0.14, Color32::from_rgb(34, 68, 56), uri);
-                if uri.is_none() {
-                    symbol(ui, middle, icon::MUSIC_NOTES, side * 0.29, SOFT, true);
-                }
+            format!("{}     {}", home::count_text(n), length(seconds))
+        };
+        label(
+            ui,
+            p + vec2(0., size * 2.67),
+            &stats,
+            12.5,
+            colors.muted,
+            width,
+        );
+        if width > 430. && ui.is_rect_visible(hero) {
+            let uri = art
+                .and_then(|t| t.cover.as_deref())
+                .filter(|s| !s.starts_with("subsonic:"));
+            sleeve::scene(ui, hero, uri, false);
+        }
+        ui.set_opacity(opacity);
+    }
+
+    fn favorites(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
+        let w = ui.available_width();
+        let opacity = ui.opacity();
+        let enter = motion::arrive(ui.ctx(), Id::new("favorites-hero"), 0., 0.65);
+        ui.multiply_opacity(enter);
+        let hero = row(ui, w, 339.).translate(vec2(0., 12. * (1. - enter)));
+        let mut count = 0;
+        let mut seconds = 0.;
+        let mut dislikes = 0;
+        for t in self
+            .tracks
+            .iter()
+            .filter(|t| !self.shell.hidden.contains(&t.id))
+        {
+            if t.reaction > 0 {
+                count += 1;
+                seconds += t.duration;
+            } else if t.reaction < 0 {
+                dislikes += 1;
             }
+        }
+        let offset = if w > 450. { (w * 0.39).min(296.) } else { 0. };
+        if offset > 0. && ui.is_rect_visible(hero) {
+            sleeve::scene(ui, hero, None, true);
+        }
+        let p = hero.min + vec2(offset, 47.);
+        let width = w - offset;
+        medium(ui, p, "К О Л Л Е К Ц И Я", 10., colors.muted, width);
+        display(
+            ui,
+            p + vec2(0., 57.),
+            "Любимое",
+            (width / 6.4).clamp(28., 64.),
+            colors.soft,
+            width,
+        );
+        label(
+            ui,
+            p + vec2(0., 122.),
+            "То, что хочется слушать снова.",
+            14.,
+            colors.text,
+            width,
+        );
+        label(
+            ui,
+            p + vec2(0., 158.),
+            &format!("{} · {}", home::count_text(count), length(seconds)),
+            13.,
+            colors.text,
+            width,
+        );
+        let mut action = None;
+        let enabled = count > 0;
+        if !enabled {
+            ui.multiply_opacity(0.42);
+        }
+        for (i, glyph, desc) in [(0, icon::PLAY, "Слушать"), (1, icon::SHUFFLE, "Вперемешку")]
+        {
+            let p = hero.left_bottom() + vec2(26. + 60. * i as f32, -46.);
+            let area = Rect::from_center_size(p, Vec2::splat(52.));
+            let button = enabled.then(|| hit(ui, area, ("liked-play", i), desc));
+            let scale = 1.
+                + button
+                    .as_ref()
+                    .map_or(0., |r| 0.06 * motion::hover(r) - 0.08 * motion::press(r));
+            if i == 0 {
+                accent_fill(
+                    ui,
+                    Rect::from_center_size(p, area.size() * scale),
+                    17,
+                    button.as_ref().map_or(0., motion::hover),
+                );
+                symbol(
+                    ui,
+                    p + vec2(1., 0.),
+                    glyph,
+                    28. * scale,
+                    colors.on_accent,
+                    true,
+                );
+            } else {
+                symbol(ui, p, glyph, 26. * scale, colors.text, false);
+            }
+            if button.is_some_and(|r| r.clicked()) {
+                action = Some(i == 1);
+            }
+        }
+        ui.painter().hline(
+            hero.x_range(),
+            hero.bottom(),
+            Stroke::new(1_f32, colors.line),
+        );
+        ui.set_opacity(opacity);
+        ui.add_space(22.);
+        if enabled {
+            self.collection_bar(ui, false);
+            ui.add_space(12.);
+            self.collection_table(ui, true, false, action);
+        } else {
+            let message = row(ui, w, 68.);
+            label(
+                ui,
+                message.left_center() + vec2(12., 0.),
+                "Отмечайте треки сердцем — здесь будет ваша личная коллекция.",
+                14.,
+                colors.text,
+                w - 24.,
+            );
+        }
+        if dislikes > 0 && ui.button(format!("Не нравится · {dislikes}")).clicked() {
+            self.select_list(lists::View::Dislikes);
         }
     }
 
     fn collection_tabs(&mut self, ui: &mut Ui) -> bool {
+        let colors = palette(ui.ctx());
         let w = ui.available_width();
         let mut next = None;
         let bar = row(ui, w, 60.);
         ui.painter()
-            .hline(bar.x_range(), bar.bottom(), Stroke::new(1_f32, LINE));
+            .hline(bar.x_range(), bar.bottom(), Stroke::new(1_f32, colors.line));
         ui.scope_builder(UiBuilder::new().max_rect(bar), |ui| {
             ScrollArea::horizontal()
                 .id_salt("library-tabs")
@@ -209,41 +312,57 @@ impl Mora {
                     ui.spacing_mut().item_spacing.x = if w >= 680. { 26. } else { 18. };
                     ui.horizontal(|ui| {
                         for (tab, name) in [
-                            (Tab::Tracks, "Треки"),
+                            (Tab::Playlists, "Плейлисты"),
+                            (Tab::Tracks, "Сохранённые"),
                             (Tab::Albums, "Альбомы"),
                             (Tab::Artists, "Исполнители"),
                             (Tab::Genres, "Жанры"),
                             (Tab::Folders, "Папки"),
-                            (Tab::Playlists, "Плейлисты"),
                             (Tab::Hidden, "Скрытые"),
                         ] {
                             let selected = tab == self.shell.collection.tab;
                             let size = if w < 680. { 13. } else { 14. };
                             let width = ui
                                 .painter()
-                                .layout_no_wrap(name.into(), font("bold", size), WHITE)
+                                .layout_no_wrap(name.into(), font("medium", size), colors.primary)
                                 .size()
                                 .x
                                 .ceil();
                             let (r, resp) =
                                 ui.allocate_exact_size(vec2(width, 60.), Sense::click());
-                            bold(
+                            let selected_amount = motion::toggle(
+                                ui.ctx(),
+                                Id::new(("collection-tab", tab)),
+                                selected,
+                                0.2,
+                            );
+                            medium(
                                 ui,
                                 r.left_center(),
                                 name,
                                 size,
-                                if selected || resp.hovered() {
-                                    WHITE
-                                } else {
-                                    MUTED
-                                },
+                                blend(
+                                    colors.muted,
+                                    colors.primary,
+                                    selected_amount.max(motion::hover(&resp)),
+                                ),
                                 width + 2.,
                             );
                             if selected {
+                                let origin = ui.min_rect().left();
+                                let x = origin
+                                    + motion::slide(
+                                        ui.ctx(),
+                                        Id::new("tab-left"),
+                                        r.left() - origin,
+                                        0.22,
+                                    );
+                                let size =
+                                    motion::slide(ui.ctx(), Id::new("tab-width"), width, 0.22);
                                 ui.painter().hline(
-                                    r.x_range(),
+                                    x..=x + size,
                                     r.bottom() - 1.,
-                                    Stroke::new(2_f32, SOFT),
+                                    Stroke::new(2_f32, colors.soft),
                                 );
                             }
                             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -260,12 +379,72 @@ impl Mora {
         false
     }
 
+    fn empty_collection(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
+        let w = ui.available_width();
+        let r = row(ui, w, 244.);
+        surface_card(ui, r);
+        let pad = if w > 550. { 44. } else { 18. };
+        let width = w - pad * 2.;
+        let p = r.min + vec2(pad, 62.);
+        display(
+            ui,
+            p,
+            "Нет сохранённых треков",
+            (width / 17.).clamp(17., 44.),
+            colors.primary,
+            width,
+        );
+        label(
+            ui,
+            p + vec2(0., 49.),
+            "Перетащите сюда файлы или папку, либо выберите их кнопками ниже.",
+            14.,
+            colors.text,
+            width,
+        );
+        let files = rect(p + vec2(0., 86.), width.min(176.), 42.);
+        if solid_button(
+            ui,
+            files,
+            "import-files",
+            icon::UPLOAD_SIMPLE,
+            "Выбрать файлы",
+            true,
+            true,
+        ) {
+            self.choose_music(ui.ctx(), false);
+        }
+        let folder = if width >= 331. {
+            files.right_top() + vec2(10., 0.)
+        } else {
+            files.min + vec2(0., 48.)
+        };
+        if solid_button(
+            ui,
+            rect(folder, 144., 42.),
+            "import-folder",
+            icon::FOLDER_OPEN,
+            "Папка на диске",
+            false,
+            true,
+        ) {
+            self.choose_music(ui.ctx(), true);
+        }
+    }
+
     fn group_tiles(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
         let w = ui.available_width();
         let tab = self.shell.collection.tab;
-        let r = row(ui, w.min(420.), 46.);
-        self.search_box(ui, r);
-        ui.add_space(20.);
+        if self.shell.focus_search
+            || !self.filter.is_empty()
+            || ui.memory(|m| m.has_focus(ui.id().with("library-search")))
+        {
+            let r = row(ui, w.min(420.), 46.);
+            self.search_box(ui, r);
+            ui.add_space(20.);
+        }
         let filter = self.filter.trim().to_lowercase();
         let mut groups = BTreeMap::new();
         for t in self
@@ -273,56 +452,132 @@ impl Mora {
             .iter()
             .filter(|t| t.collected() && !self.shell.hidden.contains(&t.id))
         {
-            let Some((a, b)) = tab.group(t) else { continue };
-            if !filter.is_empty()
-                && !a.to_lowercase().contains(&filter)
-                && !b.to_lowercase().contains(&filter)
-            {
-                continue;
+            for (a, b) in tab.groups(t) {
+                if !filter.is_empty()
+                    && !a.to_lowercase().contains(&filter)
+                    && !b.to_lowercase().contains(&filter)
+                {
+                    continue;
+                }
+                let entry = groups.entry((a, b)).or_insert((t, 0));
+                if entry.0.cover.is_none() && t.cover.is_some() {
+                    entry.0 = t;
+                }
+                entry.1 += 1;
             }
-            let entry = groups.entry((a, b)).or_insert((t, 0));
-            entry.1 += 1;
+        }
+        if groups.is_empty() {
+            let message = if tab == Tab::Folders {
+                "Здесь появятся папки с локальными треками."
+            } else if tab == Tab::Albums {
+                "У треков нет сведений об альбомах."
+            } else {
+                "По этому запросу треков нет"
+            };
+            let r = row(ui, w, 64.);
+            let text = ui.painter().layout(
+                message.to_owned(),
+                FontId::proportional(14.),
+                colors.text,
+                w.min(267.),
+            );
+            ui.painter()
+                .galley(r.min + vec2(0., 14.), text, colors.text);
+            return;
         }
         let mut selected = None;
-        let columns = (w / 186.).floor().max(2.) as usize;
-        let side = ((w + 18.) / columns as f32 - 18.).floor();
-        let r = row(ui, w, groups.len().div_ceil(columns) as f32 * (side + 78.));
+        let facet = matches!(tab, Tab::Genres | Tab::Folders);
+        let (min_width, gap) = if facet { (220., 10.) } else { (176., 20.) };
+        let columns = ((w + gap) / (min_width + gap)).floor().max(1.) as usize;
+        let side = ((w + gap) / columns as f32 - gap).floor();
+        let height = if facet { 84. } else { side + 96. };
+        let r = row(ui, w, groups.len().div_ceil(columns) as f32 * height);
         for (i, ((name, extra), (t, count))) in groups.into_iter().enumerate() {
             let p = r.min
                 + vec2(
-                    (i % columns) as f32 * (side + 18.),
-                    (i / columns) as f32 * (side + 78.),
+                    (i % columns) as f32 * (side + gap),
+                    (i / columns) as f32 * height,
                 );
-            let bounds = rect(p, side, side + 57.);
+            let bounds = rect(p, side, height - if facet { 10. } else { 21. });
             if !ui.is_rect_visible(bounds) {
                 continue;
             }
             let resp = hit(ui, bounds, ("group", i), name);
-            self.cover(ui, t, p, side);
-            let title = if tab == Tab::Folders {
-                std::path::Path::new(name)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(name)
-            } else {
-                name
-            };
-            bold(
-                ui,
-                p + vec2(0., side + 21.),
-                title,
-                14.,
-                if resp.hovered() { SOFT } else { WHITE },
-                side,
-            );
-            let sub = if extra.is_empty() {
-                home::count_text(count)
-            } else {
-                extra.into()
-            };
-            label(ui, p + vec2(0., side + 42.), &sub, 12., TEXT, side);
             if resp.clicked() {
                 selected = Some((name.to_owned(), extra.to_owned()));
+            }
+            if facet {
+                ui.painter().rect(
+                    bounds,
+                    14,
+                    blend(colors.card, colors.control, motion::hover(&resp)),
+                    Stroke::new(1_f32, colors.line),
+                    StrokeKind::Inside,
+                );
+                self.cover(ui, t, p + vec2(13., 13.), 48.);
+                let title = if tab == Tab::Folders {
+                    name.rsplit(['/', '\\']).next().unwrap_or(name)
+                } else {
+                    name
+                };
+                bold(
+                    ui,
+                    p + vec2(73., 27.),
+                    title,
+                    14.,
+                    colors.primary,
+                    side - 86.,
+                );
+                label(
+                    ui,
+                    p + vec2(73., 48.),
+                    &home::count_text(count),
+                    12.,
+                    colors.text,
+                    side - 86.,
+                );
+                continue;
+            }
+            let lift = motion::bounce(ui.ctx(), resp.id.with("cover"), resp.hovered(), 0.55);
+            let art = p - vec2(0., 5. * lift);
+            ui.painter().add(
+                Shadow {
+                    color: Color32::from_black_alpha(100),
+                    offset: [(8. * lift) as i8, (12. + 6. * lift) as i8],
+                    blur: 23,
+                    spread: 0,
+                }
+                .as_shape(rect(art, side, side).shrink(16.), 16),
+            );
+            if let Some(uri) = t.cover.as_deref().filter(|s| !s.starts_with("subsonic:")) {
+                sleeve::Sleeve::new(art + Vec2::splat(side / 2.), side, colors.card)
+                    .tilt(-5. * lift, 0.)
+                    .paint(ui, Some(uri));
+            } else {
+                self.cover(ui, t, art, side);
+            }
+            let title_color = blend(colors.primary, colors.soft, motion::hover(&resp));
+            if tab == Tab::Artists {
+                ui.painter().with_clip_rect(bounds).text(
+                    p + vec2(side / 2., side + 35.),
+                    Align2::CENTER_CENTER,
+                    name,
+                    font("medium", 14.),
+                    title_color,
+                );
+                ui.painter().text(
+                    p + vec2(side / 2., side + 59.),
+                    Align2::CENTER_CENTER,
+                    home::count_text(count),
+                    FontId::proportional(12.),
+                    colors.text,
+                );
+            } else {
+                medium(ui, p + vec2(0., side + 35.), name, 14., title_color, side);
+                let sub = t
+                    .year
+                    .map_or_else(|| extra.to_string(), |year| format!("{year} · {extra}"));
+                label(ui, p + vec2(0., side + 59.), &sub, 12., colors.text, side);
             }
         }
         if let Some(group) = selected {
@@ -330,100 +585,4 @@ impl Mora {
             self.filter.clear();
         }
     }
-
-    fn playlist_tiles(&mut self, ui: &mut Ui) {
-        let w = ui.available_width();
-        let mut pick = None;
-        home::section(ui, "Плейлисты", "");
-        ui.add_space(12.);
-        if self.shell.playlists.is_empty() && ui.button("Создать плейлист").clicked()
-        {
-            self.lists.new_playlist(vec![]);
-        }
-        for item in &self.shell.playlists {
-            let r = row(ui, w, 54.);
-            let resp = hit(ui, r, ("playlist", &item.id), "");
-            if resp.hovered() {
-                ui.painter().rect_filled(r, 9, wash(10));
-            }
-            glyph(
-                ui,
-                r.left_center() + vec2(22., 0.),
-                icon::PLAYLIST,
-                22.,
-                SOFT,
-            );
-            medium(
-                ui,
-                r.left_center() + vec2(52., 0.),
-                &item.name,
-                15.,
-                WHITE,
-                w - 111.,
-            );
-            glyph(
-                ui,
-                r.right_center() - vec2(18., 0.),
-                icon::CARET_RIGHT,
-                14.,
-                MUTED,
-            );
-            if resp.clicked() {
-                pick = Some(item.clone());
-            }
-        }
-        if let Some(item) = pick {
-            self.select_list(lists::View::Playlist(item));
-        }
-    }
-}
-
-// Rounded, tilted sleeve with the same central square crop as the track cards.
-fn sleeve(ui: &Ui, center: Pos2, w: f32, angle: f32, color: Color32, uri: Option<&str>) {
-    let texture = uri.and_then(|s| {
-        match ui.ctx().try_load_texture(
-            s,
-            TextureOptions::LINEAR.with_mipmap_mode(Some(TextureFilter::Linear)),
-            Default::default(),
-        ) {
-            Ok(load::TexturePoll::Ready { texture }) => Some(texture),
-            _ => None,
-        }
-    });
-    let uv_center = if texture.is_some() {
-        pos2(0.5, 0.5)
-    } else {
-        epaint::WHITE_UV
-    };
-    let crop = texture.map_or(Vec2::ZERO, |t| Vec2::splat(t.size.min_elem()) / t.size);
-    let mut mesh = Mesh::with_texture(texture.map_or(TextureId::default(), |t| t.id));
-    let color = if texture.is_some() {
-        Color32::WHITE
-    } else {
-        color
-    };
-    mesh.vertices.push(epaint::Vertex {
-        pos: center,
-        uv: uv_center,
-        color,
-    });
-    let rotation = emath::Rot2::from_angle(angle);
-    for corner in 0..4 {
-        let dx = if corner == 0 || corner == 3 { 1. } else { -1. };
-        let dy = if corner < 2 { 1. } else { -1. };
-        for j in 0..=6 {
-            let a = (corner as f32 + j as f32 / 6.) * std::f32::consts::FRAC_PI_2;
-            let unit = vec2(dx, dy) * 0.42 + vec2(a.cos(), a.sin()) * 0.08;
-            let pos = center + rotation * (unit * w);
-            mesh.vertices.push(epaint::Vertex {
-                pos,
-                uv: uv_center + unit * crop,
-                color,
-            });
-        }
-    }
-    for i in 1..=28 {
-        mesh.add_triangle(0, i, i % 28 + 1);
-    }
-    ui.painter().add(Shape::mesh(mesh));
 }

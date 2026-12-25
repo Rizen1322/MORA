@@ -225,6 +225,7 @@ impl Mora {
             return;
         }
         if ui.button("Выйти").clicked() {
+            self.shell.home_stamp = None;
             login.forget();
             *token = None;
             if kind == Catalog::Yandex {
@@ -266,6 +267,7 @@ impl Mora {
     }
 
     pub(super) fn provider_controls(&mut self, ui: &mut Ui, kind: Catalog) {
+        let colors = palette(ui.ctx());
         if matches!(kind, Catalog::Subsonic | Catalog::Jamendo) {
             let subsonic = kind == Catalog::Subsonic;
             let (busy, connected) = if subsonic {
@@ -433,7 +435,10 @@ impl Mora {
             } else if let Some((link, code)) = &self.yandex_code {
                 ui.hyperlink_to("Открыть Яндекс", link);
                 ui.label("Введите код");
-                ui.add(Label::new(RichText::new(code).monospace().color(MINT)).selectable(true));
+                ui.add(
+                    Label::new(RichText::new(code).monospace().color(colors.accent))
+                        .selectable(true),
+                );
             } else if ui
                 .add_enabled(self.yandex_login.is_none(), Button::new("Войти в Яндекс"))
                 .clicked()
@@ -546,18 +551,9 @@ impl Mora {
                                 continue;
                             }
                             ui.menu_button(name, |ui| {
-                                let mut disabled = mix["disabledDjStyles"]
-                                    .as_array()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let mut enabled = !disabled.iter().any(|v| v == id);
+                                let mut enabled = dj_enabled(mix, id);
                                 if ui.checkbox(&mut enabled, "Включён").changed() {
-                                    if enabled {
-                                        disabled.retain(|v| v != id)
-                                    } else {
-                                        disabled.push(json!(id));
-                                    }
-                                    mix["disabledDjStyles"] = json!(disabled);
+                                    set_dj_enabled(mix, id, enabled);
                                     changed = true;
                                 }
                                 ui.add_enabled_ui(enabled, |ui| {
@@ -573,7 +569,9 @@ impl Mora {
                                             changed = true;
                                         }
                                     }
-                                    changed |= genre_rules(ui, mix, id);
+                                    changed |= genre_rules(mix, id, |v, name| {
+                                        ui.checkbox(v, name).changed()
+                                    });
                                 });
                             })
                             .response
@@ -669,7 +667,29 @@ fn number(
     false
 }
 
-fn genre_rules(ui: &mut Ui, mix: &mut Value, id: &str) -> bool {
+pub(super) fn dj_enabled(mix: &Value, id: &str) -> bool {
+    !mix["disabledDjStyles"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|s| s == id))
+}
+
+pub(super) fn set_dj_enabled(mix: &mut Value, id: &str, enabled: bool) {
+    let mut ids = mix["disabledDjStyles"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    ids.retain(|s| s != id);
+    if !enabled {
+        ids.push(json!(id));
+    }
+    mix["disabledDjStyles"] = Value::Array(ids);
+}
+
+pub(super) fn genre_rules(
+    mix: &mut Value,
+    id: &str,
+    mut edit: impl FnMut(&mut bool, &str) -> bool,
+) -> bool {
     let genres = [
         ("breaks", "Хип-хоп, рэп и трэп"),
         ("club", "Клубная и электронная"),
@@ -680,7 +700,7 @@ fn genre_rules(ui: &mut Ui, mix: &mut Value, id: &str) -> bool {
     let mut list = mix["djGenreRules"][id].as_array().cloned();
     let mut changed = false;
     let mut auto = list.is_none();
-    if ui.checkbox(&mut auto, "Жанры автоматически").changed() {
+    if edit(&mut auto, "Жанры автоматически") {
         list = (!auto).then(|| {
             if id == "club-vinyl-brake" {
                 vec![json!("breaks")]
@@ -693,7 +713,7 @@ fn genre_rules(ui: &mut Ui, mix: &mut Value, id: &str) -> bool {
     if let Some(tags) = &mut list {
         for (key, name) in genres {
             let mut active = tags.iter().any(|t| t == key);
-            if ui.checkbox(&mut active, name).changed() {
+            if edit(&mut active, name) {
                 if active {
                     tags.push(json!(key))
                 } else {

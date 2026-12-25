@@ -1,43 +1,196 @@
 use super::*;
 use crate::spotify::{Control, Repeat};
 mod full;
+mod queue;
+mod sleeve;
 
-fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, id: &str, tail: f32) -> Option<f32> {
-    let rect = rect(start - vec2(0., 10.), w, 20.);
+use appearance::Scrubber;
+use serde_json::Value;
+
+enum Slider<'a> {
+    Volume,
+    Position {
+        tail: f32,
+        style: Scrubber,
+        peaks: &'a [Value],
+    },
+}
+
+fn peaks(samples: &[Value]) -> impl Iterator<Item = f32> + '_ {
+    let n = samples.len().min(96);
+    (0..n).map(move |i| {
+        let start = i * samples.len() / n;
+        let end = (i + 1) * samples.len() / n;
+        samples[start..end]
+            .iter()
+            .filter_map(Value::as_f64)
+            .fold(0., f64::max)
+            .clamp(0.08, 1.) as f32
+    })
+}
+
+fn bar(ui: &Ui, start: Pos2, w: f32, value: f32, kind: Slider<'_>) -> Option<f32> {
+    let c = palette(ui.ctx());
+    let volume = matches!(kind, Slider::Volume);
+    let (tail, style, data) = match kind {
+        Slider::Volume => (0., Scrubber::Bar, &[][..]),
+        Slider::Position { tail, style, peaks } => (tail, style, peaks),
+    };
+    let wave = style == Scrubber::Waveform && !data.is_empty();
+    let height = if wave { 34. } else { 20. };
+    let area = rect(start - vec2(0., height * 0.5), w, height);
+    let id = ui.id().with(if volume { "volume" } else { "position" });
     let resp = ui
-        .interact(rect, ui.id().with(id), Sense::click_and_drag())
+        .interact(area, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
     let next = resp
         .interact_pointer_pos()
+        .or_else(|| {
+            if resp.drag_stopped() {
+                ui.input(|i| i.pointer.latest_pos())
+            } else {
+                None
+            }
+        })
         .map(|pos| ((pos.x - start.x) / w).clamp(0., 1.));
-    let end = start + vec2(w * next.unwrap_or(value).clamp(0., 1.), 0.);
-    let painter = ui.painter();
-    painter.line_segment([start, start + vec2(w, 0.)], Stroke::new(4_f32, wash(43)));
-    if tail > 0. {
-        painter.line_segment(
-            [start + vec2(w - w * tail, 0.), start + vec2(w, 0.)],
-            Stroke::new(4_f32, GLOW.gamma_multiply(0.35)),
-        );
-    }
-    painter.line_segment(
-        [start, end],
-        Stroke::new(4_f32, if id == "volume" { WHITE } else { MINT }),
+    let frac = next.unwrap_or(value).clamp(0., 1.);
+    let end = start + vec2(w * frac, 0.);
+    let hover = motion::toggle(
+        ui.ctx(),
+        id.with("handle"),
+        resp.hovered() || resp.dragged(),
+        0.15,
     );
-    if id == "volume" || resp.hovered() || resp.dragged() {
-        painter.circle_filled(end, 9., MINT.gamma_multiply(0.14));
-        painter.circle_filled(end, 6., WHITE);
+    let painter = ui.painter();
+    if wave {
+        let bars = data.len().min(96);
+        let step = w / bars as f32;
+        let width = (step * 0.68).max(1.25);
+        if tail > 0. {
+            let zone = rect(area.right_top() - vec2(w * tail, 0.), w * tail, height);
+            painter.rect_filled(zone, 3, c.glow.gamma_multiply(0.09));
+            painter.vline(zone.left(), zone.y_range(), Stroke::new(1.5_f32, c.glow));
+        }
+        for (i, sample) in peaks(data).enumerate() {
+            let progress = (i as f32 + 0.5) / bars as f32;
+            let col = if progress >= 1. - tail {
+                c.glow.gamma_multiply(0.72)
+            } else if progress <= frac {
+                c.accent
+            } else {
+                c.tint(76)
+            };
+            let center = start + vec2(w * progress, 0.);
+            let size = vec2(width, (sample * (height - 4.)).max(2.4));
+            painter.rect_filled(Rect::from_center_size(center, size), 1, col);
+        }
+        painter.vline(end.x, area.y_range(), Stroke::new(1.5_f32, c.primary));
+    } else {
+        let thickness = if style == Scrubber::Minimal {
+            2.
+        } else {
+            4. + hover
+        };
+        painter.line_segment(
+            [start, start + vec2(w, 0.)],
+            Stroke::new(thickness, c.tint(43)),
+        );
+        if tail > 0. {
+            painter.line_segment(
+                [start + vec2(w - w * tail, 0.), start + vec2(w, 0.)],
+                Stroke::new(thickness, c.glow.gamma_multiply(0.35)),
+            );
+        }
+        painter.line_segment(
+            [start, end],
+            Stroke::new(thickness, if volume { c.primary } else { c.accent }),
+        );
+        if volume || hover > 0. {
+            let radius = if volume { 5.5 + hover } else { hover * 6. };
+            painter.circle_filled(end, radius * 1.6, c.accent.gamma_multiply(0.14));
+            painter.circle_filled(end, radius, c.primary);
+        }
     }
-    next
+    next.filter(|_| volume || resp.clicked() || resp.drag_stopped())
 }
+
 impl Mora {
     pub(super) fn transport(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         surface(ui, r, self.shell.tint, true);
-        let center = r.center() + vec2(0., 1.);
-        let width = (r.width() * 0.32 - 44.).clamp(208., 460.);
+        let dock = &self.shell.appearance.dock;
+        let blocks = dock
+            .order
+            .iter()
+            .filter(|k| dock.visible(k))
+            .cloned()
+            .collect::<Vec<_>>();
+        let count = blocks.len();
+        let center_width = if dock.visible("playback") {
+            (r.width() * 0.32 + 60.).clamp(298., 570.)
+        } else {
+            0.
+        };
+        let side_width = (r.width() - center_width)
+            / count.saturating_sub(usize::from(center_width > 0.)).max(1) as f32;
+        let adjusted = self
+            .shell
+            .appearance
+            .frames
+            .contains_key(&appearance::Area::Dock);
+        let mut widths = blocks
+            .iter()
+            .map(|key| {
+                let base = if count == 1 {
+                    r.width()
+                } else if key == "playback" {
+                    center_width
+                } else {
+                    side_width
+                };
+                let weight = self
+                    .shell
+                    .appearance
+                    .frame(appearance::Area::Dock, key)
+                    .span
+                    .unwrap_or(12);
+                base * weight as f32 / 12.
+            })
+            .collect::<Vec<_>>();
+        if adjusted && count > 0 {
+            let extra = (r.width() - count as f32 * 246.).max(0.);
+            let sum = widths.iter().sum::<f32>();
+            for w in &mut widths {
+                *w = 246. + extra * (*w / sum);
+            }
+        }
+        let mut left = r.left();
+        for (key, w) in blocks.into_iter().zip(widths) {
+            let area = rect(pos2(left, r.top()), w, r.height());
+            let mut slot = ui.new_child(UiBuilder::new().id_salt(&key).max_rect(area));
+            slot.set_clip_rect(area.intersect(ui.clip_rect()));
+            let ui = &mut slot;
+            appearance::mark(ui, appearance::Area::Dock, &key, area);
+            match key.as_str() {
+                "track" => self.dock_track(ui, area),
+                "playback" => {
+                    let center = area.center() + vec2(0., 1.);
+                    let width = (w - 104.).clamp(152., 488.);
+                    self.playback_keys(ui, center - vec2(0., 12.), false, 0.);
+                    self.seekbar(ui, center + vec2(0., 20.), width);
+                }
+                "tools" => self.dock_tools(ui, area),
+                _ => {}
+            }
+            left += w;
+        }
+    }
+
+    fn dock_track(&mut self, ui: &mut Ui, r: Rect) {
+        let colors = palette(ui.ctx());
         let left = r.left_center() + vec2(22., 1.);
         if let Some(t) = self.player.current() {
-            let max_width = (center.x - width * 0.5 - left.x - 221.).max(60.);
+            let max_width = (r.width() - 194.).max(36.);
             let text_width = [
                 (&t.title, font("bold", 14.)),
                 (&t.artist, FontId::proportional(12.)),
@@ -45,30 +198,111 @@ impl Mora {
             .into_iter()
             .map(|(s, font)| {
                 ui.painter()
-                    .layout_no_wrap(s.to_owned(), font, TEXT)
+                    .layout_no_wrap(s.to_owned(), font, colors.text)
                     .size()
                     .x
             })
             .fold(0., f32::max)
             .min(max_width);
-            let area = rect(left - vec2(0., 30.), 74. + text_width, 60.);
-            let response = hit(ui, area, "now-playing", "Открыть плеер");
-            self.cover(ui, t, area.min, 60.);
-            bold(ui, left + vec2(70., -10.), &t.title, 14., WHITE, max_width);
-            label(ui, left + vec2(70., 9.), &t.artist, 12., TEXT, max_width);
+            let cover = rect(left - vec2(0., 30.), 60., 60.);
+            ui.data_mut(|d| d.insert_temp(Id::new("dock-cover-rect"), cover));
+            let response = hit(ui, cover, "now-playing", "Открыть плеер");
+            let hover = motion::hover(&response);
+            let area = cover.expand(1.5 * hover - motion::press(&response));
+            self.cover(ui, t, area.min, area.width());
             if response.clicked() {
+                self.shell.full = true;
+            }
+            let amount = motion::arrive(ui.ctx(), ui.id().with(("dock-swap", &t.id)), 0., 0.38);
+            let p = left + vec2(70., -10. + 6. * (1. - amount));
+            let title = hit(
+                ui,
+                rect(p - vec2(0., 9.), text_width, 18.),
+                "now-title",
+                &t.title,
+            );
+            let artist = hit(
+                ui,
+                rect(p + vec2(0., 10.), text_width, 18.),
+                "now-artist",
+                &t.artist,
+            );
+            bold(
+                ui,
+                p,
+                &t.title,
+                14.,
+                blend(colors.primary, colors.soft, motion::hover(&title)).gamma_multiply(amount),
+                max_width,
+            );
+            label(
+                ui,
+                p + vec2(0., 19.),
+                &t.artist,
+                12.,
+                blend(colors.text, colors.primary, motion::hover(&artist)).gamma_multiply(amount),
+                max_width,
+            );
+            if title.clicked() && !t.album.is_empty() {
+                self.open_album(t.album.clone(), home::album_artist(t).into());
+            } else if artist.clicked() {
+                let name = t.artist.clone();
+                self.open_tab(collection::Tab::Artists);
+                self.shell.collection.group = Some((name, String::new()));
+            } else if title.clicked() {
                 self.shell.full = true;
             }
             self.now_actions(ui, left + vec2(97. + text_width, 0.), false);
         } else {
-            label(ui, left, "Нет воспроизведения", 14., MUTED, 206.);
+            label(ui, left, "Ничего не играет", 14., colors.muted, 206.);
         }
-        self.playback_keys(ui, center - vec2(0., 12.), false);
-        self.seekbar(ui, center + vec2(0., 20.), width);
+    }
+
+    fn dock_tools(&mut self, ui: &mut Ui, r: Rect) {
+        let c = palette(ui.ctx());
+        let dock = &self.shell.appearance.dock;
         let end = r.right_center() + vec2(0., 1.);
+        let volume = dock.show_volume.unwrap_or(true);
+        let queue = if volume { 228. } else { 84. };
+        if dock.show_next_preview == Some(true)
+            && r.width() - queue > 96.
+            && let Some(i) = player::next_index(
+                &self.player.queue,
+                self.player.index,
+                self.player.repeat,
+                false,
+            )
+        {
+            let next = &self.player.queue[i];
+            let rect = rect(
+                r.left_center() + vec2(12., -21.),
+                r.width() - queue - 40.,
+                42.,
+            );
+            let resp = hit(ui, rect, "dock-next", &next.title);
+            label(
+                ui,
+                rect.left_center() - vec2(0., 8.),
+                "Далее",
+                11.,
+                c.muted,
+                rect.width(),
+            );
+            medium(
+                ui,
+                rect.left_center() + vec2(0., 10.),
+                &next.title,
+                12.,
+                blend(c.text, c.primary, motion::hover(&resp)),
+                rect.width(),
+            );
+            if resp.clicked() {
+                self.shell.queue = true;
+            }
+        }
         if icon_button(
             ui,
-            end - vec2(228., 0.),
+            end - vec2(queue, 0.),
             "Очередь",
             icon::QUEUE,
             20.,
@@ -78,7 +312,9 @@ impl Mora {
         {
             self.shell.queue = !self.shell.queue
         }
-        self.volume_keys(ui, end - vec2(181., 0.));
+        if volume {
+            self.volume_keys(ui, end - vec2(181., 0.));
+        }
         if icon_button(
             ui,
             end - vec2(41., 0.),
@@ -120,14 +356,14 @@ impl Mora {
             && icon_button(
                 ui,
                 p + vec2(38., 0.),
-                "Текст песни · Ctrl+L",
+                "Режим вечеринки и караоке",
                 icon::TEXT_AA,
                 20.,
                 self.lyrics.open,
             )
             .clicked()
         {
-            self.lyrics.open = !self.lyrics.open;
+            self.lyrics.open_party();
         }
         let menu = icon_button(
             ui,
@@ -153,13 +389,29 @@ impl Mora {
                     self.lyrics.open = !self.lyrics.open;
                     ui.memory_mut(|m| m.close_popup());
                 }
-                if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
+                if !full {
+                    if ui.button("Звук и эквалайзер").clicked() {
+                        self.sound_open = true;
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                    self.widgets(ui, "player-bar");
+                    if self.shell.appearance.dock.show_mix_controls != Some(false)
+                        && !self.player.streaming()
+                    {
+                        self.mix_menu(ui);
+                    }
+                }
+                if let Some(t) = self.player.current()
+                    && let Some(cmd) = controls::actions(ui, t, &self.player, None)
+                {
                     action = Some(cmd);
                     ui.memory_mut(|m| m.close_popup());
                 }
             },
         );
-        if let Some(cmd) = action {
+        if let Some(cmd) = action
+            && let Some(t) = self.player.current()
+        {
             self.apply_action(t.clone(), cmd);
         }
     }
@@ -176,7 +428,7 @@ impl Mora {
         if icon_button(ui, p, "Звук", icon, 20., self.sound_open).clicked() {
             self.sound_open = !self.sound_open;
         }
-        if let Some(v) = bar(ui, p + vec2(30., 0.), 80., volume, "volume", 0.) {
+        if let Some(v) = bar(ui, p + vec2(30., 0.), 80., volume, Slider::Volume) {
             self.player.volume = v;
             self.player.set_volume();
             self.sound_dirty = true;
@@ -187,9 +439,17 @@ impl Mora {
         }
     }
 
-    fn playback_keys(&mut self, ui: &mut Ui, p: Pos2, full: bool) {
-        let scale = if full { 1.6 } else { 1. };
-        let radius = if full { 32. } else { 19. };
+    pub(in crate::ui) fn playback_keys(&mut self, ui: &mut Ui, p: Pos2, full: bool, beat: f32) {
+        let colors = palette(ui.ctx());
+        let w = ui.max_rect().width();
+        let scale = if full { (w / 204.).clamp(0.8, 1.6) } else { 1. };
+        let radius = if full {
+            (w * 0.16)
+                .clamp(16., 32.)
+                .min(ui.max_rect().height() * 0.49)
+        } else {
+            19.
+        };
         let pstate = &self.player;
         let sp = pstate.spotify.as_ref().filter(|s| {
             pstate.streaming()
@@ -213,6 +473,9 @@ impl Mora {
                 repeat != Repeat::Off,
             ),
         ] {
+            if self.lyrics.party || w < 190. {
+                break;
+            }
             let pos = p + vec2(x * scale, 0.);
             let size = if full { 21. } else { 18. };
             if enabled {
@@ -220,7 +483,14 @@ impl Mora {
                     change = Some(x > 0.);
                 }
             } else {
-                symbol(ui, pos, glyph, size, MUTED.gamma_multiply(0.55), false);
+                symbol(
+                    ui,
+                    pos,
+                    glyph,
+                    size,
+                    colors.muted.gamma_multiply(0.55),
+                    false,
+                );
             }
         }
         if let Some(again) = change {
@@ -250,18 +520,26 @@ impl Mora {
             (1, "Следующий", icon::SKIP_FORWARD),
         ] {
             let at = p + vec2(index as f32 * 46. * scale, 0.);
+            if w < 112. {
+                break;
+            }
             let resp = hit(
                 ui,
                 Rect::from_center_size(at, Vec2::splat(35. * scale)),
                 name,
                 name,
             );
+            let hover = motion::hover(&resp);
+            let press = motion::press(&resp);
+            ui.painter()
+                .circle_filled(at, 15. * scale, colors.tint((18. * hover) as u8));
+            let size = if full { 27. } else { 19. };
             symbol(
                 ui,
                 at,
                 icon,
-                if full { 27. } else { 19. },
-                if resp.hovered() { WHITE } else { TEXT },
+                size * (1. + 0.06 * hover - 0.12 * press),
+                blend(colors.text, colors.primary, hover),
                 true,
             );
             if resp.clicked() {
@@ -280,14 +558,24 @@ impl Mora {
             },
         );
         if full {
-            ui.painter()
-                .circle_filled(p, if play.hovered() { radius + 2. } else { radius }, MINT);
+            let hover = motion::hover(&play);
+            let press = motion::press(&play);
+            let radius = radius * (1. + hover * 0.055 - press * 0.10);
+            let r = Rect::from_center_size(p, Vec2::splat(2. * radius));
+            let glow = epaint::Shadow {
+                offset: [0, 3],
+                blur: (18. + beat * 40.) as u8,
+                spread: 0,
+                color: colors.accent.gamma_multiply(0.18 + 0.38 * beat),
+            };
+            ui.painter().add(glow.as_shape(r, CornerRadius::same(40)));
+            accent_fill(ui, r, 40, hover);
             symbol(
                 ui,
                 p,
                 if playing { icon::PAUSE } else { icon::PLAY },
-                28.,
-                BG,
+                28. * (1. + hover * 0.055 - press * 0.1),
+                colors.on_accent,
                 true,
             );
         } else {
@@ -298,7 +586,8 @@ impl Mora {
         }
     }
 
-    fn seekbar(&mut self, ui: &Ui, p: Pos2, width: f32) {
+    pub(in crate::ui) fn seekbar(&mut self, ui: &Ui, p: Pos2, width: f32) {
+        let colors = palette(ui.ctx());
         let duration = self.player.current().map_or(0., |t| t.duration);
         let pos = self.player.pos;
         let left = p - vec2(width / 2., 0.);
@@ -316,69 +605,30 @@ impl Mora {
             Align2::RIGHT_CENTER,
             time(pos),
             FontId::proportional(12.),
-            MUTED,
+            colors.muted,
         );
         label(
             ui,
             left + vec2(width + 10., 0.),
             &time(duration),
             12.,
-            MUTED,
+            colors.muted,
             47.,
         );
-        if let Some(f) = bar(ui, left, width, pos / duration.max(0.01), "position", tail)
+        let slider = Slider::Position {
+            tail,
+            style: self.shell.appearance.scrubber_style,
+            peaks: self
+                .player
+                .local
+                .as_ref()
+                .and_then(|s| s.peaks(self.player.index))
+                .unwrap_or_default(),
+        };
+        if let Some(f) = bar(ui, left, width.max(1.), pos / duration.max(0.01), slider)
             && duration > 0.
         {
             self.player.seek(f * duration);
         }
-    }
-
-    pub(super) fn queue_panel(&mut self, ui: &mut Ui) {
-        let panel = ui.max_rect();
-        surface(ui, panel, self.shell.tint, false);
-        let bounds = panel.shrink2(vec2(13., 14.));
-        ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
-            ui.set_clip_rect(bounds);
-            let w = bounds.width();
-            let title = row(ui, w, 36.);
-            bold(
-                ui,
-                title.left_center() + vec2(6., 0.),
-                "Очередь",
-                20.,
-                WHITE,
-                w - 42.,
-            );
-            if icon_button(
-                ui,
-                title.right_center() - vec2(16., 0.),
-                "Закрыть очередь",
-                icon::X,
-                17.,
-                false,
-            )
-            .clicked()
-            {
-                self.shell.queue = false;
-            }
-            ui.horizontal_wrapped(|ui| {
-                self.queue_menu(ui);
-                self.mix_menu(ui);
-                if ui
-                    .add_enabled(!self.player.queue.is_empty(), Button::new(icon::PLAYLIST))
-                    .on_hover_text("Сохранить как плейлист")
-                    .clicked()
-                {
-                    self.lists.new_playlist(self.player.queue.clone());
-                }
-            });
-            ui.add_space(6.);
-            ScrollArea::vertical()
-                .id_salt("queue-items")
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    self.content(ui, Page::Queue);
-                });
-        });
     }
 }

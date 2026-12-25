@@ -1,6 +1,7 @@
 //! Same recording keys and offset convention as the existing MORA library.
 mod lookup;
 mod parse;
+mod timing;
 pub use lookup::{local, search};
 pub use parse::parse;
 
@@ -31,6 +32,14 @@ pub struct Sheet {
     pub plain: String,
     pub lrc: Option<String>,
     pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub romanized: Option<String>,
+    #[serde(skip)]
+    pub translated_lines: Vec<Line>,
+    #[serde(skip)]
+    pub romanized_lines: Vec<Line>,
 }
 
 impl Sheet {

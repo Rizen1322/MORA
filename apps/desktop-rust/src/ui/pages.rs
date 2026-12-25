@@ -1,8 +1,12 @@
 use super::*;
+mod import;
+pub(super) use import::PlaylistImport;
+mod statistics;
 
 fn heading(ui: &mut Ui, title: &str) {
+    let colors = palette(ui.ctx());
     let r = row(ui, ui.available_width(), 45.);
-    bold(ui, r.left_center(), title, 32., WHITE, r.width());
+    bold(ui, r.left_center(), title, 32., colors.primary, r.width());
     ui.add_space(16.);
 }
 
@@ -32,95 +36,12 @@ impl Mora {
     }
 
     pub(super) fn import_page(&mut self, ui: &mut Ui) {
-        heading(ui, "Импорт");
-        home::section(ui, "Добавить в медиатеку", "");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Выбрать файлы").clicked() {
-                self.choose_music(ui.ctx(), false);
-            }
-            if ui.button("Добавить папку").clicked() {
-                self.choose_music(ui.ctx(), true);
-            }
-        });
-        ui.label("Можно перетащить файлы и папки прямо в окно MORA.");
-        ui.add_space(20.);
-        home::section(ui, "Музыкальные сервисы", "");
-        self.source_links(ui);
-    }
-
-    pub(super) fn settings_page(&mut self, ui: &mut Ui) {
-        heading(ui, "Настройки");
-        home::section(ui, "Воспроизведение", "");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Звук и эквалайзер").clicked() {
-                self.sound_open = true;
-            }
-            self.mix_menu(ui);
-            if ui.button("Discord Rich Presence").clicked() {
-                self.sound_open = true;
-            }
-        });
-        ui.add_space(20.);
-        home::section(ui, "Источники", "");
-        self.source_links(ui);
-        ui.add_space(20.);
-        home::section(ui, "Медиатека", "");
-        if ui.button("Импорт").clicked() {
-            self.navigate(Page::Import);
-        }
+        let mut import = std::mem::take(&mut self.shell.playlist_import);
+        import.show(self, ui);
+        self.shell.playlist_import = import;
     }
 
     pub(super) fn stats(&mut self, ui: &mut Ui) {
-        heading(ui, "Статистика");
-        let n = self.history.len();
-        let minutes: i64 = self.history.iter().map(|p| p.played_ms).sum::<i64>() / 60000;
-        ui.label(format!(
-            "Записей в истории · {n}     Время · {} ч {} мин",
-            minutes / 60,
-            minutes % 60
-        ));
-        ui.add_space(14.);
-        if ui.button("Вся история").clicked() {
-            self.select_list(lists::View::History);
-            return;
-        }
-        let mut play = None;
-        for listen in self.history.iter().take(30) {
-            if let Some(t) = self.tracks.iter().find(|t| t.id == listen.id) {
-                let r = row(ui, ui.available_width(), 58.);
-                let resp = hit(ui, r, (listen.at, &listen.id), "Слушать");
-                self.cover(ui, t, r.min + vec2(4., 4.), 50.);
-                bold(
-                    ui,
-                    r.min + vec2(66., 18.),
-                    &t.title,
-                    14.,
-                    WHITE,
-                    r.width() - 166.,
-                );
-                label(
-                    ui,
-                    r.min + vec2(66., 40.),
-                    &t.artist,
-                    12.,
-                    TEXT,
-                    r.width() - 166.,
-                );
-                label(
-                    ui,
-                    r.right_center() - vec2(84., 0.),
-                    &time(listen.played_ms as f32 / 1000.),
-                    13.,
-                    TEXT,
-                    80.,
-                );
-                if resp.clicked() {
-                    play = Some(t.clone());
-                }
-            }
-        }
-        if let Some(t) = play {
-            self.player.start(vec![t], 0);
-        }
+        statistics::render(self, ui);
     }
 }

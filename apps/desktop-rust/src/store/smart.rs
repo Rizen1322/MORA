@@ -136,6 +136,7 @@ impl Smart {
                 id: format!("preset-{id}"),
                 name: name.into(),
                 native: true,
+                ..Default::default()
             },
             rules,
         })
@@ -158,6 +159,7 @@ impl Store {
                         id: r.get(0)?,
                         name: r.get(1)?,
                         native,
+                        ..Default::default()
                     },
                     r.get::<_, String>(2)?,
                 ))

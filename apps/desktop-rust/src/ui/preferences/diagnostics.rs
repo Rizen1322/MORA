@@ -1,0 +1,826 @@
+use super::*;
+use store::statistics::Transition;
+
+#[derive(Default)]
+pub(super) struct Log {
+    revision: Option<u64>,
+    entries: Vec<Transition>,
+    selected: Option<(bool, i64)>,
+    expanded: bool,
+    details: bool,
+}
+
+impl Mora {
+    pub(super) fn diagnostics(&mut self, ui: &mut Ui) {
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        let data = &mut self.shell.prefs.diagnostics;
+        if data.revision != Some(self.store.changes()) {
+            data.revision = Some(self.store.changes());
+            match self.store.recent_transitions() {
+                Ok(entries) => data.entries = entries,
+                Err(e) => self.player.error = e.to_string(),
+            }
+            if data
+                .selected
+                .is_some_and(|key| !data.entries.iter().any(|e| (e.native, e.id) == key))
+            {
+                data.selected = None;
+            }
+        }
+        let current = self
+            .player
+            .local
+            .as_ref()
+            .and_then(audio::Session::next_plan);
+        let total = self
+            .tracks
+            .iter()
+            .filter(|t| audio::Scan::eligible(t))
+            .count();
+        let missing = self
+            .tracks
+            .iter()
+            .filter(|t| audio::Scan::eligible(t) && t.features.is_none())
+            .count();
+        let active = self
+            .player
+            .local
+            .as_ref()
+            .and_then(audio::Session::active_plan)
+            .is_some();
+        let status = if active {
+            "Идёт сейчас"
+        } else if current.is_some() {
+            "Запланирован"
+        } else {
+            "Последний"
+        };
+        let find = |id: &Value| {
+            self.player
+                .queue
+                .iter()
+                .chain(&self.tracks)
+                .find(|t| id == t.id.as_str())
+        };
+        let from_to = |plan: &Value| match (find(&plan["fromTrackId"]), find(&plan["toTrackId"])) {
+            (Some(a), Some(b)) => format!("{} → {}", a.title, b.title),
+            _ => discord::style(plan).to_owned(),
+        };
+
+        ui.scope(|ui| {
+            ui.set_width(w.min(760.));
+            summary(ui, &self.player, total, missing, current);
+        });
+        ui.add_space(32.);
+        let r = row(ui, w, 26.);
+        bold(
+            ui,
+            r.left_center() + vec2(2., -4.),
+            "Переходы",
+            13.,
+            c.text,
+            w,
+        );
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(7.);
+            ui.horizontal_wrapped(|ui| {
+                if chip(ui, status, "latest", data.selected.is_none()) {
+                    data.selected = None;
+                }
+                let count = if data.expanded { 30 } else { 3 };
+                for entry in data.entries.iter().take(count) {
+                    let key = Some((entry.native, entry.id));
+                    if chip(ui, &from_to(&entry.plan), key, data.selected == key) {
+                        data.selected = key;
+                    }
+                }
+                if data.entries.len() > 3 {
+                    let more = if data.expanded {
+                        "Свернуть историю".into()
+                    } else {
+                        format!("Ещё {}", data.entries.len() - 3)
+                    };
+                    if chip(ui, &more, "extend", false) {
+                        data.expanded = !data.expanded;
+                    }
+                }
+            });
+        });
+        ui.add_space(16.);
+        let item = match data.selected {
+            Some(key) => data.entries.iter().find(|e| (e.native, e.id) == key),
+            None if current.is_none() => data.entries.first(),
+            _ => None,
+        };
+        let chosen = item
+            .map(|e| &e.plan)
+            .or(current)
+            .or_else(|| self.player.last_transition.as_ref().map(|(_, plan)| plan));
+        let mut preview = None;
+        let mut library = false;
+        if let Some(plan) = chosen {
+            let pair = [find(&plan["fromTrackId"]), find(&plan["toTrackId"])];
+            if let [Some(a), Some(b)] = pair
+                && a.available
+                && b.available
+                && a.source.mixable()
+                && b.source.mixable()
+            {
+                let r = row(ui, w, 52.);
+                let button = rect(r.left_center() - vec2(0., 21.), 208., 42.);
+                if solid_button(
+                    ui,
+                    button,
+                    "listen-pair",
+                    icon::PLAY,
+                    "Послушать переход",
+                    true,
+                    true,
+                ) {
+                    let start = (plan["aExit"].as_f64().unwrap_or_default() - 8.).max(0.) as f32;
+                    preview = Some((vec![a.clone(), b.clone()], start));
+                }
+                let hint = wrapped(
+                    ui,
+                    "Переход пересчитается с текущими настройками. Очередь заменится этими двумя треками.",
+                    FontId::proportional(13.),
+                    c.text,
+                    (w - 224.).min(488.),
+                    17.,
+                );
+                ui.painter().galley(
+                    r.left_center() + vec2(224., -hint.size().y / 2.),
+                    hint,
+                    c.text,
+                );
+                ui.add_space(16.);
+            }
+            let title = from_to(plan);
+            let mut rating = None;
+            group(ui, &title, |ui| {
+                transition(ui, plan, &self.store, pair);
+                if let Some(entry) = item {
+                    if entry.native {
+                        rating = rate(ui, entry).map(|(vote, reason)| (entry.id, vote, reason));
+                    } else {
+                        setting(
+                            ui,
+                            "Из прежней версии MORA",
+                            "Переход доступен только для просмотра.",
+                            0.,
+                        );
+                    }
+                }
+            });
+            if data.details {
+                group(ui, "Параметры перехода", |ui| {
+                    plan_info(ui, plan)
+                });
+            }
+            if let Some((id, vote, reason)) = rating {
+                if let Err(e) = self.store.rate(id, vote, reason) {
+                    self.player.error = e.to_string();
+                } else {
+                    self.player.update_mix();
+                }
+            }
+        } else {
+            let empty = row(ui, w, 186.);
+            let center = empty.center();
+            ui.painter().text(
+                center - vec2(0., 57.),
+                Align2::CENTER_CENTER,
+                "Послушайте пару треков",
+                font("bold", 22.),
+                c.primary,
+            );
+            let text = "Выберите музыку в медиатеке и включите AutoMix. Здесь появятся выбранные точки входа и выхода, волны треков и причины перехода.";
+            let galley = wrapped(
+                ui,
+                text,
+                FontId::proportional(14.),
+                c.text,
+                w.min(526.),
+                20.,
+            );
+            ui.painter()
+                .galley(center - vec2(galley.size().x / 2., 32.), galley, c.text);
+            let open = Rect::from_center_size(center + vec2(0., 60.), vec2(192., 42.));
+            library = solid_button(ui, open, "open-tracks", "", "Открыть медиатеку", true, true);
+        }
+        ui.add_space(16.);
+        ui.set_width(w.min(760.));
+        let more = if data.details {
+            "Свернуть"
+        } else {
+            "Показать"
+        };
+        if action(
+            ui,
+            "Технические подробности",
+            "Аудиодвижок, состояние очереди и версии анализа.",
+            more,
+            true,
+        ) {
+            data.details = !data.details;
+        }
+        if data.details {
+            group(ui, "Воспроизведение", |ui| {
+                let decoder = if self.player.streaming() {
+                    if self.player.native().is_some() {
+                        "Spotify · встроенный плеер"
+                    } else {
+                        "Spotify Connect"
+                    }
+                } else if self.player.local.is_some() {
+                    "Аудиодвижок MORA"
+                } else {
+                    "Нет воспроизведения"
+                };
+                setting(
+                    ui,
+                    decoder,
+                    &format!("В очереди · {}", home::count_text(self.player.queue.len())),
+                    0.,
+                );
+                let details = format!(
+                    "Анализатор {} · планировщик {}\nГотово {} из {total} · в очереди {}",
+                    library::ANALYZER,
+                    mora_audio::plan::VERSION,
+                    total - missing,
+                    self.scan.waiting(missing)
+                );
+                if action(
+                    ui,
+                    if self.scan.busy() {
+                        "Идёт анализ"
+                    } else {
+                        "Анализ звука"
+                    },
+                    &details,
+                    "Доанализировать",
+                    missing > 0,
+                ) {
+                    self.scan.request(&self.tracks, false);
+                }
+                let discord = if self.discord.settings.discord_rpc {
+                    self.discord.status()
+                } else {
+                    "Отключён"
+                };
+                if action(ui, "Discord Rich Presence", discord, "Настроить", true) {
+                    self.shell.prefs.section = Section::Discord;
+                }
+                if action(
+                    ui,
+                    "AutoMix",
+                    "Параметры переходов, стили и ограничения.",
+                    "Настроить",
+                    true,
+                ) {
+                    self.shell.prefs.section = Section::Transitions;
+                }
+            });
+        }
+        if let Some((pair, start)) = preview {
+            data.selected = None;
+            self.player.start_at(pair, 0, start);
+        }
+        if library {
+            self.open_tab(collection::Tab::Tracks);
+        }
+    }
+}
+
+fn chip(ui: &mut Ui, text: &str, key: impl std::hash::Hash, selected: bool) -> bool {
+    let c = palette(ui.ctx());
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.into(), font("medium", 13.), c.primary)
+        .size()
+        .x
+        + 28.;
+    let r = row(ui, width.min(223.), 34.);
+    let resp = hit(ui, r, ("transition", key), text);
+    let active = motion::toggle(ui.ctx(), resp.id.with("active"), selected, 0.16);
+    let color = blend(
+        blend(c.control, c.hover, motion::hover(&resp)),
+        c.accent,
+        active,
+    );
+    ui.painter().rect_filled(r, 17, color);
+    medium(
+        ui,
+        r.left_center() + vec2(14., 0.),
+        text,
+        13.,
+        blend(c.text, c.on_accent, active),
+        r.width() - 26.,
+    );
+    resp.clicked()
+}
+
+fn summary(
+    ui: &mut Ui,
+    player: &crate::Playback,
+    total: usize,
+    missing: usize,
+    plan: Option<&Value>,
+) {
+    let c = palette(ui.ctx());
+    let warning = !player.error.is_empty();
+    let mut checks = vec![];
+    if warning {
+        checks.push((icon::WARNING_CIRCLE, c.glow, player.error.clone()));
+    }
+    if player.mix["enabled"] != true {
+        checks.push((icon::INFO, c.muted, "AutoMix выключен в настройках.".into()));
+    }
+    if player.streaming() {
+        checks.push((
+            icon::INFO,
+            c.muted,
+            "Spotify управляет потоком напрямую.".into(),
+        ));
+    }
+    if missing > 0 {
+        checks.push((
+            icon::INFO,
+            c.muted,
+            format!(
+                "Осталось проанализировать {}. Пока анализ не готов, переходы проще.",
+                home::count_text(missing)
+            ),
+        ));
+    } else if total > 0 {
+        checks.push((
+            icon::CHECK_CIRCLE,
+            c.soft,
+            "Все доступные файлы проанализированы.".into(),
+        ));
+    } else {
+        checks.push((
+            icon::INFO,
+            c.muted,
+            "Нет локальных файлов для анализа.".into(),
+        ));
+    }
+    if let Some(plan) = plan {
+        if let Some(reason) = plan["fallbackReason"].as_str() {
+            checks.push((icon::INFO, c.muted, format!("Переход упрощён · {reason}")));
+        } else if let Some(confidence) = plan["confidence"].as_f64() {
+            checks.push((
+                icon::CHECK_CIRCLE,
+                c.soft,
+                format!("Переход рассчитан, уверенность {:.0} %.", confidence * 100.),
+            ));
+        }
+    }
+    let heading = if warning {
+        "Есть что проверить"
+    } else if checks.iter().any(|c| c.0 == icon::INFO) {
+        "Всё работает"
+    } else {
+        "Всё в порядке"
+    };
+    Frame::NONE
+        .fill(c.card)
+        .corner_radius(c.radius.unwrap_or(20))
+        .inner_margin(Margin::symmetric(19, 17))
+        .stroke(Stroke::new(1_f32, c.line))
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            let r = row(ui, w, 46.);
+            let icon = if warning {
+                icon::WARNING_CIRCLE
+            } else {
+                checks[0].0
+            };
+            symbol(
+                ui,
+                r.left_center() + vec2(15., 0.),
+                icon,
+                30.,
+                if warning { c.glow } else { c.soft },
+                true,
+            );
+            medium(ui, r.min + vec2(44., 13.), heading, 20., c.primary, w - 44.);
+            label(
+                ui,
+                r.min + vec2(44., 37.),
+                "Коротко о звуке и переходах прямо сейчас.",
+                13.,
+                c.muted,
+                w - 44.,
+            );
+            ui.add_space(14.);
+            for (ico, fg, text) in checks {
+                let text = wrapped(
+                    ui,
+                    &text,
+                    FontId::proportional(14.),
+                    c.primary,
+                    w - 28.,
+                    21.,
+                );
+                let r = row(ui, w, text.size().y + 20.);
+                ui.painter()
+                    .hline(r.x_range(), r.top(), Stroke::new(1_f32, c.line));
+                symbol(ui, r.min + vec2(9., 20.), ico, 18., fg, true);
+                ui.painter().galley(r.min + vec2(28., 10.), text, c.primary);
+            }
+        });
+}
+
+fn rate(ui: &mut Ui, item: &Transition) -> Option<(Option<&'static str>, Option<&'static str>)> {
+    let choice = match item.rating.as_deref() {
+        Some("good") => 1,
+        Some("bad") => {
+            2 + store::REASONS
+                .iter()
+                .position(|reason| Some(*reason) == item.reason.as_deref())
+                .map_or(0, |i| i + 1)
+        }
+        _ => 0,
+    };
+    let mut options = vec![(0, "Без оценки"), (1, "Понравился"), (2, "Не понравился")];
+    options.extend(
+        store::REASONS
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| (i + 3, name)),
+    );
+    let chosen = super::choice(
+        ui,
+        "Оценить переход",
+        "MORA учтёт оценку при следующем подборе.",
+        choice,
+        &options,
+        true,
+    )?;
+    Some(match chosen {
+        0 => (None, None),
+        1 => (Some("good"), None),
+        2 => (Some("bad"), None),
+        i => (Some("bad"), Some(store::REASONS[i - 3])),
+    })
+}
+
+fn transition(ui: &mut Ui, plan: &Value, db: &store::Store, pair: [Option<&Track>; 2]) {
+    let secs = |key: &str| plan[key].as_f64().unwrap_or_default() as f32;
+    let desc = format!(
+        "Выход {} · вход {} · длительность {:.1} с",
+        time(secs("aExit")),
+        time(secs("bEntry")),
+        secs("duration")
+    );
+    setting(ui, discord::style(plan), &desc, 0.);
+    let beat = &plan["beatAlign"];
+    if let (Some(a), Some(b)) = (beat["bpmA"].as_f64(), beat["bpmB"].as_f64()) {
+        let mut tempo = format!("{a:.1} → {b:.1} BPM");
+        if let Some(rate) = beat["stretchPercent"].as_f64() {
+            tempo += &format!(" · изменение темпа {rate:.1} %");
+        }
+        setting(ui, "Сведение по ритму", &tempo, 0.);
+    }
+    if let Some(reason) = plan["fallbackReason"].as_str().filter(|s| !s.is_empty()) {
+        setting(ui, "Причина упрощения", reason, 0.);
+    }
+    if secs("duration") > 0. {
+        for (i, t) in pair.into_iter().enumerate() {
+            waveform(ui, plan, db, t, i == 1);
+        }
+        ui.add_space(12.);
+    }
+}
+
+fn plan_info(ui: &mut Ui, plan: &Value) {
+    let value = |k: &str| plan[k].as_f64().unwrap_or_default();
+    let confidence = format!("{:.0} %", value("confidence") * 100.);
+    setting(ui, "Уверенность", &confidence, 0.);
+    let times = format!(
+        "Выход A {:.3} с · вход B {:.3} с · смена {:.2} с · пауза {:.2} с",
+        value("aExit"),
+        value("bEntry"),
+        value("swapAt"),
+        value("gap")
+    );
+    setting(ui, "Точки перехода", &times, 0.);
+    if let (Some(a), Some(b)) = (plan["keyInfo"]["a"].as_str(), plan["keyInfo"]["b"].as_str()) {
+        let label = plan["keyInfo"]["label"].as_str().unwrap_or_default();
+        setting(ui, "Тональность", &format!("{a} → {b}  {label}"), 0.);
+    }
+    let gain = format!("A {:+.1} дБ · B {:+.1} дБ", value("gainA"), value("gainB"));
+    setting(ui, "Громкость", &gain, 0.);
+    for (field, title) in [("tempoA", "Карта темпа A"), ("tempoB", "Карта темпа B")]
+    {
+        if let Some(points) = plan[field].as_array().filter(|v| !v.is_empty()) {
+            let map = points
+                .iter()
+                .filter_map(|p| Some(format!("{:.1} с ×{:.4}", p[0].as_f64()?, p[1].as_f64()?)))
+                .collect::<Vec<_>>()
+                .join(" → ");
+            setting(ui, title, &map, 0.);
+        }
+    }
+    if let Some(reasons) = plan["reasons"].as_array().filter(|v| !v.is_empty()) {
+        let reasons = reasons
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        setting(ui, "Причины выбора", &reasons, 0.);
+    }
+    if action(
+        ui,
+        "План перехода",
+        "Точки, темп и автоматизация обеих дек.",
+        "Скопировать JSON",
+        true,
+    ) {
+        ui.ctx()
+            .copy_text(serde_json::to_string_pretty(plan).unwrap());
+    }
+}
+
+#[derive(Default)]
+struct Chart {
+    peaks: Vec<f32>,
+    gain: Vec<[f64; 2]>,
+    low: Vec<[f64; 2]>,
+    mid: Vec<[f64; 2]>,
+    beats: Vec<f32>,
+    downbeats: Vec<f32>,
+    phrases: Vec<f32>,
+}
+
+// Each deck's tempo automation maps output time back to its own source clock.
+// Cache the projection so even a long analysis only needs parsing once.
+fn chart(plan: &Value, analysis: Option<&Value>, incoming: bool) -> Chart {
+    let secs = |key: &str| plan[key].as_f64().unwrap_or_default();
+    let span = secs("duration") + secs("gap") + 16.;
+    let offset = if !incoming {
+        0.
+    } else if secs("gap") > 0. {
+        span - 16.
+    } else {
+        secs("bDelay")
+    };
+    let cue = if incoming {
+        secs("bEntry")
+    } else {
+        secs("aExit")
+    };
+    let deck = if incoming { "B" } else { "A" };
+    let mut out = Chart::default();
+    for lane in plan["automation"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["deck"] == deck)
+    {
+        let curve = match lane["lane"].as_str() {
+            Some("gain") => &mut out.gain,
+            Some("low") => &mut out.low,
+            Some("mid") if incoming => &mut out.mid,
+            _ => continue,
+        };
+        *curve = serde_json::from_value(lane["points"].clone()).unwrap_or_default();
+        for p in curve {
+            p[0] = (p[0] + offset + 8.) / span;
+        }
+    }
+    let Some(an) = analysis else { return out };
+    let speed = &plan[if incoming { "tempoB" } else { "tempoA" }];
+    let map: Vec<[f64; 2]> = serde_json::from_value(speed.clone()).unwrap_or_default();
+    let rate = an["curves"]["rate"].as_f64().unwrap_or_default();
+    let Some(samples) = an["peaks"].as_array() else {
+        return out;
+    };
+    let loop_a = &plan["loopA"];
+    let start = loop_a["start"].as_f64().unwrap_or_default();
+    let end = loop_a["end"].as_f64().unwrap_or_default();
+    let until = loop_a["until"].as_f64().unwrap_or_default();
+    for i in 0..=500 {
+        let at = i as f64 / 500. * span - 8. - offset;
+        let mut seconds = cue + mora_audio::plan::integrate_tempo(&map, at);
+        if !incoming && seconds >= start && end > start {
+            seconds = if seconds >= until {
+                -1.
+            } else {
+                start + (seconds - start) % (end - start)
+            };
+        }
+        let peak = if seconds >= 0. && (!incoming || at >= 0.) {
+            samples
+                .get((seconds * rate).round() as usize)
+                .and_then(|v| v.as_f64())
+                .unwrap_or_default()
+        } else {
+            0.
+        };
+        out.peaks.push(peak.clamp(0., 1.) as f32);
+    }
+    let limit = span - 8. - offset;
+    let max = mora_audio::plan::integrate_tempo(&map, limit);
+    let region = &plan["beatAlign"]["regions"][deck];
+    for lane in ["beats", "downbeats"] {
+        for beat in beat_grid(an, region, lane) {
+            let repeated = !incoming && end > start && beat >= start;
+            if repeated && beat >= end {
+                continue;
+            }
+            let phrase = lane == "downbeats"
+                && an["phraseConfidence"].as_f64().unwrap_or_default() >= 0.2
+                && an["phrases"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_f64)
+                    .any(|s| (s - beat).abs() < 0.025);
+            for i in 0..if repeated { 4 } else { 1 } {
+                let source = beat + i as f64 * (end - start);
+                let delta = source - cue;
+                if repeated && source >= until || delta > max {
+                    break;
+                }
+                if delta < -8. || incoming && delta < 0. {
+                    continue;
+                }
+                let out_time = if delta < 0. {
+                    delta
+                } else {
+                    mora_audio::plan::output_time_at(&map, delta, limit)
+                };
+                let x = ((out_time + 8. + offset) / span) as f32;
+                if lane == "beats" {
+                    out.beats.push(x);
+                } else if phrase {
+                    out.phrases.push(x);
+                } else {
+                    out.downbeats.push(x);
+                }
+            }
+        }
+    }
+    out
+}
+// A local grid selected by the planner supersedes the whole-track estimate.
+fn beat_grid(an: &Value, region: &Value, lane: &str) -> Vec<f64> {
+    if let (Some(start), Some(end), Some(period), Some(anchor)) = (
+        region["start"].as_f64(),
+        region["end"].as_f64(),
+        region["period"].as_f64(),
+        region["downbeat"].as_f64(),
+    ) && period > 0.
+        && end > start
+    {
+        let step = if lane == "beats" { period } else { period * 4. };
+        let first = ((start - anchor) / step - 1e-6).ceil();
+        return (0..20_000)
+            .map(|i| anchor + (first + i as f64) * step)
+            .take_while(|v| *v < end - 1e-6)
+            .collect();
+    }
+    an["beat"][lane]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect()
+}
+
+fn waveform(ui: &mut Ui, plan: &Value, db: &store::Store, t: Option<&Track>, incoming: bool) {
+    use std::sync::Arc;
+    let c = palette(ui.ctx());
+    let r = row(ui, ui.available_width(), 122.).shrink2(vec2(16., 6.));
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let id = ui.id().with(("transition-chart", incoming));
+    let hash = t.map_or("", |t| &t.hash);
+    let stamp = Id::new((
+        &plan["id"],
+        &plan["aExit"],
+        &plan["bEntry"],
+        &plan["duration"],
+        &plan["gap"],
+        &plan["bDelay"],
+        &plan["automation"],
+        &plan["beatAlign"],
+        &plan[if incoming { "tempoB" } else { "tempoA" }],
+        &plan["loopA"],
+        hash,
+        t.is_some_and(|t| t.features.is_some()),
+    ));
+    let values = ui
+        .data(|d| d.get_temp::<(Id, Arc<Chart>)>(id))
+        .filter(|(k, _)| *k == stamp)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| {
+            let analysis = db.analysis(hash).ok().flatten();
+            let data = Arc::new(chart(plan, analysis.as_ref(), incoming));
+            ui.data_mut(|d| d.insert_temp(id, (stamp, data.clone())));
+            data
+        });
+    let point = if incoming {
+        "B · вход"
+    } else {
+        "A · выход"
+    };
+    let cue = plan[if incoming { "bEntry" } else { "aExit" }]
+        .as_f64()
+        .unwrap_or_default() as f32;
+    label(
+        ui,
+        r.min + vec2(0., 8.),
+        &format!("{point} {}", time(cue)),
+        12.,
+        c.text,
+        r.width(),
+    );
+    let plot = Rect::from_min_max(r.min + vec2(0., 22.), r.max);
+    let span = plan["duration"].as_f64().unwrap_or_default() as f32
+        + plan["gap"].as_f64().unwrap_or_default() as f32
+        + 16.;
+    let x = |fraction: f32| plot.left() + fraction.clamp(0., 1.) * plot.width();
+    ui.painter().rect_filled(plot, 8, c.control);
+    ui.painter().rect_filled(
+        plot.shrink2(vec2(plot.width() * 8. / span, 0.)),
+        0,
+        c.glow.gamma_multiply(0.08),
+    );
+    let color = if incoming { rgb(0xbc9bfc) } else { c.primary };
+    for (i, &height) in values.peaks.iter().enumerate() {
+        if height > 0. {
+            let h = plot.height() * height * 0.49;
+            ui.painter().vline(
+                x(i as f32 / 500.),
+                plot.center().y - h..=plot.center().y + h,
+                Stroke::new(plot.width() / 500., color.gamma_multiply(0.5)),
+            );
+        }
+    }
+    for &beat in &values.downbeats {
+        ui.painter()
+            .vline(x(beat), plot.y_range(), Stroke::new(1_f32, c.tint(56)));
+    }
+    for &beat in &values.beats {
+        ui.painter().vline(
+            x(beat),
+            plot.bottom() - 8. ..=plot.bottom(),
+            Stroke::new(1_f32, c.tint(86)),
+        );
+    }
+    for &beat in &values.phrases {
+        ui.painter()
+            .vline(x(beat), plot.y_range(), Stroke::new(2_f32, rgb(0xc9a7ff)));
+    }
+    for (curve, stroke, dash) in [
+        (&values.gain, Stroke::new(2_f32, c.primary), 0.),
+        (&values.low, Stroke::new(1.5_f32, c.accent), 4.),
+        (&values.mid, Stroke::new(1.2_f32, c.glow), 2.),
+    ] {
+        if curve.len() < 2 {
+            continue;
+        }
+        let points: Vec<_> = curve
+            .iter()
+            .map(|&[t, v]| {
+                pos2(
+                    x(t as f32),
+                    plot.bottom() - plot.height() * (v as f32).clamp(0., 1.),
+                )
+            })
+            .collect();
+        if dash > 0. {
+            ui.painter()
+                .extend(Shape::dashed_line(&points, stroke, dash, 3.));
+        } else {
+            ui.painter().add(Shape::line(points, stroke));
+        }
+    }
+    let swap = plan["swapAt"].as_f64().unwrap_or_default() as f32;
+    for t in [8., swap + 8., span - 8.] {
+        ui.painter()
+            .vline(x(t / span), plot.y_range(), Stroke::new(1_f32, c.glow));
+    }
+}
+
+#[test]
+fn incoming_deck_aligns_waveform_beats_and_gain_after_delay() {
+    let plan = json!({
+        "duration":4., "bDelay":1., "bEntry":1., "tempoB":[[0.,2.]],
+        "automation":[{"deck":"B","lane":"gain","points":[[0.,0.],[1.,1.]]}],
+    });
+    let analysis =
+        json!({"curves":{"rate":1.},"peaks":[0.9,0.5,0.1,0.8],"beat":{"downbeats":[0.,1.,3.]}});
+    let plot = chart(&plan, Some(&analysis), true);
+    // Eight seconds of pre-roll, then the delay. One output second consumes two source seconds.
+    assert!(plot.peaks[..225].iter().all(|p| *p == 0.));
+    assert_eq!(plot.peaks[225], 0.5);
+    assert_eq!(plot.peaks[250], 0.8);
+    assert_eq!(plot.downbeats, [0.45, 0.5]);
+    assert_eq!(plot.gain, [[0.45, 0.], [0.5, 1.]]);
+}

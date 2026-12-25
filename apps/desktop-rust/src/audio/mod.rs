@@ -5,6 +5,7 @@ mod power;
 mod scan;
 mod selection;
 pub mod sound;
+pub(crate) mod spectrum;
 pub mod spotify;
 use crate::{
     library::{Source, Track},
@@ -90,6 +91,7 @@ pub struct Session {
     plan: Option<Value>,
     pending: Option<mpsc::Receiver<Result<Value, String>>>,
     pub transitioning: bool,
+    progress: f32,
     buffering: bool,
     requested: bool,
     catch_up: bool,
@@ -117,6 +119,7 @@ impl Session {
             plan: None,
             pending: None,
             transitioning: false,
+            progress: 0.,
             buffering: false,
             requested: false,
             catch_up: false,
@@ -128,8 +131,22 @@ impl Session {
     pub fn active_plan(&self) -> Option<&Value> {
         self.plan.as_ref().filter(|_| self.transitioning)
     }
+    pub fn blend(&self) -> Option<(usize, usize, f32)> {
+        self.active_plan()?;
+        let a = self.decks[self.front].as_ref()?;
+        let b = self.decks[1 - self.front].as_ref()?;
+        (a.track_id != b.track_id).then_some((a.index, b.index, self.progress))
+    }
+    pub(crate) fn levels(&self) -> Option<spectrum::Levels> {
+        self.engine.meter.read()
+    }
     pub fn next_plan(&self) -> Option<&Value> {
         self.plan.as_ref()
+    }
+
+    pub(crate) fn peaks(&self, index: usize) -> Option<&[Value]> {
+        let deck = self.decks.iter().flatten().find(|d| d.index == index)?;
+        deck.analysis["peaks"].as_array().map(Vec::as_slice)
     }
     pub fn loading(&self) -> bool {
         self.buffering
@@ -376,6 +393,17 @@ impl Session {
                         .into());
                 }
                 "tick" => {
+                    let tr = &event["transition"];
+                    if let Some(plan) = self.active_plan()
+                        && tr["active"] == true
+                        && tr["planId"] == plan["id"]
+                    {
+                        let duration = plan["duration"].as_f64().unwrap_or_default()
+                            + plan["gap"].as_f64().unwrap_or_default();
+                        let elapsed = tr["t"].as_f64().unwrap_or_default();
+                        self.progress =
+                            (elapsed / (duration * RATE as f64).max(1.)).clamp(0., 1.) as f32;
+                    }
                     let slot = event["main"].as_u64().unwrap_or_default() as usize;
                     let info = &event["decks"][slot];
                     if self.decks[slot]
@@ -395,6 +423,7 @@ impl Session {
                         .is_some_and(|p| p["id"] == event["planId"]) =>
                 {
                     self.transitioning = true;
+                    self.progress = 0.;
                     self.pending = None;
                 }
                 "swap" => {

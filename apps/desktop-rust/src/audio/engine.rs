@@ -1,6 +1,7 @@
 //! The device callback only reads a bounded stereo ring. The mixer owns its
 //! non-Send DSP state on one thread. File reads run on a separate worker.
 use super::pcm::{Pcm, RATE};
+use super::spectrum;
 use mora_audio::{
     mixer::{Mixer, PreparedCommand},
     source::CHUNK,
@@ -76,17 +77,19 @@ enum Command {
 pub struct Engine {
     tx: Sender<Command>,
     pub events: Receiver<Value>,
+    pub meter: spectrum::Meter,
 }
 impl Engine {
     pub fn new(volume: f32, sound: &super::sound::Sound) -> Self {
         let (tx, rx) = mpsc::channel();
         let (send, events) = mpsc::channel();
+        let (meter, tap) = spectrum::channel();
         thread::spawn(move || {
-            if let Err(message) = run(rx, &send) {
+            if let Err(message) = run(rx, &send, tap) {
                 let _ = send.send(json!({"type":"error","message":message}));
             }
         });
-        let engine = Self { tx, events };
+        let engine = Self { tx, events, meter };
         let mut commands = sound.commands();
         commands.push(json!({"cmd":"volume","value":volume}));
         engine.batch(commands);
@@ -246,9 +249,17 @@ impl Device {
     pub fn callback_delay(&self) -> Duration {
         Duration::from_secs_f64(4096. / self.stream.config().sample_rate() as f64)
     }
+    pub fn queued_delay(&self) -> Duration {
+        self.callback_delay()
+            + Duration::from_secs_f64((CAPACITY - self.output.slots()) as f64 / RATE as f64)
+    }
 }
 
-fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
+fn run(
+    rx: Receiver<Command>,
+    events: &Sender<Value>,
+    mut tap: spectrum::Tap,
+) -> Result<(), String> {
     let mut renderer = Renderer::new()?;
     let (reader, requests) = mpsc::channel::<Request>();
     let (ready, buffers) = mpsc::sync_channel::<PreparedCommand>(8);
@@ -321,10 +332,13 @@ fn run(rx: Receiver<Command>, events: &Sender<Value>) -> Result<(), String> {
                 drained = None;
             }
         }
-        if has_pcm && renderer.mixer.transport_running() && device.output.slots() >= 512 {
+        if !renderer.mixer.transport_running() {
+            tap.reset();
+        } else if has_pcm && device.output.slots() >= 512 {
             ending = None;
             drained = None;
             renderer.mixer.process(&mut l, &mut r);
+            tap.push(&l, &r, device.queued_delay());
             for (&left, &right) in l.iter().zip(&r) {
                 device
                     .output

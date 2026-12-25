@@ -1,17 +1,36 @@
 use super::*;
 
 impl Mora {
-    pub(in crate::ui) fn full_player(&mut self, ctx: &Context) {
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(BG))
+    pub(in crate::ui) fn full_player(&mut self, ctx: &Context, cover: f32, layer: f32, queue: f32) {
+        if self.lyrics.party {
+            self.party_mode(ctx);
+            return;
+        }
+        let colors = palette(ctx);
+        let bounds = ctx.screen_rect();
+        Area::new(Id::new("expanded-player"))
+            .movable(false)
+            .order(Order::Middle)
+            .fixed_pos(bounds.min)
+            .default_size(bounds.size())
+            .constrain(false)
+            .fade_in(false)
             .show(ctx, |ui| {
-                let bounds = ui.max_rect();
-                let Some(t) = self.player.current() else {
-                    return;
-                };
-                backdrop(ui, bounds, t, self.shell.tint);
+                ui.set_min_size(bounds.size());
+                ui.set_clip_rect(bounds);
+                ui.set_opacity(layer);
+                let beat = backdrop::paint(
+                    ui,
+                    bounds,
+                    &self.player,
+                    self.shell.tint,
+                    &self.shell.appearance.layout,
+                    self.shell.reduced_motion,
+                    self.shell.appearance.app.ambient_intensity.unwrap_or(100),
+                );
                 let top = rect(bounds.min, bounds.width(), 40.);
                 shell::window_bar(ui, top);
+                self.widgets(ui, "player");
                 if icon_button(
                     ui,
                     top.left_center() + vec2(51., 5.),
@@ -46,10 +65,11 @@ impl Mora {
                 )
                 .clicked()
                 {
-                    self.shell.full = false;
-                    self.navigate(Page::Settings);
-                    return;
+                    self.open_appearance();
                 }
+                let Some(t) = self.player.current() else {
+                    return;
+                };
                 let source = if self.player.radio.is_some() {
                     "Моя волна"
                 } else if t.entry.is_some() {
@@ -62,8 +82,8 @@ impl Mora {
                     }
                 };
                 for (name, y, font, c) in [
-                    ("Играет из", 14., FontId::proportional(12.), TEXT),
-                    (source, 33., font("bold", 13.), WHITE),
+                    ("Играет из", 14., FontId::proportional(12.), colors.text),
+                    (source, 33., font("bold", 13.), colors.primary),
                 ] {
                     ui.painter().text(
                         top.center_top() + vec2(0., y),
@@ -73,225 +93,535 @@ impl Mora {
                         c,
                     );
                 }
-                let side = if self.shell.queue {
-                    (bounds.width() * 0.27).clamp(300., 370.)
-                } else {
-                    0.
-                };
-                let w = bounds.width() - side;
-                let h = (bounds.height() - 74.).min(568.);
-                let cover_visible = w >= 765.;
-                let info_w = if cover_visible {
-                    (w * 0.43).min(573.)
-                } else {
-                    (w - 32.).min(573.)
-                };
-                let cover_w = if cover_visible {
-                    (w * 0.32).min(h * 0.86).min(440.)
-                } else {
-                    0.
-                };
-                let gap = if cover_visible {
-                    (w * 0.083).min(111.)
-                } else {
-                    0.
-                };
-                let center = pos2(bounds.left() + w / 2., bounds.center().y + 14.);
-                let content_left = center.x - (cover_w + info_w + gap) / 2.
-                    + if cover_visible {
-                        (w / 120.).min(12.)
-                    } else {
-                        0.
-                    };
-                if cover_visible {
-                    let p = pos2(content_left, center.y - cover_w * 0.47);
-                    let disc = pos2(p.x + cover_w / 2., p.y + cover_w * 0.29);
-                    ui.painter().circle_filled(
-                        disc,
-                        cover_w * 0.395,
-                        Color32::from_rgb(12, 30, 27),
+                let queue_w = 396_f32.min(bounds.width() - 24.);
+                let side = queue_w * queue;
+                self.player_body(ui, bounds, cover, beat);
+                if side > 1. {
+                    let r = rect(
+                        bounds.right_top() + vec2(-side, 68.),
+                        queue_w - 18.,
+                        bounds.height() - 84.,
                     );
-                    for n in 0..36 {
-                        ui.painter().circle_stroke(
-                            disc,
-                            cover_w * (0.14 + n as f32 * 0.0072),
-                            Stroke::new(1_f32, MINT.gamma_multiply(0.13)),
-                        );
-                    }
-                    let art = rect(p, cover_w, cover_w);
-                    for i in 1..=12 {
-                        ui.painter().rect_filled(
-                            art.translate(vec2(0., 16.)).expand(i as f32 * 3.),
-                            18 + i as u8 * 2,
-                            Color32::from_black_alpha(9),
-                        );
-                    }
-                    self.cover(ui, t, p, cover_w);
-                }
-                let r = rect(
-                    pos2(content_left + cover_w + gap, center.y - h / 2.),
-                    info_w,
-                    h,
-                );
-                ui.painter().rect(
-                    r,
-                    28,
-                    Color32::from_rgba_premultiplied(11, 12, 14, 247),
-                    Stroke::new(1_f32, LINE),
-                    StrokeKind::Inside,
-                );
-                let padding = (info_w / 16.).min(34.);
-                let area = r.shrink(padding);
-                let p = area.min;
-                let badge = p + vec2(3., 10.);
-                let loading = self.player.loading();
-                let playing = !self.player.paused;
-                ui.painter()
-                    .circle_filled(badge, 7., MINT.gamma_multiply(0.14));
-                ui.painter()
-                    .circle_filled(badge, 3., if playing { MINT } else { MUTED });
-                medium(
-                    ui,
-                    p + vec2(16., 10.),
-                    if loading {
-                        "Загрузка трека…"
-                    } else if playing {
-                        "Сейчас играет"
-                    } else {
-                        "Пауза"
-                    },
-                    12.,
-                    TEXT,
-                    area.width() - 15.,
-                );
-                let size = (info_w * 0.095)
-                    .min(54.)
-                    .min((h - padding - 411.) / 2.24)
-                    .max(22.);
-                let mut job = text::LayoutJob::simple(
-                    t.title.to_string(),
-                    font("display", size),
-                    WHITE,
-                    area.width(),
-                );
-                job.sections[0].format.extra_letter_spacing = -size * 0.055;
-                job.sections[0].format.line_height = Some(size * 1.12);
-                job.wrap.max_rows = 2;
-                let title = ui.painter().layout_job(job);
-                let title_height = title.size().y;
-                ui.painter().galley(p + vec2(0., 31.), title, WHITE);
-                let caption = if t.album.is_empty() {
-                    t.artist.clone()
-                } else {
-                    format!("{} · {}", t.artist, t.album)
-                };
-                label(
-                    ui,
-                    p + vec2(0., (55. + title_height).min(h - padding - 357.)),
-                    &caption,
-                    (info_w / 29.).min(19.),
-                    TEXT,
-                    area.width(),
-                );
-                let seek = pos2(area.center().x, r.bottom() - 278.);
-                self.transition_badge(ui, pos2(area.left(), seek.y - 35.), area.width());
-                self.seekbar(ui, seek, area.width() - 96.);
-                self.playback_keys(ui, seek + vec2(0., 55.), true);
-                let line_y = r.bottom() - 173.;
-                ui.painter()
-                    .hline(area.x_range(), line_y, Stroke::new(1_f32, LINE));
-                self.now_actions(ui, pos2(area.left() + 16., line_y + 25.), true);
-                self.volume_keys(ui, pos2(area.right() - 117., line_y + 25.));
-                if let Some(i) = player::next_index(
-                    &self.player.queue,
-                    self.player.index,
-                    self.player.repeat,
-                    false,
-                ) {
-                    let next = &self.player.queue[i];
-                    let r = rect(pos2(area.left(), line_y + 54.), area.width(), 84.);
-                    let response = hit(ui, r, "next-track", "Следующий трек");
-                    card(ui, r, response.hovered());
-                    self.cover(ui, next, r.min + vec2(13., 18.), 48.);
-                    let p = r.min + vec2(73., 19.);
-                    label(ui, p, "Далее", 11.5, MUTED, r.width() - 117.);
-                    bold(
-                        ui,
-                        p + vec2(0., 21.),
-                        &next.title,
-                        14.,
-                        WHITE,
-                        r.width() - 117.,
-                    );
-                    label(
-                        ui,
-                        p + vec2(0., 43.),
-                        &next.artist,
-                        12.,
-                        TEXT,
-                        r.width() - 117.,
-                    );
-                    glyph(
-                        ui,
-                        r.right_center() - vec2(21., 0.),
-                        icon::CARET_RIGHT,
-                        14.,
-                        MUTED,
-                    );
-                    if response.clicked() {
-                        self.player.step(1);
-                    }
-                }
-                if self.shell.queue {
-                    let q = rect(
-                        bounds.right_top() + vec2(-side, 52.),
-                        side - 10.,
-                        bounds.height() - 65.,
-                    );
-                    ui.scope_builder(UiBuilder::new().max_rect(q), |ui| self.queue_panel(ui));
+                    ui.interact(r, ui.id().with("queue-back"), Sense::click());
+                    let mut content = ui.new_child(UiBuilder::new().max_rect(r));
+                    content.multiply_opacity(queue);
+                    content.set_clip_rect(r.intersect(bounds));
+                    self.queue_panel(&mut content);
                 }
             });
     }
 
-    pub(in crate::ui) fn transition_badge(&mut self, ui: &mut Ui, p: Pos2, w: f32) {
-        let Some(local) = self.player.local.as_ref() else {
+    fn player_body(&mut self, ui: &mut Ui, bounds: Rect, progress: f32, beat: f32) {
+        use appearance::Cover;
+        let c = palette(ui.ctx());
+        let Some(t) = self.player.current() else {
             return;
         };
-        let Some(plan) = local.next_plan() else {
-            return;
-        };
-        let start = plan["aExit"].as_f64().unwrap_or_default() as f32;
-        let duration = plan["duration"].as_f64().unwrap_or_default();
-        let eta = if local.transitioning {
-            "сейчас".into()
+        let layout = &self.shell.appearance.layout;
+        let w = bounds.width();
+        let h = bounds.height();
+        let small = w < 1040.;
+        let stacked = matches!(layout.cover_position, Cover::Center | Cover::Ambient) || w < 760.;
+        let centered = layout.cover_position == Cover::Center;
+        let columns = layout.show_cover && !stacked;
+        let gap = if small {
+            36.
         } else {
-            format!("через {}", time((start - self.player.pos).max(0.)))
+            (w * 0.06).clamp(40., 88.)
         };
-        let txt = format!("{} · {:.1} с {eta}", discord::style(plan), duration);
-        let width = (ui
-            .painter()
-            .layout_no_wrap(txt.clone(), font("bold", 11.5), GLOW)
-            .size()
-            .x
-            + 44.)
-            .min(w);
-        let box_ = rect(p - vec2(0., 12.), width, 24.);
-        let resp = hit(ui, box_, "transition", "Настроить AutoMix");
+        let inner = w.min(1260.) - if small { 64. } else { 112. };
+        let info_w = if columns {
+            (inner - gap) * 0.54
+        } else {
+            let max = if !layout.show_cover {
+                720.
+            } else if centered {
+                640.
+            } else {
+                680.
+            };
+            (w - 48.).min(max)
+        };
+        let padding = if layout.show_control_panel {
+            (w * 0.023).clamp(18., 36.).round() + 1.
+        } else {
+            12.
+        };
+        let next = player::next_index(
+            &self.player.queue,
+            self.player.index,
+            self.player.repeat,
+            false,
+        );
+        let blocks: Vec<_> = layout
+            .controls_order
+            .iter()
+            .filter(|key| {
+                !layout.hidden_blocks.contains(key)
+                    && match key.as_str() {
+                        "automix" => {
+                            layout.show_automix_pill
+                                && self.player.mix["enabled"] != false
+                                && !self.player.streaming()
+                        }
+                        "next" => next.is_some(),
+                        _ => true,
+                    }
+            })
+            .map(String::as_str)
+            .collect();
+        let mut size = match t.title.chars().count() {
+            61.. => (w * 0.025).clamp(26., 36.),
+            46.. => (w * 0.03).clamp(28., 44.),
+            _ if small => 38.,
+            _ => (w * 0.038).clamp(30., 54.),
+        };
+        let waveform = self.shell.appearance.scrubber_style == appearance::Scrubber::Waveform;
+        let height = |key: &str| match key {
+            "automix" => 36.,
+            "scrubber" if waveform => 48.,
+            "scrubber" => 34.,
+            "transport" => 95.,
+            "extras" => 55.,
+            "next" => 84.,
+            _ => 0.,
+        };
+        let player = appearance::Area::Player;
+        let width = (info_w - 2. * padding).max(1.);
+        let title_width = self
+            .shell
+            .appearance
+            .frame(player, "meta")
+            .pixels(width, 8.);
+        let fixed = padding * 2. + blocks.iter().map(|k| height(k)).sum::<f32>();
+        let top_margin = if small { 52. } else { 28. };
+        let available = (h - 60.).max(380.);
+        let reserve = if stacked && layout.show_cover {
+            (available - fixed - 153.).clamp(0., 148.)
+        } else {
+            0.
+        };
+        let mut rows = if t.title.chars().count() > 45 { 3 } else { 2 };
+        let title = loop {
+            let mut job = text::LayoutJob::simple(
+                t.title.to_string(),
+                font("display", size),
+                c.primary,
+                title_width,
+            );
+            job.sections[0].format.extra_letter_spacing = -size * 0.055;
+            job.sections[0].format.line_height = Some(size * 1.12);
+            job.wrap.max_rows = rows;
+            if centered {
+                job.halign = Align::Center;
+            }
+            let title = ui.painter().layout_job(job);
+            if fixed + 74. + title.size().y + reserve <= available {
+                break title;
+            }
+            if size > 22. {
+                size -= 2.;
+            } else if rows > 1 {
+                rows -= 1;
+            } else {
+                break title;
+            }
+        };
+        let meta_h = 74. + title.size().y;
+        let (cells, content_h) =
+            self.shell
+                .appearance
+                .grid_rects(player, blocks, width, vec2(8., 0.), |key, _| {
+                    if key == "meta" { meta_h } else { height(key) }
+                });
+        let panel_h = (content_h + padding * 2.).min(available);
+        let cover_w = if columns {
+            (inner - gap - info_w).min(440.).min(0.46 * h)
+        } else if layout.show_cover {
+            let max = if centered { 340. } else { 310. };
+            (available - panel_h - 28.).min(max).min(0.6 * w).max(0.)
+        } else {
+            0.
+        };
+        let center = bounds.center() + vec2(0., top_margin / 2.);
+        let right = layout.cover_position == Cover::Right;
+        let above = if !columns && cover_w > 0. {
+            cover_w + 24.
+        } else {
+            0.
+        };
+        let info_center = if columns {
+            center + vec2(if right { -1. } else { 1. } * (inner - info_w) * 0.5, 0.)
+        } else {
+            center + vec2(0., above * 0.5)
+        };
+        let mut panel = Rect::from_center_size(info_center, vec2(info_w, panel_h));
+        if panel.bottom() > bounds.bottom() - 8. {
+            panel = panel.translate(vec2(0., bounds.bottom() - 8. - panel.bottom()));
+        }
+        let show_volume = layout.show_volume;
+        let control_panel = layout.show_control_panel;
+        let cells = cells
+            .into_iter()
+            .map(|(key, r)| (key.to_owned(), r))
+            .collect::<Vec<_>>();
+        if cover_w > 0. {
+            let art_center = if columns {
+                center + vec2(if right { 1. } else { -1. } * (info_w + gap) * 0.5, 12.)
+            } else {
+                panel.center_top() - vec2(0., cover_w / 2. + 24.)
+            };
+            let origin = ui
+                .data(|d| d.get_temp::<Rect>(Id::new("dock-cover-rect")))
+                .filter(|_| self.shell.appearance.dock.visible("track"))
+                .map_or(bounds.center_bottom(), |r| r.center());
+            let art = Rect::from_center_size(
+                origin.lerp(art_center, progress),
+                Vec2::splat(lerp(60. ..=cover_w, progress)),
+            );
+            self.full_cover(ui, art, beat);
+        }
+        let enter = motion::arrive(ui.ctx(), ui.id().with("player-controls"), 0., 0.38);
+        panel = panel.translate(vec2(0., 14. * (1. - enter)));
+        let mut content = ui.new_child(UiBuilder::new().max_rect(panel));
+        content.multiply_opacity(enter);
+        let ui = &mut content;
+        if control_panel {
+            let radius = c.radius.unwrap_or(28);
+            let shadow = epaint::Shadow {
+                offset: [0, 20],
+                blur: 65,
+                spread: 0,
+                color: Color32::from_black_alpha(47),
+            };
+            ui.painter()
+                .add(shadow.as_shape(panel, CornerRadius::same(radius)));
+            ui.painter().rect(
+                panel,
+                radius,
+                Color32::from_rgba_unmultiplied(11, 12, 14, 247),
+                Stroke::new(1_f32, c.line),
+                StrokeKind::Inside,
+            );
+        }
+        let area = panel.shrink(padding);
+        let mut layout_ui = ui.new_child(UiBuilder::new().max_rect(area));
+        let render = |ui: &mut Ui| {
+            let origin = row(ui, width, content_h).min;
+            for (key, cell) in cells {
+                let r = cell.translate(origin.to_vec2());
+                let mut cell = ui.new_child(UiBuilder::new().id_salt(&key).max_rect(r));
+                cell.set_clip_rect(r.intersect(ui.clip_rect()));
+                appearance::mark(ui, player, &key, r);
+                let ui = &mut cell;
+                match key.as_str() {
+                    "meta" => self.player_heading(ui, r, title.clone(), centered, w),
+                    "automix" => self.transition_badge(
+                        ui,
+                        r.left_top() + vec2(0., (r.height() - 12.).min(25.)),
+                        r.width(),
+                        centered,
+                    ),
+                    "scrubber" if r.width() < 153. => self.seekbar(ui, r.center(), r.width() - 16.),
+                    "scrubber" => self.seekbar(ui, r.center() + vec2(0., 7.), r.width() - 96.),
+                    "transport" => self.playback_keys(ui, r.center() - vec2(0., 2.5), true, beat),
+                    "extras" => {
+                        ui.painter()
+                            .hline(r.x_range(), r.top(), Stroke::new(1_f32, c.line));
+                        let volume = show_volume && r.width() >= 240.;
+                        let start = if stacked {
+                            r.center().x - if volume { 106. } else { 38. }
+                        } else {
+                            r.left() + 16.
+                        };
+                        self.now_actions(ui, pos2(start, r.center().y - 2.5), true);
+                        if volume {
+                            self.volume_keys(
+                                ui,
+                                pos2(
+                                    if stacked {
+                                        r.center().x + 12.
+                                    } else {
+                                        r.right() - 117.
+                                    },
+                                    r.center().y - 2.5,
+                                ),
+                            );
+                        }
+                    }
+                    "next" => {
+                        if let Some(i) = next {
+                            self.next_track(ui, r, i);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+        if content_h > area.height() + 1. {
+            ScrollArea::vertical()
+                .id_salt("full-panel-scroll")
+                .auto_shrink(false)
+                .show(&mut layout_ui, render);
+        } else {
+            render(&mut layout_ui);
+        }
+    }
+
+    fn player_heading(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        title: std::sync::Arc<Galley>,
+        centered: bool,
+        w: f32,
+    ) {
+        let c = palette(ui.ctx());
+        let Some(t) = self.player.current() else {
+            return;
+        };
+        let playing = !self.player.paused || self.player.loading();
+        let badge = pos2(
+            if centered {
+                r.center().x - 42.
+            } else {
+                r.left() + 3.
+            },
+            r.top() + 10.,
+        );
+        let pulse = if playing && !self.shell.reduced_motion {
+            ui.input(|i| (i.time as f32 * 3.9).sin() * 0.5 + 0.5)
+        } else {
+            0.
+        };
+        ui.painter().circle_filled(
+            badge,
+            7. + 2. * pulse,
+            c.accent.gamma_multiply(0.14 - 0.09 * pulse),
+        );
+        ui.painter()
+            .circle_filled(badge, 3., if playing { c.accent } else { c.muted });
+        medium(
+            ui,
+            badge + vec2(13., 0.),
+            if playing {
+                "Сейчас играет"
+            } else {
+                "На паузе"
+            },
+            12.,
+            c.text,
+            r.width() - 16.,
+        );
+        let id = ui.id().with(("heading", &t.id));
+        let show = motion::arrive(ui.ctx(), id, 0., 0.38);
+        let x = if centered { r.center().x } else { r.left() };
+        let p = pos2(x, r.top() + 30. + (1. - show) * 9.);
+        let title_rect = title.rect.translate(p.to_vec2());
+        let album = !t.album.is_empty();
+        let mut album_link = false;
+        let mut color = c.primary;
+        if album {
+            let resp = hit(ui, title_rect, "track-album", "Открыть альбом");
+            album_link = resp.clicked();
+            color = blend(c.primary, c.soft, motion::hover(&resp));
+        }
+        let mut part = ui.new_child(UiBuilder::new().max_rect(r));
+        part.multiply_opacity(show);
+        part.painter()
+            .galley_with_override_text_color(p, title, color);
+        let late = motion::arrive(ui.ctx(), id.with("artist"), 0.05, 0.42);
+        let y = r.bottom() - 20. + (1. - late) * 6.;
+        let size = (w * 0.0145).clamp(16., 19.);
+        let album_text = if album && t.album != t.title {
+            format!(" · {}", t.album)
+        } else {
+            String::new()
+        };
+        let measure = |s: &str| {
+            ui.painter()
+                .layout_no_wrap(s.to_owned(), FontId::proportional(size), c.text)
+                .size()
+                .x
+        };
+        let artist_width = measure(&t.artist).min(r.width());
+        let album_width = measure(&album_text).min(r.width() - artist_width);
+        let x = if centered {
+            x - (artist_width + album_width) / 2.
+        } else {
+            x
+        };
+        let artist = hit(
+            ui,
+            rect(pos2(x, y - 12.), artist_width, 24.),
+            "track-artist",
+            "Открыть исполнителя",
+        );
+        let text = blend(c.text, c.primary, motion::hover(&artist));
+        label(
+            ui,
+            pos2(x, y),
+            &t.artist,
+            size,
+            text.gamma_multiply(late),
+            artist_width + 1.,
+        );
+        if album_width > 0. {
+            let resp = hit(
+                ui,
+                rect(pos2(x + artist_width, y - 12.), album_width, 24.),
+                "track-album-name",
+                "Открыть альбом",
+            );
+            album_link |= resp.clicked();
+            label(
+                ui,
+                pos2(x + artist_width, y),
+                &album_text,
+                size,
+                blend(c.muted, c.primary, motion::hover(&resp)).gamma_multiply(late),
+                album_width + 1.,
+            );
+        }
+        if album_link {
+            self.shell.full = false;
+            self.open_album(t.album.clone(), home::album_artist(t).into());
+        } else if artist.clicked() {
+            let artist = t.artist.clone();
+            self.shell.full = false;
+            self.open_tab(collection::Tab::Artists);
+            self.shell.collection.group = Some((artist, String::new()));
+        }
+    }
+
+    fn next_track(&mut self, ui: &mut Ui, r: Rect, i: usize) {
+        let c = palette(ui.ctx());
+        let Some(next) = self.player.queue.get(i) else {
+            return;
+        };
+        let resp = hit(ui, r, "next-track", "Открыть очередь");
+        let k = motion::hover(&resp);
+        let mixing = self.player.local.as_ref().is_some_and(|s| s.transitioning);
         ui.painter().rect(
-            box_,
-            12,
-            GLOW.gamma_multiply(0.14),
-            Stroke::new(1_f32, GLOW.gamma_multiply(0.32)),
+            r,
+            c.radius.unwrap_or(13),
+            c.tint((15. + k * 11.) as u8),
+            Stroke::new(
+                1_f32,
+                if mixing {
+                    c.glow.gamma_multiply(0.5)
+                } else {
+                    c.line
+                },
+            ),
             StrokeKind::Inside,
         );
-        bold(ui, p + vec2(11., 0.), &txt, 11.5, GLOW, width - 33.);
+        let appear = motion::arrive(ui.ctx(), ui.id().with(("up-next", &next.id)), 0., 0.34);
+        let mut row = ui.new_child(UiBuilder::new().max_rect(r));
+        row.multiply_opacity(appear);
+        let p = r.min + vec2(73., 19. + 5. * (1. - appear));
+        self.cover(&row, next, p - vec2(60., 1.), 48.);
+        label(
+            &row,
+            p,
+            if mixing {
+                "Уже входит в микс"
+            } else {
+                "Далее"
+            },
+            11.5,
+            if mixing { c.glow } else { c.muted },
+            r.width() - 117.,
+        );
+        bold(
+            &row,
+            p + vec2(0., 21.),
+            &next.title,
+            14.,
+            c.primary,
+            r.width() - 117.,
+        );
+        label(
+            &row,
+            p + vec2(0., 43.),
+            &next.artist,
+            12.,
+            c.text,
+            r.width() - 117.,
+        );
         glyph(
             ui,
-            box_.right_center() - vec2(15., 0.),
-            icon::CARET_DOWN,
-            11.,
-            GLOW,
+            r.right_center() - vec2(21. - k * 3., 0.),
+            icon::CARET_RIGHT,
+            14.,
+            c.muted,
         );
+        if resp.clicked() {
+            self.shell.queue = true;
+        }
+    }
+
+    pub(in crate::ui) fn transition_badge(
+        &mut self,
+        ui: &mut Ui,
+        mut p: Pos2,
+        w: f32,
+        centered: bool,
+    ) {
+        let c = palette(ui.ctx());
+        let data = self
+            .player
+            .local
+            .as_ref()
+            .and_then(|s| Some((s.next_plan()?, s.transitioning)));
+        let (txt, ink) = if let Some((plan, active)) = data {
+            let start = plan["aExit"].as_f64().unwrap_or_default() as f32;
+            let duration = plan["duration"].as_f64().unwrap_or_default();
+            let eta = if active {
+                "сейчас".into()
+            } else {
+                format!("через {}", time((start - self.player.pos).max(0.)))
+            };
+            (
+                format!("{} · {:.1} с {eta}", discord::style(plan), duration),
+                c.glow,
+            )
+        } else {
+            ("AutoMix · ожидает следующий трек".to_owned(), c.muted)
+        };
+        let width = (ui
+            .painter()
+            .layout_no_wrap(txt.clone(), font("medium", 11.5), ink)
+            .size()
+            .x
+            + if data.is_some() { 44. } else { 22. })
+        .min(w);
+        if centered {
+            p.x += (w - width) * 0.5;
+        }
+        let r = rect(p - vec2(0., 12.), width, 24.);
+        let resp = hit(ui, r, "transition", "Настроить AutoMix");
+        let hover = motion::hover(&resp);
+        ui.painter().rect(
+            r,
+            12,
+            ink.gamma_multiply(0.1 + hover * 0.08),
+            Stroke::new(
+                1_f32,
+                ink.gamma_multiply(if data.is_some() { 0.3 } else { 0. }),
+            ),
+            StrokeKind::Inside,
+        );
+        medium(ui, p + vec2(11., 0.), &txt, 11.5, ink, width - 19.);
+        if data.is_some() {
+            glyph(
+                ui,
+                r.right_center() - vec2(15., 0.),
+                icon::CARET_DOWN,
+                11.,
+                ink,
+            );
+        }
         let popup = resp.id.with("mix");
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
@@ -302,64 +632,6 @@ impl Mora {
             &resp,
             popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| self.mix_menu(ui),
-        );
-    }
-}
-
-fn backdrop(ui: &Ui, r: Rect, t: &Track, tint: Color32) {
-    let key = Id::new("player-sleeve");
-    let id = Id::new((&t.id, &t.cover, tint));
-    let image = ui
-        .data(|d| d.get_temp::<(Id, TextureHandle)>(key))
-        .filter(|(k, _)| *k == id);
-    let tex = if let Some((_, tex)) = image {
-        tex
-    } else {
-        let cover = t
-            .cover
-            .as_ref()
-            .filter(|s| !s.starts_with("subsonic:"))
-            .and_then(
-                |uri| match ui.ctx().try_load_image(uri, Default::default()) {
-                    Ok(load::ImagePoll::Ready { image }) => Some(image),
-                    _ => None,
-                },
-            );
-        let mut pixels = vec![];
-        for y in 0..12 {
-            for x in 0..16 {
-                let mut color = tint;
-                if let Some(img) = &cover {
-                    let u = (x * img.width() / 16).min(img.width() - 1);
-                    let v = (y * img.height() / 12).min(img.height() - 1);
-                    color = img[(u, v)];
-                }
-                let [r, g, b] =
-                    [0, 1, 2].map(|i| (tint[i] as f32 * 0.06 + color[i] as f32 * 0.27) as u8);
-                pixels.push(Color32::from_rgb(
-                    r.saturating_add(5),
-                    g.saturating_add(15),
-                    b.saturating_add(14),
-                ));
-            }
-        }
-        let tex = ui.ctx().load_texture(
-            "Player backdrop",
-            ColorImage {
-                size: [16, 12],
-                pixels,
-            },
-            TextureOptions::LINEAR,
-        );
-        ui.data_mut(|d| d.insert_temp(key, (id, tex.clone())));
-        tex
-    };
-    Image::new(&tex).paint_at(ui, r);
-    for i in 0..48 {
-        ui.painter().hline(
-            r.x_range(),
-            r.top() + i as f32,
-            Stroke::new(1_f32, Color32::from_black_alpha((48 - i) * 2)),
         );
     }
 }

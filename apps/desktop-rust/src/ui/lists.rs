@@ -84,6 +84,8 @@ impl Mora {
         self.shell.collection = Default::default();
         if matches!(view, View::Playlist(_) | View::Smart(_)) {
             self.shell.collection.tab = collection::Tab::Playlists;
+        } else if !matches!(view, View::Library) {
+            self.shell.collection.tab = collection::Tab::Tracks;
         }
         self.filter.clear();
         self.results = match &view {
@@ -139,6 +141,14 @@ impl Mora {
     pub(super) fn open_list(&mut self, id: &str) {
         match self.store.playlists() {
             Ok(lists) => {
+                if lists.iter().any(|p| p.id == id)
+                    && !self.shell.playlists.iter().any(|p| p.id == id)
+                {
+                    self.shell.pinned_playlists.push(id.into());
+                }
+                self.shell
+                    .pinned_playlists
+                    .retain(|id| lists.iter().any(|p| &p.id == id));
                 self.shell.playlists = lists;
                 let view = self
                     .shell
@@ -234,7 +244,11 @@ impl Mora {
             }
         });
         if let Some(mode) = view {
-            self.select_list(mode);
+            if matches!(mode, View::Library) {
+                self.open_tab(collection::Tab::Tracks);
+            } else {
+                self.select_list(mode);
+            }
         }
         if let View::Smart(p) = &self.lists.view {
             let mut deleted = false;

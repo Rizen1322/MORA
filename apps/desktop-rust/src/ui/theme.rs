@@ -12,7 +12,7 @@ pub(super) fn artwork(ui: &Ui, uri: &str, r: Rect) {
     let size = vec2(image.width() as f32, image.height() as f32);
     let uv = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(size.min_elem()) / size);
     let radius = if r.width() > 250. {
-        18
+        palette(ui.ctx()).cover_radius
     } else if r.width() > 85. {
         12
     } else if r.width() < 55. {
@@ -65,6 +65,7 @@ pub fn install_theme(ctx: &Context) {
         "phosphor".into(),
         egui_phosphor::Variant::Regular.font_data().into(),
     );
+    super::typefaces::install(&mut fonts);
     ctx.set_fonts(fonts);
     ctx.style_mut(|s| {
         s.text_styles
@@ -77,35 +78,13 @@ pub fn install_theme(ctx: &Context) {
         s.spacing.item_spacing = vec2(8., 6.);
         s.spacing.button_padding = vec2(10., 5.);
         s.spacing.menu_margin = Margin::same(7);
-        s.spacing.scroll.bar_width = 7.;
+        s.spacing.scroll.bar_width = 6.;
         s.spacing.scroll.floating_width = 6.;
-        s.spacing.scroll.dormant_handle_opacity = 0.23;
+        s.spacing.scroll.dormant_handle_opacity = 0.16;
+        s.spacing.scroll.active_handle_opacity = 0.22;
         s.spacing.scroll.interact_handle_opacity = 0.52;
-        s.visuals.window_corner_radius = CornerRadius::same(15);
-        s.visuals.window_fill = CARD;
-        s.visuals.extreme_bg_color = BG;
-        s.visuals.panel_fill = PANEL;
-        s.visuals.faint_bg_color = wash(8);
-        s.visuals.window_stroke = Stroke::new(1_f32, LINE);
-        s.visuals.hyperlink_color = SOFT;
-        s.visuals.selection.bg_fill = Color32::from_rgb(26, 65, 52);
-        s.visuals.selection.stroke = Stroke::new(1_f32, SOFT);
-        let widgets = &mut s.visuals.widgets;
-        for (style, bg, fg) in [
-            (&mut widgets.noninteractive, PANEL, TEXT),
-            (&mut widgets.inactive, Color32::from_rgb(34, 37, 43), WHITE),
-            (&mut widgets.hovered, Color32::from_rgb(45, 50, 57), WHITE),
-            (&mut widgets.active, Color32::from_rgb(28, 66, 54), SOFT),
-            (&mut widgets.open, Color32::from_rgb(32, 55, 47), SOFT),
-        ] {
-            style.weak_bg_fill = bg;
-            style.bg_fill = bg;
-            style.bg_stroke = Stroke::new(1_f32, LINE);
-            style.fg_stroke = Stroke::new(1.3_f32, fg);
-            style.corner_radius = CornerRadius::same(8);
-            style.expansion = 0.;
-        }
     });
+    Mode::Dark.palette(Color32::BLACK).apply(ctx);
 }
 
 pub(super) fn font(name: &'static str, size: f32) -> FontId {
@@ -127,6 +106,9 @@ pub(super) fn line(ui: &Ui, p: Pos2, text: &str, font: FontId, color: Color32, w
         section.format.extra_letter_spacing = match &font.family {
             FontFamily::Name(f) if f.as_ref() == "bold" && font.size >= 22. => -font.size * 0.035,
             FontFamily::Name(f) if f.as_ref() == "bold" => -font.size * 0.02,
+            FontFamily::Name(f) if f.as_ref() == "display" && font.size >= 50. => {
+                -font.size * 0.065
+            }
             FontFamily::Name(f) if f.as_ref() == "display" => -font.size * 0.03,
             _ => 0.,
         };
@@ -170,52 +152,88 @@ pub(super) fn icon_button(
     size: f32,
     active: bool,
 ) -> Response {
+    let colors = palette(ui.ctx());
     let r = Rect::from_center_size(p, Vec2::splat(32.));
     let resp = hit(ui, r, (name, icon), name);
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 9, wash(15));
+    let hover = motion::hover(&resp);
+    let scale = 1. - 0.08 * motion::press(&resp);
+    let shade = blend(colors.text, colors.primary, hover);
+    let active_amount = motion::toggle(ui.ctx(), resp.id.with("active"), active, 0.16);
+    if hover > 0. {
+        ui.painter().rect_filled(
+            Rect::from_center_size(p, r.size() * scale),
+            9,
+            colors.tint(15).gamma_multiply(hover),
+        );
     }
     symbol(
         ui,
         p,
         icon,
-        size,
-        if active {
-            SOFT
-        } else if resp.hovered() {
-            WHITE
-        } else {
-            TEXT
-        },
+        size * scale,
+        blend(shade, colors.soft, active_amount),
         active,
     );
     resp
 }
 
+pub(super) fn equalizer(ui: &Ui, p: Pos2, playing: bool) {
+    let colors = palette(ui.ctx());
+    let phase = if playing && !motion::reduced(ui.ctx()) {
+        ui.ctx().request_repaint_after(Duration::from_millis(32));
+        ui.input(|i| (i.time / 0.9).fract() as f32)
+    } else {
+        0.
+    };
+    for i in 0..3 {
+        let t = (phase + i as f32 / 3.) * std::f32::consts::TAU;
+        let height = 3. + 5.5 * (1. - t.cos());
+        ui.painter().rect_filled(
+            rect(p + vec2(i as f32 * 5. - 6.5, 7. - height), 3., height),
+            2,
+            colors.accent,
+        );
+    }
+}
+
 pub(super) fn play_circle(ui: &Ui, p: Pos2, radius: f32, playing: bool, hovered: bool) {
-    let radius = if hovered { radius + 1. } else { radius };
-    ui.painter()
-        .circle_filled(p, radius, if hovered { Color32::WHITE } else { WHITE });
+    let colors = palette(ui.ctx());
+    let id = ui.next_auto_id().with(("play-circle", p.x.round() as i32));
+    let hover = motion::bounce(ui.ctx(), id, hovered, 0.22);
+    let down = hovered && ui.input(|i| i.pointer.primary_down());
+    let press = motion::bounce(ui.ctx(), id.with("down"), down, 0.16);
+    let radius = radius * (1. + 0.06 * hover - 0.08 * press);
+    ui.painter().circle_filled(
+        p,
+        radius,
+        blend(colors.primary, Color32::WHITE, hover.clamp(0., 1.)),
+    );
     symbol(
         ui,
         p + vec2(if playing { 0. } else { 1. }, 0.),
         if playing { icon::PAUSE } else { icon::PLAY },
         radius * 0.95,
-        BG,
+        colors.bg,
         true,
     );
 }
 
 pub(super) fn card(ui: &Ui, r: Rect, hover: bool) {
+    let colors = palette(ui.ctx());
     ui.painter().rect(
         r,
         10,
-        if hover {
-            Color32::from_rgb(31, 34, 40)
-        } else {
-            CARD
-        },
-        Stroke::new(1_f32, LINE),
+        blend(
+            colors.card,
+            colors.hover,
+            motion::toggle(
+                ui.ctx(),
+                ui.next_auto_id().with(("card", r.left().round() as i32)),
+                hover,
+                0.16,
+            ),
+        ),
+        Stroke::new(1_f32, colors.line),
         StrokeKind::Inside,
     );
 }
@@ -243,30 +261,62 @@ pub(super) fn artwork_tint(ctx: &Context, t: Option<&Track>) -> Color32 {
     else {
         return fallback;
     };
-    let mut sum = [0_u32; 3];
-    let mut count = 0;
-    for c in image.pixels.iter().step_by(1 + image.pixels.len() / 512) {
-        if c.a() < 180 {
-            continue;
-        }
-        sum[0] += c.r() as u32;
-        sum[1] += c.g() as u32;
-        sum[2] += c.b() as u32;
-        count += 1;
-    }
-    if count == 0 {
-        return fallback;
-    }
-    let [r, g, b] = sum.map(|s| (s / count).min(186) as u8);
-    let tint = Color32::from_rgb(r, g, b);
+    let tint = backdrop::artwork_color(&image);
     ctx.data_mut(|d| d.insert_temp(key, (id, tint)));
     tint
 }
 
-// Match the radial artwork wash in desktop.css. Only resample when the
-// artwork changes, independent of the window resolution or playback clock.
+// Player.tsx advances --art by 14% every 48 ms. Keep fractional channels
+// between frames so the last few levels settle instead of rounding in place.
+fn glide_art(ctx: &Context, art: Color32) -> Color32 {
+    let now = ctx.input(|i| i.time);
+    let snap = motion::reduced(ctx);
+    let target = [art.r() as f32, art.g() as f32, art.b() as f32];
+    let (rgb, pending) = ctx.data_mut(|data| {
+        let (current, last) =
+            data.get_temp_mut_or_insert_with(Id::new("ambient-color"), || (target, now));
+        if snap {
+            *current = target;
+        } else if now - *last >= 0.048 {
+            for i in 0..3 {
+                current[i] = lerp(current[i]..=target[i], 0.14);
+            }
+            *last = now;
+        }
+        let pending = (0..3).any(|i| (current[i] - target[i]).abs() > 0.5);
+        (current.map(|c| c.round() as u8), pending)
+    });
+    if pending {
+        ctx.request_repaint_after(Duration::from_millis(48));
+    }
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+pub(super) fn page_surface(ui: &Ui, r: Rect, art: Color32, page: Page) {
+    let studio = matches!(page, Page::Home | Page::Online(Catalog::Wave));
+    paint_surface(ui, r, art, false, studio);
+}
+
 pub(super) fn surface(ui: &Ui, r: Rect, art: Color32, dock: bool) {
-    let key = Id::new(("studio-surface", dock));
+    paint_surface(ui, r, art, dock, false);
+}
+
+fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
+    let colors = palette(ui.ctx());
+    let key = Id::new(("studio-surface", dock, studio));
+    let spruce = rgb(0x1c4a34);
+    let target = if art == rgb(0x2a303a) {
+        spruce
+    } else if colors.dynamic {
+        art
+    } else {
+        blend(art, spruce, 0.30)
+    };
+    let art = blend(
+        colors.panel,
+        glide_art(ui.ctx(), target),
+        colors.ambient as f32 / 100.,
+    );
     let height = if dock {
         r.height()
     } else {
@@ -275,29 +325,31 @@ pub(super) fn surface(ui: &Ui, r: Rect, art: Color32, dock: bool) {
     let mut bounds = r;
     bounds.set_height(height);
     let texture = ui
-        .data(|d| d.get_temp::<(Color32, TextureHandle)>(key))
-        .filter(|(color, _)| *color == art);
+        .data(|d| d.get_temp::<((Color32, Color32), TextureHandle)>(key))
+        .filter(|(color, _)| *color == (art, colors.panel));
     let handle = if let Some((_, handle)) = texture {
         handle
     } else {
         let mut pixels = Vec::with_capacity(256 * 64);
-        let base = if dock {
-            Color32::from_rgb(18, 20, 23)
-        } else {
-            PANEL
-        };
+        let base = colors.panel;
         for y in 0..64 {
             for x in 0..256 {
                 let (u, v) = (x as f32 / 255., y as f32 / 63.);
                 let (dx, dy, opacity) = if dock {
                     ((u - 0.20) / 0.85, (v - 1.05) / 1.15, 0.52)
+                } else if studio {
+                    ((u - 0.28) / 1.15, (v * 246. + 85.) / 300., 0.32)
                 } else {
-                    ((u - 0.28) / 1.15, (v + 0.35) * 0.82, 0.32)
+                    (u - 0.4, (v * 246. + 190.) / 430., 0.30)
                 };
-                let intensity = (1. - dx.hypot(dy) / 0.8).max(0.) * opacity;
-                let [r, g, b] =
-                    [0, 1, 2].map(|i| lerp(base[i] as f32..=art[i] as f32, intensity) as u8);
-                pixels.push(Color32::from_rgb(r, g, b));
+                let (base, stop) = if dock {
+                    let under = (1. - u.hypot((v - 0.8) / 0.8) / 0.56).max(0.) * 0.24;
+                    (blend(base, art, under), 0.78)
+                } else {
+                    (base, 0.8)
+                };
+                let intensity = (1. - dx.hypot(dy) / stop).max(0.) * opacity;
+                pixels.push(blend(base, art, intensity));
             }
         }
         let handle = ui.ctx().load_texture(
@@ -308,12 +360,12 @@ pub(super) fn surface(ui: &Ui, r: Rect, art: Color32, dock: bool) {
             },
             TextureOptions::LINEAR,
         );
-        ui.data_mut(|d| d.insert_temp(key, (art, handle.clone())));
+        ui.data_mut(|d| d.insert_temp(key, ((art, colors.panel), handle.clone())));
         handle
     };
-    let radius = if dock { 22 } else { 26 };
+    let radius = colors.radius.unwrap_or(if dock { 22 } else { 26 });
     if !dock {
-        ui.painter().rect_filled(r, radius, PANEL);
+        ui.painter().rect_filled(r, radius, colors.panel);
     }
     let corners = CornerRadius {
         nw: radius,
@@ -325,26 +377,52 @@ pub(super) fn surface(ui: &Ui, r: Rect, art: Color32, dock: bool) {
         .corner_radius(corners)
         .paint_at(ui, bounds);
     if dock {
-        ui.painter()
-            .hline(r.x_range().shrink(18.), r.top(), Stroke::new(1_f32, LINE));
+        ui.painter().hline(
+            r.x_range().shrink(18.),
+            r.top(),
+            Stroke::new(1_f32, colors.line),
+        );
     } else {
-        ui.painter()
-            .rect_stroke(r, radius, Stroke::new(1_f32, LINE), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            r,
+            radius,
+            Stroke::new(1_f32, colors.line),
+            StrokeKind::Inside,
+        );
     }
 }
 
 pub(super) fn surface_card(ui: &Ui, r: Rect) {
+    let colors = palette(ui.ctx());
     ui.painter().rect(
         r,
-        18,
-        Color32::from_rgb(27, 29, 33),
-        Stroke::new(1_f32, LINE),
+        colors.radius.unwrap_or(18),
+        colors.card,
+        Stroke::new(1_f32, colors.line),
         StrokeKind::Inside,
     );
 }
 
 pub(super) fn display(ui: &Ui, p: Pos2, s: &str, size: f32, c: Color32, width: f32) {
     line(ui, p, s, font("display", size), c, width)
+}
+
+// Vertical accent wash used by .btn-primary and the collection play key.
+pub(super) fn accent_fill(ui: &Ui, r: Rect, radius: u8, hover: f32) {
+    let colors = palette(ui.ctx());
+    let bottom = blend(colors.accent, colors.soft, hover * 0.22);
+    let top = blend(colors.accent, colors.soft, 0.44 + hover * 0.38);
+    let mut path = Vec::new();
+    epaint::tessellator::path::rounded_rectangle(&mut path, r, CornerRadius::same(radius).into());
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(r.center(), blend(top, bottom, 0.5));
+    for p in &path {
+        mesh.colored_vertex(*p, blend(top, bottom, (p.y - r.top()) / r.height()));
+    }
+    for i in 1..=path.len() as u32 {
+        mesh.add_triangle(0, i, i % path.len() as u32 + 1);
+    }
+    ui.painter().add(Shape::mesh(mesh));
 }
 
 pub(super) fn solid_button(
@@ -356,37 +434,47 @@ pub(super) fn solid_button(
     primary: bool,
     enabled: bool,
 ) -> bool {
+    let colors = palette(ui.ctx());
     let resp = if enabled {
         Some(hit(ui, r, id, ""))
     } else {
         None
     };
-    let hovered = resp.as_ref().is_some_and(|r| r.hovered());
-    let mut bg = if primary {
-        MINT
-    } else {
-        Color32::from_rgb(37, 40, 45)
-    };
-    if hovered {
-        bg = if primary {
-            SOFT
-        } else {
-            Color32::from_rgb(49, 52, 58)
-        };
-    }
-    let c = if !enabled {
-        MUTED
+    let hover = resp.as_ref().map_or(0., motion::hover);
+    let press = resp.as_ref().map_or(0., motion::press);
+    let tall = r.height() > 42.;
+    let lift = if primary && !tall { hover } else { 0. };
+    let r = Rect::from_center_size(r.center() - vec2(0., lift), r.size() * (1. - 0.03 * press));
+    let bg = if !enabled {
+        colors.control
     } else if primary {
-        Color32::from_rgb(4, 21, 13)
+        blend(colors.accent, colors.soft, hover)
     } else {
-        WHITE
+        blend(colors.control, colors.hover, hover)
     };
-    if !enabled {
-        bg = Color32::from_rgb(33, 35, 39);
+    let c = if !enabled {
+        colors.muted
+    } else if primary {
+        colors.on_accent
+    } else {
+        colors.primary
+    };
+    let radius = if tall {
+        10
+    } else {
+        (r.height() / 2.).round() as u8
+    };
+    if primary && enabled && !tall {
+        accent_fill(ui, r, radius, hover);
+    } else {
+        ui.painter().rect(
+            r,
+            radius,
+            bg,
+            Stroke::new(1_f32, colors.line),
+            StrokeKind::Inside,
+        );
     }
-    let radius = if r.height() > 40. { 10 } else { 18 };
-    ui.painter()
-        .rect(r, radius, bg, Stroke::new(1_f32, LINE), StrokeKind::Inside);
     let center = r.center();
     if text.is_empty() {
         symbol(ui, center, ico, 20., c, true);
@@ -399,14 +487,26 @@ pub(super) fn solid_button(
             .min(r.width() - 14.);
         bold(ui, center - vec2(w / 2., 0.), text, 13., c, w + 3.);
     } else {
-        let offset = if r.height() > 40. { 25. } else { 20. };
+        let offset = if tall {
+            25.
+        } else if r.height() > 40. {
+            31.
+        } else {
+            21.
+        };
         symbol(
             ui,
             r.left_center() + vec2(offset, 0.),
             ico,
-            if r.height() > 40. { 21. } else { 16. },
+            if tall {
+                21.
+            } else if r.height() > 40. {
+                18.
+            } else {
+                16.
+            },
             c,
-            true,
+            matches!(ico, icon::PLAY | icon::PAUSE),
         );
         bold(
             ui,
@@ -421,26 +521,22 @@ pub(super) fn solid_button(
 }
 
 pub(super) fn switch(ui: &Ui, area: Rect, id: &str, value: &mut bool) -> bool {
+    let colors = palette(ui.ctx());
     let response = hit(ui, area, id, "");
     if response.clicked() {
         *value = !*value;
     }
+    let hover = motion::hover(&response);
+    let checked = motion::toggle(ui.ctx(), response.id.with("checked"), *value, 0.18);
+    let position = motion::bounce(ui.ctx(), response.id.with("knob"), *value, 0.24);
     let track = Rect::from_center_size(area.right_center() - vec2(25., 0.), vec2(30., 17.));
-    ui.painter().rect_filled(
-        track,
-        9,
-        if *value {
-            MINT
-        } else if response.hovered() {
-            wash(65)
-        } else {
-            wash(36)
-        },
-    );
+    let off = colors.tint((36. + 29. * hover) as u8);
+    ui.painter()
+        .rect_filled(track, 9, off.lerp_to_gamma(colors.accent, checked));
     ui.painter().circle_filled(
-        track.center() + vec2(if *value { 6.5 } else { -6.5 }, 0.),
+        track.center() + vec2(lerp(-6.5..=6.5, position), 0.),
         5.5,
-        if *value { BG } else { TEXT },
+        blend(colors.text, colors.on_accent, checked),
     );
     response.clicked()
 }
@@ -452,38 +548,46 @@ pub(super) fn segments<T: Copy + PartialEq>(
     value: &mut T,
     items: &[(T, &str)],
 ) -> bool {
+    let colors = palette(ui.ctx());
     ui.painter().rect(
         r,
         10,
-        Color32::from_rgb(20, 22, 25),
-        Stroke::new(1_f32, LINE),
+        colors.card,
+        Stroke::new(1_f32, colors.line),
         StrokeKind::Inside,
     );
     let r = r.shrink(4.);
     let w = r.width() / items.len() as f32;
     let mut changed = false;
+    if let Some(selected) = items.iter().position(|(v, _)| *v == *value) {
+        let index = motion::slide(
+            ui.ctx(),
+            ui.id().with(("segment", id)),
+            selected as f32,
+            0.24,
+        );
+        ui.painter().rect(
+            rect(r.min + vec2(index * w, 0.), w, r.height()),
+            7,
+            colors.hover,
+            Stroke::new(1_f32, colors.line),
+            StrokeKind::Inside,
+        );
+    }
     for (i, (v, name)) in items.iter().enumerate() {
         let part = rect(r.min + vec2(i as f32 * w, 0.), w, r.height());
         let selected = *value == *v;
         let resp = hit(ui, part, (id, i), "");
-        if selected || resp.hovered() {
-            ui.painter().rect(
-                part,
-                7,
-                if selected {
-                    Color32::from_rgb(40, 44, 51)
-                } else {
-                    wash(11)
-                },
-                Stroke::new(1_f32, LINE),
-                StrokeKind::Inside,
-            );
+        let hover = motion::hover(&resp);
+        if !selected && hover > 0. {
+            ui.painter()
+                .rect_filled(part, 7, colors.tint(11).gamma_multiply(hover));
         }
         let size = if w < 96. { 11. } else { 12. };
         let font = font(if selected { "bold" } else { "medium" }, size);
         let width = ui
             .painter()
-            .layout_no_wrap((*name).into(), font.clone(), TEXT)
+            .layout_no_wrap((*name).into(), font.clone(), colors.text)
             .size()
             .x
             .min(w - 4.);
@@ -492,7 +596,11 @@ pub(super) fn segments<T: Copy + PartialEq>(
             part.center() - vec2(width / 2., 0.),
             name,
             font,
-            if selected { WHITE } else { TEXT },
+            blend(
+                colors.text,
+                colors.primary,
+                motion::toggle(ui.ctx(), resp.id.with("selected"), selected, 0.2).max(hover),
+            ),
             width + 2.,
         );
         if resp.clicked() && !selected {
@@ -501,4 +609,39 @@ pub(super) fn segments<T: Copy + PartialEq>(
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artwork_glides_only_once_per_tick_for_dock_and_page() {
+        let ctx = Context::default();
+        let sample = |now, target, reduced| {
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(now),
+                    ..Default::default()
+                },
+                |_| {
+                    motion::configure(&ctx, reduced);
+                    let dock = glide_art(&ctx, target);
+                    let page = glide_art(&ctx, target);
+                    assert_eq!(page, dock);
+                    if reduced || now == 0. {
+                        assert_eq!(page, target);
+                    } else if now < 0.048 {
+                        assert_eq!(page, Color32::BLACK);
+                    } else {
+                        assert_eq!(page, Color32::from_gray(36));
+                    }
+                },
+            );
+        };
+        sample(0., Color32::BLACK, false);
+        sample(0.02, Color32::WHITE, false);
+        sample(0.05, Color32::WHITE, false);
+        sample(0.06, Color32::WHITE, true);
+    }
 }

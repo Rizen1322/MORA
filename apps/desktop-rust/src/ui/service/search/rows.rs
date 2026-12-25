@@ -1,0 +1,661 @@
+use super::*;
+use controls::Action;
+
+fn empty(ui: &mut Ui, title: &str, detail: &str, offer: bool) -> bool {
+    let c = palette(ui.ctx());
+    ui.add_space(26.);
+    let pad = (ui.available_width() * 0.06).clamp(16., 32.);
+    let text_width = (ui.available_width() - 2. * pad - 66.).max(60.);
+    let body = ui
+        .painter()
+        .layout(detail.into(), FontId::proportional(14.), c.text, text_width);
+    let buttons = if offer { 56. } else { 0. };
+    let r = row(
+        ui,
+        ui.available_width(),
+        2. * pad + 2. + 50_f32.max(30. + body.size().y) + buttons,
+    );
+    ui.painter()
+        .rect_stroke(r, 16, Stroke::new(1_f32, c.line), StrokeKind::Inside);
+    let tile = rect(r.min + Vec2::splat(pad + 1.), 48., 48.);
+    ui.painter().rect_filled(tile, 8, c.card);
+    glyph(ui, tile.center(), icon::MAGNIFYING_GLASS, 24., c.soft);
+    let p = tile.min + vec2(64., 12.);
+    bold(ui, p, title, 18., c.primary, text_width);
+    ui.painter().galley(p + vec2(0., 18.), body, c.text);
+    offer
+        && ui
+            .new_child(UiBuilder::new().max_rect(r))
+            .put(
+                rect(pos2(p.x, r.bottom() - pad - 45.), text_width.min(225.), 44.),
+                Button::new("Искать во всех источниках"),
+            )
+            .clicked()
+}
+
+fn section(ui: &mut Ui, title: &str, action: Option<String>, show: impl FnOnce(&mut Ui)) -> bool {
+    let c = palette(ui.ctx());
+    ui.add_space(26.);
+    let pad = (ui.available_width() * 0.025).clamp(12., 22.).round() as i8;
+    Frame::new()
+        .inner_margin(pad)
+        .corner_radius(18)
+        .stroke(Stroke::new(1_f32, c.line))
+        .fill(c.panel)
+        .show(ui, |ui| {
+            let w = ui.available_width();
+            let r = row(ui, w, 26.);
+            bold(ui, r.left_center(), title, 17., c.primary, w - 64.);
+            let clicked = action.is_some_and(|text| {
+                ui.new_child(UiBuilder::new().max_rect(r))
+                    .put(
+                        rect(r.right_top() - vec2(76., 0.), 76., 27.),
+                        Button::new(text).frame(false),
+                    )
+                    .clicked()
+            });
+            ui.add_space(7.);
+            show(ui);
+            clicked
+        })
+        .inner
+}
+
+fn waiting(ui: &mut Ui) {
+    let c = palette(ui.ctx());
+    let animated = !motion::reduced(ui.ctx());
+    let time = ui.input(|i| i.time) as f32;
+    for i in 0..3 {
+        if i > 0 {
+            ui.add_space(8.);
+        }
+        let r = row(ui, ui.available_width(), 52.);
+        ui.painter().rect_filled(r, 12, c.card);
+        if animated && ui.is_rect_visible(r) {
+            let wave = (time / 1.2).fract() * 2. - 0.5;
+            let panel = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+            for x in -18..=18 {
+                let t = x as f32 / 36.;
+                let left = r.left() + r.width() * (wave + t);
+                panel.rect_filled(
+                    rect(pos2(left, r.top()), r.width() / 36., 52.),
+                    0,
+                    c.tint(10).gamma_multiply(1. - t.abs() * 2.),
+                );
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl Mora {
+    pub(super) fn recent_searches(&mut self, ui: &mut Ui) {
+        if self.shell.search.recent.is_empty() {
+            empty(
+                ui,
+                "Найдите музыку",
+                "Введите название трека, имя исполнителя или вставьте ссылку.",
+                false,
+            );
+            return;
+        }
+        let c = palette(ui.ctx());
+        ui.add_space(26.);
+        let r = row(ui, ui.available_width(), 32.);
+        bold(
+            ui,
+            r.left_center(),
+            "Недавно искали",
+            17.,
+            c.primary,
+            r.width() - 86.,
+        );
+        if ui
+            .new_child(UiBuilder::new().max_rect(r))
+            .put(
+                rect(r.right_top() - vec2(85., 0.), 85., 32.),
+                Button::new("Очистить").frame(false),
+            )
+            .clicked()
+        {
+            self.shell.search.recent.clear();
+            self.save_settings();
+            return;
+        }
+        ui.add_space(8.);
+        let mut selected = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.);
+            for q in &self.shell.search.recent {
+                if ui
+                    .add(
+                        Button::new(format!("{}  {}", icon::CLOCK, q))
+                            .corner_radius(22)
+                            .min_size(vec2(44., 44.))
+                            .fill(c.card),
+                    )
+                    .clicked()
+                {
+                    selected = Some(q.clone());
+                }
+            }
+        });
+        if let Some(q) = selected {
+            self.query = q;
+            self.run_search(ui.ctx());
+        }
+    }
+
+    pub(in crate::ui) fn provider_tracks(&mut self, ui: &mut Ui) {
+        let page = self.page;
+        let title = match page {
+            Page::Spotify => {
+                self.shell.search.rows = 0;
+                self.shell.search.activate = false;
+                self.shell.search.cursor = 0;
+                return self.search_rows(ui, 0..self.results.len(), self.results.len(), false);
+            }
+            Page::Online(k) => k.name(),
+            _ => return,
+        };
+        if !self.results.is_empty() {
+            section(ui, title, None, |ui| {
+                self.search_rows(ui, 0..self.results.len(), self.results.len(), false)
+            });
+        } else if matches!(page,Page::Online(k) if SOURCES.contains(&k)) {
+            if self.pending.is_some() {
+                section(ui, title, None, waiting);
+            } else if self.query.trim().is_empty() && self.online_playlists.is_empty() {
+                self.recent_searches(ui);
+            } else if self.status == "Нет треков"
+                && empty(
+                    ui,
+                    "Ничего не нашлось",
+                    "Проверьте название или попробуйте имя исполнителя.",
+                    true,
+                )
+            {
+                self.choose_scope(ui.ctx(), Page::Search, Scope::All);
+            }
+        }
+    }
+
+    pub(super) fn grouped_results(&mut self, ui: &mut Ui) {
+        let local = self.shell.search.local;
+        let all = self.shell.search.scope == Scope::All;
+        if local == 0
+            && self
+                .shell
+                .search
+                .slots
+                .iter()
+                .all(|(_, slot)| matches!(slot,Slot::Ready(range) if range.is_empty()))
+        {
+            if empty(
+                ui,
+                "Ничего не нашлось",
+                "Проверьте название или попробуйте имя исполнителя.",
+                !all,
+            ) {
+                self.choose_scope(ui.ctx(), Page::Search, Scope::All);
+            }
+            return;
+        }
+        if local > 0 {
+            let n = if all { local.min(4) } else { local };
+            if section(
+                ui,
+                "Моя музыка",
+                (n < local).then(|| format!("Все {local}")),
+                |ui| self.search_rows(ui, 0..n, n, true),
+            ) {
+                self.choose_scope(ui.ctx(), Page::Search, Scope::Local);
+                return;
+            }
+        }
+        for i in 0..self.shell.search.slots.len() {
+            let Some((kind, slot)) = self.shell.search.slots.get(i) else {
+                break;
+            };
+            let kind = *kind;
+            match slot {
+                Slot::Waiting => {
+                    section(ui, kind.name(), None, waiting);
+                }
+                Slot::Failed(msg) => {
+                    let mut retry = false;
+                    section(ui, kind.name(), None, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(msg);
+                            retry = ui.button("Повторить").clicked();
+                        });
+                    });
+                    if retry {
+                        self.run_search(ui.ctx());
+                        return;
+                    }
+                }
+                Slot::Ready(items) => {
+                    let items = items.clone();
+                    let n = items.len();
+                    if section(
+                        ui,
+                        kind.name(),
+                        (n > 6).then(|| format!("Ещё {}", n - 6)),
+                        |ui| {
+                            if n == 0 {
+                                let r = row(ui, ui.available_width(), 36.);
+                                label(
+                                    ui,
+                                    r.left_center() - vec2(0., 5.),
+                                    "Ничего не нашлось.",
+                                    13.,
+                                    palette(ui.ctx()).text,
+                                    r.width(),
+                                );
+                            } else {
+                                self.search_rows(ui, items, 6, false);
+                            }
+                        },
+                    ) {
+                        self.choose_scope(ui.ctx(), Page::Online(kind), Scope::All);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn search_rows(&mut self, ui: &mut Ui, range: Range<usize>, limit: usize, local: bool) {
+        let Some(items) = self.results.get(range.clone()) else {
+            return;
+        };
+        let c = palette(ui.ctx());
+        let w = ui.available_width();
+        let mut command = None;
+        let spotify = self.page == Page::Spotify;
+        let height = if spotify { 57. } else { 62. };
+        let (selected, activate) = self
+            .shell
+            .search
+            .section(ui, items.len().min(limit), height);
+        let mut selection = selected.filter(|_| activate);
+        let id = Id::new(("results", self.page, range.start, &self.query));
+        let progress = motion::arrive(ui.ctx(), id, 0., 0.23);
+        for (i, r) in visible_rows(ui, w, items.len().min(limit), height) {
+            let t = &items[i];
+            let r = r.translate(vec2(0., 6. * (1. - progress)));
+            let active = self.player.current().is_some_and(|v| v.source == t.source);
+            let mut cell = ui.new_child(UiBuilder::new().id_salt(id.with((&t.id, i))).max_rect(r));
+            let ui = &mut cell;
+            ui.multiply_opacity(0.94 + 0.06 * progress);
+            let response = hit(ui, r, "play", &t.reason);
+            let over = motion::toggle(
+                ui.ctx(),
+                response.id.with("over"),
+                response.contains_pointer() || response.has_focus() || selected == Some(i),
+                0.14,
+            );
+            if i > 0 {
+                ui.painter()
+                    .hline(r.x_range(), r.top(), Stroke::new(1_f32, c.line));
+            }
+            let fill = if spotify {
+                c.card.gamma_multiply(if active { 1. } else { over })
+            } else {
+                c.tint(13).gamma_multiply(over)
+            };
+            ui.painter().rect_filled(r, 8, fill);
+            if response.clicked() {
+                selection = Some(i);
+            }
+            let art = rect(r.left_center() + vec2(8., -22.), 44., 44.);
+            self.cover(ui, t, art.min, 44.);
+            if over > 0. {
+                ui.painter()
+                    .rect_filled(art, 8, Color32::from_black_alpha((95. * over) as u8));
+                symbol(
+                    ui,
+                    art.center(),
+                    icon::PLAY,
+                    19.,
+                    Color32::WHITE.gamma_multiply(over),
+                    true,
+                );
+            }
+            let right = r.right_center() - vec2(26., 0.);
+            let dots = icon_button(ui, right, "Ещё", icon::DOTS_THREE, 18., false);
+            let mut menu = |ui: &mut Ui| {
+                if self.page == Page::Spotify
+                    && matches!(&self.sp.current,spotify::View::Open(uri) if uri.starts_with("spotify:playlist:"))
+                    && !self.sp.busy()
+                {
+                    ui.menu_button("Убрать из плейлиста Spotify", |ui| {
+                        ui.label("Если трек повторяется, исчезнут все его копии в этом плейлисте.");
+                        if ui.button("Убрать все вхождения").clicked() {
+                            command = Some((t.clone(), Action::SpotifyRemove));
+                            ui.close_menu();
+                        }
+                    });
+                }
+                if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
+                    command = Some((t.clone(), cmd));
+                }
+            };
+            response.context_menu(&mut menu);
+            let popup_id = dots.id.with("menu");
+            if dots.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(popup_id));
+            }
+            popup::popup_above_or_below_widget(
+                ui,
+                popup_id,
+                &dots,
+                AboveOrBelow::Below,
+                popup::PopupCloseBehavior::CloseOnClickOutside,
+                &mut menu,
+            );
+            let mut dx = 38.;
+            if spotify
+                && w > 360.
+                && let Some(url) = spotify::public_link(t)
+            {
+                if icon_button(
+                    ui,
+                    right - vec2(dx, 0.),
+                    "Открыть в Spotify",
+                    icon::ARROW_SQUARE_OUT,
+                    18.,
+                    false,
+                )
+                .clicked()
+                {
+                    ui.ctx().open_url(OpenUrl::new_tab(url));
+                }
+                dx += 38.;
+            }
+            if w > 440.
+                && (self.player.external_queue().is_none()
+                    || matches!(t.source, library::Source::Spotify(_)))
+            {
+                if icon_button(
+                    ui,
+                    right - vec2(dx, 0.),
+                    "В очередь",
+                    icon::LIST_PLUS,
+                    17.,
+                    false,
+                )
+                .clicked()
+                {
+                    command = Some((t.clone(), Action::Enqueue(false)));
+                }
+                dx += 38.;
+            }
+            if w > 255. {
+                let liked = t.reaction > 0;
+                if icon_button(
+                    ui,
+                    right - vec2(dx, 0.),
+                    "Нравится",
+                    icon::HEART,
+                    17.,
+                    liked,
+                )
+                .clicked()
+                {
+                    command = Some((t.clone(), Action::React(if liked { 0 } else { 1 })));
+                }
+                dx += 31.;
+            }
+            if w > 360. && self.shell.track_duration && t.duration > 0. {
+                dx += 27.;
+                label(
+                    ui,
+                    right - vec2(dx, 0.),
+                    &time(t.duration),
+                    12.,
+                    c.muted,
+                    46.,
+                );
+            }
+            if spotify && w > 560. {
+                dx += 12.;
+                symbol(
+                    ui,
+                    right - vec2(dx, 0.),
+                    icon::PLAY,
+                    16.,
+                    if active { c.soft } else { c.primary },
+                    true,
+                );
+                dx += 12.;
+            }
+            let p = r.left_center() + vec2(64., 0.);
+            let max = right.x - p.x - dx - 8.;
+            medium(
+                ui,
+                p - vec2(0., 11.),
+                &t.title,
+                14.,
+                if active { c.soft } else { c.primary },
+                max,
+            );
+            let artist = if local {
+                format!("{} · В медиатеке", t.artist)
+            } else {
+                t.artist.clone()
+            };
+            let byline = p + vec2(0., 11.);
+            if spotify && let Some(links) = t.spotify_links.as_deref() {
+                let next = spotify_byline(ui, byline, max, t, links);
+                if let Some(uri) = next {
+                    command = Some((t.clone(), Action::SpotifyOpen(uri)));
+                }
+            } else {
+                label(ui, byline, &artist, 13., c.text, max);
+            }
+        }
+        if let Some((t, action)) = command {
+            self.apply_action(t, action);
+        } else if let Some(i) = selection {
+            self.player.start(items.to_vec(), i);
+            if self.page == Page::Spotify {
+                self.player.tail = self.sp.cursor.clone().map(spotify::Tail::new);
+            }
+            if !self.query.trim().is_empty() {
+                self.shell.search.remember(&self.query);
+                self.save_settings();
+            }
+        }
+    }
+
+    pub(super) fn lyric_results(&mut self, ui: &mut Ui) {
+        let coverage = "Поиск по доступным текстам песен в вашей медиатеке.";
+        if !self.query.chars().any(char::is_alphanumeric) {
+            empty(ui, "Найдите песню по строке", coverage, false);
+            return;
+        }
+        let Some(results) = self.shell.search.lyrics.as_ref() else {
+            ui.add_space(26.);
+            ui.weak("Ищем по текстам…");
+            return;
+        };
+        let Ok(found) = results else {
+            ui.add_space(26.);
+            ui.label("Не удалось выполнить поиск по текстам.");
+            if ui.button("Повторить").clicked() {
+                self.run_search(ui.ctx());
+            }
+            return;
+        };
+        if found.items.is_empty() {
+            empty(
+                ui,
+                "Совпадений нет",
+                if found.indexed {
+                    "Попробуйте более короткую строчку или соседние слова."
+                } else {
+                    "В медиатеке пока нет доступных текстов."
+                },
+                false,
+            );
+            return;
+        }
+        let mut play = None;
+        let count = found.items.len();
+        section(ui, "Совпадения в текстах", None, |ui| {
+            ui.weak(coverage);
+            let c = palette(ui.ctx());
+            let w = ui.available_width();
+            let (selected, activate) = self.shell.search.section(ui, count, 78.);
+            let Some(Ok(found)) = self.shell.search.lyrics.as_ref() else {
+                return;
+            };
+            if let Some(i) = selected
+                && activate
+            {
+                let (t, line) = &found.items[i];
+                play = Some((t.clone(), line.position));
+            }
+            for (i, r) in visible_rows(ui, w, found.items.len(), 78.) {
+                let (t, line) = &found.items[i];
+                let response = hit(ui, r, ("lyrics", i), &line.text);
+                if response.clicked() {
+                    play = Some((t.clone(), line.position));
+                }
+                ui.painter().rect_filled(
+                    r,
+                    10,
+                    c.tint(13).gamma_multiply(if selected == Some(i) {
+                        1.
+                    } else {
+                        motion::hover(&response)
+                    }),
+                );
+                self.cover(ui, t, r.min + vec2(8., 17.), 44.);
+                let p = r.left_center() + vec2(64., 0.);
+                medium(ui, p - vec2(0., 21.), &t.title, 14., c.primary, w - 144.);
+                label(ui, p, &t.artist, 13., c.text, w - 144.);
+                label(ui, p + vec2(0., 21.), &line.text, 14., c.soft, w - 144.);
+                symbol(
+                    ui,
+                    r.right_center() - vec2(65., 0.),
+                    icon::PLAY,
+                    14.,
+                    c.muted,
+                    true,
+                );
+                label(
+                    ui,
+                    r.right_center() - vec2(49., 0.),
+                    &line.position.map(time).unwrap_or_else(|| "Текст".into()),
+                    12.,
+                    c.muted,
+                    46.,
+                );
+            }
+        });
+        if let Some((t, pos)) = play {
+            self.player.start_at(vec![t], 0, pos.unwrap_or(0.));
+            if pos.is_none() {
+                self.lyrics.open = true;
+            }
+        }
+    }
+}
+
+fn spotify_byline(ui: &Ui, p: Pos2, w: f32, t: &Track, links: &spotify::Links) -> Option<String> {
+    let c = palette(ui.ctx());
+    let album = w >= 216. && !t.album.is_empty() && t.album != t.artist && links.parent.is_some();
+    let mut next = None;
+    let mut link = |pos: Pos2, name: &str, target: Option<&String>, width: f32| {
+        let width = ui
+            .painter()
+            .layout_no_wrap(name.into(), FontId::proportional(13.), c.text)
+            .size()
+            .x
+            .min(width);
+        let mut color = c.text;
+        if let Some(uri) = target
+            && width > 1.
+        {
+            let action = hit(
+                ui,
+                rect(pos - vec2(0., 9.), width, 18.),
+                ("spotify-related", uri),
+                name,
+            );
+            color = blend(color, c.soft, motion::hover(&action));
+            if action.clicked() {
+                next = Some(uri.clone());
+            }
+        }
+        label(ui, pos, name, 13., color, width + 1.);
+        width
+    };
+    let artist = links
+        .artist
+        .as_ref()
+        .or_else(|| links.parent.as_ref().filter(|_| t.artist == t.album));
+    let offset = link(p, &t.artist, artist, if album { w * 0.52 } else { w });
+    if album {
+        ui.painter()
+            .circle_filled(p + vec2(offset + 8., 0.), 1.3, c.muted);
+        link(
+            p + vec2(offset + 16., 0.),
+            &t.album,
+            links.parent.as_ref(),
+            w - offset - 16.,
+        );
+    }
+    next
+}
+
+#[test]
+fn spotify_artist_and_album_open_instead_of_starting_playback() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let links = spotify::Links {
+        artist: Some("spotify:artist:aaaaaaaaaaaaaaaaaaaaaa".into()),
+        parent: Some("spotify:album:bbbbbbbbbbbbbbbbbbbbbb".into()),
+        ..Default::default()
+    };
+    let mut track = Track::new(
+        "one".into(),
+        library::Source::Spotify("spotify:track:cccccccccccccccccccccc".into()),
+        "Тест".into(),
+    );
+    track.artist = "Artist".into();
+    track.album = "Album".into();
+    for (x, expected) in [(12., &links.artist), (65., &links.parent)] {
+        let pos = pos2(x, 21.);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut target = None;
+        for events in [
+            vec![],
+            vec![Event::PointerMoved(pos), button(true)],
+            vec![button(false)],
+        ] {
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                        let play = hit(ui, rect(Pos2::ZERO, 380., 57.), "play", "");
+                        target = spotify_byline(ui, pos2(5., 21.), 360., &track, &links);
+                        assert!(!play.clicked());
+                    });
+                },
+            );
+        }
+        assert_eq!(&target, expected);
+    }
+}

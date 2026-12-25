@@ -1,6 +1,6 @@
 //! A streaming output for librespot. The player supplies packets at 44.1 kHz.
-//! Keep Connect's original clock. No track copies, waveform analysis or disk IO.
-use super::{engine::Device, pcm::RATE, sound::Sound};
+//! Keep Connect's original clock. Only transient device levels reach the UI.
+use super::{engine::Device, pcm::RATE, sound::Sound, spectrum};
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
     convert::Converter,
@@ -22,6 +22,7 @@ const BLOCK: usize = 512;
 pub struct Output {
     settings: watch::Sender<Value>,
     errors: mpsc::Receiver<()>,
+    pub(crate) meter: spectrum::Meter,
 }
 impl Output {
     pub fn sound(&self, sound: &Sound) {
@@ -35,13 +36,22 @@ impl Output {
 pub fn output() -> (Output, impl FnOnce() -> Box<dyn Sink> + Send) {
     let (settings, values) = watch::channel(Value::Null);
     let (error, errors) = mpsc::sync_channel(1);
-    (Output { settings, errors }, move || {
-        Box::new(Streaming {
-            device: None,
-            effects: Effects::new(values),
-            error,
-        })
-    })
+    let (meter, tap) = spectrum::channel();
+    (
+        Output {
+            settings,
+            errors,
+            meter,
+        },
+        move || {
+            Box::new(Streaming {
+                device: None,
+                effects: Effects::new(values),
+                tap,
+                error,
+            })
+        },
+    )
 }
 struct Effects {
     settings: watch::Receiver<Value>,
@@ -82,6 +92,7 @@ impl Effects {
 struct Streaming {
     device: Option<Device>,
     effects: Effects,
+    tap: spectrum::Tap,
     error: mpsc::SyncSender<()>,
 }
 impl Streaming {
@@ -90,15 +101,16 @@ impl Streaming {
         let Some(device) = self.device.as_mut() else {
             return Err(SinkError::NotConnected("audio output closed".into()));
         };
-        let queue = &mut device.output;
         let start = Instant::now();
-        while queue.slots() < l.len() {
-            if queue.is_abandoned() || start.elapsed() > Duration::from_secs(2) {
+        while device.output.slots() < l.len() {
+            if device.output.is_abandoned() || start.elapsed() > Duration::from_secs(2) {
                 let _ = self.error.try_send(());
                 return Err(SinkError::OnWrite("audio output stalled".into()));
             }
             thread::sleep(Duration::from_millis(3));
         }
+        self.tap.push(l, r, device.queued_delay());
+        let queue = &mut device.output;
         for (&left, &right) in l.iter().zip(r.iter()) {
             queue
                 .push([left, right])
@@ -151,6 +163,7 @@ impl Sink for Streaming {
             }
             self.device = None;
             self.effects.reset();
+            self.tap.reset();
         }
         Ok(())
     }

@@ -1,22 +1,49 @@
 use super::*;
 use crate::lyrics::Sheet;
 
+fn lyric_value<'a>(
+    connections: impl Iterator<Item = &'a Connection>,
+    name: &str,
+) -> Result<Option<String>> {
+    for db in connections {
+        let item = db
+            .query_row(
+                "SELECT value FROM kv WHERE key=? AND length(value)<=4194304",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if item.is_some() {
+            return Ok(item);
+        }
+    }
+    Ok(None)
+}
+
 impl Store {
     fn lyric_setting(&self, name: &str) -> Result<Option<String>> {
-        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
-            let item = db
-                .query_row(
-                    "SELECT value FROM kv WHERE key=? AND length(value)<=4194304",
-                    [name],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if item.is_some() {
-                return Ok(item);
+        lyric_value(std::iter::once(&self.db).chain(self.legacy.iter()), name)
+    }
+
+    // One read-only connection per database for a background library scan.
+    pub fn lyric_reader(
+        dir: Option<&std::path::Path>,
+    ) -> Result<impl Fn(&str) -> Result<Option<String>> + use<>> {
+        let mut connections = Vec::new();
+        if let Some(dir) = dir {
+            for name in ["native.sqlite", "automix.sqlite"] {
+                let path = dir.join(name);
+                if path.is_file() {
+                    connections.push(Connection::open_with_flags(
+                        path,
+                        OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )?);
+                }
             }
         }
-        Ok(None)
+        Ok(move |key: &str| lyric_value(connections.iter(), key))
     }
+
     pub fn lyric_offset(&self, key: &str) -> Result<i32> {
         Ok(self
             .lyric_setting(&format!("lyricsOffset:{key}"))?
@@ -63,4 +90,24 @@ fn edits_and_timing_offsets_are_recording_specific_and_resettable() {
     assert_eq!(saved.plain, "123");
     store.save_lyrics("a", None, true).unwrap();
     assert_eq!(store.lyric_edit("a").unwrap().as_deref(), Some("null"));
+}
+
+#[test]
+fn lyric_reader_sees_native_and_legacy_edits_without_overwriting_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automix.sqlite");
+    let legacy = Connection::open(&path).unwrap();
+    legacy.execute_batch("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT); INSERT INTO kv VALUES('lyricsOffset:a','500'),('lyricsOffset:b','750');").unwrap();
+    let store = Store::open(Some(dir.path().into())).unwrap();
+    store.save_lyric_offset("a", 1500).unwrap();
+    let read = Store::lyric_reader(Some(dir.path())).unwrap();
+    assert_eq!(read("lyricsOffset:a").unwrap().as_deref(), Some("1500"));
+    assert_eq!(read("lyricsOffset:b").unwrap().as_deref(), Some("750"));
+    assert_eq!(read("lyricsOffset:c").unwrap(), None);
+    assert_eq!(
+        lyric_value([&legacy].into_iter(), "lyricsOffset:a")
+            .unwrap()
+            .as_deref(),
+        Some("500")
+    );
 }

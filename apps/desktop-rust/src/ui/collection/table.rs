@@ -32,34 +32,52 @@ struct Columns {
     beat: f32,
     date: f32,
     duration: f32,
+    actions: f32,
+    title: f32,
 }
 
 impl Columns {
-    fn new(w: f32) -> Self {
-        let cover = if w >= 650. { 66. } else { 38. };
-        let duration = w - if w >= 470. { 162. } else { 93. };
-        let date = if w >= 860. { duration - 116. } else { duration };
-        let beat = if w >= 620. { date - 100. } else { date };
-        let album = if w >= 760. {
-            (w * 0.398).min(beat - 110.)
+    fn new(w: f32, duration_visible: bool, large_cover_button: bool) -> Self {
+        // Match the desktop tracklist grid. Removing a column frees its gap, too.
+        let wide = w > 950.;
+        let cover = if wide { 66. } else { 54. };
+        let title = cover + if large_cover_button { 56. } else { 52. };
+        let actions = w - if w >= 470. { 86. } else { 49. };
+        let duration = actions
+            - if !duration_visible || w < 330. {
+                0.
+            } else if wide {
+                76.
+            } else {
+                54.
+            };
+        let date = if wide { duration - 116. } else { duration };
+        let beat = if wide { date - 100. } else { date };
+        let gap = if wide { 12. } else { 8. };
+        let album = if w >= 500. {
+            let ratio = if wide { 4. / 7. } else { 3. / 5. };
+            cover + gap + (beat - cover - 2. * gap) * ratio
         } else {
             beat
         };
         Self {
             cover,
+            title,
             album,
             beat,
             date,
             duration,
+            actions,
         }
     }
 
     fn header(&self, ui: &mut Ui, b: &mut Browser, w: f32, fav: bool, custom: bool) {
+        let colors = palette(ui.ctx());
         let r = row(ui, w, 35.);
         let p = r.left_center();
         ui.painter()
-            .hline(r.x_range(), r.bottom(), Stroke::new(1_f32, LINE));
-        glyph(ui, p + vec2(self.cover / 2., 0.), "#", 11., MUTED);
+            .hline(r.x_range(), r.bottom(), Stroke::new(1_f32, colors.line));
+        glyph(ui, p + vec2(self.cover / 2., 0.), "#", 11., colors.muted);
         for (x, to, text, key) in [
             (self.cover, self.album, "Название", Sort::Title),
             (self.album, self.beat, "Альбом", Sort::Album),
@@ -74,7 +92,7 @@ impl Columns {
                 },
                 Sort::Added,
             ),
-            (self.duration, w - 51., "Время", Sort::Duration),
+            (self.duration, self.actions, "Время", Sort::Duration),
         ] {
             if to <= x {
                 continue;
@@ -100,21 +118,22 @@ impl Columns {
                 p + vec2(x, 0.),
                 &format!("{text}{arrow}"),
                 11.,
-                if resp.hovered() { WHITE } else { MUTED },
+                blend(colors.muted, colors.primary, motion::hover(&resp)),
                 to - x - 4.,
             );
         }
     }
 
     fn metadata(&self, ui: &Ui, r: Rect, t: &Track, fav: bool, active: bool) {
+        let colors = palette(ui.ctx());
         let p = r.left_center();
-        let x = self.cover + 52.;
-        bold(
+        let x = self.title;
+        medium(
             ui,
             p + vec2(x, -10.),
             &t.title,
-            14.5,
-            if active { SOFT } else { WHITE },
+            15.,
+            if active { colors.soft } else { colors.primary },
             self.album - x - 12.,
         );
         label(
@@ -122,7 +141,7 @@ impl Columns {
             p + vec2(x, 10.),
             &t.artist,
             13.,
-            TEXT,
+            colors.text,
             self.album - x - 12.,
         );
         if self.album < self.beat {
@@ -131,7 +150,7 @@ impl Columns {
                 p + vec2(self.album, 0.),
                 &t.album,
                 13.,
-                TEXT,
+                colors.text,
                 self.beat - self.album - 15.,
             );
         }
@@ -144,12 +163,10 @@ impl Columns {
                     Some(k) => format!("{bpm} · {k}"),
                     None => bpm,
                 }
-            } else if audio::Scan::eligible(t) {
-                "Ожидает".into()
             } else {
                 "—".into()
             };
-            label(ui, p + vec2(self.beat, 0.), &text, 12., MUTED, 94.);
+            label(ui, p + vec2(self.beat, 0.), &text, 12., colors.muted, 94.);
         }
         if self.date < self.duration {
             label(
@@ -157,17 +174,17 @@ impl Columns {
                 p + vec2(self.date, 0.),
                 &added(if fav { t.liked_at } else { t.added_at }),
                 12.,
-                MUTED,
+                colors.muted,
                 106.,
             );
         }
-        if t.duration > 0. {
+        if self.duration < self.actions && t.duration > 0. {
             label(
                 ui,
                 p + vec2(self.duration, 0.),
                 &time(t.duration),
                 13.,
-                TEXT,
+                colors.text,
                 51.,
             );
         }
@@ -176,6 +193,7 @@ impl Columns {
 
 enum Pick {
     Play(usize),
+    Toggle,
     Queue,
     List,
     Hide,
@@ -192,6 +210,7 @@ fn selection(
     indices: &[usize],
     allow_queue: bool,
 ) -> Option<Pick> {
+    let colors = palette(ui.ctx());
     let mut event = None;
     let active = b.selection.is_some();
     let w = ui.available_width();
@@ -244,7 +263,7 @@ fn selection(
             area.right_center() + vec2(12., 0.),
             &format!("Выбрано {count}"),
             12.,
-            TEXT,
+            colors.text,
             99.,
         );
         let hidden = b.tab == Tab::Hidden;
@@ -311,33 +330,46 @@ impl Mora {
         custom: bool,
         start: Option<bool>,
     ) {
+        let colors = palette(ui.ctx());
         let w = ui.available_width();
-        let columns = Columns::new(w);
+        let compact = self.shell.compact_rows;
+        let artwork = self.shell.track_artwork;
+        let columns = Columns::new(w, self.shell.track_duration, compact || !artwork);
         let list = if custom { &self.results } else { &self.tracks };
         let b = &mut self.shell.collection;
         let indices = b.tracks(list, &self.shell.hidden, &self.filter, fav, custom);
-        let mut event = selection(
-            ui,
-            b,
-            list,
-            &indices,
-            self.player.external_queue().is_none(),
-        );
-        let seconds = indices.iter().map(|i| list[*i].duration).sum();
-        let status = row(ui, w, 38.);
-        label(
-            ui,
-            status.left_center(),
-            &format!("{} · {}", home::count_text(indices.len()), length(seconds)),
-            12.,
-            MUTED,
-            w,
-        );
-        ui.add_space(9.);
+        let mut event = if fav {
+            let count = home::count_text(indices.len());
+            let p = ui.next_widget_position() + vec2(w - 76., -35.);
+            label(ui, p, &count, 12., colors.muted, 76.);
+            None
+        } else {
+            let action = selection(
+                ui,
+                b,
+                list,
+                &indices,
+                self.player.external_queue().is_none(),
+            );
+            let seconds = indices.iter().map(|i| list[*i].duration).sum();
+            let status = row(ui, w, 38.);
+            label(
+                ui,
+                status.left_center(),
+                &format!("{} · {}", home::count_text(indices.len()), length(seconds)),
+                12.,
+                colors.muted,
+                w,
+            );
+            ui.add_space(9.);
+            action
+        };
         columns.header(ui, b, w, fav, custom);
         if indices.is_empty() {
             let r = row(ui, w, 75.);
-            let msg = if b.filters.duplicates {
+            let msg = if fav {
+                "Ничего не нашлось. Попробуйте другое название."
+            } else if b.filters.duplicates {
                 "Дубликатов не найдено."
             } else if b.tab == Tab::Hidden {
                 "Нет скрытых треков"
@@ -346,26 +378,43 @@ impl Mora {
             } else {
                 "По этому запросу треков нет"
             };
-            medium(ui, r.left_center(), msg, 14., TEXT, w);
+            medium(ui, r.left_center(), msg, 14., colors.text, w);
             return;
         }
-        for (i, r) in visible_rows(ui, w, indices.len(), 56.) {
+        let row_height = if compact { 48. } else { 56. };
+        for (i, r) in visible_rows(ui, w, indices.len(), row_height) {
             let j = indices[i];
             let t = &list[j];
-            let p = r.left_center();
             let x = columns.cover;
-            let active = self.player.current().is_some_and(|s| s.source == t.source);
+            let active = self.player.current().is_some_and(|s| {
+                if let Some(entry) = &t.entry {
+                    s.entry.as_ref().is_some_and(|playing| {
+                        playing.id == entry.id && playing.playlist == entry.playlist
+                    })
+                } else {
+                    s.source == t.source
+                }
+            });
             let area = hit(ui, r, ("library-track", i, &t.id), "");
+            let over = area.contains_pointer();
+            let hover = motion::toggle(ui.ctx(), area.id.with("row"), over, 0.2);
+            let shift = motion::toggle(ui.ctx(), area.id.with("shift"), over, 0.3);
+            let r = r.translate(vec2(3. * shift, 0.));
+            let p = r.left_center();
             let selected = self
                 .shell
                 .collection
                 .selection
                 .as_ref()
                 .is_some_and(|ids| ids.contains(&t.id));
-            if active || selected {
-                ui.painter().rect_filled(r, 10, MINT.gamma_multiply(0.13));
-            } else if area.contains_pointer() {
-                ui.painter().rect_filled(r, 10, wash(14));
+            let highlight =
+                motion::toggle(ui.ctx(), area.id.with("active"), active || selected, 0.2);
+            let background = colors
+                .tint(15)
+                .gamma_multiply(hover)
+                .lerp_to_gamma(colors.accent.gamma_multiply(0.14), highlight);
+            if background.a() > 0 {
+                ui.painter().rect_filled(r, 10, background);
             }
             let middle = p + vec2(x / 2., 0.);
             if self.shell.collection.selection.is_some() {
@@ -378,20 +427,50 @@ impl Mora {
                         icon::SQUARE
                     },
                     18.,
-                    if selected { MINT } else { TEXT },
+                    if selected { colors.accent } else { colors.text },
                     selected,
                 );
             } else if active {
-                glyph(ui, middle, icon::WAVEFORM, 17., MINT);
+                equalizer(ui, middle, !self.player.paused);
             } else {
-                glyph(ui, middle, &(i + 1).to_string(), 12., MUTED);
+                glyph(ui, middle, &(i + 1).to_string(), 12., colors.muted);
             }
-            let art = r.min + vec2(x, 8.);
-            self.cover(ui, t, art, 40.);
-            if area.hovered() {
-                ui.painter()
-                    .rect_filled(rect(art, 40., 40.), 7, Color32::from_black_alpha(120));
-                symbol(ui, art + vec2(20., 20.), icon::PLAY, 17., WHITE, true);
+            let art_size = if compact { 36. } else { 40. };
+            let button_width = columns.title - x - 12.;
+            let center = p + vec2(x + button_width / 2., 0.);
+            let art = Rect::from_center_size(center, Vec2::splat(art_size));
+            let overlay = if artwork {
+                self.cover(ui, t, art.min, art_size);
+                let fade = motion::toggle(ui.ctx(), area.id.with("art"), over, 0.15);
+                if fade > 0. {
+                    ui.painter().rect_filled(
+                        art,
+                        8,
+                        Color32::from_rgba_unmultiplied(3, 12, 8, (148. * fade) as u8),
+                    );
+                }
+                fade
+            } else {
+                1.
+            };
+            if overlay > 0. {
+                symbol(
+                    ui,
+                    center,
+                    if active && !self.player.paused {
+                        icon::PAUSE
+                    } else {
+                        icon::PLAY
+                    },
+                    17.,
+                    if artwork {
+                        Color32::WHITE
+                    } else {
+                        colors.primary
+                    }
+                    .gamma_multiply(overlay),
+                    true,
+                );
             }
             columns.metadata(ui, r, t, fav, active);
             if area.clicked() {
@@ -399,23 +478,31 @@ impl Mora {
                     if !ids.remove(&t.id) {
                         ids.insert(t.id.clone());
                     }
-                } else {
-                    event = Some(Pick::Play(i));
+                } else if t.available {
+                    let button = Rect::from_center_size(center, Vec2::splat(button_width));
+                    if area
+                        .interact_pointer_pos()
+                        .is_some_and(|p| button.contains(p))
+                    {
+                        event = Some(if active { Pick::Toggle } else { Pick::Play(i) });
+                    } else if area.double_clicked() {
+                        event = Some(Pick::Play(i));
+                    }
                 }
             }
             if self.shell.collection.selection.is_none() {
                 for (offset, width, top, name, cmd) in [
                     (
-                        x + 52.,
-                        columns.album - x - 65.,
-                        29.,
+                        columns.title,
+                        columns.album - columns.title - 12.,
+                        row_height * 0.5,
                         &t.artist,
                         Pick::Artist(j),
                     ),
                     (
                         columns.album,
                         columns.beat - columns.album - 15.,
-                        18.,
+                        row_height * 0.5 - 10.,
                         &t.album,
                         Pick::Album(j),
                     ),
@@ -425,15 +512,19 @@ impl Mora {
                     }
                     let width = width.min(
                         ui.painter()
-                            .layout_no_wrap(name.clone(), FontId::proportional(13.), TEXT)
+                            .layout_no_wrap(name.clone(), FontId::proportional(13.), colors.text)
                             .size()
                             .x,
                     );
                     let link = rect(r.min + vec2(offset, top), width, 20.);
                     let resp = hit(ui, link, ("collection-link", i, top as u8), name);
-                    if resp.hovered() {
-                        ui.painter()
-                            .hline(link.x_range(), link.bottom(), Stroke::new(1_f32, SOFT));
+                    let hover = motion::hover(&resp);
+                    if hover > 0. {
+                        ui.painter().hline(
+                            link.x_range(),
+                            link.bottom(),
+                            Stroke::new(1_f32, colors.soft.gamma_multiply(hover)),
+                        );
                     }
                     if resp.clicked() {
                         event = Some(cmd);
@@ -457,13 +548,12 @@ impl Mora {
                     ui,
                     p,
                     icon::HEART,
-                    18.,
+                    18. * (1. - 0.08 * motion::press(&heart)),
                     if liked {
-                        MINT
-                    } else if heart.hovered() {
-                        WHITE
+                        colors.accent
                     } else {
-                        MUTED
+                        blend(colors.muted, colors.primary, motion::hover(&heart))
+                            .gamma_multiply(hover)
                     },
                     liked,
                 );
@@ -485,8 +575,8 @@ impl Mora {
                 ui,
                 p,
                 icon::DOTS_THREE,
-                20.,
-                if dots.hovered() { WHITE } else { MUTED },
+                20. * (1. - 0.08 * motion::press(&dots)),
+                blend(colors.muted, colors.primary, motion::hover(&dots)).gamma_multiply(hover),
             );
             let mut menu = |ui: &mut Ui| {
                 ui.set_min_width(218.);
@@ -541,6 +631,7 @@ impl Mora {
             })
         };
         match event.or_else(|| start.map(|_| Pick::Play(0))) {
+            Some(Pick::Toggle) => self.play_pause(),
             Some(Pick::Play(i)) => {
                 let mut queue: Vec<_> = indices.iter().map(|&j| list[j].clone()).collect();
                 if start == Some(true) {
@@ -575,5 +666,30 @@ impl Mora {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_columns_follow_available_width_and_visibility() {
+        let full = Columns::new(1098., true, false);
+        assert_eq!(full.cover, 66.);
+        assert_eq!(full.title, 118.);
+        assert_eq!(full.duration, 936.);
+        assert_eq!(full.date, 820.);
+        assert_eq!(full.beat, 720.);
+        assert!((full.album - 438.).abs() < 1.);
+        let hidden = Columns::new(1098., false, true);
+        assert_eq!(hidden.duration, hidden.actions);
+        assert_eq!(hidden.title, 122.);
+        assert!(hidden.album > full.album);
+        let compact = Columns::new(686., true, true);
+        assert_eq!(compact.beat, compact.duration);
+        assert!(compact.title < compact.album && compact.album < compact.beat);
+        let narrow = Columns::new(350., true, false);
+        assert_eq!(narrow.album, narrow.duration);
     }
 }

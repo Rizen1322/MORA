@@ -2,13 +2,24 @@ use super::*;
 use crate::store::Playlist;
 
 pub struct Shell {
+    pub(crate) pinned_playlists: Vec<String>,
+    pub(crate) compact_rows: bool,
+    pub(crate) track_artwork: bool,
+    pub(crate) track_duration: bool,
+    pub(super) prefs: preferences::Preferences,
+    pub(super) playlist_import: pages::PlaylistImport,
+    pub(crate) reduced_motion: bool,
+    pub(super) editor: Option<appearance::Editor>,
+    pub(super) plugins: Vec<appearance::Plugin>,
+    pub(crate) mode: Mode,
+    pub(super) appearance: appearance::Config,
     history: Vec<Page>,
     cursor: usize,
     pub(super) playlists: Vec<Playlist>,
     pub(super) collection: collection::Browser,
     pub(crate) hidden: std::collections::HashSet<String>,
     pub(super) focus_search: bool,
-    pub(super) last_source: Catalog,
+    pub(crate) search: service::Search,
     pub collapsed: bool,
     pub queue: bool,
     pub full: bool,
@@ -20,19 +31,43 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub(crate) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub fn new(db: &store::Store, settings: &serde_json::Value) -> Self {
+        let mut appearance: appearance::Config =
+            serde_json::from_value(settings["appearance"].clone()).unwrap_or_default();
+        appearance.normalize();
+        let playlists = db.playlists().unwrap_or_default();
+        let pinned_playlists = serde_json::from_value(settings["sidebarPlaylistIds"].clone())
+            .unwrap_or_else(|_| playlists.iter().map(|p| p.id.clone()).collect());
+        let mut search = service::Search::default();
+        search.recent =
+            serde_json::from_value(settings["recentSearches"].clone()).unwrap_or_default();
         Self {
+            prefs: preferences::Preferences::new(&settings["keybindings"]),
+            playlist_import: Default::default(),
+            reduced_motion: settings["ui"]["motion"] == "reduced",
+            editor: None,
+            plugins: appearance::Plugin::load(&settings["nativePlugins"]),
+            mode: serde_json::from_value(settings["ui"]["theme"].clone()).unwrap_or_default(),
+            appearance,
             history: vec![Page::Home],
             cursor: 0,
-            playlists: db.playlists().unwrap_or_default(),
+            playlists,
+            pinned_playlists,
+            compact_rows: settings["ui"]["compactTrackRows"] == true,
+            track_artwork: settings["ui"]["showTrackArtwork"] != false,
+            track_duration: settings["ui"]["showTrackDuration"] != false,
             collection: Default::default(),
             hidden: db.hidden_tracks().unwrap_or_default(),
             focus_search: false,
-            last_source: Catalog::YouTube,
+            search,
             collapsed: settings["sidebarCollapsed"] == true,
             queue: false,
             full: false,
-            tint: PANEL,
+            tint: Mode::Dark.palette(Color32::BLACK).panel,
             home: Default::default(),
             wave_autostart: false,
             wave_details: false,
@@ -40,16 +75,19 @@ impl Shell {
         }
     }
 
+    pub(crate) fn appearance_settings(&self) -> serde_json::Value {
+        serde_json::json!(&self.appearance)
+    }
+
     pub fn navigate(&mut self, from: Page, to: Page) {
-        if let Page::Online(kind) = to
-            && kind != Catalog::Wave
-        {
-            self.last_source = kind;
-        }
         if from != to {
+            self.search.leave();
             self.focus_search = false;
             self.wave_autostart = false;
             self.collection = Default::default();
+            if to == Page::Favorites {
+                self.collection.tab = collection::Tab::Tracks;
+            }
         }
         if Some(&to) == self.history.get(self.cursor) {
             return;
@@ -76,27 +114,51 @@ impl Mora {
         }
     }
 
-    fn search_music(&mut self) {
+    pub(in crate::ui) fn search_music(&mut self) {
         if !matches!(self.page, Page::Spotify | Page::Online(_))
             || self.page == Page::Online(Catalog::Wave)
         {
-            self.navigate(Page::Online(self.shell.last_source));
+            self.navigate(Page::Search);
         }
         self.shell.focus_search = true;
     }
 
     pub fn draw(&mut self, ctx: &Context) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+        appearance::prepare_layout(ctx, self.shell.editor.as_ref());
+        motion::configure(ctx, self.shell.reduced_motion);
+        self.shell.tint = artwork_tint(ctx, self.player.current());
+        let colors = self.shell.appearance.palette(
+            self.shell.mode,
+            self.shell.tint,
+            self.shell.full,
+            self.page == Page::Home,
+        );
+        colors.apply(ctx);
+        let style = &self.shell.appearance;
+        let font = if self.shell.full {
+            style.layout.font_family
+        } else if self.page == Page::Home {
+            style.home.font_family.unwrap_or_default()
+        } else {
+            appearance::Typeface::Inherit
+        };
+        typefaces::apply(
+            ctx,
+            if font == appearance::Typeface::Inherit {
+                style.app.font_family
+            } else {
+                font
+            },
+        );
+        let shortcuts = !self.shell.editing() && !self.commands_open();
+        if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             if matches!(self.page, Page::Favorites | Page::Library) {
                 self.shell.focus_search = true
             } else {
                 self.search_music();
             }
         }
-        if !ctx.wants_keyboard_input() {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
-                self.search_music();
-            }
+        if shortcuts && !ctx.wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft))
                 || ctx.input(|i| i.pointer.button_clicked(PointerButton::Extra1))
             {
@@ -108,6 +170,7 @@ impl Mora {
                 self.history_step(true);
             }
             if !self.lyrics.open
+                && !self.lyrics.party
                 && !self.sound_open
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
@@ -118,30 +181,36 @@ impl Mora {
                 }
             }
         }
-        self.shell.tint = artwork_tint(ctx, self.player.current());
-        let w = ctx.screen_rect().width();
-        if self.shell.full && self.player.current().is_some() {
-            self.full_player(ctx);
-            resize(ctx);
-            return;
+        self.shell.full &= self.player.current().is_some();
+        self.lyrics.party &= self.shell.full;
+        let queue = motion::toggle(ctx, Id::new("queue-slide"), self.shell.queue, 0.26);
+        let cover = motion::toggle(ctx, Id::new("expand-cover"), self.shell.full, 0.36);
+        let layer = motion::toggle(ctx, Id::new("expand-player"), self.shell.full, 0.26);
+        if layer < 1. {
+            self.workspace(ctx, queue);
         }
-        self.shell.full = false;
-        let sidebar = if self.shell.collapsed || (self.shell.queue && w < 1170.) {
-            0.
-        } else if w < 1050. {
-            200.
-        } else {
-            232.
-        };
+        if cover > 0. || layer > 0. {
+            self.full_player(ctx, cover, layer, queue);
+        }
+        resize(ctx);
+    }
+
+    fn workspace(&mut self, ctx: &Context, queue: f32) {
+        let colors = palette(ctx);
+        let w = ctx.screen_rect().width();
+        let expanded = !(self.shell.collapsed || (self.shell.queue && w < 1170.));
+        let width = if w < 1050. { 200. } else { 232. };
+        let sidebar =
+            (width * motion::toggle(ctx, Id::new("sidebar-slide"), expanded, 0.24)).round();
         TopBottomPanel::top("titlebar")
             .exact_height(40.)
-            .frame(Frame::NONE.fill(BG))
+            .frame(Frame::NONE.fill(colors.bg))
             .show(ctx, |ui| {
                 self.titlebar(ui, sidebar);
             });
         TopBottomPanel::bottom("transport")
             .exact_height(86.)
-            .frame(Frame::NONE.fill(BG))
+            .frame(Frame::NONE.fill(colors.bg))
             .show(ctx, |ui| {
                 self.transport(ui);
             });
@@ -150,24 +219,34 @@ impl Mora {
                 .exact_width(sidebar)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::NONE.fill(BG))
-                .show(ctx, |ui| self.sidebar(ui));
+                .frame(Frame::NONE.fill(colors.bg))
+                .show(ctx, |ui| {
+                    let mut r = ui.max_rect();
+                    ui.set_clip_rect(r);
+                    r.set_left(r.right() - width);
+                    let mut content = ui.new_child(UiBuilder::new().max_rect(r));
+                    content.set_opacity(sidebar / width);
+                    self.sidebar(&mut content);
+                });
         }
-        if self.shell.queue {
+        if queue > 0. {
+            let width = 350.;
             SidePanel::right("queue-panel")
-                .exact_width((w * 0.275).clamp(312., 398.))
+                .exact_width((width * queue).max(1.))
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::NONE.fill(BG).inner_margin(Margin {
-                    left: 0,
-                    right: 10,
-                    top: 0,
-                    bottom: 6,
-                }))
-                .show(ctx, |ui| self.queue_panel(ui));
+                .frame(Frame::NONE.fill(colors.bg))
+                .show(ctx, |ui| {
+                    let area = ui.max_rect();
+                    let r = rect(area.min, width - 10., area.height());
+                    let mut content = ui.new_child(UiBuilder::new().max_rect(r));
+                    content.set_clip_rect(r.intersect(area));
+                    content.set_opacity(queue);
+                    self.queue_panel(&mut content);
+                });
         }
         CentralPanel::default()
-            .frame(Frame::NONE.fill(BG).inner_margin(Margin {
+            .frame(Frame::NONE.fill(colors.bg).inner_margin(Margin {
                 left: if sidebar == 0. { 10 } else { 0 },
                 right: 10,
                 top: 0,
@@ -175,7 +254,7 @@ impl Mora {
             }))
             .show(ctx, |ui| {
                 let panel = ui.max_rect();
-                surface(ui, panel, self.shell.tint, false);
+                page_surface(ui, panel, self.shell.tint, self.page);
                 let area = panel.shrink2(vec2(5., 10.));
                 ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
                     ui.set_clip_rect(area);
@@ -230,10 +309,10 @@ impl Mora {
                         });
                 });
             });
-        resize(ctx);
     }
 
     fn titlebar(&mut self, ui: &mut Ui, sidebar: f32) {
+        let colors = palette(ui.ctx());
         let r = ui.max_rect();
         window_bar(ui, r);
         let p = r.left_center();
@@ -285,8 +364,8 @@ impl Mora {
         ui.painter().rect(
             search,
             16,
-            wash(if resp.hovered() { 24 } else { 15 }),
-            Stroke::new(1_f32, LINE),
+            colors.tint(if resp.hovered() { 24 } else { 15 }),
+            Stroke::new(1_f32, colors.line),
             StrokeKind::Inside,
         );
         glyph(
@@ -294,14 +373,14 @@ impl Mora {
             search.left_center() + vec2(19., 0.),
             icon::MAGNIFYING_GLASS,
             14.,
-            TEXT,
+            colors.text,
         );
         label(
             ui,
             search.left_center() + vec2(35., 0.),
             "Поиск музыки",
             13.,
-            TEXT,
+            colors.text,
             search.width() - 66.,
         );
         let shortcut =
@@ -309,17 +388,18 @@ impl Mora {
         ui.painter().rect(
             shortcut,
             6,
-            Color32::from_rgb(35, 38, 44),
-            Stroke::new(1_f32, wash(42)),
+            colors.control,
+            Stroke::new(1_f32, colors.tint(42)),
             StrokeKind::Inside,
         );
-        glyph(ui, shortcut.center(), "/", 12., TEXT);
+        glyph(ui, shortcut.center(), "/", 12., colors.text);
         if resp.clicked() {
             self.search_music();
         }
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.ctx());
         let r = ui.max_rect();
         let p = r.min;
         let width = r.width() - 28.;
@@ -330,7 +410,7 @@ impl Mora {
             p + vec2(71., 19.),
             "MORA",
             font("display", 18.),
-            WHITE,
+            colors.primary,
             108.,
         );
         if hit(ui, rect(p + vec2(14., 0.), width, 40.), "logo", "Главная").clicked() {
@@ -343,97 +423,91 @@ impl Mora {
                 .id_salt("left-nav")
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    let h = 430. + (self.shell.playlists.len().max(1) as f32) * 48.;
-                    let p = ui.allocate_space(vec2(width, h)).1.min + vec2(14., 12.);
-                    medium(ui, p + vec2(12., 174.), "ВАША МУЗЫКА", 11., MUTED, width);
+                    let config = &self.shell.appearance.sidebar;
                     let mut next = None;
-                    for (y, page, name, ico) in [
-                        (0., Page::Home, "Главная", icon::HOUSE),
-                        (
-                            46.,
-                            Page::Online(self.shell.last_source),
-                            "Поиск",
-                            icon::MAGNIFYING_GLASS,
-                        ),
-                        (
-                            92.,
-                            Page::Online(Catalog::Wave),
-                            "Моя волна",
-                            icon::WAVEFORM,
-                        ),
-                        (196., Page::Library, "Медиатека", icon::BOOKS),
-                        (242., Page::Favorites, "Любимое", icon::HEART),
-                        (288., Page::Stats, "Статистика", icon::CHART_BAR),
-                    ] {
-                        let active = page == self.page
-                            || (page == Page::Online(self.shell.last_source)
-                                && self.page == Page::Spotify);
-                        let row = rect(p + vec2(0., y), width, 44.);
-                        if nav_button(ui, row, name, ico, active) {
-                            next = Some(page);
-                        }
-                        if page == Page::Online(Catalog::Wave) && self.player.radio.is_some() {
-                            let dot = row.right_center() - vec2(16., 0.);
-                            ui.painter()
-                                .circle_filled(dot, 7., GLOW.gamma_multiply(0.12));
-                            ui.painter().circle_filled(dot, 3.5, GLOW);
-                        }
-                    }
-                    let title = p + vec2(10., 379.);
-                    medium(ui, title, "ПЛЕЙЛИСТЫ", 11., MUTED, width - 72.);
-                    if icon_button(
-                        ui,
-                        title + vec2(width - 77., 0.),
-                        "Импорт",
-                        icon::ARROW_LINE_UP,
-                        17.,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        next = Some(Page::Import)
-                    }
-                    if icon_button(
-                        ui,
-                        title + vec2(width - 39., 0.),
-                        "Создать плейлист",
-                        icon::PLUS,
-                        18.,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.lists.new_playlist(vec![])
-                    }
-                    if self.shell.playlists.is_empty() {
-                        let pos = p + vec2(10., 428.);
-                        for (i, s) in ["Создайте первый плейлист", "кнопкой «+» или в меню трека."]
-                            .iter()
-                            .enumerate()
-                        {
-                            label(
-                                ui,
-                                pos + vec2(0., i as f32 * 20.),
-                                s,
-                                12.,
-                                MUTED,
-                                width - 15.,
-                            );
-                        }
-                    }
                     let mut list = None;
-                    for (i, item) in self.shell.playlists.iter().enumerate() {
-                        let row = rect(p + vec2(0., 407. + i as f32 * 48.), width, 44.);
-                        if !ui.is_rect_visible(row) {
-                            continue;
-                        }
-                        let active =
-                            matches!(&self.lists.view,lists::View::Playlist(p) if p.id==item.id);
-                        ui.push_id(&item.id, |ui| {
-                            if nav_button(ui, row, &item.name, icon::PLAYLIST, active) {
-                                list = Some(item.clone())
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    ui.add_space(12.);
+                    for key in config.order.iter().filter(|key|config.visible(key)) {
+                        let start=ui.cursor().min;
+                        match key.as_str() {
+                            "primary" | "library" => {
+                                let pages = if key=="primary" {
+                                    [
+                                        ("",Page::Home,"Главная",icon::HOUSE),
+                                        ("",Page::Search,"Поиск",icon::MAGNIFYING_GLASS),
+                                        ("wave",Page::Online(Catalog::Wave),"Моя волна",icon::WAVEFORM),
+                                    ]
+                                }else{
+                                    let p = row(ui,width,36.).left_center()+vec2(26.,-4.);
+                                    medium(ui,p,"ВАША МУЗЫКА",11.,colors.muted,width);
+                                    [
+                                        ("",Page::Library,"Коллекция",icon::BOOKS),
+                                        ("liked",Page::Favorites,"Любимое",icon::HEART),
+                                        ("stats",Page::Stats,"Статистика",icon::CHART_BAR),
+                                    ]
+                                };
+                                for (item,page,name,ico) in pages {
+                                    if !config.visible(item) {continue;}
+                                    let active = page==self.page && !(page==Page::Library && self.lists.has_selection())
+                                        || page==Page::Search && matches!(self.page,Page::Spotify|Page::Online(_)) && self.page!=Page::Online(Catalog::Wave);
+                                    let r = rect(row(ui,width,46.).min+vec2(14.,0.),width,44.);
+                                    if nav_button(ui,r,name,ico,active) {next=Some(page);}
+                                    if item=="wave" && self.player.radio.is_some() {
+                                        let dot = r.right_center()-vec2(16.,0.);
+                                        let pulse = if !self.shell.reduced_motion && !self.player.paused {
+                                            ui.input(|i| (i.time as f32 * 3.35).sin()+1.)
+                                        }else{0.};
+                                        ui.painter().circle_filled(dot,7.+pulse,colors.glow.gamma_multiply(0.13-pulse*0.035));
+                                        ui.painter().circle_filled(dot,3.5,colors.glow);
+                                    }
+                                }
+                                ui.add_space(22.);
                             }
-                        });
+                            "playlists" => {
+                                let title = row(ui,width,48.).min + vec2(24.,23.);
+                                medium(ui,title,"ПЛЕЙЛИСТЫ",11.,colors.muted,width-72.);
+                                if icon_button(ui,title + vec2(width - 77., 0.), "Импорт", icon::DOWNLOAD_SIMPLE,17.,false).clicked() {
+                                    next=Some(Page::Import);
+                                }
+                                if icon_button(ui,title+vec2(width-39.,0.),"Создать плейлист",icon::PLUS,18.,false).clicked() {
+                                    self.lists.new_playlist(vec![]);
+                                }
+                                let mut empty = true;
+                                for item in self.shell.playlists.iter().filter(|p|self.shell.pinned_playlists.contains(&p.id)) {
+                                    empty=false;
+                                    let r=rect(row(ui,width,56.).min+vec2(14.,0.),width,54.);
+                                    if !ui.is_rect_visible(r) {continue;}
+                                    let active = matches!(&self.lists.view,lists::View::Playlist(p) if p.id==item.id);
+                                    let resp = hit(ui,r,("pin",&item.id),&item.name);
+                                    let k = motion::hover(&resp);
+                                    ui.painter().rect_filled(r,10,if active {colors.accent.gamma_multiply(0.13)}else{colors.tint((14.*k) as u8)});
+                                    let p=r.min+vec2(6.,7.);
+                                    let cover=rect(p,40.,40.);
+                                    ui.painter().rect_filled(cover,7,colors.card);
+                                    glyph(ui,cover.center(),icon::PLAYLIST,20.,colors.muted);
+                                    if let Some(uri)=&item.cover { artwork(ui,uri,cover); }
+                                    bold(ui,p+vec2(50.,11.),&item.name,13.5,colors.primary,width-64.);
+                                    label(ui,p+vec2(50.,30.),&home::count_text(item.count),12.,colors.muted,width-64.);
+                                    if resp.clicked() {list=Some(item.clone());}
+                                }
+                                if empty {
+                                    let r=row(ui,width,48.).translate(vec2(24.,1.));
+                                    let resp=hit(ui,r,"pin-prompt","Открыть коллекцию");
+                                    let fg=blend(colors.muted,colors.text,motion::hover(&resp));
+                                    for (i,text) in ["Закрепить плейлисты из","коллекции"].iter().enumerate() {
+                                        label(ui,r.min+vec2(0.,11.+i as f32*17.),text,12.,fg,width-14.);
+                                    }
+                                    if resp.clicked(){next=Some(Page::Library);}
+                                }
+                                ui.add_space(22.);
+                            }
+                            _=>{}
+                        }
+                        let frame=self.shell.appearance.frame(appearance::Area::Sidebar,key);
+                        let h=ui.cursor().min.y-start.y;
+                        if let Some(size)=frame.height && size as f32>h {ui.add_space(size as f32-h);}
+                        appearance::mark(ui,appearance::Area::Sidebar,key,rect(start+vec2(14.,0.),width,ui.cursor().min.y-start.y-10.));
                     }
                     if let Some(list) = list {
                         self.select_list(lists::View::Playlist(list));
@@ -441,7 +515,7 @@ impl Mora {
                     if let Some(page) = next {
                         if page == Page::Library {
                             self.select_list(lists::View::Library)
-                        } else if page == Page::Online(self.shell.last_source) {
+                        } else if page == Page::Search {
                             self.navigate(page);
                             self.shell.focus_search = true;
                         } else {
@@ -452,7 +526,7 @@ impl Mora {
         });
         let y = r.bottom() - 61.;
         ui.painter()
-            .hline(r.x_range().shrink(14.), y, Stroke::new(1_f32, LINE));
+            .hline(r.x_range().shrink(14.), y, Stroke::new(1_f32, colors.line));
         if nav_button(
             ui,
             rect(pos2(p.x + 14., y + 6.), width, 44.),
@@ -466,28 +540,32 @@ impl Mora {
 }
 
 fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
+    let colors = palette(ui.ctx());
     let response = hit(ui, r, (name, ico), "");
-    let fg = if active {
-        SOFT
-    } else if response.hovered() {
-        WHITE
-    } else {
-        TEXT
-    };
-    if active || response.hovered() {
+    let hover = motion::hover(&response);
+    let press = motion::press(&response);
+    let selected = motion::toggle(ui.ctx(), response.id.with("active"), active, 0.22);
+    let fg = blend(
+        blend(colors.text, colors.primary, hover),
+        colors.soft,
+        selected,
+    );
+    let r = r.shrink2(vec2(1.7 * press, press));
+    if hover > 0. || selected > 0. {
         ui.painter().rect_filled(
             r,
             11,
-            if active {
-                Color32::from_rgb(24, 46, 39)
-            } else {
-                wash(11)
-            },
+            blend(
+                colors.tint((hover * 11.) as u8),
+                colors.accent.gamma_multiply(0.13),
+                selected,
+            ),
         );
-        if active {
-            ui.painter()
-                .rect_filled(rect(r.left_center() - vec2(0., 12.), 3., 24.), 2, MINT);
-        }
+    }
+    if selected > 0. {
+        let bar = Rect::from_center_size(r.left_center() + vec2(1.5, 0.), vec2(3., 24. * selected));
+        ui.painter()
+            .rect_filled(bar, 2, colors.accent.gamma_multiply(selected));
     }
     symbol(ui, r.left_center() + vec2(23., 0.), ico, 22., fg, active);
     medium(
@@ -502,6 +580,7 @@ fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
 }
 
 pub(super) fn window_bar(ui: &mut Ui, r: Rect) {
+    let colors = palette(ui.ctx());
     let drag = ui.interact(r, ui.id().with("window_drag"), Sense::click_and_drag());
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     if drag.double_clicked() {
@@ -542,7 +621,7 @@ pub(super) fn window_bar(ui: &mut Ui, r: Rect) {
                 if i == 0 {
                     Color32::from_rgb(197, 41, 61)
                 } else {
-                    wash(20)
+                    colors.tint(20)
                 },
             );
         }
@@ -551,7 +630,11 @@ pub(super) fn window_bar(ui: &mut Ui, r: Rect) {
             b.center(),
             icon,
             13.,
-            if resp.hovered() { WHITE } else { TEXT },
+            if resp.hovered() {
+                colors.primary
+            } else {
+                colors.text
+            },
         );
         if resp.clicked() {
             ui.ctx().send_viewport_cmd(cmd)

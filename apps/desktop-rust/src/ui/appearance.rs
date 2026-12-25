@@ -1,0 +1,447 @@
+use super::*;
+mod config;
+mod fields;
+pub(super) mod glass;
+mod grid;
+pub(super) use grid::BlockFrame;
+mod live;
+pub(super) use live::{mark, prepare_layout};
+mod styles;
+mod widgets;
+pub(super) use config::Area;
+pub(super) use config::*;
+pub(super) use widgets::Plugin;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
+enum Tab {
+    #[default]
+    Style,
+    Layout,
+    Backdrops,
+    Code,
+    Plugins,
+}
+
+#[derive(Default)]
+pub(super) struct Editor {
+    tab: Tab,
+    area: config::Area,
+    undo: Vec<Config>,
+    redo: Vec<Config>,
+    preview: bool,
+    code: String,
+    message: String,
+    plugin: String,
+    plugin_status: String,
+    drag: bool,
+    glass: glass::Glass,
+    live: bool,
+    moving: Option<String>,
+    selected: Option<String>,
+}
+
+impl Mora {
+    pub(super) fn open_appearance(&mut self) {
+        self.shell.editor = Some(Editor {
+            area: if self.shell.full {
+                config::Area::Player
+            } else if self.page == Page::Online(Catalog::Wave) {
+                config::Area::Wave
+            } else {
+                config::Area::Home
+            },
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn appearance_panel(&mut self, ctx: &Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Comma)) {
+            if self.shell.editor.is_some() {
+                self.shell.editor = None;
+                self.save_settings();
+                return;
+            }
+            self.open_appearance();
+        }
+        let Some(editor) = &mut self.shell.editor else {
+            return;
+        };
+        if editor.live {
+            editor.live_layout(ctx, &mut self.shell.appearance);
+            if !editor.live {
+                self.save_settings();
+            }
+            return;
+        }
+        let current = palette(ctx);
+        let key = Id::new("mora-palette");
+        ctx.data_mut(|d| d.insert_temp(key, glass::colors()));
+        let close = editor.show(
+            ctx,
+            &mut self.shell.appearance,
+            &mut self.shell.plugins,
+            self.player.current().is_some(),
+        );
+        ctx.data_mut(|d| d.insert_temp(key, current));
+        if editor.live {
+            editor.glass = Default::default();
+            editor.selected = None;
+            self.shell.full = editor.area == Area::Player;
+            self.shell.queue = false;
+            match editor.area {
+                Area::Home => self.navigate(Page::Home),
+                Area::Wave => self.navigate(Page::Online(Catalog::Wave)),
+                Area::Sidebar => self.shell.collapsed = false,
+                _ => {}
+            }
+            ctx.request_repaint();
+        }
+        if close {
+            self.shell.editor = None;
+            self.save_settings();
+        }
+    }
+}
+
+impl Shell {
+    pub(crate) fn plugin_settings(&self) -> serde_json::Value {
+        serde_json::json!(&self.plugins)
+    }
+}
+
+impl Editor {
+    fn show(
+        &mut self,
+        ctx: &Context,
+        config: &mut Config,
+        plugins: &mut Vec<Plugin>,
+        has_track: bool,
+    ) -> bool {
+        let c = palette(ctx);
+        let width = (ctx.screen_rect().width() - 44.).clamp(240., 760.);
+        let height = (ctx.screen_rect().height() * 0.86).clamp(330., 720.);
+        if self.preview {
+            self.glass = Default::default();
+            eframe::egui::Area::new(Id::new("return-editor"))
+                .anchor(Align2::CENTER_TOP, vec2(0., 49.))
+                .order(Order::Foreground)
+                .show(ctx, |ui| {
+                    let r = row(ui, 208., 36.);
+                    if solid_button(
+                        ui,
+                        r,
+                        "return",
+                        icon::PAINT_BRUSH,
+                        "Вернуться в редактор",
+                        true,
+                        true,
+                    ) {
+                        self.preview = false;
+                    }
+                });
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.preview = false;
+            }
+            return false;
+        }
+        let id = Id::new("appearance-editor");
+        if self
+            .glass
+            .prepare(ctx, id, config.app.glass_blur.unwrap_or(10))
+        {
+            return false;
+        }
+        let before = config.clone();
+        let mut history = false;
+        let mut close = false;
+        let frame = Frame::NONE
+            .fill(c.bg)
+            .corner_radius(22)
+            .shadow(epaint::Shadow {
+                offset: [0, 28],
+                blur: 80,
+                spread: 0,
+                color: Color32::from_black_alpha(153),
+            })
+            .stroke(Stroke::new(1_f32, c.accent.gamma_multiply(0.33)));
+        let response = Modal::new(id)
+            .frame(frame)
+            .backdrop_color(Color32::from_rgba_unmultiplied(3, 6, 8, 194))
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.visuals_mut().dark_mode = true;
+                ui.visuals_mut().override_text_color = Some(c.primary);
+                ui.visuals_mut().selection.bg_fill = c.accent.gamma_multiply(0.4);
+                ui.visuals_mut().extreme_bg_color = rgb(0x080c0f);
+                ui.spacing_mut().item_spacing.y = 0.;
+                let head = row(ui, width, 106.);
+                let p = head.min + vec2(22., 32.);
+                bold(ui, p, "Оформление приложения", 18., c.primary, width - 142.);
+                if width > 430. {
+                    let badge = rect(p + vec2(244., -10.), 27., 21.);
+                    ui.painter()
+                        .rect_filled(badge, 6, c.accent.gamma_multiply(0.15));
+                    bold(
+                        ui,
+                        badge.left_center() + vec2(6., 0.),
+                        "V2",
+                        10.5,
+                        c.soft,
+                        23.,
+                    );
+                }
+                label(
+                    ui,
+                    p + vec2(0., 35.),
+                    "Открыть редактор в любой момент · Ctrl+Shift+,",
+                    12.,
+                    c.text,
+                    width - 150.,
+                );
+                let eye = head.right_center() - vec2(84., 0.);
+                let peek = icon_button(ui, eye, "Предпросмотр", icon::EYE, 21., false);
+                if peek.hovered() || peek.has_focus() {
+                    ui.painter().rect_stroke(
+                        Rect::from_center_size(eye, Vec2::splat(44.)),
+                        12,
+                        Stroke::new(2_f32, c.soft),
+                        StrokeKind::Inside,
+                    );
+                }
+                if peek.clicked() {
+                    self.preview = true;
+                }
+                if icon_button(
+                    ui,
+                    head.right_center() - vec2(41., 0.),
+                    "Закрыть",
+                    icon::X,
+                    22.,
+                    false,
+                )
+                .clicked()
+                {
+                    close = true;
+                }
+                ui.painter()
+                    .hline(head.x_range(), head.bottom(), Stroke::new(1_f32, c.line));
+                let tabs = row(ui, width, 53.);
+                self.tabs(ui, tabs);
+                let bounds = row(ui, width, height - 227.);
+                ui.scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
+                    ui.set_clip_rect(bounds);
+                    ScrollArea::vertical()
+                        .id_salt(("editor", self.tab))
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            let r = ui.max_rect();
+                            let content = rect(r.min + vec2(22., 0.), width - 46., bounds.height());
+                            ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                                ui.set_width(content.width());
+                                ui.spacing_mut().item_spacing = vec2(9., 7.);
+                                ui.add_space(16.);
+                                match self.tab {
+                                    Tab::Style => styles::style(ui, config),
+                                    Tab::Layout => {
+                                        self.live =
+                                            styles::layout(ui, config, &mut self.area, has_track)
+                                    }
+                                    Tab::Backdrops => styles::backdrops(ui, config),
+                                    Tab::Code => self.code_editor(ui, config),
+                                    Tab::Plugins => self.plugins(ui, plugins),
+                                }
+                                ui.add_space(20.);
+                            });
+                        });
+                });
+                let footer = row(ui, width, 68.);
+                ui.painter()
+                    .hline(footer.x_range(), footer.top(), Stroke::new(1_f32, c.line));
+                let p = footer.left_center();
+                for (name, ico, offset, redo) in [
+                    ("Отменить", icon::ARROW_COUNTER_CLOCKWISE, 40., false),
+                    ("Вернуть", icon::ARROW_CLOCKWISE, 84., true),
+                ] {
+                    let (from, to) = if redo {
+                        (&mut self.redo, &mut self.undo)
+                    } else {
+                        (&mut self.undo, &mut self.redo)
+                    };
+                    let point = p + vec2(offset, 0.);
+                    if from.is_empty() {
+                        glyph(ui, point, ico, 16., c.muted.gamma_multiply(0.5));
+                    } else if icon_button(ui, point, name, ico, 17., false).clicked()
+                        && let Some(last) = from.pop()
+                    {
+                        to.push(std::mem::replace(config, last));
+                        history = true;
+                    }
+                }
+                if solid_button(
+                    ui,
+                    rect(footer.center() - vec2(69., 17.), 138., 34.),
+                    "reset-config",
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    "Сбросить всё",
+                    false,
+                    true,
+                ) {
+                    *config = Config::default();
+                    config.normalize();
+                }
+                if solid_button(
+                    ui,
+                    rect(footer.right_center() - vec2(94., 17.), 72., 34.),
+                    "editor-done",
+                    "",
+                    "Готово",
+                    true,
+                    true,
+                ) {
+                    close = true
+                }
+            });
+        self.remember(ctx, config, before, history);
+        close || response.should_close()
+    }
+
+    fn remember(&mut self, ctx: &Context, config: &Config, before: Config, history: bool) {
+        let dragging = ctx.input(|i| i.pointer.is_decidedly_dragging());
+        let changed = before != *config;
+        if changed && !history && !self.drag {
+            if self.undo.len() >= 32 {
+                self.undo.remove(0);
+            }
+            self.undo.push(before);
+            self.redo.clear();
+        }
+        self.drag = dragging && (self.drag || changed);
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, r: Rect) {
+        let c = palette(ui.ctx());
+        ui.painter()
+            .hline(r.x_range(), r.bottom(), Stroke::new(1_f32, c.line));
+        let mut p = r.min + vec2(22., 13.);
+        for (tab, name, ico, w) in [
+            (Tab::Style, "Стиль", icon::PAINT_BRUSH, 91.),
+            (Tab::Layout, "Редактор макета", icon::SLIDERS, 156.),
+            (Tab::Backdrops, "Фоны", icon::SPARKLE, 87.),
+            (Tab::Code, "CSS / JSON", icon::CODE, 117.),
+            (Tab::Plugins, "Плагины", icon::PUZZLE_PIECE, 109.),
+        ] {
+            let area = rect(p, w, 40.);
+            let resp = hit(ui, area, ("theme", tab), "");
+            let active = self.tab == tab;
+            if active {
+                ui.painter().rect_filled(
+                    area,
+                    CornerRadius {
+                        nw: 12,
+                        ne: 12,
+                        sw: 0,
+                        se: 0,
+                    },
+                    c.accent.gamma_multiply(0.15),
+                );
+                ui.painter().hline(
+                    area.x_range(),
+                    area.bottom() - 1.,
+                    Stroke::new(2_f32, c.accent),
+                );
+            }
+            let color = if active {
+                c.soft
+            } else if resp.hovered() {
+                c.primary
+            } else {
+                c.muted
+            };
+            glyph(ui, area.left_center() + vec2(22., 0.), ico, 16., color);
+            bold(
+                ui,
+                area.left_center() + vec2(39., 0.),
+                name,
+                13.,
+                color,
+                w - 40.,
+            );
+            if resp.clicked() && self.tab != tab {
+                self.tab = tab;
+                self.message.clear();
+            }
+            p.x += w + 4.;
+        }
+    }
+
+    fn code_editor(&mut self, ui: &mut Ui, cfg: &mut Config) {
+        ui.label("Профиль MORA V2 или цвета CSS в :root. Поддерживаются переменные --accent, --bg, --surface-1…4, --text, --text-2, --text-3 и --line в формате #RRGGBB.");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Загрузить текущий JSON").clicked() {
+                self.code = serde_json::to_string_pretty(cfg).unwrap_or_default();
+            }
+            if ui.button("Скопировать профиль").clicked() {
+                ui.ctx()
+                    .copy_text(serde_json::to_string_pretty(cfg).unwrap_or_default());
+                self.message = "Профиль скопирован".into();
+            }
+            if ui.button("Открыть CSS").clicked() {
+                self.code = cfg.custom_css.clone();
+            }
+        });
+        ui.add(
+            TextEdit::multiline(&mut self.code)
+                .font(TextStyle::Monospace)
+                .desired_rows(12)
+                .desired_width(ui.available_width())
+                .char_limit(262144)
+                .hint_text(":root { --accent: #ff6b8b; }"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Применить").clicked() {
+                self.message = match import_style(&self.code, cfg) {
+                    Ok(()) => "Изменения применены".into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+            ui.checkbox(&mut cfg.css_enabled, "Использовать цвета CSS");
+            if ui.button("Удалить CSS").clicked() {
+                cfg.custom_css.clear();
+                self.code.clear();
+                self.message.clear();
+            }
+        });
+        ui.label(&self.message);
+    }
+}
+
+fn import_style(s: &str, cfg: &mut Config) -> Result<(), &'static str> {
+    let s = s.trim();
+    if s.len() > 256 * 1024 {
+        return Err("Профиль больше 256 КБ");
+    }
+    if s.starts_with(":root") {
+        if !s.contains('{')
+            || !s.contains('}')
+            || !s.split([';', '{', '}']).any(|decl| {
+                decl.split_once(':').is_some_and(|(key, value)| {
+                    key.trim().starts_with("--") && parse_hex(value).is_some()
+                })
+            })
+        {
+            return Err("Не найден цвет в формате #RRGGBB");
+        }
+        cfg.custom_css = s.into();
+        cfg.css_enabled = true;
+        return Ok(());
+    }
+    let raw: serde_json::Value = serde_json::from_str(s).map_err(|_| "Проверьте синтаксис JSON")?;
+    if raw["version"] != 2 {
+        return Err("Нужен профиль MORA версии 2");
+    }
+    let mut profile: Config =
+        serde_json::from_value(raw).map_err(|_| "Неизвестный параметр в профиле")?;
+    profile.normalize();
+    *cfg = profile;
+    Ok(())
+}

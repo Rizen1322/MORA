@@ -23,9 +23,10 @@ use library::Track;
 use player::Playback;
 use std::{sync::mpsc, time::Duration};
 
-#[derive(PartialEq, Clone, Copy, Hash, Debug)]
+#[derive(PartialEq, Eq, Clone, Copy, Hash, Debug)]
 enum Page {
     Home,
+    Search,
     Library,
     Favorites,
     Stats,
@@ -33,7 +34,6 @@ enum Page {
     Import,
     Spotify,
     Online(Catalog),
-    Queue,
 }
 enum Reply {
     SoundCloud(Result<soundcloud::Page, String>),
@@ -569,9 +569,12 @@ impl eframe::App for Mora {
                 Duration::from_secs(5)
             });
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O)) {
+        let shortcuts = !self.commands_open() && !self.shell.editing();
+        if shortcuts
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O))
+        {
             self.choose_music(ctx, true);
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+        } else if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
             self.choose_music(ctx, false);
         }
         let mut files: Vec<_> = ctx.input(|i| {
@@ -650,11 +653,8 @@ impl eframe::App for Mora {
             }
             ctx.request_repaint_after(Duration::from_millis(32));
         }
-        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Space)) {
-            self.play_pause()
-        }
         self.draw(ctx);
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+        if shortcuts && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
             self.lyrics.open = !self.lyrics.open;
         }
         self.lyrics.show(ctx, &self.store, &mut self.player);
@@ -668,6 +668,12 @@ impl eframe::App for Mora {
             self.spotify_playlist_panel(ctx);
         }
         self.playlist_dialog(ctx);
+        if !self.commands_open() {
+            self.appearance_panel(ctx);
+        }
+        if !self.shell.editing() {
+            self.command_palette(ctx);
+        }
         if let Some(transport) = &mut self.transport {
             transport.publish(&self.player);
         }

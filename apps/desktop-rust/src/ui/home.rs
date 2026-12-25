@@ -1,6 +1,17 @@
 use super::*;
 use crate::radio::{Channel, Session};
 use std::collections::HashSet;
+mod featured;
+mod rail;
+mod recommendations;
+
+fn channel_name(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Own => "Моя коллекция",
+        Channel::Yandex => "Яндекс Музыка",
+        _ => channel.name(),
+    }
+}
 
 fn greeting() -> &'static str {
     let now =
@@ -24,22 +35,47 @@ pub(super) fn count_text(n: usize) -> String {
 }
 
 pub(super) fn section(ui: &mut Ui, name: &str, link: &str) -> bool {
+    let colors = palette(ui.ctx());
     let r = row(ui, ui.available_width(), 26.);
+    let compact = r.width() < 235.;
     bold(
         ui,
         r.left_center(),
         name,
         16.,
-        WHITE,
-        (r.width() - 110.).max(100.),
+        colors.primary,
+        r.width()
+            - if link.is_empty() {
+                0.
+            } else if compact {
+                24.
+            } else {
+                110.
+            },
     );
     if link.is_empty() {
         return false;
     }
+    if compact {
+        let response = hit(
+            ui,
+            rect(r.right_top() - vec2(24., 0.), 24., 26.),
+            ("show_all", name),
+            link,
+        );
+        glyph(
+            ui,
+            r.right_center() - vec2(9., 0.),
+            icon::ARROW_UP_RIGHT,
+            15.,
+            blend(colors.muted, colors.primary, motion::hover(&response)),
+        );
+        return response.clicked();
+    }
     let font = font("medium", 13.);
     let w = ui
         .painter()
-        .layout_no_wrap(link.to_owned(), font.clone(), TEXT)
+        .layout_no_wrap(link.to_owned(), font.clone(), colors.text)
         .size()
         .x
         + 2.;
@@ -50,7 +86,7 @@ pub(super) fn section(ui: &mut Ui, name: &str, link: &str) -> bool {
         right.left_center(),
         link,
         font,
-        if resp.hovered() { WHITE } else { MUTED },
+        blend(colors.muted, colors.primary, motion::hover(&resp)),
         w,
     );
     resp.clicked()
@@ -62,15 +98,28 @@ pub(super) struct Home {
     liked: Vec<Track>,
     forgotten: Vec<Track>,
     albums: Vec<Track>,
-    pub mix: Vec<Track>,
+    mix: Vec<Track>,
+    channel: Channel,
+    connected: bool,
+    pending: Option<mpsc::Receiver<Reply>>,
+    failed: bool,
+    loaded: bool,
+    newest: Vec<Track>,
+    top: Vec<Track>,
     total: usize,
     likes: usize,
 }
 impl Home {
     fn new(app: &Mora) -> Self {
-        let mut home = Self::default();
+        let mut home = Self {
+            channel: app.choice.channel,
+            connected: app.home_connected(),
+            ..Default::default()
+        };
         let mut albums = HashSet::new();
         let mut played = Vec::new();
+        let mut chart = Vec::new();
+        let mut newest = Vec::new();
         for t in app
             .tracks
             .iter()
@@ -84,6 +133,14 @@ impl Home {
                 }
             }
             if t.available {
+                if !t.unsaved && t.reaction >= 0 {
+                    if t.year.is_some_and(|year| year > 0) {
+                        newest.push(t);
+                    }
+                    if t.plays > 0 {
+                        chart.push(t);
+                    }
+                }
                 if t.last_played > 0 {
                     played.push(t);
                 }
@@ -98,6 +155,10 @@ impl Home {
                 home.albums.push(t.clone());
             }
         }
+        chart.sort_by_key(|t| std::cmp::Reverse(t.plays));
+        home.top = chart.into_iter().take(20).cloned().collect();
+        newest.sort_by_key(|t| std::cmp::Reverse((t.year, t.added_at)));
+        home.newest = newest.into_iter().take(16).cloned().collect();
         played.sort_by_key(|t| std::cmp::Reverse(t.last_played));
         if !played.is_empty() {
             home.recent = played.iter().take(16).map(|t| (*t).clone()).collect();
@@ -110,7 +171,7 @@ impl Home {
             .take(16)
             .cloned()
             .collect();
-        if home.total != 0 {
+        if home.total != 0 && app.choice.channel == Channel::Own {
             home.mix = app.local_wave(&[], false);
             let mut ids = HashSet::new();
             home.mix
@@ -128,6 +189,25 @@ pub(super) fn album_artist(t: &Track) -> &str {
     }
 }
 
+fn blocks(place: &appearance::Placement) -> Vec<&'static str> {
+    let defaults = appearance::Area::Home.blocks();
+    let mut keys = vec![];
+    for key in place
+        .order
+        .iter()
+        .map(String::as_str)
+        .chain(defaults.iter().map(|(key, _)| *key))
+    {
+        if let Some(&(known, _)) = defaults.iter().find(|(k, _)| *k == key)
+            && place.visible(key)
+            && !keys.contains(&known)
+        {
+            keys.push(known);
+        }
+    }
+    keys
+}
+
 impl Mora {
     pub(super) fn home(&mut self, ui: &mut Ui) {
         let stamp = (
@@ -135,403 +215,209 @@ impl Mora {
             self.history.len(),
             self.history.first().map_or(0, |p| p.at),
         );
-        if self.shell.home_stamp != Some(stamp) {
+        if self.shell.home_stamp != Some(stamp)
+            || self.shell.home.channel != self.choice.channel
+            || self.shell.home.connected != self.home_connected()
+        {
             self.shell.home = Home::new(self);
             self.shell.home_stamp = Some(stamp);
         }
         ui.spacing_mut().item_spacing.y = 0.;
-        let w = ui.available_width();
-        let heading = row(ui, w, 78.);
-        bold(ui, heading.min + vec2(0., 12.), greeting(), 13., TEXT, w);
-        bold(ui, heading.min + vec2(0., 42.), "Главная", 32., WHITE, w);
-
-        let previous = self
-            .shell
-            .home
-            .recent
-            .first()
-            .is_some_and(|t| t.last_played > 0);
-        let resume = self.player.current().is_some() || previous;
-        section(
-            ui,
-            if resume {
-                "Продолжить прослушивание"
-            } else if self.shell.home.total == 0 {
-                "Добавьте музыку"
-            } else {
-                "Из медиатеки"
-            },
-            "",
-        );
-        ui.add_space(9.);
-        let tiles = row(ui, w, 108.);
-        let right_width = ((w - 12.) / 3.15).round().max(168.);
-        let lead = rect(tiles.min, w - right_width - 12., 108.);
-        let wave = rect(tiles.right_top() - vec2(right_width, 0.), right_width, 108.);
-        let current = self.player.current();
-        let click = hit(ui, lead, "listen", "").clicked();
-        card(ui, lead, ui.rect_contains_pointer(lead));
-        if let Some(t) = current.or_else(|| self.shell.home.recent.first()) {
-            self.cover(ui, t, lead.min + vec2(13., 14.), 78.);
-            let p = lead.min + vec2(103., 23.);
-            bold(ui, p, &t.title, 16., WHITE, lead.width() - 147.);
-            label(
-                ui,
-                p + vec2(0., 22.),
-                &t.artist,
-                12.5,
-                TEXT,
-                lead.width() - 123.,
-            );
-            let playing = current.is_some() && !self.player.paused;
-            play_circle(
-                ui,
-                p + vec2(16., 55.),
-                16.,
-                playing,
-                ui.rect_contains_pointer(lead),
-            );
-            if current.is_some() {
-                label(
-                    ui,
-                    p + vec2(40., 55.),
-                    &format!("{} / {}", time(self.player.pos), time(t.duration)),
-                    12.,
-                    MUTED,
-                    lead.width() - 155.,
-                );
-                if icon_button(
-                    ui,
-                    lead.right_top() + vec2(-31., 31.),
-                    "Открыть плеер",
-                    icon::ARROW_UP_RIGHT,
-                    16.,
-                    false,
-                )
-                .clicked()
-                {
-                    self.shell.full = true;
+        let keys = blocks(&self.shell.appearance.home);
+        let area = appearance::Area::Home;
+        if self.shell.appearance.frames.contains_key(&area) {
+            let grid = self.shell.appearance.grid(area, keys);
+            let w = ui.available_width();
+            let step = (w + 12.) / 12.;
+            for group in grid.chunk_by(|a, b| a.1.row == b.1.row) {
+                let origin = ui.cursor().min;
+                let mut height = 0_f32;
+                for &(key, frame) in group {
+                    let x = step * (frame.column.unwrap() - 1) as f32;
+                    let width = step * frame.span.unwrap() as f32 - 12.;
+                    let start = origin + vec2(x, 0.);
+                    let bounds = rect(start, width, frame.size(f32::INFINITY));
+                    let mut cell = ui.new_child(UiBuilder::new().id_salt(key).max_rect(bounds));
+                    cell.shrink_clip_rect(bounds);
+                    if key == "waveShortcut"
+                        && group.iter().any(|(k, _)| *k == "featured")
+                        && (self.player.current().is_some() || !self.shell.home.recent.is_empty())
+                    {
+                        cell.add_space(34.);
+                    }
+                    self.home_block(&mut cell, key);
+                    if self.page != Page::Home {
+                        return;
+                    }
+                    let intrinsic = cell.min_rect().height();
+                    if intrinsic > 0. {
+                        let h = frame.size(intrinsic);
+                        height = height.max(h);
+                        appearance::mark(ui, area, key, rect(start, width, h));
+                    }
                 }
-            }
-            if click {
-                if current.is_some() {
-                    self.player.toggle()
-                } else {
-                    self.player.start(self.shell.home.recent.clone(), 0);
-                }
+                ui.add_space(height);
             }
         } else {
-            glyph(ui, lead.min + vec2(42., 54.), icon::FOLDER_OPEN, 34., MINT);
+            let mut keys = keys.into_iter().peekable();
+            while let Some(key) = keys.next() {
+                if matches!(
+                    (key, keys.peek().copied()),
+                    ("featured", Some("waveShortcut")) | ("waveShortcut", Some("featured"))
+                ) {
+                    keys.next();
+                    self.featured(ui, key == "featured", true);
+                } else {
+                    let start = ui.cursor().min;
+                    let w = ui.available_width();
+                    self.home_block(ui, key);
+                    appearance::mark(
+                        ui,
+                        area,
+                        key,
+                        Rect::from_min_max(start, ui.cursor().min + vec2(w, 0.)),
+                    );
+                }
+                if self.page != Page::Home {
+                    return;
+                }
+            }
+        }
+        if self.choice.channel == Channel::Own {
+            self.home_rail(ui, Shelf::Newest);
+            self.home_rail(ui, Shelf::Top);
+        }
+        self.widgets(ui, "home");
+    }
+
+    fn home_block(&mut self, ui: &mut Ui, key: &str) {
+        let w = ui.available_width();
+        let c = palette(ui.ctx());
+        match key {
+            "greeting" => {
+                let size = (w * 0.03).clamp(24., 32.);
+                let heading = row(ui, w, 42. + size * 1.14);
+                let mut job = text::LayoutJob::simple_singleline(
+                    greeting().into(),
+                    font("medium", 13.),
+                    c.text,
+                );
+                job.sections[0].format.extra_letter_spacing = 0.52;
+                let g = ui.painter().layout_job(job);
+                ui.painter()
+                    .galley(heading.min + vec2(0., 12. - g.size().y * 0.5), g, c.text);
+                bold(
+                    ui,
+                    heading.min + vec2(0., 25. + size * 0.57),
+                    "Главная",
+                    size,
+                    c.primary,
+                    w,
+                );
+            }
+            "featured" | "waveShortcut" => {
+                self.featured(ui, key == "featured", false);
+            }
+            "recent" => self.home_rail(ui, Shelf::Recent),
+            "forYou" => self.for_you(ui),
+            "shortcuts" if self.shell.home.total > 0 => self.home_shortcuts(ui),
+            "liked" => self.home_rail(ui, Shelf::Liked),
+            "playlists" => self.home_rail(ui, Shelf::Playlists),
+            "albums" => self.home_rail(ui, Shelf::Album),
+            "forgotten" => self.home_rail(ui, Shelf::Forgotten),
+            "import" => self.home_import(ui),
+            _ => {}
+        }
+    }
+    fn home_import(&mut self, ui: &mut Ui) {
+        let c = palette(ui.ctx());
+        let empty = self.shell.home.total == 0;
+        ui.add_space(if empty { 22. } else { 25. });
+        if !empty {
+            section(ui, "Добавить ещё", "");
+            ui.add_space(8.);
+        }
+        let height = if empty { 42. } else { 34. };
+        let pad = if empty {
+            (ui.available_width() * 0.02).clamp(14., 24.).round() + 1.
+        } else {
+            0.
+        };
+        let width = (ui.available_width() - 2. * pad).max(1.);
+        let text=ui.painter().layout("Перетащите сюда аудиофайлы или добавьте папку, чтобы слушать свою коллекцию и сводить треки с AutoMix.".into(),FontId::proportional(14.),c.text,width.min(510.));
+        let y = if empty {
+            125_f32.max(84. + text.size().y)
+        } else {
+            0.
+        };
+        let controls = [
+            (
+                icon::UPLOAD_SIMPLE,
+                "Выбрать файлы",
+                if empty { 178. } else { 156. },
+            ),
+            (icon::FOLDER_OPEN, "Папку", if empty { 112. } else { 95. }),
+            (
+                icon::HARD_DRIVES,
+                "Папка на диске",
+                if empty { 178. } else { 156. },
+            ),
+        ];
+        let mut pos = vec2(0., y);
+        let buttons = controls.map(|(icon, name, w)| {
+            if pos.x > 0. && pos.x + w > width {
+                pos.x = 0.;
+                pos.y += height + 10.;
+            }
+            let start = pos;
+            pos.x += w + 10.;
+            (icon, name, start, w)
+        });
+        let r = row(ui, ui.available_width(), 2. * pad + pos.y + height);
+        let p = r.min + Vec2::splat(pad);
+        if empty {
+            ui.painter().rect(
+                r,
+                12,
+                c.card,
+                Stroke::new(1_f32, c.line),
+                StrokeKind::Inside,
+            );
             bold(
                 ui,
-                lead.min + vec2(79., 41.),
-                "Выберите папку с музыкой",
-                16.,
-                WHITE,
-                lead.width() - 90.,
+                p + vec2(0., 12.),
+                "Добавьте свою музыку",
+                18.,
+                c.primary,
+                width,
             );
-            label(
+            ui.painter().galley(p + vec2(0., 46.), text, c.text);
+        }
+        for (i, (icon, name, offset, w)) in buttons.into_iter().enumerate() {
+            if solid_button(
                 ui,
-                lead.min + vec2(79., 69.),
-                "Или перетащите файлы в окно",
-                13.,
-                TEXT,
-                lead.width() - 90.,
-            );
-            if click {
-                self.choose_music(ui.ctx(), true);
-            }
-        }
-        self.wave_card(ui, wave);
-        if self.shell.home.total == 0 {
-            ui.add_space(26.);
-            section(ui, "Источники", "");
-            ui.add_space(8.);
-            self.source_links(ui);
-            return;
-        }
-        self.home_rail(
-            ui,
-            if previous {
-                "Недавно слушали"
-            } else {
-                "Недавно добавленные"
-            },
-            Shelf::Recent,
-        );
-        self.for_you(ui);
-        self.shortcuts(ui);
-        self.home_rail(ui, "Альбомы", Shelf::Album);
-        self.home_rail(ui, "Любимое", Shelf::Liked);
-        self.home_rail(ui, "Давно не слушали", Shelf::Forgotten);
-    }
-
-    fn wave_card(&mut self, ui: &mut Ui, r: Rect) {
-        let playing = self.player.radio.is_some() && !self.player.paused;
-        let resp = hit(ui, r, "wave-card", "Моя волна");
-        card(ui, r, resp.hovered());
-        bold(
-            ui,
-            r.min + vec2(13., 23.),
-            "Моя волна",
-            16.,
-            WHITE,
-            r.width() - 53.,
-        );
-        glyph(ui, r.right_top() + vec2(-23., 22.), icon::RADIO, 18., TEXT);
-        let title = if self.choice.channel == Channel::Own {
-            "Моя коллекция"
-        } else {
-            self.choice.channel.name()
-        };
-        label(
-            ui,
-            r.min + vec2(13., 45.),
-            title,
-            12.5,
-            TEXT,
-            r.width() - 24.,
-        );
-        let p = r.min + vec2(29., 79.);
-        let play = hit(
-            ui,
-            Rect::from_center_size(p, Vec2::splat(35.)),
-            "wave-toggle",
-            if playing {
-                "Пауза"
-            } else {
-                "Слушать волну"
-            },
-        );
-        play_circle(ui, p, 16., playing, play.hovered());
-        let config = icon_button(
-            ui,
-            p + vec2(40., 0.),
-            "Настроить волну",
-            icon::SLIDERS_HORIZONTAL,
-            16.,
-            false,
-        );
-        if resp.clicked() || config.clicked() {
-            self.navigate(Page::Online(Catalog::Wave));
-        }
-        if play.clicked() {
-            if self.player.radio.is_some() {
-                self.player.toggle();
-            } else if self.choice.channel == Channel::Own && !self.shell.home.mix.is_empty() {
-                self.player.start(self.shell.home.mix.clone(), 0);
-                self.player.radio = Some(Session::new(self.choice.clone()));
-            } else {
-                self.navigate(Page::Online(Catalog::Wave));
-                self.shell.wave_autostart = true;
-            }
-        }
-    }
-
-    fn home_rail(&mut self, ui: &mut Ui, title: &str, shelf: Shelf) {
-        let h = &self.shell.home;
-        let (items, target) = match shelf {
-            Shelf::Recent => (
-                &h.recent,
-                if h.recent.first().is_some_and(|t| t.last_played > 0) {
-                    Page::Stats
-                } else {
-                    Page::Library
-                },
-            ),
-            Shelf::Album => (&h.albums, Page::Library),
-            Shelf::Liked => (&h.liked, Page::Favorites),
-            Shelf::Forgotten => (&h.forgotten, Page::Library),
-        };
-        if items.is_empty() {
-            return;
-        }
-        ui.add_space(26.);
-        if section(ui, title, "Показать все") {
-            if shelf == Shelf::Album {
-                self.open_tab(collection::Tab::Albums)
-            } else {
-                self.navigate(target)
-            }
-            return;
-        }
-        ui.add_space(17.);
-        let w = ui.available_width();
-        let n = if w >= 830. {
-            5
-        } else if w >= 630. {
-            4
-        } else if w >= 445. {
-            3
-        } else {
-            2
-        };
-        let side = ((w + 16.) / n as f32 - 16.).round();
-        let mut play = None;
-        let mut action = None;
-        ScrollArea::horizontal()
-            .id_salt(title)
-            .auto_shrink(false)
-            .max_height(side + 70.)
-            .show(ui, |ui| {
-                let bounds = row(ui, (side + 16.) * items.len() as f32 - 16., side + 68.);
-                for (i, t) in items.iter().enumerate() {
-                    let p = bounds.min + vec2(i as f32 * (side + 16.), 0.);
-                    let area = rect(p, side, side + 62.);
-                    if !ui.is_rect_visible(area) {
-                        continue;
-                    }
-                    let response = hit(ui, area, (title, i), "");
-                    self.cover(ui, t, p, side);
-                    let (name, artist) = if shelf == Shelf::Album {
-                        (t.album.as_str(), album_artist(t))
-                    } else {
-                        (t.title.as_str(), t.artist.as_str())
-                    };
-                    bold(ui, p + vec2(0., side + 31.), name, 14., WHITE, side);
-                    label(ui, p + vec2(0., side + 52.), artist, 12.5, TEXT, side);
-                    if response.hovered() {
-                        play_circle(ui, p + vec2(side - 27., side - 27.), 18., false, true);
-                    }
-                    if response.clicked() {
-                        play = Some(i);
-                    }
-                    response.context_menu(|ui| {
-                        if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
-                            action = Some((t.clone(), cmd))
-                        }
+                rect(p + offset, w.min(width), height),
+                name,
+                icon,
+                name,
+                i == 0,
+                true,
+            ) {
+                if i < 2 {
+                    self.choose_music(ui.ctx(), i == 1);
+                } else if self.picker.is_none() {
+                    let (tx, rx) = mpsc::channel();
+                    self.picker = Some(rx);
+                    let ctx = ui.ctx().clone();
+                    tokio::spawn(async move {
+                        let folder = rfd::AsyncFileDialog::new()
+                            .set_title("Папка на диске")
+                            .pick_folder()
+                            .await;
+                        let _ = tx.send(folder.into_iter().map(|f| f.path().to_owned()).collect());
+                        ctx.request_repaint();
                     });
                 }
-            });
-        if let Some((t, cmd)) = action {
-            self.apply_action(t, cmd)
-        } else if let Some(i) = play {
-            if shelf == Shelf::Album {
-                let t = &items[i];
-                self.open_album(t.album.clone(), album_artist(t).into());
-            } else {
-                self.player.start(items.clone(), i)
-            }
-        }
-    }
-
-    fn for_you(&mut self, ui: &mut Ui) {
-        ui.add_space(33.);
-        if section(ui, "Для тебя", "Моя коллекция  ↗") {
-            self.navigate(Page::Online(Catalog::Wave));
-            return;
-        }
-        ui.add_space(12.);
-        let items = &self.shell.home.mix;
-        if items.is_empty() {
-            ui.label("Пока нет подходящих треков.");
-            return;
-        }
-        let cols = if ui.available_width() < 650. { 2 } else { 3 };
-        let bounds = row(ui, ui.available_width(), 144.);
-        let w = (bounds.width() + 12.) / cols as f32 - 12.;
-        let mut play = None;
-        for (i, t) in items.iter().take(1 + 2 * (cols - 1)).enumerate() {
-            let hero = i == 0;
-            let col = if hero { 0 } else { (i - 1) % (cols - 1) + 1 };
-            let y = if i >= cols { 76. } else { 0. };
-            let p = bounds.min + vec2(col as f32 * (w + 12.), y);
-            let area = rect(p, w, if hero { 144. } else { 68. });
-            let resp = hit(ui, area, ("personal", i), &t.reason);
-            let bg = if resp.hovered() {
-                Color32::from_rgb(34, 37, 43)
-            } else if hero {
-                Color32::from_rgb(28, 33, 35)
-            } else {
-                wash(3)
-            };
-            ui.painter().rect_filled(area, 9, bg);
-            self.cover(ui, t, p + vec2(10., 10.), if hero { 76. } else { 48. });
-            let info = if hero {
-                p + vec2(10., 103.)
-            } else {
-                p + vec2(68., 24.)
-            };
-            let text_w = area.right() - info.x - 31.;
-            bold(ui, info, &t.title, 13.5, WHITE, text_w);
-            label(ui, info + vec2(0., 22.), &t.artist, 12., TEXT, text_w);
-            if hero || resp.hovered() {
-                symbol(
-                    ui,
-                    area.right_center() + vec2(-21., if hero { 42. } else { 0. }),
-                    icon::PLAY,
-                    15.,
-                    WHITE,
-                    true,
-                );
-            }
-            if resp.clicked() {
-                play = Some(i)
-            }
-        }
-        if let Some(i) = play {
-            self.player.start(items.clone(), i);
-        }
-    }
-
-    fn shortcuts(&mut self, ui: &mut Ui) {
-        ui.add_space(25.);
-        let h = &self.shell.home;
-        let bounds = row(ui, ui.available_width(), 62.);
-        let mut go = None;
-        let painter = ui.painter();
-        for y in [bounds.top(), bounds.bottom()] {
-            painter.hline(bounds.x_range(), y, Stroke::new(1_f32, LINE));
-        }
-        let w = bounds.width() / 4.;
-        for (i, (icon, title, n, page)) in [
-            (icon::BOOKS, "Медиатека", count_text(h.total), Page::Library),
-            (icon::HEART, "Любимое", h.likes.to_string(), Page::Favorites),
-            (
-                icon::STACK,
-                "Плейлисты",
-                self.shell.playlists.len().to_string(),
-                Page::Library,
-            ),
-            (icon::CHART_BAR, "Статистика", String::new(), Page::Stats),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = rect(bounds.min + vec2(w * i as f32, 0.), w, 62.);
-            let resp = hit(ui, r, ("shortcuts", title), title);
-            let p = r.left_center() + vec2(if i == 0 { 10. } else { 23. }, 0.);
-            if i != 0 {
-                painter.vline(r.left(), r.y_range().shrink(13.), Stroke::new(1_f32, LINE));
-            }
-            glyph(ui, p, icon, 18., SOFT);
-            medium(
-                ui,
-                p + vec2(19., 0.),
-                title,
-                13.,
-                if resp.hovered() { WHITE } else { TEXT },
-                w - 44.,
-            );
-            if w >= 199. {
-                label(ui, p + vec2(102., 0.), &n, 11.5, MUTED, w - 143.);
-                glyph(
-                    ui,
-                    r.right_center() - vec2(18., 0.),
-                    icon::ARROW_UP_RIGHT,
-                    13.,
-                    MUTED,
-                );
-            }
-            if resp.clicked() {
-                go = Some((i, page));
-            }
-        }
-        if let Some((i, page)) = go {
-            if i == 2 {
-                self.open_tab(collection::Tab::Playlists);
-            } else {
-                self.navigate(page);
             }
         }
     }
@@ -542,5 +428,26 @@ enum Shelf {
     Recent,
     Album,
     Liked,
+    Playlists,
     Forgotten,
+    Newest,
+    Top,
+}
+
+#[test]
+fn home_blocks_obey_visibility_and_position_and_fill_missing_defaults() {
+    let mut place = appearance::Placement::default();
+    assert_eq!(
+        &blocks(&place)[..3],
+        &["greeting", "featured", "waveShortcut"]
+    );
+    place.order = vec!["recent".into(), "liked".into(), "recent".into()];
+    place.hidden = vec!["greeting".into()];
+    place.hidden_items = vec!["forYou".into()];
+    let order = blocks(&place);
+    assert_eq!(
+        &order[..4],
+        &["recent", "liked", "featured", "waveShortcut"]
+    );
+    assert!(!order.contains(&"greeting") && !order.contains(&"forYou"));
 }
