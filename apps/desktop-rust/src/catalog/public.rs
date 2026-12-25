@@ -15,9 +15,13 @@ async fn resolve(args: &[&str], target: &str) -> Result<String> {
         .or_else(|| {
             let bin = std::env::current_exe().ok()?;
             let dir = bin.parent()?;
-            [dir.join("yt-dlp").join(name), dir.join(name)]
-                .into_iter()
-                .find(|p| p.is_file())
+            [
+                dir.join("resources/yt-dlp").join(name),
+                dir.join("yt-dlp").join(name),
+                dir.join(name),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
         })
         .unwrap_or_else(|| name.into());
     let mut command = Command::new(exe);

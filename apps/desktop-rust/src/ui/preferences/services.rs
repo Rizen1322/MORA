@@ -13,6 +13,8 @@ pub(super) struct State {
 
 impl Mora {
     pub(super) fn source_options(&mut self, ui: &mut Ui) -> bool {
+        #[cfg(any(windows, test))]
+        self.migration_entry(ui);
         let spotify = self.player.spotify.is_some();
         let a = &self.store.accounts;
         let yandex = a.yandex.is_some();

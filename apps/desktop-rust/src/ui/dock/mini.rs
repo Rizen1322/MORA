@@ -33,7 +33,7 @@ impl Mini {
         ));
     }
 
-    pub(super) fn open(&mut self, ctx: &Context) {
+    pub(in crate::ui) fn open(&mut self, ctx: &Context) {
         let start = ctx.input(|i| OriginalWindow {
             size: i.screen_rect().size(),
             origin: i.viewport().outer_rect.map(|r| r.min),

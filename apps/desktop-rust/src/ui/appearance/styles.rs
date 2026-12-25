@@ -254,13 +254,29 @@ pub(super) fn layout(ui: &mut Ui, cfg: &mut Config, area: &mut Area, has_track: 
     }
     ui.add_space(10.);
     heading(ui, "БЛОКИ И ПОРЯДОК");
+    let titles: Vec<_> = cfg
+        .blocks
+        .iter()
+        .filter(|b| b.area == *area)
+        .map(|b| (b.id.clone(), b.title.clone()))
+        .collect();
     let (order, hidden) = cfg.parts(*area);
     let mut reordered = false;
     for i in 0..order.len() {
         let id = &order[i];
-        let Some((_, name)) = area.blocks().iter().find(|(k, _)| *k == id) else {
-            continue;
-        };
+        let name = area
+            .blocks()
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, label)| *label)
+            .or_else(|| {
+                titles
+                    .iter()
+                    .find(|(key, _)| key == id && !key.is_empty())
+                    .map(|(_, title)| title.as_str())
+            })
+            .filter(|title| !title.is_empty())
+            .unwrap_or(id);
         let r = row(ui, w, 45.);
         ui.painter().rect_filled(r, 10, c.card);
         let mut visible = !hidden.contains(id);

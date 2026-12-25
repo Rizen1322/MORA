@@ -192,7 +192,7 @@ fn every_preset_paints_and_paused_views_stop_requesting_frames() {
                 );
             });
         });
-        assert!(out.shapes.len() > 3, "{style:?}");
+        assert!(out.shapes.len() >= 3, "{style:?}");
         assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
         ctx.data(|d| d.get_temp::<Stage>(Id::new("full-player-backdrop")))
             .unwrap()

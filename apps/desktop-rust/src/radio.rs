@@ -100,11 +100,12 @@ impl Session {
 
 impl Mora {
     pub fn save_settings(&mut self) {
-        let settings = serde_json::json!({"version":2,"yandex":{"waveFeedback":self.feedback.enabled},"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
+        let settings = serde_json::json!({"version":2,"yandex":{"waveFeedback":self.feedback.enabled,"uncensored":self.player.uncensored},"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
             "analysis":{"onlyWhenIdle":self.scan.power.only_idle},
             "desktop":self.discord.settings,
             "discordBot":self.discord_voice,
             "compactOnTop":self.shell.compact_on_top(),
+            "closeToTray":self.close_to_tray,
             "sidebarPlaylistIds":self.shell.pinned_playlists,
             "recentSearches":self.shell.search.recent,
             "keybindings":self.shell.shortcut_settings(),

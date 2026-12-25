@@ -1,4 +1,5 @@
 mod engine;
+mod uncensored;
 pub(crate) use engine::mix_export;
 pub(crate) mod output;
 mod pcm;
@@ -42,6 +43,7 @@ struct Deck {
     index: usize,
     track_id: String,
     version_hash: Option<String>,
+    automatic: bool,
     token: String,
     pcm: Option<Pcm>,
     analysis: Arc<Value>,
@@ -53,7 +55,7 @@ impl Deck {
     fn new(
         index: usize,
         t: &Track,
-        version: Option<Track>,
+        (version, automatic): (Option<Track>, bool),
         store: &Store,
         quality: sound::Quality,
     ) -> Self {
@@ -66,6 +68,7 @@ impl Deck {
         Self {
             index,
             track_id: t.id.clone(),
+            automatic,
             #[cfg(feature = "discord-voice")]
             local_file: file_only(t, media),
             // Stale PCM reads for a removed queue entry must never feed its replacement.
@@ -142,8 +145,9 @@ impl Session {
         volume: f32,
         settings: &Value,
         sound: &sound::Sound,
+        editions: &[Track],
     ) -> Self {
-        let version = store.version(&queue[index]).ok().flatten();
+        let version = uncensored::version(&queue[index], store, editions);
         let deck = Deck::new(index, &queue[index], version, store, sound.quality);
         Self {
             engine: Engine::new(volume, sound),
@@ -458,6 +462,7 @@ impl Session {
         paused: bool,
         mut position: f32,
         repeat: crate::spotify::Repeat,
+        editions: &[Track],
     ) -> Result<Vec<Event>, String> {
         let mut out = vec![];
         // A queue edit can arrive between the last paint and a queued swap.
@@ -614,6 +619,12 @@ impl Session {
                             self.dirty = true;
                         }
                     }
+                    Update::Failed(_) if d.automatic && d.pcm.is_none() => {
+                        // A file disappeared or the account cannot play this edition.
+                        // Retry the original once, before a single sample was heard.
+                        *d = Deck::new(d.index, t, (None, false), store, self.quality);
+                        break;
+                    }
                     Update::Failed(e) => {
                         let message = format!("«{}» · {e}", t.title);
                         if slot != self.main && slot == self.front {
@@ -643,9 +654,9 @@ impl Session {
             if !can_preload(self.voice_source, t, None) {
                 return Ok(out);
             }
-            let version = store.version(t).ok().flatten();
+            let version = uncensored::version(t, store, editions);
             #[cfg(feature = "discord-voice")]
-            if !can_preload(self.voice_source, t, version.as_ref()) {
+            if !can_preload(self.voice_source, t, version.0.as_ref()) {
                 return Ok(out);
             }
             self.decks[1 - self.front] = Some(Deck::new(i, t, version, store, self.quality));
@@ -683,6 +694,7 @@ async fn skip_highlight_never_projects_the_previous_deck_onto_a_new_track() {
         0.,
         &json!({"mixOnNext":false}),
         &sound::Sound::read(&Value::Null),
+        &[],
     );
     session.plan = Some(json!({"aExit":10.}));
     assert!(session.seekbar_plan().is_some());

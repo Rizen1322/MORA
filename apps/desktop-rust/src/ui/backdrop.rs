@@ -169,7 +169,11 @@ pub(super) fn paint(
     } else {
         color(BASE)
     };
-    ui.painter().rect_filled(r, 0, base);
+    // At full opacity the generated RGB image already covers every pixel.
+    // Keep the underlay during fades and for disabled or translucent effects.
+    if !layout.show_backdrop || ambient < 100 || ui.opacity() < 1. {
+        ui.painter().rect_filled(r, 0, base);
+    }
     if !layout.show_backdrop
         || ambient == 0
         || r.width() < 1.

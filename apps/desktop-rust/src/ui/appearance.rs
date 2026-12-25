@@ -1,4 +1,5 @@
 use super::*;
+mod blocks;
 mod config;
 pub(in crate::ui) mod css;
 mod fields;

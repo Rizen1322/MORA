@@ -80,7 +80,7 @@ pub struct Authorization {
     worker: Option<(mpsc::Receiver<Event>, tokio::task::JoinHandle<()>)>,
 }
 
-fn manual_token(input: &str) -> Option<String> {
+pub(crate) fn manual_token(input: &str) -> Option<String> {
     let raw = input.trim();
     let raw = raw
         .split_once(char::is_whitespace)

@@ -482,8 +482,7 @@ impl Mora {
         });
         let (shuffle, repeat) =
             sp.map_or((pstate.shuffled, pstate.repeat), |s| (s.shuffle, s.repeat));
-        let enabled =
-            sp.is_some() || pstate.can_edit() && pstate.radio.as_ref().is_none_or(|r| r.starting());
+        let wave = pstate.radio.as_ref().is_some_and(|r| !r.starting());
         let mut change = None;
         for (x, name, glyph, active) in [
             (-90., "Вперемешку", icon::SHUFFLE, shuffle),
@@ -503,7 +502,7 @@ impl Mora {
             }
             let pos = p + vec2(x * scale, 0.);
             let size = if full { 21. } else { 18. };
-            if enabled {
+            if sp.is_some() || (pstate.can_edit() && (!wave || x > 0.)) {
                 if icon_button(ui, pos, name, glyph, size, active).clicked() {
                     change = Some(x > 0.);
                 }
@@ -521,6 +520,7 @@ impl Mora {
         if let Some(again) = change {
             if again {
                 let mode = match repeat {
+                    Repeat::Off if wave => Repeat::One,
                     Repeat::Off => Repeat::All,
                     Repeat::All => Repeat::One,
                     Repeat::One => Repeat::Off,
@@ -662,6 +662,57 @@ impl Mora {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_repeat_button_loops_current_track_without_advancing_the_queue() {
+        let ctx = Context::default();
+        install_theme(&ctx);
+        let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+        m.player.queue = vec![
+            Catalog::Yandex.track("1", "A").unwrap(),
+            Catalog::Yandex.track("2", "B").unwrap(),
+        ];
+        m.player.radio = Some(radio::Session::new(Default::default()));
+        let pointer = pos2(290., 60.);
+        let click = |m: &mut Mora| {
+            for pressed in [None, Some(true), Some(false)] {
+                let mut events = vec![Event::PointerMoved(pointer)];
+                if let Some(pressed) = pressed {
+                    events.push(Event::PointerButton {
+                        pos: pointer,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(rect(Pos2::ZERO, 400., 120.)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default()
+                            .show(ctx, |ui| m.playback_keys(ui, pos2(200., 60.), false, 0.));
+                    },
+                );
+            }
+        };
+        click(&mut m);
+        assert!(m.player.repeat == Repeat::One);
+        assert_eq!(
+            player::next_index(&m.player.queue, 0, m.player.repeat, false),
+            Some(0)
+        );
+        assert_eq!(
+            player::next_index(&m.player.queue, 0, m.player.repeat, true),
+            Some(1)
+        );
+        click(&mut m);
+        assert!(m.player.repeat == Repeat::Off);
+        assert!(m.player.radio.is_some());
+        assert_eq!(m.player.queue.len(), 2);
+    }
 
     #[test]
     fn volume_tracks_the_pointer_from_press_and_seek_waits_for_release() {

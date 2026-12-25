@@ -48,13 +48,28 @@ pub(super) fn surface(
     let mut mesh = Mesh::with_texture(texture.map_or(TextureId::default(), |t| t.0));
     let mut left = Vec::new();
     let mut right = Vec::new();
-    for row in 0..=STEPS {
-        // Cosine spacing keeps enough vertices near the rounded corners.
-        let y = -0.5 * (std::f32::consts::PI * row as f32 / STEPS as f32).cos();
-        let dy = (y.abs() * side - side * 0.5 + radius).max(0.);
-        let inset = radius - (radius * radius - dy * dy).max(0.).sqrt();
+    // Sample each quarter-circle by angle, independently of the perspective
+    // grid. Two segments per sqrt(pixel radius) bound chord error to 0.08 px
+    // before projection, even for small corners on a full-screen sleeve.
+    let radius = radius.clamp(0., side * 0.5);
+    let arc = (2. * (radius * ui.ctx().pixels_per_point()).sqrt()).ceil() as u32;
+    let r = radius / side;
+    let flat = 0.5 - r;
+    let middle = (2. * flat * STEPS as f32).ceil() as u32;
+    let rows = arc * 2 + middle;
+    for row in 0..=rows {
+        let end = row.min(rows - row);
+        let (y, half_width) = if end < arc {
+            let angle = std::f32::consts::FRAC_PI_2 * end as f32 / arc as f32;
+            let (sin, cos) = angle.sin_cos();
+            let sign = if row < arc { -1. } else { 1. };
+            (sign * (flat + r * cos), flat + r * sin)
+        } else {
+            let t = (row - arc) as f32 / middle.max(1) as f32;
+            ((2. * t - 1.) * flat, 0.5)
+        };
         for col in 0..=STEPS {
-            let x = (col as f32 / STEPS as f32 - 0.5) * (1. - 2. * inset / side);
+            let x = (2. * col as f32 / STEPS as f32 - 1.) * half_width;
             let unit = vec2(x, y);
             let pos = project(unit * side);
             let uv = texture.map_or(epaint::WHITE_UV, |(_, crop)| pos2(0.5, 0.5) + unit * crop);

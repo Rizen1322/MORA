@@ -94,7 +94,31 @@ impl Shell {
     }
 
     pub(crate) fn appearance_settings(&self) -> serde_json::Value {
-        serde_json::json!(&self.appearance)
+        // Distinguish an intentional reset from the untouched default layout
+        // saved automatically by Rust previews before desktop.json was read.
+        let mut saved = serde_json::json!(&self.appearance);
+        saved["nativeProfileVersion"] = serde_json::json!(1);
+        saved
+    }
+
+    pub(crate) fn desktop_appearance(
+        current: &serde_json::Value,
+        desktop: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        if !matches!(desktop["version"].as_u64(), Some(1 | 2)) {
+            return None;
+        }
+        let mut stock = appearance::Config::default();
+        stock.normalize();
+        if let Ok(mut existing) = serde_json::from_value::<appearance::Config>(current.clone()) {
+            existing.normalize();
+            if existing != stock {
+                return None;
+            }
+        }
+        Some(serde_json::json!(appearance::Config::from_desktop(
+            desktop
+        )?))
     }
 }
 
@@ -227,6 +251,7 @@ impl Mora {
         if cover > 0. || layer > 0. {
             self.full_player(ctx, cover, layer, queue);
         }
+        self.follow_block_link(ctx);
         resize(ctx);
     }
 
@@ -253,6 +278,7 @@ impl Mora {
                 self.titlebar(ui, sidebar, expanded);
             });
         TopBottomPanel::bottom("transport")
+            .show_separator_line(false)
             .exact_height(86.)
             .frame(Frame::NONE.fill(colors.bg))
             .show(ctx, |ui| {
@@ -264,13 +290,8 @@ impl Mora {
             .show_separator_line(false)
             .frame(Frame::NONE.fill(colors.bg))
             .show(ctx, |ui| {
-                let mut r = ui.max_rect();
-                ui.set_clip_rect(r);
-                // Clip labels while the rail animates. Icons stay anchored at the left.
-                if sidebar > 76. {
-                    r.set_width(232.);
-                }
-                self.sidebar(&mut ui.new_child(UiBuilder::new().max_rect(r)));
+                ui.set_clip_rect(ui.max_rect());
+                self.sidebar(ui);
             });
         if queue > 0. {
             let width = 350.;
@@ -474,19 +495,21 @@ impl Mora {
         let r = ui.max_rect();
         let p = r.min;
         let width = r.width() - 28.;
-        let compact = r.width() <= 76.;
+        let labels = ((width - 168.) / 36.).clamp(0., 1.);
+        let compact = labels == 0.;
         let short = ui.ctx().screen_rect().height() <= 900.;
         let item_height = if short { 38. } else { 44. };
-        let logo_x = if compact { 20. } else { 24. };
+        let openness = ((r.width() - 76.) / 156.).clamp(0., 1.);
+        let logo_x = 20. + 4. * openness;
         Image::new(include_image!("../../../web/public/logo-mark.png"))
-            .paint_at(ui, rect(p + vec2(logo_x, 6.), 36., 25.));
+            .paint_at(ui, rect(p + vec2(logo_x, 10.), 36., 25.));
         if !compact {
             line(
                 ui,
-                p + vec2(71., 19.),
+                p + vec2(71., 23.),
                 "MORA",
                 font("display", 18.),
-                colors.primary,
+                colors.primary.gamma_multiply(labels),
                 108.,
             );
         }
@@ -507,6 +530,9 @@ impl Mora {
                     ui.spacing_mut().item_spacing.y = 0.;
                     ui.add_space(if short { 1. } else { 12. });
                     for key in config.order.iter().filter(|key|config.visible(key)) {
+                        if compact && key.starts_with("custom-") {
+                            continue;
+                        }
                         let start = ui.cursor().min;
                         let frame = self.shell.appearance.frame(appearance::Area::Sidebar, key);
                         let bounds = rect(start, r.width(), frame.size(f32::INFINITY));
@@ -521,10 +547,10 @@ impl Mora {
                                 }else{
                                     let heading = row(ui, width, if short {30.} else {36.});
                                     if compact {
-                                        let p=heading.center()+vec2(14.,0.);
+                                        let p=heading.left_center()+vec2(38.,0.);
                                         ui.painter().hline(p.x-14. ..=p.x+14.,p.y,Stroke::new(1_f32,colors.line));
                                     } else {
-                                        medium(ui,heading.left_center()+vec2(26.,-4.),"ВАША МУЗЫКА",11.,colors.muted,width);
+                                        medium(ui,heading.left_center()+vec2(26.,-4.),"ВАША МУЗЫКА",11.,colors.muted.gamma_multiply(labels),width);
                                     }
                                     [
                                         ("",Page::Library,"Коллекция",icon::BOOKS),
@@ -539,7 +565,7 @@ impl Mora {
                                     let r = rect(row(ui,width,item_height+2.).min+vec2(14.,0.),width,item_height);
                                     if nav_button(ui,r,name,ico,active) {next=Some(page);}
                                     if item=="wave" && self.player.radio.is_some() {
-                                        let dot = if compact {r.right_top()+vec2(-7.,8.)}else{r.right_center()-vec2(16.,0.)};
+                                        let dot = (r.right_top()+vec2(-7.,8.)).lerp(r.right_center()-vec2(16.,0.),openness);
                                         let pulse = if !self.shell.reduced_motion && !self.player.paused {
                                             ui.input(|i| (i.time as f32 * 3.35).sin()+1.)
                                         }else{0.};
@@ -550,8 +576,9 @@ impl Mora {
                                 ui.add_space(if short {14.} else {22.});
                             }
                             "playlists" => {
+                                let heading = row(ui,width,48.*openness);
                                 if !compact {
-                                    let title = row(ui,width,48.).min + vec2(24.,23.);
+                                    let title = heading.left_center() + vec2(24.,-1.);
                                     medium(ui,title,"ПЛЕЙЛИСТЫ",11.,colors.muted,width-72.);
                                     if icon_button(ui,title + vec2(width - 77., 0.), "Импорт", icon::DOWNLOAD_SIMPLE,17.,false).clicked() {
                                         next=Some(Page::Import);
@@ -569,7 +596,7 @@ impl Mora {
                                     let resp = hit(ui,r,("pin",&item.id),&item.name);
                                     let k = motion::hover(&resp);
                                     ui.painter().rect_filled(r,10,if active {colors.accent.gamma_multiply(0.13)}else{colors.tint((14.*k) as u8)});
-                                    let p=r.min+vec2(if compact {4.}else{6.},7.);
+                                    let p=r.min+vec2(4.+2.*openness,7.);
                                     let cover=rect(p,40.,40.);
                                     ui.painter().rect_filled(cover,7,colors.card);
                                     glyph(ui,cover.center(),icon::PLAYLIST,20.,colors.muted);
@@ -591,7 +618,13 @@ impl Mora {
                                 }
                                 ui.add_space(22.);
                             }
-                            _=>{}
+                            _ => {
+                                if let Some(block) = self.shell.appearance.custom(key) {
+                                    let card = row(ui, width, block.height(ui, width)).translate(vec2(14., 0.));
+                                    block.draw(ui, card);
+                                    ui.add_space(10.);
+                                }
+                            }
                         };
                         let height = if frame.fixed_height {
                             let mut child = ui.new_child(UiBuilder::new().id_salt(key).max_rect(bounds));
@@ -639,7 +672,8 @@ impl Mora {
 
 fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
     let colors = palette(ui.ctx());
-    let compact = r.width() <= 48.;
+    let labels = ((r.width() - 168.) / 36.).clamp(0., 1.);
+    let compact = labels == 0.;
     let response = hit(ui, r, (name, ico), if compact { name } else { "" });
     response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, name));
     let hover = motion::hover(&response);
@@ -668,7 +702,7 @@ fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
             .rect_filled(bar, 2, colors.accent.gamma_multiply(selected));
     }
     if compact {
-        symbol(ui, r.center(), ico, 22., fg, active);
+        symbol(ui, r.left_center() + vec2(24., 0.), ico, 22., fg, active);
         return response.clicked();
     }
     symbol(ui, r.left_center() + vec2(23., 0.), ico, 22., fg, active);
@@ -677,7 +711,7 @@ fn nav_button(ui: &Ui, r: Rect, name: &str, ico: &str, active: bool) -> bool {
         r.left_center() + vec2(46., 0.),
         name,
         14.5,
-        fg,
+        fg.gamma_multiply(labels),
         r.width() - 60.,
     );
     response.clicked()

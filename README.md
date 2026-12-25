@@ -1,4 +1,4 @@
-> В ветке `native-rust` есть [нативная MORA для ПК](apps/desktop-rust/README.md). Для сборки и запуска достаточно Rust и системных библиотек. Node.js, Tauri, Electron и локальный сервер не нужны. Ниже описана стабильная версия.
+> [MORA для ПК](apps/desktop-rust/README.md) работает на Rust. Ветка [old-build](https://github.com/Rizen1322/MORA/tree/old-build) сохраняет исходники 0.5.24.
 
 <div align="center">
 
@@ -8,7 +8,7 @@
 
 **Музыкальный плеер с DJ-сведением (AutoMix), персональной «Моей волной» и Hi-Res аудиодвижком**
 
-*Desktop music player built with Tauri 2, Rust DSP engine, and 26 intelligent AutoMix DJ transitions*
+*Desktop music player built with Rust, egui, and 26 intelligent AutoMix DJ transitions*
 
 <p>
   <a href="https://github.com/Rizen1322/MORA/releases/latest">
@@ -18,7 +18,7 @@
     <img src="https://img.shields.io/github/downloads/Rizen1322/MORA/total?style=for-the-badge&color=2dd4bf&label=Downloads" alt="Downloads" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Tauri%202%20%2B%20Rust-Native%20Audio-f97316?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri 2 + Rust" />
+  <img src="https://img.shields.io/badge/Rust%20%2B%20egui-Native%20Audio-f97316?style=for-the-badge&logo=rust&logoColor=white" alt="Rust + egui" />
   <img src="https://img.shields.io/badge/UI-RU%20%2F%20EN-6366f1?style=for-the-badge" alt="Languages RU / EN" />
 </p>
 
@@ -36,7 +36,7 @@
 
 > [!TIP]
 > Готовый установщик для Windows (`MORA-Setup-<версия>.exe`) доступен в разделе **[GitHub Releases](https://github.com/Rizen1322/MORA/releases/latest)**.  
-> Внутри уже собраны **Node.js, Rust-аудиодвижок, декодеры и FFmpeg** — требуется только системный WebView2. Приложение проверяет размер и SHA-512 пакета перед обновлением.
+> Плеер работает без Node.js, Tauri, Electron и WebView2. В установщик входят FFmpeg и yt-dlp. Приложение проверяет размер и SHA-512 пакета перед обновлением.
 
 ---
 
@@ -148,8 +148,9 @@
 | --- | --- |
 | [`packages/core`](packages/core) | Pure TypeScript DSP/MIR-ядро: анализ ритма/тональности/громкости, планировщик `TransitionPlan`, 2-дековый микшер, 26 DJ Lab стилей, рекомендатель «Моей волны». |
 | [`apps/server`](apps/server) | Fastify + версионированная `node:sqlite` + worker threads: импорт, метаданные, авто-тегирование (MusicBrainz / YT Music), тексты, Last.fm / ListenBrainz, адаптеры каталогов и MCP-сервер. |
-| [`apps/web`](apps/web) | React + Vite + Zustand: единый интерфейс для Windows-окна и локальной сети, RU/EN i18n, редактор переходов и AudioWorklet-микшер для браузера. |
-| [`apps/desktop-tauri`](apps/desktop-tauri) | Оболочка Tauri 2 + WebView2, встроенный Node runtime (`apps/desktop-tauri/lib`), Discord RPC, автообновление и паковка единого установщика. |
+| [`apps/web`](apps/web) | React + Vite + Zustand: интерфейс для браузера и локальной сети, RU/EN i18n, редактор переходов и AudioWorklet-микшер для браузера. |
+| [`apps/desktop-rust`](apps/desktop-rust) | Нативная MORA на Rust, интерфейс egui, аудиодвижок, интеграции и обновления. |
+| [`apps/desktop-tauri`](apps/desktop-tauri) | Клиент 0.5.24 и проверка совместимости установщиков. |
 | `crates/` / `audio-rust` | Нативный аудиодвижок на Rust, декодер форматов и сетевой слой без GIL и задержек браузера. |
 
 > [!NOTE]
@@ -189,21 +190,19 @@ npm run typecheck     # проверка типов по всему моноре
 npm test              # полный набор тестов
 ```
 
-### Десктопный установщик для Windows (Tauri 2)
+### Нативный клиент для ПК
 
-Требуются **Rust (GNU toolchain)**, **CMake**, **LLVM/Clang** и **Node.js ≥ 22.13**. Подробная пошаговая инструкция — в [`apps/desktop-tauri/README.md`](apps/desktop-tauri/README.md).
+Установите стабильный Rust, компилятор C/C++ и CMake. [Системные зависимости и перенос профиля](apps/desktop-rust/README.md).
 
 ```bash
-npm run demo:tracks
-node apps/desktop/scripts/fetch-ytdlp.mjs
-node apps/desktop-tauri/unified-installer.mjs
+cargo build --release --locked --features discord-voice --manifest-path apps/desktop-rust/Cargo.toml
 ```
 
 ---
 
 ## 📚 Документация и релизы
 
-- **Сборка десктопа:** [`apps/desktop-tauri/README.md`](apps/desktop-tauri/README.md)
+- **Сборка десктопа** [`apps/desktop-rust/README.md`](apps/desktop-rust/README.md)
 - **Релизы и список изменений:** **[GitHub Releases](https://github.com/Rizen1322/MORA/releases)**
 
 ### 📱 Доступ с телефона и локальная сеть

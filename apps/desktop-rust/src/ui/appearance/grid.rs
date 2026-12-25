@@ -78,7 +78,9 @@ impl Config {
         self.frames.retain(|area, frames| {
             frames.retain(|key, f| {
                 f.normalize(*area);
-                *f != BlockFrame::default() && area.blocks().iter().any(|(id, _)| id == key)
+                *f != BlockFrame::default()
+                    && (area.blocks().iter().any(|(id, _)| id == key)
+                        || self.blocks.iter().any(|b| b.area == *area && b.id == *key))
             });
             !frames.is_empty()
         });

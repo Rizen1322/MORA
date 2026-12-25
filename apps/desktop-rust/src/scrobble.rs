@@ -26,6 +26,27 @@ enum Account {
     },
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn legacy_secret(lastfm: bool, data: &Value) -> Option<String> {
+    let field = |key: &str, max: usize| {
+        let value = data[key].as_str()?.trim();
+        (!value.is_empty() && value.len() <= max && value.bytes().all(|b| b.is_ascii_graphic()))
+            .then(|| value.to_owned())
+    };
+    let account = if lastfm {
+        Account::Lastfm {
+            key: field("apiKey", 128)?,
+            secret: field("apiSecret", 128)?,
+            session: field("sessionKey", 256)?,
+        }
+    } else {
+        Account::ListenBrainz {
+            token: field("token", 256)?,
+        }
+    };
+    serde_json::to_string(&account).ok()
+}
+
 impl Account {
     fn storage_key(&self) -> String {
         match self {
@@ -108,6 +129,20 @@ pub(crate) struct Service {
 }
 
 impl Service {
+    #[cfg(any(windows, test))]
+    pub(crate) fn install_migrated(&mut self, data: &str) -> bool {
+        let Ok(account) = serde_json::from_str::<Account>(data) else {
+            return false;
+        };
+        if matches!(account, Account::Lastfm { .. }) != self.lastfm {
+            return false;
+        }
+        self.account = Some(account);
+        self.enabled = false;
+        self.login.saved = true;
+        true
+    }
+
     fn new(lastfm: bool, saved: bool) -> Self {
         Self {
             lastfm,

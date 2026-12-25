@@ -2,6 +2,7 @@ use super::super::*;
 use super::BlockFrame;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+mod legacy;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -96,6 +97,8 @@ pub(in crate::ui) struct PlayerLayout {
     pub backdrop_reaction: u8,
     pub show_volume: bool,
     pub show_control_panel: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_room_overlay: Option<bool>,
     pub font_family: Typeface,
     pub accent: Option<String>,
 }
@@ -115,6 +118,7 @@ impl Default for PlayerLayout {
             backdrop_reaction: 65,
             show_volume: true,
             show_control_panel: true,
+            show_room_overlay: None,
             font_family: Typeface::Inherit,
             accent: None,
         }
@@ -128,6 +132,8 @@ pub(in crate::ui) struct AppStyle {
     pub radius: Option<u8>,
     pub glass_blur: Option<u8>,
     pub ambient_intensity: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_room_reactions: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -170,6 +176,8 @@ pub(in crate::ui) struct Config {
     pub wave: Placement,
     pub sidebar: Placement,
     pub dock: Placement,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<super::blocks::CustomBlock>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub frames: BTreeMap<Area, BTreeMap<String, BlockFrame>>,
     pub custom_vars: BTreeMap<String, String>,
@@ -189,6 +197,7 @@ impl Default for Config {
             wave: Placement::default(),
             sidebar: Placement::default(),
             dock: Placement::default(),
+            blocks: Vec::new(),
             frames: BTreeMap::new(),
             custom_vars: BTreeMap::new(),
             custom_css: String::new(),
@@ -288,6 +297,7 @@ impl Config {
     }
 
     pub fn normalize(&mut self) {
+        self.normalize_blocks();
         self.normalize_frames();
         self.version = 2;
         self.layout.cover_radius = self.layout.cover_radius.min(36);
@@ -296,16 +306,22 @@ impl Config {
         self.app.glass_blur = self.app.glass_blur.map(|r| r.min(32));
         self.app.ambient_intensity = self.app.ambient_intensity.map(|v| v.min(100));
         for (area, _) in Area::ALL {
+            let mut ids: Vec<_> = area
+                .blocks()
+                .iter()
+                .map(|(key, _)| key.to_string())
+                .collect();
+            ids.extend(
+                self.blocks
+                    .iter()
+                    .filter(|b| b.area == area)
+                    .map(|b| b.id.clone()),
+            );
             let (order, hidden) = self.parts(area);
             let mut keys = vec![];
-            for key in order
-                .iter()
-                .map(String::as_str)
-                .chain(area.blocks().iter().map(|(key, _)| *key))
-            {
-                if area.blocks().iter().any(|(id, _)| *id == key) && !keys.iter().any(|s| s == key)
-                {
-                    keys.push(key.to_string());
+            for key in order.iter().chain(&ids) {
+                if ids.contains(key) && !keys.contains(key) {
+                    keys.push(key.clone());
                 }
             }
             *order = keys;

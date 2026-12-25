@@ -35,7 +35,7 @@ impl Store {
                 item
             })
             .collect();
-        let data = json!({"items":items, "index":p.index,"position":p.pos,"repeat":p.repeat,
+        let data = json!({"entryVersion":2, "items":items, "index":p.index,"position":p.pos,"repeat":p.repeat,
             "shuffle":p.shuffled,"radio":p.radio.as_ref().filter(|r| !r.starting()).map(|r|&r.choice)});
         self.db.execute(
             "INSERT OR REPLACE INTO kv VALUES('queue',?)",
@@ -50,15 +50,37 @@ impl Store {
             let raw: Option<String> = db
                 .query_row("SELECT value FROM kv WHERE key='queue'", [], |r| r.get(0))
                 .optional()?;
-            if let Some(raw) = raw {
-                data = serde_json::from_str(&raw).unwrap_or_default();
+            if let Some(raw) = raw
+                && let Ok(saved) = serde_json::from_str::<Value>(&raw)
+                && saved["items"].is_array()
+            {
+                data = saved;
                 break;
             }
         }
         let Some(items) = data["items"].as_array() else {
             return Ok(());
         };
-        let known: HashMap<_, _> = library.iter().map(|t| (t.id.as_str(), t)).collect();
+        let mut known: HashMap<_, _> = library.iter().map(|t| (t.id.as_str(), t)).collect();
+        // Search and radio queue entries can have saved=0 and no play history.
+        let missing: Vec<_> = items
+            .iter()
+            .filter(|item| item["track"].is_null())
+            .filter_map(|item| item["trackId"].as_str())
+            .filter(|id| !known.contains_key(id))
+            .map(str::to_owned)
+            .collect();
+        let extra = if !missing.is_empty()
+            && let (Some(db), Some(dir)) = (&self.legacy, &self.dir)
+            && playlists::has_table(db, "tracks")?
+        {
+            library::read_legacy(db, dir, Some(&missing))?
+        } else {
+            Vec::new()
+        };
+        for t in &extra {
+            known.entry(&t.id).or_insert(t);
+        }
         let original: HashMap<_, _> = data["originalOrder"]
             .as_array()
             .into_iter()
@@ -74,18 +96,43 @@ impl Store {
             let Some(id) = item["trackId"].as_str() else {
                 continue;
             };
-            let Some(mut t) = known.get(id).copied().cloned().or_else(|| {
-                let t: Track = serde_json::from_value(item["track"].clone()).ok()?;
-                if matches!(&t.source,Source::File(path) if !path.is_file()) {
-                    return None;
-                }
-                (t.id == id).then_some(t)
-            }) else {
+            let Some(mut t) = known
+                .get(id)
+                .copied()
+                .cloned()
+                .or_else(|| {
+                    let t: Track = serde_json::from_value(item["track"].clone()).ok()?;
+                    if matches!(&t.source,Source::File(path) if !path.is_file()) {
+                        return None;
+                    }
+                    (t.id == id).then_some(t)
+                })
+                .or_else(|| crate::spotify::reference(id.strip_prefix("spotify:track:")?))
+            else {
                 continue;
             };
-            t.entry = serde_json::from_value(item["playlistEntry"].clone()).ok();
+            t.entry = serde_json::from_value::<library::Occurrence>(item["playlistEntry"].clone())
+                .ok()
+                .and_then(|mut entry| {
+                    // Earlier native previews saved raw positive ids for old
+                    // tracks and negated Spotify references.
+                    if data["entryVersion"].is_null() && !entry.playlist.starts_with("native:") {
+                        entry.id = if entry.id > 0 {
+                            playlists::legacy_id(entry.id)?
+                        } else {
+                            playlists::legacy_id(entry.id.checked_neg()?)? + 1
+                        };
+                    }
+                    Some(entry)
+                })
+                .or_else(|| {
+                    Some(library::Occurrence {
+                        playlist: item["sourcePlaylistId"].as_str()?.to_owned(),
+                        id: playlists::legacy_id(item["playlistEntryId"].as_i64()?)?,
+                    })
+                });
             t.heard = item["heard"] == true;
-            t.queued_by_user = item["queuedByUser"] == true;
+            t.queued_by_user = item["queuedByUser"] == true || item["origin"] == "user";
             if !t.available {
                 continue;
             }

@@ -197,7 +197,13 @@ impl Mora {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
-            Event::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Event::Quit => {
+                #[cfg(windows)]
+                {
+                    self.tray = None;
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            }
             _ => {}
         }
     }

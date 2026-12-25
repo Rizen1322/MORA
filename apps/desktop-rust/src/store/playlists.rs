@@ -4,7 +4,9 @@ use anyhow::{Context, ensure};
 use std::collections::HashMap;
 mod backup;
 pub(crate) use backup::Archive;
+mod legacy;
 mod order;
+pub(super) use legacy::legacy_id;
 
 #[derive(Clone, Default)]
 pub struct Playlist {
@@ -72,12 +74,18 @@ impl Store {
                 Ok(Playlist {
                     id: r.get(0)?,
                     name: r.get(1)?,
-                    native,
+                    // Regular playlists are editable. A legacy list is copied
+                    // into the native database on its first mutation.
+                    native: true,
                     count: r.get(2)?,
                     cover,
                 })
             })? {
-                lists.push(row?);
+                let list = row?;
+                if !native && (self.native_list(&list.id)? || self.deleted_list(&list.id)?) {
+                    continue;
+                }
+                lists.push(list);
             }
         }
         Ok(lists)
@@ -90,10 +98,14 @@ impl Store {
         if x.playlist != y.playlist || x.id == y.id || a.hash.is_empty() || b.hash.is_empty() {
             return Ok(None);
         }
-        let db = if x.playlist.starts_with("native:") {
-            &self.db
-        } else if let Some(db) = &self.legacy {
-            db
+        let (db, first, second) = if self.native_list(&x.playlist)? {
+            (&self.db, x.id, y.id)
+        } else if let Some(db) = &self.legacy
+            && x.id % 2 == 0
+            && y.id % 2 == 0
+            && !self.deleted_list(&x.playlist)?
+        {
+            (db, x.id / -2, y.id / -2)
         } else {
             return Ok(None);
         };
@@ -105,17 +117,27 @@ impl Store {
             SELECT id,track_id,lead(id) OVER w AS next_id,lead(track_id) OVER w AS next_track
             FROM playlist_tracks WHERE playlist_id=?1 WINDOW w AS (ORDER BY position,id))
             WHERE id=?2 AND track_id=?3 AND next_id=?4 AND next_track=?5)",
-            params![x.playlist, x.id, a.id, y.id, b.id],
+            params![x.playlist, first, a.id, second, b.id],
             |r| r.get::<_, bool>(0),
         )?;
-        Ok(matched.then(|| (x.playlist.clone(), x.id, y.id)))
+        Ok(matched.then(|| (x.playlist.clone(), first, second)))
     }
 
     pub fn recipe(&self, a: &Track, b: &Track) -> Result<Option<Value>> {
         let Some((id, x, y)) = self.adjacent(a, b)? else {
             return Ok(None);
         };
-        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+        for (db, legacy) in
+            std::iter::once((&self.db, false)).chain(self.legacy.iter().map(|db| (db, true)))
+        {
+            let (x, y) = if legacy && self.native_list(&id)? {
+                if x >= 0 || y >= 0 || x % 2 != 0 || y % 2 != 0 {
+                    continue;
+                }
+                (x / -2, y / -2)
+            } else {
+                (x, y)
+            };
             if !has_table(db, "transition_recipes")? {
                 continue;
             }
@@ -153,12 +175,14 @@ impl Store {
     }
 
     pub fn playlist_tracks(&self, list: &Playlist, tracks: &[Track]) -> Result<Vec<Track>> {
-        let db = if list.native {
+        let native = self.native_list(&list.id)?;
+        let db = if native {
             &self.db
         } else {
+            ensure!(!self.deleted_list(&list.id)?, "Плейлист удалён");
             self.legacy.as_ref().context("База плейлиста недоступна")?
         };
-        let mut query=db.prepare(if list.native {
+        let mut query=db.prepare(if native {
             "SELECT id,track_id,metadata FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id"
         }else{
             "SELECT id,track_id,NULL FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id"
@@ -178,7 +202,7 @@ impl Store {
             .filter(|(_, id, _)| !known.contains_key(id.as_str()))
             .map(|(_, id, _)| id.clone())
             .collect();
-        let extra = if !list.native && !missing.is_empty() {
+        let extra = if !native && !missing.is_empty() {
             library::read_legacy(db, self.dir.as_deref().unwrap(), Some(&missing))?
         } else {
             vec![]
@@ -217,11 +241,15 @@ impl Store {
             }
             t.entry = Some(Occurrence {
                 playlist: list.id.clone(),
-                id: item,
+                id: if native {
+                    item
+                } else {
+                    legacy_id(item).context("Неверный номер записи плейлиста")?
+                },
             });
             result.push(t);
         }
-        if !list.native && has_table(db, "spotify_playlist_tracks")? {
+        if !native && has_table(db, "spotify_playlist_tracks")? {
             let mut query = db.prepare(
                 "SELECT id,track_id FROM spotify_playlist_tracks WHERE playlist_id=? ORDER BY id",
             )?;
@@ -236,7 +264,7 @@ impl Store {
                 item.entry = Some(Occurrence {
                     playlist: list.id.clone(),
                     // The two tables have independent, positive row IDs.
-                    id: -row.get::<_, i64>(0)?,
+                    id: legacy_id(row.get(0)?).context("Неверный номер трека Spotify")? + 1,
                 });
                 result.push(item);
             }
@@ -251,12 +279,11 @@ impl Store {
         mut tracks: Vec<Track>,
     ) -> Result<String> {
         if let Some(list) = list {
-            let mut query = self
-                .db
-                .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?")?;
-            let existing = query
-                .query_map([&list.id], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+            let existing: HashSet<_> = self
+                .playlist_tracks(list, &[])?
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
             // Preserve repeats within the source, skip tracks already in the target.
             tracks.retain(|t| !existing.contains(&t.id));
             if tracks.is_empty() {
@@ -274,7 +301,7 @@ impl Store {
     ) -> Result<String> {
         let tx = self.db.unchecked_transaction()?;
         let id = if let Some(list) = list {
-            ensure!(list.native, "Исходный плейлист доступен только для чтения");
+            self.copy_for_edit(list)?;
             ensure!(
                 tx.execute(
                     "UPDATE playlists SET updated_at=? WHERE id=?",
@@ -313,8 +340,8 @@ impl Store {
     }
 
     pub fn change_playlist(&self, list: &Playlist, change: Change) -> Result<()> {
-        ensure!(list.native, "Исходный плейлист доступен только для чтения");
         let tx = self.db.unchecked_transaction()?;
+        self.copy_for_edit(list)?;
         match change {
             Change::Rename(name) => {
                 ensure!(!name.trim().is_empty(), "Введите название");
@@ -356,6 +383,12 @@ impl Store {
                     [&list.id],
                 )?;
                 tx.execute("DELETE FROM playlists WHERE id=?", [&list.id])?;
+                if !list.id.starts_with("native:") {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO kv VALUES('playlist.deleted:'||?, '1')",
+                        [&list.id],
+                    )?;
+                }
             }
         }
         tx.execute(

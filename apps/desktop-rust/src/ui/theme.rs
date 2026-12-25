@@ -1,4 +1,5 @@
 use super::*;
+mod artwork_cache;
 
 pub(super) const fn wash(a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(a, a, a, a)
@@ -28,6 +29,7 @@ pub(super) fn artwork(ui: &Ui, uri: &str, r: Rect) {
 }
 
 pub fn install_theme(ctx: &Context) {
+    artwork_cache::install(ctx);
     ctx.set_theme(Theme::Dark);
     let mut fonts = FontDefinitions::default();
     let mut fallback = fonts.families[&FontFamily::Proportional].clone();
@@ -444,11 +446,14 @@ fn paint_surface(ui: &Ui, r: Rect, art: Color32, dock: bool, studio: bool) {
         .corner_radius(corners)
         .paint_at(ui, bounds);
     if dock {
-        ui.painter().hline(
-            r.x_range().shrink(18.),
-            r.top(),
-            Stroke::new(1_f32, colors.line),
-        );
+        ui.painter()
+            .with_clip_rect(r.with_max_y(r.top() + f32::from(radius).max(1.)))
+            .rect_stroke(
+                r,
+                corners,
+                Stroke::new(1_f32, colors.line),
+                StrokeKind::Inside,
+            );
     } else {
         ui.painter().rect_stroke(
             r,
@@ -544,7 +549,7 @@ pub(super) fn solid_button(
     }
     let center = r.center();
     if text.is_empty() {
-        symbol(ui, center, ico, 20., c, true);
+        symbol(ui, center, ico, 20., c, ico != icon::ARROW_LEFT);
     } else if ico.is_empty() {
         let w = ui
             .painter()

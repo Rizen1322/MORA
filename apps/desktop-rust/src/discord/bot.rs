@@ -49,6 +49,13 @@ impl Bot {
         }
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn install_migrated(&mut self, token: String) {
+        self.token = Some(token);
+        self.remember = true;
+        self.login.saved = true;
+    }
+
     pub fn running(&self) -> bool {
         self.client.is_some()
     }

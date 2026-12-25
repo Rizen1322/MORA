@@ -8,6 +8,8 @@ mod folders;
 mod general;
 mod history;
 mod integrations;
+#[cfg(any(windows, test))]
+mod migration;
 mod mix;
 mod services;
 #[cfg(test)]

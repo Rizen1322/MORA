@@ -4,8 +4,8 @@ impl Store {
     /// Positions move, occurrence IDs stay attached to their tracks and
     /// transition recipes. Reject a stale or partial preview as a whole.
     pub(crate) fn reorder_playlist(&self, list: &Playlist, ids: &[i64]) -> Result<()> {
-        ensure!(list.native, "Исходный плейлист доступен только для чтения");
         let tx = self.db.unchecked_transaction()?;
+        self.copy_for_edit(list)?;
         let unique: HashSet<_> = ids.iter().collect();
         let count = tx.query_row(
             "SELECT count(*) FROM playlist_tracks WHERE playlist_id=?",

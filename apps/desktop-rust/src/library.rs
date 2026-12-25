@@ -84,6 +84,8 @@ pub struct Track {
     pub source: Source,
     #[serde(skip)]
     pub reaction: i8,
+    #[serde(default)]
+    pub explicit: bool,
     pub title: String,
     pub artist: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -129,6 +131,7 @@ impl Track {
             unsaved: false,
             entry: None,
             source,
+            explicit: false,
             title,
             album: String::new(),
             album_artist: String::new(),
@@ -161,33 +164,61 @@ impl Track {
         }
     }
 }
+pub(crate) fn profile_dir() -> Result<Option<PathBuf>, String> {
+    if std::env::var_os("MORA_DATA").is_some() {
+        return Ok(None);
+    }
+    if let Some(profile) = std::env::var_os("AUTOMIX_PROFILE_DIR").filter(|p| !p.is_empty()) {
+        return Ok(Some(profile.into()));
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        return crate::profile::choose(Path::new(&base)).map(Some);
+    }
+    let root = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::home_dir().map(|h| {
+                if cfg!(target_os = "macos") {
+                    h.join("Library/Application Support")
+                } else {
+                    h.join(".local/share")
+                }
+            })
+        });
+    let Some(base) = root else { return Ok(None) };
+    let stable = base.join("MORA");
+    #[cfg(target_os = "linux")]
+    if !stable.join("data/native.sqlite").is_file()
+        && !stable.join("data/automix.sqlite").is_file()
+        && !stable.join("desktop.json").is_file()
+        && !stable.join("desktop.json.bak").is_file()
+        && let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|p| p.join(".config")))
+        && config.join("MORA/data/automix.sqlite").is_file()
+    {
+        return Ok(Some(config.join("MORA")));
+    }
+    Ok(Some(stable))
+}
+
 pub fn data_dir() -> Result<Option<PathBuf>, String> {
     if let Some(dir) = std::env::var_os("MORA_DATA") {
         return Ok(Some(dir.into()));
     }
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
-        let root = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::home_dir().map(|h| {
-                    if cfg!(target_os = "macos") {
-                        h.join("Library/Application Support")
-                    } else {
-                        h.join(".local/share")
-                    }
-                })
-            });
-        return Ok(root.map(|path| path.join("MORA/data")));
+    let Some(profile) = profile_dir()? else {
+        return Ok(None);
     };
-    let profile = crate::profile::choose(Path::new(&base))?;
     let settings = crate::profile::read_settings(&profile)?;
-    Ok(Some(
-        settings["dataDir"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| profile.join("data")),
-    ))
+    Ok(Some(data_path(&profile, &settings)))
+}
+
+pub(crate) fn data_path(profile: &Path, settings: &serde_json::Value) -> PathBuf {
+    settings["dataDir"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| profile.join("data"))
 }
 
 pub const ANALYZER: &str = "am-analyzer-14";
@@ -299,7 +330,7 @@ fn legacy_rows(
          FROM tracks t
          LEFT JOIN track_bindings b ON ?3 AND b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
-         JOIN track_sources s ON s.id=(
+         LEFT JOIN track_sources s ON s.id=(
              SELECT id FROM track_sources WHERE track_id=m.id AND (path IS NOT NULL OR external_id IS NOT NULL)
              ORDER BY path IS NULL,id LIMIT 1)
          LEFT JOIN reactions r ON r.track_id=t.id
@@ -319,34 +350,28 @@ fn legacy_rows(
                 .get::<_, Option<String>>(16)?
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or_default();
-            let source = if let Some(path) = r.get::<_, Option<String>>(13)? {
-                Source::File(path.into())
-            } else if r.get::<_, String>(14)? == "spotify" {
-                let id: String = r.get(15)?;
-                Source::Spotify(if id.starts_with("spotify:") {
+            let path = r.get::<_, Option<String>>(13)?.filter(|s| !s.is_empty());
+            let provider = r.get::<_, Option<String>>(14)?;
+            let id = r.get::<_, Option<String>>(15)?.filter(|s| !s.is_empty());
+            let source = match (path, provider.as_deref(), id) {
+                (Some(path), _, _) => Source::File(path.into()),
+                (_, Some("spotify"), Some(id)) => Source::Spotify(if id.starts_with("spotify:") {
                     id
                 } else {
                     format!("spotify:track:{id}")
-                })
-            } else {
-                let kind = match r.get::<_, String>(14)?.as_str() {
-                    "youtube" => Catalog::YouTube,
-                    "soundcloud" => Catalog::SoundCloud,
-                    "subsonic" => Catalog::Subsonic,
-                    "yandex" => Catalog::Yandex,
-                    _ => return Ok(None),
-                };
-                let id: String = r.get(15)?;
-                Source::Remote(
-                    kind,
-                    if kind == Catalog::SoundCloud {
-                        id.trim_start_matches("soundcloud:tracks:").into()
-                    } else {
-                        id
-                    },
-                )
+                }),
+                (_, Some("youtube"), Some(id)) => Source::Remote(Catalog::YouTube, id),
+                (_, Some("soundcloud"), Some(id)) => Source::Remote(
+                    Catalog::SoundCloud,
+                    id.trim_start_matches("soundcloud:tracks:").into(),
+                ),
+                (_, Some("subsonic"), Some(id)) => Source::Remote(Catalog::Subsonic, id),
+                (_, Some("yandex"), Some(id)) => Source::Remote(Catalog::Yandex, id),
+                // Keep likes and playlist positions when an original source is missing.
+                _ => Source::File(PathBuf::new()),
             };
             let mut t = Track::new(r.get(0)?, source, r.get(1)?);
+            t.explicit = meta["explicit"] == true || meta["contentWarning"] == "explicit";
             if matches!(t.source, Source::Remote(Catalog::SoundCloud, _)) {
                 t.soundcloud_artist = meta["artistId"]
                     .as_str()
@@ -360,8 +385,8 @@ fn legacy_rows(
             t.album = r.get(3)?;
             t.album_artist = r.get(4)?;
             t.genre = r.get(5)?;
-            t.track_no = r.get(6)?;
-            t.disc_no = r.get(7)?;
+            t.track_no = r.get::<_, Option<i64>>(6)?.and_then(|v| v.try_into().ok());
+            t.disc_no = r.get::<_, Option<i64>>(7)?.and_then(|v| v.try_into().ok());
             t.cover = r
                 .get::<_, Option<String>>(8)?
                 .filter(|s| Path::new(s).file_name() == Some(s.as_ref()))
@@ -372,24 +397,25 @@ fn legacy_rows(
                         .filter(|url| url.starts_with("https://"))
                         .map(String::from)
                 });
-            t.plays = r.get(9)?;
+            t.plays = r.get::<_, i64>(9)?.clamp(0, u32::MAX as i64) as u32;
             t.duration = r.get(10)?;
             t.hash = r.get(11)?;
             t.cached = legacy_audio(dir, &t, &meta);
-            t.available = r.get::<_, String>(12)? == "ok";
-            t.reaction = r.get(17)?;
+            t.available = r.get::<_, String>(12)? == "ok"
+                && !matches!(&t.source,Source::File(p) if p.as_os_str().is_empty());
+            t.reaction = r.get::<_, i64>(17)?.signum() as i8;
             t.last_played = r.get(19)?;
             t.liked_at = r.get(20)?;
             t.unsaved = !r.get::<_, bool>(21)?;
-            t.year = r.get(22)?;
+            t.year = r.get::<_, Option<i64>>(22)?.and_then(|v| v.try_into().ok());
             t.added_at = r.get(23)?;
             t.features = r
                 .get::<_, Option<String>>(18)?
                 .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));
-            Ok(Some(t))
+            Ok(t)
         },
     )?;
-    rows.filter_map(Result::transpose).collect()
+    rows.collect()
 }
 
 pub const EXTENSIONS: &[&str] = &[
@@ -465,6 +491,9 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
                 .get_string(&lofty::tag::ItemKey::AlbumArtist)
                 .unwrap_or_default()
                 .into();
+            t.explicit = tag
+                .get_string(&lofty::tag::ItemKey::ParentalAdvisory)
+                .is_some_and(|s| matches!(s, "1" | "4") || s.eq_ignore_ascii_case("explicit"));
             t.genre = tag.genre().unwrap_or_default().into_owned();
             t.year = tag.year();
             t.track_no = tag.track();

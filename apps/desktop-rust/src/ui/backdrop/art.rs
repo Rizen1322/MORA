@@ -31,9 +31,8 @@ pub(in crate::ui) fn cover_uri<'a>(
         return Some(source.into());
     }
     // Only read the artwork cached by the authenticated cover loader.
-    let key = Id::new(source);
-    (ctx.data(|data| data.get_temp::<bool>(key)) == Some(true))
-        .then(|| format!("bytes://subsonic-{:x}", key.value()).into())
+    let url = format!("bytes://subsonic-{:x}", Id::new(source).value());
+    (ctx.data(|data| data.get_temp::<bool>(Id::new(&url))) == Some(true)).then(|| url.into())
 }
 
 // The default theme keeps its forest tint on colourful artwork, but on a

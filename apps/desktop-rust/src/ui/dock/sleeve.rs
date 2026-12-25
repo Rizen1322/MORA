@@ -300,3 +300,38 @@ fn placeholder_and_real_artwork_crossfade_even_after_an_early_handoff() {
     assert_eq!(state.layers(3., &a, None, false).1, 0.);
     assert_eq!(state.layers(3.2, &a, None, true).1, 1.);
 }
+
+#[test]
+fn full_cover_rounding_follows_the_projected_arc_at_any_radius() {
+    let ctx = Context::default();
+    for radius in [0., 8., 26., 128., 255.] {
+        let face = Sleeve::new(pos2(400., 400.), 640., Color32::BLACK)
+            .radius(radius)
+            .tilt(9.5, -9.5);
+        let out = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| face.reflect(ui, Vec2::ZERO, 1.));
+        });
+        let path = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Path(p) if p.closed => Some(&p.points),
+                _ => None,
+            })
+            .unwrap();
+        for sign in [vec2(1., 1.), vec2(1., -1.), vec2(-1., 1.), vec2(-1., -1.)] {
+            for i in 0..=90 {
+                let arc = Vec2::angled((i as f32).to_radians()) * radius;
+                let p = face.project(sign * (Vec2::splat(320. - radius) + arc));
+                assert!(
+                    path.windows(2).any(|line| {
+                        let v = line[1] - line[0];
+                        let t = (v.dot(p - line[0]) / v.length_sq()).clamp(0., 1.);
+                        p.distance(line[0] + v * t) < 0.2
+                    }),
+                    "radius {radius}, angle {i}"
+                );
+            }
+        }
+    }
+}

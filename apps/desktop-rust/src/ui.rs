@@ -12,6 +12,8 @@ mod preferences;
 mod room;
 mod shell;
 mod theme;
+#[cfg(windows)]
+pub(crate) mod tray;
 mod typefaces;
 pub use shell::Shell;
 pub use theme::install_theme;
@@ -108,8 +110,8 @@ impl Mora {
             {
                 return None;
             }
-            let key = Id::new(src);
-            let url = format!("bytes://subsonic-{:x}", key.value());
+            let url = format!("bytes://subsonic-{:x}", Id::new(src).value());
+            let key = Id::new(&url);
             match ui.data(|d| d.get_temp::<bool>(key)) {
                 Some(true) => return Some(url.into()),
                 Some(false) => {}

@@ -147,7 +147,7 @@ pub(crate) fn client() -> Result<Client> {
         .https_only(true)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(18))
-        .user_agent("MORA/0.1")
+        .user_agent(concat!("MORA/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }
 async fn send(request: RequestBuilder) -> Result<Response> {

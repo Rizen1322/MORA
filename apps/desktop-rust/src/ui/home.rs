@@ -110,7 +110,7 @@ pub(super) struct Home {
     likes: usize,
 }
 impl Home {
-    fn new(app: &Mora) -> Self {
+    fn new(app: &Mora, keep_mix: bool) -> Self {
         let mut home = Self {
             channel: app.choice.channel,
             connected: app.home_connected(),
@@ -171,7 +171,7 @@ impl Home {
             .take(16)
             .cloned()
             .collect();
-        if home.total != 0 && app.choice.channel == Channel::Own {
+        if !keep_mix && home.total != 0 && app.choice.channel == Channel::Own {
             home.mix = app.local_wave(&[], false);
             let mut ids = HashSet::new();
             home.mix
@@ -189,7 +189,7 @@ pub(super) fn album_artist(t: &Track) -> &str {
     }
 }
 
-fn blocks(place: &appearance::Placement) -> Vec<&'static str> {
+fn blocks(place: &appearance::Placement) -> Vec<&str> {
     let defaults = appearance::Area::Home.blocks();
     let mut keys = vec![];
     for key in place
@@ -198,18 +198,18 @@ fn blocks(place: &appearance::Placement) -> Vec<&'static str> {
         .map(String::as_str)
         .chain(defaults.iter().map(|(key, _)| *key))
     {
-        if let Some(&(known, _)) = defaults.iter().find(|(k, _)| *k == key)
+        if (defaults.iter().any(|(k, _)| *k == key) || key.starts_with("custom-"))
             && place.visible(key)
-            && !keys.contains(&known)
+            && !keys.contains(&key)
         {
-            keys.push(known);
+            keys.push(key);
         }
     }
     keys
 }
 
 impl Mora {
-    pub(super) fn home(&mut self, ui: &mut Ui) {
+    fn refresh_home(&mut self) {
         let stamp = (
             self.tracks.len(),
             self.history.len(),
@@ -219,11 +219,29 @@ impl Mora {
             || self.shell.home.channel != self.choice.channel
             || self.shell.home.connected != self.home_connected()
         {
-            self.shell.home = Home::new(self);
+            // A new history entry updates Recent and Top, but must not start
+            // another station or replace the recommendations under the pointer.
+            let keep_mix = self.shell.home_stamp.is_some()
+                && self.shell.home.channel == self.choice.channel
+                && self.shell.home.connected == self.home_connected()
+                && (!self.shell.home.mix.is_empty() || self.shell.home.pending.is_some());
+            let mut next = Home::new(self, keep_mix);
+            if keep_mix {
+                let old = &mut self.shell.home;
+                next.mix = std::mem::take(&mut old.mix);
+                next.pending = old.pending.take();
+                next.loaded = old.loaded;
+            }
+            self.shell.home = next;
             self.shell.home_stamp = Some(stamp);
         }
+    }
+
+    pub(super) fn home(&mut self, ui: &mut Ui) {
+        self.refresh_home();
         ui.spacing_mut().item_spacing.y = 0.;
-        let keys = blocks(&self.shell.appearance.home);
+        let place = self.shell.appearance.home.clone();
+        let keys = blocks(&place);
         let area = appearance::Area::Home;
         appearance::mark_grid(ui, area, ui.cursor().min.x, ui.available_width(), 12.);
         if self.shell.appearance.frames.contains_key(&area) {
@@ -327,7 +345,14 @@ impl Mora {
             "albums" => self.home_rail(ui, Shelf::Album),
             "forgotten" => self.home_rail(ui, Shelf::Forgotten),
             "import" => self.home_import(ui),
-            _ => {}
+            _ => {
+                if let Some(block) = self.shell.appearance.custom(key) {
+                    ui.add_space(18.);
+                    let r = row(ui, w, block.height(ui, w));
+                    block.draw(ui, r);
+                    ui.add_space(18.);
+                }
+            }
         }
     }
     fn home_import(&mut self, ui: &mut Ui) {
@@ -437,6 +462,39 @@ enum Shelf {
     Forgotten,
     Newest,
     Top,
+}
+
+#[test]
+fn history_refresh_preserves_for_you_and_an_inflight_station() {
+    let mut m = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
+    m.choice.channel = Channel::Yandex;
+    m.refresh_home();
+    let (tx, rx) = mpsc::channel();
+    m.shell.home.pending = Some(rx);
+    m.shell.home_stamp = Some((0, 1, 42));
+    m.refresh_home();
+    assert!(tx.send(Reply::Results(Ok(vec![]))).is_ok());
+    m.shell.home.pending = None;
+    m.shell.home.loaded = true;
+    m.shell.home.mix = vec![
+        Catalog::Yandex.track("4:2", "A").unwrap(),
+        Catalog::Yandex.track("3:2", "B").unwrap(),
+    ];
+    m.shell.home_stamp = Some((0, 2, 55));
+    m.refresh_home();
+    assert!(m.shell.home.loaded);
+    assert_eq!(
+        m.shell
+            .home
+            .mix
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+    m.choice.channel = Channel::Own;
+    m.refresh_home();
+    assert!(m.shell.home.mix.is_empty());
 }
 
 #[test]

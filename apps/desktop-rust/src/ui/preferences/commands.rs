@@ -277,6 +277,10 @@ impl Shell {
 
 impl Mora {
     pub(crate) fn commands_open(&self) -> bool {
+        #[cfg(any(windows, test))]
+        if self.migration.open {
+            return true;
+        }
         let state = &self.shell.prefs.commands;
         state.overlay.is_some() || state.editing.is_some() || self.shell.prefs.guide.is_some()
     }
@@ -297,6 +301,11 @@ impl Mora {
     pub(crate) fn command_palette(&mut self, ctx: &Context) {
         if self.shell.prefs.guide.is_some() {
             self.guide_panel(ctx);
+            return;
+        }
+        #[cfg(any(windows, test))]
+        if self.migration.open {
+            self.migration_dialog(ctx);
             return;
         }
         let cmd = &mut self.shell.prefs.commands;

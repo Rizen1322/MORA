@@ -603,3 +603,63 @@ fn voice_form_is_inline_responsive_and_never_renders_or_saves_the_token() {
     assert_eq!(saved["discordBot"]["volume"], 100);
     assert_eq!(saved["discordBot"]["savedToken"], false);
 }
+
+#[test]
+fn migration_dialog_keeps_an_explicit_choice_after_postponing_at_every_desktop_size() {
+    use crate::store::secrets::{Offer, Provider};
+    for (width, height) in [(900., 600.), (1240., 780.), (1440., 1040.)] {
+        let (ctx, mut app) = app();
+        for provider in [
+            Provider::Yandex,
+            Provider::Subsonic,
+            Provider::Lastfm,
+            Provider::ListenBrainz,
+            #[cfg(feature = "discord-voice")]
+            Provider::Discord,
+        ] {
+            app.migration.offers.push(Offer {
+                provider,
+                selected: provider == Provider::Yandex,
+                origin: "https://demo.invalid".into(),
+            });
+        }
+        app.migration.open = true;
+        assert!(app.commands_open());
+        let visible = rect(Pos2::ZERO, width, height);
+        let mut render = || {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(visible),
+                    ..Default::default()
+                },
+                |ctx| app.command_palette(ctx),
+            )
+        };
+        render();
+        let output = render();
+        for label in ["Подключения MORA 0.5.24", "Перенести выбранные", "Позже"]
+        {
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,Shape::Text(t)
+                if t.galley.text()==label && !t.galley.elided
+                && s.clip_rect.intersect(visible).contains_rect(t.visual_bounding_rect()))),
+                "{width}: {label}"
+            );
+        }
+        frame(&ctx, &mut app, 1096., vec![]);
+        click(&ctx, &mut app, "Позже");
+        assert!(!app.commands_open());
+        assert!(app.store.accounts.yandex.is_none() && !app.ya_login.saved);
+        app.open_sources();
+        frame(&ctx, &mut app, 1096., vec![]);
+        click(&ctx, &mut app, "Выбрать");
+        assert!(app.migration.open);
+        frame(&ctx, &mut app, 1096., vec![]);
+        frame(&ctx, &mut app, 1096., press(Key::Escape, Modifiers::NONE));
+        assert!(!app.commands_open());
+        assert!(app.store.accounts.yandex.is_none() && !app.ya_login.saved);
+    }
+}

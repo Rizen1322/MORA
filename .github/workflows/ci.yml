@@ -66,30 +66,17 @@ jobs:
       # Offline rendering of eight tracks can exceed 60s on shared runners.
       - run: npm test -- --maxWorkers=2 --testTimeout=180000
       - run: npm run build
-      - name: Build Tauri installer
-        run: node apps/desktop-tauri/package.mjs
-      - name: Test Tauri shell
-        run: cargo test --release --locked --manifest-path apps/desktop-tauri/src-tauri/Cargo.toml
-      - name: Verify packaged Tauri application
+      - name: Test native desktop and Discord voice
         env:
-          MORA_PACKAGED: '1'
-          MORA_BUILD_MODE: release
-        run: node apps/desktop-tauri/shell-smoke.mjs
-      - name: Build installer for the existing update channel
-        run: node apps/desktop-tauri/unified-installer.mjs
-      - name: Generate desktop installer SHA-256
-        shell: pwsh
-        run: |
-          $exe = Get-Item apps/desktop-tauri/dist-unified/MORA-Setup-*.exe | Select-Object -First 1
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash *$($exe.Name)" | Set-Content -NoNewline -Encoding ASCII "$($exe.FullName).sha256"
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: cargo test --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
+      - name: Build native desktop
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: cargo build --release --features discord-voice --locked --manifest-path apps/desktop-rust/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
-          name: MORA-desktop-installer
-          path: |
-            apps/desktop-tauri/dist-unified/MORA-Setup-*.exe
-            apps/desktop-tauri/dist-unified/MORA-Setup-*.exe.blockmap
-            apps/desktop-tauri/dist-unified/MORA-Setup-*.exe.sha256
-            apps/desktop-tauri/dist-unified/latest.yml
+          name: MORA-native-Windows
+          path: apps/desktop-rust/target/release/mora-native.exe
           if-no-files-found: error
           retention-days: 14

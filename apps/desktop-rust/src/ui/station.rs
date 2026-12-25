@@ -163,6 +163,16 @@ impl Mora {
             ((w - 16.) / 2.).round()
         };
         let yandex = self.choice.channel == Channel::Yandex;
+        let wave = appearance::Area::Wave;
+        let notes: Vec<_> = self
+            .shell
+            .appearance
+            .blocks
+            .iter()
+            .filter(|b| b.area == wave)
+            .cloned()
+            .collect();
+        let note = |id: &str| notes.iter().find(|b| b.id == id);
         let measure = |ui: &Ui, state: &catalog::yandex::tuning::Tuning, key: &str, width: f32| {
             let inside = width - 2. * pad;
             let side = (container * 0.18).clamp(72., 156.).min(inside * 0.43);
@@ -188,34 +198,33 @@ impl Mora {
                         }
                 }
                 "about" => 44. + details_progress * (if inside < 395. { 144. } else { 108. }),
-                _ => 0.,
+                _ => note(key).map_or(0., |b| b.height(ui, width)),
             }
         };
-        let wave = appearance::Area::Wave;
         if !narrow {
             appearance::mark_grid(ui, wave, ui.cursor().min.x, w, 16.);
         }
-        let custom = self.shell.appearance.frames.contains_key(&wave);
-        let mut cards = Vec::new();
-        if custom && narrow {
-            for key in place.order.iter().filter_map(|k| {
+        let custom = !notes.is_empty() || self.shell.appearance.frames.contains_key(&wave);
+        let keys = place
+            .order
+            .iter()
+            .filter(|k| place.visible(k))
+            .filter_map(|k| {
                 DEFAULT
                     .iter()
                     .copied()
-                    .find(|&id| k == id && place.visible(k))
-            }) {
+                    .find(|&id| k == id)
+                    .or_else(|| note(k).map(|b| b.id.as_str()))
+            });
+        let mut cards = Vec::new();
+        if custom && narrow {
+            for key in keys {
                 let frame = self.shell.appearance.frame(wave, key);
                 let h = frame.size(measure(ui, &self.tuning, key, w)).max(30.);
                 cards.push((cards.len(), vec![key], row(ui, w, h)));
                 ui.add_space(16.);
             }
         } else if custom {
-            let keys = place.order.iter().map(String::as_str).filter_map(|k| {
-                DEFAULT
-                    .iter()
-                    .copied()
-                    .find(|&default| k == default && place.visible(k))
-            });
             let (cells, h) =
                 self.shell
                     .appearance
@@ -295,7 +304,11 @@ impl Mora {
                         "about" => {
                             self.about_wave(ui, block.shrink2(vec2(pad, 0.)), details_progress)
                         }
-                        _ => {}
+                        _ => {
+                            if let Some(b) = note(key) {
+                                b.draw(ui, block);
+                            }
+                        }
                     }
                 };
                 if custom && (block.width() < min_w || block.height() < content_h) {

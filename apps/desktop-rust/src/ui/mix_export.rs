@@ -230,7 +230,12 @@ async fn transcode(input: &NamedTempFile, dest: &NamedTempFile, format: Format) 
         Format::M4a => ["aac", "-b:a", "256k", "-f", "ipod"],
         Format::Wav => unreachable!(),
     };
-    let mut ffmpeg = tokio::process::Command::new("ffmpeg");
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.join("resources/ffmpeg/ffmpeg.exe")))
+        .filter(|p| cfg!(windows) && p.is_file())
+        .unwrap_or_else(|| "ffmpeg".into());
+    let mut ffmpeg = tokio::process::Command::new(exe);
     #[cfg(windows)]
     ffmpeg.creation_flags(0x08000000);
     let status = ffmpeg

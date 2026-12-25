@@ -188,14 +188,18 @@ impl Mora {
             _ => (w * 0.038).clamp(30., 54.),
         };
         let waveform = self.shell.appearance.scrubber_style == appearance::Scrubber::Waveform;
-        let height = |key: &str| match key {
+        let height = |key: &str, width: f32| match key {
             "automix" => 36.,
             "scrubber" if waveform => 48.,
             "scrubber" => 34.,
             "transport" => 95.,
             "extras" => 55.,
             "next" => 84.,
-            _ => 0.,
+            _ => self
+                .shell
+                .appearance
+                .custom(key)
+                .map_or(0., |b| b.height(ui, width)),
         };
         let player = appearance::Area::Player;
         let width = (info_w - 2. * padding).max(1.);
@@ -204,7 +208,7 @@ impl Mora {
             .appearance
             .frame(player, "meta")
             .pixels(width, 8.);
-        let fixed = padding * 2. + blocks.iter().map(|k| height(k)).sum::<f32>();
+        let fixed = padding * 2. + blocks.iter().map(|k| height(k, width)).sum::<f32>();
         let top_margin = if small { 52. } else { 28. };
         let available = (h - 60.).max(380.);
         let reserve = if stacked && layout.show_cover {
@@ -242,8 +246,12 @@ impl Mora {
         let (cells, content_h) =
             self.shell
                 .appearance
-                .grid_rects(player, blocks, width, vec2(8., 0.), |key, _| {
-                    if key == "meta" { meta_h } else { height(key) }
+                .grid_rects(player, blocks, width, vec2(8., 0.), |key, w| {
+                    if key == "meta" {
+                        meta_h
+                    } else {
+                        height(key, w)
+                    }
                 });
         let panel_h = (content_h + padding * 2.).min(available);
         let cover_w = if columns {
@@ -369,7 +377,11 @@ impl Mora {
                             self.next_track(ui, r, i);
                         }
                     }
-                    _ => {}
+                    _ => {
+                        if let Some(block) = self.shell.appearance.custom(&key) {
+                            block.draw(ui, r);
+                        }
+                    }
                 }
             }
         };

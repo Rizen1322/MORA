@@ -18,6 +18,8 @@ mod spotify;
 mod store;
 mod transport;
 mod ui;
+#[cfg(any(windows, test))]
+mod update;
 mod wave;
 use eframe::egui::*;
 use library::Track;
@@ -45,6 +47,11 @@ enum Reply {
     Results(Result<Vec<Track>, String>),
 }
 struct Mora {
+    close_to_tray: bool,
+    #[cfg(windows)]
+    tray: Option<ui::tray::Tray>,
+    #[cfg(windows)]
+    updates: update::Updates,
     page: Page,
     shell: ui::Shell,
     instance: Option<instance::Instance>,
@@ -61,6 +68,8 @@ struct Mora {
     online_playlists: Vec<catalog::Playlist>,
     sc_next: Option<soundcloud::Cursor>,
     yandex_likes: Option<catalog::yandex::Likes>,
+    #[cfg(any(windows, test))]
+    migration: credentials::Migration,
     ya_login: credentials::Login,
     sc_login: credentials::Login,
     subsonic_login: credentials::Login,
@@ -137,6 +146,11 @@ impl Mora {
         }
         let discord_voice = discord::VoiceSettings::new(&settings["discordBot"]);
         let mut app = Self {
+            close_to_tray: settings["closeToTray"] != false,
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            updates: Default::default(),
             page: Page::Home,
             shell: ui::Shell::new(&store, &settings),
             instance: None,
@@ -155,6 +169,8 @@ impl Mora {
             online_playlists: vec![],
             sc_next: None,
             yandex_likes: None,
+            #[cfg(any(windows, test))]
+            migration: Default::default(),
             ya_login: credentials::Login::new(
                 "yandex",
                 settings["yandexAutoLogin"] == true,
@@ -197,6 +213,10 @@ impl Mora {
             ),
             status: String::new(),
         };
+        #[cfg(any(windows, test))]
+        {
+            app.migration = credentials::Migration::new(&app);
+        }
         if app.sp.restore {
             app.spotify_login(true);
         }
@@ -534,6 +554,8 @@ impl eframe::App for Mora {
         self.flush_history()
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        self.tray_events(ctx);
         self.media_keys(ctx);
         self.poll_folder_watch(ctx);
         self.poll_accounts();
@@ -606,6 +628,10 @@ impl eframe::App for Mora {
         if let Some(instance) = &self.instance {
             let mut temporary = vec![];
             for paths in instance.launches.try_iter() {
+                #[cfg(windows)]
+                if let Some(tray) = &mut self.tray {
+                    tray.restore();
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -678,7 +704,19 @@ impl eframe::App for Mora {
         {
             self.show_lyrics(!self.lyrics.open);
         }
+        if let Some(transport) = &mut self.transport {
+            transport.publish(&self.player);
+        }
+        self.discord.publish(&self.player);
+        #[cfg(windows)]
+        if self.tray.as_ref().is_some_and(|tray| tray.hidden) {
+            return;
+        }
         self.draw(ctx);
+        #[cfg(windows)]
+        if self.updates.poll(ctx) {
+            self.tray = None;
+        }
         if !self.shell.queue && !self.sound_open {
             self.lyrics.show(ctx, &self.store, &mut self.player);
         }
@@ -694,10 +732,6 @@ impl eframe::App for Mora {
         if !self.shell.editing() {
             self.command_palette(ctx);
         }
-        if let Some(transport) = &mut self.transport {
-            transport.publish(&self.player);
-        }
-        self.discord.publish(&self.player);
         if let Some(delay) = self.scrobbler.next_poll() {
             ctx.request_repaint_after(delay);
         }
@@ -754,6 +788,13 @@ fn main() -> eframe::Result {
             ui::install_theme(&cc.egui_ctx);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = Mora::new();
+            #[cfg(windows)]
+            {
+                app.tray = ui::tray::Tray::new(cc);
+                if update::Updates::installed() {
+                    app.updates.check();
+                }
+            }
             if let Some(owner) = &instance {
                 let _ = owner.wake.set(cc.egui_ctx.clone());
             }

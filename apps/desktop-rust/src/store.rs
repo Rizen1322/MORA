@@ -4,6 +4,8 @@ use crate::{
     library::{self, ANALYZER, Source, Track},
     wave::{Features, Play},
 };
+#[cfg(test)]
+mod legacy_profile;
 mod lyrics;
 mod playlists;
 mod queue;
@@ -12,6 +14,8 @@ pub(crate) use playlists::Archive;
 pub use playlists::{Change, Playlist};
 mod ratings;
 mod reviewed;
+#[cfg(any(windows, test))]
+pub(crate) mod secrets;
 pub mod smart;
 pub(crate) mod statistics;
 mod versions;
@@ -201,7 +205,7 @@ impl Store {
             if let Some(value) = reaction {
                 t.reaction = value
             }
-            t.plays += plays;
+            t.plays = t.plays.saturating_add(plays);
             t.last_played = t.last_played.max(last.unwrap_or_default());
             t.liked_at = t.liked_at.max(liked.unwrap_or_default());
             if let Some(summary) = summary.and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
@@ -298,10 +302,13 @@ impl Store {
                         }
                     }
                 }
+                upgrade::desktop(&mut settings, self.dir.as_deref());
                 return upgrade::folders(settings, self.legacy.as_ref());
             }
         }
-        upgrade::folders(json!({}), self.legacy.as_ref())
+        let mut settings = json!({});
+        upgrade::desktop(&mut settings, self.dir.as_deref());
+        upgrade::folders(settings, self.legacy.as_ref())
     }
 
     pub fn save_settings(&self, settings: &Value) -> Result<()> {

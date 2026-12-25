@@ -4,6 +4,18 @@ use crate::{Catalog, Mora};
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::sync::mpsc::{self, TryRecvError};
+#[cfg(any(windows, test))]
+mod migration;
+#[cfg(any(windows, test))]
+pub(crate) use migration::Migration;
+
+fn vault_entry(service: &str, path: &std::path::Path) -> keyring::Result<keyring::Entry> {
+    let user = format!(
+        "{service}-{:x}",
+        Sha256::digest(path.as_os_str().as_encoded_bytes())
+    );
+    keyring::Entry::new("MORA Desktop", &user)
+}
 pub async fn keychain<T: Send + 'static>(
     service: &'static str,
     action: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
@@ -12,11 +24,7 @@ pub async fn keychain<T: Send + 'static>(
         let path = crate::library::data_dir()
             .map_err(anyhow::Error::msg)?
             .context("Профиль MORA недоступен")?;
-        let user = format!(
-            "{service}-{:x}",
-            Sha256::digest(path.as_os_str().as_encoded_bytes())
-        );
-        Ok(action(keyring::Entry::new("MORA Desktop", &user)?)?)
+        Ok(action(vault_entry(service, &path)?)?)
     })
     .await?
     .context("Системное хранилище паролей недоступно")
@@ -98,6 +106,8 @@ impl Login {
 }
 impl Mora {
     pub fn poll_accounts(&mut self) {
+        #[cfg(any(windows, test))]
+        self.poll_migration();
         let accounts = &mut self.store.accounts;
         let mut stored = None;
         let yandex = self.ya_login.poll(&mut stored).and_then(|done| {

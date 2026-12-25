@@ -247,6 +247,16 @@ impl Mora {
                     Err(e) => self.player.error = e,
                 }
             }
+            #[cfg(windows)]
+            {
+                changed |= toggle(
+                    ui,
+                    "Сворачивать в трей при закрытии",
+                    "Музыка продолжит играть. Чтобы закрыть приложение, выберите «Выйти из MORA» в меню значка.",
+                    &mut self.close_to_tray,
+                    self.tray.is_some(),
+                );
+            }
             changed |= toggle(
                 ui,
                 "Свернуть боковое меню",
@@ -288,6 +298,12 @@ impl Mora {
             );
             if action(ui, "Версия", &version, "Скопировать", true) {
                 ui.ctx().copy_text(version);
+            }
+            #[cfg(windows)]
+            if crate::update::Updates::installed()
+                && action(ui, "Обновления", self.updates.message, "Проверить", true)
+            {
+                self.updates.check();
             }
         });
         group(ui, "Знакомство с MORA", |ui| {

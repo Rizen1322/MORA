@@ -61,6 +61,7 @@ fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
     };
     let id = id_string(&album["id"]).map_or_else(|| base.to_owned(), |a| format!("{base}:{a}"));
     let mut t = Catalog::Yandex.track(&id, v["title"].as_str()?)?;
+    t.explicit = v["explicit"] == true || v["contentWarning"] == "explicit";
     if let Some(version) = v["version"].as_str().filter(|s| !s.trim().is_empty()) {
         t.title = format!("{} ({version})", t.title);
     }
