@@ -15,6 +15,7 @@ pub struct Playback {
     pub queue: Vec<Track>,
     pub index: usize,
     pub paused: bool,
+    pub dormant: bool,
     pub pos: f32,
     pub volume: f32,
     pub spotify: Option<Spotify>,
@@ -39,6 +40,7 @@ impl Playback {
             queue: vec![],
             index: 0,
             paused: true,
+            dormant: false,
             pos: 0.,
             volume: settings["volume"].as_f64().unwrap_or(0.7).clamp(0., 1.) as f32,
             spotify: None,
@@ -78,7 +80,8 @@ impl Playback {
         matches!(self.current().map(|t| &t.source), Some(Source::Spotify(_)))
     }
     pub fn loading(&self) -> bool {
-        self.current().is_some()
+        !self.dormant
+            && self.current().is_some()
             && !self.streaming()
             && self.local.as_ref().is_none_or(audio::Session::loading)
     }
@@ -108,8 +111,9 @@ impl Playback {
     }
     fn halt(&mut self, reason: &'static str) {
         self.record(reason);
+        let dormant = std::mem::take(&mut self.dormant);
         self.local = None;
-        if self.streaming() {
+        if self.streaming() && !dormant {
             if let Some(sp) = self.spotify.as_ref().filter(|s| s.remote.is_some()) {
                 if reason == "skip" {
                     sp.control(Control::Pause(true));
@@ -149,17 +153,27 @@ impl Playback {
         self.auto_radio_checked = false;
         self.error.clear();
         self.pos = 0.;
+        self.play_at_cursor();
+    }
+    fn play_at_cursor(&mut self) {
+        self.dormant = false;
         self.paused = false;
         if self.streaming() {
             let result = match &mut self.spotify {
                 None => Err("Войдите в Spotify".to_string()),
                 Some(s) => s
-                    .load(&self.queue, index, self.volume)
+                    .load(
+                        &self.queue,
+                        self.index,
+                        self.volume,
+                        (self.pos * 1000.).round() as u32,
+                    )
                     .map_err(|e| e.to_string()),
             };
             if let Err(message) = result {
                 self.error = message;
-                self.stop();
+                self.dormant = true;
+                self.paused = true;
             }
         }
     }
@@ -202,6 +216,11 @@ impl Playback {
         if self.current().is_none() {
             return;
         }
+        if self.dormant {
+            self.error.clear();
+            self.play_at_cursor();
+            return;
+        }
         self.paused = !self.paused;
         self.clock = Instant::now();
         if let Some(session) = &self.local {
@@ -214,6 +233,10 @@ impl Playback {
     }
     pub fn seek(&mut self, pos: f32) {
         if self.loading() {
+            return;
+        }
+        if self.dormant {
+            self.pos = pos;
             return;
         }
         if let Some(session) = &mut self.local {
@@ -266,7 +289,7 @@ impl Playback {
     pub fn tick(&mut self, store: &Store, library: &mut [Track]) -> Option<usize> {
         let mut ended = self.spotify_tick();
         self.remote_tick();
-        if self.current().is_none() {
+        if self.current().is_none() || self.dormant {
             return None;
         }
         let now = Instant::now();

@@ -4,6 +4,7 @@ use crate::{
     library::{self, ANALYZER, Source, Track},
     wave::{Features, Play},
 };
+mod queue;
 mod ratings;
 use anyhow::Result;
 pub use ratings::REASONS;

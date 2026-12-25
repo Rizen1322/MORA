@@ -39,7 +39,13 @@ pub struct Spotify {
 }
 
 impl Spotify {
-    pub fn load(&mut self, queue: &[Track], index: usize, volume: f32) -> Result<()> {
+    pub fn load(
+        &mut self,
+        queue: &[Track],
+        index: usize,
+        volume: f32,
+        position_ms: u32,
+    ) -> Result<()> {
         if playable(&queue[index]).is_none() {
             bail!("Некорректный трек Spotify");
         }
@@ -48,11 +54,12 @@ impl Spotify {
             remote.command(Control::Load {
                 uris,
                 index: index - start,
+                position_ms,
             });
             return Ok(());
         }
         let native = self.native.as_mut().context(self.notice.clone())?;
-        native.load(queue, index, volume)
+        native.load(queue, index, volume, position_ms)
     }
     pub fn control(&self, cmd: Control) {
         if let Some(remote) = &self.remote {
@@ -222,7 +229,13 @@ impl Native {
         self.connect.is_some()
     }
 
-    pub fn load(&mut self, queue: &[Track], index: usize, volume: f32) -> Result<()> {
+    pub fn load(
+        &mut self,
+        queue: &[Track],
+        index: usize,
+        volume: f32,
+        position_ms: u32,
+    ) -> Result<()> {
         let Source::Spotify(uri) = &queue[index].source else {
             bail!("Неверный источник")
         };
@@ -236,6 +249,7 @@ impl Native {
                 uris,
                 LoadRequestOptions {
                     start_playing: true,
+                    seek_to: position_ms,
                     playing_track: Some(PlayingTrack::Index((index - start) as u32)),
                     ..Default::default()
                 },
@@ -249,7 +263,7 @@ impl Native {
         }
         self.volume(volume);
         self.queue_end = Some(index + 1);
-        self.player.load(id, true, 0);
+        self.player.load(id, true, position_ms);
         Ok(())
     }
     pub fn stop(&mut self) {

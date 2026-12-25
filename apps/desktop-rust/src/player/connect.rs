@@ -57,6 +57,8 @@ impl Playback {
     }
 
     fn change_spotify_item(&mut self, track: Track) {
+        self.dormant = false;
+        self.undo = None;
         if self.current().is_some_and(|t| t.source == track.source) {
             return;
         }

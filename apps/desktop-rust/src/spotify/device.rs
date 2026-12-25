@@ -19,7 +19,8 @@ pub struct Device {
     pub active: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Repeat {
     #[default]
     Off,
@@ -28,7 +29,11 @@ pub enum Repeat {
 }
 
 pub enum Control {
-    Load { uris: Vec<String>, index: usize },
+    Load {
+        uris: Vec<String>,
+        index: usize,
+        position_ms: u32,
+    },
     Pause(bool),
     Step(bool),
     Seek(u32),
@@ -77,10 +82,14 @@ impl Api {
 
     async fn send(&self, id: &str, cmd: Control) -> Result<()> {
         let (endpoint, param, body) = match cmd {
-            Control::Load { uris, index } => (
+            Control::Load {
+                uris,
+                index,
+                position_ms,
+            } => (
                 "play",
                 None,
-                Some(json!({"uris":uris,"offset":{"position":index}})),
+                Some(json!({"uris":uris,"offset":{"position":index},"position_ms":position_ms})),
             ),
             Control::Pause(p) => (if p { "pause" } else { "play" }, None, None),
             Control::Step(next) => (if next { "next" } else { "previous" }, None, None),

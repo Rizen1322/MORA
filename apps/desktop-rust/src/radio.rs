@@ -34,7 +34,7 @@ impl Channel {
         }
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Choice {
     pub channel: Channel,
     pub seed: Option<Track>,
@@ -261,7 +261,7 @@ impl Mora {
         self.player.unavailable(index, fallback);
     }
     pub fn refill_wave(&mut self) {
-        if self.player.current().is_none() {
+        if self.player.current().is_none() || self.player.dormant {
             return;
         }
         let left = self.player.queue.len().saturating_sub(self.player.index);

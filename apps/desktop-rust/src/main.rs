@@ -86,6 +86,9 @@ impl Mora {
                 tracks.push(t);
             }
         }
+        if let Err(e) = store.restore_queue(&mut player, &tracks) {
+            player.error = format!("Не удалось открыть очередь · {e}");
+        }
         let mut scan = audio::Scan::default();
         for track in &tracks {
             scan.enqueue(track);
@@ -293,6 +296,9 @@ impl Mora {
 impl eframe::App for Mora {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save_settings();
+        if let Err(e) = self.store.save_queue(&self.player, &self.tracks) {
+            eprintln!("Не удалось сохранить очередь · {e}");
+        }
         self.player.stop();
         self.flush_history()
     }

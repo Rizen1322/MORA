@@ -385,7 +385,7 @@ impl Session {
             while let Ok(update) = d.job.rx.try_recv() {
                 match update {
                     Update::Primed(pcm) | Update::Decoded(pcm) => {
-                        if pcm.growing() && slot != self.front {
+                        if pcm.growing() && (slot != self.front || position > 0.) {
                             continue;
                         }
                         if !pcm.growing() {
@@ -397,7 +397,9 @@ impl Session {
                             self.engine
                                 .load(slot, &d.token, pcm.clone(), d.gain(&self.settings));
                             if slot == self.front {
-                                self.engine.command(json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused}));
+                                let frame = (position * RATE as f32).round().max(0.) as usize;
+                                self.engine.command(json!({"cmd":"start","deck":slot,"token":d.token,"paused":paused,
+                                    "frame":if frame<pcm.frames {frame}else{0}}));
                             }
                         }
                         d.pcm = Some(pcm);

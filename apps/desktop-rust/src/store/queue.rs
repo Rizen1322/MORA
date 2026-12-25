@@ -1,0 +1,147 @@
+use super::*;
+use crate::{player::Playback, radio};
+use std::collections::{HashMap, HashSet};
+
+impl Store {
+    pub fn save_queue(&self, p: &Playback, library: &[Track]) -> Result<()> {
+        let known: HashSet<_> = library.iter().map(|t| t.id.as_str()).collect();
+        let items: Vec<_> = p
+            .queue
+            .iter()
+            .map(|t| {
+                let mut item = json!({"trackId":t.id});
+                if p.shuffled {
+                    item["rank"] = json!(t.original_index);
+                }
+                // Search results are playable without adding them to the library.
+                if !known.contains(t.id.as_str())
+                    || matches!(t.source, Source::File(_)) && t.id.starts_with("file:")
+                {
+                    item["track"] = json!(t);
+                }
+                item
+            })
+            .collect();
+        let data = json!({"items":items, "index":p.index,"position":p.pos,"repeat":p.repeat,
+            "shuffle":p.shuffled,"radio":p.radio.as_ref().map(|r|&r.choice)});
+        self.db.execute(
+            "INSERT OR REPLACE INTO kv VALUES('queue',?)",
+            [data.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn restore_queue(&self, p: &mut Playback, library: &[Track]) -> Result<()> {
+        let mut data = Value::Null;
+        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            let raw: Option<String> = db
+                .query_row("SELECT value FROM kv WHERE key='queue'", [], |r| r.get(0))
+                .optional()?;
+            if let Some(raw) = raw {
+                data = serde_json::from_str(&raw).unwrap_or_default();
+                break;
+            }
+        }
+        let Some(items) = data["items"].as_array() else {
+            return Ok(());
+        };
+        let known: HashMap<_, _> = library.iter().map(|t| (t.id.as_str(), t)).collect();
+        let original: HashMap<_, _> = data["originalOrder"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, e)| Some((e["entryId"].as_str()?, i)))
+            .collect();
+        let selected = data["index"].as_u64().unwrap_or(0) as usize;
+        let mut index = 0;
+        let mut position = 0.;
+        let mut queue = vec![];
+        for (i, item) in items.iter().enumerate() {
+            let Some(id) = item["trackId"].as_str() else {
+                continue;
+            };
+            let Some(mut t) = known.get(id).copied().cloned().or_else(|| {
+                let t: Track = serde_json::from_value(item["track"].clone()).ok()?;
+                if matches!(&t.source,Source::File(path) if !path.is_file()) {
+                    return None;
+                }
+                (t.id == id).then_some(t)
+            }) else {
+                continue;
+            };
+            if !t.available {
+                continue;
+            }
+            t.original_index = item["rank"]
+                .as_u64()
+                .map(|n| n as usize)
+                .or_else(|| original.get(item["entryId"].as_str()?).copied());
+            if i < selected {
+                index += 1;
+            }
+            if i == selected {
+                position = data["position"].as_f64().unwrap_or(0.).max(0.) as f32;
+                if !position.is_finite() || (t.duration > 0. && position >= t.duration) {
+                    position = 0.;
+                }
+            }
+            queue.push(t);
+        }
+        if queue.is_empty() {
+            return Ok(());
+        }
+        p.index = index.min(queue.len() - 1);
+        p.queue = queue;
+        p.pos = position;
+        p.repeat = serde_json::from_value(data["repeat"].clone()).unwrap_or_default();
+        p.shuffled = data["shuffle"] == true;
+        p.radio = serde_json::from_value(data["radio"].clone())
+            .ok()
+            .map(radio::Session::new);
+        // A saved queue is inert until the user presses play, including for online providers.
+        p.dormant = true;
+        p.paused = true;
+        Ok(())
+    }
+}
+
+#[test]
+fn restored_queue_keeps_cursor_and_duplicates_without_a_session_or_credentials() {
+    let store = Store::open(None).unwrap();
+    let mut p = Playback::new(&Value::Null);
+    let mut t = Track::new(
+        "x".into(),
+        Source::Spotify("spotify:track:fixture".into()),
+        "test".into(),
+    );
+    t.duration = 30.;
+    p.queue = vec![t.clone(), t.clone()];
+    p.index = 1;
+    p.pos = 12.25;
+    p.repeat = crate::spotify::Repeat::One;
+    store.save_queue(&p, &[]).unwrap();
+    let mut fresh = Playback::new(&Value::Null);
+    store.restore_queue(&mut fresh, &[]).unwrap();
+    assert!(fresh.dormant && fresh.paused && !fresh.loading());
+    assert_eq!(fresh.repeat, p.repeat);
+    assert_eq!(fresh.index, 1);
+    assert_eq!(fresh.queue.len(), 2);
+    assert_eq!(fresh.pos, 12.25);
+    fresh.tick(&store, &mut []);
+    assert!(fresh.local.is_none() && fresh.spotify.is_none());
+    fresh.toggle();
+    assert!(fresh.dormant && fresh.error.contains("Spotify"));
+    store
+        .db
+        .execute(
+            "UPDATE kv SET value=? WHERE key='queue'",
+            [
+                json!({"items":[{"trackId":"gone"},{"trackId":"x"}],"index":1,"position":17.5})
+                    .to_string(),
+            ],
+        )
+        .unwrap();
+    store.restore_queue(&mut fresh, &[t]).unwrap();
+    assert_eq!((fresh.index, fresh.pos), (0, 17.5));
+}
