@@ -118,11 +118,65 @@ async fn details(c: &Client, accounts: &Accounts, ids: &[String]) -> Result<Vec<
     .await?;
     Ok(links::ordered(ids, rows(&v)))
 }
+async fn user_id(c: &Client, accounts: &Accounts) -> Result<String> {
+    let status = result(api(c, accounts, reqwest::Method::GET, "account/status")?).await?;
+    let uid = id_string(&status["account"]["uid"]).context("Нет профиля Яндекс Музыки")?;
+    ensure!(uid.len() <= 20 && links::number(&uid), "Неверный профиль");
+    Ok(uid)
+}
+
+pub struct Playlist {
+    pub url: String,
+    pub name: String,
+    pub count: u64,
+}
+
+fn playlists_from(uid: &str, data: &Value) -> Result<Vec<Playlist>> {
+    let items = data
+        .as_array()
+        .filter(|v| v.len() <= 1000)
+        .context("Не удалось получить плейлисты Яндекса")?;
+    Ok(items
+        .iter()
+        .filter_map(|row| {
+            let id = id_string(&row["kind"])?;
+            let title = row["title"].as_str()?.trim();
+            (links::number(&id) && !title.is_empty()).then(|| Playlist {
+                url: format!("https://music.yandex.ru/users/{uid}/playlists/{id}"),
+                name: title.chars().take(120).collect(),
+                count: row["trackCount"].as_u64().unwrap_or_default(),
+            })
+        })
+        .collect())
+}
+
+pub async fn playlists(accounts: &Accounts) -> Result<Vec<Playlist>> {
+    let c = client()?;
+    let uid = user_id(&c, accounts).await?;
+    let data = result(api(
+        &c,
+        accounts,
+        reqwest::Method::GET,
+        &format!("users/{uid}/playlists/list"),
+    )?)
+    .await?;
+    playlists_from(&uid, &data)
+}
+
+#[test]
+fn own_playlist_links_are_numeric_and_keep_service_order() {
+    let data = json!([{"kind":7,"title":"Первый","trackCount":8},{"kind":"1/..","title":"Invalid"},{"kind":"3","title":"Второй","trackCount":4}]);
+    let lists = playlists_from("82", &data).unwrap();
+    assert_eq!(lists.len(), 2);
+    assert_eq!(lists[0].name, "Первый");
+    assert_eq!(lists[0].count, 8);
+    assert_eq!(lists[1].url, "https://music.yandex.ru/users/82/playlists/3");
+    assert!(playlists_from("82", &Value::Null).is_err());
+}
+
 pub async fn favorites(accounts: &Accounts) -> Result<Vec<Track>> {
     let c = client()?;
-    let status = result(api(&c, accounts, reqwest::Method::GET, "account/status")?).await?;
-    let uid = id_string(&status["account"]["uid"]).context("Нет профиля Яндекс Музыки")?;
-    ensure!(uid.bytes().all(|b| b.is_ascii_digit()), "Неверный профиль");
+    let uid = user_id(&c, accounts).await?;
     let likes = result(api(
         &c,
         accounts,

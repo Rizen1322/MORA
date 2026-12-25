@@ -188,6 +188,7 @@ impl Mora {
             if kind == Catalog::Yandex {
                 self.feedback.reset();
                 self.tuning = Default::default();
+                self.yandex_playlists.clear();
             }
             self.pending = None;
             self.results.clear();
@@ -229,6 +230,15 @@ impl Mora {
                     self.request()
                 }
                 ui.menu_button("Яндекс", |ui| {
+                    if ui.button("Мои плейлисты").clicked() {
+                        self.yandex_library();
+                        ui.close_menu();
+                    }
+                    if !self.results.is_empty() && ui.button("Сохранить список в MORA").clicked()
+                    {
+                        self.lists.new_playlist(self.results.clone());
+                        ui.close_menu();
+                    }
                     if ui
                         .checkbox(
                             &mut self.feedback.enabled,

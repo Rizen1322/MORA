@@ -271,6 +271,24 @@ impl Mora {
                                 if spotify {
                                     self.spotify_collections(ui);
                                 }
+                                if self.page == Page::Online(Catalog::Yandex)
+                                    && !self.yandex_playlists.is_empty()
+                                {
+                                    for list in &self.yandex_playlists {
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                format!("{}  ·  {}", list.name, list.count),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.query = list.url.clone();
+                                            self.request();
+                                            break;
+                                        }
+                                    }
+                                    return;
+                                }
                                 self.content(ui);
                                 if spotify
                                     && self.pending.is_none()

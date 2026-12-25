@@ -31,6 +31,7 @@ enum Page {
     Queue,
 }
 enum Reply {
+    YandexPlaylists(Result<Vec<catalog::yandex::Playlist>, String>),
     Spotify(Result<spotify::Page, String>, bool),
     Results(Result<Vec<Track>, String>),
 }
@@ -47,6 +48,7 @@ struct Mora {
     choice: radio::Choice,
     yandex_login: Option<mpsc::Receiver<catalog::yandex::Login>>,
     yandex_code: Option<(String, String)>,
+    yandex_playlists: Vec<catalog::yandex::Playlist>,
     ya_login: credentials::Login,
     sc_login: credentials::Login,
     tuning: catalog::yandex::tuning::Tuning,
@@ -129,6 +131,7 @@ impl Mora {
             },
             yandex_login: None,
             yandex_code: None,
+            yandex_playlists: vec![],
             ya_login: credentials::Login::new(
                 "yandex",
                 settings["yandexAutoLogin"] == true,
@@ -264,6 +267,7 @@ impl Mora {
         }
         self.page = page;
         self.lists.view = Default::default();
+        self.yandex_playlists.clear();
         self.results.clear();
         self.query.clear();
         self.filter.clear();
@@ -280,6 +284,22 @@ impl Mora {
             self.request();
         }
     }
+    fn yandex_library(&mut self) {
+        let accounts = self.store.accounts.clone();
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.query.clear();
+        self.results.clear();
+        self.yandex_playlists.clear();
+        self.status = "Загрузка плейлистов…".into();
+        tokio::spawn(async move {
+            let loaded = catalog::yandex::playlists(&accounts)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Reply::YandexPlaylists(loaded));
+        });
+    }
+
     fn request(&mut self) {
         if self.pending.is_some() {
             return;
@@ -303,6 +323,7 @@ impl Mora {
             return;
         }
         let Page::Online(kind) = page else { return };
+        self.yandex_playlists.clear();
         self.status = "Загрузка…".into();
         let query = self.query.clone();
         let accounts = self.store.accounts.clone();
@@ -345,6 +366,13 @@ impl Mora {
         *slot = None;
         self.status.clear();
         match reply {
+            Reply::YandexPlaylists(Ok(lists)) => {
+                if lists.is_empty() {
+                    self.status = "Нет плейлистов".into()
+                }
+                self.yandex_playlists = lists;
+            }
+            Reply::YandexPlaylists(Err(message)) => self.status = message,
             Reply::Spotify(Ok(items), more) => self.show_spotify(items, more),
             Reply::Spotify(Err(message), _) => self.status = message,
             Reply::Results(Ok(mut items)) => {
