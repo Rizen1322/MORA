@@ -1,0 +1,375 @@
+use super::{Api, api::Access};
+use crate::library::{Source, Track};
+use anyhow::{Context, Result, bail, ensure};
+use librespot_core::SpotifyUri;
+use reqwest::Method;
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Kind {
+    #[default]
+    Track,
+    Album,
+    Artist,
+    Playlist,
+    Show,
+    Episode,
+}
+pub const KINDS: [(Kind, &str); 6] = [
+    (Kind::Track, "Треки"),
+    (Kind::Album, "Альбомы"),
+    (Kind::Artist, "Артисты"),
+    (Kind::Playlist, "Плейлисты"),
+    (Kind::Show, "Подкасты"),
+    (Kind::Episode, "Выпуски"),
+];
+impl Kind {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Playlist => "playlist",
+            Self::Album => "album",
+            Self::Artist => "artist",
+            Self::Show => "show",
+            Self::Episode => "episode",
+        }
+    }
+    fn playable(self) -> bool {
+        matches!(self, Self::Track | Self::Episode)
+    }
+}
+
+// Only validated IDs are ever used to construct an API path.
+fn link(query: &str) -> Option<(Kind, &str)> {
+    let path = query.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let (kind, id) = if let Some(rest) = path.strip_prefix("spotify:") {
+        rest.split_once(':')?
+    } else {
+        let path = path.strip_prefix("https://open.spotify.com/")?;
+        let path = if path.starts_with("intl-") || path.starts_with("embed/") {
+            path.split_once('/')?.1
+        } else {
+            path
+        };
+        path.split_once('/')?
+    };
+    if id.len() != 22 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    KINDS
+        .iter()
+        .find(|(k, _)| k.path() == kind)
+        .map(|(k, _)| (*k, id))
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum View {
+    #[default]
+    Saved,
+    Playlists,
+    Albums,
+    Artists,
+    Shows,
+    Recent,
+    Top,
+    Search(Kind, String),
+    Open(String),
+    Releases(String),
+}
+impl View {
+    pub fn query(kind: Kind, text: &str) -> Self {
+        let text = text.trim();
+        if text.is_empty() {
+            Self::Saved
+        } else if let Some((kind, id)) = link(text) {
+            Self::Open(format!("spotify:{}:{id}", kind.path()))
+        } else {
+            Self::Search(kind, text.into())
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Collection {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub cover: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub struct Cursor {
+    path: String,
+    kind: Kind,
+    parent: Option<Collection>,
+}
+#[derive(Default)]
+pub struct Page {
+    pub tracks: Vec<Track>,
+    pub collections: Vec<Collection>,
+    pub next: Option<Cursor>,
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+fn artists(value: &Value) -> String {
+    value["artists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["name"].as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+fn cover(value: &Value) -> Option<String> {
+    let images = value["images"].as_array()?;
+    images
+        .iter()
+        .filter_map(|im| {
+            let url = im["url"].as_str()?.strip_prefix("https://")?;
+            let host = url.split('/').next()?;
+            (host.ends_with(".scdn.co")
+                || host.ends_with(".spotifycdn.com")
+                || host.ends_with(".spotify.com"))
+            .then(|| {
+                (
+                    im["width"].as_u64().unwrap_or(300).abs_diff(300),
+                    format!("https://{url}"),
+                )
+            })
+        })
+        .min_by_key(|(size, _)| *size)
+        .map(|(_, url)| url)
+}
+
+pub(super) fn track(value: &Value, parent: Option<&Collection>) -> Option<Track> {
+    let uri = value["uri"].as_str()?;
+    let (kind, _) = link(uri)?;
+    if !kind.playable()
+        || !SpotifyUri::from_uri(uri).ok()?.is_playable()
+        || value["is_local"] == true
+        || value["is_playable"] == false
+    {
+        return None;
+    }
+    let album = if kind == Kind::Episode {
+        &value["show"]
+    } else {
+        &value["album"]
+    };
+    let mut t = Track::new(
+        uri.into(),
+        Source::Spotify(uri.into()),
+        value["name"].as_str()?.into(),
+    );
+    t.duration = value["duration_ms"].as_u64()? as f32 / 1000.;
+    t.album = album["name"]
+        .as_str()
+        .or_else(|| parent.map(|p| p.name.as_str()))
+        .unwrap_or_default()
+        .into();
+    t.artist = if kind == Kind::Episode {
+        t.album.clone()
+    } else {
+        artists(value)
+    };
+    t.album_artist = artists(album);
+    t.track_no = value["track_number"]
+        .as_u64()
+        .and_then(|n| n.try_into().ok());
+    t.disc_no = value["disc_number"]
+        .as_u64()
+        .and_then(|n| n.try_into().ok());
+    t.cover = cover(album)
+        .or_else(|| cover(value))
+        .or_else(|| parent.and_then(|p| p.cover.clone()));
+    Some(t)
+}
+
+fn collection(value: &Value) -> Option<Collection> {
+    let uri = value["uri"].as_str()?;
+    let (kind, _) = link(uri)?;
+    let description = match kind {
+        Kind::Album => artists(value),
+        Kind::Artist => "Артист".into(),
+        Kind::Playlist => value["owner"]["display_name"]
+            .as_str()
+            .unwrap_or("Плейлист")
+            .into(),
+        Kind::Show => text(value, "publisher").into(),
+        _ => return None,
+    };
+    Some(Collection {
+        uri: uri.into(),
+        name: value["name"].as_str()?.into(),
+        description,
+        cover: cover(value),
+    })
+}
+
+fn page(data: &Value, kind: Kind, parent: Option<Collection>) -> Result<Page> {
+    let mut page = Page::default();
+    let items = data
+        .as_array()
+        .or_else(|| data["items"].as_array())
+        .context("В ответе Spotify нет списка")?;
+    for item in items {
+        let value = item
+            .get("item")
+            .or_else(|| item.get(kind.path()))
+            .or_else(|| item.get("track"))
+            .unwrap_or(item);
+        if kind.playable() {
+            if let Some(t) = track(value, parent.as_ref()) {
+                page.tracks.push(t);
+            }
+        } else if let Some(c) = collection(value) {
+            page.collections.push(c);
+        }
+    }
+    page.next = data["next"].as_str().map(|path| Cursor {
+        path: path.into(),
+        kind,
+        parent,
+    });
+    Ok(page)
+}
+impl Api {
+    pub async fn browse(&self, view: &View, cursor: Option<Cursor>) -> Result<Page> {
+        if let Some(c) = cursor {
+            let data = self.get(&c.path, &[]).await?;
+            let items = data.get(format!("{}s", c.kind.path())).unwrap_or(&data);
+            return page(items, c.kind, c.parent);
+        }
+        let limited = &[("limit", "50")];
+        let (kind, path) = match view {
+            View::Saved => (Kind::Track, "me/tracks"),
+            View::Playlists => (Kind::Playlist, "me/playlists"),
+            View::Albums => (Kind::Album, "me/albums"),
+            View::Shows => (Kind::Show, "me/shows"),
+            View::Top => (Kind::Track, "me/top/tracks"),
+            View::Recent => (Kind::Track, "me/player/recently-played"),
+            View::Artists => {
+                let data = self
+                    .get("me/following", &[("type", "artist"), ("limit", "50")])
+                    .await?;
+                return page(&data["artists"], Kind::Artist, None);
+            }
+            View::Search(kind, q) => {
+                let data = self
+                    .get(
+                        "search",
+                        &[("type", kind.path()), ("q", q), ("limit", "10")],
+                    )
+                    .await?;
+                return page(&data[format!("{}s", kind.path())], *kind, None);
+            }
+            View::Open(uri) | View::Releases(uri) => {
+                let (kind, id) = link(uri).context("Неверная ссылка Spotify")?;
+                let path = format!("{}s/{id}", kind.path());
+                match kind {
+                    Kind::Playlist => {
+                        let response = self.get(&format!("{path}/items"), limited).await;
+                        let data = match response {
+                            Err(e)
+                                if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) =>
+                            {
+                                self.get(&format!("{path}/tracks"), limited).await?
+                            }
+                            other => other?,
+                        };
+                        return page(&data, Kind::Track, None);
+                    }
+                    Kind::Artist => {
+                        if !matches!(view, View::Releases(_)) {
+                            let data = self.get(&format!("{path}/top-tracks"), &[]).await;
+                            match data {
+                                Ok(v)
+                                    if v["tracks"].as_array().is_some_and(|ts| !ts.is_empty()) =>
+                                {
+                                    return page(&v["tracks"], Kind::Track, None);
+                                }
+                                Err(e) if !e.is::<Access>() => return Err(e),
+                                _ => {}
+                            }
+                        }
+                        return page(
+                            &self.get(&format!("{path}/albums"), limited).await?,
+                            Kind::Album,
+                            None,
+                        );
+                    }
+                    _ => {}
+                }
+                let data = self.get(&path, &[]).await?;
+                if kind.playable() {
+                    let t = track(&data, None).context("Этот трек недоступен в Spotify")?;
+                    return Ok(Page {
+                        tracks: vec![t],
+                        ..Default::default()
+                    });
+                }
+                let sub = if kind == Kind::Album {
+                    Kind::Track
+                } else {
+                    Kind::Episode
+                };
+                return page(&data[format!("{}s", sub.path())], sub, collection(&data));
+            }
+        };
+        page(&self.get(path, limited).await?, kind, None)
+    }
+
+    pub async fn set_saved(&self, uri: &str, save: bool) -> Result<()> {
+        let (kind, id) = link(uri).context("Неверный трек Spotify")?;
+        ensure!(kind.playable(), "Неверный трек Spotify");
+        let method = if save { Method::PUT } else { Method::DELETE };
+        let mut url = self.url("me/library")?;
+        url.query_pairs_mut().append_pair("uris", uri);
+        match self.request(method.clone(), url, None).await {
+            Err(e) if matches!(e.downcast_ref::<Access>(), Some(Access::Missing)) => {
+                let mut url = self.url(&format!("me/{}s", kind.path()))?;
+                url.query_pairs_mut().append_pair("ids", id);
+                self.request(method, url, None).await?;
+            }
+            result => {
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn radio(&self, seed: Option<&Track>, offset: usize) -> Result<Vec<Track>> {
+        let mut pool = vec![];
+        let mut contributors = vec![View::Saved, View::Top, View::Recent];
+        if let Some(artist) = seed
+            .map(|t| t.artist.split(',').next().unwrap_or("").trim())
+            .filter(|a| !a.is_empty())
+        {
+            contributors.insert(0, View::Search(Kind::Track, format!("artist:\"{artist}\"")));
+        }
+        let mut last_error = None;
+        for view in contributors {
+            let response = if view == View::Saved && offset >= 50 {
+                let start = (offset / 50 * 50).to_string();
+                self.get("me/tracks", &[("offset", &start), ("limit", "50")])
+                    .await
+                    .and_then(|v| page(&v, Kind::Track, None))
+            } else {
+                self.browse(&view, None).await
+            };
+            match response {
+                Ok(items) => pool.extend(items.tracks),
+                Err(e) if e.is::<Access>() => last_error = Some(e),
+                Err(e) if pool.is_empty() => return Err(e),
+                Err(_) => break,
+            }
+        }
+        if pool.is_empty() {
+            if let Some(e) = last_error {
+                return Err(e);
+            }
+            bail!("Spotify не вернул треки для волны");
+        }
+        Ok(pool)
+    }
+}

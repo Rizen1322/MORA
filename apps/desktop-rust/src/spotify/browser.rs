@@ -1,0 +1,202 @@
+use super::{Collection, Cursor, Kind, Page as Items, Spotify, View};
+use crate::{Mora, Page, Reply, library::Source};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use tokio::task::JoinHandle;
+
+struct Login {
+    task: JoinHandle<()>,
+    answer: Receiver<Result<Spotify, String>>,
+}
+impl Drop for Login {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[derive(Default)]
+pub struct Browser {
+    pub kind: Kind,
+    pub current: View,
+    pub previous: Vec<View>,
+    pub collections: Vec<Collection>,
+    pub cursor: Option<Cursor>,
+    pub remember: bool,
+    pub restore: bool,
+    login: Option<Login>,
+    mutation: Option<Receiver<Result<String, String>>>,
+}
+impl Browser {
+    pub fn new(restore: bool) -> Self {
+        Self {
+            remember: restore,
+            restore,
+            ..Default::default()
+        }
+    }
+    pub fn logging_in(&self) -> bool {
+        self.login.is_some()
+    }
+    pub fn busy(&self) -> bool {
+        self.logging_in() || self.mutation.is_some()
+    }
+}
+impl Mora {
+    pub fn spotify_login(&mut self, restore: bool) {
+        if self.sp.busy() {
+            return;
+        }
+        self.status = if restore {
+            "Вход в Spotify…"
+        } else {
+            "Завершите вход в браузере"
+        }
+        .into();
+        let (remember, volume) = (self.sp.remember, self.player.volume);
+        let (tx, answer) = mpsc::channel();
+        let task = tokio::spawn(async move {
+            let result = super::login(restore, remember, volume)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+        self.sp.login = Some(Login { task, answer });
+    }
+    pub fn spotify_logout(&mut self) {
+        if self.player.streaming() {
+            self.player.stop();
+        }
+        self.pending = None;
+        self.sp = Browser::default();
+        self.query.clear();
+        self.results.clear();
+        self.status.clear();
+        self.save_settings();
+        if let Some(sp) = self.player.spotify.take() {
+            let (tx, rx) = mpsc::channel();
+            self.sp.mutation = Some(rx);
+            tokio::spawn(async move {
+                let _ = tx.send(
+                    sp.api
+                        .logout()
+                        .await
+                        .map(|_| String::new())
+                        .map_err(|_| "Не удалось удалить токен из системного хранилища".into()),
+                );
+            });
+        }
+    }
+
+    pub fn spotify_save(&mut self, source: &Source, add: bool) {
+        let Source::Spotify(uri) = source else { return };
+        let Some(sp) = &self.player.spotify else {
+            self.player.error = "Войдите в Spotify".into();
+            return;
+        };
+        if self.sp.mutation.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let api = sp.api.clone();
+        let uri = uri.clone();
+        self.sp.mutation = Some(rx);
+        tokio::spawn(async move {
+            let _ = tx.send(
+                api.set_saved(&uri, add)
+                    .await
+                    .map(|_| {
+                        if add {
+                            "Сохранено в Spotify"
+                        } else {
+                            "Убрано из Spotify"
+                        }
+                        .into()
+                    })
+                    .map_err(|e| e.to_string()),
+            );
+        });
+    }
+
+    pub fn poll_spotify(&mut self) {
+        if let Some(rx) = &self.sp.mutation {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                result => {
+                    self.sp.mutation = None;
+                    match result {
+                        Ok(Ok(message)) => {
+                            if self.page == Page::Spotify {
+                                if self.sp.current == View::Saved && self.player.spotify.is_some() {
+                                    self.browse_spotify(View::Saved, false, false);
+                                } else {
+                                    self.status = message;
+                                }
+                            }
+                        }
+                        Ok(Err(message)) => self.player.error = message,
+                        _ => self.player.error = "Соединение с Spotify прервано".into(),
+                    }
+                }
+            }
+        }
+        let Some(login) = &self.sp.login else { return };
+        let reply = match login.answer.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(_) => Err("Вход в Spotify прерван".into()),
+            Ok(reply) => reply,
+        };
+        self.sp.login = None;
+        match reply {
+            Ok(sp) => {
+                self.sp.restore = sp.remembered;
+                self.player.spotify = Some(sp);
+                self.save_settings();
+                if self.page == Page::Spotify {
+                    self.request();
+                }
+            }
+            Err(error) => {
+                if self.page == Page::Spotify {
+                    self.status = error;
+                } else {
+                    self.player.error = error;
+                }
+            }
+        }
+    }
+    pub fn browse_spotify(&mut self, view: View, more: bool, push: bool) {
+        let Some(sp) = &self.player.spotify else {
+            return;
+        };
+        let api = sp.api.clone();
+        if !more {
+            if push && self.sp.current != view {
+                self.sp.previous.push(self.sp.current.clone());
+            }
+            self.sp.current = view.clone();
+            self.sp.collections.clear();
+            self.results.clear();
+            self.sp.cursor = None;
+        }
+        let cursor = self.sp.cursor.clone();
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.status = "Загрузка…".into();
+        tokio::spawn(async move {
+            let result = api.browse(&view, cursor).await.map_err(|e| e.to_string());
+            let _ = tx.send(Reply::Spotify(result, more));
+        });
+    }
+    pub fn show_spotify(&mut self, mut items: Items, more: bool) {
+        self.apply_local_state(&mut items.tracks);
+        if !more {
+            self.results.clear();
+            self.sp.collections.clear();
+        }
+        self.sp.cursor = items.next;
+        self.results.extend(items.tracks);
+        self.sp.collections.extend(items.collections);
+        if self.results.is_empty() && self.sp.collections.is_empty() {
+            self.status = "Ничего не найдено".into();
+        }
+    }
+}

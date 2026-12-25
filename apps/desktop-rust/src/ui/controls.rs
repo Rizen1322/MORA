@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 pub(super) enum Action {
     React(i8),
+    SpotifySave(bool),
     Enqueue,
     Station(bool),
     Save,
@@ -39,6 +40,10 @@ pub(super) fn actions(ui: &mut Ui, t: &Track) -> Option<Action> {
     );
     item("В конец очереди", Action::Enqueue);
     item("В медиатеку", Action::Save);
+    if matches!(t.source, Source::Spotify(_)) {
+        item("Сохранить в Spotify", Action::SpotifySave(true));
+        item("Убрать из Spotify", Action::SpotifySave(false));
+    }
     item("Радио по треку", Action::Station(false));
     if !t.artist.is_empty() && !matches!(t.source, Source::Remote(Catalog::Yandex, _)) {
         item("Радио по артисту", Action::Station(true));
@@ -48,6 +53,7 @@ pub(super) fn actions(ui: &mut Ui, t: &Track) -> Option<Action> {
 impl Mora {
     pub(super) fn apply_action(&mut self, mut t: Track, action: Action) {
         match action {
+            Action::SpotifySave(add) => self.spotify_save(&t.source, add),
             Action::React(value) => {
                 let skip = value < 0
                     && self.player.radio.is_some()

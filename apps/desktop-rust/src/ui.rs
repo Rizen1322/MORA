@@ -1,5 +1,6 @@
 use super::*;
 mod controls;
+mod service;
 use egui_phosphor::regular as icon;
 const BG: Color32 = Color32::from_rgb(12, 13, 15);
 const PANEL: Color32 = Color32::from_rgb(18, 19, 22);
@@ -231,48 +232,32 @@ impl Mora {
                             ui.colored_label(Color32::LIGHT_RED, &self.player.error);
                         }
                         if spotify {
-                            ui.horizontal(|ui| {
-                                if self.player.spotify.is_none() {
-                                    if ui
-                                        .add_enabled(
-                                            self.pending.is_none() && self.login.is_none(),
-                                            Button::new(
-                                                RichText::new("Войти в Spotify")
-                                                    .color(BG)
-                                                    .size(16.),
-                                            )
-                                            .fill(MINT)
-                                            .corner_radius(16)
-                                            .min_size(vec2(166., 40.)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.request()
-                                    }
-                                    ui.label("Требуется Premium");
-                                } else if ui
-                                    .add_enabled(
-                                        self.pending.is_none() && self.login.is_none(),
-                                        Button::new("Выйти"),
-                                    )
-                                    .clicked()
-                                {
-                                    if self.player.streaming() {
-                                        self.player.stop()
-                                    }
-                                    self.player.spotify = None;
-                                    self.results.clear();
-                                    self.status.clear();
-                                    self.query.clear();
-                                }
-                                ui.label(&self.status);
-                            });
+                            self.spotify_controls(ui);
                             ui.add_space(16.);
                         }
                         ScrollArea::vertical()
-                            .id_salt(title)
+                            .id_salt((
+                                title,
+                                if spotify {
+                                    format!("{:?}", self.sp.current)
+                                } else {
+                                    String::new()
+                                },
+                            ))
                             .auto_shrink([false, false])
-                            .show(ui, |ui| self.content(ui));
+                            .show(ui, |ui| {
+                                if spotify {
+                                    self.spotify_collections(ui);
+                                }
+                                self.content(ui);
+                                if spotify
+                                    && self.pending.is_none()
+                                    && self.sp.cursor.is_some()
+                                    && ui.button("Показать ещё").clicked()
+                                {
+                                    self.browse_spotify(self.sp.current.clone(), true, false);
+                                }
+                            });
                     });
             });
     }

@@ -1,196 +1,287 @@
+//! Spotify audio stays in the authenticated player. No Spotify audio files
+//! are passed to MORA's decoder, analyser, cache or transition renderer.
+mod api;
+mod browser;
+pub use browser::Browser;
+mod auth;
+mod catalog;
 use crate::library::{Source, Track};
+use anyhow::{Context, Result, bail};
+pub use api::Api;
+pub use catalog::{Collection, Cursor, KINDS, Kind, Page, View};
+use librespot_connect::{ConnectConfig, LoadRequest, LoadRequestOptions, PlayingTrack, Spirc};
 use librespot_core::{
-    SpotifyUri, authentication::Credentials, config::SessionConfig, session::Session,
+    SpotifyUri,
+    authentication::Credentials,
+    config::{DeviceType, SessionConfig},
+    session::Session,
 };
-use librespot_oauth::{OAuthClientBuilder, OAuthToken};
+use librespot_metadata::audio::{AudioItem, UniqueFields};
 use librespot_playback::{
     audio_backend,
+    config::{Bitrate, PlayerConfig},
     mixer::{Mixer, softmixer::SoftMixer},
     player::{Player, PlayerEventChannel},
 };
-use serde_json::Value;
 use std::{sync::Arc, time::Duration};
+use tokio::time::timeout;
 
 pub struct Spotify {
-    pub player: Arc<Player>,
-    pub mixer: SoftMixer,
+    pub api: Api,
+    pub native: Option<Native>,
+    pub remembered: bool,
+    pub notice: String,
+}
+
+pub struct Native {
+    player: Arc<Player>,
+    mixer: Arc<SoftMixer>,
     pub events: PlayerEventChannel,
-    pub token: Arc<tokio::sync::Mutex<OAuthToken>>,
+    connect: Option<Spirc>,
+    pub device_id: String,
+    // None means the phone, rather than a MORA queue, owns this context.
+    pub queue_end: Option<usize>,
+    pub active: bool,
 }
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-fn oauth() -> Result<librespot_oauth::OAuthClient> {
-    Ok(OAuthClientBuilder::new(
-        &SessionConfig::default().client_id,
-        "http://127.0.0.1:5588/login",
-        vec![
-            "streaming",
-            "user-library-read",
-            "user-read-private",
-            "playlist-read-private",
-        ],
-    )
-    .open_in_browser()
-    .build()?)
+pub async fn login(restore: bool, remember: bool, volume: f32) -> Result<Spotify> {
+    let (api, remembered) = Api::login(restore, remember).await?;
+    let token = api.access().await?;
+    let native = Native::new(&token, volume).await.ok();
+    let mut notices = Vec::new();
+    if remember && !remembered {
+        notices.push("Вход только на этот сеанс. Хранилище паролей недоступно.");
+    }
+    match &native {
+        None => notices
+            .push("Каталог подключён. Для звука на этом компьютере проверьте сеть и Premium."),
+        Some(n) if !n.connected() => {
+            notices.push("Spotify Connect недоступен. Работает локальный плеер.")
+        }
+        _ => {}
+    }
+    Ok(Spotify {
+        api,
+        native,
+        remembered,
+        notice: notices.join(" "),
+    })
 }
-pub async fn login() -> Result<Spotify> {
-    let config = SessionConfig::default();
-    let client = oauth()?;
-    let token = tokio::task::spawn_blocking(move || client.get_access_token()).await??;
+
+fn components(volume: f32) -> Result<(Native, Session)> {
+    let config = SessionConfig {
+        autoplay: Some(false),
+        ..Default::default()
+    };
+    let device_id = config.device_id.clone();
     let session = Session::new(config, None);
-    session
-        .connect(Credentials::with_access_token(&token.access_token), false)
-        .await?;
-    let mixer = SoftMixer::open(Default::default())?;
-    let backend = audio_backend::find(Some("rodio".into())).ok_or("Rodio unavailable")?;
+    let mixer = Arc::new(SoftMixer::open(Default::default())?);
+    mixer.set_volume((volume * 65535.) as u16);
+    let backend = audio_backend::find(Some("rodio".into())).context("Нужен аудиовыход")?;
     let player = Player::new(
-        librespot_playback::config::PlayerConfig {
+        PlayerConfig {
             position_update_interval: Some(Duration::from_millis(500)),
+            bitrate: Bitrate::Bitrate320,
+            normalisation: true,
             ..Default::default()
         },
-        session,
+        session.clone(),
         mixer.get_soft_volume(),
         move || backend(None, Default::default()),
     );
     let events = player.get_player_event_channel();
-    Ok(Spotify {
-        player,
-        mixer,
-        events,
-        token: Arc::new(tokio::sync::Mutex::new(token)),
-    })
+    Ok((
+        Native {
+            player,
+            mixer,
+            events,
+            connect: None,
+            device_id,
+            queue_end: None,
+            active: false,
+        },
+        session,
+    ))
 }
 
-fn link(query: &str) -> Option<(&str, &str)> {
-    let (kind, id) = if let Some(rest) = query.strip_prefix("spotify:") {
-        rest.split_once(':')?
-    } else {
-        query
-            .strip_prefix("https://open.spotify.com/")?
-            .split('?')
-            .next()?
-            .split_once('/')?
-    };
-    (matches!(kind, "track" | "playlist" | "album")
-        && id.len() == 22
-        && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then_some((kind, id))
-}
-pub async fn search(
-    credentials: Arc<tokio::sync::Mutex<OAuthToken>>,
-    query: String,
-) -> Result<Vec<Track>> {
-    let token = {
-        let mut token = credentials.lock().await;
-        if token.expires_at <= std::time::Instant::now() + Duration::from_secs(30) {
-            let mut updated = oauth()?.refresh_token_async(&token.refresh_token).await?;
-            if updated.refresh_token.is_empty() {
-                updated.refresh_token = token.refresh_token.clone()
-            }
-            *token = updated;
-        }
-        token.access_token.clone()
-    };
-    let resource = link(query.trim());
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()?;
-    let saved = query.trim().is_empty();
-    let request = if let Some((kind, id)) = resource {
-        let suffix = match kind {
-            "track" => "",
-            "playlist" => "/items",
-            _ => "/tracks",
-        };
-        client.get(format!("https://api.spotify.com/v1/{kind}s/{id}{suffix}"))
-    } else if saved {
-        client
-            .get("https://api.spotify.com/v1/me/tracks")
-            .query(&[("limit", "50")])
-    } else {
-        client.get("https://api.spotify.com/v1/search").query(&[
-            ("q", query.trim()),
-            ("type", "track"),
-            ("limit", "10"),
-        ])
-    };
-    let json: Value = request
-        .bearer_auth(token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    if matches!(resource, Some(("track", _))) {
-        return Ok(track(&json).into_iter().collect());
-    }
-    let items = if saved || resource.is_some() {
-        &json["items"]
-    } else {
-        &json["tracks"]["items"]
-    };
-    Ok(items
-        .as_array()
-        .ok_or("Missing tracks")?
+fn context(queue: &[Track], index: usize) -> (usize, Vec<String>) {
+    // Limit the remote context, and never leak a path or another provider's ID.
+    let start = queue[..index]
         .iter()
-        .filter_map(|item| {
-            track(
-                item.get("track")
-                    .or_else(|| item.get("item"))
-                    .unwrap_or(item),
-            )
+        .rposition(|t| !matches!(t.source, Source::Spotify(_)))
+        .map_or(0, |i| i + 1)
+        .max(index.saturating_sub(10));
+    let uris = queue[start..]
+        .iter()
+        .take(index - start + 81)
+        .map_while(|t| {
+            if let Source::Spotify(uri) = &t.source {
+                Some(uri.clone())
+            } else {
+                None
+            }
         })
-        .collect())
+        .collect();
+    (start, uris)
 }
 
-fn track(value: &Value) -> Option<Track> {
-    let uri = value["uri"].as_str()?;
-    if !matches!(SpotifyUri::from_uri(uri), Ok(SpotifyUri::Track { .. })) {
-        return None;
+impl Native {
+    async fn new(token: &str, volume: f32) -> Result<Self> {
+        let config = ConnectConfig {
+            name: "MORA".into(),
+            device_type: DeviceType::Computer,
+            initial_volume: (volume * 65535.) as u16,
+            ..Default::default()
+        };
+        {
+            let (mut output, session) = components(volume)?;
+            let device = Spirc::new(
+                config,
+                session,
+                Credentials::with_access_token(token),
+                output.player.clone(),
+                output.mixer.clone(),
+            );
+            if let Ok(Ok((connect, task))) = timeout(Duration::from_secs(12), device).await {
+                tokio::spawn(task);
+                output.connect = Some(connect);
+                return Ok(output);
+            }
+        }
+        let (output, session) = components(volume)?;
+        timeout(
+            Duration::from_secs(12),
+            session.connect(Credentials::with_access_token(token), false),
+        )
+        .await??;
+        Ok(output)
     }
-    Some(Track {
-        reaction: 0,
+    pub fn connected(&self) -> bool {
+        self.connect.is_some()
+    }
 
-        title: value["name"].as_str()?.into(),
-        artist: value["artists"]
-            .as_array()?
-            .iter()
-            .filter_map(|a| a["name"].as_str())
-            .collect::<Vec<_>>()
-            .join(", "),
-        duration: value["duration_ms"].as_u64()? as f32 / 1000.,
-        cover: value["album"]["images"][0]["url"]
-            .as_str()
-            .filter(|s| s.starts_with("https://"))
-            .map(String::from),
-        ..Track::new(uri.to_owned(), Source::Spotify(uri.into()), String::new())
-    })
+    pub fn load(&mut self, queue: &[Track], index: usize, volume: f32) -> Result<()> {
+        let Source::Spotify(uri) = &queue[index].source else {
+            bail!("Неверный источник")
+        };
+        let id = SpotifyUri::from_uri(uri).context("Неверная ссылка Spotify")?;
+        while self.events.try_recv().is_ok() {}
+        self.active = true;
+        if let Some(sp) = &self.connect {
+            let (start, uris) = context(queue, index);
+            let end = start + uris.len();
+            let request = LoadRequest::from_tracks(
+                uris,
+                LoadRequestOptions {
+                    start_playing: true,
+                    playing_track: Some(PlayingTrack::Index((index - start) as u32)),
+                    ..Default::default()
+                },
+            );
+            if sp.activate().and_then(|_| sp.load(request)).is_ok() {
+                self.volume(volume);
+                self.queue_end = Some(end);
+                return Ok(());
+            }
+            self.connect = None;
+        }
+        self.volume(volume);
+        self.queue_end = Some(index + 1);
+        self.player.load(id, true, 0);
+        Ok(())
+    }
+    pub fn stop(&mut self) {
+        if let Some(c) = &self.connect {
+            let _ = c.disconnect(true);
+        }
+        self.player.stop();
+        self.active = false;
+        self.queue_end = None;
+    }
+    pub fn pause(&self, paused: bool) {
+        if let Some(c) = &self.connect {
+            let _ = if paused { c.pause() } else { c.play() };
+        } else if paused {
+            self.player.pause()
+        } else {
+            self.player.play()
+        }
+    }
+    pub fn seek(&self, pos: f32) {
+        let position = (pos * 1000.) as u32;
+        if let Some(c) = &self.connect {
+            let _ = c.set_position_ms(position);
+        } else {
+            self.player.seek(position)
+        }
+    }
+    pub fn volume(&self, volume: f32) {
+        let value = (volume * 65535.) as u16;
+        self.mixer.set_volume(value);
+        if let Some(c) = self.connect.as_ref().filter(|_| self.active) {
+            let _ = c.set_volume(value);
+        }
+    }
+    pub fn step_remote(&self, forward: bool) -> bool {
+        self.connect
+            .as_ref()
+            .filter(|_| self.active && self.queue_end.is_none())
+            .is_some_and(|c| if forward { c.next() } else { c.prev() }.is_ok())
+    }
+    pub fn take_over(&self) -> Result<()> {
+        self.connect
+            .as_ref()
+            .context("Connect недоступен")?
+            .transfer(None)?;
+        Ok(())
+    }
 }
 
-#[test]
-fn parses_track() {
-    let value = serde_json::json!({"uri":"spotify:track:0123456789012345678901","name":"Test","artists":[{"name":"A"},{"name":"B"}],"duration_ms":90000});
-    let song = track(&value).unwrap();
-    assert_eq!(song.artist, "A, B");
-    assert_eq!(song.duration, 90.);
-    assert!(track(&Value::Null).is_none());
+impl Drop for Native {
+    fn drop(&mut self) {
+        if let Some(connect) = &self.connect {
+            let _ = connect.shutdown();
+        }
+        self.player.stop();
+    }
 }
 
-#[test]
-fn accepts_only_spotify_resources() {
-    let id = "0123456789012345678901";
-    assert_eq!(
-        link("https://open.spotify.com/playlist/0123456789012345678901?si=x"),
-        Some(("playlist", id))
+pub fn now_playing(item: &AudioItem) -> Track {
+    let mut t = Track::new(
+        item.uri.clone(),
+        Source::Spotify(item.uri.clone()),
+        item.name.clone(),
     );
-    assert_eq!(
-        link("spotify:album:0123456789012345678901"),
-        Some(("album", id))
-    );
-    assert_eq!(
-        link("https://other.invalid/track/0123456789012345678901"),
-        None
-    );
-    assert_eq!(link("spotify:track:../bad"), None);
+    t.duration = item.duration_ms as f32 / 1000.;
+    t.cover = item
+        .covers
+        .first()
+        .filter(|c| c.url.starts_with("https://"))
+        .map(|c| c.url.clone());
+    match &item.unique_fields {
+        UniqueFields::Track {
+            artists,
+            album,
+            album_artists,
+            number,
+            disc_number,
+            ..
+        } => {
+            t.artist = artists
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            t.album = album.clone();
+            t.album_artist = album_artists.join(", ");
+            t.track_no = Some(*number);
+            t.disc_no = Some(*disc_number);
+        }
+        UniqueFields::Episode { show_name, .. } => t.artist = show_name.clone(),
+        UniqueFields::Local { artists, .. } => t.artist = artists.clone().unwrap_or_default(),
+    }
+    t
 }
+
+#[cfg(test)]
+mod tests;

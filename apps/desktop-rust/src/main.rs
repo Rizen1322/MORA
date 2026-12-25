@@ -27,7 +27,7 @@ enum Page {
     Queue,
 }
 enum Reply {
-    Login(Option<spotify::Spotify>),
+    Spotify(Result<spotify::Page, String>, bool),
     Results(Result<Vec<Track>, String>),
 }
 struct Mora {
@@ -47,7 +47,7 @@ struct Mora {
     filter: String,
     player: Playback,
     pending: Option<mpsc::Receiver<Reply>>,
-    login: Option<mpsc::Receiver<Reply>>,
+    sp: spotify::Browser,
     status: String,
 }
 impl Mora {
@@ -75,7 +75,7 @@ impl Mora {
                 .skip(1)
                 .filter_map(|s| library::file(s.into())),
         );
-        Self {
+        let mut app = Self {
             page: Page::Home,
             tracks,
             wave_settings,
@@ -95,9 +95,13 @@ impl Mora {
             query: String::new(),
             filter: String::new(),
             pending: None,
-            login: None,
+            sp: spotify::Browser::new(settings["spotifyAutoLogin"] == true),
             status: String::new(),
+        };
+        if app.sp.restore {
+            app.spotify_login(true);
         }
+        app
     }
     fn flush_history(&mut self) {
         for (play, reason) in self.player.take_history() {
@@ -183,10 +187,15 @@ impl Mora {
         self.filter.clear();
         self.status.clear();
         self.pending = None;
-        if page == Page::Online(Catalog::Wave)
-            || (page == Page::Spotify && (self.player.spotify.is_some() || self.login.is_some()))
-        {
-            self.request()
+        if page == Page::Spotify {
+            self.sp.previous.clear();
+            self.sp.collections.clear();
+            self.sp.cursor = None;
+            if self.player.spotify.is_some() {
+                self.request();
+            }
+        } else if page == Page::Online(Catalog::Wave) {
+            self.request();
         }
     }
     fn request(&mut self) {
@@ -198,52 +207,49 @@ impl Mora {
             self.preview();
             return;
         }
-        let token = self.player.spotify.as_ref().map(|s| s.token.clone());
-        self.status = if token.is_some() || page != Page::Spotify {
-            "Загрузка…"
-        } else {
-            "Завершите вход в браузере"
+        if page == Page::Spotify {
+            if self.player.spotify.is_some() {
+                self.sp.previous.clear();
+                self.browse_spotify(
+                    spotify::View::query(self.sp.kind, &self.query),
+                    false,
+                    false,
+                );
+            } else {
+                self.spotify_login(false);
+            }
+            return;
         }
-        .into();
+        let Page::Online(kind) = page else { return };
+        self.status = "Загрузка…".into();
         let query = self.query.clone();
         let accounts = self.store.accounts.clone();
         let (tx, rx) = mpsc::channel();
-        if page == Page::Spotify && token.is_none() {
-            if self.login.is_some() {
-                return;
-            }
-            self.login = Some(rx);
-        } else {
-            self.pending = Some(rx)
-        }
+        self.pending = Some(rx);
         tokio::spawn(async move {
-            let reply = if let Page::Online(kind) = page {
-                let tracks = if kind == Catalog::Yandex && query.trim().is_empty() {
-                    catalog::yandex::favorites(&accounts).await
-                } else {
-                    catalog::search(kind, &query, &accounts).await
-                };
-                Reply::Results(tracks.map_err(|e| e.to_string()))
+            let tracks = if kind == Catalog::Yandex && query.trim().is_empty() {
+                catalog::yandex::favorites(&accounts).await
             } else {
-                match token {
-                    Some(t) => Reply::Results(
-                        spotify::search(t, query)
-                            .await
-                            .map_err(|_| "Spotify не вернул треки. Проверьте вход.".to_string()),
-                    ),
-                    None => Reply::Login(spotify::login().await.ok()),
-                }
+                catalog::search(kind, &query, &accounts).await
             };
-            let _ = tx.send(reply);
+            let _ = tx.send(Reply::Results(tracks.map_err(|e| e.to_string())));
         });
     }
+    fn apply_local_state(&self, items: &mut [Track]) {
+        for t in items {
+            if let Some(l) = self
+                .tracks
+                .iter()
+                .find(|l| l.id == t.id || l.source == t.source)
+            {
+                t.id.clone_from(&l.id);
+                t.reaction = l.reaction;
+                t.features.clone_from(&l.features);
+            }
+        }
+    }
     fn poll(&mut self) {
-        let logging_in = self.page == Page::Spotify && self.login.is_some();
-        let slot = if logging_in {
-            &mut self.login
-        } else {
-            &mut self.pending
-        };
+        let slot = &mut self.pending;
         let Some(rx) = slot else { return };
         let reply = match rx.try_recv() {
             Ok(reply) => reply,
@@ -257,25 +263,10 @@ impl Mora {
         *slot = None;
         self.status.clear();
         match reply {
-            Reply::Login(Some(sp)) => {
-                self.player.spotify = Some(sp);
-                self.request()
-            }
-            Reply::Login(None) => {
-                self.status = "Не удалось войти. Проверьте подключение и подписку Premium.".into()
-            }
+            Reply::Spotify(Ok(items), more) => self.show_spotify(items, more),
+            Reply::Spotify(Err(message), _) => self.status = message,
             Reply::Results(Ok(mut items)) => {
-                for t in &mut items {
-                    if let Some(l) = self
-                        .tracks
-                        .iter()
-                        .find(|l| l.id == t.id || l.source == t.source)
-                    {
-                        t.id.clone_from(&l.id);
-                        t.reaction = l.reaction;
-                        t.features.clone_from(&l.features);
-                    }
-                }
+                self.apply_local_state(&mut items);
                 self.results = items;
                 if self.results.is_empty() {
                     self.status = if self.page == Page::Online(Catalog::Wave) {
@@ -308,6 +299,7 @@ impl eframe::App for Mora {
         self.flush_history()
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.poll_spotify();
         self.poll_yandex();
         self.poll();
         self.refill_wave();
@@ -332,11 +324,13 @@ impl eframe::App for Mora {
         self.draw(ctx);
         if self.pending.is_some()
             || self.yandex_login.is_some()
-            || (self.page == Page::Spotify && self.login.is_some())
+            || self.sp.busy()
             || self.player.loading()
             || !self.player.paused
         {
             ctx.request_repaint_after(Duration::from_millis(100))
+        } else if self.player.native().is_some() {
+            ctx.request_repaint_after(Duration::from_millis(300))
         }
     }
 }

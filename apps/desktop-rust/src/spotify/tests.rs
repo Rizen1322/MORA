@@ -1,0 +1,144 @@
+use super::*;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+const FIRST: &str = "spotify:track:0123456789012345678901";
+const SECOND: &str = "spotify:track:1123456789012345678901";
+fn test_item(uri: &str) -> Track {
+    Track::new(uri.into(), Source::Spotify(uri.into()), "Test".into())
+}
+fn item(uri: &str) -> Value {
+    json!({"uri":uri,"name":"Test","artists":[{"name":"A"},{"name":"B"}],"duration_ms":90000})
+}
+#[test]
+fn connect_context_preserves_order_and_stops_at_other_sources() {
+    let local = Track::new(
+        "x".into(),
+        Source::File("private.wav".into()),
+        "Local".into(),
+    );
+    let queue = [
+        local.clone(),
+        test_item(FIRST),
+        test_item(SECOND),
+        local,
+        test_item(FIRST),
+    ];
+    let (start, uris) = context(&queue, 2);
+    assert_eq!(start, 1);
+    assert_eq!(uris, [FIRST, SECOND]);
+    assert_eq!(context(&queue, 4).1, [FIRST]);
+}
+#[test]
+fn accepts_only_spotify_resources() {
+    assert_eq!(
+        View::query(
+            Kind::Track,
+            "https://open.spotify.com/intl-ru/track/0123456789012345678901?si=x"
+        ),
+        View::Open(FIRST.into())
+    );
+    assert_eq!(
+        View::query(Kind::Track, "spotify:album:0123456789012345678901"),
+        View::Open("spotify:album:0123456789012345678901".into())
+    );
+    assert!(!matches!(
+        View::query(
+            Kind::Track,
+            "https://other.invalid/track/0123456789012345678901"
+        ),
+        View::Open(_)
+    ));
+    assert!(!matches!(
+        View::query(Kind::Track, "spotify:track:../bad"),
+        View::Open(_)
+    ));
+    let api = Api::fixture("https://api.spotify.com/v1/".into());
+    for path in [
+        "https://example.org/v1/search",
+        "//user@api.spotify.com/v1/",
+        "../v2/tracks",
+        "http://api.spotify.com/v1/search",
+        "https://api.spotify.com.other/v1/search",
+    ] {
+        assert!(api.url(path).is_err());
+    }
+}
+
+async fn fixture(pages: Vec<(u16, Value)>) -> (Api, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let mut lines = vec![];
+        for (status, data) in pages {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0; 8192];
+            let mut n = 0;
+            while !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = socket.read(&mut buf[n..]).await.unwrap();
+                assert!(read > 0);
+                n += read;
+            }
+            let request = std::str::from_utf8(&buf[..n]).unwrap();
+            assert!(request.contains("authorization: Bearer test"));
+            lines.push(request.lines().next().unwrap().to_string());
+            let body = data.to_string();
+            socket.write_all(format!("HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+        lines
+    });
+    (Api::fixture(base), task)
+}
+
+#[tokio::test]
+async fn service_search_and_both_playlist_formats() {
+    let (api,server)=fixture(vec![
+        (200,json!({"tracks":{"items":[item(FIRST)],"next":"/v1/search?offset=10"}})),
+        (200,json!({"tracks":{"items":[item(SECOND)]}})),
+        (404,Value::Null),
+        (200,json!({"items":[{"track":item(FIRST)},{"track":null},{"item":item(SECOND)},{"item":{"is_local":true}}]})),
+    ]).await;
+    let view = View::query(Kind::Track, "a & b");
+    let page = api.browse(&view, None).await.unwrap();
+    let t = &page.tracks[0];
+    assert_eq!(t.artist, "A, B");
+    assert_eq!(t.duration, 90.);
+    let second = api.browse(&view, page.next).await.unwrap();
+    assert_eq!(second.tracks[0].id, SECOND);
+    let list = View::Open("spotify:playlist:0123456789012345678901".into());
+    let items = api.browse(&list, None).await.unwrap();
+    assert_eq!(items.tracks.len(), 2);
+    let calls = server.await.unwrap();
+    assert!(calls[0].contains("q=a+%26+b"));
+    assert!(calls[1].contains("/v1/search?offset=10"));
+    assert!(calls[2].contains("/items?"));
+    assert!(calls[3].contains("/tracks?"));
+}
+#[tokio::test]
+async fn album_tracks_inherit_metadata_and_library_writes_use_validated_uris() {
+    let (api,server)=fixture(vec![
+        (200,json!({"uri":"spotify:album:0123456789012345678901","name":"One","images":[{"url":"https://i.scdn.co/image/test"}],"tracks":{"items":[item(FIRST)]}})),
+        (200,Value::Null),(200,Value::Null),
+    ]).await;
+    let page = api
+        .browse(
+            &View::Open("spotify:album:0123456789012345678901".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.tracks[0].album, "One");
+    assert_eq!(
+        page.tracks[0].cover.as_deref(),
+        Some("https://i.scdn.co/image/test")
+    );
+    assert!(api.set_saved("wrong", true).await.is_err());
+    api.set_saved(FIRST, true).await.unwrap();
+    api.set_saved(SECOND, false).await.unwrap();
+    let calls = server.await.unwrap();
+    assert!(calls[1].starts_with("PUT /v1/me/library?uris=spotify%3Atrack%3A"));
+    assert!(calls[2].starts_with("DELETE /v1/me/library?uris=spotify%3Atrack%3A"));
+}

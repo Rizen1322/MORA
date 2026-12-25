@@ -1,0 +1,153 @@
+use super::*;
+use crate::spotify::{KINDS, View};
+
+impl Mora {
+    pub(super) fn spotify_controls(&mut self, ui: &mut Ui) {
+        if self.player.spotify.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                if self.sp.logging_in() {
+                    if ui.button("Отменить").clicked() {
+                        self.spotify_logout();
+                    }
+                } else {
+                    if ui
+                        .add_enabled(
+                            !self.sp.busy(),
+                            Button::new(RichText::new("Войти в Spotify").color(BG).size(16.))
+                                .fill(MINT)
+                                .corner_radius(16)
+                                .min_size(vec2(166., 40.)),
+                        )
+                        .clicked()
+                    {
+                        self.spotify_login(false);
+                    }
+                    ui.checkbox(&mut self.sp.remember, "Запомнить вход");
+                }
+                ui.label("Требуется Premium");
+                ui.label(&self.status);
+            });
+            return;
+        }
+
+        let mut go = None;
+        ui.horizontal_wrapped(|ui| {
+            if !self.sp.previous.is_empty() && ui.button("Назад").clicked() {
+                go = self.sp.previous.pop();
+            }
+            ui.menu_button("Библиотека", |ui| {
+                for (title, view) in [
+                    ("Любимые треки", View::Saved),
+                    ("Мои плейлисты", View::Playlists),
+                    ("Альбомы", View::Albums),
+                    ("Артисты", View::Artists),
+                    ("Подкасты", View::Shows),
+                    ("Недавние", View::Recent),
+                    ("Мой топ", View::Top),
+                ] {
+                    if ui
+                        .selectable_label(self.sp.current == view, title)
+                        .clicked()
+                    {
+                        self.query.clear();
+                        self.sp.previous.clear();
+                        go = Some(view);
+                        ui.close_menu();
+                    }
+                }
+            });
+            let kind = KINDS.iter().find(|(k, _)| *k == self.sp.kind).unwrap().1;
+            ui.menu_button(kind, |ui| {
+                for (k, name) in KINDS {
+                    if ui.radio_value(&mut self.sp.kind, k, name).clicked() {
+                        if !self.query.trim().is_empty() {
+                            go = Some(View::query(k, &self.query));
+                        }
+                        ui.close_menu();
+                    }
+                }
+            });
+            if let View::Open(uri) = &self.sp.current {
+                if uri.starts_with("spotify:artist:") && ui.button("Релизы").clicked() {
+                    go = Some(View::Releases(uri.clone()));
+                    self.sp.previous.push(self.sp.current.clone());
+                }
+            }
+            if self.player.native().is_some_and(|s| s.connected()) {
+                ui.menu_button("Connect", |ui| {
+                    ui.label("Устройство · MORA");
+                    if ui.button("Продолжить на этом компьютере").clicked()
+                    {
+                        if let Err(e) = self.player.native().unwrap().take_over() {
+                            self.status = e.to_string();
+                        }
+                        ui.close_menu();
+                    }
+                });
+            }
+            if ui.button("Выйти").clicked() {
+                self.spotify_logout();
+            }
+            if !self.status.is_empty() {
+                ui.label(&self.status);
+            }
+        });
+        if let Some(view) = go {
+            self.browse_spotify(view, false, false);
+        }
+        if let Some(sp) = self
+            .player
+            .spotify
+            .as_ref()
+            .filter(|s| !s.notice.is_empty())
+        {
+            ui.label(&sp.notice);
+        }
+    }
+
+    pub(super) fn spotify_collections(&mut self, ui: &mut Ui) {
+        let w = ui.available_width() - 12.;
+        let mut selection = None;
+        for (i, c) in self.sp.collections.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 60.), Sense::hover());
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            if button(ui, r, ("collection", i), PANEL) {
+                selection = Some(c.uri.clone());
+            }
+            let art = rect(r.min + vec2(8., 6.), 48., 48.);
+            ui.painter().rect_filled(art, 9, CARD);
+            glyph(ui, art.center(), icon::MUSIC_NOTES, 18., MUTED);
+            if let Some(src) = &c.cover {
+                Image::new(src).corner_radius(9).paint_at(ui, art);
+            }
+            label(
+                ui,
+                r.left_center() + vec2(72., 0.),
+                &c.name,
+                16.,
+                WHITE,
+                w * 0.52 - 84.,
+            );
+            label(
+                ui,
+                r.left_center() + vec2(w * 0.54, 0.),
+                &c.description,
+                14.,
+                MUTED,
+                w * 0.46 - 48.,
+            );
+            glyph(
+                ui,
+                r.right_center() - vec2(19., 0.),
+                icon::CARET_RIGHT,
+                17.,
+                MUTED,
+            );
+        }
+        if let Some(uri) = selection {
+            self.browse_spotify(View::Open(uri), false, true);
+        }
+    }
+}

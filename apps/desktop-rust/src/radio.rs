@@ -60,7 +60,7 @@ impl Session {
 impl Mora {
     pub fn save_settings(&mut self) {
         let settings = serde_json::json!({"version":2,"wave":self.wave_settings,"automix":self.player.mix,"sound":self.player.sound,
-            "waveSource":self.choice.channel,"volume":self.player.volume});
+            "waveSource":self.choice.channel,"volume":self.player.volume,"spotifyAutoLogin":self.sp.restore});
         if let Err(e) = self.store.save_settings(&settings) {
             self.player.error = e.to_string()
         }
@@ -73,7 +73,7 @@ impl Mora {
             .iter()
             .filter(|t| match t.source {
                 Source::File(_) => false,
-                Source::Spotify(_) => offline || self.player.spotify.is_none(),
+                Source::Spotify(_) => offline || self.player.native().is_none(),
                 Source::Remote(Catalog::Yandex, _) => {
                     offline || self.store.accounts.yandex.is_none()
                 }
@@ -110,7 +110,7 @@ impl Mora {
         }
         let accounts = self.store.accounts.clone();
         let settings = self.wave_settings.clone();
-        let spotify = self.player.spotify.as_ref().map(|s| s.token.clone());
+        let spotify = self.player.spotify.as_ref().map(|s| s.api.clone());
         let queue = queue.to_vec();
         let library = self.tracks.clone();
         let cursor = self.history.first().map_or(0, |p| p.at as usize);
@@ -174,10 +174,8 @@ impl Mora {
                         taste.rank(pool, &seen)
                     }
                     Channel::Spotify => {
-                        let token = spotify.ok_or_else(|| anyhow::anyhow!("Войдите в Spotify"))?;
-                        let items = crate::spotify::search(token, String::new())
-                            .await
-                            .map_err(anyhow::Error::from_boxed)?;
+                        let api = spotify.ok_or_else(|| anyhow::anyhow!("Войдите в Spotify"))?;
+                        let items = api.radio(anchor, queue.len()).await?;
                         taste.rank(items, &seen)
                     }
                 };

@@ -5,8 +5,7 @@ use crate::{
     store::{self, Store},
     wave::Play,
 };
-use librespot_core::SpotifyUri;
-use librespot_playback::{mixer::Mixer, player::PlayerEvent};
+mod connect;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -54,6 +53,9 @@ impl Playback {
             let cut = self.index - 200;
             self.queue.drain(..cut);
             self.index -= cut;
+            if let Some(sp) = self.native_mut() {
+                sp.queue_end = sp.queue_end.map(|end| end.saturating_sub(cut));
+            }
             if let Some(local) = &mut self.local {
                 local.rebase(cut)
             }
@@ -94,8 +96,8 @@ impl Playback {
         self.record(reason);
         self.local = None;
         if self.streaming() {
-            if let Some(sp) = &self.spotify {
-                sp.player.stop();
+            if let Some(sp) = self.native_mut() {
+                sp.stop();
             }
         }
         self.pos = 0.;
@@ -117,24 +119,27 @@ impl Playback {
         self.error.clear();
         self.pos = 0.;
         self.paused = false;
-        if let Some(Source::Spotify(uri)) = self.queue.get(index).map(|t| &t.source) {
-            let Some(sp) = self.spotify.as_mut() else {
-                self.error = "Войдите в Spotify".into();
-                self.stop();
-                return;
+        if self.streaming() {
+            let result = match &mut self.spotify {
+                None => Err("Войдите в Spotify".to_string()),
+                Some(s) => match &mut s.native {
+                    None => Err(s.notice.clone()),
+                    Some(n) => n
+                        .load(&self.queue, index, self.volume)
+                        .map_err(|e| e.to_string()),
+                },
             };
-            let Ok(id) = SpotifyUri::from_uri(uri) else {
-                self.error = "Некорректный трек Spotify".into();
+            if let Err(message) = result {
+                self.error = message;
                 self.stop();
-                return;
-            };
-            while sp.events.try_recv().is_ok() {}
-            sp.mixer.set_volume((self.volume * 65535.) as u16);
-            sp.player.load(id, true, 0);
+            }
         }
     }
     pub fn step(&mut self, delta: isize) {
         if self.queue.is_empty() {
+            return;
+        }
+        if self.streaming() && self.native().is_some_and(|sp| sp.step_remote(delta > 0)) {
             return;
         }
         if delta == 1 && !self.paused && self.local.as_mut().is_some_and(audio::Session::next) {
@@ -153,11 +158,8 @@ impl Playback {
         if let Some(session) = &self.local {
             session.pause(self.paused)
         } else if self.streaming() {
-            let sp = self.spotify.as_ref().unwrap();
-            if self.paused {
-                sp.player.pause()
-            } else {
-                sp.player.play()
+            if let Some(sp) = self.native() {
+                sp.pause(self.paused);
             }
         }
     }
@@ -168,11 +170,9 @@ impl Playback {
         if let Some(session) = &mut self.local {
             session.seek(pos)
         } else if self.streaming() {
-            self.spotify
-                .as_ref()
-                .unwrap()
-                .player
-                .seek((pos * 1000.) as u32)
+            if let Some(sp) = self.native() {
+                sp.seek(pos);
+            }
         }
         self.pos = pos;
     }
@@ -185,47 +185,12 @@ impl Playback {
         if let Some(session) = &self.local {
             session.volume(self.volume)
         }
-        if let Some(sp) = &self.spotify {
-            sp.mixer.set_volume((self.volume * 65535.) as u16)
+        if let Some(sp) = self.native() {
+            sp.volume(self.volume);
         }
-    }
-    fn spotify_tick(&mut self) -> bool {
-        let Source::Spotify(uri) = &self.queue[self.index].source else {
-            return false;
-        };
-        let Ok(id) = SpotifyUri::from_uri(uri) else {
-            return false;
-        };
-        let sp = self.spotify.as_mut().unwrap();
-        while let Ok(event) = sp.events.try_recv() {
-            match event {
-                PlayerEvent::PositionChanged {
-                    track_id,
-                    position_ms,
-                    ..
-                }
-                | PlayerEvent::Playing {
-                    track_id,
-                    position_ms,
-                    ..
-                } if track_id == id => {
-                    self.pos = position_ms as f32 / 1000.;
-                    if self.started == 0 {
-                        self.started = store::now()
-                    }
-                }
-                PlayerEvent::EndOfTrack { track_id, .. } if track_id == id => return true,
-                PlayerEvent::Unavailable { track_id, .. } if track_id == id => {
-                    self.error = "Трек недоступен в Spotify".into();
-                    self.stop();
-                    break;
-                }
-                _ => {}
-            }
-        }
-        false
     }
     pub fn tick(&mut self, store: &Store, library: &mut [Track]) {
+        let mut ended = self.spotify_tick();
         if self.current().is_none() {
             return;
         }
@@ -234,10 +199,7 @@ impl Playback {
             self.elapsed += now - self.clock
         }
         self.clock = now;
-        let mut ended = false;
-        if self.streaming() {
-            ended = self.spotify_tick()
-        } else {
+        if !self.streaming() {
             let session = self.local.get_or_insert_with(|| {
                 audio::Session::new(
                     self.index,
