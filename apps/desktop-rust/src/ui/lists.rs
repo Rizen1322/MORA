@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::{Change, Playlist};
+use crate::store::{Change, Playlist, smart::Smart};
 use controls::Action;
 use std::collections::HashMap;
 mod phrase;
@@ -9,6 +9,7 @@ pub(crate) enum View {
     #[default]
     Library,
     Playlist(Playlist),
+    Smart(Box<Smart>),
     History,
     Offline,
     Dislikes,
@@ -83,6 +84,7 @@ impl Mora {
         self.filter.clear();
         self.results = match &view {
             View::Library => vec![],
+            View::Smart(list) => list.select(&self.tracks),
             View::Playlist(list) => match self.store.playlist_tracks(list, &self.tracks) {
                 Ok(items) => items,
                 Err(e) => {
@@ -166,6 +168,29 @@ impl Mora {
                         }
                     });
                 }
+                ui.menu_button("Умные плейлисты", |ui| {
+                    if let Ok(lists) = self.store.smart_lists() {
+                        ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                            for list in lists {
+                                if ui.button(&list.list.name).clicked() {
+                                    view = Some(View::Smart(Box::new(list)));
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.weak("Добавить по шаблону");
+                    for preset in Smart::presets() {
+                        if ui.button(&preset.list.name).clicked() {
+                            match self.store.save_smart(&preset) {
+                                Ok(()) => view = Some(View::Smart(Box::new(preset))),
+                                Err(e) => self.player.error = e.to_string(),
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
             });
             ui.menu_button("Добавить", |ui| {
                 for (folders, name) in [(true, "Папки"), (false, "Файлы")] {
@@ -202,6 +227,35 @@ impl Mora {
         });
         if let Some(mode) = view {
             self.select_list(mode);
+        }
+        if let View::Smart(p) = &self.lists.view {
+            let mut deleted = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&p.list.name);
+                if ui.button("Обновить").clicked() {
+                    self.results = p.select(&self.tracks);
+                }
+                if ui.button("Слушать").clicked() {
+                    self.results = p.select(&self.tracks);
+                    if !self.results.is_empty() {
+                        self.player.start(self.results.clone(), 0)
+                    }
+                }
+                if p.list.native {
+                    ui.menu_button("Удалить", |ui| {
+                        if ui.button("Удалить умный плейлист").clicked() {
+                            match self.store.remove_smart(p) {
+                                Ok(()) => deleted = true,
+                                Err(e) => self.player.error = e.to_string(),
+                            }
+                            ui.close_menu();
+                        }
+                    });
+                }
+            });
+            if deleted {
+                self.select_list(View::Library)
+            }
         }
         if let View::Playlist(p) = &self.lists.view {
             let (name, native) = (p.name.clone(), p.native);

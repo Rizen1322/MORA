@@ -91,6 +91,7 @@ fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
         .join(", ");
     t.album = album["title"].as_str().unwrap_or_default().into();
     t.genre = album["genre"].as_str().unwrap_or_default().into();
+    t.year = album["year"].as_u64().and_then(|n| n.try_into().ok());
     t.track_no = album["trackPosition"]["index"].as_u64().map(|n| n as u32);
     t.disc_no = album["trackPosition"]["volume"].as_u64().map(|n| n as u32);
     t.duration = v["durationMs"].as_f64().unwrap_or_default() as f32 / 1000.;

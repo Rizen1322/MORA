@@ -521,6 +521,8 @@ mod tests {
                 vector[0] = i as f64 / 30.;
                 t.features = Some(Features {
                     vector,
+                    rhythm: 0.,
+                    lufs: None,
                     bpm: Some(80. + i as f64 * 2.),
                     camelot: Some(format!("{}A", i % 4)),
                 });

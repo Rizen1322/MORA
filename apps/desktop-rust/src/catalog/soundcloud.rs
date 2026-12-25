@@ -25,6 +25,7 @@ fn track(v: &Value) -> Option<Track> {
         return None;
     }
     let mut t = Catalog::SoundCloud.track(id, v["title"].as_str()?)?;
+    t.year = v["release_year"].as_u64().and_then(|n| n.try_into().ok());
     t.duration = (v["duration"].as_f64()? / 1000.) as f32;
     if !(30.0..=10800.).contains(&t.duration) {
         return None;

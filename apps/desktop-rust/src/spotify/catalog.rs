@@ -234,6 +234,10 @@ pub(super) fn track(value: &Value, parent: Option<&Collection>) -> Option<Track>
         artists(value)
     };
     t.album_artist = artists(album);
+    t.year = album["release_date"]
+        .as_str()
+        .or_else(|| value["release_date"].as_str())
+        .and_then(|s| s.get(..4)?.parse().ok());
     t.track_no = value["track_number"]
         .as_u64()
         .and_then(|n| n.try_into().ok());

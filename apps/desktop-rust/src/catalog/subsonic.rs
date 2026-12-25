@@ -153,6 +153,7 @@ pub(super) async fn search(accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
             t.artist = s["artist"].as_str().unwrap_or_default().into();
             t.album = s["album"].as_str().unwrap_or_default().into();
             t.genre = s["genre"].as_str().unwrap_or_default().into();
+            t.year = s["year"].as_u64().and_then(|n| n.try_into().ok());
             t.track_no = s["track"].as_u64().and_then(|n| n.try_into().ok());
             t.disc_no = s["discNumber"].as_u64().and_then(|n| n.try_into().ok());
             t.duration = s["duration"].as_f64().unwrap_or_default() as f32;

@@ -10,6 +10,7 @@ mod queue;
 pub use playlists::{Change, Playlist};
 mod ratings;
 mod reviewed;
+pub mod smart;
 use anyhow::Result;
 pub use ratings::REASONS;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -52,6 +53,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS smart_playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,rules TEXT NOT NULL,created_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS playlist_tracks(id INTEGER PRIMARY KEY AUTOINCREMENT,playlist_id TEXT NOT NULL,track_id TEXT NOT NULL,position INTEGER NOT NULL,metadata TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS playlist_order ON playlist_tracks(playlist_id,position,id);
             CREATE TABLE IF NOT EXISTS transition_recipes(playlist_id TEXT NOT NULL,from_entry INTEGER NOT NULL,to_entry INTEGER NOT NULL,from_hash TEXT NOT NULL,to_hash TEXT NOT NULL,recipe TEXT NOT NULL,PRIMARY KEY(playlist_id,from_entry,to_entry));
@@ -355,7 +357,8 @@ impl Store {
         if hash.is_empty() {
             return Ok(());
         }
-        let summary = json!({"duration":data["duration"],"features":data["features"],"bpm":data["beat"]["bpm"],"camelot":data["key"]["camelot"]});
+        let summary = json!({"duration":data["duration"],"features":data["features"],"bpm":data["beat"]["bpm"],"camelot":data["key"]["camelot"],
+            "rhythm":data["rhythmStrength"],"lufs":data["loudness"]["integratedLufs"]});
         self.db.execute(
             "INSERT OR REPLACE INTO analysis VALUES(?,?,?,?)",
             params![hash, ANALYZER, summary.to_string(), data.to_string()],

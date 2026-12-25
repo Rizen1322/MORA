@@ -51,6 +51,8 @@ pub struct Track {
     pub album: String,
     pub album_artist: String,
     pub genre: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u32>,
     pub track_no: Option<u32>,
     pub disc_no: Option<u32>,
     #[serde(skip)]
@@ -122,6 +124,7 @@ impl Track {
             album: String::new(),
             album_artist: String::new(),
             genre: String::new(),
+            year: None,
             track_no: None,
             disc_no: None,
             plays: 0,
@@ -256,10 +259,15 @@ pub fn read_legacy(
 ) -> rusqlite::Result<Vec<Track>> {
     // Match Library.mediaId: a replacement recording supplies the sound and analysis,
     // while likes, display metadata and history belong to the original track.
-    let mut stmt=db.prepare(
+    let year = if db.prepare("SELECT year FROM tracks").is_ok() {
+        "t.year"
+    } else {
+        "NULL"
+    };
+    let mut stmt=db.prepare(&format!(
         "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.genre,t.track_no,t.disc_no,
                 t.cover_id,t.play_count,m.duration,m.content_hash,m.status,
-                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved
+                s.path,s.provider,s.external_id,s.meta,coalesce(r.value,0),a.summary,coalesce(t.last_played_at,0),coalesce(r.updated_at,t.added_at),t.saved,{year}
          FROM tracks t
          LEFT JOIN track_bindings b ON b.track_id=t.id
          JOIN tracks m ON m.id=coalesce(b.asset_id,t.id)
@@ -271,7 +279,7 @@ pub fn read_legacy(
          WHERE (?2 IS NULL AND (t.saved=1 OR r.value!=0 OR t.id IN
              (SELECT track_id FROM plays ORDER BY id DESC LIMIT 800)))
              OR t.id IN (SELECT value FROM json_each(?2))
-         ORDER BY t.added_at DESC")?;
+         ORDER BY t.added_at DESC"))?;
     let rows = stmt.query_map(
         rusqlite::params![ANALYZER, ids.map(|v| serde_json::json!(v).to_string())],
         |r| {
@@ -327,6 +335,7 @@ pub fn read_legacy(
             t.last_played = r.get(19)?;
             t.liked_at = r.get(20)?;
             t.unsaved = !r.get::<_, bool>(21)?;
+            t.year = r.get(22)?;
             t.features = r
                 .get::<_, Option<String>>(18)?
                 .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));
@@ -410,6 +419,7 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
                 .unwrap_or_default()
                 .into();
             t.genre = tag.genre().unwrap_or_default().into_owned();
+            t.year = tag.year();
             t.track_no = tag.track();
             t.disc_no = tag.disk();
             if let Some(dir) = data {

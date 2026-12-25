@@ -60,11 +60,16 @@ impl Default for Settings {
 #[derive(Clone, Debug)]
 pub struct Features {
     vector: Vector,
-    bpm: Option<f64>,
-    camelot: Option<String>,
+    pub bpm: Option<f64>,
+    pub camelot: Option<String>,
+    pub lufs: Option<f64>,
+    pub rhythm: f64,
 }
 
 impl Features {
+    pub fn energy(&self) -> f64 {
+        (self.vector[0] * 100. + 0.5).floor() / 100.
+    }
     // MORA stores compact summaries in SQLite and full analysis in the playback cache.
     pub fn from_analysis(v: &Value) -> Option<Self> {
         let f = &v["features"];
@@ -101,6 +106,18 @@ impl Features {
             vector,
             bpm,
             camelot,
+            lufs: v["lufs"]
+                .as_f64()
+                .or_else(|| v["loudness"]["integratedLufs"].as_f64())
+                .map(|x| (x * 10. + 0.5).floor() / 10.),
+            rhythm: (v["rhythm"]
+                .as_f64()
+                .or_else(|| v["rhythmStrength"].as_f64())
+                .unwrap_or(vector[2])
+                * 100.
+                + 0.5)
+                .floor()
+                / 100.,
         })
     }
 }
