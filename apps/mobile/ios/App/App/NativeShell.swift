@@ -604,6 +604,8 @@ extension MoraRootViewController {
             try await wait { self.shell.sharedLibrary }
             try await Task.sleep(for: .seconds(1))
             try capture("native-home")
+            try await Task.sleep(for: .milliseconds(900))
+            try capture("native-home-motion")
             // Hidden tabs retain full-height scroll views. Follow the actual hit-test path.
             let surface = content!.view!
             var target = surface.hitTest(CGPoint(x: surface.bounds.midX, y: surface.bounds.midY), with: nil)

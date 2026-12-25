@@ -1229,8 +1229,8 @@ struct NativeHomeView: View {
         .backgroundPreferenceValue(MoraHomeGlowKey.self) { state in
             let t = min(1.0, Double(state.scroll) / 420.0)
             ZStack(alignment: .top) {
-                NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing)
-                MoraFeedGlow(feed: feed, preview: state.preview).opacity(0.16)
+                NativeAmbientGlow(color: store.ambientColor, playing: store.nowPlaying.playing).opacity(0.22)
+                MoraFeedGlow(feed: feed, preview: state.preview).opacity(0.08)
             }
             .frame(height: 660)
             .offset(y: -min(state.scroll, 420))
@@ -1657,10 +1657,11 @@ private struct MoraTide: View {
     let feed: MoraFeed
     let playing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.scenePhase) private var phase
-    @State private var visible = false
+    let active: Bool
+    @State private var visible = true
+    @State private var elapsed = 0.0
 
-    static let skyRows = 5
+    static let skyRows = 12
     static let sceneRows = 46
 
     private static let font = CTFontCreateWithName("Menlo-Bold" as CFString, 18, nil)
@@ -1699,11 +1700,17 @@ private struct MoraTide: View {
             for row in -Self.skyRows..<Self.sceneRows {
                 let j = Double(row), n = Self.noise(column + row * 109)
                 var glyph = 0, color = 0
+                var drift = CGPoint.zero
                 if row < 31 {
                     let y = j - 18, distance = hypot(x, (j - 18) * 1.5)
-                    if n > (row < 4 ? 0.925 : 0.965) {
-                        glyph = n > 0.995 ? 4 : 1
-                        color = 4 + Int(2 * sin(time * 2 + n * 8241))
+                    // Let the sky rise beside the greeting, with a different falloff in each column.
+                    let height = j + 7 - 3 * cos(i * 0.05) + 1.6 * sin(i * 0.13)
+                    if height > 0 && n > 0.956 && distance > radius + 4 {
+                        let phase = n * 8241
+                        let pulse = sin(time * 2.4 + phase)
+                        glyph = n > 0.992 && pulse > 0.2 ? 4 : 1
+                        color = min(6, Int(min(1, height / 7) * (4.1 + 2.1 * pulse)))
+                        drift = CGPoint(x: 12 * sin(time * 0.55 + phase), y: 9 * cos(time * 0.7 + phase))
                     }
                     if distance < radius + 9 && n > (distance - radius) / 9 {
                         glyph = 1
@@ -1712,6 +1719,7 @@ private struct MoraTide: View {
                     if distance < radius {
                         color = min(6, max(3, 5 - Int(floor(y / 5))))
                         glyph = 8 + Int(n * 3)
+                        if sin(i * 0.29 + j * 0.42 - time * 1.8) > 0.84 { glyph = 7 }
                         if feed == .yandex && y > 0 && (row % 3 == 0 || sin(i * 0.3 + j + time * 0.4) > 1.78 - y * 0.08) { glyph = 2 }
                         if feed == .soundcloud && hypot(x - 5, (y + 2) * 1.5) < radius - 1 { glyph = 0 }
                     } else if j > 11 {
@@ -1741,7 +1749,8 @@ private struct MoraTide: View {
                 }
                 guard glyph != 0 else { continue }
                 letters[color].append(Self.glyphs[glyph])
-                points[color].append(CGPoint(x: column * 12, y: (Self.sceneRows - row) * 18 - 15))
+                let baseline = (Self.sceneRows - row) * 18 - 15
+                points[color].append(CGPoint(x: CGFloat(column * 12) + drift.x, y: CGFloat(baseline) + drift.y))
             }
         }
         // Draw the whole grid in at most seven Core Text calls.
@@ -1756,16 +1765,29 @@ private struct MoraTide: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: playing ? 1.0 / 24 : 1.0 / 10,
-                                paused: reduced || phase != .active || !visible)) { frame in
-            let time = reduced ? 0 : frame.date.timeIntervalSinceReferenceDate
-            Canvas { graphics, size in
-                graphics.withCGContext { render($0, size: size, time: time) }
+        let time = reduced ? 0 : elapsed
+        let running = active && visible && !reduced
+        Canvas { graphics, size in
+            graphics.withCGContext { render($0, size: size, time: time) }
+        }
+        // The app embeds SwiftUI in UIKit. Drive the canvas from monotonic time while on Home.
+        .task(id: running ? (playing ? 24 : 13) : 0) {
+            guard running else { return }
+            var last = CACurrentMediaTime()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(playing ? 41 : 76))
+                guard !Task.isCancelled else { return }
+                let now = CACurrentMediaTime()
+                if UIApplication.shared.applicationState == .active {
+                    elapsed += min(now - last, 0.1) * (playing ? 1.65 : 0.65)
+                }
+                last = now
             }
         }
         .onGeometryChange(for: Bool.self) { proxy in
             let frame = proxy.frame(in: .scrollView(axis: .vertical))
-            return frame.maxY > 0 && frame.minY < (proxy.bounds(of: .scrollView(axis: .vertical))?.height ?? .infinity)
+            guard let bounds = proxy.bounds(of: .scrollView(axis: .vertical)), bounds.height > 0 else { return true }
+            return frame.maxY > 0 && frame.minY < bounds.height
         } action: { visible = $0 }
         .accessibilityHidden(true)
         .allowsHitTesting(false)
@@ -1780,6 +1802,7 @@ private struct NativeWaveHero: View {
     let select: (MoraFeed) -> Void
     @EnvironmentObject private var store: NativeShellStore
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorScheme) private var skyScheme
     @GestureState private var preview: MoraFeedSwipe?
     @State private var heroWidth: CGFloat = 340
     private var displacement: CGFloat {
@@ -1854,16 +1877,16 @@ private struct NativeWaveHero: View {
                     ForEach(choices, id: \.rawValue) { option in
                         if option == feed || option == preview?.target {
                             let direction = option == feed ? 0 : CGFloat(preview?.direction ?? 0)
-                            MoraTide(feed: option, playing: option == feed && playing)
+                            MoraTide(feed: option, playing: option == feed && playing,
+                                     active: store.activeTab == .home && store.screen == .home)
                                 .offset(x: travel - direction * geo.size.width)
                                 .transition(.opacity)
                         }
                     }
                 }
                 .clipped()
-                .background(Color(red: 0.031, green: 0.031, blue: 0.043)
-                    .mask(LinearGradient(colors: [.clear, .white, .white], startPoint: .top, endPoint: .bottom)))
-                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.04),
+                .background(skyScheme == .light ? Color.black : Color.clear)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.20),
                                              .init(color: .white, location: 0.86), .init(color: .clear, location: 1)],
                                      startPoint: .top, endPoint: .bottom))
                 // Add sky above the existing grid, keeping the horizon and controls in place.
