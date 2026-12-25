@@ -177,7 +177,11 @@ pub async fn related(c: &Client, accounts: &Accounts, id: &str) -> Result<Vec<Tr
     .await?;
     Ok(rows(&v["similarTracks"]).iter().filter_map(track).collect())
 }
-fn sequence(v: &Value, previous: Option<&Station>, queue: &[String]) -> Vec<Track> {
+fn sequence(
+    v: &Value,
+    previous: Option<&Station>,
+    queue: &[String],
+) -> (Option<Station>, Vec<Track>) {
     let sid = v["radioSessionId"]
         .as_str()
         .or_else(|| previous.map(|s| s.session.as_str()));
@@ -186,20 +190,23 @@ fn sequence(v: &Value, previous: Option<&Station>, queue: &[String]) -> Vec<Trac
         .iter()
         .map(|id| format!("yandex:{}", id.split(':').next().unwrap_or_default()))
         .collect();
-    rows(&v["sequence"])
+    let station = sid.map(|id| Station {
+        session: id.into(),
+        batch: batch.map(String::from),
+    });
+    let items = rows(&v["sequence"])
         .iter()
+        .take(100)
         .filter_map(|s| {
             let mut t = track(&s["track"])?;
             if !seen.insert(t.id.clone()) {
                 return None;
             }
-            t.station = sid.map(|id| Station {
-                session: id.into(),
-                batch: batch.map(String::from),
-            });
+            t.station.clone_from(&station);
             Some(t)
         })
-        .collect()
+        .collect();
+    (station, items)
 }
 fn session_path(id: &str, event: &str) -> Result<String> {
     ensure!(
@@ -215,48 +222,100 @@ pub async fn wave(
     previous: Option<&Station>,
     queue: &[String],
     filters: &[String],
+    library: &[Track],
 ) -> Result<Vec<Track>> {
     let c = client()?;
-    if let Some(st) = previous {
-        let mut payload = json!({"queue":queue});
-        if let Some(batch) = &st.batch {
-            payload["batchId"] = json!(batch)
-        }
-        let v = result(
-            api(
-                &c,
-                accounts,
-                reqwest::Method::POST,
-                &session_path(&st.session, "tracks")?,
-            )?
-            .json(&payload),
-        )
-        .await?;
-        if v["unknownSession"] != true {
-            let tracks = sequence(&v, Some(st), queue);
-            if !tracks.is_empty() {
-                return Ok(tracks);
-            }
-        }
-    }
-    let mut seeds = vec!["user:onyourwave"];
-    for s in filters {
-        if (tuning::valid(s)
-            || s.strip_prefix("artist:").is_some_and(links::number)
+    let excluded: HashSet<_> = library
+        .iter()
+        .filter(|t| t.reaction < 0)
+        .filter_map(|t| {
+            let Source::Remote(Catalog::Yandex, id) = &t.source else {
+                return None;
+            };
+            Some(format!("yandex:{}", id.split(':').next()?))
+        })
+        .collect();
+    collect(previous, queue, filters, &excluded, |path, body| {
+        let request = api(&c, accounts, reqwest::Method::POST, &path);
+        async move { result(request?.json(&body)).await }
+    })
+    .await
+}
+
+async fn collect<F: Future<Output = Result<Value>> + Send>(
+    previous: Option<&Station>,
+    queue: &[String],
+    filters: &[String],
+    excluded: &HashSet<String>,
+    mut post: impl FnMut(String, Value) -> F,
+) -> Result<Vec<Track>> {
+    let primary = filters.iter().find(|s| {
+        s.strip_prefix("artist:").is_some_and(links::number)
             || s.strip_prefix("track:")
-                .is_some_and(|id| Catalog::Yandex.valid_id(id)))
-            && !seeds.contains(&s.as_str())
-        {
+                .is_some_and(|id| Catalog::Yandex.valid_id(id))
+    });
+    let mut seeds = vec![primary.map_or("user:onyourwave", String::as_str)];
+    for s in filters {
+        if tuning::valid(s) && !seeds.contains(&s.as_str()) {
             seeds.push(s);
         }
     }
-    let v = result(
-        api(&c, accounts, reqwest::Method::POST, "rotor/session/new")?.json(
-            &json!({"seeds":seeds,"queue":queue,"includeTracksInResponse":true,"interactive":true}),
-        ),
-    )
-    .await?;
-    Ok(sequence(&v, None, queue))
+    let mut queue = queue.to_vec();
+    let mut station = previous.cloned();
+    let mut out = vec![];
+    let mut restarted = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(11);
+    for _ in 0..4 {
+        let (path, mut body) = match &station {
+            Some(st) => {
+                let mut body = json!({});
+                if let Some(batch) = &st.batch {
+                    body["batchId"] = json!(batch)
+                }
+                (session_path(&st.session, "tracks")?, body)
+            }
+            None => (
+                "rotor/session/new".into(),
+                json!({"seeds":seeds,"includeTracksInResponse":true,"interactive":true}),
+            ),
+        };
+        if !queue.is_empty() || station.is_some() {
+            body["queue"] = json!(&queue[queue.len().saturating_sub(100)..]);
+        }
+        let until = if out.is_empty() {
+            deadline
+        } else {
+            deadline.min(tokio::time::Instant::now() + Duration::from_secs(3))
+        };
+        let v = match tokio::time::timeout_at(until, post(path, body)).await {
+            Ok(Ok(v)) => v,
+            _ if !out.is_empty() => break,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => bail!("Яндекс Музыка не ответила вовремя"),
+        };
+        if v["unknownSession"] == true {
+            if restarted || station.is_none() || !out.is_empty() {
+                break;
+            }
+            restarted = true;
+            station = None;
+            continue;
+        }
+        let (next, items) = sequence(&v, station.as_ref(), &queue);
+        station = next;
+        for t in items {
+            if let Source::Remote(_, id) = &t.source {
+                queue.push(id.clone())
+            }
+            if !excluded.contains(&t.id) {
+                out.push(t)
+            }
+        }
+        if out.len() >= 4 || station.is_none() || rows(&v["sequence"]).is_empty() {
+            break;
+        }
+    }
+    Ok(out)
 }
 pub async fn stream(accounts: &Accounts, id: &str) -> Result<Url> {
     let token = accounts
@@ -293,10 +352,84 @@ pub async fn stream(accounts: &Accounts, id: &str) -> Result<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn station_recovers_expiry_and_extends_short_batches_excluding_other_editions() {
+        let old = Station {
+            session: "expired".into(),
+            batch: Some("old".into()),
+        };
+        let mut calls = Vec::new();
+        let replies = [
+            json!({"unknownSession":true}),
+            json!({"radioSessionId":"fresh","batchId":"one","sequence":[
+                {"track":{"id":1,"title":"Queued another edition"}},
+                {"track":{"id":2,"title":"Disliked"}},
+                {"track":{"id":3,"title":"First"}}
+            ]}),
+            json!({"batchId":"two","sequence":[
+                {"track":{"id":3,"title":"Duplicate"}},
+                {"track":{"id":4,"title":"Second"}},
+                {"track":{"id":5,"title":"Third"}},
+                {"track":{"id":6,"title":"Fourth"}}
+            ]}),
+        ];
+        let tracks = collect(
+            Some(&old),
+            &["1:8".into()],
+            &[
+                "artist:123".into(),
+                "settingMood:active".into(),
+                "track:42".into(),
+            ],
+            &HashSet::from(["yandex:2".into()]),
+            |path, body| {
+                calls.push((path, body));
+                std::future::ready(Ok(replies[calls.len() - 1].clone()))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls[0].0, "rotor/session/expired/tracks");
+        assert_eq!(calls[0].1["batchId"], "old");
+        assert_eq!(calls[1].0, "rotor/session/new");
+        assert_eq!(
+            calls[1].1["seeds"],
+            json!(["artist:123", "settingMood:active"])
+        );
+        assert_eq!(calls[2].0, "rotor/session/fresh/tracks");
+        assert_eq!(calls[2].1, json!({"batchId":"one","queue":["1:8","2","3"]}));
+        assert_eq!(
+            tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["First", "Second", "Third", "Fourth"]
+        );
+        assert_eq!(
+            tracks[0].station.as_ref().unwrap().batch.as_deref(),
+            Some("one")
+        );
+        assert_eq!(
+            tracks[1].station.as_ref().unwrap().batch.as_deref(),
+            Some("two")
+        );
+    }
+
+    #[tokio::test]
+    async fn station_keeps_usable_items_if_fetching_more_fails() {
+        let tracks = collect(None, &[], &[], &HashSet::new(), |path, body| async move {
+            if path == "rotor/session/new" {
+                assert_eq!(body["seeds"], json!(["user:onyourwave"]));
+                Ok(json!({"radioSessionId":"id","sequence":[{"track":{"id":1,"title":"First"}}]}))
+            } else {
+                bail!("unavailable")
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tracks.len(), 1);
+    }
     #[test]
     fn wave_preserves_batch_and_excludes_already_played_recordings() {
         let v = json!({"radioSessionId":"session","batchId":"b","sequence":[{"track":{"id":1,"title":"Previous"}},{"track":{"id":"2","title":"Title","durationMs":151000,"artists":[{"name":"X"}],"albums":[{"id":99,"title":"Album","coverUri":"avatars.yandex.net/abc/%%"}]}},{"track":{"id":2,"title":"Duplicate"}},{"track":{"id":3,"title":"Unavailable","available":false}}]});
-        let t = sequence(&v, None, &["1:8".into()]);
+        let (_, t) = sequence(&v, None, &["1:8".into()]);
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].station.as_ref().unwrap().batch.as_deref(), Some("b"));
         assert_eq!(t[0].source, Source::Remote(Catalog::Yandex, "2:99".into()));

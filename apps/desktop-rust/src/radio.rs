@@ -42,6 +42,8 @@ pub struct Choice {
 }
 pub struct Session {
     pub choice: Choice,
+    reserve: std::collections::VecDeque<Track>,
+    expires: Instant,
     pending: Option<mpsc::Receiver<Reply>>,
     retry: Instant,
     loading: Option<Instant>,
@@ -51,11 +53,38 @@ impl Session {
     pub fn new(choice: Choice) -> Self {
         Self {
             choice,
+            reserve: Default::default(),
+            expires: Instant::now(),
             pending: None,
             retry: Instant::now(),
             loading: None,
             restart: false,
         }
+    }
+    pub fn keep_reserve(&mut self, items: &mut Vec<Track>, index: usize) {
+        if self.choice.channel == Channel::Yandex && items.len() > index + 6 {
+            self.reserve = items.split_off(index + 6).into();
+            self.expires = Instant::now() + Duration::from_secs(600);
+        }
+    }
+
+    fn refill_reserve(&mut self, queue: &mut Vec<Track>, library: &[Track]) -> bool {
+        if Instant::now() >= self.expires {
+            self.reserve.clear();
+        }
+        let before = queue.len();
+        while queue.len() < before + 6
+            && let Some(t) = self.reserve.pop_front()
+        {
+            if !queue.iter().any(|q| q.id == t.id || q.source == t.source)
+                && !library
+                    .iter()
+                    .any(|l| l.reaction < 0 && (l.id == t.id || l.source == t.source))
+            {
+                queue.push(t);
+            }
+        }
+        queue.len() > before
     }
 }
 
@@ -164,13 +193,7 @@ impl Mora {
                             };
                             seeds.insert(0, seed);
                         }
-                        let mut items = yandex::wave(&accounts, previous, &ids, &seeds).await?;
-                        items.retain(|t| {
-                            !library
-                                .iter()
-                                .any(|e| e.reaction < 0 && (e.id == t.id || e.source == t.source))
-                        });
-                        items
+                        return yandex::wave(&accounts, previous, &ids, &seeds, &library).await;
                     }
                     Channel::Online => {
                         let mut seeds: Vec<_> = anchor.cloned().into_iter().collect();
@@ -214,6 +237,7 @@ impl Mora {
             return;
         };
         radio.restart = true;
+        radio.reserve.clear();
         radio.pending = None;
         radio.retry = Instant::now();
         // Keep the prepared deck and any songs explicitly queued by the user.
@@ -232,7 +256,8 @@ impl Mora {
         self.status = "Подбираем треки…".into();
         self.pending = Some(self.radio_request(self.choice.clone(), &[], true));
     }
-    pub fn play_station(&mut self, t: Track, artist: bool) {
+    pub fn play_station(&mut self, mut t: Track, artist: bool) {
+        t.clear_queue_context();
         let channel = match t.source {
             Source::Spotify(_) => Channel::Spotify,
             Source::Remote(Catalog::Yandex, _) => Channel::Yandex,
@@ -326,7 +351,10 @@ impl Mora {
             if let Some(result) = received {
                 radio.pending = None;
                 match result {
-                    Ok(items) if !items.is_empty() => {
+                    Ok(mut items) if !items.is_empty() => {
+                        self.apply_local_state(&mut items);
+                        items.retain(|t| t.reaction >= 0);
+                        radio.keep_reserve(&mut items, 0);
                         radio.restart = false;
                         self.player.queue.extend(items);
                         radio.retry = now;
@@ -342,13 +370,13 @@ impl Mora {
                 }
             }
         } else if left <= 6 || radio.restart {
-            if now >= radio.retry {
+            if now >= radio.retry && !radio.refill_reserve(&mut self.player.queue, &self.tracks) {
                 radio.pending = Some(self.radio_request(
                     radio.choice.clone(),
                     &self.player.queue,
                     radio.restart,
                 ))
-            } else if left == 1 && self.player.pos > 0. {
+            } else if now < radio.retry && left == 1 && self.player.pos > 0. {
                 let fallback = self.local_wave(&self.player.queue, true);
                 if fallback.is_empty() {
                     // A tiny library must not retry on every paint.
@@ -390,6 +418,32 @@ impl Mora {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn station_reserve_preserves_order_and_filters_new_dislikes() {
+        let mut radio = Session::new(Choice {
+            channel: Channel::Yandex,
+            ..Default::default()
+        });
+        let mut q: Vec<_> = (0..20)
+            .map(|id| {
+                Track::new(
+                    id.to_string(),
+                    Source::Remote(Catalog::Yandex, id.to_string()),
+                    "Example".into(),
+                )
+            })
+            .collect();
+        let mut dislike = q[9].clone();
+        dislike.reaction = -1;
+        radio.keep_reserve(&mut q, 2);
+        assert_eq!(q.len(), 8);
+        assert!(radio.refill_reserve(&mut q, &[dislike]));
+        assert_eq!(q[8].id, "8");
+        assert_eq!(q[9].id, "10");
+        assert_eq!(q[13].id, "14");
+        radio.expires = Instant::now();
+        assert!(!radio.refill_reserve(&mut q, &[]));
+    }
     fn app() -> Mora {
         let mut app = Mora::from_store(store::Store::open(None).unwrap(), String::new(), []);
         app.tracks = (0..2)

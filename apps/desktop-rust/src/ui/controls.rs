@@ -354,8 +354,11 @@ impl Mora {
         if index >= self.results.len() {
             return;
         }
-        self.player.start(self.results.clone(), index);
-        self.player.radio = Some(radio::Session::new(self.choice.clone()));
+        let mut radio = radio::Session::new(self.choice.clone());
+        let mut items = self.results.clone();
+        radio.keep_reserve(&mut items, index);
+        self.player.start(items, index);
+        self.player.radio = Some(radio);
     }
 
     pub(super) fn mix_menu(&mut self, ui: &mut Ui) {
