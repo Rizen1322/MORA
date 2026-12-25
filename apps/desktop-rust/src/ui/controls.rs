@@ -74,7 +74,9 @@ pub(super) fn actions(
         item("Убрать из Spotify", Action::SpotifySave(false));
     }
     item("Радио по треку", Action::Station(false));
-    if !t.artist.is_empty() && !matches!(t.source, Source::Remote(Catalog::Yandex, _)) {
+    if !t.artist.is_empty()
+        && (t.yandex_artist.is_some() || !matches!(t.source, Source::Remote(Catalog::Yandex, _)))
+    {
         item("Радио по артисту", Action::Station(true));
     }
     action
@@ -102,7 +104,7 @@ impl Mora {
             }
             Action::Save => {
                 if !self.tracks.iter().any(|e| e.id == t.id) {
-                    t.station = None;
+                    t.clear_queue_context();
                     if let Err(e) = self.store.remember(&t) {
                         self.player.error = e.to_string()
                     } else {

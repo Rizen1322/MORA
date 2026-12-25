@@ -1,5 +1,6 @@
 use super::*;
 mod feedback;
+mod links;
 pub mod tuning;
 pub use feedback::Feedback;
 use serde_json::json;
@@ -57,17 +58,28 @@ async fn result(r: RequestBuilder) -> Result<Value> {
     Ok(v["result"].take())
 }
 fn track(v: &Value) -> Option<Track> {
+    edition(v, None)
+}
+fn edition(v: &Value, requested: Option<&str>) -> Option<Track> {
     if v["available"] == false && v["availableForPremiumUsers"] != true {
         return None;
     }
-    let mut id = id_string(&v["id"])?;
-    let album = &v["albums"][0];
-    if let Some(a) = id_string(&album["id"]) {
-        if !id.contains(':') {
-            id = format!("{id}:{a}")
-        }
-    }
+    let raw = id_string(&v["id"])?;
+    let (base, embedded) = raw
+        .split_once(':')
+        .map_or((raw.as_str(), None), |(base, a)| (base, Some(a)));
+    let album = match requested.or(embedded) {
+        Some(wanted) => rows(&v["albums"])
+            .iter()
+            .find(|a| id_string(&a["id"]).as_deref() == Some(wanted))?,
+        None => &v["albums"][0],
+    };
+    let id = id_string(&album["id"]).map_or_else(|| base.to_owned(), |a| format!("{base}:{a}"));
     let mut t = Catalog::Yandex.track(&id, v["title"].as_str()?)?;
+    if let Some(version) = v["version"].as_str().filter(|s| !s.trim().is_empty()) {
+        t.title = format!("{} ({version})", t.title);
+    }
+    t.yandex_artist = id_string(&v["artists"][0]["id"]).filter(|id| links::number(id));
     t.artist = rows(&v["artists"])
         .iter()
         .filter_map(|a| a["name"].as_str())
@@ -104,12 +116,7 @@ async fn details(c: &Client, accounts: &Accounts, ids: &[String]) -> Result<Vec<
         api(c, accounts, reqwest::Method::POST, "tracks")?.form(&[("track-ids", ids.join(","))]),
     )
     .await?;
-    let mut tracks: Vec<_> = rows(&v).iter().filter_map(track).collect();
-    tracks.sort_by_key(|t| {
-        ids.iter()
-            .position(|id| id.split(':').next() == t.id.split(':').nth(1))
-    });
-    Ok(tracks)
+    Ok(links::ordered(ids, rows(&v)))
 }
 pub async fn favorites(accounts: &Accounts) -> Result<Vec<Track>> {
     let c = client()?;
@@ -143,26 +150,7 @@ pub async fn favorites(accounts: &Accounts) -> Result<Vec<Track>> {
 }
 pub async fn search(c: &Client, accounts: &Accounts, q: &str) -> Result<Vec<Track>> {
     if let Ok(url) = Url::parse(q) {
-        ensure!(
-            allowed(
-                &url,
-                &[
-                    "music.yandex.ru",
-                    "music.yandex.com",
-                    "music.yandex.kz",
-                    "music.yandex.by",
-                    "music.yandex.uz"
-                ]
-            ),
-            "Нужна ссылка на трек Яндекс Музыки"
-        );
-        let id = url
-            .path()
-            .split_once("/track/")
-            .context("Вставьте ссылку на отдельную запись")?
-            .1
-            .trim_end_matches('/');
-        return details(c, accounts, &[id.into()]).await;
+        return links::open(c, accounts, &url).await;
     }
     if Catalog::Yandex.valid_id(q) {
         return details(c, accounts, &[q.into()]).await;
@@ -254,6 +242,7 @@ pub async fn wave(
     let mut seeds = vec!["user:onyourwave"];
     for s in filters {
         if (tuning::valid(s)
+            || s.strip_prefix("artist:").is_some_and(links::number)
             || s.strip_prefix("track:")
                 .is_some_and(|id| Catalog::Yandex.valid_id(id)))
             && !seeds.contains(&s.as_str())

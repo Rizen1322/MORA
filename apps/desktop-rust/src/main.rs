@@ -172,7 +172,7 @@ impl Mora {
         }
         let now = store::now();
         if !self.tracks.iter().any(|e| e.id == t.id) {
-            t.station = None;
+            t.clear_queue_context();
             if let Err(e) = self.store.remember(&t) {
                 self.player.error = e.to_string();
                 return;

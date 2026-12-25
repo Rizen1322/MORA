@@ -153,11 +153,15 @@ impl Mora {
                         let mut seeds = settings.yandex_seeds.clone();
                         if let Some(Track {
                             source: Source::Remote(Catalog::Yandex, id),
+                            yandex_artist,
                             ..
                         }) = &choice.seed
                         {
-                            seeds
-                                .insert(0, format!("track:{}", id.split(':').next().unwrap_or(id)));
+                            let seed = match (choice.focus.as_ref(), yandex_artist) {
+                                (Some(_), Some(artist)) => format!("artist:{artist}"),
+                                _ => format!("track:{}", id.split(':').next().unwrap_or(id)),
+                            };
+                            seeds.insert(0, seed);
                         }
                         let mut items = yandex::wave(&accounts, previous, &ids, &seeds).await?;
                         items.retain(|t| {

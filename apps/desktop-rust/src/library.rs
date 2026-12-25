@@ -43,6 +43,8 @@ pub struct Track {
     pub reaction: i8,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yandex_artist: Option<String>,
     pub duration: f32,
     pub cover: Option<String>,
 }
@@ -53,6 +55,13 @@ pub struct Occurrence {
 }
 
 impl Track {
+    pub fn clear_queue_context(&mut self) {
+        self.station = None;
+        self.entry = None;
+        self.original_index = None;
+        self.reason.clear();
+    }
+
     pub fn new(id: String, source: Source, title: String) -> Self {
         Self {
             id,
@@ -72,6 +81,7 @@ impl Track {
             hash: String::new(),
             reaction: 0,
             artist: String::new(),
+            yandex_artist: None,
             duration: 0.,
             cover: None,
             reason: String::new(),
