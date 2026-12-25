@@ -333,7 +333,7 @@ async fn segmented_source_preserves_frame_count_across_unaligned_boundaries() {
         let wav = silence(3);
         for bytes in [&wav[..17], &wav[17..95125], &wav[95125..]] {
             let (mut socket, _) = listener.accept().await.unwrap();
-            socket.read(&mut [0u8; 1024]).await.unwrap();
+            assert!(socket.read(&mut [0u8; 1024]).await.unwrap() > 0);
             socket
                 .write_all(
                     format!(

@@ -109,10 +109,10 @@ impl Store {
             .db
             .prepare("SELECT metadata FROM catalog ORDER BY added_at DESC")?;
         for entry in catalog.query_map([], |r| r.get::<_, String>(0))? {
-            if let Ok(t) = serde_json::from_str::<Track>(&entry?) {
-                if !matches!(t.source, Source::File(_)) {
-                    tracks.push(t)
-                }
+            if let Ok(t) = serde_json::from_str::<Track>(&entry?)
+                && !matches!(t.source, Source::File(_))
+            {
+                tracks.push(t)
             }
         }
         if let (Some(db), Some(dir)) = (&self.legacy, &self.dir) {

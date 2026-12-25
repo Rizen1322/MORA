@@ -618,10 +618,9 @@ impl Mora {
             width,
             self.player.pos / duration.max(0.01),
             "position",
-        ) {
-            if duration > 0. {
-                self.player.seek(f * duration)
-            }
+        ) && duration > 0.
+        {
+            self.player.seek(f * duration)
         }
         let end = r.right_center();
         let queue = end - vec2(210., 0.);

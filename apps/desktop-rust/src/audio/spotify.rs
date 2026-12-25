@@ -125,7 +125,7 @@ impl Sink for Streaming {
         }
         let (mut l, mut r) = ([0.; BLOCK], [0.; BLOCK]);
         for chunk in samples.chunks(BLOCK * 2) {
-            for (i, pair) in chunk.chunks_exact(2).enumerate() {
+            for (i, pair) in chunk.as_chunks::<2>().0.iter().enumerate() {
                 l[i] = pair[0] as f32;
                 r[i] = pair[1] as f32;
             }

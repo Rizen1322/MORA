@@ -279,12 +279,11 @@ impl Mora {
             local.available = false;
         }
         let mut fallback = vec![];
-        if network && self.player.radio.is_some() {
-            fallback = self.local_wave(&self.player.queue[..index], true);
-            let session = self.player.radio.as_mut().unwrap();
+        if network && let Some(session) = self.player.radio.as_mut() {
             session.retry = Instant::now() + RETRY;
             session.pending = None;
             session.loading = None;
+            fallback = self.local_wave(&self.player.queue[..index], true);
             if !fallback.is_empty() {
                 self.player.error.push_str(" · продолжаем локально");
             }
@@ -399,7 +398,7 @@ impl Mora {
         let Some(rx) = &self.yandex_login else { return };
         match rx.try_recv() {
             Ok(yandex::Login::Code(url, code)) => self.yandex_code = Some((url, code)),
-            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Empty) => (),
             result => {
                 self.yandex_login = None;
                 self.yandex_code = None;

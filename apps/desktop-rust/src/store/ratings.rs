@@ -93,10 +93,10 @@ impl Store {
             };
             for row in rows {
                 limit -= 1;
-                if let Ok(Some(style)) = row {
-                    if history.last() != Some(&style) {
-                        history.push(style);
-                    }
+                if let Ok(Some(style)) = row
+                    && history.last() != Some(&style)
+                {
+                    history.push(style);
                 }
             }
         }

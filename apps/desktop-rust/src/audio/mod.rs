@@ -365,12 +365,12 @@ impl Session {
                     self.pending = None;
                 }
                 "swap" => {
-                    if let Some(b) = &self.decks[1 - self.front] {
-                        if event["token"] == b.token {
-                            self.index = b.index;
-                            out.push(Event::Swapped(b.index));
-                            position = 0.;
-                        }
+                    if let Some(b) = &self.decks[1 - self.front]
+                        && event["token"] == b.token
+                    {
+                        self.index = b.index;
+                        out.push(Event::Swapped(b.index));
+                        position = 0.;
                     }
                 }
                 "transitionEnd" => {
@@ -461,10 +461,11 @@ impl Session {
                 }
             }
         }
-        if !self.loading() && self.decks[1 - self.front].is_none() {
-            if let Some(i) = next.filter(|&i| !matches!(queue[i].source, Source::Spotify(_))) {
-                self.decks[1 - self.front] = Some(Deck::new(i, &queue[i], store));
-            }
+        if !self.loading()
+            && self.decks[1 - self.front].is_none()
+            && let Some(i) = next.filter(|&i| !matches!(queue[i].source, Source::Spotify(_)))
+        {
+            self.decks[1 - self.front] = Some(Deck::new(i, &queue[i], store));
         }
         self.schedule(queue, position, store);
         if let Some(job) = &self.pending {

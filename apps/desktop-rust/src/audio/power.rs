@@ -32,10 +32,10 @@ impl Power {
         {
             return false;
         }
-        if let Some((at, ok)) = self.checked {
-            if at.elapsed() < Duration::from_secs(5) {
-                return ok;
-            }
+        if let Some((at, ok)) = self.checked
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return ok;
         }
         let ok = background_allowed();
         self.checked = Some((Instant::now(), ok));

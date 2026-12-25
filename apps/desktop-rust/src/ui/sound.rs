@@ -148,13 +148,12 @@ impl Mora {
                         });
                         self.preset_name.clear();
                     }
-                    if let Some(i) = sound.presets.iter().position(|p| p.gains == t.gains) {
-                        if ui
+                    if let Some(i) = sound.presets.iter().position(|p| p.gains == t.gains)
+                        && ui
                             .button(format!("Удалить «{}»", sound.presets[i].name))
                             .clicked()
-                        {
-                            sound.presets.remove(i);
-                        }
+                    {
+                        sound.presets.remove(i);
                     }
                 });
                 ui.separator();

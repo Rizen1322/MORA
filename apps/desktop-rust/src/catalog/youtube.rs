@@ -108,10 +108,10 @@ fn parse(v: &Value, kind: Catalog, exclude: &str) -> Vec<Track> {
                 {
                     if let Some(t) =
                         row(item, kind).filter(|t| t.duration == 0. || t.duration >= 30.)
+                        && t.id != format!("youtube:{exclude}")
+                        && seen.insert(t.id.clone())
                     {
-                        if t.id != format!("youtube:{exclude}") && seen.insert(t.id.clone()) {
-                            tracks.push(t)
-                        }
+                        tracks.push(t)
                     }
                 } else {
                     stack.extend(o.values().rev())
@@ -197,10 +197,10 @@ fn audio_url(v: &Value, kind: Catalog) -> Option<Url> {
         .map(|(_, u)| u)
 }
 pub async fn stream(c: &Client, kind: Catalog, id: &str) -> Result<Url> {
-    if let Ok(v) = request(c, "player", json!({"videoId":id})).await {
-        if let Some(url) = audio_url(&v, kind) {
-            return Ok(url);
-        }
+    if let Ok(v) = request(c, "player", json!({"videoId":id})).await
+        && let Some(url) = audio_url(&v, kind)
+    {
+        return Ok(url);
     }
     public::stream(kind, id).await
 }

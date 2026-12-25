@@ -130,11 +130,12 @@ impl Mora {
                     }
                 }
             });
-            if let View::Open(uri) = &self.sp.current {
-                if uri.starts_with("spotify:artist:") && ui.button("Релизы").clicked() {
-                    go = Some(View::Releases(uri.clone()));
-                    self.sp.previous.push(self.sp.current.clone());
-                }
+            if let View::Open(uri) = &self.sp.current
+                && uri.starts_with("spotify:artist:")
+                && ui.button("Релизы").clicked()
+            {
+                go = Some(View::Releases(uri.clone()));
+                self.sp.previous.push(self.sp.current.clone());
             }
             ui.menu_button("Connect", |ui| self.spotify_devices_menu(ui));
             if ui.button("Выйти").clicked() {

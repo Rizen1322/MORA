@@ -227,18 +227,17 @@ impl Taste<'_> {
                         Mood::Energetic => energy * 1.2,
                         Mood::Normal => 0.,
                     };
-                    if settings.mode == Mode::Mix {
-                        if let Some(a) = previous.and_then(|t| t.features.as_ref()) {
-                            if let (Some(x), Some(y)) = (a.bpm, b.bpm) {
-                                let distance = [0.5, 1., 2.]
-                                    .into_iter()
-                                    .map(|r| (y * r / x).log2().abs())
-                                    .fold(f64::INFINITY, f64::min);
-                                score += (1.5 - distance * 8.).max(-1.);
-                                if a.camelot.is_some() && a.camelot == b.camelot {
-                                    score += 0.3
-                                }
-                            }
+                    if settings.mode == Mode::Mix
+                        && let Some(a) = previous.and_then(|t| t.features.as_ref())
+                        && let (Some(x), Some(y)) = (a.bpm, b.bpm)
+                    {
+                        let distance = [0.5, 1., 2.]
+                            .into_iter()
+                            .map(|r| (y * r / x).log2().abs())
+                            .fold(f64::INFINITY, f64::min);
+                        score += (1.5 - distance * 8.).max(-1.);
+                        if a.camelot.is_some() && a.camelot == b.camelot {
+                            score += 0.3
                         }
                     }
                 }

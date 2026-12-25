@@ -223,10 +223,10 @@ pub fn choose(mut input: Value, a: &Pcm, b: &Pcm) -> Result<Value, String> {
     if input["from"]["analysis"].is_null() || input["to"]["analysis"].is_null() {
         return plan(&input);
     }
-    if input["mode"] == "requested" {
-        if let Some(p) = requested(&mut input) {
-            return Ok(p);
-        }
+    if input["mode"] == "requested"
+        && let Some(p) = requested(&mut input)
+    {
+        return Ok(p);
     }
     if input["mode"] != "normal" {
         return plan(&input);

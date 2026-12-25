@@ -90,21 +90,22 @@ impl Playback {
             && self.local.as_ref().is_none_or(audio::Session::loading)
     }
     fn record(&mut self, reason: &'static str) {
-        if let Some(t) = self.current() {
-            if self.started != 0 && !self.elapsed.is_zero() {
-                let play = Play {
-                    id: t.id.clone(),
-                    at: self.started,
-                    played_ms: if t.duration > 0. {
-                        (self.elapsed.as_millis() as i64).min((t.duration * 1000.).round() as i64)
-                    } else {
-                        self.elapsed.as_millis() as i64
-                    },
-                    duration_ms: (t.duration * 1000.).round() as i64,
-                    skipped: reason == "skip",
-                };
-                self.pending.push((play, reason));
-            }
+        if let Some(t) = self.current()
+            && self.started != 0
+            && !self.elapsed.is_zero()
+        {
+            let play = Play {
+                id: t.id.clone(),
+                at: self.started,
+                played_ms: if t.duration > 0. {
+                    (self.elapsed.as_millis() as i64).min((t.duration * 1000.).round() as i64)
+                } else {
+                    self.elapsed.as_millis() as i64
+                },
+                duration_ms: (t.duration * 1000.).round() as i64,
+                skipped: reason == "skip",
+            };
+            self.pending.push((play, reason));
         }
         self.started = 0;
         self.elapsed = Duration::ZERO;
@@ -233,10 +234,10 @@ impl Playback {
         self.clock = Instant::now();
         if let Some(session) = &self.local {
             session.pause(self.paused)
-        } else if self.streaming() {
-            if let Some(sp) = &self.spotify {
-                sp.control(Control::Pause(self.paused));
-            }
+        } else if self.streaming()
+            && let Some(sp) = &self.spotify
+        {
+            sp.control(Control::Pause(self.paused));
         }
     }
     pub fn seek(&mut self, pos: f32) {
@@ -249,10 +250,10 @@ impl Playback {
         }
         if let Some(session) = &mut self.local {
             session.seek(pos)
-        } else if self.streaming() {
-            if let Some(sp) = &self.spotify {
-                sp.control(Control::Seek((pos * 1000.) as u32));
-            }
+        } else if self.streaming()
+            && let Some(sp) = &self.spotify
+        {
+            sp.control(Control::Seek((pos * 1000.) as u32));
         }
         self.pos = pos;
     }
