@@ -115,6 +115,7 @@ pub(super) struct Home {
     ya_discovery_pending: Option<mpsc::Receiver<Result<crate::catalog::yandex::catalogue::Discovery, String>>>,
     ya_discovery_loaded: bool,
     ya_discovery_failed: bool,
+    ya_chart_expanded: bool,
     total: usize,
     likes: usize,
 }
@@ -248,6 +249,7 @@ impl Mora {
                 next.ya_discovery_pending = old.ya_discovery_pending.take();
                 next.ya_discovery_loaded = old.ya_discovery_loaded;
                 next.ya_discovery_failed = old.ya_discovery_failed;
+                next.ya_chart_expanded = old.ya_chart_expanded;
             }
             self.shell.home = next;
             self.shell.home_stamp = Some(stamp);
@@ -325,7 +327,7 @@ impl Mora {
         } else if self.choice.channel == Channel::Yandex && self.shell.home.connected {
             self.home_yandex_discovery(ui.ctx());
             self.home_yandex_releases(ui);
-            self.home_rail(ui, Shelf::YandexChart);
+            self.home_yandex_chart(ui);
         }
         self.widgets(ui, "home");
     }
@@ -496,7 +498,6 @@ enum Shelf {
     Forgotten,
     Newest,
     Top,
-    YandexChart,
 }
 
 #[test]

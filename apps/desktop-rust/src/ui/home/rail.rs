@@ -20,11 +20,6 @@ impl Mora {
             Shelf::Playlists => (&[], "Плейлисты", false),
             Shelf::Newest => (&h.newest, "Свежие релизы в медиатеке", false),
             Shelf::Top => (&h.top, "Ваш чарт", false),
-            Shelf::YandexChart => (
-                &h.ya_chart,
-                crate::i18n::tr("Чарт Яндекс Музыки", "Yandex Music Chart"),
-                false,
-            ),
         };
         let playlists = shelf == Shelf::Playlists;
         let len = if playlists {
@@ -253,7 +248,148 @@ impl Mora {
                 }
             });
         if let Some(card) = open {
+            if self.page != Page::Online(Catalog::Yandex) {
+                self.switch_page(Page::Online(Catalog::Yandex));
+            }
             self.open_yandex_card(card);
+        }
+    }
+
+    pub(super) fn home_yandex_chart(&mut self, ui: &mut Ui) {
+        let total = self.shell.home.ya_chart.len();
+        if total == 0 {
+            return;
+        }
+        let c = palette(ui.ctx());
+        let expanded = self.shell.home.ya_chart_expanded;
+        let link = if total <= 10 {
+            ""
+        } else if expanded {
+            crate::i18n::tr("Свернуть", "Show less")
+        } else {
+            crate::i18n::tr("Показать все", "Show all")
+        };
+        ui.add_space(25.);
+        if section(
+            ui,
+            crate::i18n::tr("Чарт Яндекс Музыки", "Yandex Music Chart"),
+            link,
+        ) {
+            self.shell.home.ya_chart_expanded = !expanded;
+        }
+        ui.add_space(10.);
+        let shown = if self.shell.home.ya_chart_expanded {
+            total
+        } else {
+            total.min(10)
+        };
+        let width = ui.available_width();
+        let cols = if width >= 680. { 2 } else { 1 };
+        let gap = 12_f32;
+        let col_w = (width - gap * (cols - 1) as f32) / cols as f32;
+        let row_h = 56_f32;
+        let rows_per_col = shown.div_ceil(cols);
+        let bounds = row(ui, width, rows_per_col as f32 * row_h);
+        let current_id = self.player.current().map(|t| t.id.clone());
+        let paused = self.player.paused;
+        let mut play = None;
+        let mut action = None;
+        for i in 0..shown {
+            let col = i / rows_per_col;
+            let r = i % rows_per_col;
+            let p = bounds.min + vec2(col as f32 * (col_w + gap), r as f32 * row_h);
+            let area = rect(p, col_w, row_h - 4.);
+            let response = hit(ui, area, ("ya_chart", i), "");
+            let hover = motion::toggle(
+                ui.ctx(),
+                response.id.with("hover"),
+                response.hovered() || response.has_focus(),
+                0.15,
+            );
+            let t = &self.shell.home.ya_chart[i];
+            let active = current_id.as_deref() == Some(t.id.as_str());
+            if active || hover > 0.01 {
+                let bg = if active {
+                    blend(c.card, c.accent, 0.14)
+                } else {
+                    c.card.gamma_multiply(hover * 0.75)
+                };
+                ui.painter().rect_filled(area, 10, bg);
+            }
+            motion::spotlight(ui, area, response.id, 10, self.shell.tint);
+
+            let rank = (i + 1).to_string();
+            let rank_color = if i < 3 || active { c.accent } else { c.muted };
+            ui.painter().text(
+                pos2(area.min.x + 18., area.center().y),
+                Align2::CENTER_CENTER,
+                rank,
+                font(if i < 3 { "bold" } else { "medium" }, 13.),
+                rank_color,
+            );
+
+            let cover_side = 42_f32;
+            let cover_pos = pos2(area.min.x + 34., area.center().y - cover_side * 0.5);
+            let cover_rect = rect(cover_pos, cover_side, cover_side);
+            self.cover(ui, t, cover_pos, cover_side);
+            if active || hover > 0.05 {
+                ui.painter().rect_filled(
+                    cover_rect,
+                    8,
+                    Color32::from_black_alpha(if active { 120 } else { (hover * 110.) as u8 }),
+                );
+                glyph(
+                    ui,
+                    cover_rect.center(),
+                    if active && !paused {
+                        icon::PAUSE
+                    } else {
+                        icon::PLAY
+                    },
+                    16.,
+                    Color32::WHITE,
+                );
+            }
+
+            let dur_text = (t.duration > 0.).then(|| time(t.duration));
+            let dur_w = if dur_text.is_some() { 44. } else { 8. };
+            let text_x = cover_rect.right() + 12.;
+            let text_w = (area.right() - dur_w - text_x - 8.).max(40.);
+            let title_pos = pos2(text_x, area.center().y - 9.);
+            let artist_pos = pos2(text_x, area.center().y + 10.);
+            medium(
+                ui,
+                title_pos,
+                &t.title,
+                13.5,
+                if active { c.accent } else { c.primary },
+                text_w,
+            );
+            if let Some(name) = motion::artist_links(ui, artist_pos, t, 12., c.text, text_w) {
+                action = Some((t.clone(), controls::Action::NamedArtist(name)));
+            }
+            if let Some(dur) = dur_text {
+                ui.painter().text(
+                    pos2(area.right() - 12., area.center().y),
+                    Align2::RIGHT_CENTER,
+                    dur,
+                    FontId::proportional(12.),
+                    c.muted,
+                );
+            }
+            response.context_menu(|ui| {
+                if let Some(cmd) = controls::actions(ui, t, &self.player, None) {
+                    action = Some((t.clone(), cmd));
+                }
+            });
+            if response.clicked() {
+                play = Some(i);
+            }
+        }
+        if let Some((track, cmd)) = action {
+            self.apply_action(track, cmd);
+        } else if let Some(i) = play {
+            self.player.start(self.shell.home.ya_chart.clone(), i);
         }
     }
 }
