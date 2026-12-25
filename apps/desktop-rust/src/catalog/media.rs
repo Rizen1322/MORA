@@ -13,6 +13,7 @@ const LIMIT: u64 = 128 * 1024 * 1024;
 
 pub struct Media {
     response: Response,
+    segments: Option<tokio::sync::mpsc::Receiver<Result<Response>>>,
     spool: File,
     length: Option<u64>,
     received: u64,
@@ -29,6 +30,7 @@ impl Media {
         );
         Ok(Self {
             response,
+            segments: None,
             spool: tempfile::tempfile()?,
             length,
             received: 0,
@@ -36,6 +38,16 @@ impl Media {
             position: 0,
             stop,
         })
+    }
+    pub fn segmented(
+        first: Response,
+        rest: tokio::sync::mpsc::Receiver<Result<Response>>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let mut source = Self::new(first, stop)?;
+        source.length = None;
+        source.segments = Some(rest);
+        Ok(source)
     }
     fn receive(&mut self) -> io::Result<()> {
         let bytes = tokio::runtime::Handle::current().block_on(async {
@@ -51,6 +63,26 @@ impl Media {
             }
         })?;
         let Some(bytes) = bytes else {
+            if let Some(rx) = &mut self.segments {
+                let part = tokio::runtime::Handle::current().block_on(async {
+                    loop {
+                        if self.stop.load(Ordering::Relaxed) {
+                            return Err(io::Error::other("cancelled"));
+                        }
+                        if let Ok(result) =
+                            tokio::time::timeout(Duration::from_millis(250), rx.recv()).await
+                        {
+                            return Ok(result);
+                        }
+                    }
+                })?;
+                if let Some(response) = part {
+                    self.response =
+                        response.map_err(|_| io::Error::other("Не удалось загрузить сегмент"))?;
+                    return Ok(());
+                }
+                self.segments = None;
+            }
             if self.received == 0 || self.length.is_some_and(|len| self.received != len) {
                 return Err(io::Error::other("Неполный трек"));
             }

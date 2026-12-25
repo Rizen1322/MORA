@@ -16,6 +16,7 @@ mora-decode = { path = "../../packages/decoder-rust" }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 walkdir = "2.5"
+m3u8-rs = "6.0"
 rtrb = "0.3"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }

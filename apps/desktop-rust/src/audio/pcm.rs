@@ -320,3 +320,49 @@ async fn decoder_publishes_audio_while_server_holds_back_the_tail() {
     assert!(Arc::ptr_eq(&complete.file, &source.file));
     server.await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn segmented_source_preserves_frame_count_across_unaligned_boundaries() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let wav = silence(3);
+        for bytes in [&wav[..17], &wav[17..95125], &wav[95125..]] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read(&mut [0u8; 1024]).await.unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        bytes.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(bytes).await.unwrap();
+        }
+    });
+    let c = reqwest::Client::builder().no_proxy().build().unwrap();
+    let part = || c.get(format!("http://{addr}/part")).send();
+    let first = part().await.unwrap();
+    let (send, remaining) = tokio::sync::mpsc::channel(2);
+    for _ in 0..2 {
+        send.send(Ok(part().await.unwrap())).await.unwrap();
+    }
+    drop(send);
+    let flag = Arc::new(AtomicBool::new(false));
+    let source = catalog::Media::segmented(first, remaining, flag.clone()).unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let pcm =
+        tokio::task::spawn_blocking(move || decode(Box::new(source), Path::new(""), &flag, &tx))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(pcm.frames, 3 * RATE as usize);
+    server.await.unwrap();
+}

@@ -1,0 +1,123 @@
+//! Finite, unencrypted SoundCloud audio playlists. Only one segment is prefetched.
+use super::*;
+use m3u8_rs::{KeyMethod, Playlist};
+
+enum Manifest {
+    Variant(Url),
+    Segments(Vec<Url>),
+}
+
+fn parse(base: &Url, bytes: &[u8]) -> Result<Manifest> {
+    let url = |path: &str| -> Result<Url> {
+        let url = base.join(path)?;
+        ensure!(
+            allowed(&url, Catalog::SoundCloud.hosts()),
+            "Неверный адрес сегмента"
+        );
+        Ok(url)
+    };
+    let text = std::str::from_utf8(bytes)?;
+    ensure!(
+        !text.lines().any(|s| s.starts_with("#EXT-X-SESSION-KEY")
+            || s.starts_with("#EXT-X-KEY:") && !s.starts_with("#EXT-X-KEY:METHOD=NONE")),
+        "Зашифрованный поток не поддерживается"
+    );
+    let (rest, playlist) =
+        m3u8_rs::parse_playlist(bytes).map_err(|_| anyhow::anyhow!("Неверный плейлист HLS"))?;
+    ensure!(
+        rest.iter().all(u8::is_ascii_whitespace),
+        "Неполный плейлист HLS"
+    );
+    match playlist {
+        Playlist::MasterPlaylist(master) => {
+            let audio = master
+                .variants
+                .iter()
+                .filter(|v| !v.is_i_frame && v.resolution.is_none())
+                .max_by_key(|v| v.bandwidth)
+                .context("Нет звуковой дорожки HLS")?;
+            Ok(Manifest::Variant(url(&audio.uri)?))
+        }
+        Playlist::MediaPlaylist(list) => {
+            ensure!(
+                list.end_list && (1..=4096).contains(&list.segments.len()),
+                "Нужна конечная звуковая дорожка HLS"
+            );
+            let mut parts = vec![];
+            for segment in list.segments {
+                ensure!(
+                    segment.key.is_none_or(|k| k.method == KeyMethod::None)
+                        && !segment.discontinuity
+                        && segment.byte_range.is_none(),
+                    "Неподдерживаемый тип сегмента"
+                );
+                if let Some(map) = segment.map {
+                    ensure!(
+                        map.byte_range.is_none() && parts.is_empty(),
+                        "Неожиданная смена контейнера HLS"
+                    );
+                    parts.push(url(&map.uri)?);
+                }
+                parts.push(url(&segment.uri)?);
+            }
+            Ok(Manifest::Segments(parts))
+        }
+    }
+}
+
+pub async fn open(c: Client, mut response: Response, stop: Arc<AtomicBool>) -> Result<Media> {
+    for _ in 0..=2 {
+        let mut body = vec![];
+        while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
+            ensure!(
+                body.len() + bytes.len() <= 1024 * 1024,
+                "Слишком большой плейлист HLS"
+            );
+            body.extend_from_slice(&bytes);
+        }
+        match parse(response.url(), &body)? {
+            Manifest::Variant(url) => response = media(&c, Catalog::SoundCloud, url).await?,
+            Manifest::Segments(parts) => {
+                let mut parts = parts.into_iter();
+                let first = media(&c, Catalog::SoundCloud, parts.next().unwrap()).await?;
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                tokio::spawn(async move {
+                    for url in parts {
+                        let Ok(slot) = tx.reserve().await else { return };
+                        let next = tokio::select! {
+                            _=tx.closed()=>return,
+                            result=media(&c,Catalog::SoundCloud,url)=>result,
+                        };
+                        let failed = next.is_err();
+                        slot.send(next);
+                        if failed {
+                            return;
+                        }
+                    }
+                });
+                return Media::segmented(first, rx, stop);
+            }
+        }
+    }
+    bail!("Слишком много вложенных плейлистов HLS")
+}
+
+#[test]
+fn finite_segments_stay_on_the_provider_and_encrypted_or_live_streams_are_rejected() {
+    let base = Url::parse("https://a.sndcdn.com/s/index.m3u8?temporary=x").unwrap();
+    let data=b"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n0.mp3\n#EXTINF:5,\nhttps://b.sndcdn.com/1.mp3\n#EXT-X-ENDLIST\n";
+    let Manifest::Segments(parts) = parse(&base, data).unwrap() else {
+        panic!()
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].as_str(), "https://a.sndcdn.com/s/0.mp3");
+    let text = std::str::from_utf8(data).unwrap();
+    for invalid in [
+        text.replace("#EXT-X-ENDLIST", ""),
+        text.replace("0.mp3", "https://other.invalid/file"),
+        text.replace("0.mp3", "http://127.0.0.1/test"),
+        text.replace("#EXTM3U", "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"test\""),
+    ] {
+        assert!(parse(&base, invalid.as_bytes()).is_err());
+    }
+}

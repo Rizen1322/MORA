@@ -1,5 +1,6 @@
 //! Native online sources. Account headers are restricted to each provider's API.
 //! Media uses a fresh, unauthenticated request, including on every redirect.
+mod hls;
 mod media;
 pub(crate) use media::Media;
 mod public;
@@ -139,7 +140,9 @@ async fn send(request: RequestBuilder) -> Result<Response> {
     }
 }
 async fn fetch(r: RequestBuilder) -> Result<Value> {
-    let mut res = send(r).await?;
+    read_json(send(r).await?).await
+}
+async fn read_json(mut res: Response) -> Result<Value> {
     ensure!(
         res.status().is_success(),
         "Источник запросил перенаправление"
@@ -228,7 +231,7 @@ pub async fn audio(
     let c = client()?;
     let url = match kind {
         Catalog::Yandex => yandex::stream(accounts, id).await?,
-        Catalog::SoundCloud => soundcloud::stream(&c, accounts, id).await?,
+        Catalog::SoundCloud => return soundcloud::audio(c, accounts, id, stop).await,
         Catalog::YouTube | Catalog::Music => youtube::stream(&c, kind, id).await?,
         Catalog::Wave => bail!("Не выбран источник"),
     };
