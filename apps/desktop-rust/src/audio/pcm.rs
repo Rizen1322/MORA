@@ -7,7 +7,7 @@ use mora_audio::{analysis::AnalysisAccumulator, mixer::PreparedCommand, source::
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{BufWriter, Cursor, Read, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
     sync::{
         Arc,
@@ -116,20 +116,19 @@ impl Drop for Preparation {
 }
 
 impl Preparation {
-    pub fn start(track: &Track, analyze: bool) -> Self {
+    pub fn start(track: &Track, analyze: bool, accounts: &catalog::Accounts) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let source = track.source.clone();
+        let accounts = accounts.clone();
         let task = tokio::spawn(async move {
             let result = async {
                 let (input, path): (Box<dyn mora_decode::MediaSource>, _) = match source {
                     Source::File(path) => (Box::new(File::open(&path)?), path),
                     Source::Remote(kind, item) => {
-                        let data = catalog::audio(kind, item)
-                            .await
-                            .map_err(anyhow::Error::from_boxed)?;
-                        (Box::new(Cursor::new(data)), Default::default())
+                        let data = catalog::audio(kind, &item, &accounts).await?;
+                        (Box::new(data), Default::default())
                     }
                     Source::Spotify(_) => bail!("Spotify использует отдельный плеер"),
                 };

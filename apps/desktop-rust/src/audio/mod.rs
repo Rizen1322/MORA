@@ -42,7 +42,7 @@ impl Deck {
             index,
             token: format!("deck-{index}"),
             pcm: None,
-            job: Preparation::start(t, cached.is_none()),
+            job: Preparation::start(t, cached.is_none(), &store.accounts),
             analysis: Arc::new(cached.unwrap_or_default()),
             failed: false,
         }

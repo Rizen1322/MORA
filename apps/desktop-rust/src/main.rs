@@ -27,7 +27,7 @@ enum Page {
 }
 enum Reply {
     Login(Option<spotify::Spotify>),
-    Results(Page, Option<Vec<Track>>),
+    Results(Result<Vec<Track>, String>),
 }
 struct Mora {
     page: Page,
@@ -171,6 +171,7 @@ impl Mora {
         }
         .into();
         let query = self.query.clone();
+        let accounts = self.store.accounts.clone();
         let (tx, rx) = mpsc::channel();
         if page == Page::Spotify && token.is_none() {
             if self.login.is_some() {
@@ -182,10 +183,18 @@ impl Mora {
         }
         tokio::spawn(async move {
             let reply = if let Page::Online(kind) = page {
-                Reply::Results(page, catalog::search(kind, query).await.ok())
+                Reply::Results(
+                    catalog::search(kind, &query, &accounts)
+                        .await
+                        .map_err(|e| e.to_string()),
+                )
             } else {
                 match token {
-                    Some(t) => Reply::Results(page, spotify::search(t, query).await.ok()),
+                    Some(t) => Reply::Results(
+                        spotify::search(t, query)
+                            .await
+                            .map_err(|_| "Spotify не вернул треки. Проверьте вход.".to_string()),
+                    ),
                     None => Reply::Login(spotify::login().await.ok()),
                 }
             };
@@ -219,20 +228,15 @@ impl Mora {
             Reply::Login(None) => {
                 self.status = "Не удалось войти. Проверьте подключение и подписку Premium.".into()
             }
-            Reply::Results(_, Some(items)) => {
+            Reply::Results(Ok(items)) => {
                 self.results = items;
                 if self.results.is_empty() {
                     self.status = "Нет треков".into()
                 }
             }
-            Reply::Results(page, None) => {
+            Reply::Results(Err(error)) => {
                 self.results.clear();
-                self.status = if page == Page::Spotify {
-                    "Spotify не вернул треки. Попробуйте войти снова."
-                } else {
-                    "Проверьте локальный сервер MORA и подключение источника."
-                }
-                .into()
+                self.status = error;
             }
         }
     }

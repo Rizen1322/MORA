@@ -1,0 +1,210 @@
+//! The same WEB_REMIX song/video shelves and radio queue used by MORA web.
+use super::*;
+use serde_json::json;
+use std::collections::HashSet;
+
+async fn request(c: &Client, endpoint: &str, mut body: Value) -> Result<Value> {
+    let origin = "https://music.youtube.com";
+    body["context"] = json!({"client":{"clientName":"WEB_REMIX","clientVersion":"1.20260101.01.00","hl":"ru","gl":"RU"}});
+    fetch(
+        c.post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .header("origin", origin)
+            .header("referer", format!("{origin}/"))
+            .json(&body),
+    )
+    .await
+}
+fn duration(text: &str) -> f32 {
+    let mut parts = text.trim().split(':');
+    if !(2..=3).contains(&parts.clone().count()) {
+        return 0.;
+    }
+    parts
+        .try_fold(0u32, |n, v| {
+            n.checked_mul(60)?.checked_add(v.parse::<u32>().ok()?)
+        })
+        .unwrap_or_default() as f32
+}
+fn text(v: &Value) -> String {
+    v["simpleText"]
+        .as_str()
+        .map(String::from)
+        .unwrap_or_else(|| {
+            rows(&v["runs"])
+                .iter()
+                .filter_map(|s| s["text"].as_str())
+                .collect()
+        })
+}
+fn thumbnail(v: &Value) -> Option<String> {
+    rows(&v["thumbnails"]).iter().rev().find_map(|r| {
+        cover(
+            r["url"].as_str()?,
+            &["ytimg.com", "googleusercontent.com", "ggpht.com"],
+        )
+    })
+}
+fn row(v: &Value, kind: Catalog) -> Option<Track> {
+    let flex = &v["flexColumns"];
+    let col = |i: usize| &flex[i]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+    let id=v["videoId"].as_str().or_else(||v["playlistItemData"]["videoId"].as_str()).or_else(||v.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")?.as_str())?;
+    let (title, meta) = if flex.is_array() {
+        (col(0), col(1))
+    } else {
+        (&v["title"], &v["longBylineText"])
+    };
+    let mut t = kind.track(id, &text(title))?;
+    let mut artists = vec![];
+    for run in rows(&meta["runs"]) {
+        let Some(name) = run["text"].as_str() else {
+            continue;
+        };
+        match run.pointer("/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType").and_then(Value::as_str){
+            Some("MUSIC_PAGE_TYPE_ARTIST"|"MUSIC_PAGE_TYPE_USER_CHANNEL")=>artists.push(name),
+            Some("MUSIC_PAGE_TYPE_ALBUM")=>t.album=name.into(),
+            _=>{}
+        }
+    }
+    let line = text(meta);
+    let mut fields = line.split(" • ");
+    t.artist = if artists.is_empty() {
+        fields
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(" - Topic")
+            .into()
+    } else {
+        artists.join(", ")
+    };
+    t.duration =
+        duration(&text(&v["lengthText"])).max(duration(fields.last().unwrap_or_default()));
+    t.cover = thumbnail(&v["thumbnail"])
+        .or_else(|| thumbnail(&v["thumbnail"]["musicThumbnailRenderer"]["thumbnail"]));
+    (t.duration == 0. || t.duration >= 30.).then_some(t)
+}
+fn parse(v: &Value, kind: Catalog, exclude: &str) -> Vec<Track> {
+    let mut tracks = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![&v["contents"]];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Array(a) => stack.extend(a.iter().rev()),
+            Value::Object(o) => {
+                if let Some(item) = o
+                    .get("musicResponsiveListItemRenderer")
+                    .or_else(|| o.get("playlistPanelVideoRenderer"))
+                {
+                    if let Some(t) = row(item, kind) {
+                        if t.id != format!("youtube:{exclude}") && seen.insert(t.id.clone()) {
+                            tracks.push(t)
+                        }
+                    }
+                } else {
+                    stack.extend(o.values().rev())
+                }
+            }
+            _ => {}
+        }
+        if tracks.len() >= 40 {
+            break;
+        }
+    }
+    tracks
+}
+fn link(q: &str) -> Option<String> {
+    let u = Url::parse(q).ok()?;
+    if !allowed(&u, &["youtube.com", "youtu.be"]) {
+        return None;
+    }
+    let id = if u.path() == "/watch" {
+        u.query_pairs().find(|(k, _)| k == "v")?.1.into_owned()
+    } else {
+        u.path_segments()?.next_back()?.into()
+    };
+    Catalog::Music.valid_id(&id).then_some(id)
+}
+pub async fn search(c: &Client, kind: Catalog, q: &str) -> Result<Vec<Track>> {
+    if let Some(id) = link(q) {
+        let v = request(c, "player", json!({"videoId":id})).await?;
+        let d = &v["videoDetails"];
+        let mut t = kind
+            .track(&id, d["title"].as_str().unwrap_or_default())
+            .context("Запись недоступна")?;
+        t.artist = d["author"].as_str().unwrap_or_default().into();
+        t.duration = d["lengthSeconds"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default();
+        t.cover = thumbnail(&d["thumbnail"]);
+        return Ok(vec![t]);
+    }
+    let params = if kind == Catalog::Music {
+        "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+    } else {
+        "EgWKAQIQAWoMEA4QChADEAQQCRAF"
+    };
+    let result = request(c, "search", json!({"query":q,"params":params})).await;
+    match result {
+        Ok(v) if v["contents"].is_object() => Ok(parse(&v, kind, "")),
+        _ => public::search(kind, q).await,
+    }
+}
+pub async fn related(c: &Client, kind: Catalog, id: &str) -> Result<Vec<Track>> {
+    let v = request(
+        c,
+        "next",
+        json!({"videoId":id,"playlistId":format!("RDAMVM{id}"),"isAudioOnly":true}),
+    )
+    .await?;
+    Ok(parse(&v, kind, id))
+}
+fn audio_url(v: &Value, kind: Catalog) -> Option<Url> {
+    if v["playabilityStatus"]["status"] != "OK" {
+        return None;
+    }
+    rows(&v["streamingData"]["adaptiveFormats"])
+        .iter()
+        .filter(|f| {
+            f["mimeType"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("audio/"))
+                && f["drmFamilies"].is_null()
+        })
+        .filter_map(|f| Some((f["bitrate"].as_u64()?, Url::parse(f["url"].as_str()?).ok()?)))
+        .filter(|(_, u)| allowed(u, kind.hosts()))
+        .max_by_key(|(rate, _)| *rate)
+        .map(|(_, u)| u)
+}
+pub async fn stream(c: &Client, kind: Catalog, id: &str) -> Result<Url> {
+    if let Ok(v) = request(c, "player", json!({"videoId":id})).await {
+        if let Some(url) = audio_url(&v, kind) {
+            return Ok(url);
+        }
+    }
+    public::stream(kind, id).await
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shelves_queue_and_links() {
+        let row = json!({"playlistItemData":{"videoId":"abcdefghijk"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Band • Album • 3:21"}]}}}]});
+        let v = json!({"contents":[{"musicResponsiveListItemRenderer":row},{"musicResponsiveListItemRenderer":row},{"playlistPanelVideoRenderer":{"videoId":"12345678901","title":{"runs":[{"text":"Next"}]},"lengthText":{"simpleText":"1:05:03"}}}]});
+        let result = parse(&v, Catalog::Music, "");
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].artist, "Band");
+        assert_eq!(result[0].duration, 201.);
+        assert_eq!(result[1].duration, 3903.);
+        assert_eq!(parse(&v, Catalog::Music, "abcdefghijk").len(), 1);
+        assert_eq!(
+            link("https://youtu.be/abcdefghijk?t=42").unwrap(),
+            "abcdefghijk"
+        );
+        assert!(link("https://notyoutube.com/watch?v=abcdefghijk").is_none());
+    }
+    #[test]
+    fn choose_only_direct_audio() {
+        let v = json!({"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"url":"https://a.googlevideo.com/audio","mimeType":"audio/mp4","bitrate":128000},{"url":"https://a.googlevideo.com/video","mimeType":"video/mp4","bitrate":512000},{"url":"https://a.googlevideo.com/protected","mimeType":"audio/mp4","bitrate":320000,"drmFamilies":["x"]}]}});
+        assert_eq!(audio_url(&v, Catalog::Music).unwrap().path(), "/audio");
+    }
+}

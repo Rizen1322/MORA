@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+yamuse = { version = "0.3.2", default-features = false, features = ["rustls-tls"] }
+time = {version = "0.3", features = ["formatting"]}
+librespot-connect = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
 lofty = "0.22"
 sha2 = "0.10"
 mora-audio = { path = "../../packages/audio-rust" }

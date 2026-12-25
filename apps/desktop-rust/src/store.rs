@@ -17,6 +17,7 @@ pub fn now() -> i64 {
 }
 
 pub struct Store {
+    pub accounts: crate::catalog::Accounts,
     db: Connection,
     legacy: Option<Connection>,
     dir: Option<PathBuf>,
@@ -44,7 +45,12 @@ impl Store {
             CREATE TABLE IF NOT EXISTS analysis(content_hash TEXT NOT NULL,version TEXT NOT NULL,summary TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(content_hash,version));
             CREATE TABLE IF NOT EXISTS transition_log(id INTEGER PRIMARY KEY,plan TEXT NOT NULL,rating TEXT,rating_reason TEXT,outcome TEXT NOT NULL);
         ")?;
-        Ok(Self { db, legacy, dir })
+        Ok(Self {
+            accounts: crate::catalog::Accounts::environment(),
+            db,
+            legacy,
+            dir,
+        })
     }
 
     pub fn tracks(&self) -> Result<Vec<Track>> {

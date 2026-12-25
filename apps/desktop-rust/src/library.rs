@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub enum Source {
     File(PathBuf),
     Spotify(String),
-    Remote(crate::catalog::Catalog, serde_json::Value),
+    Remote(Catalog, String),
 }
 
 #[derive(Clone, Debug)]
@@ -23,6 +23,7 @@ pub struct Track {
     pub features: Option<crate::wave::Features>,
     pub hash: String,
     pub reason: String,
+    pub station: Option<crate::catalog::yandex::Station>,
     pub source: Source,
     pub reaction: i8,
     pub title: String,
@@ -51,6 +52,7 @@ impl Track {
             duration: 0.,
             cover: None,
             reason: String::new(),
+            station: None,
         }
     }
 }
@@ -101,34 +103,48 @@ pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
          LEFT JOIN reactions r ON r.track_id=t.id
          LEFT JOIN analysis a ON a.content_hash=m.content_hash AND a.version=? AND a.status='done'
          WHERE t.saved=1 OR r.value=1 ORDER BY t.added_at DESC")?;
-    let rows=stmt.query_map([ANALYZER],|r|{
-        let meta=r.get::<_,Option<String>>(16)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
-        let source=if let Some(path)=r.get::<_,Option<String>>(13)?{
+    let rows = stmt.query_map([ANALYZER], |r| {
+        let meta = r
+            .get::<_, Option<String>>(16)?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or_default();
+        let source = if let Some(path) = r.get::<_, Option<String>>(13)? {
             Source::File(path.into())
-        }else{
-            let kind=match r.get::<_,String>(14)?.as_str(){
-                "youtube"=>Catalog::YouTube,"soundcloud"=>Catalog::SoundCloud,"yandex"=>Catalog::Yandex,
-                _=>return Ok(None)
+        } else {
+            let kind = match r.get::<_, String>(14)?.as_str() {
+                "youtube" => Catalog::YouTube,
+                "soundcloud" => Catalog::SoundCloud,
+                "yandex" => Catalog::Yandex,
+                _ => return Ok(None),
             };
-            let id:String=r.get(15)?;
-            Source::Remote(kind,serde_json::json!({"externalId":id,"title":r.get::<_,String>(1)?,"artist":r.get::<_,String>(2)?,"duration":r.get::<_,f64>(10)?}))
+            let id: String = r.get(15)?;
+            Source::Remote(kind, id)
         };
-        let mut t=Track::new(r.get(0)?,source,r.get(1)?);
-        t.artist=r.get(2)?;
-        t.album=r.get(3)?;
-        t.album_artist=r.get(4)?;
-        t.genre=r.get(5)?;
-        t.track_no=r.get(6)?;
-        t.disc_no=r.get(7)?;
-        t.cover=r.get::<_,Option<String>>(8)?.filter(|s|Path::new(s).file_name()==Some(s.as_ref()))
-            .map(|s|format!("file://{}",dir.join("covers").join(s).display()))
-            .or_else(|| meta["coverUrl"].as_str().filter(|url|url.starts_with("https://")).map(String::from));
-        t.plays=r.get(9)?;
-        t.duration=r.get(10)?;
-        t.hash=r.get(11)?;
-        t.available=r.get::<_,String>(12)?=="ok";
-        t.reaction=r.get(17)?;
-        t.features=r.get::<_,Option<String>>(18)?.and_then(|raw|Features::from_analysis(&serde_json::from_str(&raw).ok()?));
+        let mut t = Track::new(r.get(0)?, source, r.get(1)?);
+        t.artist = r.get(2)?;
+        t.album = r.get(3)?;
+        t.album_artist = r.get(4)?;
+        t.genre = r.get(5)?;
+        t.track_no = r.get(6)?;
+        t.disc_no = r.get(7)?;
+        t.cover = r
+            .get::<_, Option<String>>(8)?
+            .filter(|s| Path::new(s).file_name() == Some(s.as_ref()))
+            .map(|s| format!("file://{}", dir.join("covers").join(s).display()))
+            .or_else(|| {
+                meta["coverUrl"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://"))
+                    .map(String::from)
+            });
+        t.plays = r.get(9)?;
+        t.duration = r.get(10)?;
+        t.hash = r.get(11)?;
+        t.available = r.get::<_, String>(12)? == "ok";
+        t.reaction = r.get(17)?;
+        t.features = r
+            .get::<_, Option<String>>(18)?
+            .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));
         Ok(Some(t))
     })?;
     rows.filter_map(Result::transpose).collect()
