@@ -20,6 +20,7 @@ pub struct Playback {
     pub volume: f32,
     pub spotify: Option<Spotify>,
     pub tail: Option<crate::spotify::Tail>,
+    pub audition: Option<Value>,
     pub error: String,
     pub radio: Option<crate::radio::Session>,
     pub auto_radio_checked: bool,
@@ -46,6 +47,7 @@ impl Playback {
             volume: settings["volume"].as_f64().unwrap_or(0.7).clamp(0., 1.) as f32,
             spotify: None,
             tail: None,
+            audition: None,
             error: String::new(),
             radio: None,
             auto_radio_checked: false,
@@ -128,6 +130,7 @@ impl Playback {
         self.paused = true;
     }
     pub fn stop(&mut self) {
+        self.audition = None;
         self.tail = None;
         self.halt("stop");
         self.queue.clear();
@@ -146,6 +149,7 @@ impl Playback {
         self.leave_current(&next.source, "skip");
         self.radio = None;
         self.tail = None;
+        self.audition = None;
         self.shuffled = false;
         self.repeat = Default::default();
         self.queue = queue;
@@ -303,14 +307,16 @@ impl Playback {
         self.clock = now;
         if !self.streaming() {
             let session = self.local.get_or_insert_with(|| {
-                audio::Session::new(
+                let mut session = audio::Session::new(
                     self.index,
                     &self.queue,
                     store,
                     self.volume,
                     &self.mix,
                     &self.sound,
-                )
+                );
+                session.audition = self.audition.clone();
+                session
             });
             let events =
                 match session.tick(&mut self.queue, store, self.paused, self.pos, self.repeat) {

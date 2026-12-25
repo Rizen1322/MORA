@@ -1,0 +1,212 @@
+use super::*;
+use mora_audio::phrase_mix;
+use serde_json::{Value, json};
+
+pub(super) struct Editor {
+    a: Track,
+    b: Track,
+    analysis_a: Value,
+    analysis_b: Value,
+    base: Value,
+    recipe: Value,
+}
+impl Editor {
+    fn new(store: &store::Store, settings: &Value, a: Track, b: Track) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            a.duration > 0. && b.duration > 0.,
+            "Сначала дождитесь определения длительности обоих треков"
+        );
+        let analysis_a = store.analysis(&a.hash)?.unwrap_or_default();
+        let analysis_b = store.analysis(&b.hash)?.unwrap_or_default();
+        let mut from = audio::planner_track(&a, a.duration as f64);
+        let mut to = audio::planner_track(&b, b.duration as f64);
+        from["analysis"] = analysis_a.clone();
+        to["analysis"] = analysis_b.clone();
+        let mut settings = settings.clone();
+        settings["enabled"] = json!(true);
+        let base = mora_audio::plan::plan(&json!({"from":from,"to":to,"settings":settings}))
+            .map_err(anyhow::Error::msg)?;
+        let recipe = store
+            .recipe(&a, &b)?
+            .unwrap_or_else(|| phrase_mix::create(&base, &analysis_a, &analysis_b));
+        Ok(Self {
+            a,
+            b,
+            analysis_a,
+            analysis_b,
+            base,
+            recipe,
+        })
+    }
+
+    fn plan(&self) -> Result<Value, String> {
+        audio::phrase::compile(
+            &self.base,
+            &self.recipe,
+            &self.analysis_a,
+            &self.analysis_b,
+            self.a.duration as f64,
+            self.b.duration as f64,
+        )
+    }
+}
+
+fn seconds(ui: &mut Ui, field: &mut Value, title: &str, min: f64, max: f64) {
+    let mut value = field.as_f64().unwrap_or(min);
+    if ui
+        .add(
+            Slider::new(&mut value, min..=max.max(min))
+                .step_by(0.01)
+                .suffix(" с")
+                .text(title),
+        )
+        .changed()
+    {
+        *field = json!(value);
+    }
+}
+impl Mora {
+    pub(in crate::ui) fn edit_phrase(&mut self, i: usize) {
+        match Editor::new(
+            &self.store,
+            &self.player.mix,
+            self.results[i].clone(),
+            self.results[i + 1].clone(),
+        ) {
+            Ok(editor) => self.lists.editor = Some(editor),
+            Err(e) => self.player.error = e.to_string(),
+        }
+    }
+    pub(super) fn phrase_editor(&mut self, ctx: &Context) {
+        let Some(editor) = &mut self.lists.editor else {
+            return;
+        };
+        let mut open = true;
+        let mut save = None;
+        let mut audition = None;
+        Window::new("Переход")
+            .open(&mut open)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(490.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(&editor.a.title);
+                    ui.label(icon::ARROW_RIGHT);
+                    ui.strong(&editor.b.title);
+                });
+                let r = &mut editor.recipe;
+                ui.horizontal(|ui| {
+                    for (id, name) in [
+                        ("bass_swap", "Смена баса"),
+                        ("drop_in", "Дроп"),
+                        ("tail_to_start", "Кроссфейд"),
+                    ] {
+                        ui.selectable_value(&mut r["preset"], json!(id), name);
+                    }
+                });
+                let duration = r["timing"]["seconds"]
+                    .as_f64()
+                    .or_else(|| r["timing"]["resolvedDuration"].as_f64())
+                    .unwrap_or(6.);
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(r["timing"]["unit"] == "seconds", "Секунды")
+                        .clicked()
+                    {
+                        r["timing"] = json!({"unit":"seconds","seconds":duration});
+                    }
+                    for bars in [4, 8, 16] {
+                        if ui
+                            .selectable_label(r["timing"]["bars"] == bars, format!("{bars} такт."))
+                            .clicked()
+                        {
+                            r["timing"] = json!({"unit":"bars","bars":bars});
+                        }
+                    }
+                });
+                ui.spacing_mut().slider_width = 245.;
+                if r["timing"]["unit"] == "seconds" {
+                    seconds(ui, &mut r["timing"]["seconds"], "Длительность", 0.5, 64.);
+                }
+                seconds(ui, &mut r["aExit"], "Выход A", 0., editor.a.duration as f64);
+                seconds(ui, &mut r["bEntry"], "Вход B", 0., editor.b.duration as f64);
+                seconds(ui, &mut r["bDelay"], "Задержка B", 0., 64.);
+                seconds(ui, &mut r["handoff"], "Передача", 0., 64.);
+                if ui.button("Исходные точки").clicked() {
+                    editor.recipe =
+                        phrase_mix::create(&editor.base, &editor.analysis_a, &editor.analysis_b);
+                }
+                if self.player.mix["enabled"] != true {
+                    ui.weak("Сохранённые переходы применяются при включённом AutoMix.");
+                }
+                match editor.plan() {
+                    Err(e) => {
+                        ui.colored_label(Color32::LIGHT_RED, e);
+                    }
+                    Ok(plan) => {
+                        let mut recipe = editor.recipe.clone();
+                        if recipe["timing"]["unit"] == "bars" {
+                            recipe["timing"]["resolvedDuration"] = plan["duration"].clone();
+                        }
+                        ui.label(format!(
+                            "Длительность перехода · {:.2} с",
+                            plan["duration"].as_f64().unwrap_or_default()
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui.button("Прослушать").clicked() {
+                                audition = Some((
+                                    recipe.clone(),
+                                    (plan["aExit"].as_f64().unwrap_or_default() - 8.).max(0.)
+                                        as f32,
+                                ));
+                            }
+                            if ui.button("Сохранить").clicked() {
+                                save = Some(recipe);
+                            }
+                        });
+                    }
+                }
+                if ui.button("Вернуть автоматический переход").clicked()
+                {
+                    save = Some(Value::Null);
+                }
+            });
+        if let Some((recipe, position)) = audition {
+            self.player
+                .start(vec![editor.a.clone(), editor.b.clone()], 0);
+            self.player.pos = position;
+            self.player.audition = Some(recipe);
+        }
+        if let Some(recipe) = save {
+            match self.store.set_recipe(&editor.a, &editor.b, recipe) {
+                Ok(()) => {
+                    self.player.update_mix();
+                    open = false;
+                }
+                Err(e) => self.player.error = e.to_string(),
+            }
+        }
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.lists.editor = None;
+        }
+    }
+}
+
+#[test]
+fn editor_creates_a_playable_recipe_for_a_pair_without_analysis() {
+    let store = store::Store::open(None).unwrap();
+    let mut track = Track::new(
+        "a".into(),
+        library::Source::File("test.wav".into()),
+        "A".into(),
+    );
+    track.duration = 90.;
+    let mut b = track.clone();
+    b.id = "b".into();
+    let editor = Editor::new(&store, &audio::mix_settings(&Value::Null), track, b).unwrap();
+    let plan = editor.plan().unwrap();
+    assert!(plan["duration"].as_f64().unwrap() > 0.);
+    mora_audio::arm::plan_to_armed(&plan, 44100, "from", "to").unwrap();
+}

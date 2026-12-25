@@ -14,6 +14,9 @@ pub(super) enum Action {
     SpotifyPlaylist,
     Enqueue(bool),
     Queue(Edit),
+    AddPlaylist,
+    Playlist(store::Change),
+    Phrase(usize),
     Station(bool),
     Save,
 }
@@ -64,6 +67,7 @@ pub(super) fn actions(
     }
     item("В конец очереди", Action::Enqueue(false));
     item("В медиатеку", Action::Save);
+    item("В плейлист MORA", Action::AddPlaylist);
     if matches!(t.source, Source::Spotify(_)) {
         item("Сохранить в Spotify", Action::SpotifySave(true));
         item("В плейлист Spotify", Action::SpotifyPlaylist);
@@ -78,6 +82,9 @@ pub(super) fn actions(
 impl Mora {
     pub(super) fn apply_action(&mut self, mut t: Track, action: Action) {
         match action {
+            Action::AddPlaylist => self.lists.new_playlist(vec![t]),
+            Action::Playlist(change) => self.edit_playlist(change),
+            Action::Phrase(index) => self.edit_phrase(index),
             Action::SpotifySave(add) => self.spotify_save(&t.source, add),
             Action::SpotifyPlaylist => {
                 if let Source::Spotify(uri) = t.source {

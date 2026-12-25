@@ -1,0 +1,319 @@
+use super::*;
+use crate::library::Occurrence;
+use anyhow::{Context, ensure};
+use std::collections::HashMap;
+
+#[derive(Clone)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub native: bool,
+}
+
+pub enum Change {
+    Move(i64, i64),
+    Remove(i64),
+    Rename(String),
+    Delete,
+}
+fn has_table(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [name],
+        |r| r.get(0),
+    )
+}
+
+impl Store {
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let mut lists = vec![];
+        for (db, native) in
+            std::iter::once((&self.db, true)).chain(self.legacy.iter().map(|db| (db, false)))
+        {
+            if !has_table(db, "playlists")? {
+                continue;
+            }
+            let mut query =
+                db.prepare("SELECT id,name FROM playlists ORDER BY updated_at DESC,name")?;
+            for row in query.query_map([], |r| {
+                Ok(Playlist {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    native,
+                })
+            })? {
+                lists.push(row?);
+            }
+        }
+        Ok(lists)
+    }
+
+    fn adjacent(&self, a: &Track, b: &Track) -> Result<Option<(String, i64, i64)>> {
+        let (Some(x), Some(y)) = (&a.entry, &b.entry) else {
+            return Ok(None);
+        };
+        if x.playlist != y.playlist || x.id == y.id || a.hash.is_empty() || b.hash.is_empty() {
+            return Ok(None);
+        }
+        let db = if x.playlist.starts_with("native:") {
+            &self.db
+        } else if let Some(db) = &self.legacy {
+            db
+        } else {
+            return Ok(None);
+        };
+        if !has_table(db, "playlist_tracks")? {
+            return Ok(None);
+        }
+        let matched = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM (
+            SELECT id,track_id,lead(id) OVER w AS next_id,lead(track_id) OVER w AS next_track
+            FROM playlist_tracks WHERE playlist_id=?1 WINDOW w AS (ORDER BY position,id))
+            WHERE id=?2 AND track_id=?3 AND next_id=?4 AND next_track=?5)",
+            params![x.playlist, x.id, a.id, y.id, b.id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        Ok(matched.then(|| (x.playlist.clone(), x.id, y.id)))
+    }
+
+    pub fn recipe(&self, a: &Track, b: &Track) -> Result<Option<Value>> {
+        let Some((id, x, y)) = self.adjacent(a, b)? else {
+            return Ok(None);
+        };
+        for db in std::iter::once(&self.db).chain(self.legacy.iter()) {
+            if !has_table(db, "transition_recipes")? {
+                continue;
+            }
+            let raw=db.query_row("SELECT from_hash,to_hash,recipe FROM transition_recipes WHERE playlist_id=? AND from_entry=? AND to_entry=?",
+                params![id,x,y],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()?;
+            if let Some((from, to, data)) = raw {
+                if from != a.hash || to != b.hash {
+                    return Ok(None);
+                }
+                let recipe: Value = serde_json::from_str(&data)?;
+                if !recipe.is_object()
+                    || (recipe["audioHashes"].is_object()
+                        && (recipe["audioHashes"]["a"] != from || recipe["audioHashes"]["b"] != to))
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(recipe));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn set_recipe(&self, a: &Track, b: &Track, mut recipe: Value) -> Result<()> {
+        let (id, x, y) = self
+            .adjacent(a, b)?
+            .context("Эти треки уже не соседи в плейлисте")?;
+        if !recipe.is_null() {
+            recipe["audioHashes"] = json!({"a":a.hash,"b":b.hash});
+        }
+        self.db.execute(
+            "INSERT OR REPLACE INTO transition_recipes VALUES(?,?,?,?,?,?)",
+            params![id, x, y, a.hash, b.hash, recipe.to_string()],
+        )?;
+        Ok(())
+    }
+
+    pub fn playlist_tracks(&self, list: &Playlist, tracks: &[Track]) -> Result<Vec<Track>> {
+        let db = if list.native {
+            &self.db
+        } else {
+            self.legacy.as_ref().context("База плейлиста недоступна")?
+        };
+        let mut query=db.prepare(if list.native {
+            "SELECT id,track_id,metadata FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id"
+        }else{
+            "SELECT id,track_id,NULL FROM playlist_tracks WHERE playlist_id=? ORDER BY position,id"
+        })?;
+        let entries = query
+            .query_map([&list.id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut known: HashMap<_, _> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+        let missing: Vec<_> = entries
+            .iter()
+            .filter(|(_, id, _)| !known.contains_key(id.as_str()))
+            .map(|(_, id, _)| id.clone())
+            .collect();
+        let extra = if !list.native && !missing.is_empty() {
+            library::read_legacy(db, self.dir.as_deref().unwrap(), Some(&missing))?
+        } else {
+            vec![]
+        };
+        known.extend(extra.iter().map(|t| (t.id.as_str(), t)));
+        let mut result = Vec::new();
+        for (item, id, metadata) in entries {
+            let Some(mut t) = known
+                .get(id.as_str())
+                .copied()
+                .cloned()
+                .or_else(|| serde_json::from_str(metadata.as_deref()?).ok())
+            else {
+                continue;
+            };
+            if let Source::File(path) = &t.source
+                && t.id.starts_with("file:")
+                && !known.contains_key(t.id.as_str())
+                && let Some(file) =
+                    library::file(path.clone(), self.dir.as_deref(), Some(t.clone()))
+            {
+                t = file;
+            }
+            t.entry = Some(Occurrence {
+                playlist: list.id.clone(),
+                id: item,
+            });
+            result.push(t);
+        }
+        Ok(result)
+    }
+
+    pub fn append_playlist(
+        &self,
+        list: Option<&Playlist>,
+        name: &str,
+        items: &[Track],
+    ) -> Result<String> {
+        let tx = self.db.unchecked_transaction()?;
+        let id = if let Some(list) = list {
+            ensure!(list.native, "Исходный плейлист доступен только для чтения");
+            ensure!(
+                tx.execute(
+                    "UPDATE playlists SET updated_at=? WHERE id=?",
+                    params![now(), list.id]
+                )? == 1,
+                "Плейлист не найден"
+            );
+            list.id.clone()
+        } else {
+            ensure!(!name.trim().is_empty(), "Введите название");
+            let id = format!("native:{}", uuid::Uuid::new_v4());
+            tx.execute(
+                "INSERT INTO playlists VALUES(?,?,?)",
+                params![id, name.trim(), now()],
+            )?;
+            id
+        };
+        let start = tx.query_row(
+            "SELECT COALESCE(max(position)+1,0) FROM playlist_tracks WHERE playlist_id=?",
+            [&id],
+            |r| r.get::<_, i64>(0),
+        )?;
+        {
+            let mut insert=tx.prepare("INSERT INTO playlist_tracks(playlist_id,track_id,position,metadata) VALUES(?,?,?,?)")?;
+            for (i, t) in items.iter().enumerate() {
+                insert.execute(params![
+                    id,
+                    t.id,
+                    start + i as i64,
+                    serde_json::to_string(t)?
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn change_playlist(&self, list: &Playlist, change: Change) -> Result<()> {
+        ensure!(list.native, "Исходный плейлист доступен только для чтения");
+        let tx = self.db.unchecked_transaction()?;
+        match change {
+            Change::Rename(name) => {
+                ensure!(!name.trim().is_empty(), "Введите название");
+                tx.execute(
+                    "UPDATE playlists SET name=? WHERE id=?",
+                    params![name.trim(), list.id],
+                )?;
+            }
+            Change::Move(a, b) => {
+                let position = |item: i64| {
+                    tx.query_row(
+                        "SELECT position FROM playlist_tracks WHERE playlist_id=? AND id=?",
+                        params![list.id, item],
+                        |r| r.get::<_, i64>(0),
+                    )
+                };
+                let (pa, pb) = (position(a)?, position(b)?);
+                for (id, pos) in [(a, pb), (b, pa)] {
+                    tx.execute(
+                        "UPDATE playlist_tracks SET position=? WHERE id=?",
+                        params![pos, id],
+                    )?;
+                }
+            }
+            Change::Remove(id) => {
+                tx.execute(
+                    "DELETE FROM playlist_tracks WHERE playlist_id=? AND id=?",
+                    params![list.id, id],
+                )?;
+                tx.execute("DELETE FROM transition_recipes WHERE playlist_id=? AND (from_entry=? OR to_entry=?)",params![list.id,id,id])?;
+            }
+            Change::Delete => {
+                tx.execute(
+                    "DELETE FROM transition_recipes WHERE playlist_id=?",
+                    [&list.id],
+                )?;
+                tx.execute(
+                    "DELETE FROM playlist_tracks WHERE playlist_id=?",
+                    [&list.id],
+                )?;
+                tx.execute("DELETE FROM playlists WHERE id=?", [&list.id])?;
+            }
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at=? WHERE id=?",
+            params![now(), list.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[test]
+fn recipes_belong_to_neighboring_occurrences_and_matching_recordings() {
+    let store = Store::open(None).unwrap();
+    let mut a = Track::new(
+        "one".into(),
+        Source::Remote(crate::Catalog::Yandex, "10".into()),
+        "A".into(),
+    );
+    a.hash = "A".into();
+    let mut b = Track::new(
+        "two".into(),
+        Source::Remote(crate::Catalog::Yandex, "20".into()),
+        "B".into(),
+    );
+    b.hash = "B".into();
+    store
+        .append_playlist(None, "album", &[a.clone(), b.clone(), a, b])
+        .unwrap();
+    let list = store.playlists().unwrap().remove(0);
+    let mut items = store.playlist_tracks(&list, &[]).unwrap();
+    let (a, b) = (&items[0], &items[1]);
+    store.set_recipe(a, b, json!({"version":1})).unwrap();
+    assert!(store.recipe(a, b).unwrap().is_some());
+    assert!(store.recipe(&items[2], &items[3]).unwrap().is_none());
+    let mut replacement = b.clone();
+    replacement.hash = "new".into();
+    assert!(store.recipe(a, &replacement).unwrap().is_none());
+    store
+        .change_playlist(
+            &list,
+            Change::Move(
+                b.entry.as_ref().unwrap().id,
+                items[2].entry.as_ref().unwrap().id,
+            ),
+        )
+        .unwrap();
+    assert!(store.recipe(a, b).unwrap().is_none());
+    items = store.playlist_tracks(&list, &[]).unwrap();
+    assert_eq!(items[1].title, "A");
+}

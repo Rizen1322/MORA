@@ -1,5 +1,6 @@
 mod engine;
 mod pcm;
+pub mod phrase;
 mod scan;
 mod selection;
 pub mod sound;
@@ -54,11 +55,11 @@ impl Deck {
     fn gain(&self, settings: &Value) -> f64 {
         normalization_gain(&self.analysis, settings["loudnessTarget"].as_f64())
     }
-    fn info(&self, t: &Track) -> Value {
-        json!({"id":t.id,"duration":self.pcm.as_ref().unwrap().seconds(),"genre":t.genre,
+}
+pub fn planner_track(t: &Track, duration: f64) -> Value {
+    json!({"id":t.id,"duration":duration,"genre":t.genre,
             "album":t.album,"albumArtist":if t.album_artist.is_empty(){&t.artist}else{&t.album_artist},
             "trackNo":t.track_no,"discNo":t.disc_no,"mixingAllowed":!matches!(t.source,Source::Spotify(_))})
-    }
 }
 
 pub enum Event {
@@ -84,6 +85,7 @@ pub struct Session {
     requested: bool,
     catch_up: bool,
     pub preferred_style: Option<&'static str>,
+    pub audition: Option<Value>,
     dirty: bool,
 }
 impl Session {
@@ -109,6 +111,7 @@ impl Session {
             requested: false,
             catch_up: false,
             preferred_style: None,
+            audition: None,
             dirty: true,
         }
     }
@@ -228,8 +231,8 @@ impl Session {
         {
             return;
         }
-        let mut from = a.info(&queue[a.index]);
-        let mut to = b.info(&queue[b.index]);
+        let mut from = planner_track(&queue[a.index], a.pcm.as_ref().unwrap().seconds());
+        let mut to = planner_track(&queue[b.index], b.pcm.as_ref().unwrap().seconds());
         let aa = a.analysis.clone();
         let pcm_a = a.pcm.as_ref().unwrap().clone();
         let pcm_b = b.pcm.as_ref().unwrap().clone();
@@ -241,6 +244,18 @@ impl Session {
         let history = store.dj_history();
         let feedback = store.feedback();
         let preferred = self.preferred_style;
+        let recipe =
+            if !self.requested && self.audition.is_some() && self.index == 0 && b.index == 1 {
+                settings["enabled"] = json!(true);
+                self.audition.clone()
+            } else if !self.requested && preferred.is_none() && settings["enabled"] == true {
+                store
+                    .recipe(&queue[a.index], &queue[b.index])
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
         let mode = if !self.requested {
             "normal"
         } else if settings["mixOnNext"] == false {
@@ -256,7 +271,15 @@ impl Session {
             to["analysis"] = (*bb).clone();
             let input = json!({"from":from,"to":to,"settings":settings,"mode":mode,"position":pos,
                 "feedback":*feedback, "history":history, "preferredStyle":preferred});
-            let _ = tx.send(selection::choose(input, &pcm_a, &pcm_b));
+            let result = selection::choose(input, &pcm_a, &pcm_b).map(|base| {
+                recipe
+                    .as_ref()
+                    .and_then(|r| {
+                        phrase::compile(&base, r, &aa, &bb, pcm_a.seconds(), pcm_b.seconds()).ok()
+                    })
+                    .unwrap_or(base)
+            });
+            let _ = tx.send(result);
         });
     }
 

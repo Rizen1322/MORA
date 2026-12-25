@@ -4,7 +4,9 @@ use crate::{
     library::{self, ANALYZER, Source, Track},
     wave::{Features, Play},
 };
+mod playlists;
 mod queue;
+pub use playlists::{Change, Playlist};
 mod ratings;
 use anyhow::Result;
 pub use ratings::REASONS;
@@ -47,6 +49,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY,track_id TEXT NOT NULL,started_at INTEGER NOT NULL,played_ms INTEGER NOT NULL,duration_ms INTEGER NOT NULL,end_reason TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY,name TEXT NOT NULL,updated_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS playlist_tracks(id INTEGER PRIMARY KEY AUTOINCREMENT,playlist_id TEXT NOT NULL,track_id TEXT NOT NULL,position INTEGER NOT NULL,metadata TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS playlist_order ON playlist_tracks(playlist_id,position,id);
+            CREATE TABLE IF NOT EXISTS transition_recipes(playlist_id TEXT NOT NULL,from_entry INTEGER NOT NULL,to_entry INTEGER NOT NULL,from_hash TEXT NOT NULL,to_hash TEXT NOT NULL,recipe TEXT NOT NULL,PRIMARY KEY(playlist_id,from_entry,to_entry));
             CREATE TABLE IF NOT EXISTS analysis(content_hash TEXT NOT NULL,version TEXT NOT NULL,summary TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(content_hash,version));
             CREATE TABLE IF NOT EXISTS transition_log(id INTEGER PRIMARY KEY,plan TEXT NOT NULL,rating TEXT,rating_reason TEXT,outcome TEXT NOT NULL);
         ")?;
@@ -301,6 +307,12 @@ mod tests {
         CREATE TABLE analysis(content_hash,version,status,summary,data);
         CREATE TABLE kv(key,value);
         CREATE TABLE plays(id,track_id,started_at,played_ms,duration_ms,end_reason);
+        CREATE TABLE playlists(id,name,updated_at);
+        CREATE TABLE playlist_tracks(id,playlist_id,track_id,position);
+        CREATE TABLE transition_recipes(playlist_id,from_entry,to_entry,from_hash,to_hash,recipe);
+        INSERT INTO playlists VALUES('original','Mix',1);
+        INSERT INTO playlist_tracks VALUES(1,'original','one',0),(2,'original','two',1);
+        INSERT INTO transition_recipes VALUES('original',1,2,'new','new','{\"version\":1}');
         INSERT INTO tracks VALUES('one','Original','Artist','Album','','',1,1,'a.jpg',3,20,'old','ok',1,1,NULL),('two','Restored','','','','',NULL,NULL,NULL,0,23,'new','ok',2,0,NULL);
         INSERT INTO track_bindings VALUES('one','two');
         INSERT INTO track_sources VALUES(1,'one','old.wav','local',NULL,NULL),(2,'two','new.wav','local',NULL,NULL);
@@ -316,6 +328,14 @@ mod tests {
         assert_eq!(tracks[0].source, Source::File("new.wav".into()));
         assert_eq!(tracks[0].hash, "new");
         assert_eq!(tracks[0].reaction, 1);
+        let playlist = store.playlists().unwrap().remove(0);
+        let items = store.playlist_tracks(&playlist, &tracks).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].title, "Restored");
+        assert!(store.recipe(&items[0], &items[1]).unwrap().is_some());
+        store.set_recipe(&items[0], &items[1], Value::Null).unwrap();
+        assert!(store.recipe(&items[0], &items[1]).unwrap().is_none());
+        assert!(store.change_playlist(&playlist, Change::Delete).is_err());
         assert_eq!(
             store.settings().unwrap()["automix"]["maxStretchPercent"],
             12

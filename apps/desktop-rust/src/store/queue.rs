@@ -10,6 +10,9 @@ impl Store {
             .iter()
             .map(|t| {
                 let mut item = json!({"trackId":t.id});
+                if let Some(entry) = &t.entry {
+                    item["playlistEntry"] = json!(entry);
+                }
                 if p.shuffled {
                     item["rank"] = json!(t.original_index);
                 }
@@ -70,6 +73,7 @@ impl Store {
             }) else {
                 continue;
             };
+            t.entry = serde_json::from_value(item["playlistEntry"].clone()).ok();
             if !t.available {
                 continue;
             }

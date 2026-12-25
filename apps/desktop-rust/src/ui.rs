@@ -1,8 +1,10 @@
 use super::*;
 mod controls;
+mod lists;
 mod service;
 mod sound;
 use egui_phosphor::regular as icon;
+pub use lists::Lists;
 const BG: Color32 = Color32::from_rgb(12, 13, 15);
 const PANEL: Color32 = Color32::from_rgb(18, 19, 22);
 const CARD: Color32 = Color32::from_rgb(27, 29, 33);
@@ -224,8 +226,18 @@ impl Mora {
                             ui.label(&self.status);
                         }
                         if self.page == Page::Queue {
-                            self.queue_menu(ui);
-                            self.mix_menu(ui);
+                            ui.horizontal_wrapped(|ui| {
+                                self.queue_menu(ui);
+                                self.mix_menu(ui);
+                                if !self.player.queue.is_empty()
+                                    && ui.button("Сохранить как плейлист").clicked()
+                                {
+                                    self.lists.new_playlist(self.player.queue.clone());
+                                }
+                            });
+                        }
+                        if self.page == Page::Library {
+                            self.library_menu(ui);
                         }
                         if let Some(job) = self.imports.front() {
                             ui.label(format!("Импортировано треков · {}", job.count));
@@ -272,6 +284,7 @@ impl Mora {
         let filter = self.filter.to_lowercase();
         let list = match self.page {
             Page::Spotify | Page::Online(_) => &self.results,
+            Page::Library if self.lists.has_selection() => &self.results,
             Page::Queue => &self.player.queue,
             _ => &self.tracks,
         };
@@ -457,6 +470,12 @@ impl Mora {
                 play = Some(i)
             }
             response.context_menu(|ui| {
+                if self.page == Page::Library
+                    && self.filter.is_empty()
+                    && let Some(cmd) = self.lists.entry_menu(ui, &self.results, i)
+                {
+                    action = Some(((*t).clone(), cmd));
+                }
                 if let Some(cmd) =
                     controls::actions(ui, t, &self.player, (self.page == Page::Queue).then_some(i))
                 {

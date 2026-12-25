@@ -15,6 +15,8 @@ pub enum Source {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub id: String,
+    #[serde(skip)]
+    pub entry: Option<Occurrence>,
     pub album: String,
     pub album_artist: String,
     pub genre: String,
@@ -44,11 +46,17 @@ pub struct Track {
     pub duration: f32,
     pub cover: Option<String>,
 }
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Occurrence {
+    pub playlist: String,
+    pub id: i64,
+}
 
 impl Track {
     pub fn new(id: String, source: Source, title: String) -> Self {
         Self {
             id,
+            entry: None,
             source,
             title,
             album: String::new(),
@@ -104,6 +112,13 @@ pub fn data_dir() -> Result<Option<PathBuf>, String> {
 pub const ANALYZER: &str = "am-analyzer-14";
 
 pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
+    read_legacy(db, dir, None)
+}
+pub fn read_legacy(
+    db: &Connection,
+    dir: &Path,
+    ids: Option<&[String]>,
+) -> rusqlite::Result<Vec<Track>> {
     // Match Library.mediaId: a replacement recording supplies the sound and analysis,
     // while likes, display metadata and history belong to the original track.
     let mut stmt=db.prepare(
@@ -118,53 +133,64 @@ pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
              ORDER BY path IS NULL,id LIMIT 1)
          LEFT JOIN reactions r ON r.track_id=t.id
          LEFT JOIN analysis a ON a.content_hash=m.content_hash AND a.version=? AND a.status='done'
-         WHERE t.saved=1 OR r.value=1 ORDER BY t.added_at DESC")?;
-    let rows = stmt.query_map([ANALYZER], |r| {
-        let meta = r
-            .get::<_, Option<String>>(16)?
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .unwrap_or_default();
-        let source = if let Some(path) = r.get::<_, Option<String>>(13)? {
-            Source::File(path.into())
-        } else {
-            let kind = match r.get::<_, String>(14)?.as_str() {
-                "youtube" => Catalog::YouTube,
-                "soundcloud" => Catalog::SoundCloud,
-                "yandex" => Catalog::Yandex,
-                _ => return Ok(None),
+         WHERE (?2 IS NULL AND (t.saved=1 OR r.value=1)) OR t.id IN (SELECT value FROM json_each(?2))
+         ORDER BY t.added_at DESC")?;
+    let rows = stmt.query_map(
+        rusqlite::params![ANALYZER, ids.map(|v| serde_json::json!(v).to_string())],
+        |r| {
+            let meta = r
+                .get::<_, Option<String>>(16)?
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or_default();
+            let source = if let Some(path) = r.get::<_, Option<String>>(13)? {
+                Source::File(path.into())
+            } else if r.get::<_, String>(14)? == "spotify" {
+                let id: String = r.get(15)?;
+                Source::Spotify(if id.starts_with("spotify:") {
+                    id
+                } else {
+                    format!("spotify:track:{id}")
+                })
+            } else {
+                let kind = match r.get::<_, String>(14)?.as_str() {
+                    "youtube" => Catalog::YouTube,
+                    "soundcloud" => Catalog::SoundCloud,
+                    "yandex" => Catalog::Yandex,
+                    _ => return Ok(None),
+                };
+                let id: String = r.get(15)?;
+                Source::Remote(kind, id)
             };
-            let id: String = r.get(15)?;
-            Source::Remote(kind, id)
-        };
-        let mut t = Track::new(r.get(0)?, source, r.get(1)?);
-        t.artist = r.get(2)?;
-        t.album = r.get(3)?;
-        t.album_artist = r.get(4)?;
-        t.genre = r.get(5)?;
-        t.track_no = r.get(6)?;
-        t.disc_no = r.get(7)?;
-        t.cover = r
-            .get::<_, Option<String>>(8)?
-            .filter(|s| Path::new(s).file_name() == Some(s.as_ref()))
-            .map(|s| format!("file://{}", dir.join("covers").join(s).display()))
-            .or_else(|| {
-                meta["coverUrl"]
-                    .as_str()
-                    .filter(|url| url.starts_with("https://"))
-                    .map(String::from)
-            });
-        t.plays = r.get(9)?;
-        t.duration = r.get(10)?;
-        t.hash = r.get(11)?;
-        t.available = r.get::<_, String>(12)? == "ok";
-        t.reaction = r.get(17)?;
-        t.last_played = r.get(19)?;
-        t.liked_at = r.get(20)?;
-        t.features = r
-            .get::<_, Option<String>>(18)?
-            .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));
-        Ok(Some(t))
-    })?;
+            let mut t = Track::new(r.get(0)?, source, r.get(1)?);
+            t.artist = r.get(2)?;
+            t.album = r.get(3)?;
+            t.album_artist = r.get(4)?;
+            t.genre = r.get(5)?;
+            t.track_no = r.get(6)?;
+            t.disc_no = r.get(7)?;
+            t.cover = r
+                .get::<_, Option<String>>(8)?
+                .filter(|s| Path::new(s).file_name() == Some(s.as_ref()))
+                .map(|s| format!("file://{}", dir.join("covers").join(s).display()))
+                .or_else(|| {
+                    meta["coverUrl"]
+                        .as_str()
+                        .filter(|url| url.starts_with("https://"))
+                        .map(String::from)
+                });
+            t.plays = r.get(9)?;
+            t.duration = r.get(10)?;
+            t.hash = r.get(11)?;
+            t.available = r.get::<_, String>(12)? == "ok";
+            t.reaction = r.get(17)?;
+            t.last_played = r.get(19)?;
+            t.liked_at = r.get(20)?;
+            t.features = r
+                .get::<_, Option<String>>(18)?
+                .and_then(|raw| Features::from_analysis(&serde_json::from_str(&raw).ok()?));
+            Ok(Some(t))
+        },
+    )?;
     rows.filter_map(Result::transpose).collect()
 }
 

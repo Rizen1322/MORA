@@ -33,6 +33,7 @@ enum Reply {
 struct Mora {
     page: Page,
     tracks: Vec<Track>,
+    lists: ui::Lists,
     scan: audio::Scan,
     imports: std::collections::VecDeque<library::Import>,
     store: store::Store,
@@ -105,6 +106,7 @@ impl Mora {
         let mut app = Self {
             page: Page::Home,
             tracks,
+            lists: Default::default(),
             scan,
             imports,
             wave_settings,
@@ -193,6 +195,7 @@ impl Mora {
             return;
         }
         self.page = page;
+        self.lists.view = Default::default();
         self.results.clear();
         self.query.clear();
         self.filter.clear();
@@ -306,7 +309,9 @@ impl Mora {
 impl eframe::App for Mora {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save_settings();
-        if let Err(e) = self.store.save_queue(&self.player, &self.tracks) {
+        if self.player.audition.is_none()
+            && let Err(e) = self.store.save_queue(&self.player, &self.tracks)
+        {
             eprintln!("Не удалось сохранить очередь · {e}");
         }
         self.player.stop();
@@ -380,6 +385,7 @@ impl eframe::App for Mora {
         if self.sp.playlist.is_some() {
             self.spotify_playlist_panel(ctx);
         }
+        self.playlist_dialog(ctx);
         if self.pending.is_some()
             || self.yandex_login.is_some()
             || self.tuning.loading()

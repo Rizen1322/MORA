@@ -261,7 +261,8 @@ impl Mora {
         self.player.unavailable(index, fallback);
     }
     pub fn refill_wave(&mut self) {
-        if self.player.current().is_none() || self.player.dormant {
+        if self.player.current().is_none() || self.player.dormant || self.player.audition.is_some()
+        {
             return;
         }
         let left = self.player.queue.len().saturating_sub(self.player.index);
