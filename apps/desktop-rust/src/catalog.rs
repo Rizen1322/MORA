@@ -59,6 +59,7 @@ fn item(kind: Catalog, v: &Value) -> Option<Track> {
         return None;
     }
     Some(Track {
+        reaction: 0,
         source: Source::Remote(kind, v.clone()),
         title: v["title"].as_str()?.into(),
         artist: v["artist"].as_str().unwrap_or_default().into(),

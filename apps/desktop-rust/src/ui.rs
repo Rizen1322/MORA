@@ -70,7 +70,7 @@ impl Mora {
                     ),
                     (Page::Online(Catalog::Wave), "Моя волна", icon::WAVEFORM),
                     (Page::Library, "Медиатека", icon::MUSIC_NOTES),
-                    (Page::Queue, "Очередь", icon::QUEUE),
+                    (Page::Favorites, "Любимое", icon::HEART),
                     (Page::Spotify, "Spotify", icon::SPOTIFY_LOGO),
                 ]
                 .into_iter()
@@ -151,7 +151,7 @@ impl Mora {
                                 let response = ui.add(
                                     TextEdit::singleline(query)
                                         .hint_text(if spotify {
-                                            "Поиск в Spotify"
+                                            "Поиск в Spotify или ссылка"
                                         } else if online {
                                             "Поиск музыки"
                                         } else {
@@ -183,6 +183,7 @@ impl Mora {
                             Page::Home if !self.filter.is_empty() => "Результаты",
                             Page::Home => "Главная",
                             Page::Library => "Медиатека",
+                            Page::Favorites => "Любимое",
                             Page::Queue => "Очередь",
                             Page::Spotify => "Spotify",
                             Page::Online(kind) => kind.name(),
@@ -228,7 +229,7 @@ impl Mora {
                                 if self.player.spotify.is_none() {
                                     if ui
                                         .add_enabled(
-                                            self.pending.is_none(),
+                                            self.pending.is_none() && self.login.is_none(),
                                             Button::new(
                                                 RichText::new("Войти в Spotify")
                                                     .color(BG)
@@ -244,7 +245,10 @@ impl Mora {
                                     }
                                     ui.label("Требуется Premium");
                                 } else if ui
-                                    .add_enabled(self.pending.is_none(), Button::new("Выйти"))
+                                    .add_enabled(
+                                        self.pending.is_none() && self.login.is_none(),
+                                        Button::new("Выйти"),
+                                    )
                                     .clicked()
                                 {
                                     if self.player.streaming() {
@@ -420,6 +424,9 @@ impl Mora {
         let visible: Vec<_> = list
             .iter()
             .filter(|t| {
+                if self.page == Page::Favorites && t.reaction <= 0 {
+                    return false;
+                }
                 matches!(self.page, Page::Queue | Page::Spotify | Page::Online(_))
                     || filter.is_empty()
                     || t.title.to_lowercase().contains(&filter)
@@ -543,7 +550,7 @@ impl Mora {
             }
         }
         let duration = self.player.current().map_or(0., |t| t.duration);
-        let width = r.width() * 0.36;
+        let width = (r.width() * 0.36).min(r.width() - 560.);
         let start = center + vec2(-width / 2., 23.);
         label(
             ui,
@@ -573,6 +580,26 @@ impl Mora {
             }
         }
         let end = r.right_center();
+        let queue = end - vec2(210., 0.);
+        if button(
+            ui,
+            Rect::from_center_size(queue, Vec2::splat(35.)),
+            "queue",
+            BG,
+        ) {
+            self.navigate(Page::Queue)
+        }
+        glyph(
+            ui,
+            queue,
+            icon::QUEUE,
+            20.,
+            if self.page == Page::Queue {
+                MINT
+            } else {
+                WHITE
+            },
+        );
         glyph(ui, end - vec2(163., 0.), icon::SPEAKER_HIGH, 21., WHITE);
         if let Some(f) = bar(ui, end - vec2(138., 0.), 110., self.player.volume, "volume") {
             self.player.volume = f;
