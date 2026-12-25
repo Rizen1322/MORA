@@ -227,6 +227,9 @@ impl Mora {
                             self.queue_menu(ui);
                             self.mix_menu(ui);
                         }
+                        if let Some(job) = self.imports.front() {
+                            ui.label(format!("Импортировано треков · {}", job.count));
+                        }
                         if self.player.loading() {
                             ui.label("Загрузка трека…");
                         }

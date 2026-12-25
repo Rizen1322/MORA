@@ -1,5 +1,7 @@
 use crate::{catalog::Catalog, wave::Features};
 use rusqlite::Connection;
+mod import;
+pub use import::Import;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -166,7 +168,7 @@ pub fn legacy(db: &Connection, dir: &Path) -> rusqlite::Result<Vec<Track>> {
     rows.filter_map(Result::transpose).collect()
 }
 
-pub fn file(path: PathBuf) -> Option<Track> {
+pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option<Track> {
     use lofty::{
         file::{AudioFile, TaggedFileExt},
         tag::Accessor,
@@ -204,15 +206,34 @@ pub fn file(path: PathBuf) -> Option<Track> {
     );
     t.artist = "Локальный файл".into();
     let Ok(info) = path.metadata() else {
+        if let Some(old) = cached {
+            t = old;
+        }
         t.available = false;
         return Some(t);
     };
+    if !info.is_file() {
+        return None;
+    }
     let modified = info
         .modified()
         .ok()
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .unwrap_or_default();
     t.hash = format!("{}:{}:{}", t.id, info.len(), modified.as_nanos());
+    if let Some(old) = cached.filter(|old| {
+        old.available
+            && old.hash == t.hash
+            && old.source == t.source
+            && old.id == t.id
+            && old
+                .cover
+                .as_ref()
+                .and_then(|url| url.strip_prefix("file://"))
+                .is_none_or(|p| Path::new(p).is_file())
+    }) {
+        return Some(old);
+    }
     if let Ok(tagged) = lofty::read_from_path(&path) {
         t.duration = tagged.properties().duration().as_secs_f32();
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
@@ -230,6 +251,9 @@ pub fn file(path: PathBuf) -> Option<Track> {
             t.genre = tag.genre().unwrap_or_default().into_owned();
             t.track_no = tag.track();
             t.disc_no = tag.disk();
+            if let Some(dir) = data {
+                t.cover = import::embedded_cover(dir, tag);
+            }
         }
     }
     Some(t)

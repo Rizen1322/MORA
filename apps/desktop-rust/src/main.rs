@@ -34,6 +34,7 @@ struct Mora {
     page: Page,
     tracks: Vec<Track>,
     scan: audio::Scan,
+    imports: std::collections::VecDeque<library::Import>,
     store: store::Store,
     wave_settings: wave::Settings,
     choice: radio::Choice,
@@ -81,7 +82,11 @@ impl Mora {
         let mut player = Playback::new(&settings);
         player.error = error;
         let wave_settings = serde_json::from_value(settings["wave"].clone()).unwrap_or_default();
-        for t in files.into_iter().filter_map(library::file) {
+        let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| p.is_dir());
+        for t in files
+            .into_iter()
+            .filter_map(|path| library::file(path, store.dir.as_deref(), None))
+        {
             if !tracks.iter().any(|x| x.id == t.id || x.source == t.source) {
                 tracks.push(t);
             }
@@ -90,6 +95,10 @@ impl Mora {
             player.error = format!("Не удалось открыть очередь · {e}");
         }
         let mut scan = audio::Scan::default();
+        let mut imports = std::collections::VecDeque::new();
+        if !folders.is_empty() {
+            imports.push_back(library::Import::start(folders, store.dir.clone(), &tracks));
+        }
         for track in &tracks {
             scan.enqueue(track);
         }
@@ -97,6 +106,7 @@ impl Mora {
             page: Page::Home,
             tracks,
             scan,
+            imports,
             wave_settings,
             choice: radio::Choice {
                 channel: serde_json::from_value(settings["waveSource"].clone()).unwrap_or_default(),
@@ -325,19 +335,40 @@ impl eframe::App for Mora {
             }
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        let files = ctx.input(|i| i.raw.dropped_files.clone());
-        for f in files {
-            if let Some(track) = f.path.and_then(library::file) {
-                if self.tracks.iter().any(|t| t.source == track.source) {
-                    continue;
+        let files: Vec<_> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !files.is_empty() {
+            self.imports.push_back(library::Import::start(
+                files,
+                self.store.dir.clone(),
+                &self.tracks,
+            ));
+            self.navigate(Page::Home);
+        }
+        if let Some(job) = self.imports.front_mut() {
+            let (mut batch, done) = job.poll();
+            if !batch.is_empty() {
+                let ids: std::collections::HashSet<_> = self.tracks.iter().map(|t| &t.id).collect();
+                batch.retain(|t| !ids.contains(&t.id));
+                if let Err(e) = self.store.remember_files(&batch, job.at) {
+                    self.player.error = e.to_string();
                 }
-                if let Err(e) = self.store.remember(&track) {
-                    self.player.error = e.to_string()
+                for track in &batch {
+                    self.scan.enqueue(track);
                 }
-                self.scan.enqueue(&track);
-                self.tracks.insert(0, track);
-                self.navigate(Page::Home)
+                let slot = job.count.min(self.tracks.len());
+                job.count += batch.len();
+                self.tracks.splice(slot..slot, batch);
             }
+            if done {
+                self.imports.pop_front();
+            }
+            ctx.request_repaint_after(Duration::from_millis(32));
         }
         if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Space)) {
             self.player.toggle()

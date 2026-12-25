@@ -122,7 +122,7 @@ mod tests {
         let wav = super::super::pcm::silence(2);
         std::fs::write(&path, wav).unwrap();
         let store = Store::open(Some(dir.path().into())).unwrap();
-        let mut tracks = vec![crate::library::file(path).unwrap()];
+        let mut tracks = vec![crate::library::file(path, None, None).unwrap()];
         store.remember(&tracks[0]).unwrap();
         let mut scan = Scan::default();
         scan.enqueue(&tracks[0]);

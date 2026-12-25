@@ -24,7 +24,7 @@ pub struct Store {
     ratings: std::cell::OnceCell<std::sync::Arc<Value>>,
     db: Connection,
     legacy: Option<Connection>,
-    dir: Option<PathBuf>,
+    pub dir: Option<PathBuf>,
 }
 impl Store {
     pub fn open(dir: Option<PathBuf>) -> Result<Self> {
@@ -41,7 +41,7 @@ impl Store {
         };
         db.execute_batch("
             PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,added_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,added_at INTEGER NOT NULL,metadata TEXT);
             CREATE TABLE IF NOT EXISTS reactions(track_id TEXT PRIMARY KEY,value INTEGER NOT NULL,updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS catalog(track_id TEXT PRIMARY KEY,metadata TEXT NOT NULL,added_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY,track_id TEXT NOT NULL,started_at INTEGER NOT NULL,played_ms INTEGER NOT NULL,duration_ms INTEGER NOT NULL,end_reason TEXT NOT NULL);
@@ -60,6 +60,13 @@ impl Store {
                 [],
             )?;
         }
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name='metadata')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute("ALTER TABLE files ADD COLUMN metadata TEXT", [])?;
+        }
         Ok(Self {
             accounts: crate::catalog::Accounts::environment(),
             ratings: Default::default(),
@@ -73,9 +80,22 @@ impl Store {
         let mut tracks = vec![];
         let mut paths = self
             .db
-            .prepare("SELECT path FROM files ORDER BY added_at DESC,rowid DESC")?;
-        for path in paths.query_map([], |r| r.get::<_, String>(0))? {
-            if let Some(t) = library::file(path?.into()) {
+            .prepare("SELECT path,metadata FROM files ORDER BY added_at DESC,rowid")?;
+        for row in paths.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })? {
+            let (path, raw) = row?;
+            let cached = raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Track>(s).ok());
+            let hash = cached.as_ref().map(|t| t.hash.clone());
+            if let Some(t) = library::file(path.clone().into(), self.dir.as_deref(), cached) {
+                if t.available && hash.as_ref() != Some(&t.hash) {
+                    self.db.execute(
+                        "UPDATE files SET metadata=? WHERE path=?",
+                        params![serde_json::to_string(&t)?, path],
+                    )?;
+                }
                 tracks.push(t)
             }
         }
@@ -125,12 +145,27 @@ impl Store {
         Ok(tracks)
     }
 
+    pub fn remember_files(&self, tracks: &[Track], at: i64) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        {
+            let mut query =
+                tx.prepare("INSERT OR REPLACE INTO files(path,added_at,metadata) VALUES(?,?,?)")?;
+            for t in tracks {
+                if let Source::File(path) = &t.source {
+                    query.execute(params![
+                        path.to_string_lossy(),
+                        at,
+                        serde_json::to_string(t)?
+                    ])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn remember(&self, t: &Track) -> Result<()> {
-        if let Source::File(path) = &t.source {
-            self.db.execute(
-                "INSERT OR REPLACE INTO files VALUES(?,?)",
-                params![path.to_string_lossy(), now()],
-            )?;
+        if matches!(t.source, Source::File(_)) {
+            self.remember_files(std::slice::from_ref(t), now())?;
         } else {
             self.db.execute(
                 "INSERT OR REPLACE INTO catalog VALUES(?,?,?)",
