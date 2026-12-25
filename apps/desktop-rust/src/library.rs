@@ -207,6 +207,11 @@ pub fn read_legacy(
     rows.filter_map(Result::transpose).collect()
 }
 
+pub const EXTENSIONS: &[&str] = &[
+    "wav", "wv", "flac", "mp3", "ogg", "oga", "opus", "webm", "m4a", "aac", "aif", "aiff", "mp4",
+    "mkv",
+];
+
 pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option<Track> {
     use lofty::{
         file::{AudioFile, TaggedFileExt},
@@ -214,23 +219,7 @@ pub fn file(path: PathBuf, data: Option<&Path>, cached: Option<Track>) -> Option
     };
     use sha2::{Digest, Sha256};
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(
-        ext.as_str(),
-        "wav"
-            | "wv"
-            | "flac"
-            | "mp3"
-            | "ogg"
-            | "oga"
-            | "opus"
-            | "webm"
-            | "m4a"
-            | "aac"
-            | "aif"
-            | "aiff"
-            | "mp4"
-            | "mkv"
-    ) {
+    if !EXTENSIONS.contains(&ext.as_str()) {
         return None;
     }
     let path = path.canonicalize().unwrap_or(path);

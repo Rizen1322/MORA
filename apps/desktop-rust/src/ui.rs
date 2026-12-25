@@ -169,6 +169,9 @@ impl Mora {
                                         .margin(Margin::symmetric(14, 9))
                                         .desired_width(w * 0.58),
                                 );
+                                if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+                                    response.request_focus();
+                                }
                                 submit = response.lost_focus()
                                     && ui.input(|i| i.key_pressed(Key::Enter));
                                 if online {
@@ -349,6 +352,9 @@ impl Mora {
                         play = Some(0)
                     }
                 }
+            } else if click {
+                self.choose_music(ui.ctx(), true);
+                return;
             } else {
                 glyph(
                     ui,

@@ -154,6 +154,14 @@ impl Mora {
                     });
                 }
             });
+            ui.menu_button("Добавить", |ui| {
+                for (folders, name) in [(true, "Папки"), (false, "Файлы")] {
+                    if ui.button(name).clicked() {
+                        self.choose_music(ui.ctx(), folders);
+                        ui.close_menu();
+                    }
+                }
+            });
             if ui
                 .selectable_label(matches!(self.lists.view, View::History), "История")
                 .clicked()

@@ -38,6 +38,7 @@ struct Mora {
     lists: ui::Lists,
     scan: audio::Scan,
     imports: std::collections::VecDeque<library::Import>,
+    picker: Option<mpsc::Receiver<Vec<std::path::PathBuf>>>,
     store: store::Store,
     wave_settings: wave::Settings,
     choice: radio::Choice,
@@ -115,6 +116,7 @@ impl Mora {
             lists: Default::default(),
             scan,
             imports,
+            picker: None,
             wave_settings,
             choice: radio::Choice {
                 channel: serde_json::from_value(settings["waveSource"].clone()).unwrap_or_default(),
@@ -154,6 +156,34 @@ impl Mora {
         }
         app
     }
+    fn choose_music(&mut self, ctx: &Context, folders: bool) {
+        if self.picker.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.picker = Some(rx);
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            let dialog = rfd::AsyncFileDialog::new().set_title("Добавить в медиатеку MORA");
+            let selection = if folders {
+                dialog.pick_folders().await
+            } else {
+                dialog
+                    .add_filter("Музыка", library::EXTENSIONS)
+                    .pick_files()
+                    .await
+            };
+            let _ = tx.send(
+                selection
+                    .into_iter()
+                    .flatten()
+                    .map(|f| f.path().to_owned())
+                    .collect(),
+            );
+            ctx.request_repaint();
+        });
+    }
+
     fn flush_history(&mut self) {
         for (play, reason) in self.player.take_history() {
             self.feedback
@@ -367,13 +397,28 @@ impl eframe::App for Mora {
                 Duration::from_secs(5)
             });
         }
-        let files: Vec<_> = ctx.input(|i| {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O)) {
+            self.choose_music(ctx, true);
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+            self.choose_music(ctx, false);
+        }
+        let mut files: Vec<_> = ctx.input(|i| {
             i.raw
                 .dropped_files
                 .iter()
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
+        if let Some(rx) = &self.picker {
+            match rx.try_recv() {
+                Ok(selected) => {
+                    files.extend(selected);
+                    self.picker = None
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.picker = None,
+                _ => {}
+            }
+        }
         if !files.is_empty() {
             self.imports.push_back(library::Import::start(
                 files,
