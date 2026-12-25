@@ -9,6 +9,7 @@ mod motion;
 mod pages;
 mod postcard;
 mod preferences;
+mod room;
 mod shell;
 mod theme;
 mod typefaces;

@@ -6,6 +6,20 @@ impl Mora {
         if section == Section::Scrobble {
             return self.scrobble_options(ui);
         }
+        if section == Together {
+            group(ui, "Совместное прослушивание", |ui| {
+                if action(
+                    ui,
+                    "Комната",
+                    "Участники видят названия треков, очередь и сообщения. Каждый слушает музыку из своих источников.",
+                    "Открыть",
+                    true,
+                ) {
+                    self.navigate(Page::Room);
+                }
+            });
+            return false;
+        }
         let status = self.discord.status();
         let s = &mut self.discord.settings;
         let before = *s;

@@ -3,6 +3,7 @@ use crate::store::Playlist;
 mod navigation;
 
 pub struct Shell {
+    pub(super) room: crate::room::Room,
     pub(super) mix_export: Option<mix_export::Dialog>,
     pub(super) postcard: Option<postcard::Postcard>,
     pub(super) mini: dock::mini::Mini,
@@ -59,6 +60,7 @@ impl Shell {
             postcard: None,
             mini: dock::mini::Mini::new(settings["compactOnTop"] != false),
             mix_export: None,
+            room: Default::default(),
             prefs: preferences::Preferences::from_settings(settings),
             playlist_import: Default::default(),
             reduced_motion: settings["ui"]["motion"] == "reduced",
@@ -340,6 +342,7 @@ impl Mora {
                                 match self.page {
                                     Page::Home => self.home(ui),
                                     Page::Library | Page::Favorites => self.collection_page(ui),
+                                    Page::Room => self.room_page(ui),
                                     Page::Stats => self.stats(ui),
                                     Page::Settings => self.settings_page(ui),
                                     Page::Import => self.import_page(ui),

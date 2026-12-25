@@ -78,7 +78,18 @@ impl Imports {
     }
 
     pub(in crate::catalog::yandex) fn disconnect(&self, store: &store::Store) -> Result<()> {
-        store.save_outbox(&self.key, None)
+        if !self.key.is_empty() {
+            store.save_outbox(&self.key, None)?;
+        }
+        Ok(())
+    }
+
+    fn allowed(&self, target: &Destination) -> bool {
+        if *target == Destination::Automatic {
+            self.automatic
+        } else {
+            !self.disabled
+        }
     }
 
     fn save(&self, store: &store::Store) -> Result<()> {
@@ -101,12 +112,10 @@ impl Imports {
         }
         self.automatic = automatic;
         self.disabled = !enabled;
-        if let Some(target) = &self.target
-            && if *target == Destination::Automatic {
-                !automatic
-            } else {
-                !enabled
-            }
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| !self.allowed(target))
         {
             return self.cancel(store);
         }
@@ -115,11 +124,13 @@ impl Imports {
 
     pub fn start(&mut self, store: &store::Store, target: Destination) -> Result<()> {
         ensure!(self.target.is_none(), "Сначала завершите текущий импорт");
-        ensure!(
-            self.automatic && target == Destination::Automatic
-                || !self.disabled && target != Destination::Automatic,
-            "Импорт лайков выключен"
-        );
+        ensure!(self.allowed(&target), "Импорт лайков выключен");
+        if let Destination::Existing(id, _) = &target {
+            ensure!(
+                store.playlists()?.iter().any(|p| p.native && &p.id == id),
+                "Выберите существующий плейлист MORA"
+            );
+        }
         if let Destination::New(name) = &target {
             ensure!(
                 !name.trim().is_empty() && name.chars().count() <= 120,
@@ -182,7 +193,10 @@ impl Imports {
                     let found: HashSet<_> = self
                         .items
                         .iter()
-                        .filter_map(|t| t.id.strip_prefix("yandex:"))
+                        .filter_map(|t| match &t.source {
+                            Source::Remote(Catalog::Yandex, id) => Some(base(id)),
+                            _ => None,
+                        })
                         .collect();
                     let missing: HashSet<_> = cursor
                         .ids
@@ -237,7 +251,15 @@ impl Imports {
         Ok(())
     }
 
-    fn poll(&mut self, app: &mut Mora) -> Result<()> {
+    pub(crate) fn active(&self) -> bool {
+        if self.target.is_some() {
+            !self.paused
+        } else {
+            self.automatic && !self.checked
+        }
+    }
+
+    pub(crate) fn poll(&mut self, app: &mut Mora) -> Result<()> {
         if self.target.is_none() && self.automatic && !self.checked {
             self.checked = true;
             self.start(&app.store, Destination::Automatic)?;
@@ -296,19 +318,162 @@ fn fresh(ids: &[String], previous: Option<&[String]>) -> (Arc<[String]>, Vec<Str
     (fresh, ids.iter().map(|id| base(id).to_owned()).collect())
 }
 
-impl Mora {
-    pub fn poll_yandex_sources(&mut self, ctx: &eframe::egui::Context) {
-        if self.store.accounts.yandex.is_none() {
-            return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> Mora {
+        let mut store = store::Store::open(None).unwrap();
+        store.accounts = Default::default();
+        let mut m = Mora::from_store(store, String::new(), []);
+        m.store.accounts.yandex = Some("test-profile-1".into());
+        m.yandex_sync.poll(&m.store).unwrap();
+        m
+    }
+    fn listing(ids: &[&str]) -> LikesPage {
+        LikesPage {
+            cursor: Likes {
+                ids: ids.iter().map(|id| id.to_string()).collect(),
+                offset: 0,
+                started: 500,
+            },
+            tracks: vec![],
         }
-        let mut imports = std::mem::take(&mut self.yandex_sync.imports);
-        if let Err(e) = imports.poll(self) {
-            imports.pause(true);
-            imports.error = e.to_string();
-        }
-        if imports.loading.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
-        self.yandex_sync.imports = imports;
+    }
+
+    fn send(app: &mut Mora, page: LikesPage) {
+        let mut imports = std::mem::take(&mut app.yandex_sync.imports);
+        imports.receive(app, page).unwrap();
+        app.yandex_sync.imports = imports;
+    }
+    fn complete(m: &mut Mora) {
+        let mut cursor = m.yandex_sync.imports.cursor.clone().unwrap();
+        let tracks = cursor
+            .ids
+            .iter()
+            .map(|id| Catalog::Yandex.track(id, id).unwrap())
+            .collect();
+        cursor.offset = cursor.ids.len();
+        send(m, LikesPage { cursor, tracks });
+    }
+    fn start(m: &mut Mora, dest: Destination, ids: &[&str]) {
+        m.yandex_sync.imports.start(&m.store, dest).unwrap();
+        send(m, listing(ids));
+    }
+
+    #[test]
+    fn first_scan_establishes_a_baseline_and_later_starts_only_add_new_likes() {
+        let mut m = app();
+        m.yandex_sync
+            .imports
+            .configure(&m.store, false, true)
+            .unwrap();
+        let ids = ["10:2", "11:2"];
+        start(&mut m, Destination::Automatic, &ids);
+        assert!(m.tracks.is_empty() && m.yandex_sync.imports.target.is_none());
+        m.yandex_sync = Default::default();
+        m.yandex_sync.poll(&m.store).unwrap();
+        assert!(m.yandex_sync.imports.automatic && m.yandex_sync.imports.disabled);
+        assert!(
+            m.yandex_sync
+                .imports
+                .start(&m.store, Destination::Favorites)
+                .is_err()
+        );
+        let present = Catalog::Yandex.track("12", "Результат поиска").unwrap();
+        m.results.push(present);
+        m.status = "Статус поиска".into();
+        start(&mut m, Destination::Automatic, &["13:8", "10:4", "11:2"]);
+        assert_eq!(m.yandex_sync.imports.progress(), (0, 1));
+        complete(&mut m);
+        assert_eq!(m.tracks.len(), 1);
+        assert_eq!(m.tracks[0].id, "yandex:13");
+        assert_eq!(m.tracks[0].reaction, 1);
+        assert_eq!(m.results[0].id, "yandex:12");
+        assert_eq!(m.status, "Статус поиска");
+        assert!(!m.yandex_sync.busy());
+        start(&mut m, Destination::Automatic, &["13:8", "10:4", "11:2"]);
+        assert!(m.yandex_sync.imports.target.is_none());
+    }
+
+    #[test]
+    fn playlist_import_is_local_ordered_and_deduplicated() {
+        let mut m = app();
+        start(
+            &mut m,
+            Destination::New("Из Яндекса".into()),
+            &["1:1", "2:1"],
+        );
+        m.yandex_sync.imports.pause(true);
+        assert!(m.store.playlists().unwrap().is_empty());
+        m.yandex_sync.imports.pause(false);
+        complete(&mut m);
+        let list = m.store.playlists().unwrap().pop().unwrap();
+        assert_eq!(list.name, "Из Яндекса");
+        start(
+            &mut m,
+            Destination::Existing(list.id.clone(), list.name.clone()),
+            &["1:2", "2:1", "3:1"],
+        );
+        complete(&mut m);
+        let items = m.store.playlist_tracks(&list, &m.tracks).unwrap();
+        assert_eq!(
+            items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["yandex:1", "yandex:2", "yandex:3"]
+        );
+        assert!(m.store.tracks().unwrap().is_empty() && !m.yandex_sync.busy());
+    }
+
+    #[test]
+    fn background_completion_updates_the_sidebar_without_redirecting_or_losing_search_results() {
+        let mut m = app();
+        m.navigate(crate::Page::Search);
+        m.query = "Другая музыка".into();
+        m.results
+            .push(Catalog::Yandex.track("802", "Результат").unwrap());
+        start(&mut m, Destination::New("Из Яндекса".into()), &["99:1"]);
+        let (tx, rx) = oneshot::channel();
+        let mut cursor = m.yandex_sync.imports.cursor.clone().unwrap();
+        cursor.offset = 1;
+        let tracks = vec![Catalog::Yandex.track("99:1", "Трек").unwrap()];
+        assert!(tx.send(Ok(LikesPage { cursor, tracks })).is_ok());
+        m.yandex_sync.imports.loading = Some(rx);
+        m.poll_yandex_sources(&eframe::egui::Context::default());
+        let list = m.store.playlists().unwrap().pop().unwrap();
+        assert_eq!(m.shell.pinned_playlists, [list.id]);
+        assert_eq!(m.page, crate::Page::Search);
+        assert_eq!(m.results[0].id, "yandex:802");
+        assert_eq!(m.query, "Другая музыка");
+    }
+
+    #[test]
+    fn account_switch_and_cancellation_drop_the_previous_worker() {
+        let mut m = app();
+        start(&mut m, Destination::Favorites, &["2", "3"]);
+        let (tx, rx) = oneshot::channel();
+        m.yandex_sync.imports.loading = Some(rx);
+        m.yandex_sync
+            .rotate(&m.store, "test-profile-1-renewed")
+            .unwrap();
+        m.store.accounts.yandex = Some("test-profile-1-renewed".into());
+        m.yandex_sync.poll(&m.store).unwrap();
+        assert!(m.yandex_sync.imports.target.is_some() && !tx.is_closed());
+        m.yandex_sync.disconnect(&m.store).unwrap();
+        assert!(tx.is_closed());
+        m.store.accounts.yandex = Some("test-profile-2".into());
+        m.yandex_sync.poll(&m.store).unwrap();
+        assert!(m.yandex_sync.imports.target.is_none());
+        start(
+            &mut m,
+            Destination::New("Остановленный".into()),
+            &["4", "5"],
+        );
+        m.yandex_sync = Default::default();
+        m.yandex_sync.poll(&m.store).unwrap();
+        assert!(m.yandex_sync.imports.paused && m.yandex_sync.imports.target.is_some());
+        m.yandex_sync.imports.cancel(&m.store).unwrap();
+        m.yandex_sync = Default::default();
+        m.yandex_sync.poll(&m.store).unwrap();
+        assert!(m.yandex_sync.imports.target.is_none());
+        assert!(m.store.playlists().unwrap().is_empty() && m.store.tracks().unwrap().is_empty());
     }
 }

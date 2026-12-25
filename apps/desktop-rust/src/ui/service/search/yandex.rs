@@ -77,7 +77,7 @@ impl Board {
 }
 
 impl Mora {
-    pub(super) fn open_yandex_card(&mut self, card: Card) {
+    pub(in crate::ui) fn open_yandex_card(&mut self, card: Card) {
         self.results.clear();
         self.yandex_likes = None;
         self.online_playlists.clear();

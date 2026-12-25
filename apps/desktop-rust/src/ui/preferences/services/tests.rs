@@ -136,7 +136,10 @@ fn likes_playlists_import_pause_and_cancel_stay_in_the_source_card() {
     assert!(
         m.pending.is_some()
             && m.shell.prefs.sources.preview
-                == Some(collection::Preview::Tracks("Тестовый список".into()))
+                == Some(collection::Preview::Tracks(
+                    "Тестовый список".into(),
+                    "https://music.yandex.ru/users/156/playlists/6".into()
+                ))
     );
     press(&mut m, "Остановить загрузку");
     assert!(m.pending.is_none());
@@ -183,9 +186,13 @@ fn signed_in_sources_fit_the_desktop_viewport_at_every_scroll_offset() {
             let out = ctx.run(
                 RawInput {
                     screen_rect: Some(rect(Pos2::ZERO, width, height)),
-                    events:vec![
-                        Event::PointerMoved(pos2(width*0.6,height*0.55)),
-                        Event::MouseWheel{unit:MouseWheelUnit::Point,delta:vec2(0.,-140.),modifiers:Modifiers::NONE},
+                    events: vec![
+                        Event::PointerMoved(pos2(width * 0.6, height * 0.55)),
+                        Event::MouseWheel {
+                            unit: MouseWheelUnit::Point,
+                            delta: vec2(0., -140.),
+                            modifiers: Modifiers::NONE,
+                        },
                     ],
                     ..Default::default()
                 },
@@ -228,4 +235,77 @@ fn signed_in_sources_fit_the_desktop_viewport_at_every_scroll_offset() {
             !m.sp.logging_in() && m.pending.is_none() && m.yandex_sync.imports.target.is_none()
         );
     }
+}
+
+#[test]
+fn synchronization_controls_change_only_the_selected_profile() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut m = signed_in();
+    let feedback = m.feedback.enabled;
+    for index in 0..5 {
+        let out = frame(&ctx, &mut m, vec![]);
+        let mut toggles=out.shapes.iter().skip_while(|s|!matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Синхронизация с Яндексом")).filter_map(|s|match &s.shape {
+            Shape::Rect(r) if r.rect.size()==vec2(46.,28.)=>Some(r.rect.center()),
+            _=>None,
+        });
+        let pos = toggles.nth(index).expect("Missing Yandex toggle");
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut m,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+    assert_eq!(m.page, Page::Settings);
+    assert_eq!(m.shell.prefs.section, Section::Sources);
+    assert_eq!(
+        m.store.settings().unwrap()["yandex"]["waveFeedback"],
+        !feedback
+    );
+    m.yandex_sync = Default::default();
+    m.yandex_sync.poll(&m.store).unwrap();
+    let options = m.yandex_sync.options();
+    assert!(options.likes && options.dislikes);
+    assert!(m.yandex_sync.imports.disabled && m.yandex_sync.imports.automatic);
+    m.store.accounts.yandex = Some("other-profile".into());
+    m.yandex_sync.poll(&m.store).unwrap();
+    let options = m.yandex_sync.options();
+    assert!(!options.likes && !options.dislikes);
+    assert!(!m.yandex_sync.imports.disabled && !m.yandex_sync.imports.automatic);
+}
+
+#[test]
+fn import_destination_is_chosen_before_any_music_is_saved() {
+    let ctx = Context::default();
+    install_theme(&ctx);
+    let mut m = signed_in();
+    let id = m.store.append_playlist(None, "Для поездки", &[]).unwrap();
+    m.shell.playlists = m.store.playlists().unwrap();
+    click(&ctx, &mut m, "Любимое");
+    click(&ctx, &mut m, "Новый плейлист");
+    assert_eq!(
+        m.shell.prefs.sources.target,
+        Destination::New(String::new())
+    );
+    click(&ctx, &mut m, "Начать импорт");
+    assert!(m.yandex_sync.imports.target.is_none());
+    click(&ctx, &mut m, "Новый плейлист");
+    click(&ctx, &mut m, "Для поездки");
+    click(&ctx, &mut m, "Начать импорт");
+    assert_eq!(
+        m.yandex_sync.imports.target,
+        Some(Destination::Existing(id, "Для поездки".into()))
+    );
+    assert_eq!(m.store.playlists().unwrap()[0].count, 0);
+    assert_eq!(m.page, Page::Settings);
 }

@@ -233,6 +233,12 @@ fn items(app: &Mora, query: &str) -> Vec<Item> {
             icon::DISCORD_LOGO,
         ),
         (
+            Action::Page(Page::Room),
+            "Совместное прослушивание",
+            "#/room",
+            icon::USERS_THREE,
+        ),
+        (
             Action::Page(Page::Spotify),
             "Spotify",
             "#/spotify",

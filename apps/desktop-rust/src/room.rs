@@ -1,0 +1,470 @@
+//! Listen Together exchanges metadata, commands and chat. Sessions live in memory.
+mod lan;
+mod relay;
+mod sync;
+use crate::{Playback, Track};
+use eframe::egui::Context;
+use relay::*;
+pub use relay::{DEFAULT_LOCAL, DEFAULT_RELAY, valid_code};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+pub struct Room {
+    pub relay_url: String,
+    pub local_url: String,
+    pub local: bool,
+    pub name: String,
+    pub code: String,
+    pub notice: String,
+    pub details: bool,
+    pub session: Option<Session>,
+    lan: Option<lan::Server>,
+    pub confirm_stop: bool,
+    pending: Option<Pending>,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            relay_url: DEFAULT_RELAY.into(),
+            local_url: DEFAULT_LOCAL.into(),
+            local: false,
+            name: String::new(),
+            code: String::new(),
+            notice: String::new(),
+            details: false,
+            session: None,
+            lan: None,
+            confirm_stop: false,
+            pending: None,
+        }
+    }
+}
+
+struct Pending {
+    relay: Relay,
+    kind: &'static str,
+    reply: mpsc::Receiver<Result<Reply, Failure>>,
+}
+
+pub struct Session {
+    relay: Relay,
+    pub view: View,
+    pub member_id: String,
+    token: Option<String>,
+    actions: VecDeque<(&'static str, Value)>,
+    pub sync: bool,
+    pub auto_queue: bool,
+    pub unavailable: bool,
+    pub ping: i64,
+    pub reconnecting: bool,
+    pub expanded: bool,
+    pub give_host: Option<String>,
+    pub draft: String,
+    pub search: String,
+    pub suggestions: Option<Vec<Track>>,
+    pub more: bool,
+    pub shared_wave: bool,
+    offset: i64,
+    tick: Instant,
+    command_seq: u64,
+    sent: Option<sync::Sent>,
+}
+
+impl View {
+    pub fn play_queue(&self, index: usize, player: &mut Playback, tracks: &[Track]) -> bool {
+        let rows: Vec<_> = self
+            .queue
+            .iter()
+            .skip(index)
+            .filter_map(|row| row.song.resolve(tracks, player.spotify.is_some()))
+            .collect();
+        if rows.is_empty() {
+            return false;
+        }
+        player.start(rows, 0);
+        true
+    }
+}
+
+impl Session {
+    pub fn can_control(&self) -> bool {
+        self.host() || self.view.dj_mode == "collaborative"
+    }
+    pub fn host(&self) -> bool {
+        self.token.is_some()
+    }
+    pub fn clock(&self) -> i64 {
+        now() + self.offset
+    }
+    pub fn resync(&mut self) {
+        self.sent = None;
+        self.tick = Instant::now();
+    }
+    pub fn action(&mut self, verb: &'static str, body: Value) {
+        if matches!(verb, "leave" | "close") {
+            self.actions.clear();
+        }
+        if self.actions.len() < 32 {
+            self.actions.push_back((verb, body))
+        }
+    }
+    pub fn chat(&mut self, text: &str) {
+        let text = text.trim();
+        if !text.is_empty() {
+            self.action(
+                "chat",
+                json!({"text":text.chars().take(240).collect::<String>()}),
+            )
+        }
+    }
+    pub fn enqueue(&mut self, t: &Track, first: bool) -> bool {
+        let Some(mut item) = sync::share(t) else {
+            return false;
+        };
+        let name = self
+            .view
+            .members
+            .iter()
+            .find(|m| m.id == self.member_id)
+            .map(|m| &m.name);
+        item["addedBy"] = json!(name);
+        item["playNext"] = json!(first);
+        self.action("queue", item);
+        true
+    }
+
+    fn next_call(&mut self, player: &Playback) -> Option<(&'static str, Call)> {
+        let (kind, body) = if let Some((kind, body)) = self.actions.pop_front() {
+            (kind, Some(body))
+        } else {
+            if Instant::now() < self.tick {
+                return None;
+            }
+            self.tick = Instant::now() + Duration::from_millis(330);
+            if let Some(sync) = self.sync_body(player) {
+                ("sync", Some(sync))
+            } else {
+                ("", None)
+            }
+        };
+        let path = if kind.is_empty() {
+            self.view.code.clone()
+        } else {
+            format!("{}/{kind}", self.view.code)
+        };
+        let body = body.map(|mut b| {
+            b["memberId"] = json!(self.member_id);
+            b["code"] = json!(self.view.code);
+            if let Some(token) = &self.token
+                && !matches!(kind, "chat" | "queue" | "react" | "vote-skip" | "leave")
+            {
+                b["hostToken"] = json!(token);
+            }
+            b
+        });
+        Some((
+            kind,
+            Call {
+                path,
+                member_id: self.member_id.clone(),
+                body,
+            },
+        ))
+    }
+}
+
+impl Room {
+    pub fn active_code(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.view.code.as_str())
+    }
+    pub fn react(&mut self, emoji: &str) {
+        if let Some(s) = &mut self.session {
+            s.action("react", json!({"emoji":emoji}))
+        }
+    }
+    fn uses_local_server(&self) -> bool {
+        self.local && self.local_url.trim().trim_end_matches('/') == DEFAULT_LOCAL
+    }
+    pub fn hosting_in_background(&self) -> bool {
+        self.session.is_none()
+            && !self.busy()
+            && self.lan.as_ref().is_some_and(lan::Server::running)
+    }
+    pub fn stop_lan(&mut self) {
+        if self.confirm_stop && self.hosting_in_background() {
+            self.lan = None;
+            self.confirm_stop = false;
+            self.notice = "Локальный сервер выключен.".into();
+        }
+    }
+    pub fn address(&self) -> Option<&str> {
+        if !self.uses_local_server() {
+            return None;
+        }
+        self.lan
+            .as_ref()
+            .map(lan::Server::address)
+            .filter(|s| !s.starts_with("http://127."))
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn enter(&mut self, ctx: &Context, create: bool) {
+        if self.busy() || self.session.is_some() {
+            return;
+        }
+        self.code = self.code.trim().to_ascii_uppercase();
+        if !create && !valid_code(&self.code) {
+            self.notice = "Введите код комнаты.".into();
+            return;
+        }
+        let url = if self.local {
+            &self.local_url
+        } else {
+            &self.relay_url
+        };
+        let relay = match Relay::new(url, self.local) {
+            Ok(r) => r,
+            Err(e) => {
+                self.notice = e;
+                return;
+            }
+        };
+        self.confirm_stop = false;
+        if create && self.uses_local_server() {
+            if self.lan.as_ref().is_some_and(lan::Server::running) {
+                self.notice = "Сервер уже обслуживает локальную комнату.".into();
+                return;
+            }
+            match lan::Server::start() {
+                Ok(host) => self.lan = Some(host),
+                Err(e) => {
+                    self.notice = e;
+                    return;
+                }
+            }
+        }
+        let name = self.name.trim();
+        let (kind, path, body) = if create {
+            (
+                "create",
+                "create".to_owned(),
+                json!({"hostName":if name.is_empty(){"Хост"}else{name}}),
+            )
+        } else {
+            ("join", format!("{}/join", self.code), json!({"name":name}))
+        };
+        self.notice.clear();
+        self.send(
+            ctx,
+            relay,
+            kind,
+            Call {
+                path,
+                member_id: String::new(),
+                body: Some(body),
+            },
+        )
+    }
+    fn send(&mut self, ctx: &Context, relay: Relay, kind: &'static str, call: Call) {
+        let (tx, reply) = mpsc::channel();
+        self.pending = Some(Pending {
+            relay: relay.clone(),
+            kind,
+            reply,
+        });
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(relay.request(call).await);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll(&mut self, ctx: &Context, player: &mut Playback, tracks: &[Track]) {
+        if self.lan.as_ref().is_some_and(|s| !s.running()) {
+            self.lan = None;
+            self.confirm_stop = false;
+            if self.uses_local_server() && self.session.is_some() {
+                self.session = None;
+                self.pending = None;
+                self.notice = "Комната закрыта.".into();
+            }
+        }
+        if let Some(pending) = self.pending.take() {
+            let result = match pending.reply.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Disconnected) => Err(Failure::Network),
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.pending = Some(pending);
+                    return;
+                }
+            };
+            let kind = pending.kind;
+            if let Err(failure) =
+                result.and_then(|reply| self.accept(pending, reply, player, tracks))
+            {
+                self.notice = failure.message().to_string();
+                if let Some(s) = self.session.as_mut() {
+                    if matches!(kind, "" | "sync") {
+                        s.reconnecting = true;
+                        s.sent = None;
+                        s.tick = Instant::now() + Duration::from_secs(3);
+                    }
+                    if matches!(failure, Failure::Status(404)) || matches!(kind, "close" | "leave")
+                    {
+                        // A promoted participant may still be using this LAN server.
+                        self.session = None;
+                    }
+                } else if kind == "create" && self.uses_local_server() {
+                    self.lan = None
+                }
+            }
+        }
+        if let Some(s) = &mut self.session {
+            if let Some((kind, call)) = s.next_call(player) {
+                let relay = s.relay.clone();
+                self.send(ctx, relay, kind, call);
+            } else {
+                ctx.request_repaint_after(
+                    s.tick
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(250)),
+                );
+            }
+        }
+    }
+
+    fn accept(
+        &mut self,
+        pending: Pending,
+        reply: Reply,
+        player: &mut Playback,
+        tracks: &[Track],
+    ) -> Result<(), Failure> {
+        let kind = pending.kind;
+        if matches!(kind, "close" | "leave") {
+            self.session = None;
+            if kind == "close" && self.uses_local_server() {
+                self.lan = None
+            }
+            self.notice.clear();
+            return Ok(());
+        }
+        if reply.fast_path {
+            if let Some(s) = &mut self.session {
+                s.tick = Instant::now()
+            }
+            return Ok(());
+        }
+        let view = reply
+            .room
+            .filter(|v| valid_code(&v.code))
+            .ok_or(Failure::Invalid)?;
+        if matches!(kind, "create" | "join") {
+            let id = reply
+                .member_id
+                .filter(|v| !v.is_empty())
+                .ok_or(Failure::Invalid)?;
+            if (kind == "join" && view.code != self.code)
+                || !view.members.iter().any(|m| m.id == id)
+            {
+                return Err(Failure::Invalid);
+            }
+            let token = if kind == "create" {
+                Some(
+                    reply
+                        .host_token
+                        .filter(|s| !s.is_empty())
+                        .ok_or(Failure::Invalid)?,
+                )
+            } else {
+                None
+            };
+            let command_seq = view.pending_command.as_ref().map_or(0, |c| c.seq);
+            let mut relay = pending.relay;
+            if self.local {
+                relay.member_token = Some(
+                    reply
+                        .member_token
+                        .filter(|s| !s.is_empty())
+                        .ok_or(Failure::Invalid)?,
+                );
+            }
+            let mut session = Session {
+                shared_wave: view.shared_wave,
+                relay,
+                view,
+                member_id: id,
+                token,
+                command_seq,
+                sync: true,
+                auto_queue: false,
+                unavailable: false,
+                actions: VecDeque::new(),
+                ping: reply.rtt_ms,
+                offset: reply.offset.unwrap_or_default(),
+                sent: None,
+                expanded: false,
+                give_host: None,
+                more: false,
+                draft: String::new(),
+                search: String::new(),
+                suggestions: None,
+                reconnecting: false,
+                tick: Instant::now(),
+            };
+            session.follow(player, tracks);
+            self.session = Some(session);
+            self.notice.clear();
+            return Ok(());
+        }
+        let s = self.session.as_mut().ok_or(Failure::Invalid)?;
+        if s.view.code != view.code {
+            return Err(Failure::Invalid);
+        }
+        if !view.members.iter().any(|m| m.id == s.member_id) {
+            return Err(Failure::Status(404));
+        }
+        if s.reconnecting || !kind.is_empty() && kind != "sync" {
+            self.notice.clear()
+        }
+        if view.members.first().is_some_and(|m| m.id == s.member_id) {
+            if let Some(token) = reply.claimed_host_token.filter(|t| !t.is_empty())
+                && !s.host()
+            {
+                s.token = Some(token);
+                // Promotion by another listener must not start sharing our playback.
+                s.sync = false;
+                s.expanded = true;
+                self.notice = "Вы стали хостом. Включите синхронизацию, чтобы начать эфир.".into();
+            }
+        } else {
+            s.token = None
+        }
+        s.reconnecting = false;
+        s.ping = reply.rtt_ms;
+        if let Some(x) = reply.offset {
+            s.offset = (s.offset * 3 + x * 2) / 5
+        }
+        s.apply(view, player, tracks);
+        if kind.is_empty() {
+            s.tick = Instant::now() + Duration::from_millis(1150)
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -12,6 +12,7 @@ mod lyrics;
 mod profile;
 mod player;
 mod radio;
+mod room;
 mod scrobble;
 mod spotify;
 mod store;
@@ -30,6 +31,7 @@ enum Page {
     Library,
     Favorites,
     Stats,
+    Room,
     Settings,
     Import,
     Spotify,
@@ -546,6 +548,7 @@ impl eframe::App for Mora {
         if let Some(index) = self.player.tick(&self.store, &mut self.tracks) {
             self.recover_unavailable(index);
         }
+        self.poll_room(ctx);
         self.flush_history();
         if self.scrobbler.poll(&self.store, &self.player) {
             self.save_settings();

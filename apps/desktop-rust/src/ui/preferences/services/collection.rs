@@ -1,10 +1,11 @@
 use super::*;
+use catalog::yandex::catalogue::{Card, Kind};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Preview {
     Likes,
     Playlists,
-    Tracks(String),
+    Tracks(String, String),
 }
 
 impl Mora {
@@ -19,7 +20,7 @@ impl Mora {
 
     pub(in crate::ui) fn open_yandex_selection(&mut self, title: String, url: String) {
         self.close_yandex_preview();
-        self.shell.prefs.sources.preview = Some(Preview::Tracks(title));
+        self.shell.prefs.sources.preview = Some(Preview::Tracks(title, url.clone()));
         let accounts = catalog::Accounts {
             yandex: self.store.accounts.yandex.clone(),
             ..Default::default()
@@ -87,7 +88,7 @@ impl Mora {
             .corner_radius(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if let Preview::Tracks(title) = &preview {
+                if let Preview::Tracks(title, _) = &preview {
                     let r = row(ui, ui.available_width(), 31.);
                     bold(ui, r.left_center(), title, 16., c.primary, r.width());
                 }
@@ -128,7 +129,17 @@ impl Mora {
                     }
                     if button(ui, "Открыть каталог", false, true) {
                         self.switch_page(Page::Online(Catalog::Yandex));
-                        self.yandex_collection(preview != Preview::Likes);
+                        if let Preview::Tracks(title, url) = &preview {
+                            self.open_yandex_card(Card {
+                                kind: Kind::Playlist,
+                                title: title.clone(),
+                                url: url.clone(),
+                                caption: "Мои плейлисты".into(),
+                                image: None,
+                            });
+                        } else {
+                            self.yandex_collection(preview == Preview::Playlists);
+                        }
                     }
                     if button(ui, "Закрыть", false, true) {
                         self.close_yandex_preview();

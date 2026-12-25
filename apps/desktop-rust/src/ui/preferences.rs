@@ -66,6 +66,7 @@ pub(super) enum Section {
     Limits,
     Scrobble,
     Discord,
+    Together,
     Downloads,
     Sources,
     History,
@@ -88,7 +89,7 @@ impl Section {
         match self {
             Appearance | Library | App | System => Playback,
             Styles | Techniques | Limits => Transitions,
-            Discord => Scrobble,
+            Discord | Together => Scrobble,
             _ => self,
         }
     }
@@ -111,6 +112,7 @@ impl Section {
             Scrobble => &[
                 (Scrobble, "Скробблинг", icon::VINYL_RECORD),
                 (Discord, "Discord", icon::DISCORD_LOGO),
+                (Together, "Комната", icon::USERS_THREE),
             ],
             _ => &[],
         }
@@ -318,7 +320,7 @@ impl Mora {
                     false
                 }
                 Transitions | Styles | Techniques | Limits => self.mix_options(ui, section),
-                Scrobble | Discord => self.integration_options(ui, section),
+                Scrobble | Discord | Together => self.integration_options(ui, section),
                 Sources => self.source_options(ui),
                 Diagnostics => {
                     self.diagnostics(ui);

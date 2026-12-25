@@ -23,6 +23,32 @@ fn heading(ui: &mut Ui, title: &str, with_heart: bool) -> Rect {
 }
 
 impl Mora {
+    pub(crate) fn poll_yandex_sources(&mut self, ctx: &Context) {
+        if self.store.accounts.yandex.is_none() || !self.yandex_sync.imports.active() {
+            return;
+        }
+        let mut imports = std::mem::take(&mut self.yandex_sync.imports);
+        if let Err(e) = imports.poll(self) {
+            imports.pause(true);
+            imports.error = e.to_string();
+        } else if let Some(id) = imports.saved.as_ref().filter(|id| !id.is_empty()) {
+            match self.store.playlists() {
+                Ok(lists) => {
+                    if !self.shell.playlists.iter().any(|p| p.id == *id) {
+                        self.shell.pinned_playlists.push(id.clone());
+                        self.save_settings();
+                    }
+                    self.shell.playlists = lists;
+                }
+                Err(e) => self.player.error = e.to_string(),
+            }
+        }
+        if imports.active() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        self.yandex_sync.imports = imports;
+    }
+
     pub(super) fn yandex_options(&mut self, ui: &mut Ui) {
         heading(ui, "Синхронизация с Яндексом", false);
         let mut sync = self.yandex_sync.options();
@@ -84,10 +110,11 @@ impl Mora {
             self.player.error = e.to_string();
         }
         let imports = &mut self.yandex_sync.imports;
-        if (manual == imports.disabled || auto != imports.automatic)
-            && let Err(e) = imports.configure(&self.store, manual, auto)
-        {
-            self.player.error = e.to_string();
+        if manual == imports.disabled || auto != imports.automatic {
+            if let Err(e) = imports.configure(&self.store, manual, auto) {
+                self.player.error = e.to_string();
+            }
+            ui.ctx().request_repaint();
         }
         if let Some(status) = self.yandex_sync.status()
             && action(ui, "Синхронизация", &status, "Повторить сейчас", true)
@@ -152,6 +179,7 @@ impl Mora {
                 };
                 if button(ui, text, false, true) {
                     job.pause(!job.paused);
+                    ui.ctx().request_repaint();
                 }
                 if button(ui, "Завершить импорт", false, true)
                     && let Err(e) = job.cancel(&self.store)
@@ -167,10 +195,11 @@ impl Mora {
             );
             ui.add_space(14.);
             let target = &mut self.shell.prefs.sources.target;
-            if destination(ui, &self.store, target)
-                && let Err(e) = job.start(&self.store, target.clone())
-            {
-                self.player.error = e.to_string();
+            if destination(ui, &self.shell.playlists, target) {
+                if let Err(e) = job.start(&self.store, target.clone()) {
+                    self.player.error = e.to_string();
+                }
+                ui.ctx().request_repaint();
             }
         }
         if !job.message.is_empty() {
@@ -190,9 +219,8 @@ impl Mora {
     }
 }
 
-fn destination(ui: &mut Ui, store: &store::Store, target: &mut Destination) -> bool {
+fn destination(ui: &mut Ui, lists: &[store::Playlist], target: &mut Destination) -> bool {
     let c = palette(ui.ctx());
-    let lists = store.playlists().unwrap_or_default();
     let mut choices = vec![("", "Любимое"), ("new", "Новый плейлист")];
     choices.extend(
         lists

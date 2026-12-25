@@ -404,7 +404,14 @@ impl Mora {
                                 Section::Mix,
                             );
                         }
-                        if m.item(icon::PICTURE_IN_PICTURE, "Мини-плеер") {
+                        if m.item(icon::USERS_THREE, "Совместное прослушивание")
+                        {
+                            self.navigate(Page::Room);
+                        } else if self.shell.room.active_code().is_some()
+                            && m.item(icon::HEART, "Отправить сердце в комнату")
+                        {
+                            self.shell.room.react("❤️");
+                        } else if m.item(icon::PICTURE_IN_PICTURE, "Мини-плеер") {
                             self.shell.mini.open(m.ui.ctx());
                         } else {
                             self.widgets(m.ui, "player-bar");
