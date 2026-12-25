@@ -8,6 +8,7 @@ mod playlists;
 mod queue;
 pub use playlists::{Change, Playlist};
 mod ratings;
+mod reviewed;
 use anyhow::Result;
 pub use ratings::REASONS;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};

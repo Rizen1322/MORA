@@ -268,6 +268,15 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.dirty = false;
+        if mode == "normal"
+            && preferred.is_none()
+            && recipe.is_none()
+            && let Some(reviewed) =
+                store.reviewed(&queue[a.index], &queue[b.index], &aa, &bb, &settings)
+        {
+            let _ = tx.send(Ok(reviewed));
+            return;
+        }
         tokio::task::spawn_blocking(move || {
             from["analysis"] = (*aa).clone();
             to["analysis"] = (*bb).clone();

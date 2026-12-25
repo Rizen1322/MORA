@@ -5,6 +5,7 @@ pub mod dsp;
 /// C ABI used by the iOS app (see ffi.rs); the desktop shell does not link it.
 pub mod ffi;
 pub(crate) mod js_json;
+pub use js_json::stringify as js_stringify;
 pub mod mixer;
 pub mod phrase_mix;
 pub mod plan;
