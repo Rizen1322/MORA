@@ -271,6 +271,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                             request.setValue(representation.etag, forHTTPHeaderField: "If-Range")
                         }
                         let task = self.session.dataTask(with: request)
+                        if self === Self.sharedHTTPS, sink != nil { task.priority = URLSessionTask.highPriority }
                         self.transfers[task.taskIdentifier] = Transfer(partial: partial, file: file, limit: limit,
                             resumeOffset: resumeOffset, ticket: ticket, representation: representation, requestedRange: requestedRange,
                             sink: sink, completion: { continuation.resume(with: $0) })
@@ -312,7 +313,7 @@ final class NativeMediaHTTP: NSObject, URLSessionDataDelegate, URLSessionTaskDel
                     if let timeout { request.timeoutInterval = max(1, timeout) }
                     request.allHTTPHeaderFields = headers
                     let task = self.session.dataTask(with: request)
-                    task.priority = URLSessionTask.highPriority
+                    task.priority = capture == nil ? URLSessionTask.highPriority : URLSessionTask.lowPriority
                     self.memoryTransfers[task.taskIdentifier] = MemoryTransfer(limit: limit, ticket: ticket, completion: { continuation.resume(with: $0) })
                     self.memoryTransfers[task.taskIdentifier]?.capture = capture
                     ticket.add(task); task.resume()

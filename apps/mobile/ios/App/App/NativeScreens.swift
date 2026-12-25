@@ -1056,6 +1056,87 @@ private struct MoraWaveContext: View {
     }
 }
 
+private struct MoraCatalogRail: View {
+    let feed: MoraFeed
+    let block: NativeLayoutBlock
+    let font: Font
+    @EnvironmentObject private var store: NativeShellStore
+    @State private var items: [[String: Any]]?
+    @State private var attempt = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(block.title).font(font).accessibilityAddTraits(.isHeader)
+                Spacer()
+                MoraOrigin(source: feed.catalogs[0])
+            }
+            if let items {
+                if items.isEmpty {
+                    Button("Не удалось загрузить. Повторить") { attempt += 1 }
+                        .font(.subheadline).frame(minHeight: 44)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(items.indices, id: \.self) { i in card(items, i) }
+                        }.scrollTargetLayout()
+                    }
+                    .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+                    .scrollClipDisabled()
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .task(id: attempt, priority: .background) {
+            items = nil
+            let releases = block == .releases
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let rows: [[String: Any]]?
+                switch feed {
+                case .yandex: rows = try await store.catalog.yandex?.discovery(releases: releases)
+                case .duo: rows = try await store.catalog.publicCatalog?.discovery(releases: releases)
+                case .soundcloud: rows = try await store.catalog.soundcloud?.discovery(releases: releases)
+                }
+                if !Task.isCancelled { items = rows ?? [] }
+            } catch {
+                if !Task.isCancelled { items = [] }
+            }
+        }
+    }
+
+    private func card(_ rows: [[String: Any]], _ i: Int) -> some View {
+        let item = rows[i]
+        let title = item["title"] as? String ?? ""
+        let artists = item["artists"] as? [[String: Any]] ?? []
+        let artist = item["artist"] as? String ?? artists.compactMap { $0["name"] as? String }.joined(separator: ", ")
+        let cover = item["coverUrl"] as? String ?? item["imageUrl"] as? String ?? item["thumbnail"] as? String
+        let album = block == .releases && feed != .soundcloud
+        return Button {
+            if album, let id = item["id"] as? String {
+                let prefix = feed == .yandex ? "/catalog/album/" : "/public/album/"
+                store.openCatalog(prefix + id, title: title, detail: artist, cover: cover)
+            } else {
+                Task { @MainActor in
+                    do {
+                        try await store.playSearchTracks(rows, startIndex: i, defaultProvider: feed == .duo ? "youtube" : feed.rawValue,
+                            context: .init(type: "search", id: block.rawValue + "-" + feed.rawValue, label: block.title + " · " + feed.title))
+                    } catch { store.show(error.localizedDescription) }
+                }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                NativeCover(url: cover, size: 150, radius: 18, monogram: title)
+                Text(block == .charts ? "\(i + 1). \(title)" : title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(artist).font(.caption).foregroundStyle(Color.moraTextSecondary).lineLimit(1)
+            }.frame(width: 150, alignment: .leading)
+        }
+        .buttonStyle(MoraPressStyle())
+        .accessibilityHint(album ? "Открыть альбом" : "Слушать")
+    }
+}
+
 struct NativeHomeView: View {
     @AppStorage("mora.discovery.source") private var savedCatalog = "duo"
     private var feed: MoraFeed { MoraFeed.resolve(savedCatalog, linked: store.ui.wave.yandex) }
@@ -1156,6 +1237,7 @@ struct NativeHomeView: View {
         case .artists: return !store.favoriteArtists.isEmpty
         case .liked: return !store.liked.isEmpty
         case .playlists: return !store.playlists.isEmpty
+        case .releases, .charts: return store.ui.loaded && !store.offline
         default: return true
         }
     }
@@ -1174,6 +1256,8 @@ struct NativeHomeView: View {
         case .artists: artistRail
         case .liked: rail("Любимое", Array(store.liked.prefix(16)), type: "liked", all: "/liked")
         case .playlists: playlists
+        case .releases, .charts:
+            MoraCatalogRail(feed: feed, block: block, font: titleFont(.title3)).id(block.rawValue + "-" + feed.rawValue)
         default: EmptyView()
         }
     }

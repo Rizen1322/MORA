@@ -12,6 +12,7 @@ private actor YandexStartCache {
     struct Entry {
         let created: TimeInterval
         let job: Task<URL, Error>
+        let ticket: NativePreparationTicket
         var prefix: NativeMediaHTTP.Prefix?
     }
     private var entries: [Key: Entry] = [:]
@@ -28,7 +29,7 @@ private actor YandexStartCache {
         }
         let job = Task { try await resolve() }
         let start = ProcessInfo.processInfo.systemUptime
-        entries[key] = Entry(created: start, job: job)
+        entries[key] = Entry(created: start, job: job, ticket: ticket)
         do {
             let url = try await job.value
             guard entries[key]?.created == start, !ticket.cancelled else { return }
@@ -38,9 +39,17 @@ private actor YandexStartCache {
             if entries[key]?.created == start { entries[key] = nil }
         }
     }
-    func take(_ key: Key) -> Entry? {
+    func take(_ key: Key) async -> (url: URL, prefix: NativeMediaHTTP.Prefix?)? {
         prune()
-        return entries.removeValue(forKey: key)
+        guard let entry = entries.removeValue(forKey: key) else { return nil }
+        // Join a recent lookup, but don't inherit a stalled prefetch's retries or connectivity wait.
+        let deadline = Task {
+            try await Task.sleep(nanoseconds: 750_000_000)
+            entry.job.cancel()
+        }
+        defer { deadline.cancel(); entry.ticket.cancel() } // Stop any unfinished prefix transfer.
+        guard let url = try? await entry.job.value else { return nil }
+        return (url, entry.prefix)
     }
 }
 
@@ -116,12 +125,12 @@ final class NativeMediaLoader {
         let url: URL
         if kind == "yandex" {
             let key = try await connection(source, ticket: ticket)
-            if let warm = await YandexStartCache.shared.take(key.cacheKey), let link = try? await warm.job.value {
+            if let warm = await YandexStartCache.shared.take(key.cacheKey) {
                 var sent = false
                 var relay: ((Data) -> Void)?
                 if let sink { relay = { sent = true; sink($0) } }
                 do {
-                    try await http.download(link, to: destination, headers: [:], ticket: ticket, sink: relay, prefix: warm.prefix)
+                    try await http.download(warm.url, to: destination, headers: [:], ticket: ticket, sink: relay, prefix: warm.prefix)
                     return destination
                 } catch {
                     // A stale signature or changed representation can restart only before decoder input.
@@ -129,7 +138,7 @@ final class NativeMediaLoader {
                 }
             }
             guard !ticket.cancelled else { throw NativeMediaHTTP.Failure.cancelled }
-            url = try await resolve(key, ticket: ticket)
+            url = try await resolve(key, ticket: ticket, timeout: sink == nil ? 12 : 3)
         }
         else { guard let value = source["url"] as? String, let parsed = URL(string: value) else { throw Failure.source }; url = parsed }
         if kind == "hls" { try await hls(url, headers: headers, to: destination, ticket: ticket, depth: 0, sink: sink) }

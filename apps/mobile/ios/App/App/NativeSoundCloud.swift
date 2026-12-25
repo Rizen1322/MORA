@@ -111,6 +111,21 @@ final class NativeSoundCloud {
         }
     }
 
+    func discovery(releases: Bool) async throws -> [[String: Any]] {
+        let id = try await clientId()
+        let kind = releases ? "trending" : "top"
+        let url = URL(string: "https://api-v2.soundcloud.com/charts?kind=\(kind)&genre=soundcloud%3Agenres%3Aall-music&limit=50&client_id=\(id)")!
+        let (status, data) = try await get(url, limit: 2 << 20)
+        guard status == 200, let rows = Self.object(try JSONSerialization.jsonObject(with: data))["collection"] as? [[String: Any]] else {
+            throw Failure(message: "Чарты SoundCloud временно недоступны")
+        }
+        var tracks = rows.compactMap { $0["track"] as? [String: Any] }
+        if releases {
+            tracks.sort { ($0["created_at"] as? String ?? "") > ($1["created_at"] as? String ?? "") }
+        }
+        return Self.parseSearch(["collection": tracks], limit: 16)
+    }
+
     /// A public profile and its first track shelf; identity must agree across both API responses.
     func artist(_ id: String) async throws -> [String: Any] {
         guard id.range(of: "^[0-9]{1,20}$", options: .regularExpression) != nil else {

@@ -148,6 +148,11 @@ import Foundation
         }
     }
     private var recoveryBoundary: String?
+    // The playing download can outlive a successful replacement of the upcoming queue.
+    var upcomingLabel: String {
+        guard let source = waveSource, recoveryBoundary != nil || waveFallbackActive else { return context.label }
+        return waveContext(for: source, offlineFallback: waveFallbackActive).label
+    }
     private enum FallbackReason: String {
         case path, mediaStall = "media_stall", preparation = "preparation_timeout"
         case empty = "empty_window", rotor, unavailable
@@ -519,7 +524,12 @@ import Foundation
         }
         cancelSkip()
         switch action {
-        case "remove":
+        case "remove", "dislike":
+            if action == "dislike" {
+                guard from > index, let store = NativeShellStore.shared else { return }
+                let entry = entries[from]
+                store.react(id: entry.trackId, value: -1, queueEntry: entry)
+            }
             if from == index {
                 let nextIdx = from + 1 < entries.count ? from : (entries.count > 1 ? from - 1 : -1)
                 entries.remove(at: from)
@@ -1777,8 +1787,14 @@ import Foundation
         if let ready {
             manifest = ["items": [ready]]
         } else {
-            if !offlineOnly, let external = entry.yandexId {
-                NativeShellStore.shared?.primeYandex([["externalId": external]], tapped: true, probe: false)
+            if !offlineOnly, let store = NativeShellStore.shared {
+                // Library selections have no rotor ID. Resolve the matching URL alongside the manifest.
+                var external = entry.yandexId
+                if external == nil, let track = store.byId[entry.trackId], track.provider == "yandex", track.binding == nil,
+                   let key = store.librarySnapshot?.remoteIndex.first(where: { $0.value == track.id && $0.key.hasPrefix("yandex:") })?.key {
+                    external = String(key.dropFirst(7))
+                }
+                if let external { store.primeYandex([["externalId": external]], tapped: true, probe: false) }
             }
             manifest = try await sources([entry], previous: entry.trackId, localOnly: offlineOnly, verified: nativeFiles)
         }
@@ -1843,7 +1859,7 @@ import Foundation
         }
         guard rev == revision, station == waveRequestId else { return false }
         startingRevision = nil
-        if ready != nil || waveSource == "yandex" {
+        if ready != nil || waveSource == "yandex" || (preparedItem["source"] as? [String: Any])?["kind"] as? String == "yandex" {
             MoraPlaybackJournal.record(ready != nil ? "native.download.prepared" : "native.yandex.prepared", [
                 "resolveMs": Int((resolvedAt - started) * 1000),
                 "prepareMs": Int((ProcessInfo.processInfo.systemUptime - resolvedAt) * 1000)
@@ -2015,7 +2031,11 @@ import Foundation
         }
         guard isCurrent() else { return }
         if recoveringWave {
-            guard !loopsCurrent, let first = items.first, first["entryId"] as? String == queue[anchor + 1].entryId,
+            // The manifest omits unavailable recordings. Keep the queue aligned with the host.
+            let playable = Set(items.compactMap { $0["entryId"] as? String })
+            queue = Array(queue.prefix(anchor + 1)) + queue.dropFirst(anchor + 1).filter { playable.contains($0.entryId) }
+            guard !loopsCurrent, let first = items.first, queue.indices.contains(anchor + 1),
+                  first["entryId"] as? String == queue[anchor + 1].entryId,
                   host.snapshot["canContinueWave"] as? Bool == true,
                   !(NativeShellStore.shared?.offline ?? waveOffline),
                   let staged = try? await stageRecovery(first, session: sid, validity: queueSnapshot),
@@ -2332,8 +2352,8 @@ import Foundation
                     var newEntries = await collectYandexWaveEntries(from: res, limit: 3, excluding: excluded)
                     guard isCurrent() else { return }
                     // A valid but fully filtered batch can supply a new cursor. Only advance
-                    // that cursor on explicit demand; never replay a failed rotor request.
-                    if force, !recovering, newEntries.isEmpty, !entries.indices.contains(index + 1),
+                    // that cursor once on demand or recovery. A downloaded tail is not a rotor result.
+                    if force, newEntries.isEmpty, recovering || !entries.indices.contains(index + 1),
                        let sid = res["sessionId"] as? String ?? res["session"] as? String, !sid.isEmpty,
                        let batch = res["batchId"] as? String, !batch.isEmpty, batch != yBody["batchId"] as? String {
                         yBody["session"] = sid
@@ -2506,9 +2526,9 @@ import Foundation
         }
     }
 
-    @MainActor func sendYandexReactionFeedback(trackId: String, value: Int) {
+    @MainActor func sendYandexReactionFeedback(trackId: String, value: Int, entry: Entry? = nil) {
         guard waveSource == "yandex", value == 1 || value == -1 else { return }
-        let matched = currentEntry?.trackId == trackId ? currentEntry : entries.first(where: { $0.trackId == trackId })
+        let matched = entry ?? (currentEntry?.trackId == trackId ? currentEntry : entries.first(where: { $0.trackId == trackId }))
         guard let matched, let yid = matched.yandexId, !yid.isEmpty,
               let sid = matched.yandexSessionId ?? yandexSessionId, !sid.isEmpty else { return }
         sendYandexFeedback(sessionId: sid, batchId: matched.yandexBatchId, event: [
@@ -2615,7 +2635,7 @@ import Foundation
         } else if UserDefaults.standard.object(forKey: Self.basisKey) != nil {
             UserDefaults.standard.removeObject(forKey: Self.basisKey)
         }
-        var ctx: [String: Any] = ["type": context.type, "label": context.label]
+        var ctx: [String: Any] = ["type": context.type, "label": upcomingLabel]
         if let cid = context.id { ctx["id"] = cid }
         let currentPos = position ?? (NativeMixHost.shared.active
             ? max(0.0, (NativeMixHost.shared.snapshot["position"] as? NSNumber)?.doubleValue ?? 0)

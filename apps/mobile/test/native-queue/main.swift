@@ -106,7 +106,12 @@ final class NativeShellStore {
     var byId: [String: NativeTrack] = [:]
     var library: [NativeTrack] { Array(byId.values) }
     var liked: [NativeTrack] { [] }
-    func reaction(_ id: String) -> Int { 0 }
+    var reactions: [String: Int] = [:]
+    func reaction(_ id: String) -> Int { reactions[id] ?? 0 }
+    func react(id: String, value: Int, queueEntry: NativeQueueController.Entry?) {
+        precondition(queueEntry?.trackId == id)
+        reactions[id] = value
+    }
     var primed: [String] = []
     func primeYandex(_ items: [[String: Any]], tapped: Bool, probe: Bool) {
         if tapped && !probe { primed += items.compactMap { $0["externalId"] as? String } }
@@ -363,6 +368,10 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         }
         if path == "/api/providers/yandex/wave" {
             waves += 1
+            if scenario == "filtered-recovery" {
+                if waves == 1 { return ["sessionId": "fixture", "batchId": "cursor", "items": []] }
+                guard body["batchId"] as? String == "cursor" else { throw URLError(.badServerResponse) }
+            }
             if ["wifi-next", "wifi-empty", "no-next"].contains(scenario) {
                 if waves == 1 { return ["items": (1...4).map { ["trackId": "remote-\($0)"] }] }
                 if scenario != "wifi-empty" { throw URLError(.networkConnectionLost) }
@@ -412,6 +421,7 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         let items: [[String: Any]] = rows.compactMap { row in
             var item = row
             let id = row["trackId"] as! String
+            if scenario == "missing-first", id == "remote-1" { return nil }
             if scenario == "wrong-row" {
                 item["trackId"] = "other"
                 item["source"] = ["kind": "fixture"]
@@ -439,6 +449,15 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
     }
 
     switch scenario {
+    case "dislike":
+        try await queue.startWave(source: "yandex", offline: false)
+        try await wait { host.prepared.count == 3 }
+        let current = queue.currentEntry, removed = queue.entries[1]
+        try await queue.editQueue(action: "dislike", entryId: removed.entryId)
+        guard store.reaction(removed.trackId) == -1, queue.currentEntry == current,
+              !queue.entries.contains(removed) else { return false }
+        try await wait { host.prepared.first == queue.entries[1].entryId }
+        return host.prepared.first == queue.entries[1].entryId && host.starts.count == 1
     case "skip-cold", "skip-pause", "skip-reverse", "skip-replace":
         try await queue.startWave(source: "yandex", offline: false)
         try await wait { host.prepared.count == 3 }
@@ -543,6 +562,12 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         var shown = (0..<108).map { "row-\($0)" }
         let target = scenario == "tap-remote" ? "ordinary" : ids[1]
         shown[selected] = target
+        #if !MORA_BASELINE
+        if scenario == "tap-remote" {
+            store.byId[target] = NativeTrack(["id": target, "provider": "yandex"])
+            store.librarySnapshot = .init(remoteIndex: ["yandex:103:10": target], offlinePaths: [:])
+        }
+        #endif
         if scenario == "tap-missing" || scenario == "tap-pinned" { downloads.unreadable.insert(target) }
         if scenario == "tap-pinned" { store.librarySnapshot = .init(remoteIndex: [:], offlinePaths: [target: "/data/fixture.wav"]) }
         if scenario == "tap-corrupt" {
@@ -562,6 +587,9 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
                 previousReturned = true
             } else if first == target {
                 lookup += 1
+                #if !MORA_BASELINE
+                if scenario == "tap-remote", store.primed != ["103:10"] { throw URLError(.badServerResponse) }
+                #endif
                 if scenario == "tap-missing" { return ["items": []] }
                 if scenario != "tap-remote" {
                     // Simulate the native server's serialized callback arriving late.
@@ -1039,7 +1067,7 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         print("starts=\(host.starts) playing=\(host.snapshot["playing"]!) wave=\(queue.waveSource ?? "-")")
         if scenario == "stale" { return queue.waveSource == nil && host.starts == ids && queue.currentEntry?.trackId == ids[1] }
         return host.snapshot["playing"] as? Bool == false && queue.currentEntry == before && queue.waveSource == nil && host.starts.count == 1
-    case "edge", "boundary", "drop", "offline-only":
+    case "edge", "boundary", "drop", "offline-only", "missing-first", "filtered-recovery":
         store.offline = scenario != "edge"
         let started = ProcessInfo.processInfo.systemUptime
         try await queue.startWave(source: "yandex", offline: store.offline, offlineOnly: scenario == "offline-only")
@@ -1061,7 +1089,10 @@ enum NativeServer { struct RequestFailure: Error { let timedOut: Bool } }
         guard queue.currentEntry == local, host.starts.count == 1, queue.waveSource == "yandex" else { return false }
         if scenario == "offline-only" { return waves == 0 && queue.entries.allSatisfy { ids.contains($0.trackId) } }
         if scenario == "drop" { return waves > 0 && queue.entries.allSatisfy { ids.contains($0.trackId) } }
-        guard let tail, tail.trackId == "remote-1", !canBlend, queue.context.label.contains("офлайн"),
+        #if !MORA_BASELINE
+        guard !queue.upcomingLabel.contains("офлайн") else { return false }
+        #endif
+        guard let tail, tail.trackId == (scenario == "missing-first" ? "remote-2" : "remote-1"), !canBlend, queue.context.label.contains("офлайн"),
               previous?["endOfTrackOnly"] as? String == local.entryId else { return false }
         queue.refreshUpcomingTransitions()
         try await Task.sleep(nanoseconds: 60_000_000)

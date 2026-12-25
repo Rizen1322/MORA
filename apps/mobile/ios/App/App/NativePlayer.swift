@@ -460,7 +460,7 @@ final class NativePlayerModel: ObservableObject {
                     }
                     guard let track = store.byId[entry.trackId] else { return nil }
                     return NativePlayerRow(id: entry.entryId, trackId: track.id, title: track.title, artist: track.artist, automix: false, cover: track.cover, artwork: nil)
-                } + next.upcoming.filter { !known.contains($0.id) }
+                } + next.upcoming.filter { !known.contains($0.id) && store.reaction($0.trackId) >= 0 }
             }
             MainActor.assumeIsolated {
                 let queue = NativeQueueController.shared
@@ -899,6 +899,16 @@ final class NativePlayerModel: ObservableObject {
         let track = NativeShellStore.shared?.byId[state.trackId]
             ?? NativeTrack(["id": state.trackId, "title": state.title, "artist": state.artist, "duration": state.duration])
         if let track { playlistTarget = [track] }
+    }
+
+    func dislikeUpcoming(_ entry: String, trackId: String) {
+        guard let store = NativeShellStore.shared else { return }
+        if store.sharedLibrary {
+            editQueue("dislike", entry)
+        } else {
+            store.react(id: trackId, value: -1)
+            editQueue("remove", entry)
+        }
     }
 
     /// The page owns the queue (lib/native-ui.ts `queueEdit`); its next snapshot redraws the list.
@@ -2871,7 +2881,9 @@ private struct NativeQueueContent: View {
                 NativeQueueModes(model: model).padding(.top, 14)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Продолжение").font(.title3.weight(.bold))
-                    if let label = NativeShellStore.shared?.ui.now?.label, !label.isEmpty {
+                    let store = NativeShellStore.shared
+                    let label = store?.sharedLibrary == true ? NativeQueueController.shared.upcomingLabel : store?.ui.now?.label
+                    if let label, !label.isEmpty {
                         Text("Из: \(label)").font(.subheadline).foregroundStyle(.white.opacity(0.55))
                     }
                 }
@@ -2923,6 +2935,7 @@ private struct NativeQueueContent: View {
                     Button("Играть сейчас", systemImage: "play") { model.editQueue("jump", row.id) }
                     Button("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward") { model.editQueue("next", row.id) }
                     if !row.trackId.isEmpty {
+                        Button("Не нравится", systemImage: "hand.thumbsdown") { model.dislikeUpcoming(row.id, trackId: row.trackId) }
                         Button("Версии трека", systemImage: "arrow.triangle.swap") { model.versions(trackId: row.trackId) }
                         if NativeShellStore.shared?.byId[row.trackId]?.album.isEmpty == false {
                             Button("Перейти к альбому", systemImage: "square.stack") { model.openQueuedAlbum(row.trackId) }

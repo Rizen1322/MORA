@@ -31,6 +31,15 @@ let catalog = NativeYandexCatalog(
         let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
         calls.append((request.httpMethod ?? "GET", path, auth))
 
+        if path == "/landing3/new-releases" { return (200, jsonData(["result": ["newReleases": [41, 42]]])) }
+        if path == "/albums" {
+            check(request.httpMethod == "POST" && String(data: request.httpBody!, encoding: .utf8) == "album-ids=41&album-ids=42", "batch album request")
+            return (200, jsonData(["result": [["id": 41, "title": "New"], ["id": 42, "title": "Hidden", "available": false]]]))
+        }
+        if path == "/landing3/chart" {
+            let chart = [["track": ["id": 101, "title": "Top"]], ["track": ["id": 102, "title": "Blocked", "available": false]]]
+            return (200, jsonData(["result": ["chart": ["tracks": chart]]]))
+        }
         if path.hasPrefix("/search") {
             if auth == "OAuth tok-1" && url.absoluteString.contains("text=rotate") {
                 tokenVersion = 2
@@ -108,6 +117,11 @@ check((rotated["tracks"] as? [[String: Any]])?.count == 2, "401 refreshed creden
 check(calls.last?.auth == "OAuth tok-2", "retried with refreshed token")
 
 // Home
+let releases = try await catalog.discovery(releases: true)
+let charts = try await catalog.discovery(releases: false)
+check(releases.count == 1 && releases.first?["id"] as? String == "41", "only available releases")
+check(charts.count == 1 && charts.first?["externalId"] as? String == "101", "only playable chart entries")
+
 let homeRes = try await catalog.home()
 check((homeRes["tracks"] as? [[String: Any]])?.first?["externalId"] as? String == "200:600", "home loads liked tracks")
 check((homeRes["artists"] as? [[String: Any]])?.first?["id"] as? String == "42", "home extracts artist shelf")

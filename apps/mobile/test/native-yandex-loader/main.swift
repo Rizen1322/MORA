@@ -11,7 +11,10 @@ enum NativeStationFiles {
     static func localURL(_ name: String) throws -> URL { fatalError() }
 }
 enum NativePreparationFiles { static let attributes: [FileAttributeKey: Any] = [:] }
-final class NativePreparationTicket { var cancelled = false }
+final class NativePreparationTicket {
+    var cancelled = false
+    func cancel() { cancelled = true }
+}
 final class NativeMediaHTTP {
     enum Failure: Error { case cancelled, http(Int), transport(Int), network, tooLarge }
     struct Prefix {}
@@ -20,12 +23,18 @@ final class NativeMediaHTTP {
     var stale = false
     var missing = false
     var requests = 0
+    var stallNext: AsyncStream<Void>.Continuation?
 
     func data(_ url: URL, headers: [String: String] = [:], limit: Int = 0, ticket: NativePreparationTicket,
               timeout: Double = 0) async throws -> Data {
         precondition(url.path == "/tracks/103:10/download-info")
         precondition(headers["Authorization"] == "OAuth fixture")
         requests += 1
+        if let started = stallNext {
+            stallNext = nil
+            started.yield(())
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+        }
         let formats: [[String: Any]] = [("mp3", 128), ("mp3", 320), ("flac", 900)].map { codec, rate in
             ["codec": codec, "bitrateInKbps": rate, "direct": true, "preview": false,
              "downloadInfoUrl": "https://edge.storage.yandex.net/\(rate)"]
@@ -86,6 +95,16 @@ Task {
         await loader.warmYandex("103:10", ticket: NativePreparationTicket())
         try await check([], "high", "320")
         precondition(http.requests == 9)
+        // A prefetch started on a stalled connection must not hold up an explicit tap.
+        http.stale = false
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        http.stallNext = signal
+        let warm = Task { await loader.warmYandex("103:10", ticket: NativePreparationTicket()) }
+        for await _ in started { break }
+        let tap = ProcessInfo.processInfo.systemUptime
+        try await check([], "high", "320")
+        precondition(ProcessInfo.processInfo.systemUptime - tap < 2 && http.requests == 11)
+        await warm.value
         print("Native loader: mirror, HTTP 404, missing substitute and quality selection passed")
         exit(0)
     } catch { fatalError(error.localizedDescription) }

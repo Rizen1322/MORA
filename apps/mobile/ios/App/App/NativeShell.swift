@@ -2502,14 +2502,14 @@ final class NativeShellStore: ObservableObject {
         react(id: track.id, value: value)
     }
     func reaction(_ id: String) -> Int { reactions.pending[id] ?? byId[id]?.reaction ?? 0 }
-    func react(id: String, value: Int) {
+    func react(id: String, value: Int, queueEntry: NativeQueueController.Entry? = nil) {
         guard !id.isEmpty, id.utf8.count <= 512, [-1, 0, 1].contains(value) else { return }
         reactions.set(id, value)
         byId[id]?.reaction = value
         if let index = library.firstIndex(where: { $0.id == id }) { library[index].reaction = value }
         rebuildLibraryCaches()
         if sharedLibrary && value != 0 {
-            Task { @MainActor in NativeQueueController.shared.sendYandexReactionFeedback(trackId: id, value: value) }
+            Task { @MainActor in NativeQueueController.shared.sendYandexReactionFeedback(trackId: id, value: value, entry: queueEntry) }
         }
         flushReactions()
     }

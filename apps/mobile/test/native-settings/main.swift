@@ -30,6 +30,8 @@ require(Set(partyChoices.map(\.title)).count == partyChoices.count, "Distinct ac
 for choice in partyChoices {
     require(NativeLayoutFont(rawValue: choice.rawValue) == choice, "Stored party font round trip")
 }
+let legacy = NativeScreenAppearance(.home, ["order": ["liked", "wave"]])
+require(legacy.visible.suffix(2) == [.releases, .charts], "Legacy Home gets both discovery shelves at the bottom")
 let originalAppearance = state.nativeAppearance
 require(originalAppearance[.home].order == NativeLayoutScreen.home.blocks, "Legacy Home keeps its original order")
 require(originalAppearance[.player].visible == NativeLayoutScreen.player.blocks, "Legacy player keeps all blocks")
@@ -37,7 +39,7 @@ var profile = NativeAppearance([
     "home": ["order": ["liked", "liked", "unknown"], "hidden": ["greeting", "artwork"], "accent": "blue"],
     "player": ["order": ["transport", "seek"], "hidden": ["transport", "artwork", "volume"], "font": "serif"],
 ])
-require(profile[.home].order.first == .liked && Set(profile[.home].order).count == 11, "Home filters duplicate/unknown blocks and appends missing blocks")
+require(profile[.home].order.first == .liked && Set(profile[.home].order).count == 13, "Home filters duplicate/unknown blocks and appends missing blocks")
 require(profile[.home].hidden == [.greeting] && profile[.home].accent == .blue, "Home supports independent visibility and color")
 require(profile[.player].visible == [.transport, .seek, .track], "Core player actions stay visible")
 profile[.player].move(.track, by: -1)
