@@ -212,6 +212,13 @@ fn probe(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let size = file.metadata()?.len();
     let mut hint = Hint::new();
     if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
+        if ext.eq_ignore_ascii_case("wv") {
+            let info = mora_decode::wavpack::probe(file)?;
+            let duration = info.total_samples.unwrap_or(0) as f64 / info.sample_rate as f64;
+            let bitrate = (duration > 0.0).then(|| (size as f64 * 8.0 / duration).round() as u64);
+            println!("{}", serde_json::json!({"duration":duration,"codec":"wavpack","sampleRate":info.sample_rate,"channels":info.channels,"bitrate":bitrate,"hasAudio":true,"container":"wv"}));
+            return Ok(());
+        }
         hint.with_extension(ext);
     }
     let format = symphonia::default::get_probe().probe(

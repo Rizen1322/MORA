@@ -1,4 +1,5 @@
 use audioadapter_buffers::direct::InterleavedSlice;
+pub mod wavpack;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 use std::{
     io::{self, Write},
@@ -45,7 +46,7 @@ pub fn decode(
     rate: u32,
     channels: usize,
     output_format: &str,
-    mut writer: impl Write,
+    writer: impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !(8000..=192000).contains(&rate)
         || !(1..=2).contains(&channels)
@@ -55,6 +56,9 @@ pub fn decode(
     }
     let mut hint = Hint::new();
     if let Some(ext) = name.extension().and_then(|e| e.to_str()) {
+        if ext.eq_ignore_ascii_case("wv") {
+            return wavpack::decode(source, (rate, channels, output_format), writer);
+        }
         hint.with_extension(ext);
     }
     let mut format = symphonia::default::get_probe().probe(
@@ -72,15 +76,45 @@ pub fn decode(
         .and_then(|p| p.audio())
         .ok_or("missing audio parameters")?;
     let input_rate = params.sample_rate.ok_or("missing sample rate")?;
+    let input_channels = params.channels.as_ref().ok_or("missing channels")?.count();
+    let mut decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    let track_id = track.id;
+    render(
+        (input_rate, input_channels),
+        (rate, channels, output_format),
+        writer,
+        |samples| {
+            while let Some(packet) = format.next_packet()? {
+                if packet.track_id != track_id {
+                    continue;
+                }
+                let audio = decoder.decode(&packet)?;
+                if audio.spec().rate() != input_rate
+                    || audio.spec().channels().count() != input_channels
+                {
+                    return Err("audio format changed".into());
+                }
+                samples.resize(audio.samples_interleaved(), 0.0);
+                audio.copy_to_slice_interleaved(samples);
+                return Ok(true);
+            }
+            Ok(false)
+        },
+    )
+}
+
+fn render(
+    (input_rate, input_channels): (u32, usize),
+    (rate, channels, output_format): (u32, usize, &str),
+    mut writer: impl Write,
+    mut next_packet: impl FnMut(&mut Vec<f32>) -> Result<bool, Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if !(8000..=192000).contains(&input_rate) {
         return Err("unsupported sample rate".into());
     }
-    let input_channels = params.channels.as_ref().ok_or("missing channels")?.count();
     if !(1..=2).contains(&input_channels) {
         return Err("multichannel conversion unsupported".into());
     }
-    let mut decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
-    let track_id = track.id;
     let mut samples = Vec::<f32>::new();
     let mut queue = Vec::<f32>::new();
     let mut resampler = if input_rate != rate {
@@ -98,16 +132,7 @@ pub fn decode(
     let mut frames_in: u64 = 0;
     let mut frames_out: u64 = 0;
     let mut started = false;
-    while let Some(packet) = format.next_packet()? {
-        if packet.track_id != track_id {
-            continue;
-        }
-        let audio = decoder.decode(&packet)?;
-        if audio.spec().rate() != input_rate || audio.spec().channels().count() != input_channels {
-            return Err("audio format changed".into());
-        }
-        samples.resize(audio.samples_interleaved(), 0.0);
-        audio.copy_to_slice_interleaved(&mut samples);
+    while next_packet(&mut samples)? {
         frames_in += (samples.len() / input_channels) as u64;
         if input_channels == channels {
             queue.extend_from_slice(&samples);

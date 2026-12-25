@@ -173,6 +173,7 @@ pub fn file(path: PathBuf) -> Option<Track> {
     if !matches!(
         ext.as_str(),
         "wav"
+            | "wv"
             | "flac"
             | "mp3"
             | "ogg"
